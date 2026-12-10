@@ -180,6 +180,9 @@ class UnsentWriteError extends Error {}
 const attachmentFiles = (action: ChatAction): ActionFileReference[] =>
   action.type === "sendMessage" ? (action.attachments ?? []).map(attachment => attachment.file) : [];
 
+/** Most actions waiting for approval on one connection, the kit's own default. */
+const MAX_PENDING_ACTIONS = 50;
+
 /** Most attachment bytes the queued sends of one connection may hold at once. */
 const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 /**
@@ -298,6 +301,11 @@ class ChatStore {
     const session = this.#session;
     if (!session) throw new Error("Google Chat actions are queued only from a session.");
     return this.#submissions.run(() => {
+      // The journal counts only the actions queued through a session, never those this store
+      // queued before it, so they are counted here.
+      if (this.#journal.listPendingAcrossBranches().length >= MAX_PENDING_ACTIONS) {
+        throw new Error("Too many pending actions; approve or reject some in the approval queue first.");
+      }
       recheck();
       return session.submit(kind, action);
     });
@@ -322,11 +330,12 @@ class ChatStore {
   }
 
   /**
-   * The pending actions `id` was queued after, as listings show them: those an older change must
-   * not be applied behind.
+   * The actions queued before `id` and not yet settled, as listings show them: those an older
+   * change must not be applied behind. One still waiting for the approval queue's answer counts,
+   * since the Workshop may hold it, though no session reads it.
    */
-  pendingBefore(id: number): PendingChatAction[] {
-    return this.#journal.pendingBefore(id)
+  unsettledBefore(id: number): PendingChatAction[] {
+    return this.#journal.listUnsettled().filter(entry => entry.id < id)
       .map(({ id: earlier, action }) => this.#listed(earlier, this.resolved(action.payload)));
   }
 
@@ -655,7 +664,7 @@ function requireQueuedTargets(ctx: ChatScope, action: ChatAction): void {
 function requireOldestChange(
   store: ChatStore, actionId: number, conflicts: (other: ChatAction) => boolean,
 ): void {
-  if (store.pendingBefore(actionId).some(entry => conflicts(entry.action))) {
+  if (store.unsettledBefore(actionId).some(entry => conflicts(entry.action))) {
     throw new Error("Apply the earlier queued change to this message first.");
   }
 }
@@ -1917,6 +1926,7 @@ export class GoogleChatGatekeeperImpl
   #journal: ChatJournal = new ActionJournal(this.ctx.storage.kv, {
     legacyKeys: { nextIdKey: "chat:nextActionId", recordPrefix: "chat:action:" },
     upgradeRecord: upgradeChatRecord,
+    maxPending: MAX_PENDING_ACTIONS,
   });
   #store = new ChatStore(this.ctx.storage.kv, this.#journal, new ActionFileStore(this.ctx.storage, {
     filePrefix: "chat:attachment:",

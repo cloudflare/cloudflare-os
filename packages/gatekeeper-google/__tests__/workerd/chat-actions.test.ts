@@ -1075,6 +1075,23 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await chat.rejectAction(1)).toEqual({restart: true});
   });
 
+  it("counts actions queued before the journal toward the 50 a connection holds", async () => {
+    const chat = chatHarness(chatBackend());
+    {
+      using space = await chat.session();
+      for (let n = 1; n <= 25; n++) {
+        using _queued = (await space.post(`Old ${n}`)).message;
+      }
+    }
+    for (let n = 1; n <= 25; n++) await chat.makeLegacy(n);
+    await chat.restart();
+    using space = await chat.session();
+    for (let n = 26; n <= 50; n++) {
+      using _queued = (await space.post(`New ${n}`)).message;
+    }
+    await expect(Promise.resolve(space.post("New 51"))).rejects.toThrow(/Too many pending actions/);
+  });
+
   it("holds at most 50 actions awaiting approval on a connection", async () => {
     const chat = chatHarness(chatBackend());
     using space = await chat.session();
@@ -2843,6 +2860,20 @@ describe("Submitting Google Chat actions", () => {
     await chat.applyAction(1);
     await chat.applyAction(2);
     expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
+  });
+
+  it("applies no change ahead of an earlier one still waiting for the queue's answer", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Hi")).message;
+    await chat.applyAction(1);
+    // The Workshop may hold the reaction, but neither its reply nor the question came back.
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.addReaction("👍"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await message.removeReaction("👍");
+    await expect(chat.applyAction(3)).rejects.toThrow(/Apply the earlier queued change/);
   });
 
   it("applies a cut-off send the Workshop names before any session asks about it", async () => {
