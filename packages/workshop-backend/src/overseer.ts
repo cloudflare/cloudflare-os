@@ -57,7 +57,8 @@ import {
 } from "./git-chunked-blob";
 import {
   OVERSEER_STORAGE_VERSION, migrateToActionIndexes, migrateToBlueprintUpstreams,
-  migrateToBranchIndex, migrateToChatIndexes, migrateToFrozenGadgetGrants, migrateToGitStorage,
+  migrateToBranchIndex, migrateToChatIndexes, migrateToCreationSpecs, migrateToFrozenGadgetGrants,
+  migrateToGitStorage,
   migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
   migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
@@ -2784,6 +2785,9 @@ class OverseerImpl implements AgentHooks {
       for (let {chatId, headState} of Array.from(this.storage.dirtyChats.list())) {
         if (headState && !this.storage.nextChatSequences.get(chatId)?.headStateAt) this.#headStateChanged(chatId);
       }
+      // Last, through the removal path, once interrupted applies are recorded and the tracking it
+      // announces through is installed (see migrateToCreationSpecs).
+      migrateToCreationSpecs(this);
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();

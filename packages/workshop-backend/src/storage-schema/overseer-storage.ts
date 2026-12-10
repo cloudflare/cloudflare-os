@@ -1526,6 +1526,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       //  10 = no pending action is on a connection the workspace no longer has.
       //  11 = staged actions pending from before staging applied at once are marked
       //       ActionRecord.heldForReview.
+      //  12 = every connection has a creationSpec (see migrateToCreationSpecs() in
+      //       overseer-migrations.ts).
       version: 0,
 
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
