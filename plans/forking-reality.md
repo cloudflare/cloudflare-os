@@ -764,7 +764,8 @@ is that **every chat is built on it.**
     just before leaving may still be running. The kernel cannot tell whose request a gadget is
     serving, so presence stands in for it, and whoever else is using the gadget then has their
     actions held too. `build` collaborators do not count: they may apply any action themselves.
-    The mark is made when the action is submitted and stays until a `build` user decides it. See
+    An action a rule covers is not held, and applies as the rule's enabler. The mark is made
+    when the action is submitted and stays until a `build` user decides it. See
     "A known gap" below for what this does not catch.
   - **An earlier staged action on that connection is still pending.** Order is kept in staging
     as on a branch, so later actions wait behind one that failed or is held.
@@ -844,10 +845,9 @@ collaborator after they have been gone a minute, such as a job their click left 
 storage for a later request or hook firing to carry out. A gadget has no alarms, and a `use`
 collaborator cannot enable a hook, so that takes a gadget built to defer work. It also holds more
 than it must: the owner's own use of the gadget, and a hook's firing into it, while a
-collaborator has it open. And no rule releases a held action, so a shared gadget whose purpose is
-to write needs a `build` user to accept each time. When the kernel does track the user, only
-that user's actions will be held. Two questions then need answers, and the design leaves both
-open without closing off either:
+collaborator has it open, unless a rule covers the action. When the kernel does track the user,
+only that user's actions will be held. Two questions then need answers, and the design leaves
+both open without closing off either:
 
 - **Who waits behind a held action.** Everyone sees it simulated, so a permitted user's later
   action on that connection waits behind it, unless staging is split per driving user. A split

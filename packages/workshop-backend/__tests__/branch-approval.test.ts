@@ -1392,6 +1392,59 @@ describe("staging while a \"use\" collaborator uses the gadget", () => {
       expect(record(impl, 3).heldForReview).toBeUndefined();
     });
   });
+
+  it("applies at once what a rule covers, for who enabled it", async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    using overseer = await client();
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    const enabledBy = await visit(impl => impl.storage.autoApproveTags.get(`${GK}:edit`)!.enabledBy);
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([1]);
+      expect(record(impl, 1).heldForReview).toBeUndefined();
+      expect(record(impl, 1)).toMatchObject({resolvedBy: enabledBy, autoApproved: true});
+    });
+  });
+
+  it.each([
+    ["an action its author did not judge auto-approvable", true, false, false],
+    ["an action no rule covers", false, true, false],
+    ["restricted data in the workspace", true, true, true],
+  ])("holds %s", async (_name, rule, autoApprovable, restricted) => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    using overseer = await client();
+    if (rule) await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      if (restricted) holdStaging(impl);
+      use(impl);
+      await impl.submitAction(GK, 1, description(autoApprovable), GADGET);
+      impl.storage.containsRestrictedData.put(false);
+      await impl.drainAutoApprovals(GK);
+      expect(record(impl, 1).heldForReview).toBe(true);
+      expect(states(impl, 1)).toEqual(["pending"]);
+      expect(gatekeeper.applied).toEqual([]);
+    });
+  });
+
+  it("keeps holding what it held before a rule was enabled", async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+    });
+    using overseer = await client();
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      await impl.drainAutoApprovals(GK);
+      expect(states(impl, 1)).toEqual(["pending"]);
+      expect(gatekeeper.applied).toEqual([]);
+    });
+  });
 });
 
 describe("staging pending from before it applied at once", () => {
