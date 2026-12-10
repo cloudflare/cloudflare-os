@@ -902,8 +902,11 @@ export default {
 \`\`\`ts
 interface GadgetHost {
   // Shows the user the chat of an agent spawned with an agent spawner's spawnAgent().
-  // chatToken comes from SpawnedAgent.getChatToken().
-  openAgentChat(chatToken: string): Promise<void>;
+  // chatToken comes from SpawnedAgent.getChatToken(). The chat is brought in front of the gadget
+  // where there is no room for both, and Back returns to the gadget. With passive: true, the chat
+  // sidebar switches to the chat without taking the user there and without adding to the history,
+  // for keeping it on the chat about what the user is browsing to in the gadget.
+  openAgentChat(chatToken: string, options?: { passive?: boolean }): Promise<void>;
 
   // Tell the Workshop where the user is, and return them there: see "Reporting the user's focus".
   reportFocus(focus: { anchor: string; label: string; context?: string } | null): void;

@@ -5168,12 +5168,25 @@ export interface GadgetHost {
   /**
    * Shows the user the chat of an agent this gadget spawned, named by its
    * `SpawnedAgent.getChatToken()` (see `AiChatMetadata.chatToken`). The Workshop opens the chat in
-   * its chat sidebar. Does nothing where there is no chat sidebar (a use-only view, or a
+   * its chat sidebar, bringing it in front of the gadget where there is no room for both (on a
+   * phone, say), and Back returns to the gadget. With `options.passive`, see
+   * `OpenAgentChatOptions`. Does nothing where there is no chat sidebar (a use-only view, or a
    * browser-mode export) or while the gadget isn't on screen. Throws if the token names no chat in
    * this workspace.
    */
-  openAgentChat(chatToken: string): Promise<void>;
+  openAgentChat(chatToken: string, options?: OpenAgentChatOptions): Promise<void>;
 }
+
+/** Options for `GadgetHost.openAgentChat()`. */
+export type OpenAgentChatOptions = {
+  /**
+   * Switches the chat sidebar to the chat without taking the user there: nothing is brought in
+   * front of the gadget, and no history entry is added, so Back still steps the gadget back. For
+   * a gadget that keeps the sidebar on the chat about what the user is looking at as they browse
+   * it, rather than one answering the user asking to see the chat.
+   */
+  passive?: boolean;
+};
 
 /**
  * A git author/committer identity, as recorded in commits in a workspace's git object store.

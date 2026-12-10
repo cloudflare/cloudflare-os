@@ -2,7 +2,7 @@ import { launch, type Page } from "@cloudflare/puppeteer";
 import { RpcSession, RpcStub, RpcTarget, type RpcTransport } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { createLogger } from "@gadgets/observability/logger";
-import type { GadgetExportFormat, GadgetFocus, GadgetHost, UiBundle } from "@gadgets/workshop-shared/api";
+import type { GadgetExportFormat, GadgetFocus, GadgetHost, OpenAgentChatOptions, UiBundle } from "@gadgets/workshop-shared/api";
 import { prepareUiPage } from "@gadgets/workshop-shared/ui-page";
 import BROWSER_EXPORT_RUNTIME from "./generated/browser-export-runtime.txt";
 import CAPNWEB_MODULE from "./generated/capnweb-module.txt";
@@ -143,7 +143,7 @@ class ExportGadgetHost extends RpcTarget implements GadgetHost {
   async onNavigate(_navigate: (anchor: string) => boolean | Promise<boolean>): Promise<void> {}
 
   // No chat sidebar to open it in.
-  async openAgentChat(_chatToken: string): Promise<void> {}
+  async openAgentChat(_chatToken: string, _options?: OpenAgentChatOptions): Promise<void> {}
 }
 
 /**
