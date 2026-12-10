@@ -1,0 +1,21 @@
+{"operationId":"accounts-list-accounts","method":"GET","path":"/accounts","tag":"Accounts","summary":"List Accounts","hidden":true}
+{"operationId":"accounts-account-details","method":"GET","path":"/accounts/{account_id}","tag":"Accounts","summary":"Account Details","hidden":true}
+{"operationId":"user-user-details","method":"GET","path":"/user","tag":"User","summary":"User Details","hidden":true}
+{"operationId":"worker-script-list-workers","method":"GET","path":"/accounts/{account_id}/workers/scripts","tag":"Worker Script","summary":"List Worker Scripts"}
+{"operationId":"worker-script-get-settings","method":"GET","path":"/accounts/{account_id}/workers/scripts/{script_name}/settings","tag":"Worker Script","summary":"Get Worker Script and Version Settings"}
+{"operationId":"worker-script-get-subdomain","method":"GET","path":"/accounts/{account_id}/workers/scripts/{script_name}/subdomain","tag":"Worker Script","summary":"Get Worker Script Subdomain"}
+{"operationId":"worker-script-post-subdomain","method":"POST","path":"/accounts/{account_id}/workers/scripts/{script_name}/subdomain","tag":"Worker Script","summary":"Update Worker Script Subdomain"}
+{"operationId":"worker-versions-list-versions","method":"GET","path":"/accounts/{account_id}/workers/scripts/{script_name}/versions","tag":"Worker Versions","summary":"List Versions"}
+{"operationId":"worker-versions-get-version-detail","method":"GET","path":"/accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}","tag":"Worker Versions","summary":"Get Worker Script Version"}
+{"operationId":"worker-deployments-list-deployments","method":"GET","path":"/accounts/{account_id}/workers/scripts/{script_name}/deployments","tag":"Worker Deployments","summary":"List Worker Deployments"}
+{"operationId":"worker-deployments-create-deployment","method":"POST","path":"/accounts/{account_id}/workers/scripts/{script_name}/deployments","tag":"Worker Deployments","summary":"Create Worker Deployment"}
+{"operationId":"worker-list-script-secrets","method":"GET","path":"/accounts/{account_id}/workers/scripts/{script_name}/secrets","tag":"Worker Script","summary":"List secrets bound to a Worker script"}
+{"operationId":"worker-put-script-secret","method":"PUT","path":"/accounts/{account_id}/workers/scripts/{script_name}/secrets","tag":"Worker Script","summary":"Add a secret to a Worker script"}
+{"operationId":"worker-delete-script-secret","method":"DELETE","path":"/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}","tag":"Worker Script","summary":"Delete Worker script secret","confirmation":"This will permanently delete the Worker script secret."}
+{"operationId":"worker-script-delete-worker","method":"DELETE","path":"/accounts/{account_id}/workers/scripts/{script_name}","tag":"Worker Script","summary":"Delete Worker","confirmation":"This will permanently delete the Worker script."}
+{"operationId":"createWorker","method":"POST","path":"/accounts/{account_id}/workers/workers","tag":"Workers","summary":"Create Worker"}
+{"operationId":"getWorker","method":"GET","path":"/accounts/{account_id}/workers/workers/{worker_id}","tag":"Workers","summary":"Get Worker"}
+{"operationId":"deleteWorker","method":"DELETE","path":"/accounts/{account_id}/workers/workers/{worker_id}","tag":"Workers","summary":"Delete Worker"}
+{"operationId":"listWorkerVersions","method":"GET","path":"/accounts/{account_id}/workers/workers/{worker_id}/versions","tag":"Workers","summary":"List Worker Versions"}
+{"operationId":"getWorkerVersion","method":"GET","path":"/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}","tag":"Workers","summary":"Get Worker Version"}
+{"operationId":"createWorkerVersion","method":"POST","path":"/accounts/{account_id}/workers/workers/{worker_id}/versions","tag":"Workers","summary":"Create Worker Version"}

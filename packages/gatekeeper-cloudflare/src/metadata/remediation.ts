@@ -143,6 +143,30 @@ export function classifyCloudflareUpstreamError(
           dashboardUrl: baseDashboardUrl,
         };
       }
+      if (codes.includes(10023)) {
+        return {
+          kind: "missing_permission",
+          action: "reconnect_token",
+          confidence: "exact-code",
+          httpStatus: status,
+          codes,
+          matchedCode: 10023,
+          ...(slice ? { sliceId: slice.id } : {}),
+          retryable: false,
+          observerIndeterminate: false,
+          summary: slice
+            ? `Cloudflare credentials are not authorized for ${slice.title} (code 10023).`
+            : "Cloudflare rejected the request because the credential is not authorized for this action (code 10023).",
+          steps: [
+            requiredPermissions.length > 0
+              ? `Reconnect Cloudflare to grant: ${requiredPermissions.join(", ")}.`
+              : "Reconnect Cloudflare with the required permissions for this resource.",
+            "Confirm your Cloudflare user role has permission on the target account.",
+          ],
+          requiredPermissions,
+          dashboardUrl: baseDashboardUrl,
+        };
+      }
       if (codes.includes(10000)) {
         if (status === 401) {
           return {
@@ -203,8 +227,20 @@ export function classifyCloudflareUpstreamError(
  * Raw upstream `errors[].message` strings are NEVER echoed into error messages or telemetry.
  */
 export class CloudflareUpstreamError extends GatekeeperUpstreamError {
-  constructor(method: string, path: string, classification: ClassifiedCloudflareError) {
+  /**
+   * True when Cloudflare returned a structured JSON envelope with `success: false`,
+   * proving the provider explicitly rejected the request rather than failing ambiguously.
+   */
+  readonly explicitEnvelopeFailure: boolean;
+
+  constructor(
+    method: string,
+    path: string,
+    classification: ClassifiedCloudflareError,
+    options?: { readonly explicitEnvelopeFailure?: boolean },
+  ) {
     super("Cloudflare", method, path, classification);
     this.name = "CloudflareUpstreamError";
+    this.explicitEnvelopeFailure = options?.explicitEnvelopeFailure === true;
   }
 }
