@@ -67,6 +67,11 @@ export type ChatUpdateMessageAction = ChatActionBase & {
   spaceName?: string;
   /** The text this edit replaces, as the caller saw it; apply refuses if Chat's text has moved on. */
   previousText: string;
+  /**
+   * The queued write `previousText` was read from, when it was one: once applied, it is matched in
+   * the form Chat stored that write in. Absent when it was read from Google.
+   */
+  readFrom?: number;
   text: string;
 };
 

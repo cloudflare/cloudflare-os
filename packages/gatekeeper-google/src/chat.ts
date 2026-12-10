@@ -36,6 +36,7 @@ import {
   ActionJournal, defineActions,
   type ActionDefinition, type ActionPresentation, type ActionSession, type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import type {
@@ -227,22 +228,25 @@ class ChatStore {
   readonly #kv: DurableObjectStorage["kv"];
   readonly #journal: ChatJournal;
   readonly #files: ActionFileStore;
+  /** The connection's submissions, one at a time (see submit). */
+  readonly #submissions: SerialTaskQueue;
   /** The session reading through this store. Applying and rejecting read through none. */
   readonly #session?: ActionSession<ChatActions>;
 
   constructor(
     kv: DurableObjectStorage["kv"], journal: ChatJournal, files: ActionFileStore,
-    session?: ActionSession<ChatActions>,
+    submissions = new SerialTaskQueue(), session?: ActionSession<ChatActions>,
   ) {
     this.#kv = kv;
     this.#journal = journal;
     this.#files = files;
+    this.#submissions = submissions;
     this.#session = session;
   }
 
   /** This store as `session` reads it, and queues through it. */
   reading(session: ActionSession<ChatActions>): ChatStore {
-    return new ChatStore(this.#kv, this.#journal, this.#files, session);
+    return new ChatStore(this.#kv, this.#journal, this.#files, this.#submissions, session);
   }
 
   /**
@@ -284,10 +288,19 @@ class ChatStore {
     return this.#files.read(file);
   }
 
-  /** Queue an action through this store's session; the journal keeps it unread until the queue has it. */
-  submit<K extends keyof ChatActions>(kind: K, action: ChatActions[K]): Promise<number> {
-    if (!this.#session) throw new Error("Google Chat actions are queued only from a session.");
-    return this.#session.submit(kind, action);
+  /**
+   * Queue an action through this store's session; the journal keeps it unread until the queue has
+   * it. Submissions take turns, and `recheck` runs at the start of this one's. The journal then
+   * stores the action without waiting on anything, so nothing `recheck` relied on can be withdrawn
+   * in between.
+   */
+  submit<K extends keyof ChatActions>(kind: K, action: ChatActions[K], recheck: () => void): Promise<number> {
+    const session = this.#session;
+    if (!session) throw new Error("Google Chat actions are queued only from a session.");
+    return this.#submissions.run(() => {
+      recheck();
+      return session.submit(kind, action);
+    });
   }
 
   /**
@@ -437,22 +450,16 @@ class ChatStore {
   }
 
   /**
-   * Remember that Chat stored `stored` for the text `wrote` this connection last wrote to a
-   * message: Chat can store a mention in another form than it was written in.
+   * Remember the form Chat stored an applied write's text in, when it differs from what was
+   * written: Chat can store a mention in another form. An edit read from that write expects it.
    */
-  noteStoredText(messageName: string, wrote: string, stored: string): void {
-    if (wrote === stored) this.#kv.delete(`chat:storedText:${messageName}`);
-    else this.#kv.put(`chat:storedText:${messageName}`, { wrote, stored });
+  noteStoredText(actionId: number, wrote: string, stored: string): void {
+    if (wrote !== stored) this.#kv.put(`chat:storedText:${actionId}`, stored);
   }
 
-  /**
-   * The text an edit queued against `text` should find in the message now: the form Chat stored it
-   * in, when it is what this connection last wrote there. However late the edit was queued, it was
-   * read from what this connection wrote, so only someone else's edit leaves it unmatched.
-   */
-  storedForm(messageName: string, text: string): string {
-    const last = this.#kv.get<{ wrote: string; stored: string }>(`chat:storedText:${messageName}`);
-    return last?.wrote === text ? last.stored : text;
+  /** The form Chat stored an applied write's text in, when it differs from what was written. */
+  storedText(actionId: number): string | undefined {
+    return this.#kv.get<string>(`chat:storedText:${actionId}`);
   }
 
   setRevert(id: number, info: ChatRevertInfo): void {
@@ -594,11 +601,18 @@ async function submitChatAction<K extends keyof ChatActions>(
   ctx: ChatContext, kind: K, action: ChatActions[K],
 ): Promise<number> {
   try {
-    return await ctx.store.submit(kind, action);
+    // A queued message or thread it builds on may have been withdrawn while it waited its turn.
+    return await ctx.store.submit(kind, action, () => requireQueuedTargets(ctx, action));
   } catch (error) {
     ctx.store.releaseUnqueued(attachmentFiles(action));
     throw error;
   }
+}
+
+/** Refuse an action built on a queued message or thread root that is no longer queued. */
+function requireQueuedTargets(ctx: ChatScope, action: ChatAction): void {
+  if (action.type === "updateMessage") resolveMessage(ctx, action.messageName);
+  if (action.type === "sendMessage" && action.threadName !== undefined) resolveThread(ctx, action.threadName);
 }
 
 /** Manual approval can run out of order, and an older change applied later would undo this one. */
@@ -1553,11 +1567,22 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
 
   /** The message as the caller should currently see it, queued changes included. */
   async #info(): Promise<ChatMessageInfo> {
+    return (await this.#current()).info;
+  }
+
+  /**
+   * `#info()`, with the queued write whose text it shows: the last queued edit of the message, or
+   * else the send that queued it. Absent when the text is Google's.
+   */
+  async #current(): Promise<{ info: ChatMessageInfo; shownWrite?: number }> {
     const target = resolveMessage(this.ctx, this.#name);
     const info = "queued" in target ? pendingMessageInfo(target.queued, target.action, this.ctx.self)
       : await this.ctx.api.getMessage(target.committed);
     requireMessageInScope(this.ctx, info);
-    return overlayMessage(info, this.#pending());
+    const pending = this.#pending();
+    const lastEdit = pending.findLast(({ action }) => action.type === "updateMessage" && action.messageName === info.id);
+    const shownWrite = lastEdit?.id ?? ("queued" in target ? target.queued : undefined);
+    return { info: overlayMessage(info, pending), ...(shownWrite !== undefined ? { shownWrite } : {}) };
   }
 
   async getThread(): Promise<ChatThreadEntry> {
@@ -1569,25 +1594,26 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
     return threadEntry(this.ctx, info.spaceId, info.threadId);
   }
 
-  /** `#info()`, recorded as an observation. */
-  async #read(): Promise<ChatMessageInfo> {
-    const info = await this.#info();
+  /** `#current()`, recorded as an observation. */
+  async #read(): Promise<{ info: ChatMessageInfo; shownWrite?: number }> {
+    const current = await this.#current();
+    const { info } = current;
     await observe(
       this.ctx,
       "Read a Google Chat message",
       "Read the sender, text, quoted message, cards, buttons, attachments, and reactions of " +
       `message ${info.id} in ${info.spaceId}.`,
       spaceSubresources([info.spaceId]));
-    return info;
+    return current;
   }
 
-  getMetadata(): Promise<ChatMessageInfo> {
-    return this.#read();
+  async getMetadata(): Promise<ChatMessageInfo> {
+    return (await this.#read()).info;
   }
 
   async reply(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
-    const info = await this.#read();
+    const { info } = await this.#read();
     requireKnownThread(this.ctx, this.#name);
     if (info.threadId === undefined) {
       throw new Error(
@@ -1599,13 +1625,14 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
 
   async edit(text: string): Promise<void> {
     const body = validateMessageText(text);
-    const current = await this.#read();
+    const { info: current, shownWrite } = await this.#read();
     if (current.sender?.id !== this.ctx.self.id) {
       throw new Error("Only your own Google Chat messages can be edited.");
     }
     await submitChatAction(this.ctx, "updateMessage", {
       type: "updateMessage", messageName: current.id, spaceName: current.spaceId,
-      previousText: current.formattedText, text: body, submittedAt: Date.now(),
+      previousText: current.formattedText, ...(shownWrite !== undefined ? { readFrom: shownWrite } : {}),
+      text: body, submittedAt: Date.now(),
       approval: {
         title: `Edit a Google Chat message in ${current.spaceId}`,
         summary: `Replace the text of message ${current.id}, sent by ${userLabel(current.sender)}.`,
@@ -2045,9 +2072,12 @@ export class GoogleChatGatekeeperImpl
   #settleLegacy(queue: RpcStub<ApprovalQueue>): Promise<void> {
     this.#legacySettled ??= (async () => {
       for (const id of this.#store.legacyUnconfirmed()) {
-        // One applied or rejected since was named by the Workshop, which settled it.
+        // One applied or rejected since was named by the Workshop, which settled it. The queue holds
+        // only actions still pending, so an apply that finishes around the question settles it too.
         if (this.#journal.get(id) !== undefined && !await queue.holdsAction(id)) {
-          await this.#actions.reject(id);
+          await this.#actions.reject(id).catch((error: unknown) => {
+            if (!this.#journal.wasApplied(id)) throw error;
+          });
         }
         this.#store.forgetLegacyMarks(id);
       }
@@ -2271,7 +2301,7 @@ export class GoogleChatGatekeeperImpl
           throw error;
         }
         store.setSentMessage(actionId, created);
-        store.noteStoredText(created.id, action.text, created.formattedText);
+        store.noteStoredText(actionId, action.text, created.formattedText);
         return { type: "sentMessage", messageName: created.id };
       }
       case "updateMessage": {
@@ -2281,8 +2311,10 @@ export class GoogleChatGatekeeperImpl
           other.type === "updateMessage" && other.messageName === target.committed);
         const current = await readTarget(target.committed);
         requireMessageInScope(scope, current);
-        // What the edit was queued against, in the form Chat stored it in if this connection wrote it.
-        const previousText = store.storedForm(target.committed, action.previousText);
+        // The text the edit was read from, in the form Chat stored it in when it was a queued write:
+        // one never applied, such as a denied edit, leaves it as read, and so refuses this edit.
+        const previousText = (action.readFrom !== undefined ? store.storedText(action.readFrom) : undefined) ??
+          action.previousText;
         let text = current.formattedText;
         if (text === action.text && !retried) return { type: "none" };
         if (text !== action.text) {
@@ -2295,7 +2327,7 @@ export class GoogleChatGatekeeperImpl
           text = await this.#spaceWrites.note(spaceOf(target.committed),
             () => store.attemptWrite(actionId, () => api.updateMessageText(target.committed, action.text)));
         }
-        store.noteStoredText(target.committed, action.text, text);
+        store.noteStoredText(actionId, action.text, text);
         return { type: "updatedMessage", messageName: target.committed, previousText, text };
       }
       case "addReaction": {

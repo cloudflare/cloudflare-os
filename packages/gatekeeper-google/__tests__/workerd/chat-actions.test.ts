@@ -1185,16 +1185,48 @@ describe("Google Chat gatekeeper behaviors", () => {
     const other = Promise.resolve(space.post("Unrelated"));
     await chat.submissionPaused();
     const editing = Promise.resolve(message.edit("All done"));
-    while ((await chat.readQueue()).observations.filter(observation =>
-      (observation as {title?: string}).title === "Read a Google Chat message").length === 0) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    await readMessageObserved(chat);
     await chat.applyAction(1);
     await chat.releaseSubmission();
     using _other = (await other).message;
     await editing;
     await chat.applyAction(3);
     expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
+  });
+
+  it("refuses an edit read from a denied edit, though an earlier send wrote the same text", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Hi <users/alice@example.com>")).message;
+    await chat.applyAction(1);
+    Object.assign(backend.state.messages[0], {formattedText: "Busy", text: "Busy"});
+    await message.edit("Hi <users/alice@example.com>");
+    await message.edit("All done");
+    await chat.rejectAction(2);
+    // The owner writes the greeting back in Google Chat, in the form Chat stored the send's.
+    Object.assign(backend.state.messages[0], {formattedText: "Hi <users/123>", text: "Hi @alice"});
+    await expect(chat.applyAction(3)).rejects.toThrow(/edited in Google Chat after this change was queued/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("refuses an edit whose queued send is denied while the edit waits its turn to be queued", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working...")).message;
+    await chat.pauseNextSubmission();
+    const other = Promise.resolve(space.post("Unrelated"));
+    await chat.submissionPaused();
+    // Settled now, since it is refused before the test is ready to look.
+    const editing = Promise.resolve(message.edit("Done.")).then(() => "queued", (error: unknown) => String(error));
+    await readMessageObserved(chat);
+    await chat.rejectAction(1);
+    await chat.releaseSubmission();
+    using _other = (await other).message;
+    expect(await editing).toMatch(/never created/);
+    expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2]);
   });
 
   it("rebases queued edits onto the stored text when a retried send gets its request echoed", async () => {
@@ -2611,6 +2643,15 @@ describe("Google Chat attachments", () => {
   });
 });
 
+/** Wait until a message capability's read was observed, and a little longer for what follows it to start. */
+async function readMessageObserved(chat: ReturnType<typeof chatHarness>): Promise<void> {
+  while (!(await chat.readQueue()).observations.some(observation =>
+    (observation as {title?: string}).title === "Read a Google Chat message")) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+}
+
 /** The texts a new session's read of the conversation's history returns. */
 const history = async (chat: ReturnType<typeof chatHarness>) =>
   (await chat.call("space.listMessages", [{}]) as ChatMessageInfo[][]).flat().map(message => message.text);
@@ -2729,6 +2770,32 @@ describe("Submitting Google Chat actions", () => {
       expect(await chat.storageKeys("chat:action:")).toEqual([]);
     }
     expect(await kept(chat)).toEqual([]);
+  });
+
+  it("counts an apply that finishes while settling an old unconfirmed send as settling it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    {
+      using space = await chat.session();
+      using _message = (await space.post("Old")).message;
+    }
+    await chat.makeLegacyUnconfirmed(1);
+    await chat.restart();
+    // The Workshop applies it while a session settles it: the queue no longer holds it pending.
+    const held = chat.holdNextRequest((url, method) =>
+      method === "POST" && url.pathname === `/v1/${SPACE_NAME}/messages`);
+    const applying = chat.applyAction(1);
+    const release = await held;
+    const reading = history(chat);
+    while (!(await chat.readQueue()).observations.some(observation =>
+      (observation as {title?: string}).title === "Open a Google Chat conversation")) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+    release();
+    await applying;
+    expect(await reading).toEqual(["Old"]);
+    expect(await chat.storageKeys("chat:unsubmitted:")).toEqual([]);
   });
 
   it("applies a cut-off send the Workshop names before any session asks about it", async () => {
