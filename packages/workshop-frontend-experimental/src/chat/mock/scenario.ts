@@ -331,6 +331,11 @@ export type Scenario = {
    * id; or how to make them, for a file that takes a moment to build, such as an Office package.
    */
   files?: Record<string, Uint8Array | (() => Promise<Uint8Array>)>
+  /**
+   * The files of the workspace its replies pinned (`AiChatMessage.embeds`), as the blobs they
+   * were then, by OID: what a reply's links, images and views read.
+   */
+  blobs?: Record<string, Uint8Array>
   /** The worktrees the chat's agent has made, by the id its `createWorktree` call recorded. */
   worktrees?: Record<number, MockWorktree>
   /**

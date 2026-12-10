@@ -354,6 +354,19 @@ theme's tokens, as tall as it draws, its module scripts run once written in full
 reply is drafted its views are only named (`InlineViewDraft`); a block the agent never closed is
 shown as code. The `live-view` scenario plays one.
 
+A view reads the files its reply pinned, and no others, through its host
+(`InlineViewHost.readFile`, which `MessageFiles.read` answers from `AiChatMessage.embeds` alone):
+a data file whole, with `embeds.json(url)` or `embeds.text(url)`, and an `<img>` whose `src` is a
+`worktree://` URL, which the frame's bootstrap reads and shows from an object URL of its own, typed
+as an SVG where its first bytes say it is one (`files/svgImage.ts`' `startsAsSvg`, which the
+bootstrap carries as text, so it stands on its own). A read that is refused rejects in the view's
+code; an image that could not be read is said under the view, and read again once the reply's
+files are given anew, as after a reconnect (`retryImages`). What a view's code sees (`agent`,
+`embeds`, those images) is the agent's contract, told to it in workshop-backend's `agent.ts`
+("Live views in your answers") and kept as workshop-frontend's `uiBlockFrame` has it, as a view is
+written once for both apps: change it in neither alone. `InlineView.browser.test.tsx` runs it in a
+real frame, and the `data-view` scenario plays a view drawn from a data file.
+
 Points in the conversation that nobody said are lines across it (`FeedDivider`): what people did
 to the changes, and a compaction. A compaction asked for with `/compact` is announced under the
 command; one that ran on its own, at the cut. Another model taking over is not one: each message's

@@ -1,6 +1,6 @@
 import type { ActionLogEntry, BlueprintOutput } from '@gadgets/workshop-shared/api'
 import { EXAMPLE_AGENT_SPAWNERS, EXAMPLE_GADGETS } from '@/automations/exampleAgents'
-import { PLANS_ANSWER } from './liveViews'
+import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID } from './liveViews'
 import { agentRuns, team } from './teamScenario'
 import { BUDGET_XLSX, Q2_REVIEW_PDF, Q3_PLAN_DOCX, ROADMAP_PPTX } from './officeFiles'
 import {
@@ -73,6 +73,31 @@ const liveView: Scenario = {
   script: [
     ...turn(say(agent({ reasoning: 'Three plans. Show them side by side so the choice is one click.', text: PLANS_ANSWER }))),
     ...when('onSend', turn(say(agent({ text: 'Done. The workspace is on **Team** now, with room for 25 people.' })))),
+  ],
+}
+
+const spendingRun = call(
+  'executeCode',
+  { code: 'const months = await env.EXPENSES.rpc.monthlyTotals()\nconst total = months.reduce((sum, [, amount]) => sum + amount, 0)\nawait env.OUTPUTS.writeBytes("spending.json", new TextEncoder().encode(JSON.stringify({ total, months })))\n' },
+  { output: '' },
+)
+
+const dataView: Scenario = {
+  id: 'data-view',
+  title: 'Spending this year',
+  description:
+    'An answer whose live view reads a data file. The agent works the figures out with code and writes them to a ' +
+    'file; its reply pins the file, and the view in it reads it (embeds.json) rather than having the figures ' +
+    'written into it. The reply also links the file, to download. Choose a month in the view, then Send.',
+  blobs: { [SPENDING_OID]: SPENDING_JSON },
+  history: history([user('How has our spending changed this year?')]),
+  script: [
+    ...turn(
+      streamTool(spendingRun),
+      { message: agent({ reasoning: 'Six months of totals: write them to a file and draw them from it.', toolCalls: [spendingRun] }), delay: 300 },
+      say(agent({ text: SPENDING_ANSWER, embeds: { [SPENDING_FILE]: SPENDING_OID } })),
+    ),
+    ...when('onSend', turn(say(agent({ text: 'Most of June went on the new region: $9,400 of compute and $3,100 of egress.' })))),
   ],
 }
 
@@ -803,6 +828,7 @@ const agents: Scenario = {
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
+  dataView,
   toolRun,
   approval,
   restrictedApproval,

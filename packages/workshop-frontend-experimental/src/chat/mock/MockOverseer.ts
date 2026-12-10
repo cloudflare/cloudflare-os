@@ -221,6 +221,7 @@ export class MockOverseer {
     // A copy, since files sent in the chat join them, and a restart begins from the scenario again.
     this.#files = { ...scenario.files }
     this.#worktrees = scenario.worktrees ?? {}
+    for (const [oid, content] of Object.entries(scenario.blobs ?? {})) this.#blobs.set(oid, content)
     this.#agents = scenario.agents ?? { spawners: [], gadgets: [], runs: [] }
     // The gadgets bound to them are listed from the start.
     for (const { id, title } of this.#agents.gadgets) this.#gadgets.set(id, new MockGadget(title, () => this.#backUp()))

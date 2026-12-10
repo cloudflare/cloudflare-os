@@ -170,6 +170,16 @@ describe('scenarios', () => {
     expect(of(rows(), 'error').map(({ recovery }) => recovery)).toEqual([undefined, undefined, 'continue'])
   })
 
+  it('data-view: the view’s reply pins the data file, which is read as pinned, and no other is', async () => {
+    const { session, rows } = await watch(scenario('data-view'), () => [])
+
+    const [answer] = of(rows(), 'assistant').filter(({ parts }) => parts.some(({ type }) => type === 'view'))
+    const files = session.messageFiles(answer.id)!
+    const { stream } = await files.read('worktree://OUTPUTS/spending.json')
+    expect(await new Response(stream).json()).toMatchObject({ total: 85_300, months: expect.arrayContaining([['Jun', 20_800]]) })
+    await expect(files.read('worktree://OUTPUTS/budget.json')).rejects.toThrow('File unavailable: worktree://OUTPUTS/budget.json')
+  })
+
   it('storage-full: the turn the full workspace refuses ends on an error with no Retry, only the way on elsewhere', async () => {
     const { rows } = await watch(scenario('storage-full'), () => [])
 

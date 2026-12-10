@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
-import { AssistantMessage } from '@/blocks/AssistantMessage'
+import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { messageInfo, thinkingOf } from '@/blocks/messageInfo'
 import type { ToolStepEntry } from '@/blocks/ToolStep'
 import { UserMessage } from '@/blocks/UserMessage'
 import { answerParts } from '@/chat/answerParts'
-import { PLANS_ANSWER } from '@/chat/mock/liveViews'
+import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID, UNPINNED_ANSWER } from '@/chat/mock/liveViews'
 import { BUDGET_XLSX, Q3_PLAN_DOCX, ROADMAP_PPTX } from '@/chat/mock/officeFiles'
 import { useOpen, useReport } from './previewState'
 import { Section } from './Section'
@@ -22,6 +22,17 @@ const THROWS = 'It tried to count:\n\n<inline-html>\n<title>Tally</title>\n<p>Co
 const EMPTY = 'Here it is:\n\n<inline-html>\n<title>Nothing</title>\n</inline-html>'
 const UNCLOSED = 'A chart:\n\n<inline-html>\n<title>Weeks</title>\n<svg viewBox="0 0 10 10">'
 const FILES_ANSWER = 'The [results](worktree://out/q3%20results.csv) are ready, with a chart:\n\n![Weekly tickets](worktree://out/chart.svg)\n\nThe [old export](worktree://out/gone.csv) and ![its chart](worktree://out/gone.png) were removed before I could keep them.'
+
+// What a reply that pinned the spending figures can read: that file, and no other.
+const SPENDING_FILES: MessageFiles = {
+  has: (source) => source === SPENDING_FILE,
+  onDownload: async () => {},
+  loadImage: async () => undefined,
+  read: async (source) => {
+    if (source !== SPENDING_FILE) throw new Error(`File unavailable: ${source}`)
+    return { oid: SPENDING_OID, stream: new Blob([SPENDING_JSON as BlobPart]).stream() }
+  },
+}
 
 const TRACE: ToolStepEntry[] = [
   { type: 'call', key: 'info-read', icon: 'file', label: 'Read src/chart.tsx', reasoning: 'The window is probably a constant.', sections: [] },
@@ -140,8 +151,25 @@ export const MessageBlocksPreview = () => {
               has: (source) => source !== 'worktree://out/gone.csv' && source !== 'worktree://out/gone.png',
               onDownload: async (source) => say(`download ${source}`),
               loadImage: async () => ({ content: picture, type: 'image/svg+xml' }),
+              read: async (source) => {
+                throw new Error(`File unavailable: ${source}`)
+              },
             }}
           />
+        </Column>
+      </Section>
+      <Section title="AssistantMessage with a view that reads its reply’s files (a view drawn from a data file the reply pinned, read with embeds.json, which the reply also links; one that asks for a file the reply did not pin, which says so under it)">
+        <Column>
+          <AssistantMessage
+            text={SPENDING_ANSWER}
+            parts={answerParts(SPENDING_ANSWER)}
+            files={{ ...SPENDING_FILES, onDownload: async (source) => say(`download ${source}`) }}
+            onSendSuggestion={async (message) => {
+              say(`send: ${message}`)
+              return true
+            }}
+          />
+          <AssistantMessage text={UNPINNED_ANSWER} parts={answerParts(UNPINNED_ANSWER)} files={SPENDING_FILES} />
         </Column>
       </Section>
       <p role="status" className="text-sm text-kumo-subtle">{report}</p>
