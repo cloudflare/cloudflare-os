@@ -268,6 +268,28 @@ describe('DraftUploads', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('carries no more than a message takes into a workspace that has room for one the last had not', async () => {
+    const { calls, uploads, enter } = crowded({ full: ['scan.pdf'] })
+    const scan = file('scan.pdf')
+    const rest = ['a', 'b', 'c', 'd', 'e'].map((name) => file(name))
+    enter('full')
+    // One there is no room for does not count, so five more are taken.
+    uploads.add([scan, ...rest])
+    await settled()
+    expect(calls).toHaveLength(5)
+    enter('roomy')
+    await settled()
+    // In the draft's order: the first five go up, and the sixth is one too many.
+    const states = [scan, ...rest].map((each) => uploads.getSnapshot().get(each))
+    expect(states.slice(0, 5).map((state) => state?.status)).toEqual(['uploading', 'uploading', 'uploading', 'uploading', 'uploading'])
+    expect(states[5]).toEqual({ status: 'failed', message: 'A message can carry up to 5 files.', final: true })
+    expect(calls.filter(({ workspaceId }) => workspaceId === 'roomy')).toHaveLength(5)
+    // Taking one off makes room for it.
+    uploads.remove([scan])
+    await settled()
+    expect(uploads.getSnapshot().get(rest[4])).toMatchObject({ status: 'uploading' })
+  })
+
   it('calls off everything when the draft’s page goes', async () => {
     const { calls, uploads } = workspaces()
     uploads.into('w')

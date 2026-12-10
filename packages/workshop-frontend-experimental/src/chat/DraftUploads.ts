@@ -105,12 +105,21 @@ export class DraftUploads {
   into(workspaceId: string | undefined) {
     if (workspaceId === this.#workspaceId) return
     this.#workspaceId = workspaceId
+    // Counted again in the draft's order: one the last workspace had no room for did not count
+    // against how many a message carries, and may have room here.
+    let carried = 0
     for (const [file, entry] of this.#entries) {
-      // What no message could carry stays turned away; one the last workspace had no room for is asked about again.
-      if (entry.state.status === 'failed' && entry.state.final && !entry.noRoom) continue
+      // What is too large for any message stays turned away.
+      if (entry.state.status === 'failed' && entry.state.final && !entry.noRoom && !entry.over) continue
       entry.abort?.abort()
+      if (carried >= MAX_ATTACHMENTS) {
+        this.#entries.set(file, { state: { status: 'failed', message: TOO_MANY_FILES, final: true }, over: true })
+        continue
+      }
       // This one may have the room the last had not, or not have it.
-      this.#entries.set(file, this.#admitted(file))
+      const next = this.#admitted(file)
+      this.#entries.set(file, next)
+      if (!next.noRoom) carried += 1
     }
     this.#startWaiting()
   }
