@@ -465,6 +465,17 @@ describe("PPTX rendering", () => {
     expect(new Set(shapes.map(shape => shape.id)).size).toBe(shapes.length);
   });
 
+  it("uses an adapter's plain font family name for text runs and Arial for anything else", async () => {
+    const deck = oneSlide([
+      block("title", {text: "Brand", fontFamily: "Archivo Black"}, {x: 0, y: 0, w: 400, h: 60}),
+      block("text", {text: "Body", fontFamily: 'Platypi"/><a:x'}, {x: 0, y: 80, w: 400, h: 60}),
+    ]);
+    const xml = partText(await readZip(deckToPptx(deck)), "ppt/slides/slide1.xml");
+    expect(shapeByName(xml, "Block 1 title")).toContain('<a:latin typeface="Archivo Black"/>');
+    expect(shapeByName(xml, "Block 2 text")).toContain('<a:latin typeface="Arial"/>');
+    expect(xml).not.toContain("Platypi");
+  });
+
   it("keeps intrinsic labels on one line without changing authored positions", async () => {
     const zip = await readZip(deckToPptx(oneSlide([
       block("sectionLabel", {text: "A LONG SECTION LABEL"}, {x: 36, y: 35}),
