@@ -194,9 +194,14 @@ function calendarHarness(
         })));
       return hook.calendarVerifyObserverAccess(facetName, id, props, withAccounts, subresources);
     },
-    /** Reconnects the account holding `token` to hold `newToken` instead. */
-    reconnect: async (token: string, newToken: string) => {
-      const accountId = testEnv.UserAccount.idFromString(await connectAccount(`${name}-${token}`, token));
+    /** The name the binding's own account is connected under. */
+    ownerAccount: name,
+    /**
+     * Reconnects the account holding `token`, the observer's of that name unless `account` names
+     * another, to hold `newToken` instead.
+     */
+    reconnect: async (token: string, newToken: string, account = `${name}-${token}`) => {
+      const accountId = testEnv.UserAccount.idFromString(await connectAccount(account, token));
       await runInDurableObject(testEnv.UserAccount.get(accountId),
         async (instance: UserAccount, state: DurableObjectState) => {
           const stageId = stageCredentials(state.storage.kv, {
@@ -481,6 +486,36 @@ describe("Google Calendar verifyObserverAccess", () => {
       .resolves.toEqual({allowedObserverIds: ["reader"]});
     // Asked of the connected account, once for everyone and both checks.
     expect(calendar.backend.eventLookups).toEqual([{token: "owner", eventId: "retro"}]);
+  });
+
+  it("looks up no event a listing just showed shared, verifying that listing for a reader", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    using session = await calendar.session();
+
+    await session.listEvents({timeMin, timeMax});
+    const [listing] = await calendar.observations();
+
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
+  it("reuses no listing answer fetched with a bearer from credentials since replaced", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.other = "owner";
+    using session = await calendar.session();
+    // The gatekeeper keeps this bearer through the reconnect, so the listing is still fetched with it.
+    await session.getCalendar();
+    await calendar.reconnect("owner", "other", calendar.ownerAccount);
+
+    await session.listEvents({timeMin, timeMax});
+    const [, listing] = await calendar.observations();
+
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    expect(calendar.backend.eventLookups.map(({token}) => token)).toEqual(["other", "other"]);
   });
 
   it("looks up no event for observers who see private details anyway", async () => {

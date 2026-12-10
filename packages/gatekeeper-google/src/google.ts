@@ -592,6 +592,11 @@ type StagedGoogleCredentials = {
 const SUBRESOURCE_ACCESS_ALLOWED_TTL_MS = 15 * 60_000;
 const SUBRESOURCE_ACCESS_DENIED_TTL_MS = 15_000;
 
+/** How long an answer about access to a subresource is reused, as it allowed or denied it. */
+function subresourceAccessTtl(allowed: boolean): number {
+  return allowed ? SUBRESOURCE_ACCESS_ALLOWED_TTL_MS : SUBRESOURCE_ACCESS_DENIED_TTL_MS;
+}
+
 /** A subresource whose access a UserAccount checks for itself (see parseAccountSubresource). */
 type AccountSubresource =
   | { kind: "calendar" | "events" | "owner"; calendarId: string }
@@ -873,8 +878,7 @@ export class UserAccount extends DurableObject<Env> {
       } else nativeFiles.set(subresource, resource);
     }
     let api = new GoogleCalendarApi(getToken);
-    let ttl = (allowed: boolean) =>
-        allowed ? SUBRESOURCE_ACCESS_ALLOWED_TTL_MS : SUBRESOURCE_ACCESS_DENIED_TTL_MS;
+    let ttl = subresourceAccessTtl;
     let access = new Map<string, boolean>();
     // Each Google request is cached on its own, so a later failure keeps what earlier ones learned,
     // and the free/busy queries carry only the calendars without a recent answer. One request at a
@@ -963,6 +967,30 @@ export class UserAccount extends DurableObject<Env> {
       ownerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }
     return subresources.map(subresource => access.get(subresource)!);
+  }
+
+  /**
+   * Records that this account was just shown each event as shared with every reader, by a listing
+   * fetched with `token` alone, so verifying that listing can reuse its answers. Recorded only if
+   * `token` is still this account's current one: a gatekeeper can hold a bearer from credentials
+   * since replaced, perhaps another account's. Takes event IDs only, since any other answer
+   * recorded true would admit observers it never checked.
+   */
+  async recordSharedEvents(subresources: string[], token: string): Promise<void> {
+    if (subresources.some(subresource => parseAccountSubresource(subresource).kind !== "event")) {
+      throw new Error("Only Calendar event subresources can be recorded as shared.");
+    }
+    if (this.ctx.storage.kv.get<GoogleAccessToken>("accessToken")?.token !== token) return;
+    // Only a warmup: an event some check is already looking up joins that lookup, whose failure
+    // must not fail the listing, which verification will answer for itself.
+    try {
+      await this.#access.cachedMany(subresources, subresourceAccessTtl, async missing => missing.map(() => true));
+    } catch (error) {
+      logger.warn("could not record a Calendar listing's shared events", {
+        event: "google.calendar.shared_events.record_failed",
+        error,
+      });
+    }
   }
 
   /**
@@ -2068,14 +2096,16 @@ export class GoogleCalendarGatekeeperImpl
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
       : Promise<GoogleCalendarSession> {
-    let api = new GoogleCalendarApi(opts => this.#getAccessToken(opts));
     let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
+    let account = this.ctx.exports.UserAccount.get(
+        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
     return new GoogleCalendarSessionImpl(
-      api,
+      opts => this.#getAccessToken(opts),
       this.ctx.props.calendarId,
       this.ctx.props.availabilityMode,
       approvalQueue.dup(),
       pendingActions,
+      (subresources, token) => account.recordSharedEvents(subresources, token),
     );
   }
 
@@ -2200,9 +2230,8 @@ export class GoogleCalendarGatekeeperImpl
   // Workshop checks through verifyObserverAccess(): the bound calendar for its metadata and events,
   // and the free/busy of each calendar an availability check read. Metadata reports `events`,
   // needing a reader's role or better, since every events listing shows it to readers too.
-  // Events report what every reader is sure to see of them (see eventsReadSubresources), and a
-  // listing a pending action changes the `calendar`, needing a writer or owner role, since what
-  // the action holds may have come from private details.
+  // Events report what every reader is sure to see of them (see eventsReadSubresources), as Google
+  // returned them: what pending actions add or change is their callers' own input and reports nothing.
   // Free/busy needs only Google answering for the calendar.
   //
   // addObserver() covers what no read reports: describe() put the calendar's name and ID in the
@@ -2306,25 +2335,30 @@ export class GoogleCalendarGatekeeperImpl
 }
 
 class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSession {
+  #getToken: AccessTokenProvider;
   #api: GoogleCalendarApi;
   #calendarId: string;
   #availabilityMode: CalendarAvailabilityMode;
   #approvalQueue: RpcStub<ApprovalQueue>;
   #pendingActions: PendingActionStore<GoogleCalendarAction>;
+  #recordSharedEvents: (subresources: string[], token: string) => Promise<void>;
 
   constructor(
-    api: GoogleCalendarApi,
+    getToken: AccessTokenProvider,
     calendarId: string,
     availabilityMode: CalendarAvailabilityMode,
     approvalQueue: RpcStub<ApprovalQueue>,
     pendingActions: PendingActionStore<GoogleCalendarAction>,
+    recordSharedEvents: (subresources: string[], token: string) => Promise<void>,
   ) {
     super();
-    this.#api = api;
+    this.#getToken = getToken;
+    this.#api = new GoogleCalendarApi(getToken);
     this.#calendarId = calendarId;
     this.#availabilityMode = availabilityMode;
     this.#approvalQueue = approvalQueue;
     this.#pendingActions = pendingActions;
+    this.#recordSharedEvents = recordSharedEvents;
   }
 
   // Every read authorizes through here, which makes `subresources` required: each read must name
@@ -2350,8 +2384,23 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
 
   async listEvents(opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
     validateCalendarTimeWindow(opts.timeMin, opts.timeMax, 366);
-    let {events: listed, sharing} = await this.#api.listEvents(this.#calendarId, opts);
+    // The bearers it was fetched with, so its answers are recorded only for the credentials that
+    // gave them.
+    let tokens = new Set<string>();
+    let api = new GoogleCalendarApi(async request => {
+      let token = await this.#getToken(request);
+      tokens.add(token);
+      return token;
+    });
+    let {events: listed, sharing} = await api.listEvents(this.#calendarId, opts);
     let events = applyPendingCalendarActions(listed, this.#pendingActions.list(), opts);
+    // Even an empty window reveals something about the calendar, so every listing reports it. What
+    // pending actions add or change is their callers' own input, which reports nothing.
+    let subresources = eventsReadSubresources(this.#calendarId, sharing);
+    // A listing leaves cancelled events out, so each event it shows shared is just what verifying it
+    // would ask the connected account, and one bearer answered for them all.
+    let shared = subresources.filter(subresource => parseAccountSubresource(subresource).kind === "event");
+    if (shared.length > 0 && tokens.size === 1) await this.#recordSharedEvents(shared, [...tokens][0]);
 
     await this.#authorizeObservation({
       title: "List Google Calendar events",
@@ -2359,9 +2408,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
           `List ${events.length} event(s) on calendar ${this.#calendarId} from ` +
           `${opts.timeMin.toISOString()} to ${opts.timeMax.toISOString()}.` +
           (opts.includeDescriptions ? " Event descriptions are included." : ""),
-      // Even an empty window reveals something about the calendar, so every listing reports it. What
-      // pending actions add or change is their callers' own input, which reports nothing.
-      subresources: eventsReadSubresources(this.#calendarId, sharing),
+      subresources,
     });
 
     return events;

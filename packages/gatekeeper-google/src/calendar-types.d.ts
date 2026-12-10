@@ -196,7 +196,8 @@ export interface GoogleCalendarSession {
 
   /**
    * Create a new event on the selected calendar. Throws if the connected account can only read the
-   * calendar.
+   * calendar; `getCalendar().accessRole` says beforehand (`writerWithoutPrivateAccess`, `writer`
+   * and `owner` can write).
    *
    * The event appears in subsequent `listEvents()` calls immediately with a temporary ID. Until it
    * has been committed to Google Calendar it has no real Google event ID, so it cannot yet be
@@ -206,7 +207,8 @@ export interface GoogleCalendarSession {
 
   /**
    * Update an existing event on the selected calendar. Throws if the connected account can only
-   * read the calendar.
+   * read the calendar; `getCalendar().accessRole` says beforehand (`writerWithoutPrivateAccess`,
+   * `writer` and `owner` can write).
    *
    * Pass only the fields you want to change. To reschedule an event, set `start` and `end`. To
    * edit the agenda, set `description`. The change appears in subsequent `listEvents()` calls

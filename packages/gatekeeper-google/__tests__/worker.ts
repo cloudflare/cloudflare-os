@@ -100,6 +100,9 @@ export class UserAccount extends DurableObject<Env> {
   setGranted(patterns: string[]): void {
     this.ctx.storage.kv.put("granted", patterns);
   }
+
+  /** Takes what a Calendar read saw shared, which only the real account caches for its checks. */
+  async recordSharedEvents(_subresources: string[], _token: string): Promise<void> {}
 }
 
 type GatekeeperProps = { userObjectId: string; documentId: string };
