@@ -1,11 +1,14 @@
 import {
-  COMPACTION_TRIGGER_RATIO, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage,
-  type AiModelConfig, type AiToolCall, type ChatGadgetPinRecord,
+  COMPACTION_TRIGGER_RATIO, isTextLikeAttachmentMimeType, SUGGESTED_MODELS,
+  WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage, type AiModelConfig, type AiToolCall,
+  type ChatAttachmentRef, type ChatGadgetPinRecord,
 } from "@gadgets/workshop-shared/api";
 import {composeEpochChanges, type CodeChange} from "@gadgets/workshop-shared/code-change";
 import type {Api, Message, Model} from "@earendil-works/pi-ai";
 import type {ChatBindingEntry, CompactionCheckpoint} from "./storage-schema/overseer-storage";
 import {zeroUsage} from "./ai-invoke";
+import {PDF_MIME_TYPE} from "./chat-attachment-pdf";
+import {isAllowedChatAttachmentImageMimeType} from "./chat-attachment-validation";
 
 // Context compaction keeps long chats within the model's limit. It summarizes the messages before a
 // boundary and stores their replay state in a checkpoint. Canonical history keeps every message, so
@@ -441,22 +444,52 @@ export function messageTextWithCapsules(
 }
 
 /**
+ * What an attachment's note calls it. A `file` is one the model is not shown as an image, a PDF
+ * or text, so its note gives its type.
+ */
+export type AttachmentKind = "image" | "PDF file" | "text file" | "file";
+
+/**
+ * The note a message carries for an attachment: what it is, its name and, once it is a file of
+ * the chat's scratch worktree, whose env name is `scratch`, where the agent can read it. `detail`
+ * is what replay adds about its contents.
+ */
+export function attachmentNote(kind: AttachmentKind, attachment: ChatAttachmentRef,
+                               scratch: string | undefined, detail = ""): string {
+  let name = attachment.name ? ` (${attachment.name})` : "";
+  let type = kind === "file" ? ` (${attachment.mimeType})` : "";
+  let place = attachment.workspacePath && scratch !== undefined
+      ? `; workspace file env.${scratch}/${attachment.workspacePath}` : "";
+  return `[Attached ${kind}${name}${type}${place}${detail}]`;
+}
+
+// What the note of an attachment of this type calls it where the model is shown it. Replay
+// also looks at the model and at the bytes, which a file kept of the chat cannot.
+function attachmentKind(mimeType: string): AttachmentKind {
+  return isAllowedChatAttachmentImageMimeType(mimeType) ? "image"
+      : mimeType === PDF_MIME_TYPE ? "PDF file"
+      : isTextLikeAttachmentMimeType(mimeType) ? "text file" : "file";
+}
+
+/**
  * The text of the file a compaction keeps of the messages it summarizes, or undefined if they
  * hold nothing that was said. Each record below `compactedTo` that does is one element, in
  * order: `<message from="user">` (or `gadget`, or `assistant`) for a message, an agent step's
  * tool calls inside it as `<tool>` elements, and `<callback method="...">` for a call delivered
  * to the agent. A message's pasted resources are the links replay shows the model (see
  * messageTextWithCapsules), and it ends with the block `focusBlock` gives for what its sender
- * was focused on. An attachment is one line that names it and never its contents, which replay
- * can show the model: these files outlive their chat. Every other record is left out: code
- * changes, and reverts, merges and a person's own edits, so the file does not say which steps
- * still stand. It holds no text that writeFile or editFile wrote. The code executeCode ran is
- * kept, as is each stored result, and either can hold a file's text.
+ * was focused on. An attachment is the note replay gives it (see attachmentNote), which says
+ * where in the chat's scratch worktree, named `scratch` in its env, the agent can read the file
+ * again. Its contents, which replay can show the model, are left out: these files outlive their
+ * chat. Every other record is left out: code changes, and reverts, merges and a person's own
+ * edits, so the file does not say which steps still stand. It holds no text that writeFile or
+ * editFile wrote. The code executeCode ran is kept, as is each stored result, and either can
+ * hold a file's text.
  */
 export function renderEarlierMessages(
     messages: AiChatMessage[], compactedTo: number,
-    focusBlock: (focus: Extract<AiChatMessage, {type: "message"}>["focus"]) => string)
-    : string | undefined {
+    focusBlock: (focus: Extract<AiChatMessage, {type: "message"}>["focus"]) => string,
+    scratch: string | undefined): string | undefined {
   let records: string[] = [];
   for (let message of messages) {
     if (message.sequence >= compactedTo) continue;
@@ -464,7 +497,7 @@ export function renderEarlierMessages(
       let said = [
         messageTextWithCapsules(message),
         ...(message.attachments ?? []).map(attachment =>
-            `[Attached file: ${attachment.workspacePath ?? attachment.name ?? attachment.mimeType}]`),
+            attachmentNote(attachmentKind(attachment.mimeType), attachment, scratch)),
         focusBlock(message.focus).trim(),
       ].filter(part => part !== "").join("\n\n");
       let body = [

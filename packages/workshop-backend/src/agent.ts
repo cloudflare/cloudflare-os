@@ -40,10 +40,11 @@ import type {
   StoredChatMessage, StoredToolCall,
 } from "./storage-schema/overseer-storage";
 import {
-  buildCompactionState, buildSummaryPrompt, chatChangeStatuses, COMPACTION_SYSTEM_PROMPT,
-  EARLIER_MESSAGES_BINDING_NAME, earlierMessagesFileName, estimateProjectionTokens,
-  findCompactionBoundary, findProtectedFromSequence, foldProposedChanges, getModelTokenLimits,
-  isCompactionTurn, messageTextWithCapsules, renderEarlierMessages, shouldCompactChat,
+  attachmentNote, buildCompactionState, buildSummaryPrompt, chatChangeStatuses,
+  COMPACTION_SYSTEM_PROMPT, EARLIER_MESSAGES_BINDING_NAME, earlierMessagesFileName,
+  estimateProjectionTokens, findCompactionBoundary, findProtectedFromSequence,
+  foldProposedChanges, getModelTokenLimits, isCompactionTurn, messageTextWithCapsules,
+  renderEarlierMessages, shouldCompactChat, type AttachmentKind,
   type CompactionProjectionMessage,
 } from "./agent-compaction";
 import {
@@ -2467,6 +2468,8 @@ async function runAgentPass(
   }
   // Read after prepareChatBindings, which seeds (and persists) the context on first use.
   let agentContext = hooks.getChatAgentContext(chatId);
+  // The env name of the chat's scratch worktree, where its attachments are files, if it has one.
+  let scratchName = agentContext.scratch?.bindingName;
 
   // Refuses a file-tool write the chat may not make: a spawned agent runs with no user present to
   // review changes, so it may modify only worktrees, never a gadget's code.
@@ -2642,36 +2645,32 @@ async function runAgentPass(
               if (content) parts.push({type: "text", text: content});
               let attachmentParts = await Promise.all(msg.attachments.map(
                   async (attachment): Promise<(TextContent | ImageContent)[]> => {
-                let filename = attachment.name ? ` (${attachment.name})` : "";
-                let workspaceLocation = attachment.workspacePath && agentContext.scratch
-                    ? `; workspace file env.${agentContext.scratch.bindingName}/` +
-                      attachment.workspacePath
-                    : "";
                 let textLike = isTextLikeAttachmentMimeType(attachment.mimeType);
                 let isPdf = attachment.mimeType === PDF_MIME_TYPE;
+                // What the message says the attachment is and where it is (see attachmentNote),
+                // and in `detail` what became of its contents.
+                let note = (kind: AttachmentKind, detail = ""): TextContent => ({
+                  type: "text",
+                  text: `\n\n${attachmentNote(kind, attachment, scratchName, detail)}`,
+                });
                 // Inlined, text this long would be resent on every turn, and could alone exceed
                 // the model's window, which compaction cannot fix.
-                let tooLargeText = (): TextContent[] => [{
-                  type: "text",
-                  text: `\n\n[Attached text file${filename}${workspaceLocation}; ${attachment.size} ` +
-                      "bytes, too large to inline. " + (workspaceLocation
-                          ? "Use readFile with startLine and lineCount, or grep, to read the " +
-                            "workspace file.]"
-                          : "It is not in the workspace yet, so its contents are unavailable.]"),
-                }];
+                let tooLargeText = (): TextContent[] => [note("text file",
+                    `; ${attachment.size} bytes, too large to inline. ` +
+                    (attachment.workspacePath && scratchName !== undefined
+                        ? "Use readFile with startLine and lineCount, or grep, to read the " +
+                          "workspace file."
+                        : "It is not in the workspace yet, so its contents are unavailable."))];
                 // Model input support does not restrict workspace files. Never decode binary
                 // uploads lossily or send unsupported formats to a provider as image parts.
-                let binary = (): TextContent[] => [{
-                  type: "text",
-                  text: `\n\n[Attached file${filename} (${attachment.mimeType})${workspaceLocation}; ` +
-                      `binary contents are not inlined. Use byte-aware tools to inspect the workspace file.]`,
-                }];
-                let notShown = (reason: string): TextContent => ({type: "text", text:
-                    `\n\n[Attached ${isPdf ? "PDF file" : "image"}${filename}${workspaceLocation}; ` +
-                    `${attachment.size} bytes, not shown to you: ${reason}.]`});
+                let binary = (): TextContent[] => [note("file",
+                    "; binary contents are not inlined. Use byte-aware tools to inspect the " +
+                    "workspace file.")];
+                let notShown = (reason: string): TextContent => note(isPdf ? "PDF file" : "image",
+                    `; ${attachment.size} bytes, not shown to you: ${reason}.`);
                 const PAST_LIMITS = "past the limits on the images and PDFs one request can carry";
-                let inline = (label: string, data: string): (TextContent | ImageContent)[] =>
-                  [{type: "text", text: label}, {type: "image", data, mimeType: attachment.mimeType}];
+                let inline = (kind: AttachmentKind, data: string): (TextContent | ImageContent)[] =>
+                  [note(kind), {type: "image", data, mimeType: attachment.mimeType}];
                 // Read the bytes only of what may be inlined: an image or PDF chosen above, or text
                 // short enough, since text decodes to at least a character per four bytes.
                 if (unreadAttachmentIds.has(attachment.id)) {
@@ -2695,18 +2694,13 @@ async function runAgentPass(
                   logger.warn("chat attachment unavailable during replay", {
                     event: "chat.attachment.replay.unavailable", chatId, sequence: msg.sequence, error,
                   });
-                  return [{type: "text", text: `\n\n[Attached file${filename}${workspaceLocation}; ` +
-                    "original contents are currently unavailable.]"}];
+                  return [note("file", "; original contents are currently unavailable.")];
                 }
                 let text = decodeChatAttachmentText(attachment.mimeType, data);
                 if (canInlineChatAttachmentImage(attachment.mimeType, data)) {
-                  return inline(`\n\n[Attached image${filename}${workspaceLocation}]`, data.toBase64());
+                  return inline("image", data.toBase64());
                 } else if (text !== undefined && text.length <= MAX_TOOL_RESULT_CHARS) {
-                  return [{
-                    type: "text",
-                    text: `\n\n[Attached text file${filename}${workspaceLocation}]\n` +
-                        text,
-                  }];
+                  return [{type: "text", text: `${note("text file").text}\n${text}`}];
                 } else if (text !== undefined) {
                   return tooLargeText();
                 } else if (isPdf && modelApiSupportsPdfAttachments(handle.model.api)) {
@@ -2714,7 +2708,7 @@ async function runAgentPass(
                   // the model handle rewrites it into the provider's native document block just
                   // before the request goes out (see chat-attachment-pdf.ts). The text part
                   // carries the filename, which the disguised part cannot.
-                  return inline(`\n\n[Attached PDF file${filename}${workspaceLocation}]`, data.toBase64());
+                  return inline("PDF file", data.toBase64());
                 } else {
                   return binary();
                 }
@@ -4927,7 +4921,7 @@ async function runAgentPass(
         if (!chatBindings.has(EARLIER_MESSAGES_BINDING_NAME) &&
             !claimedNames.has(EARLIER_MESSAGES_BINDING_NAME)) {
           try {
-            let text = renderEarlierMessages(chatMessages, compactedTo, focusBlock);
+            let text = renderEarlierMessages(chatMessages, compactedTo, focusBlock, scratchName);
             if (text !== undefined) {
               earlierMessages = await hooks.commitEarlierMessages(text, earlierMessages, author);
             }

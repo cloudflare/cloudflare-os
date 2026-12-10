@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type {AiChatAuthorInfo, AiChatMessage, AiToolCall} from "@gadgets/workshop-shared/api";
 import type {OverseerDurableObject} from "../src/overseer";
+import type {UserDurableObject} from "../src/user";
 import {runAgent} from "../src/agent";
 import {EARLIER_MESSAGES_BINDING_NAME, renderEarlierMessages} from "../src/agent-compaction";
 import {chatKey} from "../src/storage-schema/overseer-storage";
@@ -14,6 +15,7 @@ import {chatKey} from "../src/storage-schema/overseer-storage";
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
   }
 }
 
@@ -154,6 +156,40 @@ describe("earlier messages", () => {
     let [, afterRead] = await turn(impl, calls(
         earlier("readFile", {filename: firstPath(toolResults(afterGrep)[0].text)})), done());
     expect(toolResults(afterRead).at(-1)?.text).toContain(read);
+  }));
+
+  // An attachment is a file of the chat's scratch worktree. Replay tells the model where, and
+  // shows it the contents of one it can read.
+  it("says of an attachment what replay said, and so where to read it again, without its contents",
+      () => runInDurableObject(env.TEST_OVERSEER.getByName(crypto.randomUUID()), async ({impl}) => {
+    // The header of a 10 by 10 PNG, which is all the Workshop reads of an image.
+    let png = new Uint8Array(33);
+    png.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 10, 0, 0, 0, 10]);
+    impl.storage.nextChatId.put(CHAT);
+    await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Compare these.", {
+      attachments: [
+        {oid: impl.gitCache.writeBlob(new TextEncoder().encode("The budget is 42.")).oid,
+         name: "notes.txt", mimeType: "text/plain"},
+        {oid: impl.gitCache.writeBlob(png).oid, name: "chart.png", mimeType: "image/png"},
+      ],
+    });
+    let [asked] = await turn(impl, fauxAssistantMessage(fauxText("Compared.")));
+    // Each attachment's note. The text file's is followed by its contents.
+    let notes = asked.flatMap(({content}) => typeof content === "string" ? [] : content)
+        .flatMap(part => part.type === "text" && part.text.startsWith("\n\n[Attached")
+            ? [part.text.trim().split("\n")[0]] : []);
+    expect(notes).toHaveLength(2);
+    expect(JSON.stringify(asked)).toContain("The budget is 42.");
+    await compact(impl, "Two files were compared.");
+
+    say(impl, USER, "Where is the chart?");
+    let [, afterGrep] = await turn(impl, calls(earlier("grep", {pattern: "Attached"})), done());
+    say(impl, USER, "Read it.");
+    let [, afterRead] = await turn(impl, calls(
+        earlier("readFile", {filename: firstPath(toolResults(afterGrep)[0].text)})), done());
+    let file = toolResults(afterRead).at(-1)?.text;
+    for (let note of notes) expect(file).toContain(note);
+    expect(file).not.toContain("The budget is 42.");
   }));
 
   // A search's query or its result, kept in a file, would be found by the next search for the
@@ -425,9 +461,9 @@ describe("the earlier messages file", () => {
      change: {7: [["name.txt", {set: "CHANGE-PAYLOAD"}]]}},
     record(3, USER, "After the boundary."),
   ];
-  // (No message here carries a focus.)
+  // (No message here carries a focus or an attachment.)
   let render = (messages: AiChatMessage[], compactedTo: number) =>
-      renderEarlierMessages(messages, compactedTo, () => "") ?? "";
+      renderEarlierMessages(messages, compactedTo, () => "", undefined) ?? "";
 
   it("keeps what was said, each tool call and its stored result, and no file a tool wrote", () => {
     let text = render(rows, 3);
@@ -445,7 +481,7 @@ describe("the earlier messages file", () => {
       expect(text).not.toContain(left);
     }
     // A span in which nothing was said keeps no file.
-    expect(renderEarlierMessages(rows, 0, () => "")).toBeUndefined();
+    expect(renderEarlierMessages(rows, 0, () => "", undefined)).toBeUndefined();
   });
 
   // As a refused call is stored: the arguments the model sent, of any shape.
