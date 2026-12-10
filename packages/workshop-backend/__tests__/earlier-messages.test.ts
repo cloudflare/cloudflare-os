@@ -27,7 +27,8 @@ const CHAT = 1;
 async function inChat(test: (impl: Impl) => Promise<void>): Promise<void> {
   await runInDurableObject(env.TEST_OVERSEER.getByName(crypto.randomUUID()), async instance => {
     let impl = instance.impl;
-    impl.storage.chatMeta.put({id: CHAT, title: "Chat", started: new Date(0), lastActive: new Date(0)});
+    impl.storage.chatMeta.put(
+        {id: CHAT, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0)});
     await test(impl);
   });
 }
@@ -166,13 +167,12 @@ describe("earlier messages", () => {
     let png = new Uint8Array(33);
     png.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 10, 0, 0, 0, 10]);
     impl.storage.nextChatId.put(CHAT);
-    await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Compare these.", {
-      attachments: [
-        {oid: impl.gitCache.writeBlob(new TextEncoder().encode("The budget is 42.")).oid,
-         name: "notes.txt", mimeType: "text/plain"},
-        {oid: impl.gitCache.writeBlob(png).oid, name: "chart.png", mimeType: "image/png"},
-      ],
-    });
+    await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Compare these.",
+        "auto", {attachments: [
+          {oid: impl.gitCache.writeBlob(new TextEncoder().encode("The budget is 42.")).oid,
+           name: "notes.txt", mimeType: "text/plain"},
+          {oid: impl.gitCache.writeBlob(png).oid, name: "chart.png", mimeType: "image/png"},
+        ]});
     let [asked] = await turn(impl, fauxAssistantMessage(fauxText("Compared.")));
     // Each attachment's note. The text file's is followed by its contents.
     let notes = asked.flatMap(({content}) => typeof content === "string" ? [] : content)
