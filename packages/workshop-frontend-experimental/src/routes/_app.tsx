@@ -441,7 +441,7 @@ const AppFrame = () => {
       keepStarredOrder(preferences, order)
       return setPinned(id, pinned)
     }),
-    onMuteWorkspace: (id, muted) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setWorkspaceMuted(id, muted)),
+    onMuteWorkspace: (id, mute) => attempt(mute === false ? 'unmute the workspace' : 'mute the workspace', () => setWorkspaceMuted(id, mute)),
     onMarkWorkspaceRead: unread === null ? undefined : (id) => attempt('mark the workspace read', () => unread.markWorkspaceRead(id)),
     onNewChat: (id) => {
       leaveSidebar()

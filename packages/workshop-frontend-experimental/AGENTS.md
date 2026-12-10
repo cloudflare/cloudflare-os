@@ -561,7 +561,14 @@ subscribed, so the account pushes it to the user's devices instead: this browser
 in the Notification settings (`notifications/browserPush.ts`, the old app's, sharing its service
 worker `public/sw.js` and its subscription). Its links are the old app's
 (`/workspace/<id>?chat=<n>`), which the workspace's route sends on to the chat. The workspace's
-mute and each chat's setting are the backend's to apply.
+mute and each chat's setting are the backend's to apply. A workspace is muted for a while or
+until it is turned back on (`blocks/muteDurations.ts` has the lengths a menu offers, the old
+app's; `muteFor` in `workspaces/workspaceMute.ts`, plain and tested, counts each from now, the
+end of the day being the viewer's next midnight): `useSetWorkspaceMuted()` takes one, or `false`
+to unmute. A mute that ends by itself is no longer one from then (`isWorkspaceMuted`), which the
+account does not say, so `WorkspacesProvider` draws what is beneath it again as the first of them
+ends (`nextMuteEnd`). The settings and search mute until turned back on, and the settings say
+when a mute ends by itself.
 
 The user's workspaces come from their account as they change (`WorkspacesProvider`, over
 `subscribeToWorkspaces()`, kept by `workspaces/WorkspacesFeed.ts`, plain and tested): renamed,
@@ -1323,8 +1330,8 @@ their new places with the highlight under them, new ones fading in (`useRowSlide
 measures rows where they are laid out, not where a slide has them). A row's menu
 opens by right-clicking it, or pressing and holding it on a touch screen (`ContextMenu`, one for the
 whole list, `SidebarMenus`): a chat's has Open in new tab, Go to workspace, pinning its workspace,
-muting the chat or the workspace (until unmuted), and Hide from sidebar; a pinned workspace's has Open in new
-tab, New chat here, Mark all as read, Unpin and Mute. A hidden chat is kept out on this device
+muting the chat (until unmuted) or the workspace (for a while, or until it is turned back on: Mute's menu has This chat, then the lengths under This workspace), and Hide from sidebar; a pinned workspace's has Open in new
+tab, New chat here, Mark all as read, Unpin and Mute workspace, a menu of the same lengths, which is Unmute workspace while it is muted. A hidden chat is kept out on this device
 (`prefs/sidebarHidden.ts`) until it waits on the viewer again after more happened in it, or something is said in it while it is open (`useGhostChats`), and goes at once, with nothing left
 in its place. A row keeps its hover while its menu is open (`data-menu-open`). On the rail each workspace is its icon, the pinned first and
 apart, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with

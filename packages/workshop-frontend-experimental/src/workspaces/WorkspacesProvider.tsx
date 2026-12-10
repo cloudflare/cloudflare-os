@@ -1,10 +1,15 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
+import type { MuteDuration } from '@/blocks/muteDurations'
 import type { WorkspaceRemoval } from '@/blocks/WorkspaceMoreMenu'
 import { useApi } from '@/rpc/ApiContext'
 import { WorkspacesFeed } from './WorkspacesFeed'
 import { WorkspacesContext } from './WorkspacesContext'
+import { muteFor, nextMuteEnd } from './workspaceMute'
 import { removeWorkspace } from './workspaceRemoval'
+
+// The longest a timer can be set for.
+const LONGEST_WAIT = 2 ** 31 - 1
 
 /**
  * Keeps the user's workspaces live for everything beneath it (`subscribeToWorkspaces()`): one
@@ -21,6 +26,17 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
     list.start({ subscribe: (listener) => api.subscribeToWorkspaces(listener) })
     return () => list.stop()
   }, [api, reconnecting, list])
+
+  // A mute that runs out by itself changes nothing in the list, so everything beneath is drawn
+  // again as the first of them ends, to say that the workspace is no longer muted.
+  const [muteChecks, setMuteChecks] = useState(0)
+  const muteEnd = state.status === 'ready' ? nextMuteEnd(state.workspaces) : undefined
+  useEffect(() => {
+    if (muteEnd === undefined) return
+    const timer = setTimeout(() => setMuteChecks((count) => count + 1), Math.min(muteEnd - Date.now(), LONGEST_WAIT))
+    return () => clearTimeout(timer)
+    // After each check, too: a timer cut short, or one that rang a moment early, is set again.
+  }, [muteEnd, muteChecks])
 
   // Shows `change` at once, and puts back what it replaced if `send` fails.
   const optimistic = async (id: string, change: Partial<WorkspaceMetadataWithTimestamps>, send: () => Promise<void>) => {
@@ -45,9 +61,11 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
         overseer[Symbol.dispose]()
       }
     })
-  const setMuted = (id: string, muted: boolean) =>
-    optimistic(id, { notificationMute: muted ? { indefinite: true } : undefined }, () =>
-      api.setWorkspaceNotificationMute(id, muted ? { indefinite: true } : null))
+  const setMuted = (id: string, duration: MuteDuration | false) => {
+    // Counted from now, once: what is shown at once is what the server is given.
+    const mute = duration === false ? undefined : muteFor(duration)
+    return optimistic(id, { notificationMute: mute }, () => api.setWorkspaceNotificationMute(id, mute ?? null))
+  }
   const remove = (id: string, removal: WorkspaceRemoval) => removeWorkspace(api, id, removal)
 
   return <WorkspacesContext value={{ state, setPinned, rename, setMuted, remove, update: list.live }}>{children}</WorkspacesContext>

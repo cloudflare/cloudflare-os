@@ -49,7 +49,8 @@ export const NotificationSettings = () => {
         loading={workspacesState.status === 'loading'}
         failure={workspacesState.status === 'failed' ? workspacesState.message : undefined}
         problem={problem}
-        onMute={(id) => void attempt('mute the workspace', () => setMuted(id, true))}
+        // From here a workspace is muted until it is unmuted; its menu in the sidebar mutes it for a while.
+        onMute={(id) => void attempt('mute the workspace', () => setMuted(id, 'indefinite'))}
         onUnmute={(id) => void attempt('unmute the workspace', () => setMuted(id, false))}
       />
     </>

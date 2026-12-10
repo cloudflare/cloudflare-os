@@ -445,9 +445,9 @@ const SidebarPage = () => {
       if (on) rest.splice(at, 0, id)
       return rest
     }),
-    onMuteWorkspace: (id, muted) => {
-      setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, workspaceMuted: muted } : chat)))
-      setSaid(muted ? `Muted ${id}.` : `Unmuted ${id}.`)
+    onMuteWorkspace: (id, mute) => {
+      setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, workspaceMuted: mute !== false } : chat)))
+      setSaid(mute === false ? `Unmuted ${id}.` : `Muted ${id} (${mute}).`)
     },
     onMarkWorkspaceRead: (id) => setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, unread: false } : chat))),
     onNewChat: (id) => setSaid(`A new chat in ${id}.`),
