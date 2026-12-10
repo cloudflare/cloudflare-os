@@ -2,6 +2,7 @@ import { documentLength, type BillowDocument, type ItemDefinition, type ItemNode
 import { isFormatIconName, type FormatIconName } from '@/components/FormatIcon'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
+import { withDictated } from './dictation'
 import { linksIn } from './draftLinks'
 
 /**
@@ -331,6 +332,16 @@ export const appendedText = (draft: DraftDocument, text: string): { range: Model
   const words = wordsOf(draft)
   if (words.trim() === '') return { range: { anchor: end - words.length, focus: end }, replacement: [text] }
   return { range: { anchor: end - (words.length - words.trimEnd().length), focus: end }, replacement: [`\n\n${text}`] }
+}
+
+/**
+ * What adding dictated words (`said`) to the end of the draft changes: they follow what is
+ * written, a space apart unless it ends in one, so that the draft reads on.
+ */
+export const dictatedText = (draft: DraftDocument, said: string): { range: ModelRange; replacement: DraftDocument } => {
+  const end = documentLength(draft)
+  const words = wordsOf(draft)
+  return { range: { anchor: end, focus: end }, replacement: [withDictated(words, said).slice(words.length)] }
 }
 
 /** How one pill reads where only text can be had: on the clipboard, and to a screen reader. */

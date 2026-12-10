@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Composer } from '@/blocks/Composer'
 import type { ComposerCommand } from '@/blocks/composerCommand'
 import { ComposerAttachmentTray } from '@/blocks/ComposerAttachmentTray'
+import { ComposerDictationButton } from '@/blocks/ComposerDictationButton'
+import { ComposerDictationLine } from '@/blocks/ComposerDictationLine'
+import { DICTATION_READY, type DictationState, type DictationStatus } from '@/blocks/dictation'
 import type { AttachmentUpload, ComposerAttachment, ComposerUploads } from '@/blocks/useComposerAttachments'
 import { Section } from './Section'
 
@@ -78,10 +81,93 @@ const COMMANDS: ComposerCommand[] = [
   { key: 'meeting-brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting: who is in it, and what was said last time.', kind: 'skill', source: 'Team skills' },
 ]
 
-/** What a draft is kept as between visits, and how its files go up as they are added. */
+const MICROPHONES: { status: DictationStatus; disabled?: boolean; says: string }[] = [
+  { status: 'idle', says: 'Ready' },
+  { status: 'starting', says: 'Starting, or fetching a language pack' },
+  { status: 'listening', says: 'Listening' },
+  { status: 'finishing', says: 'Stopped, the browser finishing' },
+  { status: 'idle', disabled: true, says: 'While a message is sent' },
+]
+
+// What dictation shows over the draft, in each of the ways it can.
+const SAID: { says: string; state: DictationState }[] = [
+  { says: 'Listening, nothing heard yet', state: { status: 'listening', final: '', interim: '' } },
+  { says: 'Settled words, then the latest guess', state: { status: 'listening', final: 'Book a room for the offsite', interim: ' on Tuesday after' } },
+  {
+    says: 'More than three lines, which scroll with the last said in view',
+    state: { status: 'listening', final: 'Book a room for the offsite on Tuesday afternoon, somewhere with a whiteboard and enough seats for twelve. Ask the team which hour suits them, and move the planning review if it is in the way. Then send round what was decided, with the room and the time,', interim: ' and a note about lunch' },
+  },
+  { says: 'Stopped by itself, with why, the settled words kept', state: { status: 'idle', final: 'Book a room for the offsite', interim: '', notice: { text: 'Voice typing was blocked. Check the microphone permission in your browser.', problem: true } } },
+  { says: 'A language pack is in', state: { status: 'idle', final: '', interim: '', notice: { text: DICTATION_READY, problem: false } } },
+]
+
+const HEARD = 'Book a room for the offsite on Tuesday afternoon.'.split(' ')
+
+/**
+ * A recognizer that hears one made-up sentence, a word at a time, so that dictation can be tried
+ * in any browser and nothing here is listened to. As a browser's own that works on the device.
+ */
+class MadeUpRecognition extends EventTarget {
+  declare processLocally: boolean
+  continuous = false
+  interimResults = false
+  lang = ''
+  #heard = 0
+  #timer: ReturnType<typeof setInterval> | undefined
+
+  // Everything heard so far: a guess while it listens, and settled once it has stopped.
+  #say(settled: boolean) {
+    const words = HEARD.slice(0, this.#heard)
+    const results = words.length === 0 ? [] : [{ isFinal: settled, 0: { transcript: words.join(' ') } }]
+    this.dispatchEvent(Object.assign(new Event('result'), { resultIndex: 0, results }))
+  }
+
+  start() {
+    setTimeout(() => this.dispatchEvent(new Event('start')), 300)
+    this.#timer = setInterval(() => {
+      if (this.#heard >= HEARD.length) return
+      this.#heard += 1
+      this.#say(false)
+    }, 450)
+  }
+
+  stop() {
+    clearInterval(this.#timer)
+    setTimeout(() => {
+      this.#say(true)
+      this.dispatchEvent(new Event('end'))
+    }, 600)
+  }
+
+  abort() {
+    clearInterval(this.#timer)
+  }
+}
+MadeUpRecognition.prototype.processLocally = false
+
+type Speaking = Window & { SpeechRecognition?: unknown }
+
+/** A composer that dictates with the made-up recognizer, which stands in for the browser's own while it is shown. */
+const DictatingComposer = ({ onSend }: { onSend: (text: string) => void }) => {
+  const [ready, setReady] = useState(false)
+  useLayoutEffect(() => {
+    const speaking = window as Speaking
+    const own = speaking.SpeechRecognition
+    speaking.SpeechRecognition = MadeUpRecognition
+    setReady(true)
+    return () => {
+      speaking.SpeechRecognition = own
+    }
+  }, [])
+  // Only once it is there, as a composer asks what the browser can do as it is first drawn.
+  return ready ? <Composer onSend={(text) => (onSend(text), true)} /> : null
+}
+
+/** What a draft is kept as between visits, how its files go up as they are added, and dictating into it. */
 export const ComposerDraftPreview = () => {
   const uploads = useMadeUpUploads()
   const [sent, setSent] = useState('Add files to the second composer: each goes up over a few seconds, and one with “fail” in its name fails the first time.')
+  const [dictated, setDictated] = useState('Press the microphone: a made-up recognizer hears a sentence, a word at a time.')
   return (
     <>
       <Section title="Composer (a draft kept on this device as it is written: write something, choose a skill from the + menu, paste a link, then reload the page, and it is back; sending it, or deleting it, keeps nothing. Files and connections are not kept)">
@@ -104,6 +190,32 @@ export const ComposerDraftPreview = () => {
             }}
           />
           <p role="status" className="text-sm text-kumo-subtle">{sent}</p>
+        </div>
+      </Section>
+      <Section title="Composer (dictating: the microphone before the send button, only where the browser can keep what is said on the device. What is said waits in a line over the draft, the settled words then the latest guess, quieter; pressing the microphone again adds it after the draft’s words once the browser has finished, the tick adds it at once, the cross or Escape puts it away, and sending takes it with the draft. Here a made-up recognizer stands in for the browser’s)">
+        <div className="flex w-full flex-col gap-3">
+          <DictatingComposer onSend={(text) => setDictated(`Preview: sent “${text}”.`)} />
+          <p role="status" className="text-sm text-kumo-subtle">{dictated}</p>
+        </div>
+      </Section>
+      <Section title="ComposerDictationButton (the microphone: ready; turning while the browser gets ready, fetches a language pack, or finishes; filled while it listens, with a ring going out from it unless motion is off; and off while a message is sent)">
+        {MICROPHONES.map(({ status, disabled = false, says }) => (
+          <div key={says} className="flex items-center gap-2 pe-4">
+            <ComposerDictationButton status={status} disabled={disabled} onToggle={() => {}} onCancel={() => {}} className="size-(--composer-button) [&>svg]:size-[calc(var(--composer-button)*0.47)]" />
+            <span className="text-sm text-kumo-subtle">{says}</span>
+          </div>
+        ))}
+      </Section>
+      <Section title="ComposerDictationLine (what was said, over the draft, with the ways to add it or put it away; and what dictation has to say for itself)">
+        <div className="flex w-full flex-col gap-3">
+          {SAID.map(({ says, state }, index) => (
+            <div key={says} className="flex flex-col gap-1">
+              <span className="text-sm text-kumo-subtle">{says}</span>
+              <div className="overflow-hidden rounded-[21px] bg-kumo-elevated pb-2 ring-1 ring-kumo-line">
+                <ComposerDictationLine id={`gallery-said-${index}`} shown state={state} disabled={false} onAdd={() => {}} onDiscard={() => {}} />
+              </div>
+            </div>
+          ))}
         </div>
       </Section>
     </>
