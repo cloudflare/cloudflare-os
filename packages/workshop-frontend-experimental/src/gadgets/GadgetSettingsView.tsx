@@ -58,6 +58,12 @@ export type GadgetSettingsViewProps = {
    */
   templateUpdate?: { status?: 'available' | 'upToDate'; onUpdate: () => void }
   /**
+   * Updating it from another template, named by its link or ID: the way to switch one that
+   * `follows` a template to another, and to update one that follows none. Left out for one with
+   * no code of its own yet to merge into.
+   */
+  templateSwitch?: { follows: boolean; onSwitch: () => void }
+  /**
    * Templates: the way to the dialog that creates one from it, and those it has made, once they
    * are read, each of which can be released an update or deleted. Left out where it cannot be.
    */
@@ -134,12 +140,12 @@ export type GadgetSettingsViewProps = {
  * A gadget's settings page, laid out as a skill's is: what it is drawn as, its title, renamed
  * where it is, and what its template says it is for, then a tab each (`?tab=`): what it is
  * connected to, where an AI model is added and changed, the agents its code can start, and its
- * settings, which are updating it from its template, creating a template from it, exporting it, and
+ * settings, which are updating it from its template or from another, creating a template from it, exporting it, and
  * deleting it. Only whoever may build in its workspace
  * gets here: anyone it was shared with to use is told that its settings are not theirs.
  */
 export const GadgetSettingsView = ({
-  state, title, icon, description, templateUpdate, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onUnbind, onRenameBinding, models, onChangeModel, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
+  state, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onUnbind, onRenameBinding, models, onChangeModel, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
 }: GadgetSettingsViewProps) => {
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
@@ -287,6 +293,16 @@ export const GadgetSettingsView = ({
                     {templateUpdate.status === 'upToDate'
                       ? <span className="shrink-0 text-kumo-subtle">Up to date</span>
                       : <Button variant={templateUpdate.status === 'available' ? 'primary' : 'secondary'} onClick={templateUpdate.onUpdate}>Update…</Button>}
+                  </SettingRow>
+                )}
+                {templateSwitch && (
+                  <SettingRow
+                    title={templateSwitch.follows ? 'Switch template' : 'Update from a template'}
+                    description={templateSwitch.follows
+                      ? 'Update it from a different template, given its link or ID. Once you accept the update, it follows that one.'
+                      : 'Merge a template’s latest version into it, given the template’s link or ID. Once you accept the update, it follows that template.'}
+                  >
+                    <Button onClick={templateSwitch.onSwitch}>{templateSwitch.follows ? 'Switch…' : 'Update…'}</Button>
                   </SettingRow>
                 )}
                 {template && offersCreate && (

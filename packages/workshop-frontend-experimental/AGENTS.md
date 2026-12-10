@@ -1536,7 +1536,14 @@ unless another, or No agent, is chosen. Where nothing was proposed the dialog sa
 to date, the two cannot be merged, or it could not be asked, with Try again. A gadget that shares
 no history with its template is warned of first, in the dialog's place, and merged over a guess
 only on Update anyway. Only a gadget with code of its own takes one: one still waiting in a chat
-has none. Settings reads the published record via KV-backed `PublicApi.getBlueprint()` and refreshes
+has none. It is updated from another template too, as the old app's Switch blueprints was (Switch
+template; Update from a template for one that follows none, or whose template is gone;
+`UpdateFromTemplate`'s `other`): the template's link or ID is typed in the dialog
+(`parseTemplateReference`: an ID, or a link to `/library/templates/<id>` or `/blueprint/<id>`),
+looked up in the published record as it is typed (`TemplateReference`, plain and tested, which
+keeps only the answer for what is typed now) and proposed the same way, and the gadget follows
+that template once the update is accepted. Each opening of the dialog is one of its own (keyed),
+so that nothing typed carries over. Settings reads the published record via KV-backed `PublicApi.getBlueprint()` and refreshes
 it on reconnect, entering Settings, checking or taking an update, and a relevant local template
 change. While mounted, `useBlueprintInfo` also reads it again as the window is focused and every
 minute the tab is not hidden, never while a read is still under way, so Update available shows
@@ -1545,8 +1552,7 @@ without a reload: a re-check, not a feed, as nothing says when a template is rel
 template a version behind, whose update is proposed in the scenario's own chat.
 
 Someone it was shared with to use is told its settings are not theirs. What the old app also had
-here (who has access, its automations, changing what it is drawn as,
-switching it to another template, and updating one whose template is not known) is not here yet.
+here (who has access, its automations, and changing what it is drawn as) is not here yet.
 
 The settings also have Export, as does the header's more, as the backend lets whoever can use a gadget export it
 (`useGadgetExports`, over `GadgetExports`, plain and tested): it opens to what the gadget can be
