@@ -5472,6 +5472,20 @@ export const AGENT_SPAWNER_CONNECTION_ID = "agent-spawner";
  */
 export const AI_MODEL_CONNECTION_ID = "ai-model";
 
+/** One binding in an agent spawner's own env (see `AgentSpawnerInfo.env`). */
+export type AgentSpawnerEnvEntry = {
+  /** Binding name as spawned agents see it (`env.NAME`). */
+  name: string;
+
+  /** Target workpiece (a gadget or gatekeeper). */
+  target: WorkpieceId;
+
+  /** Denormalized display title of the target workpiece. */
+  targetTitle: string;
+
+  /** Present while this edge is still provisional to a chat. */
+  chatId?: number;
+};
 /** One of a workspace's agent spawners, as Overseer.listAgentSpawners() lists them. */
 export type AgentSpawnerInfo = {
   /** The spawner's id, which is its agent's: its runs name it as `AiChatMetadata.spawnerId`. */
@@ -5488,6 +5502,13 @@ export type AgentSpawnerInfo = {
    * still provisional to that chat, listed only when it was the chat asked about.
    */
   bindings: {gadgetId: WorkpieceId, name: string, chatId?: number}[];
+
+  /**
+   * The bindings given to agents this spawner starts (`GatekeeperRecord.bindings`). With `chatId`,
+   * edges still provisional to that chat are included too. Absent only on responses from older
+   * backends that did not list spawner env entries.
+   */
+  env?: AgentSpawnerEnvEntry[];
 };
 
 /**
@@ -5788,6 +5809,15 @@ export interface Overseer extends RpcTarget {
    * programmatically spawn AI agents to complete tasks.
    */
   newAgentSpawnerGatekeeper(config: AgentSpawnerConfig): Promise<GatekeeperClient<any>>;
+
+  /**
+   * Update an existing agent spawner's display name, model, and accepted env bindings in place,
+   * preserving its workpiece ID so past agent runs remain attached to it. Any provisional edges
+   * currently pending in a chat are preserved unless an entry in `config.env` uses the same name,
+   * in which case the call throws without modifying the spawner. Throws if `id` is not an agent
+   * spawner or if any env binding is invalid. Not available in use-only sessions.
+   */
+  updateAgentSpawner(id: WorkpieceId, config: AgentSpawnerConfig): Promise<void>;
 
   /**
    * Create a new gatekeeper for the admin binding: this deployment's Admin API, read-only, as the
@@ -9251,14 +9281,32 @@ export interface GadgetClient extends WorkpieceClient {
   renameBinding(oldName: string, newName: string): Promise<void>;
 
   /**
-   * Point the binding `name` at another gatekeeper, `target`, in one step, keeping its name and
-   * blueprint annotation, as when a model binding is changed to another model. Throws, changing
+   * Point the binding `name` at another gatekeeper, `target`, in one step, keeping its blueprint
+   * annotation, as when a model binding is changed to another model. If `newName` is provided and
+   * differs from `name`, also renames the binding atomically in the same write. Throws, changing
    * nothing, unless the binding is accepted (not proposed by a chat) and still points at
    * `expectedTarget`, as read from listBindings(), so that a change made meanwhile is not
-   * overwritten; or if `target` could not be bound (see bind()). The old gatekeeper survives, as
-   * with unbind().
+   * overwritten; if `newName` is invalid, reserved, or already bound in this gadget (including by
+   * a pending chat binding); or if `target` could not be bound (see bind()). The old gatekeeper
+   * and any hooks bound through it survive, as with unbind().
    */
-  rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId): Promise<void>;
+  rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId,
+      newName?: string): Promise<void>;
+
+  /**
+   * Create a new external-resource gatekeeper for `resourceUrl` through the calling user's
+   * connected account `accountId` and point the accepted binding `name` at it in one step,
+   * keeping its blueprint annotation. If `newName` is provided and differs from `name`, also
+   * updates the binding's name in the same write. Doing this on the server avoids the restart
+   * race where creating a vendor connection in a shared workspace severs the session before a
+   * follow-up `rebind()` arrives. If `expectedTarget` was already created by the calling user
+   * with the same `accountId` and `resourceUrl`, skips minting a new gatekeeper and still applies
+   * `newName` if given. Throws without creating a gatekeeper if the binding is missing, pending,
+   * no longer points at `expectedTarget`, or if `newName` is invalid, reserved, or already bound.
+   * Existing hooks on `expectedTarget` are left untouched, as with unbind().
+   */
+  rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
+      resourceUrl: string, newName?: string): Promise<void>;
 
   /**
    * Get the blueprint annotation for the named binding, if one has been set. Annotations live on
@@ -9348,12 +9396,18 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
   getCreationSpec(): Promise<GatekeeperCreationSpec>;
 
   /**
+   * The connected account ID (in the calling user's own account) that was used to create this
+   * gatekeeper, or `null` if it was created by another user, without an account, or before this
+   * was recorded. Used to pre-select the same account when the creator edits a binding.
+   */
+  getCreatedAccountId(): Promise<number | null>;
+
+  /**
    * The existing chats that recorded requirements by reading through this connection, which
    * `remove()` refuses to leave behind. Data copied elsewhere and reads that reported no
    * subresources are not found.
    */
   listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]>;
-
   // TODO: Get/set permissions.
 }
 

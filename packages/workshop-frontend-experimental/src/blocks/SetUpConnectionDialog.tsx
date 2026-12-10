@@ -52,6 +52,10 @@ export type SetUpConnectionDialogProps = {
   onGrantMore?: () => Promise<boolean>
   /** What else is asked of the user before the service's form, such as the name a file is saved under. */
   fields?: ReactNode
+  /** Warning shown above the service's form, e.g. when editing a connection that has active hooks. */
+  notice?: string
+  /** Terminal message when the connection type is no longer available (e.g. disabled by an admin); hides account and form actions. */
+  unavailable?: string
   /** The service's own form for which one it is, once there is an account to choose it with. */
   configurator?: ReactNode
   /** What the form has chosen can be connected. */
@@ -74,7 +78,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  */
 export const SetUpConnectionDialog = ({
   open, onOpenChange, name, logoUrl, color, title, accept = { label: 'Connect', pending: 'Connecting…' }, noAccount, resource, reason, onBack,
-  accounts, selectedAccountId, onSelectAccount, onConnectAccount, onReconnect, onGrant, onGrantMore, fields, configurator, ready, onAccept,
+  accounts, selectedAccountId, onSelectAccount, onConnectAccount, onReconnect, onGrant, onGrantMore, fields, notice, unavailable, configurator, ready, onAccept,
 }: SetUpConnectionDialogProps) => {
   const [pending, setPending] = useState<Step | 'accept'>()
   // A window of the service's was opened for this, and is waited for.
@@ -115,65 +119,78 @@ export const SetUpConnectionDialog = ({
       </ServiceDialogHeader>
 
       <div className="flex min-h-0 grow flex-col gap-5 overflow-y-auto px-6">
-        {reason && <blockquote className="rounded-(--surface-radius) bg-kumo-tint px-4 py-3 text-base/5 text-kumo-default">{reason}</blockquote>}
-        {/* In about the room the account and the service's form will take, so that the dialog
-            neither shrinks to this line on its way to them nor jumps much once they are there. */}
-        {accounts === undefined && (
-          <p role="status" className={cn('appears-late text-kumo-subtle', configurator ? 'min-h-[calc(8.375rem+var(--control-size))]' : 'min-h-[calc(1.625rem+var(--control-size))]')}>
-            Reading your accounts…
-          </p>
-        )}
-        {none && (
-          <p className="text-base/5 text-kumo-subtle">
-            {noAccount ?? `Connect your ${name} account first. Then choose what the agent can reach through it.`}
-          </p>
-        )}
-        {accounts && accounts.length > 0 && (
-          <section className="flex flex-col gap-1.5">
-            <h3 className="text-sm font-medium text-kumo-default">Account</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                aria-label="Account"
-                value={String(selectedAccountId ?? '')}
-                onValueChange={(id) => onSelectAccount(Number(id))}
-                options={accounts.map(({ id, name: accountName, expired }) => ({ id: String(id), label: expired ? `${accountName} (sign-in expired)` : accountName }))}
+        {unavailable ? (
+          <p className="text-base/5 text-kumo-subtle">{unavailable}</p>
+        ) : (
+          <>
+            {reason && <blockquote className="rounded-(--surface-radius) bg-kumo-tint px-4 py-3 text-base/5 text-kumo-default">{reason}</blockquote>}
+            {/* In about the room the account and the service's form will take, so that the dialog
+                neither shrinks to this line on its way to them nor jumps much once they are there. */}
+            {accounts === undefined && (
+              <p role="status" className={cn('appears-late text-kumo-subtle', configurator ? 'min-h-[calc(8.375rem+var(--control-size))]' : 'min-h-[calc(1.625rem+var(--control-size))]')}>
+                Reading your accounts…
+              </p>
+            )}
+            {none && (
+              <p className="text-base/5 text-kumo-subtle">
+                {noAccount ?? `Connect your ${name} account first. Then choose what the agent can reach through it.`}
+              </p>
+            )}
+            {accounts && accounts.length > 0 && (
+              <section className="flex flex-col gap-1.5">
+                <h3 className="text-sm font-medium text-kumo-default">Account</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    aria-label="Account"
+                    value={String(selectedAccountId ?? '')}
+                    onValueChange={(id) => onSelectAccount(Number(id))}
+                    options={accounts.map(({ id, name: accountName, expired }) => ({ id: String(id), label: expired ? `${accountName} (sign-in expired)` : accountName }))}
+                  />
+                  {selected?.expired
+                    ? <Button disabled={pending !== undefined} onClick={() => void run('reconnect', () => onReconnect(selected.id))}>{opening('reconnect', 'Sign in again')}</Button>
+                    : <Button variant="ghost" className="text-kumo-subtle" disabled={pending !== undefined} onClick={() => void run('connect', onConnectAccount)}>{opening('connect', 'Use another account')}</Button>}
+                </div>
+              </section>
+            )}
+            {usable && onGrant && (
+              <Banner
+                title={`This account hasn’t given access to ${resource ?? 'this'} yet.`}
+                action={{ label: opening('grant', 'Give access'), disabled: pending !== undefined, onSelect: () => void run('grant', onGrant) }}
               />
-              {selected?.expired
-                ? <Button disabled={pending !== undefined} onClick={() => void run('reconnect', () => onReconnect(selected.id))}>{opening('reconnect', 'Sign in again')}</Button>
-                : <Button variant="ghost" className="text-kumo-subtle" disabled={pending !== undefined} onClick={() => void run('connect', onConnectAccount)}>{opening('connect', 'Use another account')}</Button>}
-            </div>
-          </section>
+            )}
+            {usable && !onGrant && onGrantMore && (
+              <Banner
+                title="This account hasn’t given access to everything here yet."
+                action={{ label: opening('grant', 'Give access'), disabled: pending !== undefined, onSelect: () => void run('grant', onGrantMore) }}
+              />
+            )}
+            {usable && !onGrant && notice && <Banner tone="warning" title={notice} />}
+            {usable && !onGrant && fields}
+            {usable && !onGrant && configurator}
+            {waitingFor && <p role="status" className="appears text-base/5 text-kumo-default">Finish in the {name} window. If you closed it, open it again.</p>}
+          </>
         )}
-        {usable && onGrant && (
-          <Banner
-            title={`This account hasn’t given access to ${resource ?? 'this'} yet.`}
-            action={{ label: opening('grant', 'Give access'), disabled: pending !== undefined, onSelect: () => void run('grant', onGrant) }}
-          />
-        )}
-        {usable && !onGrant && onGrantMore && (
-          <Banner
-            title="This account hasn’t given access to everything here yet."
-            action={{ label: opening('grant', 'Give access'), disabled: pending !== undefined, onSelect: () => void run('grant', onGrantMore) }}
-          />
-        )}
-        {usable && !onGrant && fields}
-        {usable && !onGrant && configurator}
-        {waitingFor && <p role="status" className="appears text-base/5 text-kumo-default">Finish in the {name} window. If you closed it, open it again.</p>}
       </div>
 
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
         <div className="flex items-center justify-end gap-2">
           {onBack && <Button variant="ghost" className="me-auto" disabled={pending === 'accept'} onClick={onBack}>Back</Button>}
-          <Dialog.Close render={(props) => <Button {...props} disabled={pending === 'accept'}>Cancel</Button>} />
-          {none ? (
-            <Button variant="primary" disabled={pending !== undefined} onClick={() => void run('connect', onConnectAccount)} className="min-w-0 shrink">
-              <span className="truncate">{opening('connect', `Continue to ${name}`)}</span>
-            </Button>
+          {unavailable ? (
+            <Dialog.Close render={(props) => <Button {...props}>Close</Button>} />
           ) : (
-            <Button variant="primary" disabled={!ready || pending !== undefined || !usable} onClick={() => void run('accept', onAccept)}>
-              {pending === 'accept' ? accept.pending : accept.label}
-            </Button>
+            <>
+              <Dialog.Close render={(props) => <Button {...props} disabled={pending === 'accept'}>Cancel</Button>} />
+              {none ? (
+                <Button variant="primary" disabled={pending !== undefined} onClick={() => void run('connect', onConnectAccount)} className="min-w-0 shrink">
+                  <span className="truncate">{opening('connect', `Continue to ${name}`)}</span>
+                </Button>
+              ) : (
+                <Button variant="primary" disabled={!ready || pending !== undefined || !usable} onClick={() => void run('accept', onAccept)}>
+                  {pending === 'accept' ? accept.pending : accept.label}
+                </Button>
+              )}
+            </>
           )}
         </div>
       </footer>

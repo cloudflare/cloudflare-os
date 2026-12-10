@@ -949,3 +949,380 @@ describe('stable resource type selection', () => {
     expect(api.startResourceConfigurator).toHaveBeenCalledWith(1, 'catalog')
   })
 })
+
+describe('GatekeeperModal edit mode', () => {
+  it('prefills the configurator and binding name, preselects the saved account, shows the hook notice, locks the type, and calls editMode.onSave', async () => {
+    stubResizeObserver()
+    testState.ready = true
+    testState.collectedUrl = 'https://catalog.example.com/items/2'
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        existingBindingNames: ['OTHER'],
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        accountId: 2,
+        notice: 'This connection has 1 hook on this gadget.',
+        onSave,
+      },
+    }, { resource })
+    await act(async () => api.subscriber!.add(2, accountDescription(2), VENDOR, [resource], true, 'catalog'))
+
+    const findSaveButton = () => Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement | undefined
+    await vi.waitFor(() => expect(findSaveButton()?.disabled).toBe(false))
+    expect(api.startResourceConfigurator).toHaveBeenLastCalledWith(2, 'catalog')
+    expect(testState.configurator?.initialResourceUrl).toBe('https://catalog.example.com/items/1')
+    expect(document.body.textContent).toContain('This connection has 1 hook on this gadget.')
+    expect(document.body.textContent).not.toContain('All connection types')
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    expect(nameInput.value).toBe('CATALOG')
+    // Duplicate name disables save and shows an alert.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'OTHER')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findSaveButton()?.disabled).toBe(true)
+    expect(document.body.textContent).toContain('already a binding named "OTHER"')
+
+    // Valid new name enables save and is forwarded to onSave.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'MY_CATALOG')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findSaveButton()?.disabled).toBe(false)
+    await act(async () => { findSaveButton()!.click() })
+
+    expect(onSave).toHaveBeenCalledWith(2, 'https://catalog.example.com/items/2', 'MY_CATALOG')
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('locks grouped configurators to the binding’s own resource type in edit mode', async () => {
+    stubResizeObserver()
+    const catalog = { ...RESOURCE, id: 'catalog' }
+    const service = {
+      id: 'service',
+      urlPattern: 'https://catalog.example.com/services/:id',
+      title: 'Service',
+      description: 'One service',
+      grantable: true,
+      groupedWith: 'catalog',
+    }
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'SERVICE',
+        vendorId: 'catalog',
+        resourceTypeId: 'service',
+        resourceUrlPattern: service.urlPattern,
+        resourceUrl: 'https://catalog.example.com/services/s1',
+        accountId: 1,
+        onSave: vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {}),
+      },
+    }, {
+      resource: catalog,
+      otherResources: [service],
+      granted: [catalog.urlPattern, service.urlPattern],
+    })
+
+    await vi.waitFor(() => expect(testState.configurator).not.toBeNull())
+    expect(testState.configurator?.acceptedResourceUrlPatterns).toEqual([service.urlPattern])
+  })
+
+  it('shows an unavailable message when the bound resource type is disabled in the catalog', async () => {
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'DISABLED',
+        vendorId: 'catalog',
+        resourceTypeId: 'disabled-type',
+        resourceUrlPattern: 'https://catalog.example.com/disabled/:id',
+        resourceUrl: 'https://catalog.example.com/disabled/1',
+        onSave: vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {}),
+      },
+    }, { resource: { ...RESOURCE, id: 'catalog' } })
+
+    expect(document.body.textContent).toContain('This connection type is no longer available.')
+    expect(document.body.textContent).not.toContain('Loading connection configuration...')
+  })
+
+  it('supports bindingName-only edit mode for non-configurable bindings', async () => {
+    const onSave = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'bindingName',
+        title: 'Context Library',
+        bindingName: 'CONTEXT',
+        existingBindingNames: ['REPO'],
+        onSave,
+      },
+    })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    expect(nameInput.value).toBe('CONTEXT')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'DOCS_CONTEXT')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    await act(async () => { saveButton.click() })
+
+    expect(onSave).toHaveBeenCalledWith('DOCS_CONTEXT')
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('keeps legacy or collaborator service bindings unselected and runs rename-only on name edits', async () => {
+    stubResizeObserver()
+    testState.ready = true
+    testState.collectedUrl = 'https://catalog.example.com/items/1'
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
+    const onRename = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        existingBindingNames: ['OTHER'],
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        // No accountId: legacy binding or created by another workspace member.
+        onSave,
+        onRename,
+      },
+    }, { resource })
+
+    // Viewer has a valid account (id=1), but edit mode must NOT auto-select it.
+    expect(api.startResourceConfigurator).not.toHaveBeenCalled()
+    const findSaveButton = () => Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement | undefined
+    expect(findSaveButton()?.disabled).toBe(true)
+
+    // Editing only the binding name enables Save and uses onRename (never replacing the target).
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'TEAM_CATALOG')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findSaveButton()?.disabled).toBe(false)
+    await act(async () => { findSaveButton()!.click() })
+
+    expect(onRename).toHaveBeenCalledWith('TEAM_CATALOG')
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('lets a viewer explicitly select their account to replace a legacy/collaborator service binding', async () => {
+    stubResizeObserver()
+    testState.ready = true
+    testState.collectedUrl = 'https://catalog.example.com/items/1'
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
+    const onRename = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        onSave,
+        onRename,
+      },
+    }, { resource })
+
+    expect(api.startResourceConfigurator).not.toHaveBeenCalled()
+    const accountButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Catalog account 1')) as HTMLButtonElement
+    await act(async () => { accountButton.click() })
+
+    await vi.waitFor(() => expect(api.startResourceConfigurator).toHaveBeenLastCalledWith(1, 'catalog'))
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    await vi.waitFor(() => expect(saveButton.disabled).toBe(false))
+    await act(async () => { saveButton.click() })
+
+    expect(onSave).toHaveBeenCalledWith(1, 'https://catalog.example.com/items/1', 'CATALOG')
+    expect(onRename).not.toHaveBeenCalled()
+  })
+
+  it('allows renaming a service binding when the viewer has no connected accounts for that vendor', async () => {
+    stubResizeObserver()
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
+    const onRename = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        onSave,
+        onRename,
+      },
+    }, { resource, accountIds: [] })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'RENAMED_CATALOG')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    expect(saveButton.disabled).toBe(false)
+    await act(async () => { saveButton.click() })
+
+    expect(onRename).toHaveBeenCalledWith('RENAMED_CATALOG')
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('keeps an unavailable AI model selected in edit mode so a name-only edit does not swap models', async () => {
+    const onSave = vi.fn<(modelId: string, bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    testState.chatModels = [{ type: 'agent', id: 'viewer-model', name: 'Viewer Model' }]
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'aiModel',
+        bindingName: 'LLM',
+        modelId: 'collaborator-private-model',
+        modelName: 'Private Claude',
+        modelKind: 'language',
+        onSave,
+      },
+    })
+
+    expect(document.body.textContent).toContain('Private Claude (current)')
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'CHAT_LLM')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    await act(async () => { saveButton.click() })
+
+    expect(onSave).toHaveBeenCalledWith('collaborator-private-model', 'CHAT_LLM')
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('prevents dismissing the modal via Close or Escape while an edit save is in flight', async () => {
+    let finishSave!: () => void
+    const onSave = vi.fn<(bindingName: string) => Promise<void>>(
+      () => new Promise<void>((resolve) => { finishSave = resolve }),
+    )
+    const onClose = vi.fn<() => void>()
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'bindingName',
+        title: 'Context Library',
+        bindingName: 'CONTEXT',
+        onSave,
+      },
+    })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'CTX')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    await act(async () => { saveButton.click() })
+
+    const closeButton = document.body.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!
+    expect(closeButton.disabled).toBe(true)
+    await act(async () => {
+      closeButton.click()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => { finishSave() })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables Save when an open resource configurator is not ready even if the binding name changed', async () => {
+    stubResizeObserver()
+    testState.ready = false
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
+    const onRename = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        accountId: 1,
+        onSave,
+        onRename,
+      },
+    }, { resource })
+
+    await vi.waitFor(() => expect(document.body.querySelector('[data-testid="resource-configurator"]')).not.toBeNull())
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'RENAMED_CATALOG')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    expect(saveButton.disabled).toBe(true)
+    await act(async () => { saveButton.click() })
+    expect(onRename).not.toHaveBeenCalled()
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('saves on Enter in the binding name input for non-rename-only edit modes', async () => {
+    const onSave = vi.fn<(modelId: string, bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    testState.chatModels = [{ type: 'agent', id: 'm1', name: 'Model One' }]
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'aiModel',
+        bindingName: 'LLM',
+        modelId: 'm1',
+        modelName: 'Model One',
+        modelKind: 'language',
+        onSave,
+      },
+    })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'PRIMARY_LLM')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+
+    expect(onSave).toHaveBeenCalledWith('m1', 'PRIMARY_LLM')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
