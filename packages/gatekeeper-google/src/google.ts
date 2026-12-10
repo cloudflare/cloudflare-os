@@ -981,16 +981,7 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("Only Calendar event subresources can be recorded as shared.");
     }
     if (this.ctx.storage.kv.get<GoogleAccessToken>("accessToken")?.token !== token) return;
-    // Only a warmup: an event some check is already looking up joins that lookup, whose failure
-    // must not fail the listing, which verification will answer for itself.
-    try {
-      await this.#access.cachedMany(subresources, subresourceAccessTtl, async missing => missing.map(() => true));
-    } catch (error) {
-      logger.warn("could not record a Calendar listing's shared events", {
-        event: "google.calendar.shared_events.record_failed",
-        error,
-      });
-    }
+    await this.#access.cachedMany(subresources, subresourceAccessTtl, async missing => missing.map(() => true));
   }
 
   /**
@@ -2398,9 +2389,19 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     // pending actions add or change is their callers' own input, which reports nothing.
     let subresources = eventsReadSubresources(this.#calendarId, sharing);
     // A listing leaves cancelled events out, so each event it shows shared is just what verifying it
-    // would ask the connected account, and one bearer answered for them all.
+    // would ask the connected account, and one bearer answered for them all. Only a warmup: a failure
+    // to record them, such as joining another check's failed lookup, leaves verification to ask.
     let shared = subresources.filter(subresource => parseAccountSubresource(subresource).kind === "event");
-    if (shared.length > 0 && tokens.size === 1) await this.#recordSharedEvents(shared, [...tokens][0]);
+    if (shared.length > 0 && tokens.size === 1) {
+      try {
+        await this.#recordSharedEvents(shared, [...tokens][0]);
+      } catch (error) {
+        logger.warn("could not record a Calendar listing's shared events", {
+          event: "google.calendar.shared_events.record_failed",
+          error,
+        });
+      }
+    }
 
     await this.#authorizeObservation({
       title: "List Google Calendar events",
