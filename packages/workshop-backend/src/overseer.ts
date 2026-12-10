@@ -140,12 +140,14 @@ import type {
 } from "./agent-spawner-binding";
 import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
+import { SharingOpen, type VerificationFailureCause } from "./sharing-metrics";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
+  type UnredeemedShareKey,
 } from "./sharing";
 import {
   MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
@@ -13676,13 +13678,14 @@ class OverseerImpl implements AgentHooks {
   // access comes back unverified and truthy. #resumeAgent relies on this to hold a resumed turn's
   // initiator to build access. `configureCb` is forwarded to ensureObserver to prompt for
   // unconfigured account choices; without it, verification is non-interactive and an unconfigured
-  // binding denies access.
+  // binding denies access. `open` is the open this is for, if any (see SharingOpen).
   async authorizeCollaborator(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       opts: {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
+        open?: SharingOpen;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
     let access = sharing.getEffectiveAccess(profileId);
@@ -13699,7 +13702,7 @@ class OverseerImpl implements AgentHooks {
     // observe the count dip to zero across the handoff.
     let leaveSession = this.joinSession({kind: "build", profileId});
     try {
-      await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb);
+      await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
     } finally {
       leaveSession();
     }
@@ -13726,15 +13729,21 @@ class OverseerImpl implements AgentHooks {
   // gadget: the others they hold keep the access their own gets verified. `configureCb` is as for
   // authorizeCollaborator. The in-flight session lease and its handoff are too: it counts as a
   // session holding this gadget, so widening the gadget's scope mid-verification restarts it.
+  // `open` is the open this is for, if any (see SharingOpen).
   async authorizeGadget(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       gadgetId: WorkpieceId,
-      configureCb?: RpcStub<ObserverConfigCallback>): Promise<boolean> {
-    if (await this.gadgetOpenMode(profileId, gadgetId) !== "live") return false;
+      configureCb?: RpcStub<ObserverConfigCallback>,
+      open?: SharingOpen): Promise<boolean> {
+    let mode = await this.gadgetOpenMode(profileId, gadgetId);
+    if (mode !== "live") {
+      open?.refuse(mode === "view" ? "view_only" : "no_gadget_access");
+      return false;
+    }
     let leaveSession = this.joinSession({kind: "use", profileId}, gadgetId);
     try {
-      await this.ensureObserver(profileId, clientUser, {gadgetId}, configureCb);
+      await this.ensureObserver(profileId, clientUser, {gadgetId}, configureCb, open);
     } finally {
       leaveSession();
     }
@@ -13762,16 +13771,20 @@ class OverseerImpl implements AgentHooks {
   // residual documented in docs/observers.md. The exception is an admission whose record was
   // deleted or replaced while it ran: it de-registers its id (see the catch).
   //
+  // `open`, given for an open, is told how verification goes (see SharingOpen).
+  //
   // See observers-implementation-plan.md §5 Step 3.
   async ensureObserver(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       grant: CollaboratorGrant,
-      configureCb?: RpcStub<ObserverConfigCallback>): Promise<void> {
+      configureCb?: RpcStub<ObserverConfigCallback>,
+      open?: SharingOpen): Promise<void> {
     // 1. Select in-scope gatekeepers and the requirements recorded through them (see
     //    #observerScope). If none require an account, there is nothing to verify and no observer
     //    record is needed (built-in gatekeepers never name observers in excludeObservers).
     let scope = this.#observerScope(grant);
+    open?.scoped(scope);
     if (scope.gatekeepers.length === 0) return;
 
     // 2. Load the observer record, reserving it on a first admission (nothing awaits between the
@@ -13909,10 +13922,12 @@ class OverseerImpl implements AgentHooks {
         //    addObserver() or verifyObserverAccess(). An addObserver() throw is taken as a refusal,
         //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
         //    A connection whose verifier the Workshop mints refuses for good: no account choice
-        //    can repair it, so its refusals are kept apart, by gatekeeper id.
-        let failures = new Map<number, ObserverBindingFailure>();
+        //    can repair it, so its refusals are kept apart, by gatekeeper id. Each failure keeps
+        //    the step it failed at as its `cause`, for `open`.
+        let failures =
+            new Map<number, ObserverBindingFailure & {cause: VerificationFailureCause}>();
         let denials = new Set<number>();
-        let refused = new Map<number, string>();
+        let refused = new Map<number, {reason: string, cause: VerificationFailureCause}>();
 
         await Promise.all(inScope.map(async gk => {
           // Removed while this open awaited: step 6 re-runs the pass without it.
@@ -13924,14 +13939,18 @@ class OverseerImpl implements AgentHooks {
           }
           let vendorId = source === "kernel" ? undefined : source.vendorId;
 
+          // getVerifier() throws for an account of another vendor, or if the user's DO fails.
+          let cause: VerificationFailureCause = "account_invalid";
           try {
             let verifier = source === "kernel"
                 ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
                 : await clientUser.getVerifier(accountId!, source.vendorId);
             if (!verifier) {
+              cause = "account_gone";
               denials.add(gk.id);
               throw new Error("This account is no longer connected.");
             }
+            cause = "add_observer_threw";
             // Serialized per (observer, gatekeeper) so this registration can't land while an
             // exclusion teardown's removeObserver for the same pair is still in flight (which
             // would delete it moments later); see #withObserverGatekeeperLock.
@@ -13946,7 +13965,9 @@ class OverseerImpl implements AgentHooks {
             let done = checked.get(gk.id) ?? new Set<string>();
             let unchecked = (scope.requirements.get(gk.id) ?? []).filter(id => !done.has(id));
             if (unchecked.length > 0) {
+              cause = "requirements_check_failed";
               if (!await this.observerLedger.allowsAccess(verifier, observerId, gk, unchecked)) {
+                cause = "requirements_denied";
                 denials.add(gk.id);
                 throw new Error(
                     "Your account can't access some of the data read from this resource.");
@@ -13957,8 +13978,9 @@ class OverseerImpl implements AgentHooks {
           } catch (err) {
             // Either a settled denial or an operational failure (expired credentials, upstream
             // outage). Treat every failure of an account as repairable and let the user try again.
-            if (source === "kernel") refused.set(gk.id, stringifyError(err));
-            else failures.set(gk.id, {accountId: accountId!, reason: stringifyError(err)});
+            let reason = stringifyError(err);
+            if (source === "kernel") refused.set(gk.id, {reason, cause});
+            else failures.set(gk.id, {accountId: accountId!, reason, cause});
             this.logger.warn("observer verification failed", {
               event: "gatekeeper.observer.verify.failed",
               gatekeeperId: gk.id, vendorId, accountId: accountId ?? undefined, observerId,
@@ -13984,9 +14006,12 @@ class OverseerImpl implements AgentHooks {
                 "Please try again.");
           }
           scope = current;
+          open?.scoped(scope);
           choicesSeen = readChoices(scope);
           continue;
         }
+
+        open?.verifiedPass(inScope, new Map([...failures, ...refused]));
 
         // A definitive denial of a choice admitted to background reads (one with a watermark) also
         // ends them (see #denyBackgroundReads): later observations of what it was refused record
@@ -14008,11 +14033,12 @@ class OverseerImpl implements AgentHooks {
         if (refused.size > 0) {
           // Terminal at once, naming no account: there is none to choose again.
           endBackgroundReads();
-          let lines = inScope.filter(gk => refused.has(gk.id))
-              .map(gk => `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!)}`);
+          let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
+              `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
           if (failures.size > 0) {
             lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
           }
+          open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" + lines.join("\n"));
@@ -14034,12 +14060,15 @@ class OverseerImpl implements AgentHooks {
           // unless we have no way to prompt or have already spent the budget.
           if (configureCb && reprompts < MAX_CONFIG_REPROMPTS) {
             reprompts++;
-            passFailures = failures;
+            // The client is told what failed, not at which step (see `failures`).
+            passFailures = new Map([...failures].map(
+                ([id, {accountId, reason}]) => [id, {accountId, reason}]));
             continue;
           }
 
           // Terminal. Name each failed connection and account so the user knows what to fix, rather
           // than reporting an anonymous refusal.
+          open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" +
@@ -14427,218 +14456,229 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
   /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
-   * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects.
+   * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects. An
+   * open by anyone but the owner is recorded as a `sharing/v1` `open`.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
              configureObservers?: RpcStub<ObserverConfigCallback>): Promise<Overseer> {
-    if (this.impl.storage.deleting.get()) {
-      throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-    }
-    let firstOpen = !this.impl.ownerId;
-    if (firstOpen) {
-      // This Overseer hasn't been initialized yet.
-      await this.ctx.blockConcurrencyWhile(async () => {
-        // Verify that the owner believes it exists. The owner account must be initialized with
-        // any new gadgets first before the gadget is actually opened.
-        let owner = this.impl.users.get(this.impl.users.idFromString(userId));
-        let meta = await owner.getWorkspace(this.ctx.id.toString());
-        if (!meta) {
-          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-        }
-        if (meta.owner) {
-          // The user's DO contains a record indicating that this gadget was shared to them by
-          // some other owner. This gadget may have existed in the past, and then was deleted,
-          // which does not proactively clean up share recipient's references. We need to treat
-          // this as missing otherwise we'll inadvertently create a new gadget with this ID
-          // belonging to a different user than the original.
-          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-        }
+    let open = new SharingOpen(
+        this.impl, userId, "workspace", {source: shareKey ? "share_key" : "direct"});
+    return await open.track(async () => {
+      if (this.impl.storage.deleting.get()) {
+        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+      }
+      let firstOpen = !this.impl.ownerId;
+      if (firstOpen) {
+        // This Overseer hasn't been initialized yet. A lookup miss is returned rather than thrown:
+        // a throw here breaks the input gate, which resets the object without settling this
+        // promise, so the open would go unrecorded and every concurrent request would fail too.
+        let found = await this.ctx.blockConcurrencyWhile(async () => {
+          // Verify that the owner believes it exists. The owner account must be initialized with
+          // any new gadgets first before the gadget is actually opened.
+          let owner = this.impl.users.get(this.impl.users.idFromString(userId));
+          let meta = await owner.getWorkspace(this.ctx.id.toString());
+          // A `meta.owner` means the user's DO contains a record indicating that this gadget was
+          // shared to them by some other owner. This gadget may have existed in the past, and then
+          // was deleted, which does not proactively clean up share recipient's references. We need
+          // to treat this as missing otherwise we'll inadvertently create a new gadget with this
+          // ID belonging to a different user than the original.
+          if (!meta || meta.owner) return false;
 
-        // Owner says we exist, so let's initialize ourselves.
-        this.impl.ownerId = userId;
+          // Owner says we exist, so let's initialize ourselves.
+          this.impl.ownerId = userId;
 
-        this.impl.storage.ownerId.put(userId);
+          this.impl.storage.ownerId.put(userId);
 
-        this.#initializeNewWorkspace();
-      });
-    }
-
-    let isOwner = (userId == this.impl.ownerId);
-
-    // Cache the owner's profileId in memory when the owner opens.
-    if (isOwner) {
-      this.impl.ownerProfileId = profileId;
-    }
-
-    // The directory's lazy backfill: a workspace older than the directory is listed once it is
-    // next opened. A no-op once the directory has acknowledged the title's revision.
-    this.impl.syncDirectory();
-
-    // Make singleton gatekeepers (e.g. the Context Library) available to the agent as unnamed
-    // capsules. Idempotent and best-effort, so a library hiccup never blocks opening the gadget.
-    // On the very first open we block so the agent's first turn sees the capsules; later opens let the
-    // reconcile run in the background to keep cross-DO latency off the hot path.
-    let ensureCapsules = this.impl.ensureAmbientCapsules().catch((err) => {
-      this.impl.logger.error("failed to ensure singleton gatekeeper capsules", {
-        event: "singleton.capsules.ensure.failed", error: err,
-      });
-    });
-    if (firstOpen) {
-      await ensureCapsules;
-    }
-
-    let owner = this.impl.users.get(this.impl.users.idFromString(this.impl.ownerId!));
-    let clientUser = isOwner
-        ? owner
-        : this.impl.users.get(this.impl.users.idFromString(userId));
-
-    // Send the owner every part of the listing, once: workspaces predating the listing never sent
-    // one.
-    if (isOwner) this.impl.seedOwnerListing();
-
-    // The caller's effective access. The owner always has "build".
-    let access: CollaboratorAccess = {role: "build"};
-
-    if (!isOwner) {
-      let sharing = await this.impl.getSharingManager();
-
-      // If a share key was provided, redeem it. The owner already has full access and should not
-      // appear in the collaborators table.
-      if (shareKey) {
-        await sharing.redeemShareKey({
-          rawKey: shareKey,
-          profileId,
-          fetchProfile: () => clientUser.whoami(),
+          this.#initializeNewWorkspace();
+          return true;
         });
+        if (!found) throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
       }
 
-      // Ambient reconciliation may attach Gatekeepers after open() starts. Finish it before taking
-      // the observer snapshot so every capability exposed to this collaborator has an observer.
-      await ensureCapsules;
+      let isOwner = (userId == this.impl.ownerId);
 
-      // Check authorization: compute the caller's effective access from the permission graph,
-      // then verify a "build" collaborator may observe everything this Gadget has read through its
-      // in-scope gatekeepers, configuring their connected accounts if needed. Observer
-      // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
-      // resource metadata to an unauthorized user. A "use" collaborator is verified for each
-      // gadget they get instead (see UseOverseerInterface.getGadget).
-      //
-      // An unauthorized caller (no effective access -- never had any, or was removed) gets a
-      // distinct denial without workspace metadata. A removed collaborator who reconnects after
-      // their session is force-restarted lands here and sees the terminal access-denied page.
-      let effectiveAccess = await this.impl.authorizeCollaborator(
-          profileId, clientUser, {configureCb: configureObservers});
-      if (!effectiveAccess) {
-        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+      // Cache the owner's profileId in memory when the owner opens.
+      if (isOwner) {
+        this.impl.ownerProfileId = profileId;
       }
-      access = effectiveAccess;
 
-      // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
-      // (or is refreshed on) their home page.
-      let gadgetId = this.impl.ctx.id.toString();
-      void (async () => {
-        let lateRole: CollaboratorRole | null | undefined;
-        // Whether their chats' starting points were handed over: "build", and admitted.
-        let seeded = false;
-        try {
-          const ownerProfile = await owner.whoami();
-          // Access may have been revoked or changed (or the workspace deleted) during the await.
-          let sharing = await this.impl.getSharingManager();
-          let current = sharing.getEffectiveAccess(profileId);
-          if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
-          // Initial admission skips earlier alerts. Carry the timeline boundaries in this existing
-          // callback so the User DO can initialize under its thread mutex without another RPC.
-          // Enrollment is best-effort: events racing this first registration are not guaranteed;
-          // subsequent arrivals fan out normally once the User DO has recorded the listing. The
-          // starting points carry chat heads, so they are chat state: read with the readers that
-          // cover them, and sent only if mayReadChatState() admits the collaborator through them
-          // ("build" only prunes), never read again after it. Withheld (null), the listing is
-          // recorded without them, and a later open seeds them.
-          let notificationBaselines = current.role !== "build" ? null : [...this.impl.storage.chatMeta.list()]
-            .filter(meta => {
-              let participants = this.impl.storage.nextChatSequences.get(meta.id)?.notificationParticipants;
-              return participants === undefined || participants.includes(profileId);
-            })
-            .map(meta => ({
-            chatId: meta.id, notifiedThroughSequence: this.impl.nextChatSequencePeek(meta.id) - 1,
-            head: this.impl.chatHead(meta.id),
-            headUpdatedAt: this.impl.chatHeadUpdatedAt(meta),
-            hasParticipated: this.impl.chatParticipationDefault(meta.id),
-            readThroughVisibleSequence: this.impl.storage.nextChatSequences.get(meta.id)?.visibleThroughSequence ?? 0,
-          }));
-          if (notificationBaselines) {
-            try {
-              if (!await this.impl.mayReadChatState(userId, profileId, this.impl.chatStateReaders(sharing))) {
-                notificationBaselines = null;
-              }
-            } catch (error) {
-              notificationBaselines = null;
-              this.impl.logger.warn("withheld chat state from a shared gadget open", {
-                event: "shared.gadget.open.admission.failed", gadgetId, error,
-              });
-            }
-          }
-          // Checked again after that check's awaits, in the same synchronous step as the reads, so
-          // a later title never reaches a non-member, the role recorded is current, and their
-          // listing takes nothing read before this check.
-          current = sharing.getEffectiveAccess(profileId);
-          if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
-          // A chat deleted during the check is dropped, its starting point not read again: not
-          // listed yet, they ignored its deletion notice, so its head would come back.
-          let seed = current.role !== "build" ? null :
-              notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
-          let recorded = current.role;
-          await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
-              recorded, seed, this.impl.storage.listingRev.get());
-          seeded = seed !== null;
-          // A role change or removal landing during the record was queued before the listing
-          // existed, and their User DO ignored it; queue it again now that the listing does.
-          let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
-          if (role !== recorded) lateRole = role;
-        } catch (err) {
-          this.impl.logger.warn("failed to record shared gadget open", {
-            event: "shared.gadget.open.record.failed", gadgetId, error: err,
+      // The directory's lazy backfill: a workspace older than the directory is listed once it is
+      // next opened. A no-op once the directory has acknowledged the title's revision.
+      this.impl.syncDirectory();
+
+      // Make singleton gatekeepers (e.g. the Context Library) available to the agent as unnamed
+      // capsules. Idempotent and best-effort, so a library hiccup never blocks opening the gadget.
+      // On the very first open we block so the agent's first turn sees the capsules; later opens let the
+      // reconcile run in the background to keep cross-DO latency off the hot path.
+      let ensureCapsules = this.impl.ensureAmbientCapsules().catch((err) => {
+        this.impl.logger.error("failed to ensure singleton gatekeeper capsules", {
+          event: "singleton.capsules.ensure.failed", error: err,
+        });
+      });
+      if (firstOpen) {
+        await ensureCapsules;
+      }
+
+      let owner = this.impl.users.get(this.impl.users.idFromString(this.impl.ownerId!));
+      let clientUser = isOwner
+          ? owner
+          : this.impl.users.get(this.impl.users.idFromString(userId));
+
+      // Send the owner every part of the listing, once: workspaces predating the listing never sent
+      // one.
+      if (isOwner) this.impl.seedOwnerListing();
+
+      // The caller's effective access. The owner always has "build".
+      let access: CollaboratorAccess = {role: "build"};
+
+      if (!isOwner) {
+        open.stage = "access";
+        let sharing = await this.impl.getSharingManager();
+
+        // If a share key was provided, redeem it. The owner already has full access and should not
+        // appear in the collaborators table.
+        let unredeemed: UnredeemedShareKey | undefined;
+        if (shareKey) {
+          open.stage = "redeem";
+          unredeemed = await sharing.redeemShareKey({
+            rawKey: shareKey,
+            profileId,
+            fetchProfile: () => clientUser.whoami(),
           });
-          return;
         }
-        // Catch up whatever happened while they were away, once listed (their User DO ignores a
-        // listing it doesn't have), their outputs as their access stands when sent, even if this
-        // session has ended by then; changes from here on reach them as they happen, their
-        // outputs while a session of theirs lasts (joinOutputsFanout).
-        this.impl.resyncListingTo(userId, profileId);
-        if (lateRole !== undefined) this.impl.queueCollaboratorRole(userId, profileId, lateRole);
-        // A chat that asked them for a decision without enrolling them is outside the starting
-        // points; its head may have changed while their chat state was withheld, so send it
-        // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
-        else if (seeded) {
-          for (let counter of this.impl.storage.nextChatSequences.list()) {
-            if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
-                !counter.notificationParticipants.includes(profileId) &&
-                this.impl.storage.chatMeta.get(counter.chatId)) {
-              this.impl.queueChatRecipient(counter.chatId, userId, {headState: true});
+        open.stage = "access";
+
+        // Ambient reconciliation may attach Gatekeepers after open() starts. Finish it before taking
+        // the observer snapshot so every capability exposed to this collaborator has an observer.
+        await ensureCapsules;
+
+        // Check authorization: compute the caller's effective access from the permission graph,
+        // then verify a "build" collaborator may observe everything this Gadget has read through its
+        // in-scope gatekeepers, configuring their connected accounts if needed. Observer
+        // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
+        // resource metadata to an unauthorized user. A "use" collaborator is verified for each
+        // gadget they get instead (see UseOverseerInterface.getGadget).
+        //
+        // An unauthorized caller (no effective access -- never had any, or was removed) gets a
+        // distinct denial without workspace metadata. A removed collaborator who reconnects after
+        // their session is force-restarted lands here and sees the terminal access-denied page.
+        let effectiveAccess = await this.impl.authorizeCollaborator(
+            profileId, clientUser, {configureCb: configureObservers, open});
+        if (!effectiveAccess) {
+          // A share key that granted nothing explains the denial better than its code does.
+          open.refuseAccess(unredeemed);
+          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+        }
+        access = effectiveAccess;
+        if (access.role === "use") open.grant = "shell";
+
+        // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
+        // (or is refreshed on) their home page.
+        let gadgetId = this.impl.ctx.id.toString();
+        void (async () => {
+          let lateRole: CollaboratorRole | null | undefined;
+          // Whether their chats' starting points were handed over: "build", and admitted.
+          let seeded = false;
+          try {
+            const ownerProfile = await owner.whoami();
+            // Access may have been revoked or changed (or the workspace deleted) during the await.
+            let sharing = await this.impl.getSharingManager();
+            let current = sharing.getEffectiveAccess(profileId);
+            if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
+            // Initial admission skips earlier alerts. Carry the timeline boundaries in this existing
+            // callback so the User DO can initialize under its thread mutex without another RPC.
+            // Enrollment is best-effort: events racing this first registration are not guaranteed;
+            // subsequent arrivals fan out normally once the User DO has recorded the listing. The
+            // starting points carry chat heads, so they are chat state: read with the readers that
+            // cover them, and sent only if mayReadChatState() admits the collaborator through them
+            // ("build" only prunes), never read again after it. Withheld (null), the listing is
+            // recorded without them, and a later open seeds them.
+            let notificationBaselines = current.role !== "build" ? null : [...this.impl.storage.chatMeta.list()]
+              .filter(meta => {
+                let participants = this.impl.storage.nextChatSequences.get(meta.id)?.notificationParticipants;
+                return participants === undefined || participants.includes(profileId);
+              })
+              .map(meta => ({
+              chatId: meta.id, notifiedThroughSequence: this.impl.nextChatSequencePeek(meta.id) - 1,
+              head: this.impl.chatHead(meta.id),
+              headUpdatedAt: this.impl.chatHeadUpdatedAt(meta),
+              hasParticipated: this.impl.chatParticipationDefault(meta.id),
+              readThroughVisibleSequence: this.impl.storage.nextChatSequences.get(meta.id)?.visibleThroughSequence ?? 0,
+            }));
+            if (notificationBaselines) {
+              try {
+                if (!await this.impl.mayReadChatState(userId, profileId, this.impl.chatStateReaders(sharing))) {
+                  notificationBaselines = null;
+                }
+              } catch (error) {
+                notificationBaselines = null;
+                this.impl.logger.warn("withheld chat state from a shared gadget open", {
+                  event: "shared.gadget.open.admission.failed", gadgetId, error,
+                });
+              }
+            }
+            // Checked again after that check's awaits, in the same synchronous step as the reads, so
+            // a later title never reaches a non-member, the role recorded is current, and their
+            // listing takes nothing read before this check.
+            current = sharing.getEffectiveAccess(profileId);
+            if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
+            // A chat deleted during the check is dropped, its starting point not read again: not
+            // listed yet, they ignored its deletion notice, so its head would come back.
+            let seed = current.role !== "build" ? null :
+                notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
+            let recorded = current.role;
+            await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
+                recorded, seed, this.impl.storage.listingRev.get());
+            seeded = seed !== null;
+            // A role change or removal landing during the record was queued before the listing
+            // existed, and their User DO ignored it; queue it again now that the listing does.
+            let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
+            if (role !== recorded) lateRole = role;
+          } catch (err) {
+            this.impl.logger.warn("failed to record shared gadget open", {
+              event: "shared.gadget.open.record.failed", gadgetId, error: err,
+            });
+            return;
+          }
+          // Catch up whatever happened while they were away, once listed (their User DO ignores a
+          // listing it doesn't have), their outputs as their access stands when sent, even if this
+          // session has ended by then; changes from here on reach them as they happen, their
+          // outputs while a session of theirs lasts (joinOutputsFanout).
+          this.impl.resyncListingTo(userId, profileId);
+          if (lateRole !== undefined) this.impl.queueCollaboratorRole(userId, profileId, lateRole);
+          // A chat that asked them for a decision without enrolling them is outside the starting
+          // points; its head may have changed while their chat state was withheld, so send it
+          // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
+          else if (seeded) {
+            for (let counter of this.impl.storage.nextChatSequences.list()) {
+              if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
+                  !counter.notificationParticipants.includes(profileId) &&
+                  this.impl.storage.chatMeta.get(counter.chatId)) {
+                this.impl.queueChatRecipient(counter.chatId, userId, {headState: true});
+              }
             }
           }
-        }
-      })();
-    }
+        })();
+      }
 
-    this.impl.recordGadgetAnalytics({
-      event_name: "gadget_opened",
-      user_id: userId,
-      source: shareKey ? "share_key" : "direct",
+      this.impl.recordGadgetAnalytics({
+        event_name: "gadget_opened",
+        user_id: userId,
+        source: shareKey ? "share_key" : "direct",
+      });
+
+      if (access.role === "use") {
+        // "use" collaborators get a restricted capability exposing only the UIs of their gadgets.
+        return new UseOverseerInterface(
+            this.impl, profileId, userId, notifyClosed.dup(), access);
+      }
+
+      return new OverseerClientInterface(
+          this.impl, profileId, userId, isOwner, notifyClosed.dup(),
+          ensureCapsules);
     });
-
-    if (access.role === "use") {
-      // "use" collaborators get a restricted capability exposing only the UIs of their gadgets.
-      return new UseOverseerInterface(
-          this.impl, profileId, userId, notifyClosed.dup(), access);
-    }
-
-    return new OverseerClientInterface(
-        this.impl, profileId, userId, isOwner, notifyClosed.dup(),
-        ensureCapsules);
   }
 
   /**
@@ -17342,37 +17382,57 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
 
   // Verifies the collaborator for this one gadget (see OverseerImpl.authorizeGadget) before
   // handing it over. A gadget their access does not include is refused exactly like one that
-  // doesn't exist, so the refusal reveals nothing about the workspace.
+  // doesn't exist, so the refusal reveals nothing about the workspace. Each call is recorded as a
+  // `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
-    if (!await this.impl.authorizeGadget(
-        this.clientProfileId, clientUser, id, configureObservers)) {
-      throw new Error(`No such gadget: ${id}`);
-    }
-    // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
-    //     type system doesn't know this.
-    return new UseGadgetClientInterface(this.impl, id, this.clientUserId, this.clientProfileId);
+    let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
+    return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
+      if (!await this.impl.authorizeGadget(
+          this.clientProfileId, clientUser, id, configureObservers, open)) {
+        throw new Error(`No such gadget: ${id}`);
+      }
+      // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
+      //     type system doesn't know this.
+      return new UseGadgetClientInterface(this.impl, id, this.clientUserId, this.clientProfileId);
+    });
   }
 
+  // Clients ask this before opening a gadget, and open nothing if it throws, so a refusal here is
+  // recorded as a refused `sharing/v1` `open` of the gadget. An answer is not: the open that
+  // follows it is recorded.
   async isViewOnly(id: WorkpieceId): Promise<boolean> {
     let mode = await this.impl.gadgetOpenMode(this.clientProfileId, id);
-    if (!mode) throw new Error(`No such gadget: ${id}`);
+    if (!mode) {
+      let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
+      await open.track(async () => {
+        open.refuse("no_gadget_access");
+        throw new Error(`No such gadget: ${id}`);
+      });
+    }
     return mode === "view";
   }
 
   // Unlike getGadget(), verifies nothing: a snapshot reaches none of what its gadget can (see
   // GadgetSnapshotClientImpl). Open only to a view grant alone: a live grant opens the live
   // gadget, through verification, and nothing else. Any other gadget is refused the same way, as
-  // is a refresh once the grant is no longer a view alone.
+  // is a refresh once the grant is no longer a view alone. Each call is recorded as a
+  // `sharing/v1` `open` of the snapshot.
   async getGadgetSnapshot(id: WorkpieceId): Promise<RpcStub<GadgetSnapshotClient>> {
-    await this.impl.requireSnapshotSharing();
-    let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";
-    if (!await mayOpen()) throw new Error(`No such gadget: ${id}`);
-    // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
-    //     type system doesn't know this.
-    return new GadgetSnapshotClientImpl(
-        this.impl, mayOpen, this.impl.createGadgetSnapshot(id));
+    let open = new SharingOpen(this.impl, this.clientUserId, "snapshot", {gadgetId: id});
+    return await open.track(async (): Promise<RpcStub<GadgetSnapshotClient>> => {
+      await this.impl.requireSnapshotSharing();
+      let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";
+      if (!await mayOpen()) {
+        open.refuse("no_gadget_access");
+        throw new Error(`No such gadget: ${id}`);
+      }
+      // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
+      //     type system doesn't know this.
+      return new GadgetSnapshotClientImpl(
+          this.impl, mayOpen, this.impl.createGadgetSnapshot(id));
+    });
   }
 
   // --- Denied methods (build-only) ---

@@ -136,3 +136,138 @@ export function subserviceIndex(service?: string, operation?: string, outcome?: 
   }
   return index;
 }
+
+/**
+ * Family-specific columns of `sharing/v1`, after the common ones: how collaborators fare opening
+ * what is shared with them. Every string column holds a closed word, never anything of a user's;
+ * a column an event does not use is `""`, a count 0.
+ */
+export const SHARING_V1_SLOTS = {
+  /** What an `open` was for, from `SHARING_GRANTS`. */
+  grant: "blob8",
+  /** How a workspace `open` came, from `SHARING_SOURCES`. */
+  source: "blob9",
+  /** How far an `open` got before it was admitted or refused, from `SHARING_STAGES`. */
+  stage: "blob10",
+  /** Why an `open` was refused, from `SHARING_REASONS`. */
+  reason: "blob11",
+  /** `ws_<workspace>/<gadget>` for the gadget an `open` was for. */
+  gadgetRef: "blob12",
+  /** The connection's vendor. */
+  vendorId: "blob13",
+  /**
+   * The connection's vendor-scoped resource type (`SupportedResource.id`, e.g. `drive-folder`),
+   * `ambient` for an auto-provided singleton, or `legacy` for a connection created before
+   * resource types had stable ids.
+   */
+  resourceType: "blob14",
+  /** Why a connection failed verification, from `SHARING_CAUSES`. */
+  cause: "blob15",
+  /** What became of a connection's failure, from `SHARING_DISPOSITIONS`. */
+  disposition: "blob16",
+  /** The connections the open had to verify the collaborator against, not ambient ones. */
+  connectionsInScope: "double3",
+} as const satisfies Record<string, BlobSlot | DoubleSlot>;
+
+/** The blob1 value of every `sharing/v1` point. */
+export const SHARING_V1_DISCRIMINATOR = "sharing/v1";
+
+/**
+ * Every event type a `sharing/v1` point can carry in its `eventType` column:
+ *
+ * - `open`: one attempt by someone other than its owner to open a workspace, or a use
+ *   collaborator's attempt to open one of its gadgets, admitted or refused.
+ * - `connection.failed`: a connection that failed a verification pass of an open.
+ */
+export const SHARING_EVENT_TYPES = ["open", "connection.failed"] as const;
+
+/** A sharing event recorded as `sharing/v1`. */
+export type SharingEventType = (typeof SHARING_EVENT_TYPES)[number];
+
+/** How an `open` ended. */
+export const SHARING_OUTCOMES = ["admitted", "refused"] as const;
+
+/** How a `sharing/v1` `open` ended. */
+export type SharingOutcome = (typeof SHARING_OUTCOMES)[number];
+
+/**
+ * What an `open` was for: the workspace, for a build collaborator or anyone refused before their
+ * access was known; a use collaborator's `shell` of it, which verifies nothing; a live `gadget`;
+ * or a gadget's `snapshot`, which verifies nothing either.
+ */
+export const SHARING_GRANTS = ["workspace", "shell", "gadget", "snapshot"] as const;
+
+/** What a `sharing/v1` `open` was for. */
+export type SharingGrant = (typeof SHARING_GRANTS)[number];
+
+/** Whether a workspace `open` redeemed a share link's key. */
+export const SHARING_SOURCES = ["share_key", "direct"] as const;
+
+/** How a `sharing/v1` workspace `open` came. */
+export type SharingSource = (typeof SHARING_SOURCES)[number];
+
+/**
+ * How far an `open` got: finding the workspace, redeeming a share key, resolving the opener's
+ * access, and verifying the connections it reaches.
+ */
+export const SHARING_STAGES = ["lookup", "redeem", "access", "verify"] as const;
+
+/** How far a `sharing/v1` `open` got. */
+export type SharingStage = (typeof SHARING_STAGES)[number];
+
+/** Why an `open` was refused. The observability README describes each. */
+export const SHARING_REASONS = [
+  "not_found",
+  "share_links_disabled",
+  "key_unknown",
+  "link_revoked",
+  "grant_gone",
+  "access_denied",
+  "no_gadget_access",
+  "view_only",
+  "snapshots_disabled",
+  "not_asked",
+  "cancelled",
+  "disconnected",
+  "verify_failed",
+  "error",
+] as const;
+
+/** Why a `sharing/v1` `open` was refused. */
+export type SharingReason = (typeof SHARING_REASONS)[number];
+
+/** The step of observer verification at which a connection failed. */
+export const SHARING_CAUSES = [
+  "account_gone",
+  "account_invalid",
+  "add_observer_threw",
+  "requirements_denied",
+  "requirements_check_failed",
+] as const;
+
+/** Why a `sharing/v1` connection failed verification. */
+export type SharingCause = (typeof SHARING_CAUSES)[number];
+
+/**
+ * Whether a connection still failed verification when its open was refused, or passed a later
+ * pass of its open (or left its scope). One still failing when its open ended in `error` is
+ * stale, and is not written.
+ */
+export const SHARING_DISPOSITIONS = ["refused", "repaired"] as const;
+
+/** What became of a `sharing/v1` connection's failure. */
+export type SharingDisposition = (typeof SHARING_DISPOSITIONS)[number];
+
+/**
+ * The index of a `sharing/v1` point: `sharing|<eventType>|<actorRef>`, or as much of it as is
+ * given, which is the prefix shared by those points. Each actor's events of each type have an
+ * index of their own, so Analytics Engine's sampling leaves a rare event type close to exact.
+ */
+export function sharingIndex(eventType?: string, actorRef?: string): string {
+  let index = "sharing";
+  for (const part of [eventType, actorRef]) {
+    if (part === undefined) break;
+    index += `|${part}`;
+  }
+  return index;
+}

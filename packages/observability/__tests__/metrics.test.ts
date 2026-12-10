@@ -5,14 +5,18 @@ import {
   ACTIVITY_V1_SLOTS,
   COMMON_SLOTS,
   encodeActivityPoints,
+  encodeSharingPoint,
   encodeSubserviceCallPoint,
   UNATTRIBUTED_ACTOR,
   recordActivity,
+  recordSharing,
   recordSubserviceCall,
+  SHARING_V1_SLOTS,
   SUBSERVICE_V1_SLOTS,
   subserviceIndex,
   subserviceTally,
   type ActivityMetricInput,
+  type SharingMetricInput,
   type SubserviceCallInput,
 } from "../src/metrics.js";
 
@@ -433,5 +437,108 @@ describe("subservice/v1 writes", () => {
     now.mockReturnValue(start + 60_000);
     recordSubserviceCall(CALL);
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+const OPEN: SharingMetricInput = {
+  eventType: "open",
+  actorId: ACTOR,
+  ownerId: OWNER,
+  workspaceId: WORKSPACE,
+  gadgetId: 7,
+  outcome: "refused",
+  grant: "gadget",
+  stage: "verify",
+  reason: "verify_failed",
+  durationMs: 1500,
+  connectionsInScope: 2,
+};
+
+describe("sharing/v1 schema", () => {
+  it("assigns every field its own column", () => {
+    const slots = [...Object.values(COMMON_SLOTS), ...Object.values(SHARING_V1_SLOTS)];
+    expect(new Set(slots).size).toBe(slots.length);
+  });
+});
+
+describe("encodeSharingPoint", () => {
+  it("writes one actor point indexed by event type and actor, in the golden layout", () => {
+    expect(encodeSharingPoint(OPEN)).toEqual({
+      indexes: [`sharing|open|usr_${ACTOR}`],
+      blobs: [
+        "sharing/v1", "open", "actor", `usr_${ACTOR}`, `usr_${OWNER}`, `ws_${WORKSPACE}`,
+        "refused", "gadget", "", "verify", "verify_failed", `ws_${WORKSPACE}/7`, "", "", "", "",
+      ],
+      doubles: [1500, 0, 2],
+    });
+  });
+
+  it("places each connection field at its declared slot", () => {
+    const point = encodeSharingPoint({
+      eventType: "connection.failed", actorId: ACTOR, vendorId: "google",
+      resourceType: "drive-folder", cause: "requirements_denied", disposition: "repaired",
+    });
+    expect(column(point, SHARING_V1_SLOTS.vendorId)).toBe("google");
+    expect(column(point, SHARING_V1_SLOTS.resourceType)).toBe("drive-folder");
+    expect(column(point, SHARING_V1_SLOTS.cause)).toBe("requirements_denied");
+    expect(column(point, SHARING_V1_SLOTS.disposition)).toBe("repaired");
+    expect(column(point, COMMON_SLOTS.outcome)).toBe("");
+    expect(column(point, SHARING_V1_SLOTS.gadgetRef)).toBe("");
+  });
+
+  it("writes `invalid` for a value outside its list or a vendor that is not a word", () => {
+    const point = encodeSharingPoint({
+      eventType: "opened" as never, reason: "Your account can't access some data" as never,
+      vendorId: "https://drive.google.com/drive/folders/1aBcD", resourceType: "someone@example.com",
+    });
+    expect(column(point, COMMON_SLOTS.eventType)).toBe("invalid");
+    expect(column(point, SHARING_V1_SLOTS.reason)).toBe("invalid");
+    expect(column(point, SHARING_V1_SLOTS.vendorId)).toBe("invalid");
+    expect(column(point, SHARING_V1_SLOTS.resourceType)).toBe("invalid");
+    expect(point.indexes).toEqual([`sharing|invalid|${UNATTRIBUTED_ACTOR}`]);
+  });
+
+  it("names no gadget for a requested id that is no workpiece's", () => {
+    for (const gadgetId of [-1, 1.5, Number.NaN]) {
+      const point = encodeSharingPoint({ ...OPEN, gadgetId });
+      expect(column(point, SHARING_V1_SLOTS.gadgetRef)).toBe("");
+    }
+    expect(column(encodeSharingPoint({ ...OPEN, gadgetId: 0 }), SHARING_V1_SLOTS.gadgetRef))
+        .toBe(`ws_${WORKSPACE}/0`);
+  });
+
+  it("keeps the longest event type's index within Analytics Engine's limit", () => {
+    const [index] =
+        encodeSharingPoint({ eventType: "connection.failed", actorId: ACTOR }).indexes!;
+    expect(new TextEncoder().encode(index as string).length).toBeLessThanOrEqual(96);
+  });
+
+  it("indexes a point by its event type alone when its actor would not fit an index", () => {
+    const point = encodeSharingPoint({ eventType: "open", actorId: "a".repeat(90) });
+    expect(point.indexes).toEqual(["sharing|open"]);
+  });
+});
+
+describe("recordSharing", () => {
+  const ambient = env as { METRICS?: AnalyticsEngineDataset };
+  afterEach(() => {
+    delete ambient.METRICS;
+    vi.restoreAllMocks();
+  });
+
+  it("writes the encoded point to the binding", () => {
+    const writeDataPoint = vi.fn();
+    ambient.METRICS = { writeDataPoint };
+    recordSharing(OPEN);
+    expect(writeDataPoint.mock.calls).toEqual([[encodeSharingPoint(OPEN)]]);
+  });
+
+  it("logs rather than throws when a write fails", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ambient.METRICS = { writeDataPoint: () => { throw new Error("dataset down"); } };
+    expect(() => recordSharing(OPEN)).not.toThrow();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
+      event: "metrics.write.failed", family: "sharing/v1", error: "Error: dataset down",
+    }));
   });
 });
