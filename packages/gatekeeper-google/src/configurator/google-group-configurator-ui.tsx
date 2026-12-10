@@ -50,8 +50,9 @@ const access = new Map<Part, Load<boolean>>();
 const checks = new Map<string, Load<GroupCheck | Alias>>();
 /** Asking for a part's access: `waiting` while Google's window is open, `error` when asking failed. */
 const asking = new Map<Part, { waiting?: true; error?: string }>();
-// Bumped by every ask, so an earlier one's wait ends.
-let asks = 0;
+// Each part's count of asks, bumped by every ask for it, so an earlier ask for the same part stops
+// waiting while one for another part goes on.
+const asks = new Map<Part, number>();
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -98,7 +99,9 @@ function checkOf({ ui, values, setValues }: Context, address: string): Load<Grou
  */
 async function allow({ ensureResources, ui, setValues }: Context, part: (typeof PARTS)[number]): Promise<void> {
   const asked = ensureResources([part.grant]);
-  const ask = ++asks;
+  const ask = (asks.get(part.value) ?? 0) + 1;
+  asks.set(part.value, ask);
+  const superseded = () => asks.get(part.value) !== ask;
   asking.set(part.value, { waiting: true });
   setValues({});
   try {
@@ -107,14 +110,14 @@ async function allow({ ensureResources, ui, setValues }: Context, part: (typeof 
     while (!held) {
       if (Date.now() >= deadline) throw new Error("Access wasn't confirmed. Try again.");
       await sleep(ACCESS_POLL_MS);
-      if (ask !== asks) return;
+      if (superseded()) return;
       held = await ui.canRead(part.value).catch(() => false);
     }
-    if (ask !== asks) return;
+    if (superseded()) return;
     access.set(part.value, { state: "ready", value: true });
     asking.delete(part.value);
   } catch (error) {
-    if (ask !== asks) return;
+    if (superseded()) return;
     asking.set(part.value, { error: error instanceof Error && error.message ? error.message : "Access wasn't allowed." });
   }
   setValues({});

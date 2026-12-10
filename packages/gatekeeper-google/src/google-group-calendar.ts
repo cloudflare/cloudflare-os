@@ -2,16 +2,21 @@
 //
 // They are read from the connection owner's own calendar, which holds every event the owner is
 // invited to, and kept only where the group itself is a guest: its address, or one of its aliases,
-// on the guest list. Each is shown as one of the group's members sees it on their own calendar, so
-// what is Google's to the owner alone is left out: their own response, reminders and colour, and
-// the guest list where its guests may not see each other. An event whose guest list Google cut
-// short can't be told to be the group's, and is left out.
+// on the guest list. Whoever writes an invitation writes its guest list, so, as with the group's
+// mail, an event counts only when the owner organized it, its organizer is on one of the group's
+// own domains, or the connection takes the group's mail from anyone (`senders=anyone`): anyone
+// else could send the owner alone an invitation naming the group. Each is shown as one of the
+// group's members sees it on their own calendar, so what is Google's to the owner alone is left
+// out: their own response, reminders and colour, and the guest list where its guests may not see
+// each other. An event whose guest list Google cut short can't be told to be the group's, and is
+// left out.
 //
 // Every read reports the group's membership (`groups/member/<id>`): a direct member is invited
 // with the group, and sees these events on their own calendar.
 
 import { codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import type { GoogleCalendarApi, GoogleCalendarEventRaw, GoogleCalendarTimeRaw } from "./calendar-api";
+import { emailDomain } from "./cloud-identity-api";
 import type {
   GroupCalendarEvent, GroupCalendarGuest, GroupCalendarListOptions, GroupCalendarTime,
 } from "./google-group-types";
@@ -26,8 +31,11 @@ export type GroupCalendarContext = {
   /** The owner's calendars. */
   calendar: GoogleCalendarApi;
   queue: SharedApprovalQueue;
-  /** The group, as last resolved: its main address and aliases, lowercase. */
-  group: { address: string; aliases: string[] };
+  /**
+   * The group, as last resolved: its main address and aliases, lowercase, and whether the
+   * connection takes its mail from outside the organization.
+   */
+  group: { address: string; aliases: string[]; outsideSenders?: boolean };
   /** Throws unless the group still answers at those addresses (see GmailGroupReadContext). */
   revalidate(force?: boolean): Promise<void>;
   /** What every read reports: the group's membership. */
@@ -87,8 +95,11 @@ export async function listGroupEvents(
   // The group is matched by its addresses, which may since be another group's.
   await ctx.revalidate(true);
   const addresses = new Set([ctx.group.address, ...ctx.group.aliases]);
+  const domains = new Set([...addresses].map(emailDomain));
+  const trusted = (event: GoogleCalendarEventRaw) => ctx.group.outsideSenders === true ||
+    event.organizer?.self === true || domains.has(emailDomain(event.organizer?.email?.toLowerCase() ?? ""));
   const events = (await ctx.calendar.listRawEvents("primary", { timeMin, timeMax }))
-    .filter(event => event.status !== "cancelled" && event.attendeesOmitted !== true &&
+    .filter(event => event.status !== "cancelled" && event.attendeesOmitted !== true && trusted(event) &&
       (event.attendees ?? []).some(attendee => addresses.has(attendee.email?.toLowerCase() ?? "")))
     .map(event => groupEvent(event, options.includeDescriptions === true));
   await observe(ctx, "List a Google Group's events",

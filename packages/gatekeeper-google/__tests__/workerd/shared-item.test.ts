@@ -85,6 +85,16 @@ const MAILBOX: Message[] = [
   {id: "b1", labelIds: ["SENT"], headers: [
     ["From", OWNER], ["To", `${TEAM}, carol@example.org`], ["Bcc", OTHER], ["Subject", "Budget"],
   ]},
+  // The owner's own mail to an address Cloud Identity can't take, which is RFC 5322's all the same.
+  {id: "ac1", labelIds: ["SENT"], headers: [
+    ["From", OWNER], ["To", `"Sales & Ops" <sales&ops@example.com>, carol@example.org`], ["Cc", TEAM],
+    ["Subject", "Pricing"],
+  ]},
+  // The owner's own mail to a hundred people, then the group, then carol@: past what is looked up.
+  {id: "ad1", labelIds: ["SENT"], headers: [
+    ["From", OWNER], ["To", Array.from({length: 100}, (_, index) => `p${index}@example.net`).join(", ")],
+    ["Cc", `${TEAM}, carol@example.org`], ["Subject", "All of you"],
+  ]},
 ];
 
 const json = (value: unknown, status = 200) =>
@@ -229,6 +239,22 @@ describe("a shared email", () => {
     expect(await email.admits("outsider")).toBe(false);
     const {snippet} = await email.describe();
     expect(snippet).toBe("One email, readable by the members of 2 Google Groups and the person it was sent to");
+  });
+
+  it("leaves out an address Cloud Identity can't take, and opens to everyone else it was for", async () => {
+    const email = sharedEmail("ac1");
+    expect(await email.admits("member")).toBe(true);
+    expect(await email.admits("carol")).toBe(true);
+    expect(await email.admits("outsider")).toBe(false);
+    expect((await email.describe()).snippet)
+      .toBe("One email, readable by the members of a Google Group and the person it was sent to");
+  });
+
+  it("counts no address past the hundredth as a group or a person", async () => {
+    const email = sharedEmail("ad1");
+    expect(await email.admits("member")).toBe(false);
+    expect(await email.admits("carol")).toBe(false);
+    expect((await email.describe()).snippet).toBe("One email, readable by the 100 people it was sent to");
   });
 
   it("checks nothing but its own email", async () => {

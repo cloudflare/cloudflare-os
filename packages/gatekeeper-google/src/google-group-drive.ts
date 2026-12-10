@@ -3,14 +3,18 @@
 // They are found in the connection owner's Drive with Drive's own search for files the group can
 // read or edit, and a file is opened only once that same search, asked again, still finds it: a
 // file the group has lost since is never read. Its content is read only where a reader in the
-// group could download it too, which a file's owner can forbid readers but not editors.
+// group could download it too, which a file's owner can forbid readers but not editors, and a
+// Docs, Sheets or Slides file is exported only where the export shows no more than the group sees:
+// an export carries the comments and suggested edits the owner sees, which a viewer never does.
 //
-// Every read reports the group's membership (`groups/member/<id>`): Drive lets each member of a
-// group a file is shared with open it.
+// Every read reports the group's membership (`groups/member/<id>`) and the domain of its address
+// (`groups/domain/<domain>`): Drive lets each member of a group a file is shared with open it,
+// unless the organization keeps its files from people outside it, which the owner's reads can't
+// tell apart.
 
 import { codeSpan, plainInline } from "@gadgets/gatekeeper-kit/action-description";
 import { CursorPager } from "./cursor";
-import { DriveApiRequestError, isDriveFileId, type DriveApi, type DriveFile } from "./drive-api";
+import { isDriveFileId, isFileInvisible, isInsufficientScope, type DriveApi, type DriveFile } from "./drive-api";
 import { downloadableFile, exportMimeType } from "./drive-file-read";
 import type {
   Cursor, GroupDriveContent, GroupDriveExportFormat, GroupDriveFile, GroupDriveListOptions,
@@ -35,8 +39,8 @@ export type GroupDriveContext = {
    * found by it, and an address the group gave up may be another group's by now.
    */
   revalidate(force?: boolean): Promise<void>;
-  /** What every read reports: the group's membership. */
-  subresource: string;
+  /** What every read reports: the group's membership and the domain of its address. */
+  subresources: string[];
 };
 
 function groupFile(file: DriveFile): GroupDriveFile {
@@ -57,9 +61,9 @@ function groupFile(file: DriveFile): GroupDriveFile {
   };
 }
 
-/** The files shared with the group whose names contain `options.nameContains`, most recently modified first. */
+/** The files shared with the group whose names start with `options.namePrefix`, most recently modified first. */
 export function listGroupFiles(ctx: GroupDriveContext, options: GroupDriveListOptions = {}): Cursor<GroupDriveFile> {
-  const name = options.nameContains?.trim();
+  const name = options.namePrefix?.trim();
   const shared = (role: string) => `${role} files shared with ${codeSpan(ctx.group.address)}`;
   return new RpcCursor(new CursorPager<DriveFile, GroupDriveFile>({
     provider: "Google Drive",
@@ -75,7 +79,7 @@ export function listGroupFiles(ctx: GroupDriveContext, options: GroupDriveListOp
     buildEntries: async files => files.map(groupFile),
     authorize: files => observe(ctx, "List a Google Group's Drive files",
       `Read the names and details of ${files.length} ${shared("Drive")}` +
-      `${name ? `, named like "${plainInline(name)}"` : ""}.`, [ctx.subresource]),
+      `${name ? `, named starting "${plainInline(name)}"` : ""}.`, ctx.subresources),
   }), ctx.queue);
 }
 
@@ -102,10 +106,9 @@ async function groupFileById(ctx: GroupDriveContext, id: string): Promise<DriveF
     file = await ctx.drive.getFile(id);
   } catch (error) {
     // A file the owner can't see is no more the group's than one they can: the ID alone tells
-    // the caller nothing. Anything else, such as an outage, is no answer, and says so.
-    if (error instanceof DriveApiRequestError && (error.status === 404 || error.status === 403)) {
-      throw new Error(NOT_SHARED, { cause: error });
-    }
+    // the caller nothing. A refusal of the whole account (a rate limit, a policy, a withdrawn
+    // grant) or an outage is no answer about the file, and says so.
+    if (isFileInvisible(error) && !isInsufficientScope(error)) throw new Error(NOT_SHARED, { cause: error });
     throw error;
   }
   if (file.trashed || !await sharedWithGroup(ctx, file)) throw new Error(NOT_SHARED);
@@ -115,14 +118,55 @@ async function groupFileById(ctx: GroupDriveContext, id: string): Promise<DriveF
 /**
  * Refuses `file`'s content unless a member of the group could download it: its owner can forbid
  * readers, and with a stricter setting editors too, from downloading, printing or copying it.
+ * `editor` says whether the group may edit it.
  */
-async function requireGroupDownload(ctx: GroupDriveContext, file: DriveFile): Promise<void> {
+async function requireGroupDownload(ctx: GroupDriveContext, file: DriveFile, editor: boolean): Promise<void> {
   const restrictions = await ctx.drive.getDownloadRestrictions(file.id);
-  const editor = await sharedWithGroup(ctx, file, true);
   const restricted = editor ? restrictions.forWriters : restrictions.forReaders;
   if (restricted) {
     throw new Error("The file's owner doesn't let the group's members download it, so its content isn't read.");
   }
+}
+
+/** Roles that see a file's comments and suggested edits. */
+const COMMENTING_ROLES: ReadonlySet<string> = new Set(["commenter", "writer", "fileOrganizer", "organizer", "owner"]);
+
+/** The most pages of a file's permissions read to find the group's. */
+const MAX_PERMISSION_PAGES = 10;
+
+/**
+ * Whether the group's own permission on `file` lets its members comment, and so see its comments
+ * and suggested edits. A permission list the owner may not read answers no.
+ */
+async function groupMayComment(ctx: GroupDriveContext, file: DriveFile): Promise<boolean> {
+  let pageToken: string | undefined;
+  try {
+    for (let page = 0; page < MAX_PERMISSION_PAGES; page++) {
+      const list = await ctx.drive.listPermissions(file.id, pageToken ? { pageToken } : {});
+      if (list.permissions.some(permission => permission.type === "group" &&
+          permission.emailAddress?.toLowerCase() === ctx.group.address && COMMENTING_ROLES.has(permission.role))) {
+        return true;
+      }
+      pageToken = list.nextPageToken;
+      if (!pageToken) break;
+    }
+  } catch (error) {
+    if (isFileInvisible(error) && !isInsufficientScope(error)) return false;
+    throw error;
+  }
+  return false;
+}
+
+/**
+ * Refuses an export of `file` that shows more than the group's members are shown. Docs, Sheets and
+ * Slides export what the account exporting sees, comments and suggested edits included, which
+ * someone who may only view a file never sees. So it is exported only when the owner sees no more
+ * than a viewer (they can't comment either), or the group may comment or edit.
+ */
+async function requireGroupSeesWhatOwnerSees(ctx: GroupDriveContext, file: DriveFile, editor: boolean): Promise<void> {
+  if (editor || !await ctx.drive.canComment(file.id) || await groupMayComment(ctx, file)) return;
+  throw new Error("The group may only view this file, and an export would carry the comments and suggested " +
+    "edits its viewers aren't shown, so it isn't exported.");
 }
 
 /** Reads `content` whole, refusing more than {@link MAX_CONTENT_BYTES}. */
@@ -150,7 +194,7 @@ async function readWhole(content: ReadableStream<Uint8Array>): Promise<ArrayBuff
 export async function getGroupFile(ctx: GroupDriveContext, id: string): Promise<GroupDriveFile> {
   const info = groupFile(await groupFileById(ctx, id));
   await observe(ctx, "Read a Google Group's Drive file",
-    `Read the details of "${plainInline(info.name)}", shared with ${codeSpan(ctx.group.address)}.`, [ctx.subresource]);
+    `Read the details of "${plainInline(info.name)}", shared with ${codeSpan(ctx.group.address)}.`, ctx.subresources);
   return info;
 }
 
@@ -161,11 +205,11 @@ export async function readGroupFile(ctx: GroupDriveContext, id: string): Promise
   if (size > MAX_CONTENT_BYTES) {
     throw new Error(`The file is larger than ${MAX_CONTENT_BYTES} bytes, the most one read returns.`);
   }
-  await requireGroupDownload(ctx, file);
+  await requireGroupDownload(ctx, file, await sharedWithGroup(ctx, file, true));
   const content = size === 0 ? new ArrayBuffer(0) : await readWhole((await ctx.drive.downloadRange(id, 0, size)).content);
   await observe(ctx, "Read a Google Group's Drive file",
     `Read ${content.byteLength} bytes of "${plainInline(file.name)}", shared with ${codeSpan(ctx.group.address)}.`,
-    [ctx.subresource]);
+    ctx.subresources);
   return { mimeType, size: content.byteLength, content };
 }
 
@@ -175,10 +219,12 @@ export async function exportGroupFile(
 ): Promise<GroupDriveContent> {
   const file = await groupFileById(ctx, id);
   const { mimeType } = exportMimeType(file, format);
-  await requireGroupDownload(ctx, file);
+  const editor = await sharedWithGroup(ctx, file, true);
+  await requireGroupDownload(ctx, file, editor);
+  await requireGroupSeesWhatOwnerSees(ctx, file, editor);
   const content = await readWhole(await ctx.drive.openExport(id, mimeType));
   await observe(ctx, "Read a Google Group's Drive file",
     `Exported "${plainInline(file.name)}", shared with ${codeSpan(ctx.group.address)}, as ${format}.`,
-    [ctx.subresource]);
+    ctx.subresources);
   return { mimeType, size: content.byteLength, content };
 }

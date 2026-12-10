@@ -391,20 +391,31 @@ Each part of a Google Group connection is shared on what governs it (see
 | The group's details | `groups/group/<groupId>` | can see the group |
 | Its direct members | `groups/members/<groupId>` | can list its members |
 | Its mail | `gmail/group/<groupId>` | is a direct member |
-| Its events and files | `groups/member/<groupId>` | is a direct member |
+| Its events | `groups/member/<groupId>` | is a direct member |
+| Its files | `groups/member/<groupId>`, `groups/domain/<domain>` | is a direct member, with a verified address on the domain of the group's address |
 
 Each account's answer is reused for up to 15 minutes. A missing Google Groups grant, a disabled
 API and outages fail the check rather than deny.
 
 - **Events** are those on the owner's own calendar that list the group itself among their guests,
   shown as a member sees them: never the owner's own reminders or colour, no guest list where its
-  guests may not see each other, and nothing where Google cut the guest list short.
+  guests may not see each other, and nothing where Google cut the guest list short. Whoever sends
+  an invitation writes its guest list, so, as with the group's mail, only an event the owner
+  organized, or whose organizer is on one of the group's own domains, counts; on a connection that
+  takes the group's mail from anyone (`?senders=anyone`), any organizer does.
 - **Files** are those Drive's search finds the group can read or edit (`'<group>' in readers or
   '<group>' in writers`), across My Drive and shared drives. Each read first checks the group still
   has the addresses it was connected with, since Drive names a group by its address. A file is
   opened only after the same search, asked again, still finds it, and its content is read only
   where a reader in the group (or an editor, for a group that edits it) could download it. Content
-  comes whole, at most 10 MB; Google Docs, Sheets and Slides are read by exporting them.
+  comes whole, at most 10 MB; Google Docs, Sheets and Slides are read by exporting them. An export
+  carries the comments and suggested edits the owner sees, which a viewer is never shown, so a file
+  the owner can comment on is exported only for a group that can comment on it or edit it too.
+- **Members outside the organization** read the group's mail and events, which Google sends them
+  too, but not its files: Drive can keep an organization's files from people outside it, and the
+  files are read as the owner, so only a member with a verified address on the domain of the
+  group's address is shown them. A member on another of the organization's domains is refused as
+  well.
 - **Grants.** The owner holds a private read-only grant for each part they include, asked for by
   the dialog's Allow access button: `gmail.readonly` for mail, `calendar.events.readonly` for
   events, `drive.readonly` for files. An owner holding the Gmail, Calendar or Drive resource
@@ -414,9 +425,10 @@ API and outages fail the check rather than deny.
   switch applies.
 
 Not yet confirmed against a live Workspace: that a group invited to an event appears under its own
-address on the owner's copy, that Drive's `in readers` search matches access inherited from a folder
-or a shared drive, and that Cloud Identity answers `groups.search` with `view=FULL` for a
-non-administrator.
+address on the owner's copy, that Calendar names an emailed invitation's organizer only as its
+sender's own, that a Google Docs export carries the comments and suggested edits its exporter sees,
+that Drive's `in readers` search matches access inherited from a folder or a shared drive, and that
+Cloud Identity answers `groups.search` with `view=FULL` for a non-administrator.
 
 ### A group's mail
 
@@ -500,6 +512,10 @@ The first time it is opened, the connection works out who the email was for and 
 - **Recipients.** The people it names in `To` and `Cc`, when the owner sent it or Google
   authenticated its sender. Anyone can name anyone in a message they write, so no other email's
   recipients count.
+
+Each address is asked of Cloud Identity, up to the first 100 an email names; one after those, or
+one Cloud Identity can't take (such as `sales&ops@example.com`, or a domain outside ASCII), is
+neither a group nor a person the email is for.
 
 Every read reports `item/gmailMessage/<message ID>`, which the connection checks against what it
 kept: a collaborator may see the email when their own Google account is the owner's, has a verified

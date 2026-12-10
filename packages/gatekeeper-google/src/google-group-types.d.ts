@@ -73,8 +73,11 @@ export type GroupDriveFile = {
 
 /** Which of the group's files to list. */
 export type GroupDriveListOptions = {
-  /** Only files whose names contain this. */
-  nameContains?: string;
+  /**
+   * Only files whose name starts with this, as Drive's search matches names: by prefix, never
+   * anywhere in the name, so `"plan"` doesn't find "Q3plan.pdf".
+   */
+  namePrefix?: string;
 };
 
 /** A format a Google Docs, Sheets or Slides file exports to. */
@@ -107,8 +110,10 @@ export interface GoogleGroupSession extends GoogleGroup, GmailGroupSession {
   /**
    * The events the group is invited to between `options.timeMin` and `options.timeMax`, in start
    * order, read from the connected account's own calendar. An event is the group's when the group
-   * itself is a guest, not when only some of its members are. Throws unless the connection
-   * includes the group's events.
+   * itself is a guest, not when only some of its members are, and the connected account organized
+   * it or its organizer is on one of the group's own domains, since anyone can send an invitation
+   * naming the group (on a connection that takes the group's mail from anyone, any organizer
+   * counts). Throws unless the connection includes the group's events.
    */
   listEvents(options: GroupCalendarListOptions): Promise<GroupCalendarEvent[]>;
 

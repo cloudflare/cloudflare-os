@@ -70,9 +70,20 @@ export class CloudIdentityApiError extends Error {
   }
 }
 
+/** Whether `address` is one plain lowercase address, as Cloud Identity looks one up. */
+export function isGroupMemberAddress(address: string): boolean {
+  return ADDRESS_RE.test(address);
+}
+
+/** `domain`, if it is one lowercase domain name, such as a group's address ends with; throws otherwise. */
+export function validateDomain(domain: string): string {
+  if (domain !== domain.toLowerCase() || !DOMAIN_RE.test(domain)) throw new Error("Expected one lowercase domain name.");
+  return domain;
+}
+
 /** Throws unless `address` is one plain lowercase address. */
 export function validateGroupMemberAddress(address: string): void {
-  if (!ADDRESS_RE.test(address)) throw new Error("Expected one lowercase email address.");
+  if (!isGroupMemberAddress(address)) throw new Error("Expected one lowercase email address.");
 }
 
 export class CloudIdentityApi {

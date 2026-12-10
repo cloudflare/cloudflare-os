@@ -124,7 +124,7 @@ import type {
 } from "./drive-types";
 import { ChatApi, ChatApiError } from "./chat-api";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
-import { CloudIdentityApi, CloudIdentityApiError, isGroupRefusal } from "./cloud-identity-api";
+import { CloudIdentityApi, CloudIdentityApiError, emailDomain, isGroupRefusal } from "./cloud-identity-api";
 import { BigQueryApi, BigQueryApiError, DEFAULT_MAX_BYTES_BILLED } from "./bigquery-api";
 import {
   BigQueryDataset, BigQueryDryRunResult, BigQueryField, BigQueryProject,
@@ -865,7 +865,7 @@ export class UserAccount extends DurableObject<Env> {
     let calendars = new Map<string, string>();
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
-    let addresses = new Map<string, string>();
+    let addresses = new Map<string, { address: string } | { domain: string }>();
     let groups = new Map<string, string>();
     let directory = new Map<string, { groupName: string; members: boolean }>();
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
@@ -878,7 +878,9 @@ export class UserAccount extends DurableObject<Env> {
       } else if (resource.kind === "gmailGroup" || resource.kind === "groupsMember") {
         groups.set(subresource, resource.groupName);
       } else if (resource.kind === "gmailAddress") {
-        addresses.set(subresource, resource.address);
+        addresses.set(subresource, { address: resource.address });
+      } else if (resource.kind === "groupsDomain") {
+        addresses.set(subresource, { domain: resource.domain });
       } else if (resource.kind === "groupsGroup" || resource.kind === "groupsMembers") {
         directory.set(subresource,
           { groupName: resource.groupName, members: resource.kind === "groupsMembers" });
@@ -971,12 +973,17 @@ export class UserAccount extends DurableObject<Env> {
       ownerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }
     if (addresses.size > 0) {
-      // A message's recipient is whoever Google has verified that address for; an account whose
-      // address Google hasn't verified is no one's.
+      // A message's recipient is whoever Google has verified that address for, and a domain's
+      // person whoever Google has verified an address in it for; an account whose address Google
+      // hasn't verified is neither.
       let addressIds = [...addresses.keys()];
       let answers = await this.#access.cachedMany(addressIds, ttl, async missing => {
         let email = await verifiedEmailOf(getToken);
-        return missing.map(subresource => email !== undefined && addresses.get(subresource) === email);
+        return missing.map(subresource => {
+          let wanted = addresses.get(subresource)!;
+          return email !== undefined &&
+            ("address" in wanted ? wanted.address === email : emailDomain(email) === wanted.domain);
+        });
       });
       addressIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }

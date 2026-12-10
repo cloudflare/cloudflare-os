@@ -5950,6 +5950,17 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   async removeObserver(_id: string): Promise<void> {}
 
   /**
+   * A Google Group binding's reads have all reported what they depend on, so it has no observer
+   * history to export. A mailbox, label or search binding exports none either: its reads from
+   * before then recorded nothing, which is why addObserver refuses every observer, and exporting
+   * nothing would read as having no requirement.
+   */
+  async getHistoricalSubresources(): Promise<string[]> {
+    if (this.ctx.props.groupAddress !== undefined) return [];
+    throw new Error("A Gmail mailbox binding's observer history isn't exported: it is shared with no one.");
+  }
+
+  /**
    * Checks the subresource every mailbox, label or search read reports, `gmail/user/<sub>`,
    * failing the whole call for any other ID: an observer is allowed only when their own account is
    * that same Google account, as their UserAccount answers (see

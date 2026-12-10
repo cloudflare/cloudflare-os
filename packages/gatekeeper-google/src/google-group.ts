@@ -13,9 +13,12 @@
 //     owner's mailbox (gmail-group.ts, `plans/gmail-group-sharing.md`): `gmail/group/<id>`, which
 //     an observer may read when their own account is a direct member.
 //   - The events it is invited to, when the URL includes them, read from the owner's calendar
-//     (google-group-calendar.ts), and the Drive files shared with it, when the URL includes those,
-//     read from the owner's Drive (google-group-drive.ts): `groups/member/<id>`, which, as the
-//     mail, a direct member may read.
+//     (google-group-calendar.ts): `groups/member/<id>`, which, as the mail, a direct member may read.
+//   - The Drive files shared with it, when the URL includes those, read from the owner's Drive
+//     (google-group-drive.ts): `groups/member/<id>` and `groups/domain/<domain>`, the domain of the
+//     group's address, so a direct member may read them only with a verified address there. Drive
+//     can refuse a group's files to its members from outside the organization, and the files are
+//     read as the owner, so a member Drive might refuse is never shown them.
 
 import {RpcStub} from "cloudflare:workers";
 import {validateRpc} from "capnweb-validate";
@@ -25,7 +28,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type {AccountPin} from "./account-pin";
 import {GoogleCalendarApi} from "./calendar-api";
-import {CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup} from "./cloud-identity-api";
+import {CloudIdentityApi, CloudIdentityApiError, emailDomain, type CloudIdentityGroup} from "./cloud-identity-api";
 import type {RpcCursor} from "./shared-approval-queue";
 import {GMAIL_PDF, pdfConverter, type PdfConverter} from "./drive-pdf";
 import {GmailApi, type GmailAttachmentSnapshot} from "./google-api";
@@ -278,9 +281,14 @@ export class GoogleGroupBinding {
       }} : {}),
       ...(parts.drive ? {drive: {
         drive: new DriveApi(this.#token), queue, group: read.group, revalidate: read.revalidate,
-        subresource: membership,
+        subresources: [membership, this.#domainSubresource()],
       }} : {}),
     });
+  }
+
+  /** The domain of the group's address, whose people alone its Drive files are shown (see the top of this file). */
+  #domainSubresource(): string {
+    return groupsSubresourceId({kind: "groupsDomain", domain: emailDomain(this.#host.groupAddress)});
   }
 
   restore(params: GmailHookParams): GmailHookDelivery {
@@ -295,8 +303,8 @@ export class GoogleGroupBinding {
    * Checks the subresources a Google Group connection's reads report (see the top of this file),
    * failing the whole call for any other ID: one of another group, or of a part the connection
    * doesn't include. Each observer's UserAccount answers whether their own account is a direct
-   * member of the group, can see it, or can list its members (see
-   * UserAccount.checkSubresourceAccess).
+   * member of the group, can see it, can list its members, or has a verified address in the
+   * group's domain (see UserAccount.checkSubresourceAccess).
    */
   async verifyObserverAccess(
       observers: {id: string; verifier: Fetcher<GatekeeperUserVerifier>}[],
@@ -304,27 +312,34 @@ export class GoogleGroupBinding {
     if (subresources.length > 0) {
       const group = await this.#pinnedGroupName();
       for (const id of subresources) {
-        if (this.#reportedGroup(id) !== group) {
-          throw new Error("Not a subresource this Google Group connection reports.");
-        }
+        if (!this.#reports(id, group)) throw new Error("Not a subresource this Google Group connection reports.");
       }
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
   }
 
-  /** The group subresource `id` names, when it is of a kind this connection's parts report. */
-  #reportedGroup(id: string): string | undefined {
+  /** Whether this connection's reads report `id` for its group, named `group`, with the parts it includes. */
+  #reports(id: string, group: string): boolean {
     const {mail, calendar, drive} = this.#host.parts;
     const {namespace} = parseSubresourceId(id);
     if (namespace === GMAIL_SUBRESOURCE_NAMESPACE) {
       const parsed = parseGmailSubresource(id);
-      return parsed.kind === "gmailGroup" && mail ? parsed.groupName : undefined;
+      return mail && parsed.kind === "gmailGroup" && parsed.groupName === group;
     }
-    if (namespace !== GROUPS_SUBRESOURCE_NAMESPACE) return undefined;
+    if (namespace !== GROUPS_SUBRESOURCE_NAMESPACE) return false;
     const parsed = parseGroupsSubresource(id);
-    // A group's membership is what its Calendar and Drive reads report.
-    if (parsed.kind === "groupsUser" || (parsed.kind === "groupsMember" && !calendar && !drive)) return undefined;
-    return parsed.groupName;
+    switch (parsed.kind) {
+      case "groupsGroup":
+      case "groupsMembers":
+        return parsed.groupName === group;
+      // What the group's Calendar and Drive reads report, and its domain the Drive reads' alone.
+      case "groupsMember":
+        return (calendar || drive) && parsed.groupName === group;
+      case "groupsDomain":
+        return drive && id === this.#domainSubresource();
+      case "groupsUser":
+        return false;
+    }
   }
 
   /** The connected group's resource name: as pinned, or resolved (and pinned) when no read has yet. */

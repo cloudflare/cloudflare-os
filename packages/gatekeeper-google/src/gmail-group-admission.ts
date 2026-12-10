@@ -104,7 +104,13 @@ export function deliveredByGroup(group: GmailGroupIdentity, message: GmailMessag
  * {@link groupStanding} which it is the group's for.
  */
 export function candidateGroupAddresses(message: GmailMessageFull): string[] {
-  const info = parseGmailMessageMetadata(message);
+  let info;
+  try {
+    info = parseGmailMessageMetadata(message);
+  } catch {
+    // Headers that don't parse name no one, as for authenticatedRecipients().
+    return [];
+  }
   const bounce = /^(.+)\+bnc[a-z0-9]+@(.+)$/i.exec(angleAddress(topmost(message.payload?.headers ?? [], "Return-Path")) ?? "");
   const addresses = [
     ...(bounce ? [`${bounce[1]}@${bounce[2]}`] : []),
