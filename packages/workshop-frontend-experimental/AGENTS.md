@@ -960,6 +960,16 @@ its title and its kind, opening its own page. None is offered before anything is
 app's one library feed (`useLibrary()`), so a search before it has first been read that finds
 nothing says "Looking…" (`SearchDialog`'s `reading`).
 
+Something new is started as one of the deployment's formats, and a template found by its name, by
+typing too (`library/templateSearchEntries.tsx`, plain and tested), as the old app's palette did.
+Each format is an entry under New ("New document", found by its name or "new";
+`useOutputFormats(open)`), which starts a new chat with the format chosen (`/?format=<id>`, as the
+Library's New menu does; on the page that starts a chat, in place, so the draft and the workspace
+chosen stay), or, where its blueprint has something to set up first, goes to its template's page,
+saying so. Each template the Templates page lists (`useTemplates(open)`, the one store) is an
+entry under Templates, with who it is by at its end, found by its name and what it makes, going
+to its own page. None is offered before anything is typed.
+
 Where the user is only adds to what is found everywhere and never takes anything away: what a chat
 or a workspace's page adds is found by typing too, and comes first among equals, so that what is
 searched for is there on any page. The default model answers each message sent, in a new chat and in
