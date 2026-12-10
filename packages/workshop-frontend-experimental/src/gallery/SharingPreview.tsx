@@ -14,7 +14,7 @@ import type {
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { Building06Icon, UserGroupIcon } from '@/components/icons'
 import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
-import { ConfirmAccessForm, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
+import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
@@ -311,41 +311,77 @@ const RemovalPreview = () => {
   )
 }
 
-const GOOGLE = { name: 'Google', color: '#e8f0fe' }
-const GITLAB = { name: 'GitLab', color: '#fc6d26' }
+const GOOGLE = { id: 'google', name: 'Google', color: '#e8f0fe' }
+const GITLAB = { id: 'gitlab', name: 'GitLab', color: '#fc6d26' }
+const SLACK = { id: 'slack', name: 'Slack', color: '#4a154b' }
 const idle = { pending: false, onSelect: () => {} }
 
-// The resources asked about, first time and again; the same doc read by three connections is one row.
-const ACCESS: Record<'first' | 'again', { label: string; rows: ConfirmAccessRow[] }> = {
+// One of the viewer's accounts, with what keeps it from doing wherever it is chosen.
+type DemoAccount = { id: number; name: string; expired?: boolean; issue?: ConfirmAccessIssue }
+// What is asked about, with the account it starts on and the one it was refused for.
+type DemoResource = { key: string; title: string; service: typeof GOOGLE; accounts: DemoAccount[]; refused?: { account: number; reason: string } }
+
+const PERSONAL: DemoAccount = { id: 1, name: 'ada@example.com' }
+const WORK: DemoAccount = { id: 2, name: 'ada@work.example.com', expired: true, issue: { kind: 'signed-out', signIn: idle } }
+const CHANNELS: DemoAccount = { id: 3, name: 'Ada · Analytical Engines', issue: { kind: 'needs-access', missing: ['Channel'], grant: idle } }
+
+// What is asked about, first time and again; the same doc read by three connections is one line.
+const ACCESS: Record<'first' | 'again' | 'one', { label: string; resources: DemoResource[] }> = {
   first: {
-    label: 'Confirming access',
-    rows: [
-      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }], chosen: 1, ready: true, connect: idle },
-      { key: 'sheet', title: 'Forecast', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }, { id: 2, name: 'ada@work.example.com', expired: true }], chosen: 2, ready: false, issue: { kind: 'signed-out', signIn: idle }, connect: idle },
-      { key: 'repos', title: 'All repositories', service: GITLAB, accounts: [], ready: false, connect: idle },
+    label: 'Confirming access: an account chosen once for each service (choose the work account for Google, or for one of its documents)',
+    resources: [
+      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [PERSONAL, WORK] },
+      { key: 'sheet', title: 'Forecast', service: GOOGLE, accounts: [PERSONAL, WORK] },
+      { key: 'deck', title: 'Q3 kickoff deck, with a name long enough that it has to wrap onto a second line', service: GOOGLE, accounts: [PERSONAL, WORK] },
+      { key: 'planning', title: '#planning', service: SLACK, accounts: [CHANNELS] },
+      { key: 'leads', title: '#platform-leads', service: SLACK, accounts: [CHANNELS] },
+      { key: 'repos', title: 'All repositories', service: GITLAB, accounts: [] },
     ],
   },
   again: {
-    label: 'Asked again, with why',
-    rows: [
-      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }], chosen: 1, ready: false, issue: { kind: 'refused', reason: 'This account can’t open the file.' }, connect: idle },
+    label: 'Asked again, with why: two that the account chosen can’t open, each switched by itself or all at once from Google’s line',
+    resources: [
+      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [PERSONAL, { ...WORK, expired: false, issue: undefined }], refused: { account: 1, reason: 'This account can’t open the file.' } },
+      { key: 'sheet', title: 'Hiring plan', service: GOOGLE, accounts: [PERSONAL, { ...WORK, expired: false, issue: undefined }], refused: { account: 1, reason: 'This account can’t open the file.' } },
+      { key: 'deck', title: 'Q3 kickoff deck', service: GOOGLE, accounts: [PERSONAL, { ...WORK, expired: false, issue: undefined }] },
     ],
+  },
+  one: {
+    label: 'One resource, and the one account they have there',
+    resources: [{ key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [PERSONAL] }],
   },
 }
 
+// The lines as the form is given them: each with the account chosen for it, the first to start with, and what is wrong with that one.
+const accessRows = (resources: DemoResource[], chosen: Record<string, number>): ConfirmAccessRow[] => resources.map(({ key, title, service, accounts, refused }) => {
+  const account = accounts.find(({ id }) => id === (chosen[key] ?? accounts[0]?.id))
+  const issue = account?.issue ?? (account && refused?.account === account.id ? { kind: 'refused' as const, reason: refused.reason } : undefined)
+  return {
+    key,
+    title,
+    service,
+    accounts: accounts.map(({ id, name, expired = false }) => ({ id, name, expired })),
+    chosen: account?.id,
+    ready: account !== undefined && !issue,
+    issue,
+    connect: idle,
+  }
+})
+
 const ConfirmAccessDemo = ({ which }: { which: keyof typeof ACCESS }) => {
   const [chosen, setChosen] = useState<Record<string, number>>({})
-  const { label, rows } = ACCESS[which]
+  const { label, resources } = ACCESS[which]
   return (
     <figure className="flex flex-col gap-2">
-      <figcaption className="text-sm text-kumo-subtle">{label}</figcaption>
+      <figcaption className="max-w-[36rem] text-sm text-kumo-subtle">{label}</figcaption>
       {/* As a gadget's pane has it, on its tint, at about a pane's height. */}
-      <div className="flex h-[32rem] w-[36rem] max-w-full flex-col rounded-2xl bg-kumo-tint ring-1 ring-kumo-line">
+      <div className="flex h-[36rem] w-[36rem] max-w-full flex-col rounded-2xl bg-kumo-tint ring-1 ring-kumo-line">
         <ConfirmAccessForm
           what="Q3 planning"
           again={which === 'again'}
-          rows={rows.map((row) => ({ ...row, chosen: chosen[row.key] ?? row.chosen, ready: row.ready || chosen[row.key] === 1 }))}
+          rows={accessRows(resources, chosen)}
           onChoose={(key, id) => setChosen((current) => ({ ...current, [key]: id }))}
+          onChooseForService={(serviceId, id) => setChosen((current) => ({ ...current, ...Object.fromEntries(resources.filter(({ service }) => service.id === serviceId).map(({ key }) => [key, id])) }))}
           onConfirm={() => setChosen({})}
         />
       </div>
@@ -396,7 +432,7 @@ export const SharingPreview = () => (
         </figure>
       ))}
     </Section>
-    <Section title="ConfirmAccessForm (someone it was shared with confirms their own accounts can see what it reads before it opens, as the page, where it would be: each protected resource once, however many connections read it, with the one account they have there, a choice of several, or Connect; what would make the one chosen do, such as signing in again; asked again, why each was refused; Confirm only once each will do)">
+    <Section title="ConfirmAccessForm (someone it was shared with confirms their own accounts can see what it reads before it opens, as the page, where it would be: each service once, with the account everything read there is shown with, chosen once for them all, a choice of several, or Connect, and what would make the one chosen do, such as signing in again; under it what it reads, each resource once, however many connections read it, with a chevron where they have another account to show it with; shown with more than one, the service says so and each says which; asked again, why each was refused, and the way to switch it; Confirm only once each will do)">
       {(Object.keys(ACCESS) as (keyof typeof ACCESS)[]).map((which) => <ConfirmAccessDemo key={which} which={which} />)}
     </Section>
     <RowsPreview />

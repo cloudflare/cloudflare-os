@@ -1650,10 +1650,19 @@ what it covers kept out of sight under it, the sidebar there to go elsewhere by,
 before the app's frame is there (a shared link being let in by) is it the whole window. A gadget's
 question is asked only in its own pane (`connections/accessQuestions.ts`, plain and tested): what
 reads a gadget in the background, such as its agents' bindings, waits unasked until it is shown or
-its workspace is left, and what can be asked meanwhile is. Each resource once with the account to show it with,
-a choice of theirs, or the way to connect one, what would make the one chosen do, and, asked again,
-which were refused; on a phone, a card for each service instead, its account and what is to be done
-about it once for the resources it reads, which are chips under it. Only the workspace on screen asks (`viewedWorkspace`): those the sidebar and the
+its workspace is left, and what can be asked meanwhile is. Each service once (`accessServices`, in
+`blocks/confirmAccess.ts`, plain and tested), with the account everything read there is shown
+with: chosen once for them all (`chooseForService`), a choice of theirs, or the way to connect
+one, and what would make the one chosen do, which is asked for once, for everything the account is
+chosen for (`requiredAccessFor`). Under it is what it reads, each resource once, which can be
+shown with another of their accounts from the chevron at its line's end. Once they differ, the
+service says Multiple accounts and each line says which, and choosing for the service again shows
+them all with the one. Asked again, a resource the account was refused for says so on its own
+line, with the way to switch it, and a service starts on the account that was refused for any of
+its resources (`defaultChoices`). The overseer is still answered with an account for each
+connection. On a phone, a card for each service instead, its account under its name and what is
+to be done about it at its end, the resources chips under it, or lines where there is more than
+one account to show each with. Only the workspace on screen asks (`viewedWorkspace`): those the sidebar and the
 sweeps open in the background are refused as not asked, as is what the user cancelled, until they ask again, and
 going to another workspace leaves what it asked unanswered, which is asked again on coming back; a
 cancelled question is refused as cancelled (`ACCESS_CONFIRMATION_ERROR_CODES`, which the overseer

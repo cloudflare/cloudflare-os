@@ -19,7 +19,7 @@ import { openConnectWindow } from './connectHandoff'
 import { ConnectedAccounts } from './ConnectedAccounts'
 import { accountLabel, type ConnectedAccount } from './connectionList'
 import { askable, holderOf, PAGE, placeOf } from './accessQuestions'
-import { accessNames, accountChoices, accountsFor, accountWillDo, defaultChoices, missingAccess, refusedAccount, requiredAccess, type AccessChoices } from './observerAccess'
+import { accessNames, accountChoices, accountsFor, accountWillDo, chooseForService, defaultChoices, missingAccess, refusedAccount, requiredAccess, requiredAccessFor, sameService, sharingAccount, type AccessChoices } from './observerAccess'
 
 /** What answers the overseer when it asks which accounts the user confirms their access with. */
 class ObserverConfig extends RpcTarget implements ObserverConfigCallback {
@@ -279,7 +279,9 @@ type ConfirmAccessProps = {
 /**
  * The question (`ConfirmAccessForm`) over what it asks about: the user's accounts, kept up to date
  * as one is connected in a window of its own, the services, for their logos and what each grants,
- * and each resource once with the account chosen for it, which answers every connection that reads it.
+ * and each resource once with the account chosen for it, which answers every connection that reads
+ * it. An account is chosen for a service, for all that is read there, and again for any one
+ * resource; what an account lacks is asked for once, for everything it is chosen for.
  */
 const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: ConfirmAccessProps) => {
   const { api } = useApi()
@@ -289,8 +291,9 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
   const [picked, setPicked] = useState<AccessChoices>(new Map())
   // What an account was found to have been given after all, which it did not say it had.
   const [granted, setGranted] = useState<ReadonlyMap<number, string[]>>(new Map())
-  // What is being started, by the resource it is for, while the request that starts it is out: a
-  // window of its own may end without an account, which comes through the accounts if it does.
+  // What is being started, by the service it connects to or the account it puts right, while the
+  // request that starts it is out: a window of its own may end without an account, which comes
+  // through the accounts if it does.
   const [pending, setPending] = useState<string>()
   const [problem, setProblem] = useState<string>()
 
@@ -330,33 +333,39 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
 
   const rows: ConfirmAccessRow[] | undefined = resources && known && resources.map((resource) => {
     const vendor = vendorOf(resource.vendorId)
+    const serviceId = resource.vendorId.toLowerCase()
     const theirs = accountsFor(resource, known)
     const account = theirs.find(({ id }) => id === chosen.get(resource.key))
     const refused = refusedAccount(resource, known)
     const failure = resource.needs.find((need) => need.failure)?.failure
     const missing = account ? missingAccess(account, requiredAccess(resource, vendor, account)) : []
+    // Asked for once, for everything at the service the account is chosen for, which is what its line says of it.
+    const missingForAll = account ? missingAccess(account, requiredAccessFor(sharingAccount(resources, chosen, resource), vendor, account)) : []
     const automatic = vendor?.description.autoProvisionsAccount === true
+    const fixing = `account ${account?.id}`
+    const connecting = `connect ${serviceId}`
     return {
       key: resource.key,
       title: resource.title,
-      service: resource.service,
+      service: { id: serviceId, ...resource.service },
       accounts: theirs.map((each) => ({ id: each.id, name: accountNamed(each), expired: !each.credentialsValid })),
       chosen: account?.id,
       ready: accountWillDo(resource, vendor, account),
-      issue: issueOf(account, missing, accessNames(missing, vendor, account), account?.id === refused ? failure?.reason : undefined, {
-        signIn: () => account && during(resource.key, async () => openConnectWindow(await api.reconnectAccount(account.id))),
-        grant: () => account && during(resource.key, async () => {
-          const flow = await api.ensureAccountResources(account.id, missing)
+      issue: issueOf(account, missing, accessNames(missingForAll, vendor, account), account?.id === refused ? failure?.reason : undefined, {
+        signIn: () => account && during(fixing, async () => openConnectWindow(await api.reconnectAccount(account.id))),
+        grant: () => account && during(fixing, async () => {
+          const flow = await api.ensureAccountResources(account.id, missingForAll)
           if (flow) openConnectWindow(flow)
-          else setGranted((current) => new Map(current).set(account.id, [...(current.get(account.id) ?? []), ...missing]))
+          else setGranted((current) => new Map(current).set(account.id, [...(current.get(account.id) ?? []), ...missingForAll]))
         }),
-        pending: pending === resource.key,
+        pending: pending === fixing,
       }),
       connect: automatic && theirs.length > 0 ? undefined : {
-        pending: pending === `connect ${resource.key}`,
-        onSelect: () => during(`connect ${resource.key}`, async () => {
+        pending: pending === connecting,
+        onSelect: () => during(connecting, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
-          const required = requiredAccess(resource, vendor)
+          // Asked to be given what everything read there needs, so that the one account will do for it all.
+          const required = requiredAccessFor(resources.filter((other) => sameService(other, resource)), vendor)
           openConnectWindow(await api.connectAccount(resource.vendorId, required.length > 0 ? required : undefined))
         }),
       },
@@ -371,6 +380,7 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
       problem={problem}
       surface={surface}
       onChoose={(key, accountId) => setPicked((current) => new Map(current).set(key, accountId))}
+      onChooseForService={(serviceId, accountId) => setPicked((current) => chooseForService(resources ?? [], current, { vendorId: serviceId }, accountId))}
       onConfirm={() => {
         const choices = resources && accountChoices(resources, chosen)
         if (choices) onAnswer(choices)
