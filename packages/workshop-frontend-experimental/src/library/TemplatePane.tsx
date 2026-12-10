@@ -5,7 +5,7 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { withStar } from './libraryStars'
 import { recentlyAdded } from './templateList'
 import { TemplatePageView } from './TemplatePageView'
-import { templateNeeds, templateType, type Template } from './templates'
+import { templateHold, templateNeeds, templateType, type Template } from './templates'
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
 import { useSharedTemplate, useTemplates } from './useTemplates'
 import { useTemplateOwner } from './useTemplateOwner'
@@ -42,8 +42,10 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const template = listed ?? (shared.status === 'ready' ? shared.info : undefined)
   useDocumentTitle(template?.metadata.title ?? 'Template')
 
-  // One the user made can be released to and deleted from the workspace it was made in, while that is there.
-  const madeIn = listed?.mine && listed.source?.type === 'workspace' ? listed.source.workspaceId : undefined
+  // One the user made can be released to and deleted from the workspace it was made in, while
+  // that is there; one whose workspace is gone, or that they uploaded, only deleted, from their account.
+  const hold = listed && templateHold(listed)
+  const madeIn = hold?.kind === 'workspace' ? hold.workspaceId : undefined
   // Deleted, there is nothing here to show: back to the templates.
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
 
@@ -69,7 +71,13 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
           if (!connection?.blocked()) setUsing(true)
         }}
         connected={connected}
-        owner={madeIn ? { onEdit: (fields) => owner.edit(templateId, fields), onDelete: () => owner.remove(templateId), busy: owner.busy !== undefined, problem: owner.problem } : undefined}
+        owner={hold && {
+          onEdit: madeIn ? (fields) => owner.edit(templateId, fields) : undefined,
+          onDelete: () => (madeIn ? owner.remove(templateId) : owner.removeOrphan(templateId)),
+          busy: owner.busy !== undefined,
+          problem: owner.problem,
+          orphaned: hold.kind === 'orphaned',
+        }}
         related={template ? recentlyAdded(templates).filter((other) => other.id !== template.id && templateType(other).id === templateType(template).id).slice(0, RELATED) : []}
         onOpenTemplate={onOpenTemplate}
         templateHref={templateHref}

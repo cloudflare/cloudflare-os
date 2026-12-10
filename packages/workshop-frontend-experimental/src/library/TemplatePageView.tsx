@@ -33,11 +33,13 @@ export type TemplatePageViewProps = {
   /** Connects a service that is known not to be. */
   onConnect?: (need: TemplateNeed) => void
   /**
-   * What its creator can do about it, where it is the viewer's and its workspace is still there:
-   * change its title and what it is for, and delete it, from buttons beside its star. `busy` is
-   * one of those under way, and `problem` why the last did not go through.
+   * What the viewer can do about it, where it is theirs: change its title and what it is for
+   * (`onEdit`, only while the workspace it was made in is there), and delete it, from buttons
+   * beside its star. `busy` is one of those under way, and `problem` why the last did not go
+   * through. `orphaned` is one whose workspace is gone, which the page says, as it can then only
+   * be deleted.
    */
-  owner?: { onEdit: (fields: { title: string; description: string }) => Promise<void>; onDelete: () => void; busy?: boolean; problem?: string }
+  owner?: { onEdit?: (fields: { title: string; description: string }) => Promise<void>; onDelete: () => void; busy?: boolean; problem?: string; orphaned?: boolean }
   /** Others of its kind, to go on to. */
   related: Template[]
   onOpenTemplate: (template: Template) => void
@@ -119,7 +121,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           <div className="ms-auto flex items-center gap-2">
             {owner && (
               <>
-                <Button icon={PenIcon} aria-label="Edit template" title="Edit" disabled={owner.busy} onClick={() => setEditing(true)} />
+                {owner.onEdit && <Button icon={PenIcon} aria-label="Edit template" title="Edit" disabled={owner.busy} onClick={() => setEditing(true)} />}
                 <ConfirmMenu
                   icon={Delete02Icon}
                   aria-label="Delete template"
@@ -141,6 +143,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           </div>
         </div>
 
+        {owner?.orphaned && <p className="-mt-4 text-base text-kumo-subtle">The workspace it was made in is gone, so it can’t be edited or updated. It can still be used, or deleted.</p>}
         {owner?.problem && <p role="alert" className="-mt-4 text-base text-kumo-danger">{owner.problem}</p>}
 
         <FactStrip
@@ -201,7 +204,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           </div>
         )}
       </div>
-      {owner && (
+      {owner?.onEdit && (
         <EditTemplateDialog
           // Keyed, so that what was typed for one opening is not carried to the next.
           key={`${title}:${description}`}

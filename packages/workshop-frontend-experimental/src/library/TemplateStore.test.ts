@@ -15,6 +15,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const created: [string | undefined, string | undefined][] = []
   const updated: [string, { updateCode?: boolean; title?: string; description?: string }][] = []
   const deleted: string[] = []
+  const orphansDeleted: string[] = []
   const listeners: OwnBlueprintsSubscriber[] = []
   let reads = 0
   const api = {
@@ -30,6 +31,9 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     },
     listGatekeeperVendors: async () => [],
     setBlueprintPinned: async () => {},
+    deleteOrphanedBlueprint: async (id: string) => {
+      orphansDeleted.push(id)
+    },
     openWorkspace: (workspaceId: string) => ({
       getGadget: (workpieceId: number) => ({
         createBlueprint: async (title?: string, description?: string) => {
@@ -48,7 +52,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, created, updated, deleted, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, created, updated, deleted, orphansDeleted, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -188,6 +192,17 @@ describe('TemplateStore creating', () => {
     await store.remove('ws', 'tpl-1')
     expect(deleted).toEqual(['tpl-1'])
     expect(disposed).toEqual(['workspace ws'])
+  })
+
+  it('deletes one with no workspace from the user’s account, opening none, and reads the saved again', async () => {
+    const { api, orphansDeleted, deleted, disposed, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.removeOrphan('tpl-gone')
+    expect(orphansDeleted).toEqual(['tpl-gone'])
+    expect(deleted).toEqual([])
+    expect(disposed).toEqual([])
+    expect(reads()).toBe(2)
   })
 
   it('refuses to create before it is connected', async () => {

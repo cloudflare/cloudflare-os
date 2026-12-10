@@ -17,7 +17,7 @@ export type TemplatesState =
 /** The part of the user's API the templates are read and kept through. */
 export type TemplatesApi = Pick<
   RpcStub<AuthenticatedApi>,
-  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace'
+  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint'
 >
 
 /** A gadget to make a template from, by where it is and what it is called. */
@@ -249,6 +249,17 @@ export class TemplateStore {
     } finally {
       overseer[Symbol.dispose]()
     }
+    await this.reload()
+  }
+
+  /**
+   * Deletes a template of the user's that has no workspace to be deleted from: one whose
+   * workspace is gone, or one they uploaded from a file (`deleteOrphanedBlueprint()`, which takes
+   * it out of their account and from everyone who could have found it). Then reads the featured
+   * and the saved again, as a release does. What was made from it stays.
+   */
+  removeOrphan = async (templateId: string): Promise<void> => {
+    await this.#connected().deleteOrphanedBlueprint(templateId)
     await this.reload()
   }
 
