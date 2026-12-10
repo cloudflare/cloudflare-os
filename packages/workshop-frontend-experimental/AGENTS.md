@@ -1194,7 +1194,10 @@ There is no Approvals part: nothing the user sets for every workspace is kept ye
 workspace approves without asking is listed in its own Settings tab, for whoever builds in it
 (`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`, drawn by
 `blocks/StandingApprovals`), each with Stop, which makes it ask again: the one lasting way to take
-back an Always approve given from a chat or a gadget. Across from its title is the way to approve
+back an Always approve given from a chat or a gadget. A rule is used only for what a chat in
+Review mode does (`Overseer.setAutoApprovedActionKind()`): a chat in Auto mode does not ask
+whether or not there is one, and what a gadget does outside a chat asks all the same. The list
+and the question say so, so that Stop is not read as stopping those. Across from its title is the way to approve
 a kind ahead of any request: a menu of what the workspace's connections offer and it does not
 approve yet (`approvalOffers`, plain and tested), under the connection each is on, which asks
 before the rule is set, as it lets a whole kind of action through from then on. A workspace that
