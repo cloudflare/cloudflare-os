@@ -108,16 +108,16 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
             <HeaderBubble>
               <Button icon={ArrowLeft01Icon} aria-label="Back to Library" title="Back to Library" onClick={onBack} />
             </HeaderBubble>
-            {/* With the icon a template's page has on its way back here, which carries on from this. */}
-            <HeaderBubble name="templates">
-              <h1 aria-current="page" className="flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em]">
+            {/* With the icon a template's page has on its way back here, which carries on from this. Cut off where what the header ends in leaves no room for all of it. */}
+            <HeaderBubble name="templates" className="min-w-0">
+              <h1 aria-current="page" className="flex h-(--control-size) min-w-0 items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em] [&>svg]:shrink-0">
                 <DiscoverCircleIcon aria-hidden="true" />
-                Templates
+                <span className="truncate">Templates</span>
               </h1>
             </HeaderBubble>
           </nav>
           {/* What the page offers to do, at the header's end, as the library's Explore and New are. */}
-          <div className="ms-auto flex items-center gap-1.5">
+          <div className="ms-auto flex shrink-0 items-center gap-1.5 ps-1.5">
             {onUpload && (
               <HeaderBubble origin="end">
                 {/* Its icon alone on a narrow screen, where Create template is a word shorter to make room for it. */}

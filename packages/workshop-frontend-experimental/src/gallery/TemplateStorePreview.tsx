@@ -114,10 +114,8 @@ const CreateTemplatePreview = () => {
   const [open, setOpen] = useState<string>()
   // How many times the last change was sent again: the first is refused.
   const retries = useRef(0)
-  // How many times its connections were read: the first could not be.
-  const connectionReads = useRef(0)
   return (
-    <Section title="CreateTemplateDialog (a gadget’s More menu › Create template…: a first template is a title, its own to start with, what it is for, and a picture of it where one is wanted (`TemplateScreenshotField`: a sketch until an image is chosen, then the image, with Change and Remove; a file that is not an image is refused), and what it says of each of the gadget’s connections to whoever uses it (`TemplateConnectionFields`: a name, a note and whether its creator’s own is suggested, read as the dialog opens, which fails the first time); one with a template already starts at it, which releases the gadget’s changes as its next version where it has any, and has no way to make another; once made it says so, with the template as a card, and the way to its page; one called Taken is refused; one whose last change stopped part-way says so, with Try again in place of releasing, which fails the first time)">
+    <Section title="CreateTemplateDialog (a gadget’s More menu › Create template…: a first template is a title, its own to start with, what it is for, and a picture of it where one is wanted (`TemplateScreenshotField`: a sketch until an image is chosen, then the image, with Change and Remove; a file that is not an image is refused), and what it says of each of the gadget’s connections to whoever uses it (`TemplateConnectionFields`: a name, a note and whether its creator’s own is suggested, read as the dialog opens; where they can’t be, as under Couldn’t check, it says so with the way to try again); one with a template already starts at it, which releases the gadget’s changes as its next version where it has any, and has no way to make another; once made it says so, with the template as a card, and the way to its page; one called Taken is refused; one whose last change stopped part-way says so, with Try again in place of releasing, which fails the first time)">
       <div className="flex flex-wrap gap-2">
         {Object.entries(EXISTING).map(([key, { label }]) => <Button key={key} onClick={() => setOpen(key)}>{label}</Button>)}
       </div>
@@ -131,8 +129,7 @@ const CreateTemplatePreview = () => {
           existing={existing}
           prepareScreenshot={preparePicture}
           readConnections={() => later(() => {
-            connectionReads.current++
-            if (connectionReads.current === 1) throw new Error('The workspace could not be reached.')
+            if (key === 'failed') throw new Error('The workspace could not be reached.')
             return CONNECTIONS
           })}
           onCreate={({ title, screenshot, notes = {} }) => later(() => {
