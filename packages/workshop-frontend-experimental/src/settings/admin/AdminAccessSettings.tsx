@@ -1,4 +1,5 @@
 import { SettingRow, SettingsGroup, Switch } from '@gadgets/ui'
+import { setServerConfig } from '@/rpc/serverConfig'
 import { useAttempt } from '../useAttempt'
 import { AdminSettingsStatus } from './AdminSettingsStatus'
 import { useAdminSettings } from './useAdminSettings'
@@ -39,7 +40,11 @@ export const AdminAccessSettings = () => {
                 aria-label="Allow view-only gadget sharing"
                 checked={view.snapshotSharingEnabled}
                 onCheckedChange={(enabled) => void attempt(enabled ? 'allow view-only gadget sharing' : 'turn off view-only gadget sharing', () =>
-                  change((shown) => ({ ...shown, snapshotSharingEnabled: enabled }), (admin) => admin.setSnapshotSharingEnabled(enabled)))}
+                  change((shown) => ({ ...shown, snapshotSharingEnabled: enabled }), async (admin) => {
+                    await admin.setSnapshotSharingEnabled(enabled)
+                    // What sharing offers on this page follows at once, rather than at the next reload.
+                    setServerConfig({ snapshotSharingEnabled: enabled })
+                  }))}
               />
             </SettingRow>
           </SettingsGroup>
