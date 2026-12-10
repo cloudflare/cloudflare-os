@@ -254,21 +254,26 @@ class ChatStore {
       .toSorted((left, right) => left - right);
   }
 
-  #confirmed(id: number): boolean {
+  /** Whether the approval queue has confirmed this action, or nothing of it is left to confirm. */
+  confirmed(id: number): boolean {
     return this.#kv.get(`chat:unsubmitted:${id}`) === undefined;
   }
 
   get(id: number): ChatAction | undefined {
-    if (!this.#confirmed(id)) return undefined;
+    if (!this.confirmed(id)) return undefined;
     const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
     return action && this.#resolved(action);
   }
 
+  /** Queued actions the approval queue has confirmed, the only ones a session may read. */
   list(): PendingChatAction[] {
+    return this.#all().filter(({ id }) => this.confirmed(id));
+  }
+
+  /** Every stored action, confirmed or not, for the gatekeeper's own bookkeeping. */
+  #all(): PendingChatAction[] {
     return [...this.#kv.list<ChatAction>({ prefix: "chat:action:" })]
-      .map(([key, action]) => ({ id: Number(key.slice("chat:action:".length)), action }))
-      .filter(({ id }) => this.#confirmed(id))
-      .map(({ id, action }) => ({ id, action: this.#resolved(action) }))
+      .map(([key, action]) => ({ id: Number(key.slice("chat:action:".length)), action: this.#resolved(action) }))
       .toSorted((left, right) => left.id - right.id);
   }
 
@@ -307,8 +312,8 @@ class ChatStore {
   }
 
   /** Pending actions affecting one conversation, which is all a space capability may simulate. */
-  listForSpace(spaceName: string): PendingChatAction[] {
-    return this.list().filter(({ action }) => this.#inSpace(action, spaceName))
+  listForSpace(spaceName: string, { unconfirmed = false } = {}): PendingChatAction[] {
+    return (unconfirmed ? this.#all() : this.list()).filter(({ action }) => this.#inSpace(action, spaceName))
       .map(entry => {
         const { action } = entry;
         if (action.type === "sendMessage" && action.threadName) {
@@ -393,9 +398,10 @@ class ChatStore {
   /** Later edits queued against `from` now expect `to`, the form Chat stored it in. */
   rebaseEdits(spaceName: string, messageName: string, from: string, to: string): void {
     if (from === to) return;
-    for (const { id, action } of this.listForSpace(spaceName)) {
+    // Unconfirmed edits too: one may be waiting for its submission's reply as the send lands.
+    for (const { id, action } of this.listForSpace(spaceName, { unconfirmed: true })) {
       if (action.type === "updateMessage" && action.messageName === messageName && action.previousText === from) {
-        this.#kv.put(`chat:action:${id}`, { ...this.get(id), previousText: to });
+        this.#kv.put(`chat:action:${id}`, { ...this.#kv.get<ChatAction>(`chat:action:${id}`), previousText: to });
       }
     }
   }
@@ -533,7 +539,22 @@ function chatAccountSubresource(self: ChatUser): string {
   return chatSubresourceId({ kind: "chatUser", subject: self.id.slice("users/".length) });
 }
 
-/** Queue one action for approval, dropping the local record if the queue refuses it. */
+/**
+ * Whether the Workshop holds an action whose submit call failed (ApprovalQueue.submitAction(), rules
+ * 2 and 3). An apply or reject for it, before or while the queue is asked, shows it does: `holdsAction()`
+ * answers only for actions still pending. Otherwise the Workshop may have recorded it and lost only
+ * the reply: it is deleted, with its files, only if the queue says it doesn't hold it, and with no
+ * answer left unread for the next session to settle.
+ */
+async function heldAfterFailedSubmit(ctx: ChatContext, actionId: number): Promise<boolean> {
+  if (ctx.store.confirmed(actionId)) return true;
+  const held = await ctx.queue.holdsAction(actionId).catch(() => undefined);
+  if (held === true || ctx.store.confirmed(actionId)) return true;
+  if (held === false) ctx.store.remove(actionId);
+  return false;
+}
+
+/** Queue one action for approval, dropping the local record if the Workshop turns out not to hold it. */
 async function submitChatAction(
   ctx: ChatContext,
   action: ChatAction,
@@ -544,14 +565,7 @@ async function submitChatAction(
   try {
     await ctx.queue.submitAction(actionId, description);
   } catch (error) {
-    // The Workshop may have recorded it and lost only the reply (ApprovalQueue.submitAction(), rule
-    // 3). Kept if it holds it, deleted if not, and left unread for the next session to settle if
-    // there is no answer.
-    const held = await ctx.queue.holdsAction(actionId).catch(() => undefined);
-    if (held !== true) {
-      if (held === false) ctx.store.remove(actionId);
-      throw error;
-    }
+    if (!await heldAfterFailedSubmit(ctx, actionId)) throw error;
   } finally {
     ctx.submitting.delete(actionId);
   }
@@ -1784,13 +1798,16 @@ export class GoogleChatGatekeeperImpl
   async #settle(approvalQueue: RpcStub<ApprovalQueue>): Promise<void> {
     const store = new ChatStore(this.ctx.storage);
     const leftOver = () => store.unconfirmed().filter(id => !this.#submitting.has(id));
-    if (leftOver().length === 0) return;
-    await this.#settling.run("settle", async () => {
-      for (const id of leftOver()) {
-        if (await approvalQueue.holdsAction(id)) store.markSubmitted(id);
-        else store.remove(id);
-      }
-    });
+    // A pass already under way may have read the leftovers before another was left, so this asks
+    // again until none is.
+    while (leftOver().length > 0) {
+      await this.#settling.run("settle", async () => {
+        for (const id of leftOver()) {
+          if (await approvalQueue.holdsAction(id)) store.markSubmitted(id);
+          else store.remove(id);
+        }
+      });
+    }
   }
   #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(

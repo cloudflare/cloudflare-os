@@ -1158,6 +1158,22 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(backend.state.edits.map(edit => edit.text)).toEqual(["Hi <users/alice@example.com>, done", "All done"]);
   });
 
+  it("rebases an edit still awaiting its submission's reply when its send lands", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Hi <users/alice@example.com>")).message;
+    await chat.pauseNextSubmission();
+    const editing = message.edit("Hi <users/alice@example.com>, done");
+    await chat.submissionPaused();
+    await chat.applyAction(1);
+    await chat.releaseSubmission();
+    await editing;
+    await chat.applyAction(2);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["Hi <users/alice@example.com>, done"]);
+  });
+
   it("rebases queued edits onto the stored text when a retried send gets its request echoed", async () => {
     const backend = chatBackend();
     backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
@@ -2524,6 +2540,20 @@ describe("Google Chat attachments", () => {
     using _space = await chat.session();
     expect(await allocations(chat)).toEqual([]);
     expect(await chat.storageKeys("chat:action:")).toEqual([]);
+  });
+
+  it("counts a send applied before its submission failed as submitted", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "Reply lost by the test.");
+    using space = await chat.session();
+    await chat.pauseNextSubmission();
+    const posting = space.post("Applied early");
+    await chat.submissionPaused();
+    // The Workshop applies it at once, and then the submit call's reply is lost.
+    await chat.applyAction(1);
+    await chat.releaseSubmission();
+    using _message = (await posting).message;
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["Applied early"]);
   });
 
   it("keeps a send whose submission failed when the approval queue holds it", async () => {
