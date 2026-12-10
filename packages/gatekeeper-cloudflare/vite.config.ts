@@ -1,14 +1,20 @@
-import gatekeeperConfiguratorConfig from "@gadgets/scripts/gatekeeper-configurator";
-import { withVitestTask } from "@gadgets/scripts/vitest-task";
+import { withWorkerdTests } from "@gadgets/scripts/gatekeeper-configurator";
 
 /**
- * Vite+ per-package settings: the shared gatekeeper-configurator tasks plus a two-pass `test` task.
- * `withTests` from the configurator config hardcodes a single `vitest run`, and this package needs
- * two projects -- pure logic in Node, and the RpcTarget/DurableObject suite in workerd -- so it
- * composes `withVitestTask` directly. The passes stay separate commands so one can replay from the
- * task cache when only the other's inputs moved.
+ * Vite+ per-package settings: the shared gatekeeper-configurator + workerd test tasks, with
+ * `build` checking both Worker runtime code (`tsconfig.json`) and Node tests/compiler scripts
+ * (`tsconfig.test.json`).
  */
-export default withVitestTask(gatekeeperConfiguratorConfig, [
-  "vitest run",
-  "vitest run -c vitest.worker.config.ts",
-]);
+export default {
+  ...withWorkerdTests,
+  run: {
+    ...withWorkerdTests.run,
+    tasks: {
+      ...withWorkerdTests.run.tasks,
+      build: {
+        ...withWorkerdTests.run.tasks.build,
+        command: "tsc && tsc -p tsconfig.test.json",
+      },
+    },
+  },
+};

@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["./worker-configuration.d.ts", "node"],
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src", "__tests__/**/*.ts", "scripts/**/*.ts"]
+}
