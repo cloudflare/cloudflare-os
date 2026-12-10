@@ -225,8 +225,8 @@ test("an attachment read is a stream, a file read a value holding one", () => {
   const view = real.nodes.AdminWorkspaceView!.commands;
   assert.deepEqual(view["read-chat-attachment"]!.returns, { kind: "stream" });
   // A file's answer says in JSON whether it is text, absent, unreadable or a stream of bytes, so it is a value marked for --out.
-  const content = 'AdminFileContent = { byteLength: number; content: ReadableStream; kind: "stream" } | { kind: "absent" } | ' +
-    '{ kind: "text"; text: string } | { kind: "unreadable"; message: string }';
+  const content = 'AdminFileContent = { byteLength: number; content: ReadableStream; kind: "stream" } | ' +
+    '{ commitId?: string; kind: "unreadable"; message: string } | { kind: "absent" } | { kind: "text"; text: string }';
   for (const name of ["read-file", "read-file-at-commit", "read-pending-file"]) {
     assert.deepEqual(view[name]!.returns, { kind: "value", type: content, stream: true }, name);
   }

@@ -11,6 +11,7 @@ import {
 import {
   BAD_NAME_TREE, COMMIT_1, COMMIT_3, FIXTURE_OBJECTS, b64Bytes,
 } from "./git-cache-fixtures";
+import type { FileContent } from "@gadgets/workshop-shared/code-change";
 
 // The workspace's own history through WorkspaceGitCache: the writers, and the local reads that
 // never pull. (The lazy reads and the gatekeeper-facing machinery are git-cache.test.ts's.)
@@ -513,18 +514,42 @@ describe("writeChangedFilesAsCommit", () => {
         .toStrictEqual(base.entries.find(e => e.name === "vendored"));
   });
 
-  it("rejects changes landing on non-regular-file entries", async () => {
+  it("rejects changes landing on symlinks and directories", async () => {
     let { store } = makeFixtureStore();
     await expect(store.writeChangedFilesAsCommit(new Map([["link.md", "x"]]), OPTIONS))
-        .rejects.toThrow("cannot write link.md: not a regular file");
-    await expect(store.writeChangedFilesAsCommit(new Map([["vendored", "x"]]), OPTIONS))
-        .rejects.toThrow("cannot write vendored: not a regular file");
+        .rejects.toThrow("cannot write link.md: not a regular file or submodule");
+    await expect(store.writeChangedFilesAsCommit(
+        new Map([["link.md", { commitId: "2".repeat(40) }]]), OPTIONS))
+        .rejects.toThrow("cannot write link.md: not a regular file or submodule");
     await expect(store.writeChangedFilesAsCommit(new Map([["src", "x"]]), OPTIONS))
-        .rejects.toThrow("cannot write src: not a regular file");
+        .rejects.toThrow("cannot write src: not a regular file or submodule");
+    await expect(store.writeChangedFilesAsCommit(
+        new Map([["src", { commitId: "2".repeat(40) }]]), OPTIONS))
+        .rejects.toThrow("cannot write src: not a regular file or submodule");
     await expect(store.writeChangedFilesAsCommit(new Map([["src", null]]), OPTIONS))
         .rejects.toThrow("cannot delete src: it is a directory");
     await expect(store.writeChangedFilesAsCommit(new Map([["README.md/x", "y"]]), OPTIONS))
         .rejects.toThrow("conflicting file paths at: README.md");
+  });
+
+  it("writes gitlinks as 160000 entries, replacing files and replaced by them", async () => {
+    let { objects, store } = makeFixtureStore();
+    let commit = await store.writeChangedFilesAsCommit(new Map<string, FileContent | null>([
+      ["vendored", "now a file\n"],
+      ["run.sh", { commitId: "2".repeat(40) }],
+      ["new/dep", { commitId: "3".repeat(40) }],
+    ]), OPTIONS);
+    let root = entriesOf(objects, commit).entries;
+    // A file replacing a gitlink is a regular file, not one that inherits mode 160000.
+    expect(root.find(e => e.name === "vendored")!.mode).toBe("100644");
+    expect(root.find(e => e.name === "run.sh"))
+        .toMatchObject({ mode: "160000", oid: "2".repeat(40) });
+    expect(entriesOf(objects, commit, "new").entries)
+        .toMatchObject([{ name: "dep", mode: "160000", oid: "3".repeat(40) }]);
+    // Deleting a gitlink prunes the directory it leaves empty.
+    let removed = await store.writeChangedFilesAsCommit(
+        new Map([["new/dep", null]]), { ...OPTIONS, treeBase: commit });
+    expect(entriesOf(objects, removed).entries.some(e => e.name === "new")).toBe(false);
   });
 
   it("prunes directories emptied by deletions and creates new nested ones", async () => {

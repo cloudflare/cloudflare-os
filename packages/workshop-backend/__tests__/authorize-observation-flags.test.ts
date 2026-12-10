@@ -36,11 +36,13 @@ function getImpl(instance: OverseerDurableObject): any {
   return impl;
 }
 
+// A connection that requires no account, so excludeObservers blocks whoever can reach it.
 function seedGatekeeper(impl: any, id: number): void {
   impl.storage.gatekeepers.put({
     id,
     resourceTitle: `Connection ${id}`,
     class: {} as any,
+    creationSpec: { type: "aiModel", modelId: "m", provider: "anthropic", modelName: "claude" },
   });
 }
 

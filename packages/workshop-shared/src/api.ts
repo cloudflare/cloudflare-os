@@ -3473,8 +3473,8 @@ export type AdminGatekeeperInfo = {
   /** The vendor whose gatekeeper serves it. Absent for one with no vendor (a model, a spawner). */
   vendorId?: string;
   /** How it was created, without the `configuration` an agent suggested for it unless the call
-   * ran under a grant. Absent for one created before this was recorded. */
-  creationSpec?: GatekeeperCreationSpec;
+   * ran under a grant. */
+  creationSpec: GatekeeperCreationSpec;
   /** Who created it: the member who added it, or whoever started the agent turn that created its
    * resource. Absent for an ambient connection (`creationSpec.type` "ambient"), which the
    * workspace takes from a singleton account its owner holds and no person creates, and for a
@@ -3587,7 +3587,7 @@ export type ChatAttachmentInfo =
  * MAX_BUFFERED_BLOB_SIZE bytes; `stream` for a larger file or one that is not text, read from the
  * workspace's store as the caller pulls, never held whole on the server; `absent` for a path
  * naming nothing or a directory; `unreadable` for a symlink or a submodule, with a message that
- * can quote the link's target.
+ * can quote the link's target, and a submodule's commit (see FileAtCommit).
  */
 export type AdminFileContent =
   | Exclude<FileAtCommit, { kind: "blob" }>
@@ -3820,10 +3820,8 @@ export interface AdminWorkspaceView extends RpcTarget {
    * Overseer.listObserverRequirements() lists them. It is what sharing the workspace, or one
    * gadget, asks of the recipient: an account that each of those connections verifies. Read from
    * the workspace's own records: no connection is asked. Throws for a gadget that cannot be
-   * shared, and when a connection `grant` reaches was made before connections could verify
-   * collaborators: any such connection for "workspace", and for a gadget only one it reaches. A
-   * live gadget grant's needs carry their `paths`, naming the gadgets, agent spawners and hooks
-   * on the way. */
+   * shared. A live gadget grant's needs carry their `paths`, naming the gadgets, agent spawners
+   * and hooks on the way. */
   listObserverRequirements(grant: CollaboratorGrant): Promise<ObserverBindingNeed[]>;
 
   /** The active share links, as Overseer.listShareLinks() lists them. Each has its id, note,
@@ -5228,7 +5226,8 @@ export type TreeNode =
  * the file's UTF-8 content; `absent` means the path names no entry at that commit (or names a
  * directory); `unreadable` means the entry exists but is not a regular file -- a symlink or a
  * submodule -- and carries a descriptive, path-flavored message suitable for display in place
- * of the file.
+ * of the file. A submodule's also carries `commitId`, the commit it pins, which belongs to
+ * another repository and so has no content here.
  *
  * `blob` names a regular file by its git blob instead of carrying its content: the caller reads
  * the bytes with Overseer.readBlob(). It is how content that is not text arrives (a NUL byte, or
@@ -5239,7 +5238,7 @@ export type FileAtCommit =
   | { kind: "text"; text: string }
   | { kind: "blob"; blob: BytesRef }
   | { kind: "absent" }
-  | { kind: "unreadable"; message: string };
+  | { kind: "unreadable"; message: string; commitId?: GitOid };
 
 /**
  * Maximum number of paths one Overseer.readFilesAtCommit() call may name. Callers with more
@@ -8718,7 +8717,7 @@ export type GadgetBindingInfo = {
    * What kind of connection the target is, as its creation spec says (see
    * GatekeeperCreationSpec): a vendor's resource (`"gatekeeper"`), an AI model, an agent spawner
    * (see Overseer.listAgentSpawners()) or an ambient singleton. Gadgets bind only connections.
-   * Absent when the target is gone, or is a connection made before creation specs were recorded.
+   * Absent when the target is gone.
    */
   kind?: GatekeeperCreationSpec["type"];
 

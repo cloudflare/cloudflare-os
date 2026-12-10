@@ -554,7 +554,8 @@ describe("turn notifications", () => {
     let turn = startTurn([reply]);
     await turn.requested;
     await inOverseer(turn.workspace, async impl => {
-      impl.storage.gatekeepers.put({id: 7, resourceTitle: "Repository", class: {}});
+      impl.storage.gatekeepers.put({id: 7, resourceTitle: "Repository", class: {},
+        creationSpec: {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"}});
       impl.getGatekeeperFacet = async () => ({ applyAction: async () => {} });
       await impl.submitAction(7, 1, {
         title: "Poke", description: "", implementsRevert: false, autoApprovable: true,
