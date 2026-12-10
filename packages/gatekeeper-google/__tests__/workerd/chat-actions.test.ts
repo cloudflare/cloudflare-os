@@ -1092,6 +1092,19 @@ describe("Google Chat gatekeeper behaviors", () => {
     await expect(Promise.resolve(space.post("New 51"))).rejects.toThrow(/Too many pending actions/);
   });
 
+  it("counts an action still waiting for the queue's answer toward the 50 a connection holds", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    for (let n = 1; n <= 49; n++) {
+      using _queued = (await space.post(`Note ${n}`)).message;
+    }
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(space.post("Note 50"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await expect(Promise.resolve(space.post("Note 51"))).rejects.toThrow(/Too many pending actions/);
+  });
+
   it("holds at most 50 actions awaiting approval on a connection", async () => {
     const chat = chatHarness(chatBackend());
     using space = await chat.session();
@@ -1279,6 +1292,24 @@ describe("Google Chat gatekeeper behaviors", () => {
     using _other = (await other).message;
     expect(await editing).toMatch(/was denied. Read the message and edit it again/);
     expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2, 3]);
+  });
+
+  it("fails an edit whose queued edit it was read from is denied while the edit is delivered", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.pauseNextSubmission();
+    const editing = Promise.resolve(message.edit("Done"));
+    await chat.submissionPaused();
+    expect(await chat.rejectAction(2)).toEqual({restart: true});
+    await chat.releaseSubmission();
+    await editing;
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    expect(backend.state.edits).toEqual([]);
+    await chat.rejectAction(3);
   });
 
   it("rebases queued edits onto the stored text when a retried send gets its request echoed", async () => {

@@ -293,21 +293,28 @@ class ChatStore {
 
   /**
    * Queue an action through this store's session; the journal keeps it unread until the queue has
-   * it. Submissions take turns, and `recheck` runs at the start of this one's. The journal then
-   * stores the action without waiting on anything, so nothing `recheck` relied on can be withdrawn
-   * in between.
+   * it. Submissions take turns, and `recheck` runs at the start of this one's, refusing an action
+   * built on something withdrawn while it waited. The journal stores it after waiting only on
+   * itself, and `recheck` runs again once the queue has it: what it relied on, withdrawn while it
+   * was delivered, fails the action, as the journal fails one whose provider was decided then.
    */
   submit<K extends keyof ChatActions>(kind: K, action: ChatActions[K], recheck: () => void): Promise<number> {
     const session = this.#session;
     if (!session) throw new Error("Google Chat actions are queued only from a session.");
-    return this.#submissions.run(() => {
-      // The journal counts only the actions queued through a session, never those this store
-      // queued before it, so they are counted here.
-      if (this.#journal.listPendingAcrossBranches().length >= MAX_PENDING_ACTIONS) {
+    return this.#submissions.run(async () => {
+      // The journal counts only the actions queued through a session, never those this store queued
+      // before it, nor one still waiting for the queue's answer, which the Workshop may hold.
+      if (this.#journal.listUnsettled().length >= MAX_PENDING_ACTIONS) {
         throw new Error("Too many pending actions; approve or reject some in the approval queue first.");
       }
       recheck();
-      return session.submit(kind, action);
+      const id = await session.submit(kind, action);
+      try {
+        recheck();
+      } catch (error) {
+        this.#journal.markFailed(id, error instanceof Error ? error.message : String(error), { undispatched: true });
+      }
+      return id;
     });
   }
 
