@@ -1,5 +1,5 @@
-import { AiMagicIcon } from '@/components/icons'
-import { AGENT_SPAWNER_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { AiMagicIcon, SecurityCheckIcon } from '@/components/icons'
+import { ADMIN_CONNECTION_ID, AGENT_SPAWNER_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import type { SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import type { ConnectionChoice } from '@/blocks/AddConnectionDialog'
 import { AgentMark } from '@/blocks/AgentMark'
@@ -37,6 +37,19 @@ export const AGENT_CHOICE: ConnectionChoice = {
   service: AGENT_SERVICE,
   title: 'Agent',
   description: 'Works on its own when a gadget calls on it',
+  connected: true,
+}
+
+/** The deployment's admin connection, which a workspace may have. */
+export const ADMIN_KEY = ADMIN_CONNECTION_ID
+/** How the admin connection is drawn: a shield, as what guards the deployment. */
+export const ADMIN_SERVICE = { name: 'Deployment admin', glyph: <SecurityCheckIcon aria-hidden="true" /> }
+/** The admin connection, as one of what can be connected. */
+export const ADMIN_CHOICE: ConnectionChoice = {
+  key: ADMIN_KEY,
+  service: ADMIN_SERVICE,
+  title: 'Deployment admin',
+  description: 'Admin settings, read-only',
   connected: true,
 }
 
@@ -81,6 +94,9 @@ export type AddableService = {
 }
 
 const alone = (choice: ConnectionChoice, about: string): AddableService => ({ key: choice.key, service: choice.service, connected: choice.connected, kinds: [choice], about })
+
+/** An agent, as the service it is offered as: what a gadget's Agents tab opens adding one at. */
+export const AGENT_ADDABLE = alone(AGENT_CHOICE, 'For a gadget to call on')
 
 /**
  * The services something can be connected of, the likeliest first: those the user has an account

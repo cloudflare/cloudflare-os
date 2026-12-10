@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AddConnectionDialog, type ConnectionChoice } from '@/blocks/AddConnectionDialog'
+import { AddConnectionDialog, type ConnectionChoice, type ExistingConnection } from '@/blocks/AddConnectionDialog'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import { composerOffers } from '@/chat/composerOffers'
@@ -7,6 +7,7 @@ import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { SetUpAgentDialog, type AgentAccessChoice } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog, type SetUpConnectionAccount } from '@/blocks/SetUpConnectionDialog'
 import { accessNameProblem } from '@/connections/agentAccess'
+import { AGENT_SERVICE } from '@/connections/connectionChoices'
 import { Button, Dialog } from '@gadgets/ui'
 import { Section } from './Section'
 
@@ -126,6 +127,14 @@ export const SetUpConnectionPreview = () => {
   )
 }
 
+// What the workspace of an app already has, which the app is given as it is: the last is refused.
+const EXISTING: ExistingConnection[] = [
+  { key: '3', service: { name: 'GitHub', logoUrl: GITHUB.logoUrl }, title: 'cloudflare/gadgets', description: 'GitHub' },
+  { key: '9', service: { name: 'Google' }, title: 'Team calendar', description: 'Google' },
+  { key: '11', service: AGENT_SERVICE, title: 'Inbox', description: 'Agent · thinks with Claude Sonnet' },
+  { key: 'refused', service: { name: 'Notion' }, title: 'Roadmap', description: 'Notion' },
+]
+
 const CHOICES: ConnectionChoice[] = [
   { key: 'repo', service: { name: 'GitHub', logoUrl: GITHUB.logoUrl }, title: 'Repository', description: 'Code, issues and pull requests', connected: true },
   { key: 'sheet', service: { name: 'Google' }, title: 'Spreadsheet', description: 'A Google Sheets file', connected: true },
@@ -165,6 +174,8 @@ export const AddConnectionPreview = () => {
   const [chosen, setChosen] = useState<ConnectionChoice>()
   const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(false)
+  // Added to an app from its settings, rather than to the draft: what its workspace has comes first.
+  const [forApp, setForApp] = useState(false)
   const [said, setSaid] = useState('Open + and choose a service, or paste or type a Google Doc’s, GitHub’s or Notion’s link.')
   // The services as the + menu offers them, each opening the dialog at its kinds, or at the form of its one.
   const [within, setWithin] = useState<string>()
@@ -221,9 +232,10 @@ export const AddConnectionPreview = () => {
   }
 
   return (
-    <Section title="AddConnectionDialog, then SetUpConnectionDialog with Back, and ComposerConnectionLines (the + menu’s services, found by typing, yours first, each opening at which of its kinds, or at the form of its one, with Back to the list, which the button opens at with every service’s, the one dialog going from page to page, its surface taking each one’s size; then it is a pill at the start of the draft, to go with the message, and is refused beside a skill; a link pasted, or typed and ended with a space, is a line over the draft while it waits on something: a Google Doc’s connects by itself, connecting, then a pill at the start of the draft, the link gone from the words, or says why not, with “missing” in it, offering the form; GitHub’s waits for Connect; Notion’s for which account; taking a line off leaves the link as it was written)">
-      <Button onClick={() => { setLoading(false); close(true) }}>Add a connection</Button>
-      <Button onClick={() => { setLoading(true); close(true) }}>While services are read</Button>
+    <Section title="AddConnectionDialog, then SetUpConnectionDialog with Back, and ComposerConnectionLines (the + menu’s services, found by typing, yours first, each opening at which of its kinds, or at the form of its one, with Back to the list, which the button opens at with every service’s, the one dialog going from page to page, its surface taking each one’s size; then it is a pill at the start of the draft, to go with the message, and is refused beside a skill; added to an app from its settings, what its workspace already has is listed first, each given as it is at once, saying so while it is and why where it could not be, as Roadmap; a link pasted, or typed and ended with a space, is a line over the draft while it waits on something: a Google Doc’s connects by itself, connecting, then a pill at the start of the draft, the link gone from the words, or says why not, with “missing” in it, offering the form; GitHub’s waits for Connect; Notion’s for which account; taking a line off leaves the link as it was written)">
+      <Button onClick={() => { setLoading(false); setForApp(false); close(true) }}>Add a connection</Button>
+      <Button onClick={() => { setLoading(true); setForApp(false); close(true) }}>While services are read</Button>
+      <Button onClick={() => { setLoading(false); setForApp(true); close(true) }}>Add to an app</Button>
       <div className="w-full">
         <Composer
           ref={composer}
@@ -239,7 +251,23 @@ export const AddConnectionPreview = () => {
       <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
       <Dialog open={choosing} onOpenChange={close} wide={chosen !== undefined} page={chosen ? { key: chosen.key, depth: 1 } : { key: '', depth: 0 }}>
         {!chosen ? (
-          <AddConnectionDialog open={choosing} onOpenChange={close} to="this chat" service={within} choices={loading ? undefined : CHOICES.filter(({ service }) => within === undefined || service.name === within)} onChoose={setChosen} />
+          <AddConnectionDialog
+            open={choosing}
+            onOpenChange={close}
+            to={forApp ? '“Tip jar”' : 'this chat'}
+            service={within}
+            choices={loading ? undefined : CHOICES.filter(({ service }) => within === undefined || service.name === within)}
+            onChoose={setChosen}
+            existing={forApp ? {
+              connections: EXISTING,
+              onUse: async ({ key, title }) => {
+                await later(true)
+                if (key === 'refused') throw new Error('This connection is no longer available.')
+                setSaid(`Gave ${title} to “Tip jar” as it is.`)
+                close(false)
+              },
+            } : undefined}
+          />
         ) : (
           <SetUpConnectionDialog
             open={choosing}

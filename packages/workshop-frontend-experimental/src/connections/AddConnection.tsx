@@ -2,16 +2,19 @@ import { memo, useMemo, useState, type ReactNode } from 'react'
 import type { RpcPromise } from 'capnweb'
 import type { GatekeeperClient } from '@gadgets/workshop-shared/api'
 import type { ResourceDescription } from '@gadgets/workshop-shared/gatekeeper'
-import { AddConnectionDialog } from '@/blocks/AddConnectionDialog'
+import { AddConnectionDialog, type ExistingConnection } from '@/blocks/AddConnectionDialog'
 import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { useBindableModels } from '@/gadgets/useBindableModels'
 import { Dialog } from '@gadgets/ui'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { AGENT_CHOICE, AGENT_KEY, AGENT_SERVICE, MODEL_CHOICE, MODEL_KEY, MODEL_SERVICE, serviceChoices, type AddableConnection, type AddableService } from './connectionChoices'
+import type { ConnectionGadget } from './agentAccess'
+import { ADMIN_CHOICE, ADMIN_SERVICE, AGENT_CHOICE, AGENT_KEY, AGENT_SERVICE, MODEL_CHOICE, MODEL_KEY, MODEL_SERVICE, serviceChoices, type AddableConnection, type AddableService } from './connectionChoices'
 import { resourceOfUrl } from './connectionList'
 import { ConnectResource, MakeAgent } from './SetUpConnection'
 import { useConnections } from './useConnections'
+import { useWorkspaceConnections } from './useWorkspaceConnections'
+import type { WorkspaceConnection } from './workspaceConnections'
 
 /**
  * How a connection was made: to a resource through one of the user's accounts (`newGatekeeper`),
@@ -46,20 +49,36 @@ export type AddConnectionProps = {
   start?: AddableService
   /** Hands the connection to what it was added for; the dialogs close once it resolves. */
   onAdded: (connection: AddedConnection) => Promise<void>
+  /**
+   * The gadget it is added to, from its settings. The connections its workspace has that it is not
+   * bound to are then listed first, each given as it is (`onBind`, by the connection's id), and
+   * an agent made here starts with access to the gadget and to what it is bound to.
+   */
+  gadget?: ConnectionGadget & { onBind: (connectionId: number) => Promise<void> }
 }
 
 // What it opens at setting up: the one kind of a service chosen for it that has no other.
 const onlyKind = (service: AddableService | undefined) => (service?.kinds.length === 1 ? service.kinds[0] : undefined)
 
+// One of the workspace's connections as the list draws it: what it reaches, over what it goes through.
+const existingOf = ({ id, title, kind, service, vendorId, model }: WorkspaceConnection): ExistingConnection => ({
+  key: String(id),
+  title,
+  ...(kind === 'agent' ? { service: AGENT_SERVICE, description: model ? `Agent · thinks with ${model}` : 'Agent' }
+    : kind === 'admin' ? { service: ADMIN_SERVICE, description: ADMIN_CHOICE.description }
+      : { service: service ?? { name: vendorId ?? title }, description: service?.name }),
+})
+
 /**
  * Adds a connection to a chat, as the user chose rather than an agent asked: what to connect
  * (`AddConnectionDialog`), from one of their models, an agent, and every kind of resource of the
  * services that can be connected, those the user has an account on first; then which one, in that service's own form
- * (`ConnectResource`), making it in the workspace (`newGatekeeper`) and handing it over. Drawn
+ * (`ConnectResource`), making it in the workspace (`newGatekeeper`) and handing it over. Added to
+ * a `gadget`, what its workspace already has comes first, given as it is. Drawn
  * again only for props of its own, not with the chat it is in as each word of a reply comes: a
  * stable `onAdded` keeps it so.
  */
-export const AddConnection = memo(function AddConnection({ workspaceId, open, onOpenChange, to, start, onAdded }: AddConnectionProps) {
+export const AddConnection = memo(function AddConnection({ workspaceId, open, onOpenChange, to, start, onAdded, gadget }: AddConnectionProps) {
   const { api } = useApi()
   const connection = useConnectionNotice()
   const { state } = useConnections()
@@ -75,10 +94,17 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
   // The service chosen for it, where it has several kinds to choose among: only those are listed.
   const within = start && start.kinds.length > 1 ? start : undefined
   const models = useBindableModels()
+  // Only a gadget is given what its workspace has as it is; a chat's is made for it.
+  const held = useWorkspaceConnections(workspaceId, open && gadget !== undefined)
 
   const choices = useMemo(() => (state.status === 'ready' ? serviceChoices(state.connections) : undefined), [state])
   const everything = useMemo(() => choices && [MODEL_CHOICE, AGENT_CHOICE, ...choices], [choices])
   const offered = within ? within.kinds : everything
+  const bound = gadget?.bound
+  const existing = useMemo(
+    () => (held && bound ? held.filter(({ id }) => !bound.some((each) => each.id === id)).map(existingOf) : []),
+    [held, bound],
+  )
 
   return (
     // One dialog that goes from the choice to its service's form and back as pages, rather than
@@ -93,6 +119,14 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           choices={offered}
           problem={!within && state.status === 'failed' ? `Couldn’t read your services: ${state.message}` : undefined}
           onChoose={(choice) => setChosen(offered?.find(({ key }) => key === choice.key))}
+          existing={gadget && !within ? {
+            connections: existing,
+            onUse: async ({ key }) => {
+              if (connection?.blocked()) return
+              await gadget.onBind(Number(key))
+              onOpenChange(false)
+            },
+          } : undefined}
         />
       ) : chosen.key === AGENT_KEY ? (
         <MakeAgent
@@ -100,6 +134,7 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           open={open}
           onOpenChange={onOpenChange}
           onBack={() => setChosen(undefined)}
+          gadget={gadget}
           onMade={async ({ agent, setup }) => {
             const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
             // Made again in another workspace, it is given nothing: what it was given here is this workspace's.

@@ -2,8 +2,11 @@ import { useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { agentKeyOf, attentionWords } from '@/automations/agents'
 import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
+import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
+import { AGENT_ADDABLE, type AddableService } from '@/connections/connectionChoices'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { useHandler } from '@/hooks/useHandler'
 import { CreateTemplate } from '@/library/CreateTemplate'
 import { templateScreenshot } from '@/library/templateScreenshot'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
@@ -14,7 +17,7 @@ import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
-import { InvalidBindingName } from './GadgetSettings'
+import { boundConnections, InvalidBindingName } from './GadgetSettings'
 import { templateUpdateStatus } from './templateUpdate'
 import { UpdateFromTemplate } from './UpdateFromTemplate'
 import { useBindableModels } from './useBindableModels'
@@ -51,7 +54,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * A gadget's settings page (`GadgetSettingsView`) over what it shows: the gadget, live, what it is
- * bound to, the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
+ * bound to, with the way to add to it (`AddConnection`), the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
  * says of it, with whether it has a newer version to update it from, or another template to update it from (`UpdateFromTemplate`).
  */
 export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
@@ -79,6 +82,10 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
     refreshBlueprint()
     setUpdating((current) => ({ open: true, other, opening: current.opening + 1 }))
   }
+  // Adding a connection: not there until it is first asked for, as it reads the user's services.
+  const [adding, setAdding] = useState<{ open: boolean; start?: AddableService }>()
+  // What was made for it is bound to it, as what its workspace already had is.
+  const onAdded = useHandler((made: AddedConnection) => settings.bind(made.gatekeeperId))
   // Not there until it is first asked for, as it reads the templates.
   const [creating, setCreating] = useState<boolean>()
   const made = useMadeTemplates(workspaceId, workpieceId, creating === true || tab !== 'settings')
@@ -140,6 +147,11 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         bindings={snapshot.status === 'ready' ? snapshot.bindings : { status: 'loading' }}
         services={services}
         onConnect={onConnect && (() => onConnect(title))}
+        // Not tried over a lost connection, which says so itself.
+        onAdd={gadget && ((what) => {
+          setProblem(undefined)
+          if (!connection?.blocked()) setAdding({ open: true, start: what === 'agent' ? AGENT_ADDABLE : undefined })
+        })}
         onUnbind={(name) => attempt(`remove env.${name}`, () => settings.unbind(name))}
         // Said under the name, which keeps what was typed until it is put right.
         onRenameBinding={async (name, next) => {
@@ -178,6 +190,24 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
       {exports.dialogs}
       {gadget && creating !== undefined && (
         <CreateTemplate gadget={{ workspaceId, workpieceId, title: title ?? '' }} open={creating} onOpenChange={setCreating} onReleased={templateChanged} />
+      )}
+      {gadget && adding !== undefined && (
+        <AddConnection
+          workspaceId={workspaceId}
+          open={adding.open}
+          // Put away, it keeps the page it was at, which is the one that closes.
+          onOpenChange={(open) => setAdding((current) => current && { ...current, open })}
+          to={title ? `“${title}”` : 'this app'}
+          start={adding.start}
+          onAdded={onAdded}
+          gadget={{
+            id: workpieceId,
+            title,
+            bound: snapshot.status === 'ready' && snapshot.bindings.status === 'ready' ? boundConnections(snapshot.bindings.items, services) : undefined,
+            pending: gadget.chatId !== undefined,
+            onBind: (connectionId) => settings.bind(connectionId),
+          }}
+        />
       )}
       {updatable && (
         <UpdateFromTemplate

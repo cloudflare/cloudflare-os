@@ -107,6 +107,11 @@ export type GadgetSettingsViewProps = {
    * where it has none. Left out beside a chat, which is where to ask.
    */
   onConnect?: () => void
+  /**
+   * Adds something to it, from what its workspace has or newly made: a connection (a service, a
+   * model or an agent, chosen next), or an agent, from the tab that lists them.
+   */
+  onAdd?: (what: 'connection' | 'agent') => void
   /** Takes a binding away from it, by the name its code knows it by. */
   onUnbind: (name: string) => void
   /** Gives a binding another name in its code: how that went, and why where it did not. */
@@ -139,13 +144,14 @@ export type GadgetSettingsViewProps = {
 /**
  * A gadget's settings page, laid out as a skill's is: what it is drawn as, its title, renamed
  * where it is, and what its template says it is for, then a tab each (`?tab=`): what it is
- * connected to, where an AI model is added and changed, the agents its code can start, and its
- * settings, which are updating it from its template or from another, creating a template from it, exporting it, and
+ * connected to, where a connection is added and a model changed, the agents its code can start,
+ * where one is added, and its settings, which are updating it from its template or from another,
+ * creating a template from it, exporting it, and
  * deleting it. Only whoever may build in its workspace
  * gets here: anyone it was shared with to use is told that its settings are not theirs.
  */
 export const GadgetSettingsView = ({
-  state, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onUnbind, onRenameBinding, models, onChangeModel, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
+  state, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
 }: GadgetSettingsViewProps) => {
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
@@ -249,14 +255,27 @@ export const GadgetSettingsView = ({
                       tinted
                       icon={PlugSocketIcon}
                       title="No connections yet"
-                      description="The services and models it uses on your behalf show here. Ask the agent in a chat to connect it to something."
-                      actions={onConnect && [{ label: 'Add connection', icon: PlusSignIcon, variant: 'primary', onClick: onConnect }]}
+                      description={onAdd
+                        ? 'The services and models it uses on your behalf show here. Add one, or ask the agent in a chat to connect it to something.'
+                        : 'The services and models it uses on your behalf show here. Ask the agent in a chat to connect it to something.'}
+                      actions={onAdd
+                        ? [{ label: 'Add connection', icon: PlusSignIcon, variant: 'primary', onClick: () => onAdd('connection') }, ...(onConnect ? [{ label: 'Ask in a chat', onClick: onConnect }] : [])]
+                        : onConnect && [{ label: 'Add connection', icon: PlusSignIcon, variant: 'primary', onClick: onConnect }]}
                     />
                   )
                 : (
-                    <ListGroup label="Connections">
-                      <ul className="flex flex-col">{connections.map(row)}</ul>
-                    </ListGroup>
+                    <div className="flex flex-col gap-4">
+                      <ListGroup label="Connections">
+                        <ul className="flex flex-col">{connections.map(row)}</ul>
+                      </ListGroup>
+                      {onAdd && (
+                        <SettingsCard>
+                          <SettingRow title="Add a connection" description="A service, an AI model or an agent, for its code to use.">
+                            <Button icon={PlusSignIcon} onClick={() => onAdd('connection')}>Add connection</Button>
+                          </SettingRow>
+                        </SettingsCard>
+                      )}
+                    </div>
                   ))}
             </Tabs.Panel>
             <Tabs.Panel value="agents" className="flex flex-col gap-12">
@@ -270,13 +289,25 @@ export const GadgetSettingsView = ({
                       tinted
                       icon={RoboticIcon}
                       title="No agents yet"
-                      description="Agents its code can start, each with a conversation of its own, show here. Ask the agent in a chat to give it one."
+                      description={onAdd
+                        ? 'Agents its code can start, each with a conversation of its own, show here. Add one, or ask the agent in a chat to give it one.'
+                        : 'Agents its code can start, each with a conversation of its own, show here. Ask the agent in a chat to give it one.'}
+                      actions={onAdd && [{ label: 'Add agent', icon: PlusSignIcon, variant: 'primary', onClick: () => onAdd('agent') }]}
                     />
                   )
                 : (
-                    <ListGroup label="Agents">
-                      <ul className="flex flex-col">{agents.map(row)}</ul>
-                    </ListGroup>
+                    <div className="flex flex-col gap-4">
+                      <ListGroup label="Agents">
+                        <ul className="flex flex-col">{agents.map(row)}</ul>
+                      </ListGroup>
+                      {onAdd && (
+                        <SettingsCard>
+                          <SettingRow title="Add an agent" description="One its code can start, with what you let it use.">
+                            <Button icon={PlusSignIcon} onClick={() => onAdd('agent')}>Add agent</Button>
+                          </SettingRow>
+                        </SettingsCard>
+                      )}
+                    </div>
                   ))}
             </Tabs.Panel>
             <Tabs.Panel value="settings" className="flex flex-col gap-4">

@@ -239,7 +239,7 @@ export const GadgetSettingsPreview = () => {
       <Section title="UpdateFromTemplateDialog, from another template (switching a gadget to another template, or updating one that follows none: the template’s link or ID typed in a field and looked up as it is, saying so, and that it is neither, that there is no such template with “missing”, or that it could not be looked up with “offline”; found, with “tip” in it, it is shown with its version, and Update proposes the update from it; with “unrelated” too, it is warned of first)">
         <SwitchPreview />
       </Section>
-      <Section title="GadgetSettingsView (a gadget’s settings page: its title renamed in place and what its template says it is for; a tab for updating it from its template, switching it to another by its link or ID, or updating one that follows none from one, creating a template from it, exporting it, a group for each template it has made, which releases its changes as its next version or deletes it, which asks first, and deleting it, which asks first, one for what it is connected to, where a model is added and changed, and one for the agents its code can start; while it loads, with nothing connected or its connections not read; and in place of all that, for someone it was shared with to use, once it is deleted, for someone with no access, and when it could not be loaded)">
+      <Section title="GadgetSettingsView (a gadget’s settings page: its title renamed in place and what its template says it is for; a tab for updating it from its template, switching it to another by its link or ID, or updating one that follows none from one, creating a template from it, exporting it, a group for each template it has made, which releases its changes as its next version or deletes it, which asks first, and deleting it, which asks first, one for what it is connected to, where a connection is added under the list, or from its empty state, and a model changed, and one for the agents its code can start, where one is added; while it loads, with nothing connected or its connections not read; and in place of all that, for someone it was shared with to use, once it is deleted, for someone with no access, and when it could not be loaded)">
         <div className="flex w-full flex-col gap-3">
           <div className="flex flex-wrap gap-1.5">
             {Object.entries(STATES).map(([key, label]) => (
@@ -294,6 +294,8 @@ export const GadgetSettingsPreview = () => {
               }}
               bindings={listed}
               services={SERVICES}
+              onConnect={() => say('ask in a chat')}
+              onAdd={(what) => say(what === 'agent' ? 'add an agent' : 'add a connection')}
               models={{ models: MODEL_CHOICES, initial: 'sonnet' }}
               onChangeModel={async (name, modelId) => {
                 await later()

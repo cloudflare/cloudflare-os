@@ -897,6 +897,14 @@ transformed, so a configurator's frame goes along, cut to the surface. A `Dialog
 that page (`AddConnectionDialog`, `SetUpConnectionDialog` unchanged), and its `onOpenChange` puts
 the whole away. Focus goes into the new page. Use pages for the next dialog that goes on to another.
 
+Added to a gadget from its settings (see A gadget's settings), `AddConnection` lists what the
+gadget's workspace already has first (In this workspace), each given as it is:
+`connections/workspaceConnections.ts` (plain and tested, read by `useWorkspaceConnections` each
+time it opens) takes every service's resource and the admin connection from
+`listObserverRequirements('workspace')` and the agents from `listAgentSpawners()`. It leaves out
+what the deployment provides to every chat, and models, which nothing lists: a model's connection
+is made anew for whatever is given it.
+
 `Banner` is the app's own, drawn from Kumo's colours: a rounded surface in the colour of what went
 wrong, with its icon and its action on the title's line, the action a button of the app's shape
 a shade deeper than the banner. A surface in a dialog, the banner or a list, is a step less round than
@@ -1522,9 +1530,17 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   (`BindingRow`'s `onRename`, `renameBinding()`): one the code could not reach it by, or that the
   gadget has another by, is refused with why before anything is asked (`bindingNameProblem`, by the
   API's own `validateBindingName()`), and stays in the field under why until it is put right or
-  Escape puts it back. One waiting in a chat is that chat's, and is not renamed here. Nothing is
-  added here, neither a service nor an AI model: the agent asks for what it needs in a chat, and a
-  model is added to a chat (`ChatModelDialog`, from Add a connection, or from the card of an agent
+  Escape puts it back. One waiting in a chat is that chat's, and is not renamed here. Each tab
+  adds to it (Add connection, Add agent, under its list or from its empty state), through the
+  chat's own flow (`AddConnection`, given the `gadget`; see The Connections page): a service's
+  resource, a model or an agent, made in the workspace and bound to the gadget under the name the
+  connection suggests (`GadgetSettings.bind`, `bindWithSuggestedName()`), on the gadget itself
+  and at once, as everything else here is, rather than as a draft of the chat beside it. What the
+  workspace already has and the gadget is not bound to is listed first, and bound as it is.
+  Making a service's connection restarts a workspace a collaborator has open, which refuses the
+  bind until it has (`GATEKEEPER_PENDING_RESTART`) or loses it with the workspace: it is then
+  bound once the workspace is back, as the old app did, and the dialog waits for that. A model is
+  also added to a chat (`ChatModelDialog`, from Add a connection, or from the card of an agent
   that asked for a model of a kind, which offers only that kind) for the agent to give to a
   gadget, as an agent is (`MakeAgent`; see Agents for what it is given). A model's row is titled by its model's name and changes model in place (`changeModel`,
   `ModelBindingDialog`): a connection to the new model, then the binding pointed at it in one step
