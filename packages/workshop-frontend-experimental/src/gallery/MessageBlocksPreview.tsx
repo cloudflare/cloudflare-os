@@ -100,6 +100,46 @@ export const MessageBlocksPreview = () => {
           <UserMessage parts={[{ type: 'text', text: 'Keep it under 100 words.' }]} unread />
         </Column>
       </Section>
+      <Section title="UserMessage with what its sender was looking at (a pill ahead of the words, which the agent was told with them: a gadget; a spot in it, with what was there in its card; a long one, cut short and whole in its card; with files; with files alone; while it waits for the agent; and one that goes nowhere, as while its chat is still being made. Choosing one that goes somewhere shows the gadget at that spot)">
+        <Column>
+          <UserMessage
+            parts={[{ type: 'text', text: 'Tidy this up' }]}
+            focus={{ title: 'Budget' }}
+            onOpenFocus={() => say('show Budget')}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'Why is this so low?' }]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } }}
+            onOpenFocus={() => say('show Budget at Q3 › cell B7')}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'Make this paragraph shorter, and say who signs it off.' }]}
+            focus={{ title: 'Quarterly platform review for the leadership offsite', spot: { label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph', context: 'We plan to open six roles across the platform teams, two of them senior, and to backfill the on-call rota before the end of the year.' } }}
+            onOpenFocus={() => say('show the review at its paragraph')}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'Does this match the chart?' }]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7' } }}
+            attachments={[{ id: 'image', name: 'chart.svg', mimeType: 'image/svg+xml', content: picture }]}
+            onOpenFocus={() => say('show Budget at Q3 › cell B7')}
+            onOpenAttachment={(id) => say(`open attachment ${id}`)}
+          />
+          <UserMessage
+            parts={[]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7' } }}
+            attachments={[{ id: 'only', name: 'chart.svg', mimeType: 'image/svg+xml', content: picture }]}
+            onOpenFocus={() => say('show Budget at Q3 › cell B7')}
+            onOpenAttachment={(id) => say(`open attachment ${id}`)}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'And this one?' }]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell C1' } }}
+            onOpenFocus={() => say('show Budget at Q3 › cell C1')}
+            unread
+          />
+          <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', spot: { label: 'Slide 3' } }} />
+        </Column>
+      </Section>
       <Section title="Message details (a click on the message shows a bubble under it of what there is to know about it, folding to their first line before they leave: a reply that took no steps, one with steps to open, one's own message, another person's, one not read yet; a click or the chevron puts them away; the brain button on a reply that took steps shows them above it, apart from the details)">
         <Column>
           <AssistantMessage

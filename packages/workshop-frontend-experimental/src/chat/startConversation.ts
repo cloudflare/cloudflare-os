@@ -1,5 +1,5 @@
 import type { RpcPromise } from 'capnweb'
-import type { GatekeeperClient, MessageFormatRef, Overseer } from '@gadgets/workshop-shared/api'
+import type { GatekeeperClient, MessageFocus, MessageFormatRef, Overseer } from '@gadgets/workshop-shared/api'
 import type { ComposerCommand } from '@/blocks/composerCommand'
 import type { AddedConnection, ConnectionSource } from '@/connections/AddConnection'
 import { withCapsules } from './capsules'
@@ -39,7 +39,9 @@ const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSo
  * command given `text`, as that workspace offers it, which it may not. `formats` says where the
  * text names a format, for it to be drawn as one, and `connections` the connections it carries,
  * after its words: each made in another workspace than the one it starts in (one chosen after it
- * was added, or a new one) is made again there, so the chat is given its own. Resolves with the
+ * was added, or a new one) is made again there, so the chat is given its own. `focus` is what its
+ * sender was looking at beside it, which names a gadget of the workspace it starts in, and which a
+ * skill or command goes without. Resolves with the
  * workspace's and the chat's ids once the chat exists; the workspace's connection is released
  * before returning.
  */
@@ -51,6 +53,7 @@ export const startConversation = async (
   command?: ComposerCommand,
   formats?: MessageFormatRef[],
   connections: readonly DraftConnection[] = [],
+  focus?: MessageFocus,
 ): Promise<{ workspaceId: string; chatId: number }> => {
   // Before `open`, which may create a workspace, so that none is made for a message that cannot be sent.
   assertAttachable(files)
@@ -72,7 +75,7 @@ export const startConversation = async (
               Promise.all(connections.map(async (each) => (each.workspaceId === id ? each : { ...each, gatekeeperId: await madeAgain(overseer, each.source) })))),
           ]).then(([attachments, made]) => {
             const { text: written, capsules } = withCapsules(text, made)
-            return overseer.newChat(written, modelId, 'review', messageOptions({ capsules, attachments, formats }))
+            return overseer.newChat(written, modelId, 'review', messageOptions({ capsules, attachments, formats, focus }))
           }),
       metadata,
     ])

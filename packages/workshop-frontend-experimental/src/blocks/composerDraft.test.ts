@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
 import {
-  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftOf, draftPills, draftWords, keptDraftOf, menuOpenerAt, withoutPill,
-  withLinkForWords, withoutWordsAt, withPill, withPillForWords, wordsAround, type DraftDocument, type DraftFormat, type DraftLinkPill, type DraftPill,
+  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFocus, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills, draftWords, focusLabel, keptDraftOf, menuOpenerAt,
+  pillLabel, pillText, sameFocus, withoutPill,
+  withLinkForWords, withoutWordsAt, withPill, withPillForWords, wordsAround, type DraftDocument, type DraftFocus, type DraftFormat, type DraftLinkPill, type DraftPill,
 } from './composerDraft'
 
 const brief: ComposerCommand = { key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting.', kind: 'skill' }
@@ -15,6 +16,7 @@ const command = (data: ComposerCommand, id = `command-${data.key}`): DraftPill =
 const connection = (data: ComposerConnection, id = `connection-${data.key}`): DraftPill => ({ type: 'item', id, itemType: 'connection', data })
 const format = (data: DraftFormat, id = 'format'): DraftPill => ({ type: 'item', id, itemType: 'format', data })
 const linkPill = (url: string, id = `link-${url}`): DraftLinkPill => ({ type: 'item', id, itemType: 'link', data: { url } })
+const focus = (data: DraftFocus, id = 'focus'): DraftPill => ({ type: 'item', id, itemType: 'focus', data })
 const at = (position: number) => ({ anchor: position, focus: position })
 
 describe('what a draft holds', () => {
@@ -332,5 +334,56 @@ describe('a draft kept between visits', () => {
     expect(draftCommand(back)?.data).toEqual(brief)
     expect(draftFormat(back)?.data).toEqual(document)
     expect(draftWords(back)).toBe('first then')
+  })
+})
+
+describe('what the viewer is looking at', () => {
+  const budget: DraftFocus = { offer: 1, gadgetId: 7, title: 'Budget' }
+  const cell: DraftFocus = { offer: 2, gadgetId: 7, title: 'Budget', spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
+
+  it('is a pill at the start with the others, one at most', () => {
+    const draft: DraftDocument = [connection(plan), focus(cell), 'why is this so low?']
+    expect(draftFocus(draft)?.data).toBe(cell)
+    expect(draftFocus(['only words'])).toBeUndefined()
+    expect(draftWords(draft)).toBe('why is this so low?')
+    expect(draftAllowed(draft)).toBe(true)
+    expect(draftAllowed([focus(budget, 'a'), focus(cell, 'b')])).toBe(false)
+    expect(draftAllowed(['words ', focus(cell)])).toBe(false)
+  })
+
+  it('is called by its gadget, and by the spot in it where its page said one', () => {
+    expect(focusLabel(budget)).toBe('Budget')
+    expect(focusLabel(cell)).toBe('Budget › Q3 › cell B7')
+    expect(pillText({ itemType: 'focus', data: cell })).toBe('Budget › Q3 › cell B7')
+    expect(pillLabel({ itemType: 'focus', data: budget })).toBe('Viewing: Budget')
+  })
+
+  it('is told from another by all it says, to the message and on its pill', () => {
+    expect(sameFocus(cell, { ...cell, spot: { ...cell.spot! } })).toBe(true)
+    expect(sameFocus(cell, { ...cell, offer: 3 })).toBe(false)
+    expect(sameFocus(cell, { ...cell, title: 'Budget 2027' })).toBe(false)
+    expect(sameFocus(cell, { ...cell, spot: { ...cell.spot!, context: 'Net revenue: 1,300,000' } })).toBe(false)
+    expect(sameFocus(cell, budget)).toBe(false)
+  })
+
+  it('is not put in a draft, which with it alone is still empty', () => {
+    expect(draftIsEmpty([focus(cell)])).toBe(true)
+    expect(draftIsEmpty([focus(cell), '  '])).toBe(true)
+    expect(draftIsEmpty([focus(cell), 'this'])).toBe(false)
+    expect(draftIsEmpty([connection(plan)])).toBe(false)
+  })
+
+  it('is not kept with a draft between visits: the page that shows the gadget again offers it afresh', () => {
+    expect(keptDraftOf([focus(cell), 'why is this so low?'])).toEqual(['why is this so low?'])
+    expect(keptDraftOf([focus(cell)])).toBeUndefined()
+    // Nor read from one, whatever was kept.
+    expect(draftFromKept([{ type: 'focus', data: cell }, 'why is this so low?'], () => 'id')).toEqual(['why is this so low?'])
+  })
+
+  it('goes with the message it was sent with', () => {
+    const sent: DraftDocument = [focus(cell), 'why is this so low?']
+    expect(draftAfterSent(sent, sent)).toEqual([])
+    // One offered while the message was on its way is the next message's.
+    expect(draftAfterSent([focus(budget, 'next'), 'why is this so low?'], sent)).toEqual([focus(budget, 'next')])
   })
 })

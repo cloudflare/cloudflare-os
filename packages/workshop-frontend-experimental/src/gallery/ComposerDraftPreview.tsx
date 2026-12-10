@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Button } from '@gadgets/ui'
 import { Composer } from '@/blocks/Composer'
 import type { ComposerCommand } from '@/blocks/composerCommand'
 import { ComposerAttachmentTray } from '@/blocks/ComposerAttachmentTray'
 import { ComposerDictationButton } from '@/blocks/ComposerDictationButton'
 import { ComposerDictationLine } from '@/blocks/ComposerDictationLine'
+import type { DraftFocus } from '@/blocks/composerDraft'
 import { DICTATION_READY, type DictationState, type DictationStatus } from '@/blocks/dictation'
 import type { AttachmentUpload, ComposerAttachment, ComposerUploads } from '@/blocks/useComposerAttachments'
 import { Section } from './Section'
@@ -163,6 +165,46 @@ const DictatingComposer = ({ onSend }: { onSend: (text: string) => void }) => {
   return ready ? <Composer onSend={(text) => (onSend(text), true)} /> : null
 }
 
+// What a gadget beside the composer could say its viewer is looking at.
+const IN_VIEW: { says: string; focus?: Omit<DraftFocus, 'offer'> }[] = [
+  { says: 'The gadget', focus: { gadgetId: 7, title: 'Budget' } },
+  { says: 'A cell', focus: { gadgetId: 7, title: 'Budget', spot: { anchor: 'sheet/q3/cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } } },
+  { says: 'Another cell', focus: { gadgetId: 7, title: 'Budget', spot: { anchor: 'sheet/q3/cell/C1', label: 'Q3 › cell C1', context: 'Headcount: 42' } } },
+  { says: 'A long way in', focus: { gadgetId: 9, title: 'Quarterly platform review for the leadership offsite', spot: { anchor: 'section/4/p/2', label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph' } } },
+  { says: 'Nothing beside it' },
+]
+
+/**
+ * A composer beside a made-up gadget: each button is the viewer going somewhere in it, which is a
+ * new offer of what is in view, and a message sent turns down what was offered until the next.
+ */
+const ViewingComposer = () => {
+  const [at, setAt] = useState({ view: 0, offer: 1 })
+  const [spent, setSpent] = useState(0)
+  const [sent, setSent] = useState('Send something: what is in view goes with it, unless its pill was taken off (Backspace at the start of the words).')
+  const { focus } = IN_VIEW[at.view]!
+  const viewing = useMemo(() => (focus && at.offer > spent ? { ...focus, offer: at.offer } : undefined), [focus, at.offer, spent])
+  return (
+    <div className="flex w-full flex-col gap-3">
+      <div className="flex flex-wrap gap-2">
+        {IN_VIEW.map(({ says }, view) => (
+          <Button key={says} variant={view === at.view ? 'primary' : 'secondary'} onClick={() => setAt(({ offer }) => ({ view, offer: offer + 1 }))}>{says}</Button>
+        ))}
+      </div>
+      <Composer
+        viewing={viewing}
+        commands={COMMANDS}
+        onSend={(text, _files, command, _connections, said) => {
+          setSent(`Preview: sent “${text}”${command ? ` with ${command.title}, which goes alone` : said ? `, saying the viewer was looking at ${said.title}${said.spot ? ` › ${said.spot.label}` : ''}` : ', saying nothing of what was in view'}.`)
+          if (!command) setSpent(at.offer)
+          return true
+        }}
+      />
+      <p role="status" className="text-sm text-kumo-subtle">{sent}</p>
+    </div>
+  )
+}
+
 /** What a draft is kept as between visits, how its files go up as they are added, and dictating into it. */
 export const ComposerDraftPreview = () => {
   const uploads = useMadeUpUploads()
@@ -197,6 +239,9 @@ export const ComposerDraftPreview = () => {
           <DictatingComposer onSend={(text) => setDictated(`Preview: sent “${text}”.`)} />
           <p role="status" className="text-sm text-kumo-subtle">{dictated}</p>
         </div>
+      </Section>
+      <Section title="Composer (what the viewer is looking at in a gadget beside it: a pill at the start of the draft, with what is at the spot in its card, which goes with the message so that “this” means something to the agent. It follows the viewer as they move about, each move a new offer; taken off, it stays off until the next; it goes with one message, with words that steer the agent too, and is not offered to the one after; it is no reason to send by itself, is not kept with the draft, and steps aside for a skill, which goes alone. The buttons are the viewer going somewhere in the gadget)">
+        <ViewingComposer />
       </Section>
       <Section title="ComposerDictationButton (the microphone: ready; turning while the browser gets ready, fetches a language pack, or finishes; filled while it listens, with a ring going out from it unless motion is off; and off while a message is sent)">
         {MICROPHONES.map(({ status, disabled = false, says }) => (

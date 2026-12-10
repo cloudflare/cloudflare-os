@@ -67,6 +67,15 @@ describe('startConversation', () => {
     expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Document about Q3', 'model-1', 'review', { formats })
   })
 
+  it('says what its sender was looking at beside it', async () => {
+    const fake = fakeOverseer()
+    const focus = { gadgetId: 7, spot: { anchor: 'cell/B7', label: 'Q3 › cell B7' } }
+
+    await startConversation(() => fake.overseer, 'Why is this so low?', [], 'model-1', undefined, undefined, [], focus)
+
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Why is this so low?', 'model-1', 'review', { focus })
+  })
+
   it('uploads the files into the workspace, and starts the chat with them', async () => {
     const fake = fakeOverseer()
 

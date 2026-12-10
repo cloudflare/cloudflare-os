@@ -33,7 +33,8 @@ src/
                 messages to what is rendered, and `ChatPane`, which wires them to the UI blocks
   chat/code/    A chat's code, live: its stream of changes and the edits made here (`ChatCode`)
   chat/mock/    A scripted fake backend for chats, played at `/mock/<scenario>`. Development only
-  aside/        What is open beside the page (a file, an output), and the ways to open it
+  aside/        What is open beside the page (a file, an output), the ways to open it, and where
+                the user is in a gadget shown there (`PaneFocus`)
   library/      Everything the user's workspaces have made (`useLibrary`), and the Library page
   connections/  The services the user has connected and could connect (`useConnections`), the
                 Connections page, and the window a service is signed in to in
@@ -331,6 +332,16 @@ as what is said at length in a connection's dialog is (`ClampedText`): where a w
 many characters it has, what it mentions kept whole before the cut or left out after it
 (`blocks/clampParts.ts`, plain and tested). Copying it gives all of it.
 
+What its sender was looking at as they sent it (`AiChatMessageBody.focus`, `UserItem.focus`: a
+gadget by the title it had then, and the spot in it its page had said) is a pill ahead of its
+words, as it was in the draft (below, and Beside the page), with what was at the spot in its card.
+It is not among the words, and copying the message leaves it out. A message that waits for the
+agent says it too (`queuedSteers`). Choosing it shows that gadget beside the chat at that spot
+(`ChatPane`'s `onOpenFocus`, `aside.show` with the spot), which the composer then offers again as
+the message has it; what cannot be shown says so under the conversation (`canShowFocus`): a
+gadget since deleted, or a connection, which the old app shows in a gadget's place and this one
+does not.
+
 What the agent writes can say anything, so `Markdown` renders no HTML, links only web and mail
 addresses, and links an image from elsewhere instead of loading it, which would tell whoever is
 there what was read (one carried in the text, `data:` or `blob:`, is shown). Every link the app
@@ -417,7 +428,9 @@ in `blocks/composerDraft.ts`, read as anything may be there): the words, the lin
 where they were written, the skill or command, which is still sent only as the workspace offers
 it, and the format, which whoever has the composer is told of as if it were chosen. Files are not
 kept, nor connections, which were made for the page that had the draft: a link one was made from
-is a link again. A draft given something to start with (`initialDraft`) is kept as that in place
+is a link again. Nor is what the viewer was looking at (below): it is of the gadget beside the
+draft as it was then, what was at the spot included, and the page that shows the gadget again,
+where it was left, offers it afresh, as it is by then. A draft given something to start with (`initialDraft`) is kept as that in place
 of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all. A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
@@ -574,7 +587,8 @@ its own.
 What a draft holds besides its words is a pill each (`components/Chip`, the same bubble a sent
 message draws it as) at the start of the draft, ahead of the words, in the order they were added:
 the skill or command it goes with, the format or template it starts with, one of each, the one
-chosen taking the place of the one it had, and its connections, by their service's logo. They are
+chosen taking the place of the one it had, its connections, by their service's logo, and what the
+viewer is looking at in a gadget beside it (next). They are
 not among the words, as a message is sent with what it holds named apart from what it says, not
 where it was written: once a message says where each was, they can be (`draftAllowed` in
 `blocks/composerDraft.ts` is what keeps them at the start, and `Composer`'s `keepInWords` the
@@ -625,6 +639,27 @@ Backspace with nothing typed in it takes that one back. The draft has the focus 
 not when the menu has finished going, so nothing typed straight through is lost: "3 / 4",
 "/usr/bin" and "@zoe" are written as they are. Opened by its button, the menu does none of
 that. A command typed out in full after such a slash is still sent as one.
+
+What the viewer is looking at in a gadget beside the composer (Beside the page) is offered to the
+next message, so that "this" means something to the agent (`ChatMessageOptions.focus`): a pill at
+the start of the draft with the others (`Composer`'s `viewing`, a `DraftFocus`: the gadget's title
+and, where its page said one, the spot's label, `Budget › Q3 › cell B7`), with what is at the spot
+in its card, and taken off as any pill is. Whoever has the composer offers it (`useViewing`, from
+`aside/PaneFocus`, only what a message there may say: a gadget of the workspace the message goes
+to, and one still to be kept only to the chat that made it), and what the draft's pill holds is
+what is sent (`onSend`'s `focus`). The rules are the old app's. Each offer is given a pill once,
+so one taken off stays off until the next: the gadget shown, even again, another spot, the viewer
+going into the gadget's page, a sent message's focus opened. The same spot said again, or the
+gadget's page starting over where it was, is the same offer, whose pill only says what it says
+now, in place, so that undoing what was written since does not bring an older one back. An offer
+goes with one message at most: a message sent, with the pill or without, turns down every offer
+made by then (`offersUpToNow`), in whichever composer, as a new chat's first message is sent from
+another; the next is likely about the same thing, and need not say so again. The pill is no reason
+to send by itself and holds nothing a reload would lose; it goes with words that steer the agent;
+and it steps aside while the draft goes with a skill, which the workspace refuses with one, and
+comes back with the skill gone. It is not kept with the draft (above). On a narrow screen, where
+the gadget is over the chat, putting the gadget away keeps what it showed on offer. The gallery's
+composer page has it beside a made-up gadget, and the `output` scenario beside a real one.
 
 A chat's notifications, read state and deletion are in its settings (`ChatOptionsTab`), for whoever
 may build in the workspace: someone who can only use it has no chats of it. Its row in the
@@ -1521,6 +1556,12 @@ screen; on a phone it is its icon alone and the crumb gives way to the back arro
 which chat made a gadget, so nothing claims to know it. The design record is
 `plans/gadget-to-chat.md`; the gallery has it as "SidePane as a gadget's page".
 
+Where the user is in it is in the page's address too (`?at=`, Beside the page), so a link to the
+page opens the gadget there and a reload leaves it where it was. The page has no composer, but
+what its gadget says is kept: New chat finds the gadget still running beside it, at that spot,
+and its composer offers it to the first message (`NewChatPane`'s `useViewing`, for the workspace
+the chat starts in), which `newChat()` then carries.
+
 What a gadget asks to do through its connections is answered where the gadget is: beside a chat,
 as its page and in full screen, by `aside/GadgetAskDock.tsx` (UI `blocks/GadgetAsk.tsx`) over its
 foot, shown once something is asked. An ask is the gadget's when its code or one of its hooks made
@@ -1944,6 +1985,32 @@ the one shown is connected: going to another tab and back starts it over. Its pa
 workspace's runs), with the gadget kept beside it but on a narrow screen, for whoever builds in its
 workspace and only while the gadget is in sight, not behind its code or settings, when asked and
 once the run is found.
+
+A gadget's page says where the user is in it, and is sent back there (`GadgetHost.reportFocus`
+and `onNavigate`, whose contract with a gadget's code is `plans/focus-tracking.md`'s; the old app's
+`GadgetUI`, `useFocusUrl` and `usePaneFocus`, ported as plain classes, each tested). The host
+checks what the page sends by hand and says what it dropped in the page's console, which the
+gadget's agent reads. `FocusRelay`, one for each `GadgetConnection`, passes each report on to
+whoever keeps the spot (`keepFocus`) and sends each page there as it registers, which is the whole
+of how a gadget is where it was left once its code changes or the app is loaded again: a page's
+sends never overlap, one replaced while it waited is skipped, and one that fails or that the page
+says no longer resolves clears the spot, unless anything has happened since. `useGadgetFocus`
+(in `AsidePane`) keeps the spot in two places. In the address, as `?at=` beside `?open=` and on a
+gadget's own page (`AsidePane`'s `spot`, `useSpotAddress`; `validateSpotParam` and `spotFor`, so it
+goes with what it is a spot of): `FocusAddress` writes a report at once after a quiet spell and
+a burst at most every 300ms, in place, never as a step of the history, and tells its own writes
+coming back from the address being set any other way (a link, a sent message's focus, Back),
+which is when the page is sent there (`sendTo`). The old app's addresses carry it both ways
+(`legacyTarget`, `classicRoute`). And for the composer (`aside/PaneFocus.ts`, the app's one
+`paneFocus`, as there is one pane): the gadget shown, once its workspace has said it is one
+(`GadgetSnapshot.title`), with the spot its page last reported or the one a sent message's focus
+sent it to, as an offer the next message may take (the composer's part is under Page headers).
+Putting the pane away withdraws it, but on a narrow screen. The address names no spot on a page
+come to with nothing said, such as another chat with the same gadget beside it, so where each
+gadget was left is also kept for the visit (`leftAt`): its page starts there, and says so, which
+writes the address. Where the gadget is still running, as from its own page to a new chat beside
+it, the address is told again where it is. `useGadgetFocus.browser.test.tsx` runs it in a real
+frame. The scripted chats' gadget says which task the viewer is at (`MockGadget`'s `UI_CODE`).
 
 Someone a gadget was shared with to view only (`CollaboratorGrant`'s `mode: "view"`) is shown a
 static snapshot of it in the same pane (docs/sharing.md, "Static snapshots"): unless the

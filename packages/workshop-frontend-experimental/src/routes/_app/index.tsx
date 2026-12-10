@@ -141,8 +141,8 @@ function Home() {
       startIn={startIn}
       listCommands={listCommands}
       ensureWorkspace={ensureWorkspace}
-      start={(text, files, modelId, command, formats, connections) =>
-        startConversation(() => (startIn === undefined ? api.newWorkspace() : api.openWorkspace(startIn)), text, files, modelId, command, formats, connections)}
+      start={(text, files, modelId, command, formats, connections, focus) =>
+        startConversation(() => (startIn === undefined ? api.newWorkspace() : api.openWorkspace(startIn)), text, files, modelId, command, formats, connections, focus)}
       // From a workspace, in its place, so that going back goes to where it was started from
       // rather than to an empty chat.
       onStarted={({ workspaceId, chatId }) => {

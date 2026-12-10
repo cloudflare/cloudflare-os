@@ -15,9 +15,9 @@ import { ComposerConnectionLines, type ComposerConnection } from './ComposerConn
 import { ComposerDictationButton } from './ComposerDictationButton'
 import { ComposerDictationLine } from './ComposerDictationLine'
 import {
-  appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
-  draftWords, keptDraftOf, menuOpenerAt, pillLabel, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
-  type DraftDocument, type DraftFormat, type DraftLinkPill, type DraftPill, type DraftRegistry, type NewDraftPill,
+  appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFocus, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
+  draftWords, keptDraftOf, menuOpenerAt, pillLabel, sameFocus, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
+  type DraftDocument, type DraftFocus, type DraftFormat, type DraftLinkPill, type DraftPill, type DraftRegistry, type NewDraftPill,
 } from './composerDraft'
 import { ComposerDraftCopy } from './ComposerDraftCopy'
 import { createDraftRegistry } from './composerDraftRegistry'
@@ -66,10 +66,12 @@ export type ComposerLinks = {
 export type ComposerProps = {
   /**
    * Files are local draft attachments; uploading is the caller's responsibility, as they are
-   * added (`uploads`) or as the message is sent. Resolves to whether the message went: the draft
-   * is cleared only once it has, and is kept, unsendable, while it is going.
+   * added (`uploads`) or as the message is sent. `focus` is what the draft says the viewer was
+   * looking at (`viewing`), where its pill was left on, which a skill goes without. Resolves to
+   * whether the message went: the draft is cleared only once it has, and is kept, unsendable,
+   * while it is going.
    */
-  onSend: (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[]) => boolean | Promise<boolean>
+  onSend: (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => boolean | Promise<boolean>
   /**
    * What the draft starts with, such as a message that did not go from a composer that has since
    * gone, with the connections it was given.
@@ -105,6 +107,15 @@ export type ComposerProps = {
    * with, and is told when the draft changes it: its pill deleted, or had back by undoing that.
    */
   format?: { value?: DraftFormat; onChange: (format: DraftFormat | undefined) => void }
+  /**
+   * What the viewer is looking at beside the draft, such as a gadget and the spot in it, offered
+   * to its message so that "this" means something there: a pill in the draft, which says what
+   * will be sent and is taken off as any other. Each offer (`DraftFocus.offer`) is given a pill
+   * once, so one taken off stays off until another is made; the pill follows what is offered as
+   * that changes, and goes when nothing is, or while the draft goes with a skill. It is no
+   * reason to send by itself, and can go with words that steer the agent.
+   */
+  viewing?: DraftFocus
   /**
    * The draft's files on their way up, where whoever has the composer uploads each as it is
    * added rather than as the message is sent: its tile says how far it has got, taking it off
@@ -159,10 +170,11 @@ const formatKey = (format: DraftFormat | undefined) => format && `${format.templ
 
 /**
  * Starts inline, then lifts the growing message above the actions when it wraps. What the draft
- * holds besides its words (the skill it goes with, the format it starts with, its connections) is
- * a pill each at its start, ahead of the words, which is deleted as a character is.
+ * holds besides its words (the skill it goes with, the format it starts with, its connections,
+ * what its writer is looking at) is a pill each at its start, ahead of the words, which is
+ * deleted as a character is.
  */
-export const Composer = ({ onSend, initialDraft, draftKey, commands = [], commandsLoading, onCommandsWanted, format, uploads, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
+export const Composer = ({ onSend, initialDraft, draftKey, commands = [], commandsLoading, onCommandsWanted, format, viewing, uploads, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
   const editor = useRef<BillowEditorHandle<DraftRegistry>>(null)
   // The connections this draft was given, by their keys: one cut from it is had back as it was.
   const [given] = useState(() => new Map(initialDraft?.connections?.map((connection) => [connection.key, connection])))
@@ -407,6 +419,29 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     }
   }, [startsKey, draft])
 
+  // What the viewer is looking at is a pill in the draft once for each offer of it, so that one
+  // taken off stays off. While the draft has it, it is the one offered, as it is offered now. It
+  // goes when nothing is offered, and while the draft goes with a skill, which goes alone, after
+  // which it is given again.
+  const offered = command ? undefined : viewing
+  const givenOffer = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    const field = editor.current
+    if (!field) return
+    const current = field.getDocument()
+    const pill = draftFocus(current)
+    if (pill && !offered) {
+      givenOffer.current = undefined
+      return change(false, () => apply(field, withoutPill(current, pill.id), 'preserve'))
+    }
+    if (!offered) return
+    const already = givenOffer.current === offered.offer
+    givenOffer.current = offered.offer
+    // Neither is a step to undo: nothing was done in the draft.
+    if (pill && !sameFocus(pill.data, offered)) change(false, () => field.updateItem(pill.id, offered))
+    else if (!pill && !already) change(false, () => apply(field, withPill(current, asPill({ itemType: 'focus', data: offered })), 'preserve'))
+  }, [offered, draft])
+
   // The + menu is opened by its button, and by a `/` or an `@` typed at the start of a word, which
   // is how a skill or a connection is asked for elsewhere. One typed may be meant as what it is,
   // so it stays in the draft, and the menu is only there while what is typed next looks for
@@ -542,7 +577,11 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
           const text = draftWords(going)
           // A command typed out in full, which was not chosen from the menu, goes as a command too.
           const typed = command || stop || attachments.length || ready.length ? undefined : leadingCommand(commands, text)
-          const sent = onSend(typed ? typed.args : text, attachments.map(({ file }) => file), command ?? typed?.command, ready.length ? ready : undefined)
+          const goesWith = command ?? typed?.command
+          const message = [typed ? typed.args : text, attachments.map(({ file }) => file), goesWith, ready.length ? ready : undefined] as const
+          // What the viewer is looking at goes with it where the draft says so, and a skill goes alone.
+          const viewed = goesWith ? undefined : draftFocus(going)?.data
+          const sent = viewed ? onSend(...message, viewed) : onSend(...message)
           if (typeof sent === 'boolean') {
             if (sent) clearSent(going)
             return

@@ -1,8 +1,9 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, Overseer, CapsuleSpecifier, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
 import {
   EMPTY_FEED,
+  itemFocus,
   toChatFeed,
   type ChatFeed,
   type ChatItem,
@@ -541,9 +542,11 @@ export class ChatSession {
    * where its words name a format or a template, and resolves to whether it went, so that whoever
    * drafted it can keep the draft when it did not. The message and the reply come back through the
    * subscription, not from here; a failure is reported in the snapshot's `sendError`. A file that
-   * was uploaded as the draft was written (`DraftUploads`) goes as it is.
+   * was uploaded as the draft was written (`DraftUploads`) goes as it is. `focus` is what its
+   * sender was looking at, which a skill or command goes without; it does not keep words from
+   * steering a running agent.
    */
-  send = async (message: string | SlashCommandRequest, modelId: string, files: readonly Attachable[] = [], capsules?: CapsuleSpecifier[], formats?: MessageFormatRef[]): Promise<boolean> => {
+  send = async (message: string | SlashCommandRequest, modelId: string, files: readonly Attachable[] = [], capsules?: CapsuleSpecifier[], formats?: MessageFormatRef[], focus?: MessageFocus): Promise<boolean> => {
     if (this.options.connection?.blocked()) return false
     const overseer = this.#overseer
     if (!overseer || !this.#loaded) {
@@ -566,7 +569,7 @@ export class ChatSession {
     }
     try {
       const attachments = await uploadAttachments(overseer, files)
-      await overseer.sendChatMessage(this.chatId, message, modelId, messageOptions({ capsules, attachments, formats }))
+      await overseer.sendChatMessage(this.chatId, message, modelId, messageOptions({ capsules, attachments, formats, focus: typeof message === 'string' ? focus : undefined }))
     } catch (error) {
       if (run === this.#run) {
         this.#sendError = messageOf(error)
@@ -1323,10 +1326,11 @@ export class ChatSession {
     this.#awaitingDecision = chat.awaitingDecision === true
     this.#compactedTo = chat.compactedTo
     const { viewerId } = this.options
-    const queue = (chat.queuedSteers ?? []).map(({ text, author }): PendingSteer => ({
+    const queue = (chat.queuedSteers ?? []).map(({ text, author, focus }): PendingSteer => ({
       text,
       from: author.id === viewerId ? undefined : author.name,
       unread: true,
+      ...(focus && { focus: itemFocus(focus) }),
     }))
     // A steer leaves the queue when the agent reads it, and its message follows separately. It is
     // kept in between, as read, so the row it is shown as does not go and come back. With the

@@ -10,7 +10,7 @@ import { forgetKeptDrafts, readKeptDraft } from '@/prefs/keptDrafts'
 import { Composer, type ComposerHandle, type ComposerProps } from './Composer'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
-import type { DraftFormat } from './composerDraft'
+import type { DraftFocus, DraftFormat } from './composerDraft'
 import type { AttachmentUpload, ComposerUploads } from './useComposerAttachments'
 // As the app draws it: how a draft keeps its spaces, for one, is its styles' doing.
 import '@/styles.css'
@@ -20,6 +20,9 @@ const repo: ComposerConnection = { key: 'repo', title: 'cloudflare/gadgets', kin
 const brief: ComposerCommand = { key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting.', kind: 'skill' }
 const asDocument: DraftFormat = { noun: 'Document', icon: 'fileText' }
 const asSlides: DraftFormat = { noun: 'Slides', icon: 'presentation' }
+// What the viewer is looking at beside the draft: a gadget, and then a spot in it, which is another offer.
+const budget: DraftFocus = { offer: 1, gadgetId: 7, title: 'Budget' }
+const cell: DraftFocus = { offer: 2, gadgetId: 7, title: 'Budget', spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
 
 let container: HTMLDivElement
 let root: Root
@@ -456,4 +459,76 @@ it('has no microphone where the browser cannot keep what is said on the device',
   await render({})
   expect(button('Start voice typing')).toBeNull()
   expect(button('Send')).not.toBeNull()
+})
+
+it('says what the viewer is looking at as a pill, which goes with the words and is no reason to send by itself', async () => {
+  const onSend = await render({ viewing: cell })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  expect(button('Send')).toHaveProperty('disabled', true)
+  // Offered, not written: the focus stays where it was, and nothing is kept of it.
+  expect(focused()).toBe('Message')
+  await type('why is this so low?{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['why is this so low?', [], undefined, undefined, cell]])
+  // It went with that message, and is not given to the next.
+  await expect.poll(words).toBe('')
+  expect(pills()).toEqual([])
+})
+
+it('sends what the viewer is looking at with words that steer a working agent', async () => {
+  const onSend = await render({ viewing: cell, stop: { waiting: [], onStop: () => false } })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await type('and this one?{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['and this one?', [], undefined, undefined, cell]])
+})
+
+it('takes what the viewer is looking at off with Backspace, and leaves it off until something else is offered', async () => {
+  const onSend = await render({ viewing: budget })
+  await expect.poll(pills).toEqual(['Budget'])
+  await type('{Backspace}')
+  await expect.poll(pills).toEqual([])
+  // The same offer said again, as its gadget is renamed, does not bring it back.
+  root.render(<Composer onSend={onSend} viewing={{ ...budget, title: 'Budget 2027' }} />)
+  await type('tidy this up')
+  await expect.poll(words).toBe('tidy this up')
+  expect(pills()).toEqual([])
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['tidy this up', [], undefined, undefined]])
+  // Another is: the viewer has moved to a spot.
+  root.render(<Composer onSend={onSend} viewing={cell} />)
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+})
+
+it('keeps the pill of what the viewer is looking at as it is said now, and takes it away when nothing is', async () => {
+  const onSend = await render({ viewing: budget })
+  await type('about this')
+  await expect.poll(pills).toEqual(['Budget'])
+  root.render(<Composer onSend={onSend} viewing={{ ...budget, spot: cell.spot }} />)
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  // What was written before it changed is undone without the pill going back to what it said then.
+  await type('{Control>}z{/Control}')
+  await expect.poll(words).toBe('')
+  expect(pills()).toEqual(['Budget › Q3 › cell B7'])
+  root.render(<Composer onSend={onSend} />)
+  await expect.poll(pills).toEqual([])
+  expect(focused()).toBe('Message')
+})
+
+it('leaves what the viewer is looking at out of a draft that goes with a skill, and has it back with the skill gone', async () => {
+  const onSend = await render({ commands: [brief], viewing: cell })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await type('/')
+  await expect.poll(focused).toBe('Search what to add')
+  await type('meeting{Enter}')
+  await expect.poll(pills).toEqual(['Meeting Brief'])
+  await type('for Tuesday{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['for Tuesday', [], brief, undefined]])
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+})
+
+it('keeps nothing of what the viewer is looking at with a draft', async () => {
+  await render({ draftKey: 'ada/chat/w/9', viewing: cell })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  expect(readKeptDraft('ada/chat/w/9')).toBeUndefined()
+  await type('why is this so low?')
+  await expect.poll(() => readKeptDraft('ada/chat/w/9')).toEqual(['why is this so low?'])
 })

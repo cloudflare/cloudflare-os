@@ -2,7 +2,8 @@ import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
-import type { ChatAttachment, ConnectionItem, OutputItem } from '@/chat/chatItems'
+import { paneFocus } from '@/aside/PaneFocus'
+import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConnection'
@@ -45,6 +46,15 @@ function WorkspaceChat() {
     (output: OutputItem) => aside.show(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId }), { workspaceId, chatId }),
     [aside, workspaceId, chatId],
   )
+  // What a sent message says its sender was looking at: the gadget beside the chat, at that spot,
+  // which the composer then offers again, as the message has it.
+  const openFocus = useCallback(
+    ({ gadgetId, spot }: ItemFocus) => {
+      paneFocus.open(workspaceId, { gadgetId, spot })
+      aside.show(formatAsideRef({ kind: 'output', workpieceId: gadgetId }), { workspaceId, chatId }, spot?.anchor)
+    },
+    [aside, workspaceId, chatId],
+  )
   const outputHref = useCallback(
     (output: OutputItem) =>
       router.buildLocation({ ...itemPage(workspaceId, { kind: 'output', workpieceId: output.workpieceId }, isApp(output)), search: { chat: chatId } }).href,
@@ -79,6 +89,7 @@ function WorkspaceChat() {
       }
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
+      onOpenFocus={openFocus}
       outputHref={outputHref}
       onSetUpConnection={setUpConnection}
       onApproveCreation={approveCreation}

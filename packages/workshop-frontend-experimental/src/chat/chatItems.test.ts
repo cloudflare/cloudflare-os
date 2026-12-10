@@ -111,6 +111,25 @@ describe('toChatFeed', () => {
       expect(item).toMatchObject({ parts: [], attachments: [{ id: 'a', name: 'brief.pdf' }] })
     })
 
+    it('says what its sender was looking at, by the title the gadget had then, apart from what it says', () => {
+      const spot = { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' }
+      const [cell, whole, none] = only(feed(
+        user('Why is this so low?', { focus: { gadgetId: 7, gadgetTitle: 'Budget', bindingName: 'BUDGET', spot } }),
+        user('Tidy this up', { focus: { gadgetId: 7, gadgetTitle: 'Budget' } }),
+        user('Thanks'),
+      ), 'user')
+      expect(cell).toMatchObject({ text: 'Why is this so low?', parts: [{ type: 'text', text: 'Why is this so low?' }] })
+      expect(cell.focus).toEqual({ gadgetId: 7, title: 'Budget', spot })
+      expect(whole.focus).toEqual({ gadgetId: 7, title: 'Budget' })
+      expect(none.focus).toBeUndefined()
+    })
+
+    it('says what the sender of a message that waits for the agent was looking at', () => {
+      const focus = { gadgetId: 7, title: 'Budget', spot: { anchor: 'cell/B7', label: 'Q3 › cell B7' } }
+      const result = toChatFeed(history([user('go')]), { ...viewer, agentActive: true, steers: [{ text: 'Why is this so low?', unread: true, focus }] })
+      expect(only(result, 'user').at(-1)).toMatchObject({ text: 'Why is this so low?', unread: true, focus })
+    })
+
     it('says who sent a prompt that is not the viewer’s: a collaborator, or a gadget', () => {
       const gadget = { type: 'gadget', id: VIEWER.id, name: 'Inbox triage' } as const
       const other = { type: 'user', id: 'grace@example.com', name: 'Grace Hopper' } as const

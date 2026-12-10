@@ -15,7 +15,7 @@ import { UserMessage } from '@/blocks/UserMessage'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
-import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
+import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
 import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
 
@@ -36,6 +36,8 @@ export type ChatItemHandlers = {
   /** The files a reply refers to by `worktree://`, as it pinned them; nothing where it pinned none. */
   messageFiles?: (item: AssistantItem) => MessageFiles | undefined
   onOpenOutput: (output: OutputItem) => void
+  /** Shows what a message says its sender was looking at: the gadget, at the spot in it. Left out, its focus only says so. */
+  onOpenFocus?: (focus: ItemFocus) => void
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
@@ -108,12 +110,15 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   const developerCopies = devMode ? { id: String(item.id), json: () => handlers.rawMessage(item.id) } : undefined
 
   switch (item.kind) {
-    case 'user':
+    case 'user': {
+      const { focus } = item
       return (
         <UserMessage
           parts={item.parts}
           describe={handlers.describeMention}
           attachments={item.attachments}
+          focus={focus}
+          onOpenFocus={focus && handlers.onOpenFocus && (() => handlers.onOpenFocus?.(focus))}
           from={item.from}
           unread={item.unread}
           onOpenAttachment={(id) => {
@@ -127,6 +132,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           details={{ open: isOpen, onToggle: toggle, ...messageInfo({ sender: item.from, sentAt: item.sentAt }) }}
         />
       )
+    }
     case 'assistant':
       return (
         <AssistantMessage

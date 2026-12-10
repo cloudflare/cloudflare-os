@@ -966,6 +966,22 @@ describe('ChatSession', () => {
         queue({ text: 'And in French', author: grace })
         expect(ready(session).waiting).toEqual(['And in French'])
       })
+
+      it('say what their sender was looking at, while they wait and once the agent has read them', async () => {
+        const { session, queue } = await steering()
+        const spot = { anchor: 'cell/B7', label: 'Q3 › cell B7' }
+        const focused = () => ready(session).items.flatMap((item) => (item.kind === 'user' && item.focus ? [item.focus] : []))
+
+        queue({ text: 'Why is this so low?', author: userAuthor, focus: { gadgetId: 7, gadgetTitle: 'Budget', spot } })
+        expect(focused()).toEqual([{ gadgetId: 7, title: 'Budget', spot }])
+        // The same row for as long as it says the same, though the workspace says it anew each time.
+        const row = ready(session).items.at(-1)
+        queue({ text: 'Why is this so low?', author: userAuthor, focus: { gadgetId: 7, gadgetTitle: 'Budget', spot: { ...spot } } })
+        expect(ready(session).items.at(-1)).toBe(row)
+
+        queue()
+        expect(focused()).toEqual([{ gadgetId: 7, title: 'Budget', spot }])
+      })
     })
 
     it('stops the running agent, and passes on a refusal', async () => {
@@ -1446,6 +1462,23 @@ describe('ChatSession', () => {
       const session = await started(working)
       expect(await session.send('about [0]', 'model-1', [], capsules)).toBe(false)
       expect(ready(session).sendError).toBe('Connections can be added once the agent has finished.')
+    })
+
+    it('says what its sender was looking at, also in words that steer a working agent, and never with a skill', async () => {
+      const focus = { gadgetId: 7, spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
+      const idle = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      expect(await (await started(idle)).send('why is this so low?', 'model-1', [], undefined, undefined, focus)).toBe(true)
+      expect(idle.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'why is this so low?', 'model-1', { focus })
+
+      const busy = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]))
+      expect(await (await started(busy)).send('and this one?', 'model-1', [], undefined, undefined, { gadgetId: 7 })).toBe(true)
+      expect(busy.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'and this one?', 'model-1', { focus: { gadgetId: 7 } })
+
+      // The workspace refuses a skill that carries one.
+      const request = { id: { gatekeeperId: 7, commandId: 'c1/brief/SKILL.md' }, args: 'for Tuesday', commandPosition: 0 }
+      const skilled = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      expect(await (await started(skilled)).send(request, 'model-1', [], undefined, undefined, focus)).toBe(true)
+      expect(skilled.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, request, 'model-1', undefined)
     })
 
     it('holds files back while the agent works, which only plain text can steer', async () => {

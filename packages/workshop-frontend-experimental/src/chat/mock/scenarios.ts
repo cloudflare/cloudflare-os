@@ -420,7 +420,9 @@ const output: Scenario = {
     'The agent creates a document and keeps writing. The card stays under the answer, as a draft until the ' +
     'changes are kept, which the end of the conversation asks once the turn is over. The request has files ' +
     'attached: they and the document open beside the chat. The document follows a template with a newer ' +
-    'version, which its More menu offers to update it to, proposed in this chat.',
+    'version, which its More menu offers to update it to, proposed in this chat. The document says which of ' +
+    'its tasks the viewer is at, by a click on its words: the composer offers that to the next message as a ' +
+    'pill, and a message sent with it goes back there.',
   history: history([user('Write up the Q3 platform review as a doc.', { attachments: REVIEW_FILES })]),
   files: { 'q2-review': Q2_REVIEW_PDF, 'q3-notes': Q3_NOTES, 'q3-plan': Q3_PLAN_DOCX, roadmap: ROADMAP_PPTX, budget: BUDGET_XLSX },
   templateUpdate: true,

@@ -5,6 +5,7 @@ import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
 import { paneFocus } from '@/aside/PaneFocus'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
+import type { ItemFocus } from '@/chat/chatItems'
 import { ChatPane, type ChatPaneProps } from '@/chat/ChatPane'
 import { ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
@@ -194,6 +195,13 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       if (shown.current === next) paneFocus.returned()
       setOpen(next)
     },
+    // What a sent message says its sender was looking at: the gadget, at that spot, as the app's chat page shows it.
+    onOpenFocus: ({ gadgetId, spot: sentAt }: ItemFocus) => {
+      const next = formatAsideRef({ kind: 'output', workpieceId: gadgetId })
+      paneFocus.open(CHAT.workspaceId, { gadgetId, spot: sentAt })
+      setOpen(next)
+      if (sentAt) setAt({ of: next, anchor: sentAt.anchor })
+    },
     // The scenario's chat is the one the update is proposed in: back to it from the gadget's page.
     onUpdateProposed: () => {
       setFullScreen(false)
@@ -288,6 +296,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
           }}
           onOpenAttachment={handlers.onOpenAttachment}
           onOpenOutput={handlers.onOpenOutput}
+          onOpenFocus={handlers.onOpenFocus}
           onSetUpConnection={onSetUpConnection}
           onAlwaysApprove={onAlwaysApprove}
         />

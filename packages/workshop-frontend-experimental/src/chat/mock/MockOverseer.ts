@@ -741,17 +741,19 @@ export class MockOverseer {
       const image = handle.mimeType.startsWith('image/')
       return { id, oid: handle.oid, mimeType: handle.mimeType, name: handle.name, size: content.byteLength, content: image ? content : undefined }
     })
+    // What its sender was looking at, with the gadget's title as it is now, as the workspace stamps it.
+    const focus = typeof message === 'string' && options?.focus ? { focus: { ...options.focus, gadgetTitle: this.#gadget(options.focus.gadgetId).title } } : {}
     if (typeof message !== 'string') {
       this.#append({ type: 'slashCommand', request: message, author: VIEWER })
     } else if (attachments?.length) {
       if (this.#metadata.activeAgent) throw new Error('The agent is still running.')
-      this.#append({ type: 'message', message, author: VIEWER, attachments })
+      this.#append({ type: 'message', message, author: VIEWER, attachments, ...focus })
     } else if (this.#metadata.activeAgent) {
       // A running agent is steered: the message waits in the metadata until the script reads it.
-      const queuedSteers = [...(this.#metadata.queuedSteers ?? []), { text: message, author: VIEWER }]
+      const queuedSteers = [...(this.#metadata.queuedSteers ?? []), { text: message, author: VIEWER, ...focus }]
       this.#setMetadata({ queuedSteers })
     } else {
-      this.#append({ type: 'message', message, author: VIEWER })
+      this.#append({ type: 'message', message, author: VIEWER, ...focus })
     }
     this.player.fire('onSend')
   }
@@ -1038,7 +1040,7 @@ export class MockOverseer {
     const unread = this.#metadata.queuedSteers ?? []
     this.#setMetadata({ activeAgent: undefined, queuedSteers: undefined })
     // A steer the agent never read prompts the next turn as an ordinary message.
-    for (const { text, author } of unread) this.#append({ type: 'message', message: text, author })
+    for (const { text, author, focus } of unread) this.#append({ type: 'message', message: text, author, ...(focus && { focus }) })
     if (unread.length) this.player.fire('onSend')
   }
 
