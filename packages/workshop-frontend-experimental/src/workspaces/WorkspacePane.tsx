@@ -296,7 +296,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
                 },
               }}
             />
-            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} />}
+            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} restricted={workspace.containsRestrictedData} />}
             {/* To look something up in rather than to check, so here rather than a tab of its own. */}
             <section aria-labelledby="workspace-activity-log" className="flex flex-col gap-4">
               <WorkspaceHistory

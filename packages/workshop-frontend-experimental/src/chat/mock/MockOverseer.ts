@@ -19,6 +19,7 @@ import {
   type CollaboratorInfo,
   type CommitInfo,
   type FileAtCommit,
+  type PreApprovableAction,
   type PresenceSubscriber,
   type SlashCommandRequest,
   type TreeNode,
@@ -149,8 +150,8 @@ export class MockOverseer {
   // How many of the chat's messages the viewer has not read, which only marking it unread makes more than none.
   #unread = 0
   #actionSubscribers = new Set<ActionEvents>()
-  // Standing approvals, as `gatekeeperId:tag`.
-  #rules = new Set<string>()
+  // Standing approvals, by `gatekeeperId:tag`.
+  #rules = new Map<string, { gatekeeperId: number; actionKind: ActionKind }>()
   // What the gadget asks outside the chat, by id (`Scenario.gadgetAsks`).
   #gadgetAsks: Scenario['gadgetAsks']
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
@@ -786,7 +787,7 @@ export class MockOverseer {
 
   /** Approves what is pending under the new rule, and what the script queues under it later. */
   async setAutoApprovedActionKind(gatekeeperId: number, actionKind: ActionKind) {
-    this.#rules.add(`${gatekeeperId}:${actionKind.tag}`)
+    this.#rules.set(`${gatekeeperId}:${actionKind.tag}`, { gatekeeperId, actionKind })
     const pending = this.#messages.filter((message) => this.#autoApproves(message))
     for (const { actionId } of pending) this.#resolve(actionId, { state: 'approved', resolvedBy: VIEWER, autoApproved: true })
     if (pending.length) this.player.fire('onApprove')
@@ -797,6 +798,31 @@ export class MockOverseer {
 
   async removeAutoApprovedActionKind(gatekeeperId: number, tag: string) {
     this.#rules.delete(`${gatekeeperId}:${tag}`)
+  }
+
+  async listAutoApprovedActionKinds() {
+    return [...this.#rules.values()]
+  }
+
+  /**
+   * What the workspace could approve without asking: the kinds its actions so far have been of,
+   * each on the connection it was made through, which is all that is known here of what its
+   * connections offer, and what its gadget asks to do outside the chat.
+   */
+  async listPreApprovableActions(): Promise<PreApprovableAction[]> {
+    const offered = new Map<string, PreApprovableAction>()
+    const offer = (gatekeeperId: number | undefined, resourceTitle: string | undefined, actionKind: ActionKind | undefined) => {
+      if (gatekeeperId === undefined || !actionKind) return
+      const key = `${gatekeeperId}:${actionKind.tag}`
+      if (!offered.has(key)) offered.set(key, { gatekeeperId, resourceTitle: resourceTitle ?? '', actionKind, alreadyEnabled: this.#rules.has(key) })
+    }
+    const others = [...this.#others.values()].flatMap(({ messages }) => logs(messages))
+    for (const entry of [...this.#outside.values(), ...this.#elsewhere, ...logs(this.#messages), ...others]) {
+      if (entry.type === 'action' && entry.description.autoApprovable) offer(entry.gatekeeperId, entry.resourceTitle, entry.description.actionKind)
+    }
+    const asks = this.#gadgetAsks
+    if (asks) offer(asks.connection.target, asks.connection.resourceTitle, { tag: 'append', label: 'Append to document' })
+    return [...offered.values()]
   }
 
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PreApprovableAction } from '@gadgets/workshop-shared/api'
-import { standingApprovals, withApproval } from './standingApprovals'
+import { approvalOffers, standingApprovals, withApproval } from './standingApprovals'
 
 const offered = (gatekeeperId: number, resourceTitle: string, tag: string, alreadyEnabled = false): PreApprovableAction => ({
   gatekeeperId,
@@ -44,6 +44,28 @@ describe('standingApprovals', () => {
       [rule(9, 'archive')],
     )
     expect(approvals.map(({ key }) => key)).toEqual(['1:send', '2:post', '2:react', '9:archive'])
+  })
+})
+
+describe('approvalOffers', () => {
+  it('lists what is not approved yet under its connection, in the order the kinds are listed', () => {
+    const approvals = standingApprovals(
+      [offered(2, 'Slack', 'react'), offered(1, 'Gmail', 'send'), offered(2, 'Slack', 'post'), offered(2, 'Slack', 'pin', true)],
+      [rule(1, 'archive')],
+    )
+    expect(approvalOffers(approvals).map(({ gatekeeperId, connection, kinds }) => [gatekeeperId, connection, kinds.map(({ key }) => key)])).toEqual([
+      [1, 'Gmail', ['1:send']],
+      [2, 'Slack', ['2:post', '2:react']],
+    ])
+  })
+
+  it('keeps two connections of one name apart', () => {
+    const approvals = standingApprovals([offered(1, 'Slack', 'post'), offered(2, 'Slack', 'post')], [])
+    expect(approvalOffers(approvals).map(({ kinds }) => kinds.map(({ key }) => key))).toEqual([['1:post'], ['2:post']])
+  })
+
+  it('offers nothing of a connection whose kinds are all approved, or of a rule nothing offers any more', () => {
+    expect(approvalOffers(standingApprovals([offered(1, 'Slack', 'post', true)], [rule(7, 'send')]))).toEqual([])
   })
 })
 

@@ -8,6 +8,7 @@ import { ProfilePicture } from '@/blocks/ProfilePicture'
 import { SettingPresets } from '@/blocks/SettingPresets'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
 import { SettingsSidebar } from '@/blocks/SettingsSidebar'
+import { StandingApprovals, type StandingApprovalKind } from '@/blocks/StandingApprovals'
 import { ModelDialog, type ModelDialogProps } from '@/settings/ModelDialog'
 import { PreferenceSettings } from '@/settings/PreferenceSettings'
 import type { ModelSource } from '@/settings/modelForm'
@@ -48,6 +49,20 @@ const WORKSPACES: MutableWorkspace[] = [
   { id: 'inbox', title: 'Inbox triage', label: 'IT' },
 ]
 
+// The kinds a workspace's connections offer to approve ahead of time, two of them of one name.
+const APPROVALS: StandingApprovalKind[] = [
+  { key: 'planning:post', label: 'Post a message', connection: '#planning' },
+  { key: 'leads:post', label: 'Post a message', connection: '#platform-leads' },
+  { key: 'budget:append', label: 'Append to a document', connection: 'Q3 budget' },
+  { key: 'budget:comment', label: 'Add a comment', connection: 'Q3 budget' },
+]
+
+// Those not approved yet, under the connection each is on.
+const approvalOffersOf = (approved: readonly string[]) =>
+  [...new Set(APPROVALS.map(({ connection }) => connection))]
+    .map((connection) => ({ key: connection, connection, kinds: APPROVALS.filter((kind) => kind.connection === connection && !approved.includes(kind.key)) }))
+    .filter(({ kinds }) => kinds.length > 0)
+
 const THEMES = [
   { id: 'system', label: 'As the system' },
   { id: 'light', label: 'Light' },
@@ -75,6 +90,7 @@ export const SettingsPreview = () => {
   const [fileText, setFileText] = useState('---\nname: summarize-meeting-notes\ndescription: Turn a transcript into decisions, owners and next steps.\n---\n\n# Summarize meeting notes\n\n1. List the decisions that were made.\n2. Name an owner for each action.\n')
   const [picture, setPicture] = useState<string>()
   const [quiet, setQuiet] = useState(['design'])
+  const [approved, setApproved] = useState(['planning:post'])
   const [browserOn, setBrowserOn] = useState(false)
   const [browserPending, setBrowserPending] = useState(false)
   const [modelDialog, setModelDialog] = useState<number>()
@@ -267,6 +283,21 @@ export const SettingsPreview = () => {
           <MutedWorkspaces title="While they load" muted={[]} others={[]} loading onMute={() => {}} onUnmute={() => {}} />
           <MutedWorkspaces title="Not read" muted={[]} others={[]} failure="the server could not be reached" onMute={() => {}} onUnmute={() => {}} />
           <MutedWorkspaces title="With none" muted={[]} others={WORKSPACES} problem="Couldn’t mute the workspace." onMute={(id) => say(`muted ${id}`)} onUnmute={() => {}} />
+        </div>
+      </Section>
+      <Section title="StandingApprovals: what a workspace approves without asking, each with Stop (one through a connection it no longer has, and one being stopped), and across from the title the way to approve another ahead of any request, which opens in place to what could be approved under the connection each is on and asks before it is; with nothing approved; in a workspace that has read sensitive data, which offers no more; while it is read; when it could not be; and with something that could not be done">
+        <div className="flex w-full max-w-3xl flex-col gap-12">
+          <StandingApprovals
+            approved={[...APPROVALS.filter(({ key }) => approved.includes(key)), { key: 'gone', label: 'Send email', connection: '', orphaned: true }, { key: 'busy', label: 'Add a reaction', connection: '#planning', pending: true }]}
+            offers={approvalOffersOf(approved)}
+            onApprove={(key) => setApproved((current) => [...current, key])}
+            onStop={(key) => setApproved((current) => current.filter((other) => other !== key))}
+          />
+          <StandingApprovals approved={[]} offers={approvalOffersOf([])} onApprove={(key) => say(`always approve ${key}`)} onStop={() => {}} />
+          <StandingApprovals approved={APPROVALS.slice(0, 1)} offers={approvalOffersOf([])} restricted onApprove={() => {}} onStop={(key) => say(`stopped ${key}`)} />
+          <StandingApprovals onApprove={() => {}} onStop={() => {}} />
+          <StandingApprovals failure={{ message: 'The workspace couldn’t be reached.', onRetry: () => say('tried again') }} onApprove={() => {}} onStop={() => {}} />
+          <StandingApprovals approved={[]} offers={approvalOffersOf([])} problem="Couldn’t always approve Post a message: the workspace couldn’t be reached." onApprove={() => {}} onStop={() => {}} />
         </div>
       </Section>
       <Section title="FileEditor: what is written in a file, saved with Cmd or Ctrl and S, then one that is only read">

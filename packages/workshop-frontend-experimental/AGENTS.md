@@ -988,8 +988,15 @@ The `add-workshop-setting` skill is the checklist for adding one.
 
 There is no Approvals part: nothing the user sets for every workspace is kept yet. What a
 workspace approves without asking is listed in its own Settings tab, for whoever builds in it
-(`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`), each with Stop, which makes
-it ask again: the one lasting way to take back an Always approve given from a chat or a gadget.
+(`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`, drawn by
+`blocks/StandingApprovals`), each with Stop, which makes it ask again: the one lasting way to take
+back an Always approve given from a chat or a gadget. Across from its title is the way to approve
+a kind ahead of any request: a menu of what the workspace's connections offer and it does not
+approve yet (`approvalOffers`, plain and tested), under the connection each is on, which asks
+before the rule is set, as it lets a whole kind of action through from then on. A workspace that
+has read restricted data applies no rule, so it offers none and says why; what was approved
+before can still be stopped. The gallery has it on its Settings page, and a scripted chat's
+workspace page over the mock's rules (`gadget-asks` has a kind to approve).
 
 Which Cloudflare account to bill is asked wherever the user is (`settings/BillingAccountPrompt`,
 mounted once in `_app`, drawn by `BillingAccountDialog`), as the old app's `AccountSelectionModal`
