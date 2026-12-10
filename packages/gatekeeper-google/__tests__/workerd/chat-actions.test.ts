@@ -31,7 +31,7 @@ type TestHooks = {
       actionId: number): ReturnType<GoogleChatGatekeeperImpl["rejectAction"]>;
   failNextObservation(queueId: string, title: string): void;
   chatStorageKeys(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string): Promise<string[]>;
-  chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
+  chatAge(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
   chatMakeLegacy(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
       unconfirmed: boolean): Promise<void>;
@@ -515,8 +515,9 @@ function chatHarness(
       runHook(hook, instance => instance.readQueue(queueId))),
     storageKeys: (prefix: string): Promise<string[]> => ready.then(() =>
       runHook(hook, instance => instance.chatStorageKeys(facetName, id, props, prefix))),
-    ageAttachments: (ms: number): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.chatAgeAttachments(facetName, id, props, ms))),
+    /** Date the facet's kept files and applied-write notes this much earlier. */
+    age: (ms: number): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.chatAge(facetName, id, props, ms))),
     /**
      * Rewrite a queued action as the store before the journal kept it, and if `unconfirmed`, as it
      * left one a restart cut off.
@@ -1251,7 +1252,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.rejectAction(2);
     // The owner writes the greeting back in Google Chat, in the form Chat stored the send's.
     Object.assign(backend.state.messages[0], {formattedText: "Hi <users/123>", text: "Hi @alice"});
-    await expect(chat.applyAction(3)).rejects.toThrow(/edited in Google Chat after this change was queued/);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
     expect(backend.state.edits).toEqual([]);
   });
 
@@ -2623,7 +2624,7 @@ describe("Google Chat attachments", () => {
     using space = await chat.session();
     using _first = (await space.post("Note 1")).message;
     using _queued = (await space.post("Note 2", {attachments: [png()]})).message;
-    await chat.ageAttachments(2 * 60 * 60 * 1000);
+    await chat.age(2 * 60 * 60 * 1000);
     // Queueing another file clears out kept files no queued send names.
     using _another = (await space.post("Another", {attachments: [png("another.png")]})).message;
     await chat.applyAction(2);
@@ -2905,6 +2906,53 @@ describe("Submitting Google Chat actions", () => {
     await chat.answerHoldsAction(true);
     await message.removeReaction("👍");
     await expect(chat.applyAction(3)).rejects.toThrow(/Apply the earlier queued change/);
+  });
+
+  it("fails an unconfirmed edit read from an edit denied before it is settled", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    // The denied edit was shown, and the unconfirmed one was read from it.
+    expect(await chat.rejectAction(2)).toEqual({restart: true});
+    await chat.answerHoldsAction(true);
+    expect(await history(chat)).toEqual(["Working"]);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("asks no restart for denying a send no session was shown", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    using space = await chat.session();
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(space.post("Unconfirmed"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    using _later = (await space.post("Later")).message;
+    expect(await chat.rejectAction(1)).toBeUndefined();
+  });
+
+  it("forgets what Chat stored for an applied write once no edit can be read from it", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Hi <users/alice@example.com>")).message;
+    await message.edit("All done");
+    await chat.applyAction(1);
+    // The queued edit was read from the send, so its note outlives the hour.
+    await chat.age(2 * 60 * 60 * 1000);
+    expect(await history(chat)).toEqual(["All done"]);
+    expect(await chat.storageKeys("chat:appliedWrite:1")).toHaveLength(1);
+    await chat.applyAction(2);
+    await chat.age(2 * 60 * 60 * 1000);
+    expect(await history(chat)).toEqual(["All done"]);
+    expect(await chat.storageKeys("chat:appliedWrite:")).toEqual([]);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
   });
 
   it("applies a cut-off send the Workshop names before any session asks about it", async () => {

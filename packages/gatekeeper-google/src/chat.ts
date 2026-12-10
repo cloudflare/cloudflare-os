@@ -33,7 +33,7 @@ import {
 } from "@gadgets/gatekeeper-kit/action-description";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {
-  ActionJournal, defineActions,
+  ActionApplyError, ActionJournal, defineActions,
   type ActionDefinition, type ActionPresentation, type ActionSession, type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
@@ -182,6 +182,18 @@ const attachmentFiles = (action: ChatAction): ActionFileReference[] =>
 
 /** Most actions waiting for approval on one connection, the kit's own default. */
 const MAX_PENDING_ACTIONS = 50;
+
+/**
+ * How long the note of an applied write outlives the last queued edit read from it, for an edit
+ * read from it that is still waiting its turn to be queued.
+ */
+const WRITE_NOTE_GRACE_MS = 60 * 60 * 1000;
+
+/** That a write applied, and the form Chat stored its text in when that differs from what was written. */
+type WriteNote = { stored?: string; at: number };
+
+/** Why an edit read from a queued edit that was then denied can never apply. */
+const EDIT_SOURCE_DENIED = "The queued edit this one was read from was denied. Read the message and edit it again.";
 
 /** Most attachment bytes the queued sends of one connection may hold at once. */
 const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
@@ -471,21 +483,48 @@ class ChatStore {
   }
 
   /**
-   * Remember the form Chat stored an applied write's text in, when it differs from what was
-   * written: Chat can store a mention in another form. An edit read from that write expects it.
+   * Note that a write applied, and the form Chat stored its text in when that differs from what was
+   * written: Chat can store a mention in another form. An edit read from the write expects it.
    */
-  noteStoredText(actionId: number, wrote: string, stored: string): void {
-    if (wrote !== stored) this.#kv.put(`chat:storedText:${actionId}`, stored);
+  noteApplied(actionId: number, wrote: string, stored: string): void {
+    this.pruneWriteNotes();
+    const note: WriteNote = { ...(wrote !== stored ? { stored } : {}), at: Date.now() };
+    this.#kv.put(`chat:appliedWrite:${actionId}`, note);
   }
 
-  /** The form Chat stored an applied write's text in, when it differs from what was written. */
-  storedText(actionId: number): string | undefined {
-    return this.#kv.get<string>(`chat:storedText:${actionId}`);
+  /** The note of an applied write, while an edit may still be read from it. */
+  appliedWrite(actionId: number): WriteNote | undefined {
+    return this.#kv.get<WriteNote>(`chat:appliedWrite:${actionId}`);
   }
 
-  /** Whether the journal remembers applying this action. */
-  wasApplied(actionId: number): boolean {
-    return this.#journal.wasApplied(actionId);
+  /**
+   * Delete the notes of applied writes that no queued edit was read from, once an hour has passed
+   * for any edit read from one that is still waiting its turn to be queued.
+   */
+  pruneWriteNotes(): void {
+    const readFrom = new Set(this.#journal.listUnsettled().flatMap(({ action: { payload } }) =>
+      payload.type === "updateMessage" && payload.readFrom !== undefined ? [payload.readFrom] : []));
+    const stale = Date.now() - WRITE_NOTE_GRACE_MS;
+    for (const [key, note] of this.#kv.list<WriteNote>({ prefix: "chat:appliedWrite:" })) {
+      if (note.at <= stale && !readFrom.has(Number(key.slice("chat:appliedWrite:".length)))) this.#kv.delete(key);
+    }
+  }
+
+  /** Whether the queued write an edit was read from is still queued or was applied. */
+  writeStands(actionId: number): boolean {
+    return this.get(actionId) !== undefined || this.appliedWrite(actionId) !== undefined;
+  }
+
+  /**
+   * Fail each pending edit read from a queued write that was denied, which can never apply: one
+   * whose submission was settled after that, as one an earlier activation left unconfirmed.
+   */
+  failEditsOfDeniedWrites(): void {
+    for (const { id, action: { payload } } of this.#journal.listPendingAcrossBranches()) {
+      if (payload.type === "updateMessage" && payload.readFrom !== undefined && !this.writeStands(payload.readFrom)) {
+        this.#journal.markFailed(id, EDIT_SOURCE_DENIED, { undispatched: true });
+      }
+    }
   }
 
   /**
@@ -659,10 +698,7 @@ async function submitChatAction<K extends keyof ChatActions>(
 function requireQueuedTargets(ctx: ChatScope, action: ChatAction): void {
   if (action.type === "updateMessage") {
     resolveMessage(ctx, action.messageName);
-    const { readFrom } = action;
-    if (readFrom !== undefined && ctx.store.get(readFrom) === undefined && !ctx.store.wasApplied(readFrom)) {
-      throw new Error("The queued edit this one was read from was denied. Read the message and edit it again.");
-    }
+    if (action.readFrom !== undefined && !ctx.store.writeStands(action.readFrom)) throw new Error(EDIT_SOURCE_DENIED);
   }
   if (action.type === "sendMessage" && action.threadName !== undefined) resolveThread(ctx, action.threadName);
 }
@@ -1946,7 +1982,7 @@ export class GoogleChatGatekeeperImpl
     withdraw: (id, action) => this.#withdraw(id, action),
   });
   /** What each rejection in progress learns when the journal withdraws its action. */
-  #rejections = new Map<number, { restart: boolean }>();
+  #rejections = new Map<number, { shown: boolean; restart: boolean }>();
   /** Settling the submissions the store before the journal left unconfirmed; see #settleLegacy. */
   #legacySettled?: Promise<void>;
   #tokens = new AccessTokenCache(async opts => {
@@ -2098,6 +2134,9 @@ export class GoogleChatGatekeeperImpl
       await this.#settleLegacy(kept);
       // No branch: Chat has not adopted branches (see Storage), so a session sees every pending action.
       session = await this.#actions.session(kept);
+      // Settling may have confirmed an edit read from a write denied since.
+      this.#store.failEditsOfDeniedWrites();
+      this.#store.pruneWriteNotes();
     } catch (error) {
       kept[Symbol.dispose]();
       throw error;
@@ -2192,7 +2231,7 @@ export class GoogleChatGatekeeperImpl
    */
   #withdraw(actionId: number, action: ChatAction): void {
     const rejection = this.#rejections.get(actionId);
-    if (rejection) {
+    if (rejection?.shown) {
       rejection.restart = this.#store.hasLaterInSpace(actionId, chatActionSpaceName(this.#store.resolved(action)));
     }
     if (action.type === "sendMessage" && this.#store.wasAttempted(actionId)) {
@@ -2354,7 +2393,7 @@ export class GoogleChatGatekeeperImpl
           throw error;
         }
         store.setSentMessage(actionId, created);
-        store.noteStoredText(actionId, action.text, created.formattedText);
+        store.noteApplied(actionId, action.text, created.formattedText);
         store.rebaseLegacyEdits(created.id, action.text, created.formattedText);
         return { type: "sentMessage", messageName: created.id };
       }
@@ -2365,12 +2404,16 @@ export class GoogleChatGatekeeperImpl
           other.type === "updateMessage" && other.messageName === target.committed);
         const current = await readTarget(target.committed);
         requireMessageInScope(scope, current);
-        // The text the edit was read from, in the form Chat stored it in when it was a queued write:
-        // one never applied, such as a denied edit, leaves it as read, and so refuses this edit.
-        const previousText = (action.readFrom !== undefined ? store.storedText(action.readFrom) : undefined) ??
-          action.previousText;
+        // The text the edit was read from, in the form Chat stored it in when it was a queued write,
+        // which requireOldestChange found applied unless it was denied.
+        const readFrom = action.readFrom === undefined ? undefined : store.appliedWrite(action.readFrom);
+        if (action.readFrom !== undefined && readFrom === undefined) throw new ActionApplyError(EDIT_SOURCE_DENIED);
+        const previousText = readFrom?.stored ?? action.previousText;
         let text = current.formattedText;
-        if (text === action.text && !retried) return { type: "none" };
+        if (text === action.text && !retried) {
+          store.noteApplied(actionId, action.text, text);
+          return { type: "none" };
+        }
         if (text !== action.text) {
           // A retry can't tell Chat's rendering of its own lost write from an outside edit.
           if (!retried && text !== previousText) {
@@ -2381,7 +2424,7 @@ export class GoogleChatGatekeeperImpl
           text = await this.#spaceWrites.note(spaceOf(target.committed),
             () => store.attemptWrite(actionId, () => api.updateMessageText(target.committed, action.text)));
         }
-        store.noteStoredText(actionId, action.text, text);
+        store.noteApplied(actionId, action.text, text);
         store.rebaseLegacyEdits(target.committed, action.text, text);
         return { type: "updatedMessage", messageName: target.committed, previousText, text };
       }
@@ -2418,7 +2461,13 @@ export class GoogleChatGatekeeperImpl
     // The journal withdraws it, releasing its files (see #withdraw). One it holds no record of, such
     // as one it deleted when the approval queue said it did not hold it, is rejected as a no-op; one
     // it remembers applying is refused, and applying it again reports it applied.
-    const rejection = { restart: false };
+    // One still waiting for the approval queue's answer was shown to no session, so nothing was built
+    // on it. The journal confirms it before it withdraws it, so its state is read first.
+    const shown = await this.#actions.runExclusive(() => {
+      const record = this.#journal.get(actionId);
+      return record !== undefined && record.state !== "staged";
+    });
+    const rejection = { shown, restart: false };
     this.#rejections.set(actionId, rejection);
     try {
       await this.#actions.reject(actionId);

@@ -845,11 +845,14 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return (this.#chat(facetName, id, props) as unknown as TestChat).testStorageKeys(prefix);
   }
 
-  /** Date every attached file the facet keeps this much earlier, as if that much time had passed. */
-  async chatAgeAttachments(
+  /**
+   * Date every attached file and applied-write note the facet keeps this much earlier, as if that
+   * much time had passed.
+   */
+  async chatAge(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
   ): Promise<void> {
-    await (this.#chat(facetName, id, props) as unknown as TestChat).testAgeAttachments(ms);
+    await (this.#chat(facetName, id, props) as unknown as TestChat).testAge(ms);
   }
 
   failNextObservation(queueId: string, title: string): void {
@@ -1769,7 +1772,7 @@ type TestChat = GoogleChatGatekeeperImpl & {
   testDeliver(params: ChatHookParams, callback: unknown, queue: unknown, message: ChatMessageRaw): Promise<void>;
   testRestoreThrough(hooks: string, facet: ChatFacet): void;
   testStorageKeys(prefix: string): string[];
-  testAgeAttachments(ms: number): void;
+  testAge(ms: number): void;
   testMakeLegacy(actionId: number, unconfirmed: boolean): void;
 };
 
@@ -1796,10 +1799,13 @@ testChatPrototype.testStorageKeys = function(prefix) {
   return [...ctx.storage.kv.list({ prefix })].map(([key]) => key);
 };
 
-testChatPrototype.testAgeAttachments = function(ms) {
+testChatPrototype.testAge = function(ms) {
   const { ctx } = this as unknown as { ctx: DurableObjectState };
   for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
     if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
+  }
+  for (const [key, note] of ctx.storage.kv.list<{ at: number }>({ prefix: "chat:appliedWrite:" })) {
+    ctx.storage.kv.put(key, { ...note, at: note.at - ms });
   }
 };
 
