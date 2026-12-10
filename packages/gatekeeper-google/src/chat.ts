@@ -226,6 +226,11 @@ class ChatStore {
     return this.#files.read(file);
   }
 
+  /** Delete the files an action that was never stored would have attached. */
+  releaseFiles(action: ChatAction): void {
+    for (const file of attachmentFiles(action)) this.#files.delete(file);
+  }
+
 
   submit(action: ChatAction): number {
     const id = this.#kv.get<number>("chat:nextActionId") ?? 1;
@@ -480,6 +485,8 @@ type ChatContext = {
   self: ChatUser;
   /** Actions this instance is submitting: unconfirmed, but only their own submission settles them. */
   submitting: Set<number>;
+  /** Settle actions left unconfirmed, through this session's queue (see `#settle`). */
+  settle(): Promise<void>;
   /** Set for a single-conversation binding: the only space any capability may reach. */
   readonly boundSpace?: string;
   /** Immutable thread boundary inherited by every capability descended from a thread. */
@@ -560,6 +567,14 @@ async function submitChatAction(
   action: ChatAction,
   description: ActionDescription,
 ): Promise<number> {
+  // An action left unconfirmed by an earlier write is settled first, through this session's live
+  // queue: a later change to the same message would otherwise wait on it for good.
+  try {
+    await ctx.settle();
+  } catch (error) {
+    ctx.store.releaseFiles(action);
+    throw error;
+  }
   const actionId = ctx.store.submit(action);
   ctx.submitting.add(actionId);
   try {
@@ -575,13 +590,19 @@ async function submitChatAction(
 
 /** Manual approval can run out of order, and an older change applied later would undo this one. */
 function requireOldestChange(
-  store: ChatStore, actionId: number, action: ChatAction, conflicts: (other: ChatAction) => boolean,
+  store: ChatStore, submitting: ReadonlySet<number>, actionId: number, action: ChatAction,
+  conflicts: (other: ChatAction) => boolean,
 ): void {
   // An unconfirmed earlier change counts too: the Workshop may hold one whose submission's reply is
   // still outstanding, and applying it after this one would undo this one.
   const first = store.listForSpace(chatActionSpaceName(action), { unconfirmed: true })
     .find(entry => conflicts(entry.action));
-  if (first?.id !== actionId) throw new Error("Apply the earlier queued change to this message first.");
+  if (first === undefined || first.id === actionId) return;
+  if (!store.confirmed(first.id) && !submitting.has(first.id)) {
+    throw new Error("An earlier change to this message was never confirmed to have reached the approval " +
+      "queue. It is settled the next time this Google Chat connection is used, after which this can be applied.");
+  }
+  throw new Error("Apply the earlier queued change to this message first.");
 }
 
 /** Base class for every Chat capability: the shared context plus one approval-queue reference. */
@@ -1798,7 +1819,7 @@ export class GoogleChatGatekeeperImpl
    * if not. No session reads or submits until this is done; if the question fails, so does the
    * session, and the next one asks again.
    */
-  async #settle(approvalQueue: RpcStub<ApprovalQueue>): Promise<void> {
+  async #settle(approvalQueue: { holdsAction(action: number): Promise<boolean> }): Promise<void> {
     const store = new ChatStore(this.ctx.storage);
     const leftOver = () => store.unconfirmed().filter(id => !this.#submitting.has(id));
     // A pass already under way may have read the leftovers before another was left, so this asks
@@ -1976,6 +1997,7 @@ export class GoogleChatGatekeeperImpl
       store: new ChatStore(this.ctx.storage),
       self,
       submitting: this.#submitting,
+      settle: () => this.#settle(queue),
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
@@ -2077,7 +2099,7 @@ export class GoogleChatGatekeeperImpl
       throw isChatMessageGone(error) ? deletedTarget(store, actionId, error) : error;
     });
     if (action.type === "addReaction" || action.type === "removeReaction") {
-      requireOldestChange(store, actionId, action, other => "emoji" in other &&
+      requireOldestChange(store, this.#submitting, actionId, action, other => "emoji" in other &&
         other.messageName === action.messageName && other.emoji === action.emoji);
     }
     switch (action.type) {
@@ -2183,7 +2205,7 @@ export class GoogleChatGatekeeperImpl
       case "updateMessage": {
         const target = resolveMessage({ store }, action.messageName);
         if ("queued" in target) throw new Error("Post the message before applying its edits.");
-        requireOldestChange(store, actionId, action, other =>
+        requireOldestChange(store, this.#submitting, actionId, action, other =>
           other.type === "updateMessage" && other.messageName === target.committed);
         const current = await readTarget(target.committed);
         requireMessageInScope(scope, current);

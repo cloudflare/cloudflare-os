@@ -214,6 +214,14 @@ class TestApprovalQueue extends RpcTarget {
       this.#releasePausedSubmission = undefined;
     }
     if (this.#rejection) throw new Error(this.#rejection);
+    if (this.#failing.delete(actionId)) throw new Error("The test's submitAction() call failed.");
+  }
+
+  /** Actions whose `submitAction()` call fails, once each, as though the Workshop never got it. */
+  #failing = new Set<number>();
+
+  failSubmissionOf(actionId: number): void {
+    this.#failing.add(actionId);
   }
 
   read() {
@@ -679,6 +687,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     queue.holdActions(ids);
+  }
+
+  failSubmissionOf(queueId: string, actionId: number): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.failSubmissionOf(actionId);
   }
 
   pauseHoldsAction(queueId: string): void {

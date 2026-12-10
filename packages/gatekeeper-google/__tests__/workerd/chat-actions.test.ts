@@ -37,6 +37,7 @@ type TestHooks = {
   releasePausedActionSubmission(queueId: string): void;
   holdActions(queueId: string, ids: number[]): void;
   pauseHoldsAction(queueId: string): void;
+  failSubmissionOf(queueId: string, actionId: number): void;
   waitForPausedHoldsAction(queueId: string): Promise<void>;
   failPausedHoldsAction(queueId: string): void;
   readQueue(queueId: string): Promise<{
@@ -523,6 +524,9 @@ function chatHarness(
     /** Answer `holdsAction()` yes for these actions, as though the Workshop had recorded them. */
     holdActions: (ids: number[]): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.holdActions(queueId, ids))),
+    /** Fail this action's `submitAction()` call, as though the Workshop never received it. */
+    failSubmissionOf: (actionId: number): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.failSubmissionOf(queueId, actionId))),
     /** Hold the next `holdsAction()` call until `failHoldsAction()` makes it throw. */
     pauseHoldsAction: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.pauseHoldsAction(queueId))),
@@ -773,6 +777,36 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.applyAction(1);
     await chat.applyAction(2);
     expect(backend.state.reactionWrites.map(write => write.method)).toEqual(["POST", "DELETE"]);
+  });
+
+  it("settles an abandoned earlier change before the next write, so it stops blocking later ones", async () => {
+    const backend = chatBackend();
+    backend.state.messages.push(threadMessage("root", "A", "2024-01-01T00:00:00Z"));
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.getMessage(messageName("root"))).message;
+    // The add's submission never reaches the queue, and asking about it fails too.
+    await chat.failSubmissionOf(1);
+    await chat.pauseNextSubmission();
+    const adding = Promise.resolve(message.addReaction("👍")).then(() => "added", (error: Error) => error.message);
+    await chat.submissionPaused();
+    const removing = message.removeReaction("👍");
+    for (let tries = 0; !(await chat.readQueue()).submissions.some(entry => entry.actionId === 2); tries++) {
+      if (tries === 200) throw new Error("The removal never reached the approval queue.");
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await chat.pauseHoldsAction();
+    await chat.releaseSubmission();
+    await removing;
+    await chat.holdsActionPaused();
+    await chat.failHoldsAction();
+    expect(await adding).toMatch(/submitAction\(\) call failed/);
+    // Approving the removal now says why it waits, rather than asking for an approval nobody can give.
+    await expect(chat.applyAction(2)).rejects.toThrow(/never confirmed to have reached the approval queue/);
+    // The next write asks the queue, which doesn't hold the add, so the removal can go ahead.
+    await message.addReaction("🎉");
+    await chat.applyAction(2);
+    expect(await chat.storageKeys("chat:action:1")).toEqual([]);
   });
 
   it("applies queued reactions in submission order and undoes them", async () => {
