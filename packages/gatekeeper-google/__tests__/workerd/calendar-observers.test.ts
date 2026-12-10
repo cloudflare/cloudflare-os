@@ -152,7 +152,12 @@ function calendarHarness(
       return json({error: {code: failure, message, errors: [{reason: "backendError", message}]}}, failure);
     }
     const found = event && role && backend.events.find(item => item.id === decodeURIComponent(event[1]));
-    if (found) return json(seen(found, role));
+    if (found) {
+      // Only what the request's (flat) partial-response mask asks for, as Google returns.
+      const fields = url.searchParams.get("fields")?.split(",");
+      const shown = seen(found, role);
+      return json(fields ? Object.fromEntries(Object.entries(shown).filter(([key]) => fields.includes(key))) : shown);
+    }
     return json({error: {code: 404}}, 404);
   });
 
