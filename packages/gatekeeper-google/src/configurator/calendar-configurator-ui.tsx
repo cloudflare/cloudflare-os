@@ -35,7 +35,10 @@ export default {
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
     return <Section>
-      <Field label="Calendar" description="Choose the calendar this connection can read, and manage where you can edit it.">
+      <Field
+        label="Calendar"
+        description="Choose the calendar this connection can read, and manage where you can edit it. A colleague's calendar opens from their full email once they share event details with you."
+      >
         <Autocomplete
           name="calendarId"
           value={values.calendarId}

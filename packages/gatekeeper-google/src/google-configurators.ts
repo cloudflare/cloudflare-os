@@ -332,16 +332,9 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
       if (matches.length > 0) return undefined;
       throw error;
     });
-    if (calendar && hasCalendarReadRole(calendar)) return [calendarOption(calendar), ...matches];
-    if (matches.length > 0) return matches;
-    // Shown in the dialog in place of "No matches.", which would read as a typo. Google answers the
-    // same 404 for an unknown address as for a calendar the account can't open, so one message, also
-    // for a role of `none`. Without the address, which the field already shows: the frame reports
-    // what this throws.
-    throw new Error(calendar?.accessRole === "freeBusyReader"
-      ? "You can only see when this person is busy. Ask them to share event details with you, " +
-        "or check their availability from your own calendar."
-      : "No calendar you can read at that address. Check it, or ask its owner to share the calendar with you.");
+    // A miss is the picker's "No matches.", which its field's description explains, rather than an
+    // error, which the frame would report.
+    return calendar && hasCalendarReadRole(calendar) ? [calendarOption(calendar), ...matches] : matches;
   }
 }
 

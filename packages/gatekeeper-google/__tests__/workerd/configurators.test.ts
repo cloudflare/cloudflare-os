@@ -580,9 +580,7 @@ describe("Google resource configurators", () => {
 
   it("opens a calendar typed in by its ID, even one not on the account's list", async () => {
     let getToken = vi.fn(async () => token("access-token"));
-    let roles: Record<string, string> = {
-      "reader@example.com": "reader", "busy@example.com": "freeBusyReader", "none@example.com": "none",
-    };
+    let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
     let requests: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
       let url = new URL(input instanceof Request ? input.url : input);
@@ -605,11 +603,10 @@ describe("Google resource configurators", () => {
       value: "reader@example.com", title: "Colleague", subtitle: "reader@example.com", meta: "reader",
     }]);
     await expect(ui.canReadCalendar("reader@example.com")).resolves.toBe(true);
-    // Free/busy alone, or no access at all, offers nothing to connect, and says why.
-    await expect(ui.listCalendars("busy@example.com")).rejects.toThrow("You can only see when this person is busy");
-    await expect(ui.listCalendars("nobody@example.com")).rejects.toThrow("No calendar you can read at that address");
-    await expect(ui.listCalendars("none@example.com")).rejects.toThrow("No calendar you can read at that address");
-    // Though not over what the list matched.
+    // Free/busy alone, or no access at all, offers nothing to connect, though not over what the list
+    // matched.
+    await expect(ui.listCalendars("busy@example.com")).resolves.toEqual([]);
+    await expect(ui.listCalendars("nobody@example.com")).resolves.toEqual([]);
     await expect(ui.listCalendars("eam@example.com")).resolves.toEqual([team]);
     // A failed lookup keeps what the list matched, and fails the search only when that is nothing.
     await expect(ui.listCalendars("team@example.co")).resolves.toEqual([team]);
