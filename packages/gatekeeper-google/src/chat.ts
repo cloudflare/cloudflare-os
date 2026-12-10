@@ -1806,7 +1806,18 @@ export class GoogleChatGatekeeperImpl
     while (leftOver().length > 0) {
       await this.#settling.run("settle", async () => {
         for (const id of leftOver()) {
-          if (await approvalQueue.holdsAction(id)) store.markSubmitted(id);
+          // An apply or reject naming it, before or while the queue is asked, settles it (rule 2),
+          // so a failed question then matters only for an action still unconfirmed.
+          if (store.confirmed(id)) continue;
+          let held: boolean;
+          try {
+            held = await approvalQueue.holdsAction(id);
+          } catch (error) {
+            if (store.confirmed(id)) continue;
+            throw error;
+          }
+          if (store.confirmed(id)) continue;
+          if (held) store.markSubmitted(id);
           else store.remove(id);
         }
       });

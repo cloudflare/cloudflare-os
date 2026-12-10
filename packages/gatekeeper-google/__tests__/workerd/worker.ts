@@ -294,7 +294,39 @@ class TestApprovalQueue extends RpcTarget {
     for (const id of ids) this.#holding.add(id);
   }
 
+  /** A `holdsAction()` call to hold until the test fails it. */
+  #pausedHolds?: {
+    reached: Promise<void>; markReached: () => void; failed: Promise<void>; fail: () => void; taken?: true;
+  };
+
+  /** Hold the next `holdsAction()` call until `failPausedHoldsAction()`, which makes it throw. */
+  pauseHoldsAction(): void {
+    const reached = Promise.withResolvers<void>();
+    const failed = Promise.withResolvers<void>();
+    this.#pausedHolds = {
+      reached: reached.promise, markReached: reached.resolve, failed: failed.promise, fail: failed.resolve,
+    };
+  }
+
+  waitForPausedHoldsAction(): Promise<void> {
+    if (!this.#pausedHolds) throw new Error("No test holdsAction() call is configured to pause.");
+    return this.#pausedHolds.reached;
+  }
+
+  failPausedHoldsAction(): void {
+    if (!this.#pausedHolds) throw new Error("No test holdsAction() call is paused.");
+    this.#pausedHolds.fail();
+  }
+
   async holdsAction(action: number): Promise<boolean> {
+    const paused = this.#pausedHolds;
+    if (paused && !paused.taken) {
+      paused.taken = true;
+      paused.markReached();
+      await paused.failed;
+      this.#pausedHolds = undefined;
+      throw new Error("The test's holdsAction() call failed.");
+    }
     return this.#holding.has(action);
   }
 
@@ -647,6 +679,24 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     queue.holdActions(ids);
+  }
+
+  pauseHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.pauseHoldsAction();
+  }
+
+  waitForPausedHoldsAction(queueId: string): Promise<void> {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    return queue.waitForPausedHoldsAction();
+  }
+
+  failPausedHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.failPausedHoldsAction();
   }
 
   async applyStorage(

@@ -36,6 +36,9 @@ type TestHooks = {
   waitForPausedActionSubmission(queueId: string): Promise<void>;
   releasePausedActionSubmission(queueId: string): void;
   holdActions(queueId: string, ids: number[]): void;
+  pauseHoldsAction(queueId: string): void;
+  waitForPausedHoldsAction(queueId: string): Promise<void>;
+  failPausedHoldsAction(queueId: string): void;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -520,6 +523,13 @@ function chatHarness(
     /** Answer `holdsAction()` yes for these actions, as though the Workshop had recorded them. */
     holdActions: (ids: number[]): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.holdActions(queueId, ids))),
+    /** Hold the next `holdsAction()` call until `failHoldsAction()` makes it throw. */
+    pauseHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.pauseHoldsAction(queueId))),
+    holdsActionPaused: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.waitForPausedHoldsAction(queueId))),
+    failHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.failPausedHoldsAction(queueId))),
   };
 }
 
@@ -748,9 +758,17 @@ describe("Google Chat gatekeeper behaviors", () => {
     const adding = message.addReaction("👍");
     await chat.submissionPaused();
     const removing = message.removeReaction("👍");
-    // The Workshop may already hold the add, so the removal must not go first.
-    await expect(chat.applyAction(2)).rejects.toThrow(/earlier queued change/);
-    await chat.releaseSubmission();
+    try {
+      // The removal reads the message before it is stored and submitted, so wait for the queue to have it.
+      for (let tries = 0; !(await chat.readQueue()).submissions.some(entry => entry.actionId === 2); tries++) {
+        if (tries === 200) throw new Error("The removal never reached the approval queue.");
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      // The Workshop may already hold the add, so the removal must not go first.
+      await expect(chat.applyAction(2)).rejects.toThrow(/earlier queued change/);
+    } finally {
+      await chat.releaseSubmission();
+    }
     await Promise.all([adding, removing]);
     await chat.applyAction(1);
     await chat.applyAction(2);
@@ -2573,6 +2591,20 @@ describe("Google Chat attachments", () => {
     await chat.releaseSubmission();
     using _message = (await posting).message;
     expect(backend.state.creates.map(create => create.body.text)).toEqual(["Applied early"]);
+  });
+
+  it("lets an apply settle a cut-off send while the queue is being asked about it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    await cutOff(chat, [png("unconfirmed.png")]);
+    await chat.pauseHoldsAction();
+    const opening = chat.session();
+    await chat.holdsActionPaused();
+    // The Workshop applies the send, which shows it held it, and then its answer fails.
+    await chat.applyAction(1);
+    await chat.failHoldsAction();
+    using _space = await opening;
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["unconfirmed.png"]);
   });
 
   it("keeps a send whose submission failed when the approval queue holds it", async () => {
