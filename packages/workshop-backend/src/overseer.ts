@@ -15,7 +15,7 @@ import {
   type AdminWorkspaceAccess, type AdminWorkspaceDescription, type AdminWorkspaceDiagnostics,
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
   type AdminWriteRecord, type ObserverBindingPathStep,
-  type AgentSpawnerInfo,
+  type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord,
 } from "@gadgets/workshop-shared/api";
@@ -502,7 +502,10 @@ type CatalogGatekeeperFacet =
 // How the approver of a creation chose to make it (see OverseerImpl.applyPendingAction): the
 // verifier of the account they chose to create it in, and what they chose in that account's
 // creation configurator.
-type CreationChoice = {creator: Fetcher<GatekeeperUserVerifier>, configuration: string | null};
+type CreationChoice = {
+  creator: Fetcher<GatekeeperUserVerifier>,
+  configuration: string | null,
+};
 
 // Each apply method is optional on Gatekeeper, which implements one or the other; adoptsBranches()
 // says which. A facet is viewed through this derived shape to call the one it implements.
@@ -3318,12 +3321,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Rename a binding edge atomically, preserving edge metadata and restarting the gadget once.
-  renameBinding(gadgetId: WorkpieceId, oldName: string, newName: string): void {
-    let gadget = this.getGadgetRecord(gadgetId);
-    let edge = gadget.bindings[oldName];
-    if (!edge) {
-      throw new Error(`No such binding: ${oldName}`);
-    }
+  #assertValidNewBindingName(gadget: GadgetRecord, oldName: string, newName: string): void {
     if (oldName === newName) return;
     validateBindingName(newName);
     if (newName === "GADGET" || newName === GIT_BINDING_NAME) {
@@ -3332,6 +3330,16 @@ class OverseerImpl implements AgentHooks {
     if (gadget.bindings[newName]) {
       throw new Error(`There is already a binding named "${newName}".`);
     }
+  }
+
+  renameBinding(gadgetId: WorkpieceId, oldName: string, newName: string): void {
+    let gadget = this.getGadgetRecord(gadgetId);
+    let edge = gadget.bindings[oldName];
+    if (!edge) {
+      throw new Error(`No such binding: ${oldName}`);
+    }
+    if (oldName === newName) return;
+    this.#assertValidNewBindingName(gadget, oldName, newName);
 
     delete gadget.bindings[oldName];
     gadget.bindings[newName] = edge;
@@ -3339,11 +3347,10 @@ class OverseerImpl implements AgentHooks {
     this.bumpVersion([gadgetId]);
   }
 
-  // Point the accepted binding edge `name` at `target` in one step, if it still points at
-  // `expectedTarget`, keeping the rest of the edge (its blueprint annotation). Restarts sessions
-  // only where the new target widens a gadget's reach, as bindWorkpiece does.
-  rebindWorkpiece(gadgetId: WorkpieceId, name: string, expectedTarget: WorkpieceId,
-                  target: WorkpieceId): void {
+  // Throws unless `name` is an accepted binding on `gadgetId` still pointing at `expectedTarget`
+  // (and `newName`, when provided, is a valid unused destination name on this gadget).
+  assertCanRebind(gadgetId: WorkpieceId, name: string, expectedTarget: WorkpieceId,
+                  newName?: string): void {
     let gadget = this.getGadgetRecord(gadgetId);
     let edge = gadget.bindings[name];
     if (!edge || edge.pending) {
@@ -3352,15 +3359,136 @@ class OverseerImpl implements AgentHooks {
     if (edge.target !== expectedTarget) {
       throw new Error(`The binding ${name} has changed since it was read.`);
     }
-    this.#requireBindableTarget(target);
-    if (target === expectedTarget) return;
+    if (newName !== undefined) {
+      this.#assertValidNewBindingName(gadget, name, newName);
+    }
+  }
 
-    let reachesBefore = this.#gadgetReaches();
-    gadget.bindings[name] = {...edge, target};
+  // Point the accepted binding edge `name` at `target` in one step (optionally renaming it to
+  // `newName` in the same write), if it still points at `expectedTarget`, keeping the rest of the
+  // edge (its blueprint annotation). Existing hooks on `expectedTarget` are left untouched, as
+  // with unbindWorkpiece(). Restarts sessions only where the new target widens a gadget's reach,
+  // as bindWorkpiece does.
+  rebindWorkpiece(gadgetId: WorkpieceId, name: string, expectedTarget: WorkpieceId,
+                  target: WorkpieceId, newName?: string): void {
+    this.assertCanRebind(gadgetId, name, expectedTarget, newName);
+    let gadget = this.getGadgetRecord(gadgetId);
+    let edge = gadget.bindings[name];
+    this.#requireBindableTarget(target);
+    let destName = newName ?? name;
+    let renaming = destName !== name;
+    let changingTarget = target !== expectedTarget;
+    if (!changingTarget && !renaming) return;
+    if (changingTarget) {
+      let currentSpec = this.storage.gatekeepers.get(expectedTarget)?.creationSpec;
+      let nextSpec = this.storage.gatekeepers.get(target)?.creationSpec;
+      if (currentSpec?.type === "aiModel" && nextSpec?.type === "aiModel" &&
+          modelKind(currentSpec.provider, currentSpec.modelName) !==
+          modelKind(nextSpec.provider, nextSpec.modelName)) {
+        throw new Error("Cannot replace a model binding with a model of a different kind.");
+      }
+    }
+
+    let reachesBefore = changingTarget ? this.#gadgetReaches() : null;
+    if (renaming) {
+      delete gadget.bindings[name];
+    }
+    gadget.bindings[destName] = {...edge, target};
     this.storage.gadgets.put(gadget);
     this.bumpVersion([gadgetId]);
+    if (reachesBefore) {
+      this.#restartIfGadgetScopesWidened(
+          reachesBefore, "Gadget restarted because a connection was bound to a gadget.");
+    }
+  }
+
+  // Update an existing agent spawner in place, preserving its workpiece ID so past runs stay
+  // attached to it. Provisional chat edges are preserved unless an accepted entry collides with
+  // their name. Re-mints the facet class when the display name or model changes, keeping legacy
+  // spawners' baked creatorUserId intact if only the display name changed.
+  updateAgentSpawner(
+      id: WorkpieceId,
+      config: Omit<AgentSpawnerConfig, "env">,
+      env: Record<string, WorkpieceId>,
+      options: {
+        modelChanged: boolean;
+        modelProvider?: string;
+        modelName?: string;
+        actorUserId: string;
+      }): void {
+    let record = this.storage.gatekeepers.get(id);
+    if (!record || record.creationSpec?.type !== "agentSpawner") {
+      throw new Error(`No such agent spawner: ${id}`);
+    }
+    for (let [name, target] of Object.entries(env)) {
+      this.validateSpawnerBinding(name, target);
+    }
+
+    let newBindings: Record<string, BindingRecord> = Object.create(null);
+    for (let [name, edge] of Object.entries(record.bindings ?? {})) {
+      if (!edge.pending) continue;
+      if (Object.prototype.hasOwnProperty.call(env, name)) {
+        throw new Error(`There is already a binding named "${name}" proposed in a chat.`);
+      }
+      newBindings[name] = edge;
+    }
+    for (let [name, target] of Object.entries(env)) {
+      newBindings[name] = {target};
+    }
+
+    let displayNameChanged = config.displayName !== record.creationSpec.config.displayName;
+    let modelChanged = options.modelChanged || config.modelId !== record.creationSpec.config.modelId;
+    let existingAccepted = Object.entries(record.bindings ?? {}).filter(([, edge]) => !edge.pending);
+    let envEntries = Object.entries(env);
+    let envChanged = existingAccepted.length !== envEntries.length ||
+        envEntries.some(([name, target]) => {
+          let existing = record.bindings && Object.prototype.hasOwnProperty.call(record.bindings, name)
+              ? record.bindings[name] : undefined;
+          return !existing || Boolean(existing.pending) || existing.target !== target;
+        });
+    if (!displayNameChanged && !modelChanged && !envChanged &&
+        record.resourceTitle === config.displayName) {
+      return;
+    }
+
+    let reachesBefore = this.#gadgetReaches();
+    record.creationSpec = {
+      type: "agentSpawner",
+      config,
+      ...(options.modelProvider !== undefined ? {modelProvider: options.modelProvider} : {}),
+      ...(options.modelName !== undefined ? {modelName: options.modelName} : {}),
+    };
+    record.resourceTitle = config.displayName;
+    record.bindings = newBindings;
+    if (modelChanged && config.modelId !== null) {
+      record.creatorUserId = options.actorUserId;
+    }
+
+    let shouldRemint = modelChanged ||
+        (displayNameChanged && record.creatorUserId !== undefined);
+    if (shouldRemint) {
+      let props: AgentSpawnerBindingProps = {
+        config,
+        ...(record.creatorUserId !== undefined ? {creatorUserId: record.creatorUserId} : {}),
+      };
+      record.class = this.ctx.exports.AgentSpawnerGatekeeper({props});
+    }
+
+    this.storage.gatekeepers.put(record);
+    if (shouldRemint) {
+      this.ctx.facets.abort(`gatekeeper${id}`, new Error("Agent spawner configuration updated."));
+    }
+
+    let boundGadgetIds = Array.from(this.storage.gadgets.list())
+        .filter((gadget): gadget is GadgetRecord =>
+            gadget.type === "gadget" &&
+            Object.values(gadget.bindings).some(edge => edge.target === id))
+        .map(gadget => gadget.id);
+    if (boundGadgetIds.length > 0) {
+      this.bumpVersion(boundGadgetIds);
+    }
     this.#restartIfGadgetScopesWidened(
-        reachesBefore, "Gadget restarted because a connection was bound to a gadget.");
+        reachesBefore, "Gadget restarted because an agent spawner was updated.");
   }
 
   // Permanently delete a workpiece: its hooks, its registry entry (which for a gadget carries
@@ -3487,11 +3615,13 @@ class OverseerImpl implements AgentHooks {
 
     let toSummary = (record: WorkpieceRecord) => workpieceSummary(record, includePending);
 
+    let gatekeepers = this.storage.gatekeepers;
     let disposed = false;
     let unsubscribe = () => {
       if (disposed) return;
       disposed = true;
       gadgets.unsubscribe(dbSubscriber);
+      gatekeepers.unsubscribe(spawnerSubscriber);
       subscriber[Symbol.dispose]();
     };
 
@@ -3512,6 +3642,23 @@ class OverseerImpl implements AgentHooks {
       },
     };
 
+    // Agent spawner edits (name, model, env) update `storage.gatekeepers` without touching
+    // `storage.gadgets`; re-emit each bound published gadget so live agent lists (WorkspaceAgents)
+    // re-read listAgentSpawners() without writing no-op mutations to `storage.gadgets`.
+    let spawnerSubscriber = {
+      add() {},
+      update(_oldRecord: GatekeeperRecord, newRecord: GatekeeperRecord) {
+        if (newRecord.creationSpec?.type !== "agentSpawner") return;
+        for (let gadget of gadgets.list()) {
+          if (gadget.type !== "gadget" || !published(gadget)) continue;
+          if (Object.values(gadget.bindings).some(edge => edge.target === newRecord.id)) {
+            subscriber.entry(toSummary(gadget)).catch(unsubscribe);
+          }
+        }
+      },
+      remove() {},
+    };
+
     subscriber.onRpcBroken(() => unsubscribe());
 
     for (let record of gadgets.list()) {
@@ -3520,6 +3667,7 @@ class OverseerImpl implements AgentHooks {
     subscriber.ready().catch(unsubscribe);
 
     gadgets.subscribe(dbSubscriber);
+    gatekeepers.subscribe(spawnerSubscriber);
 
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return new NativeRpcStub<{}>({
@@ -7885,24 +8033,30 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // `joinAs` counts the returned client toward #hasCollaboratorSession for its lifetime; passed by
-  // the collaborator-facing mints, omitted for the owner's and for internal callers (see
-  // GadgetClientImpl). `actorUserId` is who the returned client acts for, for analytics only.
-  // `bindings` are an agent spawner's (see GatekeeperRecord.bindings). `createdBy` is the person
-  // creating the connection, recorded on it (GatekeeperRecord.createdBy); an ambient capsule has
-  // none.
-  async addGatekeeper(
-      cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec, actorUserId: string,
-      joinAs?: SessionHolder, bindings?: Record<string, BindingRecord>,
-      createdBy?: AiChatAuthorInfo): Promise<GatekeeperClient<any>> {
+  // Allocate, describe, and publish a gatekeeper record, returning its workpiece ID. When
+  // `afterPublish` is given, it runs synchronously right after the record is stored and before
+  // any build-session restart check; if it throws, the record and facet are torn down cleanly.
+  async addGatekeeperRecord(
+      cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec,
+      options?: {
+        bindings?: Record<string, BindingRecord>;
+        createdBy?: AiChatAuthorInfo;
+        creatorUserId?: string;
+        createdAccountId?: number;
+        afterPublish?: (id: WorkpieceId) => void;
+      }): Promise<WorkpieceId> {
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
       id,
       class: cls,
       creationSpec,
     };
-    if (bindings) gatekeeperRecord.bindings = bindings;
-    if (createdBy) gatekeeperRecord.createdBy = createdBy;
+    if (options?.bindings) gatekeeperRecord.bindings = options.bindings;
+    if (options?.createdBy) gatekeeperRecord.createdBy = options.createdBy;
+    if (options?.creatorUserId !== undefined) gatekeeperRecord.creatorUserId = options.creatorUserId;
+    if (options?.createdAccountId !== undefined) {
+      gatekeeperRecord.createdAccountId = options.createdAccountId;
+    }
 
     // The record is published only once, below, after describe() resolves -- the facet takes the
     // class directly so it needs no record to exist yet. Publishing it before the await instead
@@ -7918,9 +8072,10 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceUrl = description.url;
       gatekeeperRecord.hasSlashCommands = description.hasSlashCommands;
       this.storage.gatekeepers.put(gatekeeperRecord);
+      options?.afterPublish?.(id);
     } catch (error) {
-      // Still the right teardown with nothing published: it deletes the facet we just created, and
-      // deleting an unwritten record is a no-op.
+      // Still the right teardown with nothing published (or when afterPublish rejects): it deletes
+      // the facet we just created, and deleting an unwritten record is a no-op.
       this.removeGatekeeper(id);
       throw error;
     }
@@ -7947,6 +8102,26 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
+    return id;
+  }
+
+  // `joinAs` counts the returned client toward #hasCollaboratorSession for its lifetime; passed by
+  // the collaborator-facing mints, omitted for the owner's and for internal callers (see
+  // GadgetClientImpl). `actorUserId` is who the returned client acts for (feeds analytics and
+  // gates `getCreatedAccountId()`). `bindings` are an agent spawner's (see
+  // GatekeeperRecord.bindings). `createdBy` is the person creating the connection, recorded on it
+  // (GatekeeperRecord.createdBy); an ambient capsule has none.
+  async addGatekeeper(
+      cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec, actorUserId: string,
+      joinAs?: SessionHolder, bindings?: Record<string, BindingRecord>,
+      createdBy?: AiChatAuthorInfo,
+      creator?: {userId?: string, accountId?: number}): Promise<GatekeeperClient<any>> {
+    let id = await this.addGatekeeperRecord(cls, creationSpec, {
+      bindings,
+      createdBy,
+      creatorUserId: creator?.userId,
+      createdAccountId: creator?.accountId,
+    });
     return new GatekeeperClientImpl<any>(
         this, id, await this.getGatekeeperFacet(id), actorUserId, joinAs);
   }
@@ -10445,9 +10620,12 @@ class OverseerImpl implements AgentHooks {
 
     let desc = await facet.describe();
     let types = await facet.getTypeScriptTypes();
+    let title = gatekeeper.creationSpec?.type === "agentSpawner" && gatekeeper.resourceTitle
+        ? gatekeeper.resourceTitle
+        : desc.title;
 
     return `Binding: ${name}\n` +
-        `Title: ${desc.title}\n` +
+        `Title: ${title}\n` +
         `TypeScript type: ${desc.tsType}\n` +
         (desc.hookTsType
             ? `Hook TypeScript type: ${desc.hookTsType}\n` +
@@ -16057,7 +16235,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     };
     let result = await this.impl.addGatekeeper(
         cls, creationSpec, this.clientUserId, this.#mintedCapabilityHolder(), undefined,
-        await this.#getClientProfile());
+        await this.#getClientProfile(), {userId: this.clientUserId, accountId});
     await this.recordConnectionCreated(result, "gatekeeper", vendorId);
     return result;
   }
@@ -16119,9 +16297,40 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let result = await this.impl.addGatekeeper(
         this.impl.ctx.exports.AgentSpawnerGatekeeper({props}), creationSpec,
         this.clientUserId, this.#mintedCapabilityHolder(), bindings,
-        await this.#getClientProfile());
+        await this.#getClientProfile(), {userId: this.clientUserId});
     await this.recordConnectionCreated(result, "agent_spawner");
     return result;
+  }
+
+  async updateAgentSpawner(id: WorkpieceId, {env, ...config}: AgentSpawnerConfig): Promise<void> {
+    let record = this.impl.storage.gatekeepers.get(id);
+    if (!record || record.creationSpec?.type !== "agentSpawner") {
+      throw new Error(`No such agent spawner: ${id}`);
+    }
+    for (let [name, target] of Object.entries(env)) {
+      this.impl.validateSpawnerBinding(name, target);
+    }
+
+    let oldSpec = record.creationSpec;
+    let modelChanged = config.modelId !== oldSpec.config.modelId;
+    let modelProvider = oldSpec.modelProvider;
+    let modelName = oldSpec.modelName;
+    if (config.modelId === null) {
+      modelProvider = undefined;
+      modelName = undefined;
+    } else if (modelChanged || modelName === undefined) {
+      let chatMeta = await retryOnDoReset(
+          () => this.#clientUser.getChatContext(config.modelId), this.impl.logger);
+      modelProvider = chatMeta.aiModel?.config.provider;
+      modelName = chatMeta.aiModel?.config.model;
+    }
+
+    this.impl.updateAgentSpawner(id, config, env, {
+      modelChanged,
+      modelProvider,
+      modelName,
+      actorUserId: this.clientUserId,
+    });
   }
 
   // The one place the admin connection is added. Its reads are made as the owner, so only an
@@ -16145,7 +16354,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.recordConnectionCreated(result, "admin");
     return result;
   }
-
   async listAgentSpawners(chatId?: number): Promise<AgentSpawnerInfo[]> {
     let storage = this.impl.storage;
     // The gadgets the chat sees: permanent ones, and its own provisional ones.
@@ -16159,9 +16367,27 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           .map(([name, edge]) => ({
             gadgetId: gadget.id, name, ...(edge.pending ? {chatId: edge.pending.chatId} : {}),
           })));
+      let env: AgentSpawnerEnvEntry[] = this.impl.visibleBindings({bindings: record.bindings ?? {}}, chatId)
+          .flatMap(([name, edge]) => {
+            let gadget = storage.gadgets.get(edge.target);
+            if (gadget?.type === "gadget") {
+              return [{
+                name, target: edge.target, targetTitle: gadget.title || "(title unavailable)",
+                ...(edge.pending ? {chatId: edge.pending.chatId} : {}),
+              }];
+            }
+            let gk = storage.gatekeepers.get(edge.target);
+            if (gk) {
+              return [{
+                name, target: edge.target, targetTitle: gk.resourceTitle || "(title unavailable)",
+                ...(edge.pending ? {chatId: edge.pending.chatId} : {}),
+              }];
+            }
+            return [];
+          });
       return [{
         id: record.id, config: spec.config,
-        ...(spec.modelName !== undefined ? {modelName: spec.modelName} : {}), bindings,
+        ...(spec.modelName !== undefined ? {modelName: spec.modelName} : {}), bindings, env,
       }];
     });
   }
@@ -17470,6 +17696,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async newAgentSpawnerGatekeeper(_config: AgentSpawnerConfig): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
+  async updateAgentSpawner(_id: WorkpieceId, _config: AgentSpawnerConfig): Promise<void> {
+    this.#deny();
+  }
   async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
@@ -18337,8 +18566,56 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     this.impl.renameBinding(this.id, oldName, newName);
   }
 
-  async rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId): Promise<void> {
-    this.impl.rebindWorkpiece(this.id, name, expectedTarget, target);
+  async rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId,
+      newName?: string): Promise<void> {
+    this.impl.rebindWorkpiece(this.id, name, expectedTarget, target, newName);
+  }
+
+  async rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
+      resourceUrl: string, newName?: string): Promise<void> {
+    this.impl.assertCanRebind(this.id, name, expectedTarget, newName);
+    // No-op target swap if the existing gatekeeper already belongs to this user's same account
+    // and configured URL (still applying `newName` if requested). Compare
+    // `creationSpec.resourceUrl` (not `record.resourceUrl`, which comes from `describe()` and may
+    // strip access modifiers such as Google Drive's `?access=write`).
+    let current = this.impl.storage.gatekeepers.get(expectedTarget);
+    if (current?.creationSpec?.type === "gatekeeper" &&
+        current.creatorUserId === this.clientUserId &&
+        current.createdAccountId === accountId &&
+        current.creationSpec.resourceUrl === resourceUrl) {
+      if (newName !== undefined && newName !== name) {
+        this.impl.rebindWorkpiece(this.id, name, expectedTarget, expectedTarget, newName);
+      }
+      return;
+    }
+    let {class: cls, vendorId, typeUrlPattern, resourceTypeId} =
+        await this.#clientUser.getGatekeeperClassFor(accountId, resourceUrl);
+    this.impl.assertCanRebind(this.id, name, expectedTarget, newName);
+    let profile = await retryOnDoReset(() => this.#clientUser.whoami(), this.impl.logger);
+    this.impl.assertCanRebind(this.id, name, expectedTarget, newName);
+
+    let creationSpec: GatekeeperCreationSpec = {
+      type: "gatekeeper",
+      vendorId,
+      resourceUrl,
+      typeUrlPattern,
+      resourceTypeId,
+    };
+    let newId = await this.impl.addGatekeeperRecord(cls, creationSpec, {
+      createdBy: profile,
+      creatorUserId: this.clientUserId,
+      createdAccountId: accountId,
+      afterPublish: id => {
+        this.impl.rebindWorkpiece(this.id, name, expectedTarget, id, newName);
+      },
+    });
+    this.impl.recordGadgetAnalytics({
+      event_name: "connection_created",
+      user_id: this.clientUserId,
+      gatekeeper_id: newId,
+      connection_type: "gatekeeper",
+      vendor_id: vendorId,
+    });
   }
 
   #getBindingEdge(name: string): {record: GadgetRecord, edge: BindingRecord} {
@@ -18554,8 +18831,10 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
   async bindWithSuggestedName(_target: WorkpieceId): Promise<string> { this.#deny(); }
   async unbind(_name: string): Promise<void> { this.#deny(); }
   async renameBinding(_oldName: string, _newName: string): Promise<void> { this.#deny(); }
-  async rebind(_name: string, _expectedTarget: WorkpieceId, _target: WorkpieceId)
-      : Promise<void> { this.#deny(); }
+  async rebind(_name: string, _expectedTarget: WorkpieceId, _target: WorkpieceId,
+      _newName?: string): Promise<void> { this.#deny(); }
+  async rebindToGatekeeper(_name: string, _expectedTarget: WorkpieceId, _accountId: number,
+      _resourceUrl: string, _newName?: string): Promise<void> { this.#deny(); }
   async getBlueprintAnnotation(_name: string): Promise<BlueprintBindingAnnotation | null> {
     this.#deny();
   }
@@ -18657,8 +18936,9 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   // See GadgetClientImpl: `joinedAs` counts a collaborator's retained capability toward
   // #hasCollaboratorSession; omitted for the owner's and for internal construction. Sessions it
   // opens count too (see openGatekeeperSession). `actorUserId` (hex user DO ID of the client
-  // holding this capability) names who removes the connection, for analytics and as the
-  // rejecter of the actions still queued on it.
+  // holding this capability) names who removes the connection (for analytics and as the rejecter
+  // of actions still queued on it) and gates `getCreatedAccountId()`, which returns the creating
+  // account ID only to the creator.
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: number,
@@ -18724,7 +19004,12 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   }
 
   async describe(): Promise<ResourceDescription> {
-    return this.facet.describe();
+    let description = await this.facet.describe();
+    let record = this.impl.storage.gatekeepers.get(this.id);
+    if (record?.creationSpec?.type === "agentSpawner" && record.resourceTitle) {
+      return {...description, title: record.resourceTitle};
+    }
+    return description;
   }
 
   async openSession(): Promise<RpcStub<Session>> {
@@ -18762,6 +19047,14 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
 
   async getCreationSpec(): Promise<GatekeeperCreationSpec> {
     return this.#getRecord().creationSpec;
+  }
+
+  async getCreatedAccountId(): Promise<number | null> {
+    let record = this.#getRecord();
+    if (record.createdAccountId === undefined || record.creatorUserId !== this.actorUserId) {
+      return null;
+    }
+    return record.createdAccountId;
   }
 }
 
@@ -19108,15 +19401,6 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
     return {chatId, initiatorUserId, initiatorModelId: modelId};
   }
 
-  // The spawner's config and bindings, from its record.
-  #spawner() {
-    let record = this.impl.storage.gatekeepers.get(this.gatekeeperId);
-    if (record?.creationSpec.type !== "agentSpawner") {
-      throw new Error("This agent spawner has been deleted.");
-    }
-    return {config: record.creationSpec.config, bindings: record.bindings ?? {}};
-  }
-
   // Creates the chat for a spawned agent: its metadata, and a context carrying the frozen spawner
   // config (plus, for a callable agent, the interface declarations) and the seed binding layer.
   // Writes no messages; the caller decides how the chat starts.
@@ -19124,18 +19408,47 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       title: string, creatorUserId: string | undefined, spawnerTypes?: SpawnCallableOptions) {
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
 
-    // Resolve the model from the creating user's account (falls back to owner for
-    // bindings created before collaborator support).
-    let resolveUserId = creatorUserId ?? this.impl.ownerId;
-    let initiatorUserId = this.impl.users.idFromString(resolveUserId).toString();
-    let user = this.impl.users.get(this.impl.users.idFromString(resolveUserId));
-    let userMeta = await user.getChatContext(this.#spawner().config.modelId);
+    // Resolve the model from the spawner's current model-owning user (stored on the record when
+    // created or when a collaborator changes its model), falling back to the legacy facet prop or
+    // the workspace owner. Re-check after the await in case updateAgentSpawner() changed the model
+    // or its owning user while getChatContext() was in flight, so initiatorUserId and modelId are
+    // always a consistent pair.
+    let initiatorUserId!: string;
+    let userMeta!: Awaited<ReturnType<DurableObjectStub<UserDurableObject>["getChatContext"]>>;
+    let config!: Omit<AgentSpawnerConfig, "env">;
+    let edges!: Record<string, BindingRecord>;
+    for (let attempt = 0; ; attempt++) {
+      let spawnerRecord = this.impl.storage.gatekeepers.get(this.gatekeeperId);
+      if (spawnerRecord?.creationSpec?.type !== "agentSpawner") {
+        throw new Error("This agent spawner has been deleted.");
+      }
+      let resolveUserId = spawnerRecord.creatorUserId ?? creatorUserId ?? this.impl.ownerId;
+      let expectedModelId = spawnerRecord.creationSpec.config.modelId;
+      let nextInitiatorUserId = this.impl.users.idFromString(resolveUserId).toString();
+      let user = this.impl.users.get(this.impl.users.idFromString(resolveUserId));
+      let nextUserMeta = await user.getChatContext(expectedModelId);
 
-    // Read again after the await, across which the spawner may have been deleted or edited. A
-    // spawner blocked pending a restart starts nothing (see #restartIfGadgetScopesWidened): its
+      // Read again after the await, across which the spawner may have been deleted or edited.
+      let afterRecord = this.impl.storage.gatekeepers.get(this.gatekeeperId);
+      if (afterRecord?.creationSpec?.type !== "agentSpawner") {
+        throw new Error("This agent spawner has been deleted.");
+      }
+      let afterResolveUserId = afterRecord.creatorUserId ?? creatorUserId ?? this.impl.ownerId;
+      let afterModelId = afterRecord.creationSpec.config.modelId;
+      if (afterResolveUserId !== resolveUserId || afterModelId !== expectedModelId) {
+        if (attempt < 3) continue;
+        throw new Error("Agent spawner configuration changed repeatedly while starting run.");
+      }
+      initiatorUserId = nextInitiatorUserId;
+      userMeta = nextUserMeta;
+      config = afterRecord.creationSpec.config;
+      edges = afterRecord.bindings ?? {};
+      break;
+    }
+
+    // A spawner blocked pending a restart starts nothing (see #restartIfGadgetScopesWidened): its
     // session may predate the block, and the agent would drive a gadget the sessions being
     // severed were never verified for.
-    let {config, bindings: edges} = this.#spawner();
     this.impl.assertGatekeeperUsable(this.gatekeeperId);
 
     let chatId = this.impl.nextChatId();

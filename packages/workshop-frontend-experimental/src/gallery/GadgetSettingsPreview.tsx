@@ -18,7 +18,7 @@ const BINDINGS: GadgetBinding[] = [
   { name: 'GITHUB', target: 3, resourceTitle: 'cloudflare/gadgets', vendorId: 'github', kind: 'service' },
   { name: 'CALENDAR', target: 4, resourceTitle: 'Team calendar', vendorId: 'google', kind: 'service', chatId: 12 },
   { name: 'SUMMARY_MODEL', target: 5, resourceTitle: 'Claude Haiku', kind: 'model', model: 'claude-haiku-4-5', modelId: 'haiku' },
-  { name: 'TRIAGE', target: 6, resourceTitle: 'Triage', kind: 'agent', model: 'Claude Sonnet' },
+  { name: 'TRIAGE', target: 6, resourceTitle: 'Triage', kind: 'agent', model: 'Claude Sonnet', agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }] } },
 ]
 
 const TEMPLATE: UpdateTemplate = { title: 'Tip jar', description: 'Counts tips for the team lunch, and shows everyone the total.', version: 4, status: 'available' }
@@ -212,20 +212,20 @@ export const GadgetSettingsPreview = () => {
         <div className="flex w-full max-w-3xl flex-col gap-4">
           <ListGroup label="Connected to">
             <ul className="flex flex-col">
-              <BindingRow title="cloudflare/gadgets" name="GITHUB" gadget="Tip jar" service={{ name: 'GitHub', logoUrl: '/favicon.svg' }} onRemove={() => say('GITHUB removed')} />
+              <BindingRow title="cloudflare/gadgets" name="GITHUB" gadget="Tip jar" service={{ name: 'GitHub', logoUrl: '/favicon.svg' }} onRemove={() => say('GITHUB removed')} onEdit={() => say('edit GITHUB')} />
               <BindingRow title="Team calendar" name="CALENDAR" gadget="Tip jar" service={{ name: 'Google', color: '#ffffff' }} pending onRemove={() => say('CALENDAR removed')} />
-              <BindingRow title="Claude Haiku" name="SUMMARY_MODEL" gadget="Tip jar" kind="model" onRemove={() => say('SUMMARY_MODEL removed')} onChangeModel={() => say('change the model of SUMMARY_MODEL')} />
-              <BindingRow title="Triage" name="TRIAGE" gadget="Tip jar" kind="agent" model="Claude Sonnet" onRemove={() => say('TRIAGE removed')} />
+              <BindingRow title="Claude Haiku" name="SUMMARY_MODEL" gadget="Tip jar" kind="model" onRemove={() => say('SUMMARY_MODEL removed')} onEdit={() => say('change the model of SUMMARY_MODEL')} />
+              <BindingRow title="Triage" name="TRIAGE" gadget="Tip jar" kind="agent" model="Claude Sonnet" onRemove={() => say('TRIAGE removed')} onEdit={() => say('edit TRIAGE')} />
               <BindingRow title="Inbox" name="INBOX" kind="agent" />
               <BindingRow title="Web Search" name="SEARCH" service={{ name: 'Web Search' }} />
             </ul>
           </ListGroup>
           <ListGroup label="Connected to, in developer mode">
             <ul className="flex flex-col">
-              <BindingRow showsCodeName title="cloudflare/gadgets" name="GITHUB" gadget="Tip jar" service={{ name: 'GitHub', logoUrl: '/favicon.svg' }} onRemove={() => say('GITHUB removed')} onRename={async () => ({ saved: false, problem: 'It already has env.CALENDAR. Choose another name.' })} />
+              <BindingRow showsCodeName title="cloudflare/gadgets" name="GITHUB" gadget="Tip jar" service={{ name: 'GitHub', logoUrl: '/favicon.svg' }} onRemove={() => say('GITHUB removed')} onRename={async () => ({ saved: false, problem: 'It already has env.CALENDAR. Choose another name.' })} onEdit={() => say('edit GITHUB')} />
               <BindingRow showsCodeName title="Team calendar" name="CALENDAR" gadget="Tip jar" service={{ name: 'Google', color: '#ffffff' }} pending onRemove={() => say('CALENDAR removed')} />
-              <BindingRow showsCodeName title="Claude Haiku" name="SUMMARY_MODEL" gadget="Tip jar" kind="model" onRemove={() => say('SUMMARY_MODEL removed')} onRename={async () => ({ saved: true })} onChangeModel={() => say('change the model of SUMMARY_MODEL')} />
-              <BindingRow showsCodeName title="Triage" name="TRIAGE" gadget="Tip jar" kind="agent" model="Claude Sonnet" onRemove={() => say('TRIAGE removed')} onRename={async () => ({ saved: true })} />
+              <BindingRow showsCodeName title="Claude Haiku" name="SUMMARY_MODEL" gadget="Tip jar" kind="model" onRemove={() => say('SUMMARY_MODEL removed')} onRename={async () => ({ saved: true })} onEdit={() => say('change the model of SUMMARY_MODEL')} />
+              <BindingRow showsCodeName title="Triage" name="TRIAGE" gadget="Tip jar" kind="agent" model="Claude Sonnet" onRemove={() => say('TRIAGE removed')} onRename={async () => ({ saved: true })} onEdit={() => say('edit TRIAGE')} />
             </ul>
           </ListGroup>
         </div>
@@ -297,10 +297,19 @@ export const GadgetSettingsPreview = () => {
               onConnect={() => say('ask in a chat')}
               onAdd={(what) => say(what === 'agent' ? 'add an agent' : 'add a connection')}
               models={{ models: MODEL_CHOICES, initial: 'sonnet' }}
+              gadgetId={7}
               onChangeModel={async (name, modelId) => {
                 await later()
                 setBindings((current) => current.map((binding) => (binding.name === name ? { ...binding, modelId } : binding)))
                 say(`env.${name} now uses ${modelId}`)
+              }}
+              onEditService={(binding) => say(`edit service ${binding.name}`)}
+              onUpdateAgent={async (spawnerId, setup) => {
+                await later()
+                setBindings((current) => current.map((binding) => (binding.target === spawnerId
+                  ? { ...binding, resourceTitle: setup.displayName, agentConfig: { displayName: setup.displayName, modelId: setup.modelId, env: Object.entries(setup.env).map(([name, target]) => ({ name, target, targetTitle: name })) } }
+                  : binding)))
+                say(`updated agent ${spawnerId}: ${setup.displayName}`)
               }}
               onRenameBinding={async (name, next) => {
                 await later()

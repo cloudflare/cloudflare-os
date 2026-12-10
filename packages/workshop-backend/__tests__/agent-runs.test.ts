@@ -111,10 +111,40 @@ describe("agent runs", () => {
     expect(await client.listChats({ spawnerId: other })).toEqual([]);
     expect(await client.listAgentSpawners()).toEqual([
       { id: triage, config: { displayName: "Triage", modelId: null },
-        bindings: [{ gadgetId: 100, name: "AGENT" }, { gadgetId: 101, name: "HELPER" }] },
+        bindings: [{ gadgetId: 100, name: "AGENT" }, { gadgetId: 101, name: "HELPER" }],
+        env: [] },
       { id: other, config: { displayName: "Other", modelId: null },
-        bindings: [{ gadgetId: 100, name: "HELPER_TOO" }] },
+        bindings: [{ gadgetId: 100, name: "HELPER_TOO" }],
+        env: [] },
     ]);
+    let notifiedGadgets: number[] = [];
+    using _sub = await impl.subscribeToWorkpieces({
+      dup() { return this; },
+      onRpcBroken() {},
+      async entry(summary: { id: number }) { notifiedGadgets.push(summary.id); },
+      async removed() {},
+      async ready() {},
+      [Symbol.dispose]() {},
+    }, true);
+    notifiedGadgets.length = 0;
+
+    await client.updateAgentSpawner(triage, {
+      displayName: "Triage v2",
+      modelId: null,
+      env: { GADGET: 100 },
+    });
+    // Live workpiece subscribers (e.g. WorkspaceAgents) hear about each bound gadget so they
+    // re-read listAgentSpawners() immediately.
+    expect(notifiedGadgets).toEqual([100, 101]);
+    // Past runs stay attached to the same spawnerId, and listAgentSpawners reflects the updated
+    // config and env.
+    expect((await client.listChats({ spawnerId: triage })).map(({ id }) => id)).toEqual([run.id]);
+    expect((await client.listAgentSpawners()).find(s => s.id === triage)).toEqual({
+      id: triage,
+      config: { displayName: "Triage v2", modelId: null },
+      bindings: [{ gadgetId: 100, name: "AGENT" }, { gadgetId: 101, name: "HELPER" }],
+      env: [{ name: "GADGET", target: 100, targetTitle: "G100" }],
+    });
     let bindings = await (await client.getGadget(100)).listBindings();
     expect(bindings.map(({ name, kind }) => [name, kind]))
         .toEqual([["AGENT", "agentSpawner"], ["HELPER_TOO", "agentSpawner"]]);

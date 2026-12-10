@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { agentKeyOf, attentionWords } from '@/automations/agents'
 import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
 import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
 import { AGENT_ADDABLE, type AddableService } from '@/connections/connectionChoices'
+import { ConnectResource } from '@/connections/SetUpConnection'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
@@ -17,7 +18,7 @@ import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
-import { boundConnections, InvalidBindingName } from './GadgetSettings'
+import { boundConnections, InvalidBindingName, type ServiceBindingEditInfo } from './GadgetSettings'
 import { templateUpdateStatus } from './templateUpdate'
 import { UpdateFromTemplate } from './UpdateFromTemplate'
 import { useBindableModels } from './useBindableModels'
@@ -109,6 +110,10 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'App settings') : undefined)
   // Why the last thing asked for was not done.
   const [problem, setProblem] = useState<string>()
+  // The service connection currently being edited, kept while closing so the dialog doesn't blank.
+  const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
+  // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
+  const serviceEditSeq = useRef(0)
   // What its agents want of the user, as the workspace's Agents tab says it, by spawner: an agent
   // is found by any of its spawners' ids.
   const { state: agentsState } = useWorkspaceAgents(workspaceId)
@@ -135,6 +140,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
     <>
       <GadgetSettingsView
         state={state.status === 'ready' ? { status: 'ready' } : state}
+        gadgetId={workpieceId}
         title={title}
         icon={gadget?.output?.icon}
         description={blueprint?.description}
@@ -174,9 +180,28 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         }}
         models={models ?? {}}
         // Said in the dialog, which stays open under why. Over a lost connection nothing is tried.
-        onChangeModel={async (name, modelId) => {
+        onChangeModel={async (name, modelId, expectedTarget) => {
           if (connection?.blocked()) return false
-          await settings.changeModel(name, modelId)
+          await settings.changeModel(name, modelId, expectedTarget)
+        }}
+        onEditService={(binding) => {
+          const seq = ++serviceEditSeq.current
+          setProblem(undefined)
+          if (connection?.blocked()) return
+          settings.readServiceEditInfo(binding.name).then(
+            (info) => {
+              if (seq === serviceEditSeq.current) setServiceEdit({ open: true, info })
+            },
+            (error: unknown) => {
+              if (seq === serviceEditSeq.current) {
+                setProblem(`Couldn’t edit ${binding.resourceTitle || binding.name}: ${messageOf(error)}`)
+              }
+            },
+          )
+        }}
+        onUpdateAgent={async (spawnerId, setup) => {
+          if (connection?.blocked()) return false
+          await settings.updateAgent(spawnerId, setup)
         }}
         onDelete={() => attempt('delete the gadget', async () => {
           await settings.remove()
@@ -197,6 +222,33 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         ] : undefined}
       />
       {exports.dialogs}
+      {serviceEdit.info && (
+        <ConnectResource
+          key={`${serviceEdit.info.binding.name}:${serviceEdit.info.binding.target}`}
+          open={serviceEdit.open}
+          onOpenChange={(open) => {
+            if (!open) serviceEditSeq.current++
+            setServiceEdit((current) => ({ ...current, open }))
+          }}
+          vendorId={serviceEdit.info.vendorId}
+          name={services.get(serviceEdit.info.vendorId)?.name ?? serviceEdit.info.vendorId}
+          logoUrl={services.get(serviceEdit.info.vendorId)?.logoUrl}
+          resourceTypeId={serviceEdit.info.resourceTypeId}
+          resourceUrlPattern={serviceEdit.info.typeUrlPattern}
+          resourceUrl={serviceEdit.info.resourceUrl}
+          initialAccountId={serviceEdit.info.accountId}
+          lockResourceType
+          title={`Edit ${services.get(serviceEdit.info.vendorId)?.name ?? serviceEdit.info.vendorId}`}
+          accept={{ label: 'Save changes', pending: 'Saving…' }}
+          notice={serviceEdit.info.hookCount > 0
+            ? `This connection has ${serviceEdit.info.hookCount === 1 ? '1 hook' : `${serviceEdit.info.hookCount} hooks`} on this gadget. Editing this binding won’t update or remove existing hooks.`
+            : undefined}
+          onConnect={async (accountId, resourceUrl) => {
+            const info = serviceEdit.info!
+            await settings.rebindService(info.binding.name, info.binding.target, accountId, resourceUrl)
+          }}
+        />
+      )}
       {gadget && creating !== undefined && (
         <CreateTemplate gadget={{ workspaceId, workpieceId, title: title ?? '' }} open={creating} onOpenChange={setCreating} onReleased={templateChanged} />
       )}

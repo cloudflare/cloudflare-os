@@ -672,8 +672,9 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async chatStartSession(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
+      rejection?: string,
   ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue());
+    this.#queues.set(queueId, new TestApprovalQueue(rejection));
     this.#chat(facetName, id, props);
   }
 
@@ -772,6 +773,23 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
   ): ReturnType<GoogleChatGatekeeperImpl["revertAction"]> {
     return this.#chat(facetName, id, props).revertAction(actionId);
+  }
+
+  /** The facet's storage keys under a prefix, to see what it still holds. */
+  async chatStorageKeys(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string,
+  ): Promise<string[]> {
+    return (this.#chat(facetName, id, props) as unknown as TestChat).testStorageKeys(prefix);
+  }
+
+  /**
+   * Date every attached file the facet keeps, and every send it has not seen the approval queue
+   * take, this much earlier, as if that much time had passed.
+   */
+  async chatAgeAttachments(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
+  ): Promise<void> {
+    await (this.#chat(facetName, id, props) as unknown as TestChat).testAgeAttachments(ms);
   }
 
   failNextObservation(queueId: string, title: string): void {
@@ -1690,6 +1708,8 @@ type TestChat = GoogleChatGatekeeperImpl & {
   runChatTestOperation(queue: unknown, operation: string, args: unknown[]): Promise<unknown>;
   testDeliver(params: ChatHookParams, callback: unknown, queue: unknown, message: ChatMessageRaw): Promise<void>;
   testRestoreThrough(hooks: string, facet: ChatFacet): void;
+  testStorageKeys(prefix: string): string[];
+  testAgeAttachments(ms: number): void;
 };
 
 const testChatPrototype = GoogleChatGatekeeperImpl.prototype as TestChat;
@@ -1708,6 +1728,19 @@ testChatPrototype.testRestoreThrough = function(hooks, facet) {
   const exports = ctx.exports as unknown as TestExports;
   ctx.restore = async (params: ChatHookParams) => Object.assign(
     exports.TestHookDelivery({ props: { hooks, facet, params } }), { [Symbol.dispose]() {} });
+};
+
+testChatPrototype.testStorageKeys = function(prefix) {
+  const { ctx } = this as unknown as { ctx: DurableObjectState };
+  return [...ctx.storage.kv.list({ prefix })].map(([key]) => key);
+};
+
+testChatPrototype.testAgeAttachments = function(ms) {
+  const { ctx } = this as unknown as { ctx: DurableObjectState };
+  for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
+    if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
+  }
+  for (const [key, at] of ctx.storage.kv.list<number>({ prefix: "chat:unsubmitted:" })) ctx.storage.kv.put(key, at - ms);
 };
 
 testChatPrototype.runChatTestOperation = async function(

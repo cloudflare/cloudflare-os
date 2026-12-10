@@ -5,6 +5,7 @@ import {
 import { BindingRow } from '@/blocks/BindingRow'
 import { DeveloperIds, type DeveloperId } from '@/blocks/DeveloperIds'
 import type { MadeTemplate, TemplateChanges } from '@/blocks/CreateTemplateDialog'
+import { EditAgentDialog, type AgentEditSetup } from '@/blocks/EditAgentDialog'
 import { ExportItems, type ExportItemsProps } from '@/blocks/ExportItems'
 import { Button, ConfirmMenu, DropdownMenu, EditableTitle, EmptyState, HeaderBubble, ListGroup, PageLayout, type SaveOutcome, SettingRow, SettingsCard, Tabs } from '@gadgets/ui'
 import type { TemplateEdits } from '@/blocks/EditTemplateDialog'
@@ -17,7 +18,7 @@ import { PaneStatus, type PaneStatusProps } from '@/blocks/PaneStatus'
 import { WorkspaceCrumb } from '@/blocks/WorkspaceCrumb'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
-import { bindingNameProblem, freeBindingName, groupBindings, MODEL_BINDING_NAMES, type GadgetBinding, type Listed } from './GadgetSettings'
+import { agentEnvProblem, bindingNameProblem, buildAgentEnvRows, freeBindingName, groupBindings, MODEL_BINDING_NAMES, type GadgetBinding, type Listed } from './GadgetSettings'
 import type { BindingService } from './useGadgetSettings'
 
 /** What a gadget's settings page shows beneath its name. */
@@ -46,6 +47,8 @@ export type GadgetSettingsState =
 
 export type GadgetSettingsViewProps = {
   state: GadgetSettingsState
+  /** The gadget's workpiece ID, used to offer this gadget as a candidate in agent env editing. */
+  gadgetId?: number
   /** Its title, or what it was called where it was opened from until its own arrives. */
   title?: string
   /** What it is drawn as, from what it was made as. */
@@ -122,7 +125,11 @@ export type GadgetSettingsViewProps = {
    */
   models?: { models?: readonly ModelChoice[]; initial?: string }
   /** Has a model binding reach another of the user's models, rejecting with why it could not; `false` where it was not tried. */
-  onChangeModel: (name: string, modelId: string) => Promise<boolean | void>
+  onChangeModel: (name: string, modelId: string, expectedTarget?: number) => Promise<boolean | void>
+  /** Opens the service configurator to repoint a service binding. */
+  onEditService?: (binding: GadgetBinding) => void
+  /** Updates an agent spawner in place, rejecting with why it could not; `false` where it was not tried. */
+  onUpdateAgent?: (spawnerId: number, setup: AgentEditSetup) => Promise<boolean | void>
   /** Deletes it, for everyone it is shared with, asked for twice. */
   onDelete: () => void
   /** Back to the gadget itself. */
@@ -151,12 +158,14 @@ export type GadgetSettingsViewProps = {
  * gets here: anyone it was shared with to use is told that its settings are not theirs.
  */
 export const GadgetSettingsView = ({
-  state, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
+  state, gadgetId, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
 }: GadgetSettingsViewProps) => {
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
   // What the model dialog was opened for, kept as it closes so that it does not change meanwhile.
-  const [modelDialog, setModelDialog] = useState<{ open: boolean; changing?: string; initial?: string }>({ open: false })
+  const [modelDialog, setModelDialog] = useState<{ open: boolean; changing?: string; target?: number; initial?: string; kind?: ModelChoice['kind'] }>({ open: false })
+  // What the agent editor was opened for, kept as it closes so its fields don't blank mid-close.
+  const [agentDialog, setAgentDialog] = useState<{ open: boolean; binding?: GadgetBinding }>({ open: false })
 
   const header = (
     <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
@@ -201,6 +210,13 @@ export const GadgetSettingsView = ({
   const taken = listed.map(({ name }) => name)
   // A model by the name the user knows it by now, else as it was called when it was given.
   const modelName = (binding: GadgetBinding) => models?.models?.find(({ id }) => id === binding.modelId)?.name
+  const editHandler = (binding: GadgetBinding) => {
+    if (binding.chatId !== undefined) return undefined
+    if (binding.kind === 'model') return () => setModelDialog({ open: true, changing: binding.name, target: binding.target, initial: binding.modelId, kind: binding.modelKind })
+    if (binding.kind === 'service' && !binding.ambient && binding.vendorId !== undefined && onEditService) return () => onEditService(binding)
+    if (binding.kind === 'agent' && binding.agentConfig && onUpdateAgent) return () => setAgentDialog({ open: true, binding })
+    return undefined
+  }
   const row = (binding: GadgetBinding) => (
     <BindingRow
       key={binding.name}
@@ -219,9 +235,12 @@ export const GadgetSettingsView = ({
       onOpen={binding.kind === 'agent' && binding.chatId === undefined && onOpenAgent ? () => onOpenAgent(binding.target) : undefined}
       href={binding.kind === 'agent' && binding.chatId === undefined ? agentHref?.(binding.target) : undefined}
       attention={binding.kind === 'agent' ? agentAttention?.(binding.target) : undefined}
-      onChangeModel={binding.kind === 'model' && binding.chatId === undefined ? () => setModelDialog({ open: true, changing: binding.name, initial: binding.modelId }) : undefined}
+      onEdit={editHandler(binding)}
     />
   )
+  const agentModels = models?.models?.filter(({ kind }) => kind === 'language')
+  const editingAgent = agentDialog.binding
+  const editingAgentConfig = editingAgent?.agentConfig
 
   return framed(
     <>
@@ -394,10 +413,30 @@ export const GadgetSettingsView = ({
         models={models?.models}
         initialModel={modelDialog.initial}
         changing={modelDialog.changing}
+        changingKind={modelDialog.kind}
         suggestName={(kind) => freeBindingName(MODEL_BINDING_NAMES[kind], taken)}
         nameProblem={(name) => bindingNameProblem(name, taken)}
-        onSubmit={({ modelId }) => onChangeModel(modelDialog.changing!, modelId)}
+        onSubmit={({ modelId }) => onChangeModel(modelDialog.changing!, modelId, modelDialog.target)}
       />
+      {editingAgent && editingAgentConfig && onUpdateAgent && (
+        <EditAgentDialog
+          key={editingAgent.target}
+          open={agentDialog.open}
+          onOpenChange={(open) => setAgentDialog((current) => ({ ...current, open }))}
+          initialName={editingAgentConfig.displayName}
+          initialModelId={editingAgentConfig.modelId}
+          initialModelName={editingAgent.model}
+          models={agentModels}
+          initialEnv={buildAgentEnvRows(
+            gadgetId !== undefined ? { id: gadgetId, title: title || 'Gadget' } : undefined,
+            listed,
+            editingAgent.target,
+            editingAgentConfig.env,
+          )}
+          validateEnv={agentEnvProblem}
+          onSave={(setup) => onUpdateAgent(editingAgent.target, setup)}
+        />
+      )}
     </>,
   )
 }
