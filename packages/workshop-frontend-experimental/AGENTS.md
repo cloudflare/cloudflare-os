@@ -1006,7 +1006,8 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 - Gateway models: main's Models tab, a line saying so outside AI Gateway mode. Each change is
   made and the settings read again, one at a time; what else is done to a provider or a model
   (Test, Settings…, moving it, Remove…) is in its more menu, so a row stays one line on a phone.
-- Access: sign-ups and finding people by name.
+- Access: sign-ups, finding people by name, and whether a gadget may be shared to view only
+  (`setSnapshotSharingEnabled`), which the share dialog follows from the server's config.
 - Audit: what admins did this week, the log a page at a time under a filter menu (`ListToolbar`'s
   kind), which lasts for the visit as the address names only the part, and how far an admin may
   inspect and how long records are kept. A backend older than the log says so

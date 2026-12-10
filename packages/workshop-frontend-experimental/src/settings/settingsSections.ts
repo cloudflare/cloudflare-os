@@ -66,7 +66,7 @@ export const ADMIN_GROUP: SectionGroup = {
     { id: 'admin-services', label: 'Services', summary: 'Which services and resources are offered', icon: ConnectIcon },
     { id: 'admin-formats', label: 'Formats', summary: 'The kinds of thing offered to be made', icon: FileTextIcon },
     { id: 'admin-models', label: 'Gateway models', summary: 'Models and providers through AI Gateway', icon: Brain03Icon },
-    { id: 'admin-access', label: 'Access', summary: 'Sign-ups and finding people', icon: UserAdd01Icon },
+    { id: 'admin-access', label: 'Access', summary: 'Sign-ups, finding people and view-only sharing', icon: UserAdd01Icon },
     { id: 'admin-audit', label: 'Audit', summary: 'What admins have done, and may do', icon: SearchList01Icon },
     { id: 'admin-updates', label: 'Updates', summary: 'New releases of this deployment', icon: RefreshCwIcon },
   ],
