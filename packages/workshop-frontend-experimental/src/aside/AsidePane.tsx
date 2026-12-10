@@ -25,6 +25,7 @@ import { CreateTemplate } from '@/library/CreateTemplate'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { formatActivity } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
@@ -249,6 +250,10 @@ export const AsidePane = (props: AsidePaneProps) => {
     <>
       {/* One or the other, never both: the gadget is hidden, not gone, while its code is shown, so it keeps running. */}
       <div className={cn('min-h-0 flex-1 flex-col', viewingCode ? 'hidden' : 'flex')}>
+        {/* On its own page there is no chat beside it to say how full its workspace is. */}
+        {props.placement === 'page' && listed?.storageBytes !== undefined && (
+          <div className="flex shrink-0 justify-center px-4 pt-4"><WorkspaceStorageNotice storageBytes={listed.storageBytes} className="max-w-full" /></div>
+        )}
         <GadgetView
           key={item.key}
           title={title}

@@ -139,6 +139,7 @@ function Home() {
       initialText={draft}
       draftKey={newChatDraftKey(user.id)}
       startIn={startIn}
+      storageBytes={startable.find(({ id }) => id === startIn)?.storageBytes}
       listCommands={listCommands}
       ensureWorkspace={ensureWorkspace}
       start={(text, files, modelId, command, formats, connections, focus) =>

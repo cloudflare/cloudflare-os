@@ -26,6 +26,7 @@ import { useChatCommands } from './useChatCommands'
 import { useLinkConnections } from './useLinkConnections'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { useViewing } from './useViewing'
 import { messageFocusOf, offersUpToNow } from './viewing'
 import type { Attachable } from './uploadAttachments'
@@ -97,6 +98,11 @@ export type NewChatPaneProps = {
   /** What the composer starts with written in it, to be changed before it is sent. */
   initialText?: string
   /**
+   * How much the workspace it starts in stores, once that says (`WorkspaceMetadata.storageBytes`):
+   * said over the composer, and what its files are asked room for as they are added.
+   */
+  storageBytes?: number
+  /**
    * Where the draft is kept on this device as it is written (`prefs/keptDrafts`), which the
    * composer opens with unless it is given something to start with (`initialText`).
    */
@@ -111,7 +117,7 @@ export type NewChatPaneProps = {
  * is made for it as its composer is first pointed at or written in, so that its commands are
  * read by the time they are looked for, and never for a page that is only seen.
  */
-export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, initialText, draftKey }: NewChatPaneProps) => {
+export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
   const model = useDefaultModel()
   // What the viewer is looking at in a gadget beside the page, which the first message can say
   // where it starts in that gadget's workspace.
@@ -176,7 +182,8 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   // A link in the first message is a connection as in any other, the workspace made for the first of them.
   const links = useLinkConnections(startIn, composer, added, ensureWorkspace)
   // Its files go up as they are added, into the workspace it starts in, made for the first of them.
-  const uploads = useDraftUploads(startIn, ensureWorkspace)
+  const uploads = useDraftUploads(startIn, ensureWorkspace, storageBytes)
+  const storage = <WorkspaceStorageNotice storageBytes={storageBytes} className="mb-2" />
   const linkForm = links?.form && <ConnectResource {...links.form} />
   // A failure leaves the commands unread; sending still makes the workspace as it goes.
   const onCommandsWanted = () => {
@@ -225,7 +232,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   if (greeting !== undefined && !pending) {
     return (
       <StartLayout header={header}>
-        <ChatStart ref={composer} greeting={greeting} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
+        <ChatStart ref={composer} greeting={greeting} notice={storage} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
         {startIn !== undefined && <AddConnection workspaceId={startIn} open={adding.open} start={adding.start} onOpenChange={changeAdding} to="this chat" onAdded={onAdded} />}
         {linkForm}
       </StartLayout>
@@ -236,7 +243,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
     // The message being sent has its format in it, so the composer under it starts with none,
     // and with nothing in view, which that message says.
     // Its links are the greeting's composer's, where that is what was sent from.
-    <ChatLayout header={sendingHeader} composer={<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={uploads?.composer} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} />}>
+    <ChatLayout header={sendingHeader} composer={<>{storage}<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={uploads?.composer} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} /></>}>
       {/* In the conversation's own list, so it is where the conversation this becomes will be. */}
       <MessageList messages={[]}>
         {pending && <UserMessage {...shownOf(pending)} />}

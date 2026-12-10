@@ -483,8 +483,10 @@ A workspace says how much it stores only once it is filling up (`WorkspaceMetada
 and only to whoever has it open, so that comes with what the open workspace says of itself
 (`LiveWorkspace`), laid over its row in the list. What to say of it is
 `workspaces/workspaceStorage.ts`' (plain and tested): how full it is and what it refuses from
-there (`storageNotice`), on one line over a chat's composer and under the title of the
-workspace's page (`WorkspaceStorageNotice`, drawn by `StorageNotice`): a meter, what it has come
+there (`storageNotice`), on one line wherever its workspace is what is on the page: over a
+chat's composer, over the home page's once a workspace is chosen there, under the title of the
+workspace's page, under an agent's name on its page, and over a gadget on its own page, which
+has no chat beside it to say so (`WorkspaceStorageNotice`, drawn by `StorageNotice`): a meter, what it has come
 to and how much is used, opening to what no longer works there and the way on, which is another
 workspace, as nothing frees storage yet. A file there is no room for is not uploaded only to be
 refused: a chat's uploads (`useDraftUploads`, given what the workspace last said it stores) ask
