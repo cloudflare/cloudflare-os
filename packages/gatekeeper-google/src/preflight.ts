@@ -130,10 +130,10 @@ export async function checkGoogleGroupPreflight(
       let member = await api.isDirectMember(groupName, email);
       return [email, member ? { status: "allowed" } : { status: "denied", reason: "Not a direct member of this Google Group." }];
     } catch (err) {
-      if (err instanceof CloudIdentityApiError && err.status === 403) {
+      if (err instanceof CloudIdentityApiError && (err.status === 403 || err.status === 404)) {
         return [email, { status: "unknown", reason: "Group membership list is not visible to the owner." }];
       }
-      return [email, { status: "unknown" }];
+      throw err;
     }
   }));
   return Object.fromEntries(entries);

@@ -14337,11 +14337,16 @@ class OverseerImpl implements AgentHooks {
       return { connections: [] };
     }
 
-    let vendors = await this.#listGatekeeperVendorsCached().catch(() => []);
+    let vendors = await this.#listGatekeeperVendorsCached().catch((err) => {
+      this.logger.warn("preflight failed to list gatekeeper vendors; falling back to unverifiable", {
+        event: "sharing.preflight.vendors_failed", error: err,
+      });
+      return [];
+    });
     let resourcesByVendor = new Map(vendors.map(v => [v.id, v.supportedResources]));
 
     let connections = await Promise.all(scope.gatekeepers.map(async (gk): Promise<PreflightConnectionReport> => {
-      let vendorId = observerVendorId(gk) ?? "unknown";
+      let vendorId = connectionVendorId(gk) ?? "unknown";
       let resourceType = gk.creationSpec?.type === "gatekeeper"
         ? gk.creationSpec.resourceTypeId : undefined;
       let title = observerBindingTitle(gk);

@@ -2907,7 +2907,9 @@ export class GoogleDriveGatekeeperImpl
       try {
         let parsed = parseFileSubresource(sub);
         if (parsed.fileId) fileIds.add(parsed.fileId);
-      } catch {}
+      } catch {
+        // Skip non-file subresource tokens (e.g. legacy "global").
+      }
     }
     let ids = Array.from(fileIds).slice(0, 20);
     if (ids.length === 0) {
