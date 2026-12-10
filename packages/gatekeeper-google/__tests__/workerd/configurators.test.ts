@@ -580,7 +580,9 @@ describe("Google resource configurators", () => {
 
   it("opens a calendar typed in by its ID, even one not on the account's list", async () => {
     let getToken = vi.fn(async () => token("access-token"));
-    let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
+    let roles: Record<string, string> = {
+      "reader@example.com": "reader", "busy@example.com": "freeBusyReader", "none@example.com": "none",
+    };
     let requests: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
       let url = new URL(input instanceof Request ? input.url : input);
@@ -606,6 +608,7 @@ describe("Google resource configurators", () => {
     // Free/busy alone, or no access at all, offers nothing to connect, and says why.
     await expect(ui.listCalendars("busy@example.com")).rejects.toThrow("You can only see when this person is busy");
     await expect(ui.listCalendars("nobody@example.com")).rejects.toThrow("No calendar you can read at that address");
+    await expect(ui.listCalendars("none@example.com")).rejects.toThrow("No calendar you can read at that address");
     // Though not over what the list matched.
     await expect(ui.listCalendars("eam@example.com")).resolves.toEqual([team]);
     // A failed lookup keeps what the list matched, and fails the search only when that is nothing.
