@@ -49,9 +49,16 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
   const key = gadget && `${workspaceId}/${gadgetId}`
   // Where the page shown last said the user is, while that stands.
   const reported = useRef<string>(undefined)
+  // The connection whose pages were last listened to.
+  const heard = useRef<GadgetConnection>(undefined)
 
   useEffect(() => {
     if (!connection || !address || key === undefined) return
+    // The same gadget through another connection, as it is in another chat, is another version
+    // of it: what the last one's page said is at the spot is not what this one has there, and a
+    // page that never reports would leave it to be sent. The anchor stays, which this one is sent to.
+    if (heard.current !== undefined && heard.current !== connection) paneFocus.reset()
+    heard.current = connection
     connection.keepFocus({
       latestAnchor: () => address.latestAnchor() ?? leftAt.get(key),
       onReport: (focus) => {
