@@ -22,6 +22,11 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const retried: string[] = []
   const listeners: OwnBlueprintsSubscriber[] = []
   let reads = 0
+  // What the workspace lists as made from its gadgets, one that stopped part-way included once there is one.
+  const listed: { id: string; title: string; description: string; version: number; codeVersionDate: Date; gadgetId?: number; dirty?: boolean; unpublishedChanges?: { code: true } }[] =
+    [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }]
+  // Set to have a release stop part-way.
+  const stops = { releases: false }
   const api = {
     listFeaturedBlueprints: async () => {
       reads++
@@ -46,8 +51,11 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     openWorkspace: (workspaceId: string) => ({
       getGadget: (workpieceId: number) => ({
         createBlueprint: async (title?: string, description?: string, screenshot?: unknown) => {
-          // One whose making stops part-way, as one whose picture could not be written does.
+          // One whose making stops part-way, as one whose picture could not be written does: the
+          // workspace has it by then. And one that is refused before anything is made.
+          if (title === 'Stops') listed.push({ id: 'tpl-stopped', title, description: '', version: 1, codeVersionDate: new Date(0), gadgetId: workpieceId, dirty: true })
           if (title === 'Stops') throw new Error('Stopped part-way.')
+          if (title === 'Refused') throw new Error('Not now.')
           created.push([title, description])
           pictures.push(screenshot)
           calls.push('create')
@@ -65,10 +73,10 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
         },
         [Symbol.dispose]: () => disposed.push(`gadget ${workpieceId}`),
       }),
-      listBlueprints: async () => [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }],
+      listBlueprints: async () => [...listed],
       updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string; screenshot?: unknown }) => {
         // A change that stops part-way, as one whose picture could not be written does.
-        if (options.title === 'Stops') throw new Error('Stopped part-way.')
+        if (options.title === 'Stops' || (stops.releases && options.updateCode)) throw new Error('Stopped part-way.')
         updated.push([id, options])
         calls.push('update')
       },
@@ -81,7 +89,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, created, pictures, calls, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, stops, created, pictures, calls, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -271,18 +279,42 @@ describe('TemplateStore creating', () => {
     expect(updated).toHaveLength(1)
   })
 
-  it('sends the picture a template was being made with after its making is sent again, by the gadget it is of', async () => {
+  it('sends the picture a template was being made with after its making is sent again, to the one that stopped', async () => {
     const { api, updated } = fakeApi()
     const store = new TemplateStore()
     store.connect(api, 'ada')
     const picture = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
-    // Its id is not known here when its making stops: the workspace lists it, and its gadget says which it is.
+    // Its id is not given when its making stops: the workspace lists it as stopped, of this gadget.
     await expect(store.create(COUNTER, { title: 'Stops', screenshot: picture })).rejects.toThrow('Stopped part-way.')
-    // Another gadget's is not this one's picture.
-    await store.retry('ws', 'tpl-2', 8)
+    // Another template's last change is not what the picture was on its way with.
+    await store.retry('ws', 'tpl-1')
     expect(updated).toEqual([])
-    await store.retry('ws', 'tpl-1', COUNTER.workpieceId)
-    expect(updated).toEqual([['tpl-1', { screenshot: picture }]])
+    await store.retry('ws', 'tpl-stopped')
+    expect(updated).toEqual([['tpl-stopped', { screenshot: picture }]])
+  })
+
+  it('sends no picture after a change it was no part of', async () => {
+    const { api, updated, stops } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const first = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1]) }
+    const second = { mimeType: 'image/jpeg' as const, content: new Uint8Array([2]) }
+    // Refused before anything was made: there is no template for its picture to wait for.
+    await expect(store.create(COUNTER, { title: 'Refused', screenshot: first })).rejects.toThrow('Not now.')
+    // Made with another picture, then a release of its code stops, which is what is sent again.
+    const id = await store.create(COUNTER, { screenshot: second })
+    stops.releases = true
+    await expect(store.release('ws', id, { code: true })).rejects.toThrow('Stopped part-way.')
+    await store.retry('ws', id)
+    expect(updated).toEqual([])
+
+    // Nor one that waited for an earlier change, once a later one has stopped in its place.
+    stops.releases = false
+    await expect(store.update('ws', id, { title: 'Stops', description: '', screenshot: first })).rejects.toThrow('Stopped part-way.')
+    stops.releases = true
+    await expect(store.release('ws', id, { code: true })).rejects.toThrow('Stopped part-way.')
+    await store.retry('ws', id)
+    expect(updated).toEqual([])
   })
 
   it('keeps no note of a connection that is bound to something else than its writer saw', async () => {

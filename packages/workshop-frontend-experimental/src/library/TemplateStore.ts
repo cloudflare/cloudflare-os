@@ -6,8 +6,7 @@ import { inTemplates, staleNote, templateConnectionsOf, type TemplateAnnotations
 import { templatesOf, type Template } from './templates'
 
 // Where a picture waits for its template's change to be sent again (`TemplateStore.retry`).
-const templateKey = (workspaceId: string, templateId: string) => `${workspaceId}/template/${templateId}`
-const gadgetKey = (workspaceId: string, gadgetId: number) => `${workspaceId}/gadget/${gadgetId}`
+const pictureKey = (workspaceId: string, templateId: string) => `${workspaceId}/${templateId}`
 
 /** The templates, as far as they have been read. */
 export type TemplatesState =
@@ -202,8 +201,13 @@ export class TemplateStore {
         const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined, screenshot)
         return id
       } catch (error) {
-        // It may have been made part-way, under an id that is not known here: its picture waits by the gadget it is of.
-        if (screenshot !== undefined) this.#pictures.set(gadgetKey(app.workspaceId, app.workpieceId), screenshot)
+        // It may have been made part-way, under an id that only the workspace knows: the one of
+        // this gadget that it lists as stopped is what the picture then waits for. With none,
+        // nothing was made, and the picture is the next attempt's to give.
+        if (screenshot !== undefined) {
+          const stopped = (await overseer.listBlueprints().catch(() => [])).filter(({ gadgetId, dirty }) => dirty && gadgetId === app.workpieceId)
+          if (stopped.length === 1) this.#pictures.set(pictureKey(app.workspaceId, stopped[0].id), screenshot)
+        }
         throw error
       }
     } finally {
@@ -256,6 +260,8 @@ export class TemplateStore {
    * which it may be among. The user's own hear of it from their account.
    */
   release = async (workspaceId: string, templateId: string, changes: BlueprintUnpublishedChanges): Promise<void> => {
+    // A picture that waited for an earlier change is not this one's to send, should this stop too.
+    this.#pictures.delete(pictureKey(workspaceId, templateId))
     const overseer = this.#connected().openWorkspace(workspaceId)
     try {
       await overseer.updateBlueprint(templateId, changes.code ? { updateCode: true } : { updateBindings: true })
@@ -268,22 +274,21 @@ export class TemplateStore {
   /**
    * Sends a template's last change again where it stopped part-way (`Overseer.retryBlueprintPublish()`,
    * for one the workspace lists as `dirty`): what was being released then, not what its gadget
-   * has changed since. A picture that was on its way with the change is not among what the
-   * workspace sends again, so it is sent after, where this still has it (by the template, or by
-   * `gadgetId` for one whose making stopped). Then reads the featured and the saved again, as a
-   * release does.
+   * has changed since. A picture that was on its way with that change is not among what the
+   * workspace sends again, so it is sent after, where this still has it: the picture of the
+   * template's last change that stopped, and of no other. Then reads the featured and the saved
+   * again, as a release does.
    */
-  retry = async (workspaceId: string, templateId: string, gadgetId?: number): Promise<void> => {
+  retry = async (workspaceId: string, templateId: string): Promise<void> => {
     const overseer = this.#connected().openWorkspace(workspaceId)
     try {
       await overseer.retryBlueprintPublish(templateId)
       // The workspace sends the change again without its picture, which it does not keep: the
       // one that was on its way with the change is sent after it, where it is still had here.
-      const keys = [templateKey(workspaceId, templateId), ...(gadgetId === undefined ? [] : [gadgetKey(workspaceId, gadgetId)])]
-      const waiting = keys.find((key) => this.#pictures.has(key))
-      if (waiting !== undefined) {
-        const screenshot = this.#pictures.get(waiting)
-        for (const key of keys) this.#pictures.delete(key)
+      const key = pictureKey(workspaceId, templateId)
+      if (this.#pictures.has(key)) {
+        const screenshot = this.#pictures.get(key)
+        this.#pictures.delete(key)
         try {
           await overseer.updateBlueprint(templateId, { screenshot })
         } catch (error) {
@@ -320,12 +325,13 @@ export class TemplateStore {
           gadget[Symbol.dispose]()
         }
       }
+      // Whatever picture waited for an earlier change is not this one's.
+      this.#pictures.delete(pictureKey(workspaceId, templateId))
       try {
         await overseer.updateBlueprint(templateId, { title, description, ...(screenshot !== undefined ? { screenshot } : {}), ...(noted ? { updateBindings: true } : {}) })
-        this.#pictures.delete(templateKey(workspaceId, templateId))
       } catch (error) {
         // The change may be sent again (`retry`), which the picture is no part of unless it is kept here.
-        if (screenshot !== undefined) this.#pictures.set(templateKey(workspaceId, templateId), screenshot)
+        if (screenshot !== undefined) this.#pictures.set(pictureKey(workspaceId, templateId), screenshot)
         throw error
       }
     } finally {
@@ -340,6 +346,7 @@ export class TemplateStore {
    * was made from it stays.
    */
   remove = async (workspaceId: string, templateId: string): Promise<void> => {
+    this.#pictures.delete(pictureKey(workspaceId, templateId))
     const overseer = this.#connected().openWorkspace(workspaceId)
     try {
       await overseer.deleteBlueprint(templateId)
@@ -371,8 +378,9 @@ export class TemplateStore {
     await this.reload()
   }
 
-  // Pictures whose template change stopped part-way, by the template or by the gadget one was
-  // being made from: the workspace keeps the change to send again, but not its picture.
+  // The picture of each template's last change, where that stopped part-way and had one: the
+  // workspace keeps the change to send again, but not its picture. Any later change to the
+  // template takes its place or does away with it, so that none is sent after a change it was no part of.
   #pictures = new Map<string, BlueprintScreenshotUpload | null>()
 
   // Keeps what a template is to say of its gadget's connections, each only where its name is
