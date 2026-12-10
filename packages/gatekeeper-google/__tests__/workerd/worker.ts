@@ -167,8 +167,8 @@ class TestApprovalQueue extends RpcTarget {
   #failTitle?: string;
   /** What holdsAction() answers, or "fail" to have it throw. */
   #holds: boolean | "fail" = false;
-  #pausedHolds?: PromiseWithResolvers<void>;
-  #releaseHolds?: PromiseWithResolvers<void>;
+  /** A pause of holdsAction(): whether it is still to be reached, its signal, and its release. */
+  #holdsPause?: { armed: boolean; reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> };
   #activeObservers = new Set<string>();
   /** How often a stub of this queue, with every copy made of it, has been let go. */
   #disposals = 0;
@@ -298,27 +298,28 @@ class TestApprovalQueue extends RpcTarget {
 
   /** Have the next holdsAction() wait, once it is reached, until releaseHoldsAction(). */
   pauseHoldsAction(): void {
-    this.#pausedHolds = Promise.withResolvers();
-    this.#releaseHolds = Promise.withResolvers();
+    if (this.#holdsPause) throw new Error("A holdsAction() is already configured to pause.");
+    this.#holdsPause = { armed: true, reached: Promise.withResolvers(), release: Promise.withResolvers() };
   }
 
+  /** Resolves once the paused holdsAction() is reached, whether before or after this is called. */
   waitForPausedHoldsAction(): Promise<void> {
-    if (!this.#pausedHolds) throw new Error("No holdsAction() is configured to pause.");
-    return this.#pausedHolds.promise;
+    if (!this.#holdsPause) throw new Error("No holdsAction() is configured to pause.");
+    return this.#holdsPause.reached.promise;
   }
 
   releaseHoldsAction(): void {
-    if (!this.#releaseHolds) throw new Error("No holdsAction() is configured to pause.");
-    this.#releaseHolds.resolve();
-    this.#releaseHolds = undefined;
+    if (!this.#holdsPause) throw new Error("No holdsAction() is configured to pause.");
+    this.#holdsPause.release.resolve();
+    this.#holdsPause = undefined;
   }
 
   async holdsAction(): Promise<boolean> {
-    const paused = this.#pausedHolds;
-    if (paused && this.#releaseHolds) {
-      this.#pausedHolds = undefined;
-      paused.resolve();
-      await this.#releaseHolds.promise;
+    const pause = this.#holdsPause;
+    if (pause?.armed) {
+      pause.armed = false;
+      pause.reached.resolve();
+      await pause.release.promise;
     }
     if (this.#holds === "fail") throw new Error("The test queue could not answer.");
     return this.#holds;

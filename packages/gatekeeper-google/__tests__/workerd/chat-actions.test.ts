@@ -2941,6 +2941,25 @@ describe("Submitting Google Chat actions", () => {
     expect(backend.state.edits).toEqual([]);
   });
 
+  it("fails an approved edit read from a denied edit before it reads Google", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    await chat.rejectAction(2);
+    // Approved before any session settles it, it is shown from then until the apply fails.
+    const reads = backend.state.gets.length;
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    expect(backend.state.gets).toHaveLength(reads);
+    await chat.answerHoldsAction(true);
+    expect(await history(chat)).toEqual(["Working"]);
+  });
+
   it("asks no restart for denying a send no session was shown", async () => {
     const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
     using space = await chat.session();

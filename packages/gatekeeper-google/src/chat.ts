@@ -2221,6 +2221,13 @@ export class GoogleChatGatekeeperImpl
   async #applyApproved(actionId: number, queued: ChatAction): Promise<void> {
     const store = this.#store;
     const action = store.resolved(queued);
+    // The journal shows an action from the moment it is approved, so an edit read from an edit since
+    // denied fails before this apply waits on anything; one read from an edit still queued waits.
+    // Its message's own queued send, denied, is refused as a message never created, as before.
+    if (action.type === "updateMessage" && action.readFrom !== undefined &&
+        action.readFrom !== pendingMessageActionId(action.messageName) && !store.writeStands(action.readFrom)) {
+      throw new ActionApplyError(EDIT_SOURCE_DENIED);
+    }
     await this.#exclusively(actionId, async () => {
       const revert = await this.#perform(store, actionId, action, await this.#getSelf());
       store.setRevert(actionId, revert);
