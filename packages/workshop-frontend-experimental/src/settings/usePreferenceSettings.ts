@@ -3,13 +3,14 @@ import {
   AiMagicIcon, Brain03Icon, CodeIcon, ComputerIcon, Moon02Icon, PaintBoardIcon, PanelLeftIcon, Sun03Icon,
 } from '@/components/icons'
 import { useDevMode } from '@/hooks/useDevMode'
-import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
+import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import { type MotionLevel, useMotionLevel } from '@gadgets/ui'
 import { readTheme, writeTheme, type Theme } from '@/prefs/appearance'
 import { writeDevMode } from '@/prefs/devMode'
 import { readLayoutPrefs, writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { writeMotionLevel } from '@/prefs/motion'
-import { MOTION_OPTIONS, THEME_OPTIONS } from './preferenceOptions'
+import type { ThinkingDisplay } from '@/prefs/thinkingDisplay'
+import { MOTION_OPTIONS, THEME_OPTIONS, THINKING_OPTIONS } from './preferenceOptions'
 import type { ChoiceSetting, ToggleSetting } from './settingDefinition'
 
 /** The Preferences settings that are kept on this device, each in force as it is set. */
@@ -18,7 +19,7 @@ export const usePreferenceSettings = () => {
   const [, changed] = useReducer((count: number) => count + 1, 0)
   const motion = useMotionLevel()
   const devMode = useDevMode()
-  const [liveWorkOpen, writeLiveWorkOpen] = useLiveWorkOpen()
+  const [thinkingDisplay, writeThinkingDisplay] = useThinkingDisplay()
   const theme = readTheme()
   const opensNewOutputs = readLayoutPrefs().opensNewOutputs !== false
 
@@ -63,17 +64,19 @@ export const usePreferenceSettings = () => {
       changed()
     },
   }
-  // Where a chat's thinking starts out open (`prefs/liveWork`). Opening or closing it in a chat is that chat's
-  // alone, and changes nothing here.
-  const alwaysShowThinking: ToggleSetting = {
-    kind: 'toggle',
+  // How a chat's thinking is shown (`prefs/thinkingDisplay`), as the composer's model menu sets it too.
+  // Opening or closing it in a chat is that chat's alone, and changes nothing here.
+  const thinking: ChoiceSetting<ThinkingDisplay> = {
+    kind: 'choice',
     section: 'preferences',
-    title: 'Always show thinking',
-    description: 'Show what the assistant is doing while it works, and how each reply came about, without having to open it. Saved in this browser.',
-    keywords: ['thinking', 'reasoning', 'steps', 'work', 'tools', 'history', 'trace', 'expand'],
+    title: 'Thinking',
+    description: 'The steps the assistant takes while it works, and above each reply: hidden until you open them, each one collapsed to a line, or each one expanded. Saved in this browser.',
+    keywords: ['reasoning', 'steps', 'work', 'tools', 'history', 'trace', 'show', 'always'],
     icon: Brain03Icon,
-    checked: liveWorkOpen,
-    set: writeLiveWorkOpen,
+    value: thinkingDisplay,
+    options: THINKING_OPTIONS,
+    placeholder: 'Collapsed',
+    set: writeThinkingDisplay,
   }
   const developerMode: ToggleSetting = {
     kind: 'toggle',
@@ -85,5 +88,5 @@ export const usePreferenceSettings = () => {
     checked: devMode,
     set: writeDevMode,
   }
-  return { theme: themeSetting, motion: motionSetting, autoOpenOutputs, alwaysShowThinking, developerMode }
+  return { theme: themeSetting, motion: motionSetting, autoOpenOutputs, thinking, developerMode }
 }

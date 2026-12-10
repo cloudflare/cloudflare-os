@@ -1,20 +1,22 @@
-import { DashboardCircleIcon, DiscoverCircleIcon, HistoryIcon, Layout01Icon, PlusSignIcon } from '@/components/icons'
+import { LibrariesIcon, DiscoverCircleIcon, PlusSignIcon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { LibraryCard } from '@/blocks/LibraryCard'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
 import { LibraryRow } from '@/blocks/LibraryRow'
-import { Button, DropdownMenu, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
+import { appPinSource } from '@/blocks/pinDrag'
+import type { SidebarPinning } from '@/blocks/SidebarPinning'
+import { Button, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
-import { FormatIcon } from '@/components/FormatIcon'
+import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
-import { needingYou, recentOutputs } from './libraryRecent'
+import { needingYou } from './libraryRecent'
 import { withStar, withStarOrder } from './libraryStars'
+import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
 
-/** The tab of what needs the user and what they opened last, and the tab of everything. The others are a type's id each. */
-export const RECENT_TAB = 'recent'
+/** The tab of everything. The others are a type's id each. */
 export const ALL_TAB = 'all'
 
 const TYPE = 'type:'
@@ -33,8 +35,6 @@ export type LibraryViewProps = {
   /** The keys of the starred outputs, in their order. */
   stars: string[]
   onStarsChange: (stars: string[]) => void
-  /** The keys of the outputs the user opened last, latest first, which the Recent tab lists. */
-  opened: readonly string[]
   onOpenOutput: (output: OutputSummary) => void
   /** An output's page, for its row to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputSummary) => string
@@ -57,20 +57,21 @@ export type LibraryViewProps = {
   actionsOf?: (output: OutputSummary) => LibraryMoreActions | undefined
   /** How many things an output asks that wait on the user, which its row and card say. */
   waitingOf?: (output: OutputSummary) => number
+  /** Whether an output is pinned to the sidebar, which its row and card mark, and the way to pin or unpin it there from its menu. */
+  sidebarOf?: (output: OutputSummary) => SidebarPinning
   /** Why the last thing asked for from a more menu was not done. */
   problem?: string
 }
 
 /**
- * The Library page: everything the user's workspaces have made, a tab each for what is recent, for
- * all of it, and for each type something has been made as, under the controls a list has. Recent
- * is what waits on the user, then what they opened last. Every other tab has what waits on the
- * user first too, then the starred, which they can drag into an order of their own on All, then
- * the rest. Its header ends in the way to the templates and the way to start something new.
+ * The Library page: everything the user's workspaces have made, a tab each for all of it and for
+ * each type something has been made as, under the controls a list has. Each has the starred
+ * first, which they can drag into an order of their own on All, then what else waits on the user,
+ * then the rest in the order chosen, the latest active first until another is. Its header ends in the way to the templates and the way to start something new.
  */
 export const LibraryView = ({
-  tab, onTabChange, library, list, formats, stars, onStarsChange, opened, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
-  actionsOf, waitingOf, problem,
+  tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
+  actionsOf, waitingOf, sidebarOf, problem,
 }: LibraryViewProps) => {
   const narrow = useNarrowScreen()
   const all = library.status === 'ready' ? library.outputs : []
@@ -84,40 +85,32 @@ export const LibraryView = ({
   const typeTabs = filter.options
     .filter(({ facet, id }) => facet === 'type' && made.has(id.slice(TYPE.length)))
     .map(({ id, label }) => ({ value: id.slice(TYPE.length), label }))
-  const tabs = [{ value: RECENT_TAB, label: 'Recent' }, { value: ALL_TAB, label: 'All' }, ...(typeTabs.length > 1 ? typeTabs : [])]
+  const tabs = [{ value: ALL_TAB, label: 'All' }, ...(typeTabs.length > 1 ? typeTabs : [])]
   const current = tabs.some(({ value }) => value === tab) ? tab : ALL_TAB
-  const onRecent = current === RECENT_TAB
 
   // What the tab has, then what the search and the filters leave of it.
-  const recent = onRecent ? recentOutputs(all, opened, waitingCount) : undefined
-  const inTab = recent
-    ? [...recent.needsYou, ...recent.opened]
-    : current === ALL_TAB ? all : all.filter((output) => typeOf(output) === current)
+  const inTab = current === ALL_TAB ? all : all.filter((output) => typeOf(output) === current)
   const shown = list.narrow(inTab)
-  const shownKeys = new Set(shown.map(outputKey))
   const timeOf = (output: OutputSummary) => formatActivity(list.order.at(output))
   const entriesOf = (outputs: readonly OutputSummary[]) => outputs.map((output) => ({ value: output, time: timeOf(output) }))
-  // What waits on the user comes first wherever it is, then on Recent what they opened last, and
-  // on every other tab the starred, in their order, then the rest in the order chosen.
-  const needsYou = recent ? recent.needsYou.filter((output) => shownKeys.has(outputKey(output))) : needingYou(shown, waitingCount)
+  // The starred come first, in their order, waiting or not, then what else waits on the user, then
+  // the rest in the order chosen.
+  const starredShown = stars.flatMap((key) => shown.find((output) => outputKey(output) === key) ?? [])
+  const unstarred = shown.filter((output) => !starredKeys.has(outputKey(output)))
+  const needsYou = needingYou(unstarred, waitingCount)
   const waitingKeys = new Set(needsYou.map(outputKey))
-  const notWaiting = shown.filter((output) => !waitingKeys.has(outputKey(output)))
-  const starredShown = recent ? [] : stars.flatMap((key) => notWaiting.find((output) => outputKey(output) === key) ?? [])
+  const rest = unstarred.filter((output) => !waitingKeys.has(outputKey(output)))
   const groups = [
+    ...(starredShown.length > 0 ? [{ key: 'starred', label: 'Starred', entries: entriesOf(starredShown) }] : []),
     ...(needsYou.length > 0 ? [{ key: 'waiting', label: 'Needs you', entries: entriesOf(needsYou) }] : []),
-    ...(recent
-      ? notWaiting.length > 0 ? [{ key: 'opened', label: 'Opened lately', entries: entriesOf(notWaiting) }] : []
-      : [
-          ...(starredShown.length > 0 ? [{ key: 'starred', label: 'Starred', entries: entriesOf(starredShown) }] : []),
-          ...list.arrange(notWaiting.filter((output) => !starredKeys.has(outputKey(output)))).map(({ key, label, entries }) => ({
-            key: `${list.order.id}:${key}`,
-            label,
-            entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
-          })),
-        ]),
+    ...list.arrange(rest).map(({ key, label, entries }) => ({
+      key: `${list.order.id}:${key}`,
+      label,
+      entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
+    })),
   ]
   // Only with all of the starred there, on All: putting some of them in order would lose the
-  // others' places, as it would with one of them up among what needs the user.
+  // others' places.
   const reorderStarred = list.narrowed || current !== ALL_TAB || starredShown.length < stars.filter((key) => all.some((output) => outputKey(output) === key)).length
     ? undefined
     : (order: string[]) => onStarsChange(withStarOrder(stars, order))
@@ -132,6 +125,8 @@ export const LibraryView = ({
     onSelect: () => onOpenOutput(output),
     more: actionsOf?.(output),
     waiting: waitingOf?.(output),
+    sidebar: sidebarOf?.(output),
+    pin: appPinSource({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon }),
   })
 
   // Each type has a tab, so the menu has the other filters, Starred among them.
@@ -151,30 +146,13 @@ export const LibraryView = ({
       }}
       at={narrow ? 'bottom' : 'top'}
       inline={!narrow}
+      // Searched as soon as the page is there, but on a narrow screen, where that would bring up the keyboard.
+      searchAutoFocus={!narrow}
     />
   )
 
-  const newItems = (
-    <>
-      {formats.map((format) => (
-        <DropdownMenu.Item key={format.id} label={format.noun} onSelect={() => onNew(format)}>
-          <FormatIcon name={format.icon} className="shrink-0" />
-          {format.noun}
-        </DropdownMenu.Item>
-      ))}
-      <DropdownMenu.Separator />
-      <DropdownMenu.Item icon={Layout01Icon} onSelect={onExplore}>From a template…</DropdownMenu.Item>
-    </>
-  )
-  // Its icon alone on a narrow screen. With no formats to choose between, or until they are known,
-  // it starts a chat at once.
-  const startNew = formats.length > 0
-    ? narrow
-      ? <DropdownMenu icon={PlusSignIcon} aria-label="New" triggerVariant="primary" align="end" inPlace>{newItems}</DropdownMenu>
-      : <DropdownMenu label="New" caret triggerVariant="primary" align="end" inPlace>{newItems}</DropdownMenu>
-    : narrow
-      ? <Button variant="primary" icon={PlusSignIcon} aria-label="New" title="New" onClick={() => onNew()} />
-      : <Button variant="primary" onClick={() => onNew()}>New</Button>
+  const newItems = <NewOutputItems formats={formats} onNew={onNew} onExplore={onExplore} />
+  const startNew = <NewOutputMenu formats={formats} onNew={onNew} onExplore={onExplore} narrow={narrow} />
 
   const note = 'flex flex-wrap items-center justify-center gap-x-3 px-4 text-center text-base text-kumo-subtle'
   // With nothing made yet there is nothing to look through, so no tabs or controls: only what to do about it, in the middle.
@@ -188,7 +166,7 @@ export const LibraryView = ({
         <>
           <HeaderBubble>
             <h1 className="flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em]">
-              <DashboardCircleIcon aria-hidden="true" />
+              <LibrariesIcon aria-hidden="true" />
               Library
             </h1>
           </HeaderBubble>
@@ -209,7 +187,7 @@ export const LibraryView = ({
         <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 pt-2 pb-8">
           {problem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{problem}</p>}
           <EmptyState
-            icon={DashboardCircleIcon}
+            icon={LibrariesIcon}
             title="Nothing in your library yet"
             description="The apps, documents and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a template."
             actions={[
@@ -221,7 +199,7 @@ export const LibraryView = ({
           />
         </div>
       ) : (
-        <div className="mx-auto flex w-full max-w-3xl flex-col pt-2 pb-8">
+        <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-col pt-2 pb-8">
           <Tabs value={current} onValueChange={onTabChange} tabs={tabs} aria-label="Library" scrolls align="start" end={narrow ? undefined : toolbar} className="gap-4">
             {/* The one panel, whichever tab it is of: the list is the same one, of what the tab has. */}
             <Tabs.Panel value={current} className="flex flex-col gap-4">
@@ -237,9 +215,8 @@ export const LibraryView = ({
                 <EmptyState
                   size="section"
                   tinted
-                  icon={onRecent ? HistoryIcon : DashboardCircleIcon}
-                  title={onRecent ? 'Nothing recent' : 'Nothing here yet'}
-                  description={onRecent ? 'What needs you, and what you open, shows here, so you can find your way back to it.' : undefined}
+                  icon={LibrariesIcon}
+                  title="Nothing here yet"
                   actions={[{ label: 'Show all', onClick: () => onTabChange(ALL_TAB) }]}
                 />
               )}

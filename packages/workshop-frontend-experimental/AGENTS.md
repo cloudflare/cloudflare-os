@@ -64,8 +64,8 @@ enforces all of it (`vite.config.ts` at the repo root), by alias and by relative
 and layouts take plain typed props and callbacks.
 
 What the user last chose that should follow them (recent commands, what was last beside each page,
-the file each export save made, their Library stars and what they opened last, the order of their
-starred workspaces and each workspace's icon) is kept in their User DO, whose `UserPreferences` is
+the file each export save made, their Library stars, their starred
+workspaces, the apps pinned to the sidebar and the order of its tiles, and each workspace's icon) is kept in their User DO, whose `UserPreferences` is
 a map of strings the app owns: each field JSON under its own key, with the app's own bounds, read
 defensively (`prefs/preferenceFields.ts`). It is live through
 `rpc/UserPreferencesProvider.tsx` (the store is `prefs/UserPreferences.ts`, tested; the provider
@@ -233,12 +233,11 @@ step is done, as the server words it afresh then. A new row (not one there when 
 its height as it fades in (`row-enter`, which clears `min-height` too), its words there at once. A row that opens gains its caret by fading it in, and what it did
 shows in the words' column, with nothing in the marks' column beside it; what streams in has its
 room ease to it (`SmoothHeight`). The reply as it is drafted (the "Writing…" step) is not drawn as the message
-will be: quiet grey 13px text behind a rule at its side, with no bubble. What is watched as it happens is
-open: here every step with something to show is open until it is put away by hand, and so is the trace of a
-reply that arrived into them (below), which keeps what was put away, so that whoever follows the work, to steer
-it, reads all of it. A trace opened later, by the brain button or as Always show thinking has it, is looked
-back on, and its steps start as one line each, opened by hand (`WorkLog`'s `startOpen`; a step's key in the
-`DisclosureStore` is toggled from how it starts, `toggledSteps`). A new row opens to
+will be: quiet grey 13px text behind a rule at its side, with no bubble. Whether a step with
+something to show starts open, as it happens and in the trace above a reply alike, is the Thinking setting's
+(below): each open where it is Expanded, and one line each, opened by hand, where it is Collapsed (`WorkLog`'s
+`startOpen`; a step's key in the `DisclosureStore` is toggled from how it starts, `toggledSteps`). The trace
+of a reply that arrived into the steps (below) keeps what was opened or put away there. A new row opens to
 what it did only once it is there, as it does when clicked: after `row-enter` (a frame after it is drawn, with
 no motion), so that it never comes in as tall as all of it at once.
 
@@ -707,7 +706,7 @@ as waiting there: a chat stopped on a decision, or with an action waiting (`Work
 What is unread is the account's (`notifications/UnreadSummary.ts`, plain and tested, over
 `subscribeToUnreadState('summary')`): a workspace with anything unread has a dot (`UnreadDot`) in
 the sidebar and on the Workspaces page, which can be narrowed to them (Unread) and has Mark all
-read beside New, and each workspace's ⋯ marks it read. A chat's own count comes with its
+read beside New, and each workspace's more menu marks it read. A chat's own count comes with its
 notifications row (`ChatNotifications`), as a dot on its row, and its ⋯ marks it read or unread.
 Only for whoever may build in the workspace: `markChatRead()` and `viewChat()` are refused to
 someone who can only use it. While a chat is on screen `ChatSession.view()` holds `viewChat()`,
@@ -734,7 +733,7 @@ The user's workspaces come from their account as they change (`WorkspacesProvide
 `subscribeToWorkspaces()`, kept by `workspaces/WorkspacesFeed.ts`, plain and tested): renamed,
 starred, muted, removed, or their role changed, by them or by whoever owns a workspace shared with
 them. What the list does is shown at once and undone if the account refuses. Each workspace's icon
-and the order of the starred are the user's own, kept in their preferences and seen by no one
+and which are starred, in their order, are the user's own, kept in their preferences and seen by no one
 else. A workspace's sharing rules follow `subscribeToMetadata()` while it or one of its chats is
 open (`workspaces/LiveWorkspace.ts`, plain and tested), and the open workspace tells the list only
 what it doesn't keep: its data restrictions, who may invite, and its cost (`useLiveWorkspace`,
@@ -760,18 +759,27 @@ app is in their Library. Its address shows, in the page's place beside the sideb
 theirs (`SharedAppPane`), with the way to the app, or a menu of them, else the Library, reading
 nothing of the workspace.
 
-`/workspaces` (the sidebar's folder button) lists every workspace: the pinned ones first, then the
-rest by when they were last active, grouped as the chat settings page groups its files. A workspace
-is pinned, never starred (a pin, `StarButton`'s `pin`), as pinning is what puts it in the sidebar:
-the server's `pinned`. The pinned ones' order is the user's preferences' (`starredWorkspaces`,
-kept and read by `workspaces/starredOrder.ts`), which the sidebar follows too: one pinned that the
-order does not have comes first, so the latest pinned is first until they are dragged, or moved
-with Alt and an arrow key, and pinning one takes it out of the order. A reorder writes the whole
-order, which drops what is no longer pinned. The code still says `starred` for them (the filter's
-id, `orderStarred`); the words are Pin and Pinned.
+`/workspaces` (the sidebar's folder button) lists every workspace: the starred ones first, then the
+rest by when they were last active, grouped by when, as the Library's are (`groupByTime`). Starring
+one is the list's own, apart from pinning it to the sidebar, as an output's star is apart from its
+pin: the stars are the user's preferences' (`workspaceStars`, the latest starred first until they
+are dragged, or moved with Alt and an arrow key; `workspaces/starredOrder.ts`), and whether one is
+pinned is the server's `pinned`. A star for a workspace that is not listed is kept after the rest.
+
+A row or card of a workspace, or of anything the library has (`WorkspaceRow`, `WorkspaceCard`,
+`LibraryRow`, `LibraryCard`, `FileListItem` in a workspace's Library tab), has no button for
+its more menu: it opens where it is right-clicked, or pressed and held on a touch screen
+(`ContextMenu`, with `WorkspaceMoreItems` or `LibraryMoreItems`, the items `WorkspaceMoreMenu`
+and `LibraryMoreMenu` put behind a button elsewhere), and not while its title is being renamed
+from it. Both menus are laid out alike: Open, Open in new tab, Copy link and Pin to sidebar (or
+Unpin), whose mark (`SidebarPinMark`, a small pin) is on the row or card while it is pinned
+(`SidebarPinning`); then what is for whoever may (for a workspace New chat, Rename, Invite user…
+where `shareStanding` lets them, and Workspace settings); a workspace's then Mark as read and
+Mute; and after a line Delete. Pinned from a menu, it comes first among the tiles
+(`leavePinOrder`, `useSidebarPinning` for an output).
 
 Over the list are its controls (see Lists, below): `workspaces/workspaceList.ts` says how it can be
-ordered (last active, date created, name), narrowed (starred, whose it is) and
+ordered (last active, date created, name), narrowed (starred, unread, whose it is) and
 searched. The starred stay first in every order, and are only reordered while nothing narrows
 them, as putting some of them in order would lose the others' places. Its New button starts a chat
 on the home page, which is what makes a workspace. A workspace shared with the viewer whose chats
@@ -804,21 +812,19 @@ workspace, each a menu of its own) and searched.
 It has a tab each (`?tab=`, kept in place in the history, at the start of the line, with the
 list's controls at its end (`Tabs`' `end`, `ListToolbar`'s `inline`, whose search is a button
 until it is opened into the room between), and scrolled along it where it is too short for both;
-on a narrow screen the controls are under the list): Recent, All, and one for each type something
-has been made as, once there is more than one. Recent is what waits on the user (the "N waiting"
-its row and card say), under Needs you, most waiting first, then what they opened last (the
-user's `opened` in the outputs feed, recorded through it where `AsidePane` shows a gadget,
-whichever page it is opened from; `library/libraryRecent.ts`, plain and tested), the twelve latest.
-It starts at Recent for whoever has opened anything, and at All otherwise. Every tab is the same list under the
+on a narrow screen the controls are under the list): All, which it starts at, and one for each
+type something has been made as, once there is more than one. Every tab is the same list under the
 same controls, of what the tab has, so the types are tabs rather than filters, and the filter menu
-has the rest, Starred among them. On every tab but Recent, what waits on the user comes first, then
-the starred, in their order, which is dragged on All while nothing narrows them and none of them
-waits, then the rest in the order chosen. `LibraryPane` reads what the page shows and
+has the rest, Starred among them. On every tab the starred come first, in their order, waiting or
+not, which is dragged on All while nothing narrows them, then what else waits on the user (the "N
+waiting" its row and card say), under Needs you, most waiting first (`library/libraryRecent.ts`'s
+`needingYou`), then the rest in the order chosen, the latest active first until another is. There
+is no tab of what is recent apart from that. `LibraryPane` reads what the page shows and
 `LibraryView` draws it from plain props, which is what the gallery renders over fake outputs.
 
-Each row and card has a more menu (`LibraryMoreMenu`), slid out beside its star as a workspace's
-row has one, and left out on a narrow screen, where the output's own page has the same: Open, Open
-in new tab and Copy link, then for whoever builds in its workspace (`library/libraryEdits.ts`'s
+Each row and card has a more menu (`LibraryMoreItems`), opened by right-clicking it as a
+workspace's is (see The Workspaces page): Open, Open in new tab, Copy link and Pin to sidebar,
+then for whoever builds in its workspace (`library/libraryEdits.ts`'s
 `mayChange`, plain and tested: the workspace list's role where it is listed, else the role the
 library kept, which a shared one must say) Rename, typed where the title is (`EditableTitle`'s
 `autoFocus`), Invite user… (`ShareWorkspaceDialog` for the gadget, as the pane's), App settings,
@@ -886,7 +892,8 @@ no button of their own: a template is used from its page. Each ends in who it is
 picture, or the organization's mark) and the services it needs connected as a stack of their
 logos (`TemplateByline`, `ServiceStack`).
 
-A template's own page (`/library/templates/<id>`, `TemplatePageView`) is laid out as a store's
+A template's own page (`/library/templates/<id>`, `TemplatePageView`), its header a back arrow to the
+templates (the one the templates' page has back to the Library, staying put) and its title, is laid out as a store's
 page for an app: what it makes on a tile beside its title, Use template and its star, what there
 is to know at a glance (`FactStrip`), a picture of what it makes (`TemplatePreview`, sketched by
 kind from Kumo's tokens until its creator gives a screenshot), what it is for, the services it
@@ -933,11 +940,10 @@ offered.
 
 The library (everything the user's workspaces have made) comes from one live subscription,
 `OutputsFeedProvider` (`subscribeToOutputs()`, kept by `library/OutputsFeed.ts`, plain and tested);
-read it with `useLibrary()`, and never call `listOutputs()` from the app. Stars, their order and
-what was opened last are the user's own, kept in their preferences (`starredOutputs`,
-`openedOutputs`), with the rules in `library/libraryStars.ts` (`keepStars`) and
-`library/libraryRecent.ts` (`recordOpened`, from the aside): shown at once, and given way to if
-refused, as any preference is. A star for an output that is not listed is kept: it may only not
+read it with `useLibrary()`, and never call `listOutputs()` from the app. Stars and their order
+are the user's own, kept in their preferences (`starredOutputs`), with the rules in
+`library/libraryStars.ts` (`keepStars`): shown at once, and given way to if refused, as any
+preference is. A star for an output that is not listed is kept: it may only not
 have been read yet, as while the index catches up; past the bound the last star goes.
 
 Its New button is a menu of the formats that can be started by asking for one (not those whose
@@ -1271,16 +1277,29 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 Inspecting a workspace or a user's account (`inspectWorkspace`, `inspectUser`) has no page, as
 main has none. The gallery draws every part over a fake capability (`gallery/adminPreview.ts`).
 
-### Always show thinking
+### Thinking
 
-Preferences' Always show thinking, under Chat (`prefs/liveWork.ts`, kept on this device and read by
-`useLiveWorkOpen`; defined once in `usePreferenceSettings`, so ⌘K flips it too), is where a chat's steps start
-out while the assistant works. Opening or closing them in a chat (the status, the mascot or the heading) is
-that chat's alone for as long as it is open (`ChatPane`), and never changes the setting, which would open how
-every reply came about with it; the setting changed since wins. On, the steps are shown while the assistant works, and how a reply came about is
-open above each reply, without the brain button: a reply's trace is open when it is on and has not been
-put away, or off and has been opened (`ChatItemView`).
-Developer mode turns it on once, when it is switched on (`writeDevMode`).
+Preferences' Thinking, under Chat (`prefs/thinkingDisplay.ts`, kept on this device and read by
+`useThinkingDisplay`; defined once in `usePreferenceSettings`, so ⌘K sets it too, and set as well from
+the composer's model menu, below), is how a chat shows what the assistant is doing: Hidden, Collapsed or
+Expanded. What was kept as on or off before is read as Expanded or Collapsed. Collapsed or Expanded,
+the steps are shown while the assistant works, and how a reply came about is shown above each reply:
+Collapsed, each step ("Thought", a tool it ran) is one line to open, and Expanded, each is open. Putting
+them away in a chat (the status, the mascot or the heading while it works, a reply's brain button after)
+is that chat's or that reply's alone (`ChatPane`, `ChatItemView`), and never changes the setting; the
+setting changed since wins for what is happening. Hidden, there is only the status while it works, and a
+reply's words, until the status or the reply's brain button is clicked, which open them as Collapsed has
+them.
+Developer mode sets it to Expanded once, when it is switched on (`writeDevMode`).
+
+### The composer's model menu
+
+Every composer, a new chat's and a chat's, has before its send button the model that answers, with a
+brain before its name (`ComposerModelPicker`), once the user's models are read. It opens a menu of two
+submenus: Model, the models to choose from (a field narrows them once there are nine or more), and
+Thinking, its three options. Choosing a model is choosing it in the settings (`setPreferred`, which tells
+`useDefaultModel`), so it is the model for every chat from the next message; choosing how thinking is
+shown is the Thinking setting.
 
 ### Developer mode
 
@@ -1304,7 +1323,7 @@ a Cost order, and a message's details say how long a reply took (`AssistantItem.
 the message before it), its more menu copies the message's ID and raw JSON, and the chat's, the
 workspace's and the gadget's settings pages list their IDs (`DeveloperIds`), each copied by pressing it. Per-message tokens and cost are not on the
 wire (the server keeps the step's usage only in the chat's totals), so they are not shown. Turning it
-on also turns on Always show thinking (`prefs/liveWork.ts`), which a chat's own click puts away for that
+on also sets Thinking to Expanded (`prefs/thinkingDisplay.ts`), which a chat's own click puts away for that
 chat alone, as it is for anyone.
 
 ## Skills
@@ -1525,29 +1544,56 @@ and the gallery has each block in each state (`AgentsPreview`, over `exampleAgen
 
 ## The sidebar
 
-The sidebar is flat: the pinned workspaces, as tiles in an area of their own over the rest
+The sidebar is flat: the pinned workspaces and apps, as tiles in an area of their own over the rest
 (`PinnedWorkspaces`: each its icon over its title, up to three to a line, four where it is 20rem wide (a container query), 2px between lines, with
 the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`),
 then the viewer's recent chats
-across workspaces (`SidebarChatItem`: the workspace's icon, which alone says which it is in, the
-chat's title, and its latest message; no time). A row marks its activity alone: dots hopping at the
-icon's corner while its agent works (`TypingDots`, which a workspace's chat list has on its
-pictures too), and the unread dot, which a muted chat leaves out. In the rail's card, which has no
+across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
+the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots
+hopping while its agent works (`TypingDots`, which a workspace's chat list has on its pictures
+too), or else the unread dot, which a muted chat leaves out; and its title is medium while it is
+unread, easing to regular along the variable font's weight as it is read. A chat is pinned to the
+top of the list by swiping its row leftward, as a notification is on a phone, or from its menu
+(Pin chat, apart from Pin workspace), and unpinned the same way: the row follows the pointer, mouse
+or finger, uncovering a pill whose pin fades in once it fits and is filled, on a darker pill, past
+the point where letting go does it (`useSwipeAction`, its rules in `swipeGesture.ts`, plain and
+tested), and springs back either way. A press that moves any other way is the pin drag's (below).
+The pinned are the user's preferences' `pinnedChats` (`workspaces/pinnedChats.ts`), each its key
+and its title as pinned, the latest pinned first, listed first whatever is held and however long
+ago they were active (`recentChatsOf`), each with a pin at its end; one the account's snapshot
+leaves out, as one long left, is drawn from its pin. A ghost (below) is pinned and its workspace
+pinned as any row is, and once pinned it is listed with the pinned rather than as a ghost. Pinning
+puts back a chat taken out of the sidebar, and hiding one unpins it. In the rail's card, which has no
 icons, a working chat's second line is "Typing…", shimmering, and the unread dot ends the row.
 A ghost (below) whose conversation is still being read says "Loading…" on its second line,
 shimmering; a listed chat's line comes with it. What waits on the
 viewer is not said on it. With nothing pinned
-and no recent chats, it lists the latest workspaces as rows, as it did before. A row is dragged
-with a mouse onto the tiles to pin its workspace, and a tile within them to move it or out of them
-to unpin it (`usePinDrag`, one drag for both): a copy of the icon lifts off and floats to the
-pointer, jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when
-let go of, back to where it came from on Escape or elsewhere, or fades once unpinned. Meanwhile
-the area is tinted, its height springs to what it holds (from nothing while none is pinned, when
-it says Pin workspace), and the tiles make way for the place it would take (`CardGridMotion`,
-which also moves them with Alt and an arrow key, and drags nothing itself here). A chat of a workspace pinned already can still be picked up, but the area does not open
-for it and it only goes back. A finger does not
-drag: a long press is the menu. The order is the preferences' `starredWorkspaces`
-(`workspaces/starredOrder.ts`), which the Workspaces page follows too. Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
+and no recent chats, it lists the latest workspaces as rows, as it did before.
+
+What is pinned is dragged there with a mouse from wherever it is in the app, one drag for all of
+it (`PinDragProvider`, in `_app` around the sidebar and the pages): a workspace by a row of it or
+of one of its chats in the sidebar, its row or card on the Workspaces page, or its crumb in a
+page's header; an app, or anything else the library has, by its row or card in the Library, its
+row in a workspace's Library tab, its card in a chat, or the title's bubble of the side pane or of
+its own page. Each is a `PinTrigger` given `workspacePinSource` or `appPinSource`, with its icon
+marked `data-pin-icon`; give the next one the same. A row or card that is dragged to reorder its
+group (`data-reorderable`, as the starred are) is left to that. A tile is dragged within the tiles
+to move it, or out of them to unpin it. A copy of the icon lifts off and floats to the pointer,
+jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when let go
+of over the tiles (`usePinZone`), back to where it came from on Escape or elsewhere, or fades
+once unpinned. Meanwhile the area is tinted, its height springs to what it holds (from nothing
+while none is pinned, when it says Pin workspace or Pin app), and the tiles make way for the place
+it would take (`CardGridMotion`, which also moves them with Alt and an arrow key, and drags
+nothing itself here). What is pinned already can still be picked up, but the area does not open
+for it and it only goes back. A finger does not drag: a long press is the menu. Workspaces and apps
+are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
+(`workspaces/pinOrder.ts`), what it does not have coming first, as what is pinned from a more
+menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
+title and icon to draw its tile by until the library has it, and one the library no longer has is
+not shown. An app's tile opens its own page, and its menu has Open in new tab and Unpin from
+sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
+
+Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
 latest first, so a new message puts its chat at the top, from the past week, thirty at most. All
 of it comes from the account, opening no workspace: its tracked chats, each with its head
@@ -1563,7 +1609,8 @@ A chat open that is not among them (older than a week, hidden, or not the viewer
 first while it is open, faintly until something is said in it (`useGhostChats`, its line from the
 open chat's own session, `ghostChat.ts`; `SidebarChat.ghost`). Left with nothing said in it,
 it goes; left with something said, it stays first, as it is drawn then, until the recent chats,
-which follow the account live, have it. Gone to again from there, it is still drawn whole. Its menu has nothing to mute it by or hide.
+which follow the account live, have it. Gone to again from there, it is still drawn whole. Its menu has nothing to mute it by or hide, but
+pins it as any chat's does.
 
 The rows keep their order while the list is pointed at, focused from the keyboard or has a menu
 open, what is new coming at the end (`heldOrder`), and take the real order once left, sliding to
@@ -1575,7 +1622,7 @@ muting the chat (until unmuted) or the workspace (for a while, or until it is tu
 tab, New chat here, Mark all as read, Unpin and Mute workspace, a menu of the same lengths, which is Unmute workspace while it is muted. A hidden chat is kept out on this device
 (`prefs/sidebarHidden.ts`) until it waits on the viewer again after more happened in it, or something is said in it while it is open (`useGhostChats`), and goes at once, with nothing left
 in its place. A row keeps its hover while its menu is open (`data-menu-open`). On the rail each workspace is its icon, the pinned first and
-apart, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with
+apart, among the pinned apps in the tiles' order, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with
 chats opens a small card of them beside it (`HoverCard`), each going to its chat, and one with none
 has a tooltip at once. A card opens as soon as its icon is pointed at, only one at a time,
 and with one open, the next takes its place with no animation. While one is open the dividers' pills (`ResizeHandle`) do not come out, as the card is over the gap.
@@ -1586,8 +1633,8 @@ A gadget's page (`/app/<id>`, the side pane as the page) shows it as it is kept,
 everyone sees: a chat's changes are only beside that chat (`keptVersion`). It leads to a chat
 with it, as using it with the agent (a slides gadget whose agent builds the deck with you) and
 carrying on building it both happen in a chat. For whoever builds in its workspace (not
-`role === 'use'`), its header ends in Chat (`GadgetChatMenu`), the one labelled control, and its one
-primary button, last of all after the full-screen button, however the page was come to. It opens
+`role === 'use'`), its header ends with Chat (`GadgetChatMenu`), its one primary button, an icon
+alone, at its far end, however the page was come to. It opens
 to the chat the page was opened from, first, as the way back (`?chat=`, which More's Open app
 beside a chat names: back in the history when it was the step before, else to that chat with it
 beside it), then New chat (`/?workspace=<id>&open=`, greeted "what should we do with Slides?"
@@ -1596,7 +1643,9 @@ on in (`aside/itemChats.ts`, tested, over `useWorkspaceChats`), those that last 
 (`lastShown`, kept in the user's preferences so it follows them to another browser) first and
 saying so, agents' runs left out. Opening one remembers it
 there. With no chats and none to go back to, Chat starts a new one at once. It is left out in full
-screen; on a phone it is its icon alone and the crumb gives way to the back arrow. The backend does not record
+screen; on a phone the back arrow starts the header, and the crumb gives way to that.
+Beside a page whose room it took (see Beside the page), the header has no Chat, and starts with a
+button back to that page instead. The backend does not record
 which chat made a gadget, so nothing claims to know it. The design record is
 `plans/gadget-to-chat.md`; the gallery has it as "SidePane as a gadget's page".
 
@@ -1629,16 +1678,14 @@ gallery has it as "GadgetAsk". The design record, with what the backend can't sa
 
 ## A gadget's settings
 
-A gadget's header, beside a chat or as its own page, starts with a switch for whoever may build in
-its workspace between what it looks like and its code (`IconSwitch`: a preview icon and a code icon,
-and a thumb that slides under the one that is on). It is first, ahead of the workspace's crumb, so
-that it stays where it is whatever follows, and apart from what can be done with the gadget. On a
-phone it is not in the header but in more, as Show the code or Show the app, first in it.
+For whoever may build in a gadget's workspace, the way between what it looks like and its code is
+in more, first in it, wherever the gadget is shown: Show the code, or Show the app once its code is
+shown. It is never a control of the header's own, which starts with Chat where no chat is in sight.
 Switching to the code shows it in the gadget's place in the pane (`GadgetCodeView`), at once and
 with nothing of the gadget showing, which is hidden rather than gone, so that it keeps running. The
-title says nothing of it: the switch is the one place that shows which is on. The code opened again
-is at the file it was left at. The pull tab only has the header to do with. The menu is, beside the
-page, the way to its own page first (Open app, Open in Library for what else was made, Open on its
+title says nothing of it: more's first item is the one place that says which is on. The code opened again
+is at the file it was left at. The pull tab only has the header to do with. After that the menu is, beside the
+page, the way to its own page (Open app, Open in Library for what else was made, Open on its
 own for a file), then Reload and Export (a submenu of `ExportItems`, for whoever can use it, as in
 the settings), then after a separator, at its foot, App settings for whoever may build there (a
 file has Download in place of Export and the settings). That goes to its settings page
@@ -1817,7 +1864,8 @@ below.
 A workspace's page (`/workspace/<id>`) is laid out as a chat's settings page is: its icon and its
 title, renamed where it is (`EditableTitle`) by whoever may build in it, then tabs (`?tab=`, kept
 in place in the history): its chats, which it opens on (see A workspace's chats and history), what it has made (the library's, as beside a chat, opening
-beside the page), its agents (see Agents), what runs by itself, its members, the owner first until ordered by name, under a search and the Invite button, and its Settings, its activity log among them. The
+beside the page, with New at the end of its controls: the Library page's menu of formats, `NewOutputMenu`,
+starting the chat in this workspace, `/?workspace=<id>&format=<id>`, with no templates, which make a workspace of their own), its agents (see Agents), what runs by itself, its members, the owner first until ordered by name, under a search and the Invite button, and its Settings, its activity log among them. The
 chats and the library load what they list once chosen; who has access is read with the page, for
 its header, and its agents too, for what of theirs waits on the viewer.
 
@@ -1910,8 +1958,8 @@ confirm, first and again after an account was refused, with the real `ObserverAc
 app, and the template offered as it would be were the backend to say so.
 
 A workspace goes from the user's list from its page's Settings tab (`WorkspaceOptionsTab`), which
-also marks everything in it read, or from the More menu (`WorkspaceMoreMenu`) on its row or card on
-the Workspaces page, which have it beside the pin; the sidebar's menus (see The sidebar) do not remove one. Its owner deletes it (`deleteSelf`), with everything in it
+also marks everything in it read, or from the more menu (`WorkspaceMoreItems`) of its row or card
+on the Workspaces page; the sidebar's menus (see The sidebar) do not remove one. Its owner deletes it (`deleteSelf`), with everything in it
 and for everyone; someone it was shared with only removes it from their own list
 (`dismissSharedWorkspace`), keeping their access, so that opening it again brings it back. Which
 is offered is whose it is (`workspaces/workspaceRemoval.ts`, plain and tested: a workspace that
@@ -1950,40 +1998,53 @@ page out with). Several can be open, one of them shown; the rules for that are p
 open (`useAsideState`) and hands the ways to open it down (`useAside`). It stays open from one
 page to the next.
 
-The pane can be put away with things still open in it: by the arrow at the end of its header, or by
+The pane can be put away with things still open in it: by Hide in the size menu at the end of its header, or by
 dragging the gap far past the pane's narrowest, where the pane dims to say that letting go closes
 it. It goes at the width it has then, with what is in it keeping that width and sliding out under
-the edge, and opens again as wide as before it was dragged. The sidebar's Library button brings it
-back; with nothing open it shows the pane empty, with no surface and no bar, which there is nothing
-to make room for. Opening something shows the pane too. Closing the last thing open puts the pane
-away with it.
+the edge, and opens again as wide as before it was dragged. It is only ever opened on something:
+there is no empty pane to pick from. Opening something shows it (the library's picker, an app
+card, a row, a link, or the edge, below), and closing the last thing open puts the pane away with
+it.
 
 Dragged the other way, until the page is all but gone, the page dims to say that letting go expands
 the pane (`SplitLayout`'s `onExpandAside`, given where something is open beside a chat or a
-workspace's page), and so does a step wider than its widest from the keyboard. That is the only
-way there: it is a size, not a place, so the address stays the page's and the pane has the page's
+workspace's page), and so do a step wider than its widest from the keyboard and Expanded in the size menu. It is a
+size, not a place, so the address stays the page's and the pane has the page's
 version still, a chat's changes and all, with the page kept under it (`asideAlone`). Left behind
-with the page, as full screen is. Expanded, the arrow at the end of the header is Side by side,
-which puts the page back first, and only then Hide. It is as wide when it comes back beside the
-page as before it was dragged over.
+with the page, as full screen is. Side by side, in the size menu, puts the page back. With the page gone, the header
+starts with an icon button that puts it back (`ArrowRightFromLineIcon`), the same over a chat as
+over a workspace's page, labelled for the one it is over (`SidePane`'s `besideChat`: "Show the
+chat" or "Show the workspace"). It is not a Chat menu, as the page it took the room of may not be a
+chat. It is as wide when it comes back beside the page as before it was dragged over.
 
-A pane that was put away can also be had back from the page's far edge, empty or not. As it goes,
-the page stops a little short of the edge and the handle stays out there for a moment, to show
-where the pane went, then both slide away. A pointer that reaches the edge brings them out again:
-clicking the handle shows the pane, and so does pulling it out, which opens room as far as it is
-pulled. Only reaching the edge does it, not being near, because the page's scrollbar is there.
-Beside a chat it shows what was last shown there, or what was made last. Until the library has
-been read, it opens empty, then shows the first thing found, or that there is nothing.
+With the pane away, what the page's workspace has made is offered along the page's far edge, as a
+Mac's dock offers apps (`SplitLayout`'s `asideChoices`, drawn by `LibraryRail`), beside a chat, a
+new chat or a workspace's page alike: an icon each, all of them, latest first, as close together as
+the window's height needs, keeping some room spare for those that grow when there are many. A
+pointer near the edge (the last few pixels of the page, below the header and clear of the window's
+foot) moves the page in a little to show them in room of their own, as if they were under it. The
+icons magnify about their middles towards the pointer, pushing the others apart, the one under it
+staying under it, and no further than the room's ends (`layOut`); each has its name beside it over
+the page, as a tooltip, smaller and cut shorter in its middle with distance, as Finder cuts a name
+(`fitMiddle`, measured, and written into the bubble rather than rendered as the pointer moves),
+going, fading and tucking in towards its icon, before it would keep fewer than two characters
+either side of its ellipsis. Clicking one shows it. Once out it stays for a pointer anywhere by
+it, over the end of the page too, so that what moved in with the page, such as its scrollbar, is
+reached there. Tabbing to it brings it out too, the focused one magnified as if pointed at, with
+Up, Down, Home and End along it. As the pane is put away the page stops a little short of the edge
+and the icons are out for a moment, with no names, to show where it went. Each time, the page
+comes back over them, which cut them off at its edge as it does (`covered`). It is not pulled out,
+and the gap there is not a divider. A narrow screen has nothing at its edge: the chat header's
+picker is the way there.
 
 A workspace's page (`/workspace/<id>`) has the aside as a chat does (`?open=`): what its Library
-tab lists opens beside it, as the workspace has it, with no chat's changes, and it is had back
-from the edge the same way (not on a narrow screen, where the strip tapped for it would be over
-the ends of the rows). What the workspace has made stays beside the page from one of its pages to
+tab lists opens beside it, as the workspace has it, with no chat's changes, and what it has made
+is offered along the edge the same way. What the workspace has made stays beside the page from one of its pages to
 another (`carryAside`): from its own page to a chat or a new one, and back by the workspace's
 crumb or the sidebar, so that the same output is in sight from one chat to the next. A file is its
 chat's, and is left there.
 
-What is listed beside a chat, and on its settings page, is everything its workspace has made
+What is listed beside a chat is everything its workspace has made
 (`useChatLibrary`): the library (`useLibrary()`, the app's one outputs feed), and what the chat has
 made or worked on that the library does not have yet (a gadget still to be accepted, a worktree),
 as far as the conversation is loaded (`chatAsideItems`, from its rows). A file shown beside the
@@ -2000,10 +2061,21 @@ metadata, on opening, reconnecting and before keeping changes, comes from
 
 The card (`SidePane`) is a header, then what is shown on a tinted surface that fills the rest of the
 card out to its sides and bottom, with rounded top corners and a line along its top only. The header
-starts with the name of the one shown (`SidePaneTitle`). At its far end: who else has the workspace
+starts with the name of the one shown (`SidePaneTitle`). Beside the page, where it has anything to show,
+that name comes after the library's button (`choices`, `LibraryPicker`): its icon, how many there are and a
+caret, which opens to all of them under a field to find one by (`OptionPicker`, as `WorkspacePicker` has it),
+the one shown ticked, to show another. The picker is with the library, so there is only ever one: in the
+pane's header while the pane is open, beside a chat as much as anywhere, and at the end of a chat's header
+(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there. It slides from the one to
+the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
+one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
+but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the app" back), never in the
+header. At its far end: who else has the workspace
 open, more (its own page, reload, its settings), the Share menu where the one shown can be shared, or else a link
-to copy, full screen, and the arrow. Each of the last two is one thing, in the same place wherever
-the pane is; going to its own page goes somewhere, so it is in more. Where the header is crammed (narrower than `CRAMPED_BELOW`,
+to copy, and its size. Beside the page that is one menu, last of all, of the sizes it can have, each with the
+icon of how it lays the window out, which the menu’s button shows of the one it has, before a caret, ticked in the
+menu: Side by side, Expanded (all of the page's room) and Full screen, and under a line Hide, which
+puts it away. As the page it has the one other size, so a Full screen button. Going to its own page goes somewhere, so it is in more. Where the header is crammed (narrower than `CRAMPED_BELOW`,
 measured, as the menu is drawn outside it) Share is in more instead, first in it as a submenu of Invite user and Create template, and the name is
 left the room. The bar at the top of the surface, in the middle, pushes the
 header up out of the way and pulls it back down (`Grabber`); clicking it does the same. People
@@ -2024,7 +2096,11 @@ gadget shows that chat's proposed changes; anywhere else, as it is kept, so that
 it again. It is loaded again when its code changes: a
 change to its files in that chat, the chat's changes being accepted or thrown away, or its head
 moving. A burst of edits loads it once, and the page shown stays until the new one replaces it. Only
-the one shown is connected: going to another tab and back starts it over. Its page's
+the one shown is connected: going to another tab and back starts it over. Gone to another chat, or
+a page with none, with the same gadget beside it, the page stays as it is, still connected, where
+neither chat has it on its branch (`AiChatMetadata.branchGadgets`), as it is the same gadget there
+(`GadgetConnection.showWith`); otherwise it is loaded again, the page shown staying until the new
+one replaces it. What a page kept that way logs goes to the chat it is beside now. Its page's
 `host.openAgentChat(token)` goes to that run's chat (`aside/agentChat.ts`, looked up among the
 workspace's runs), with the gadget kept beside it but on a narrow screen, for whoever builds in its
 workspace and only while the gadget is in sight, not behind its code or settings, when asked and
@@ -2180,14 +2256,14 @@ its own would run as the app, so it is given from a `data:` URL, which has no or
 
 Full screen has the pane fill the window to its very edges, with no frame or corners, over the
 sidebar and the page, which are made inert: beside the page, expanded or not, as much as as the
-page, with the same button, and left behind with the page. The card leaves its place (which is
+page, from the size menu beside the page and a button of its own as the page, and left behind with the page. The card leaves its place (which is
 kept, to go back to) and grows to the window's edges by animating the edges themselves, not a scale,
 so the gadget is laid out at each size rather than stretched, and its frame is never moved in the
 document, which would reload it. Escape leaves full screen, also from inside the gadget, whose page
 passes the key on.
 
-The header then has what it has out of full screen but for Hide and Chat: the way out is the
-button full screen was gone into by. The header is put away and had back by the bar as beside the page; doing so squares off the surface's top corners
+The header then has what it has out of full screen but for Chat: the way out is the size menu,
+or the button, that full screen was gone into by. The header is put away and had back by the bar as beside the page; doing so squares off the surface's top corners
 as it goes, so they are square at the window's top. Gone into full screen, it goes away by itself
 after a second, the once: brought back, it stays, and leaving full screen brings it back if it went
 by itself and nobody has taken hold of the bar since. Taking hold of the bar in that second is
@@ -2203,7 +2279,7 @@ the width springs across the jump, and what was in the sidebar fades out, keepin
 before the other fades in and comes into focus; never both at once. Dragged narrower than itself,
 the rail does not resist or squeeze: it keeps its width and follows the pointer out under the
 edge. Well past, it dims and is hidden when let go, the way the aside is put away, and is had back from the
-window's near edge the way the aside is from the far one: clicking the handle shows it as it was,
+window's near edge by a handle there: clicking it shows it as it was,
 and pulling it out brings the rail out first, then the sidebar past the rail. The arrow keys on
 the handle step through the same: narrower than its narrowest collapses, and the rail hides.
 
@@ -2248,8 +2324,8 @@ served securely, which has no `crypto.randomUUID()` and no clipboard: make ids s
 A named header bubble that carries on from one elsewhere along the header slides over from there.
 
 What is beside a chat on a wider screen comes over all of it from the far edge, as the page moves
-a little aside beneath it, and is had back by a tap at that edge, where a pill shows. It goes by a
-back button at the start of its header. Neither is swiped: the system's own gestures at the
+a little aside beneath it, from the chat header's library picker, as there is nothing at the edge
+to tap. It goes by a back button at the start of its header. Neither is swiped: the system's own gestures at the
 window's edges, such as Android's back, would take the swipe. Everything here that moves on its
 own after a tap (the sidebar, the page, the aside) is the browser's own animation of `translate`
 (`NarrowShell`'s `useSlide`), never a value moved from script each frame, which Chrome on Android

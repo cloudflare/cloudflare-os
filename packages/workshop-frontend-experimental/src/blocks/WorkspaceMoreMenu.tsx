@@ -1,7 +1,10 @@
+import { Fragment, type ReactNode } from 'react'
 import {
-  Delete02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, ViewOffSlashIcon,
+  Delete02Icon, Folder02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, Notification01Icon,
+  NotificationOff01Icon, PenIcon, PlusSignIcon, Settings02Icon, UserAdd01Icon, ViewOffSlashIcon,
 } from '@/components/icons'
 import { type ButtonProps, DropdownMenu } from '@gadgets/ui'
+import { SidebarPinItem, type SidebarPinning } from './SidebarPinning'
 
 /**
  * How the viewer takes a workspace out of their list: its owner deletes it, for everyone, and
@@ -9,43 +12,101 @@ import { type ButtonProps, DropdownMenu } from '@gadgets/ui'
  */
 export type WorkspaceRemoval = 'delete' | 'dismiss'
 
-export type WorkspaceMoreMenuProps = {
+/** What can be done to a workspace from its more menu, besides opening it: each left out for whoever may not. */
+export type WorkspaceMoreActions = {
+  /** Starts a chat in it. */
+  onNewChat?: () => void
+  /** Gives it another title, typed where its title is. */
+  onRename?: (title: string) => void
+  /** Invites people to it. */
+  onInvite?: () => void
+  /** Goes to its settings. */
+  onOpenSettings?: () => void
+  /** Whether its notifications are muted for the viewer, and the way to mute or unmute them. */
+  mute?: { muted: boolean; onMutedChange: (muted: boolean) => void }
+}
+
+export type WorkspaceMoreMenuProps = Omit<WorkspaceMoreActions, 'onRename'> & {
   /** The workspace's title, for the menu's name. */
   title: string
   /** The workspace's address. Left out, as on its own page, it is neither opened nor copied from here. */
   href?: string
+  /** Opens it, where it is not already open. */
+  onOpen?: () => void
+  /** Has its title typed where it is, which `WorkspaceMoreActions.onRename` then keeps. */
+  onRename?: () => void
   /** Marks every chat in it read, while it has anything the viewer has not read. */
   onMarkRead?: () => void
   /** How the viewer may take it out of their list, and the way to ask, which asks first. */
   removal?: { kind: WorkspaceRemoval; onSelect: () => void }
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there. */
+  sidebar?: SidebarPinning
   /** The trigger Button's variant: ghost over a list, as its star is. */
   triggerVariant?: ButtonProps['variant']
   /** Styles the button the menu opens from. */
   triggerClassName?: string
 }
 
+/** What `WorkspaceMoreItems` lists, for a workspace. */
+export type WorkspaceMoreItemsProps = Omit<WorkspaceMoreMenuProps, 'title' | 'triggerVariant' | 'triggerClassName'>
+
 const copyLink = (href: string) => {
   // Refused without permission, and missing on a page not served securely: nothing is copied.
   navigator.clipboard.writeText(new URL(href, window.location.href).href).catch(() => {})
 }
 
+// Each group's items, the groups with any apart by a line.
+const grouped = (groups: ReactNode[][]) => {
+  const shown = groups.map((items) => items.filter(Boolean)).filter((items) => items.length > 0)
+  return shown.map((items, index) => (
+    <Fragment key={index}>
+      {index > 0 && <DropdownMenu.Separator />}
+      {items}
+    </Fragment>
+  ))
+}
+
+/** Whether `WorkspaceMoreItems` has anything to list. */
+export const hasWorkspaceMoreItems = (props: WorkspaceMoreItemsProps) => Object.values(props).some((value) => value !== undefined)
+
 /**
- * What else can be done with a workspace: mark it read, while there is anything to; from its
- * address, open it in another tab and copy its link; then, after a line, delete it or remove it
- * from the list, whichever is the viewer's.
+ * What else can be done with a workspace, as an output's more menu has it (`LibraryMoreItems`):
+ * open it, here or from its address in another tab, copy its link, and pin it to the sidebar or
+ * unpin it; then, for whoever may, start a chat in it, rename it, invite people to it and go to
+ * its settings; then mark it read, while there is anything to, and mute or unmute it; and after a
+ * line, delete it or remove it from the list, whichever is the viewer's. In a `DropdownMenu` or a
+ * `ContextMenu`.
  */
-export const WorkspaceMoreMenu = ({ title, href, onMarkRead, removal, triggerVariant = 'ghost', triggerClassName }: WorkspaceMoreMenuProps) => (
+export const WorkspaceMoreItems = ({ href, onOpen, onRename, sidebar, onNewChat, onInvite, onOpenSettings, onMarkRead, mute, removal }: WorkspaceMoreItemsProps) => grouped([
+  [
+    onOpen && <DropdownMenu.Item key="open" icon={Folder02Icon} onSelect={onOpen}>Open</DropdownMenu.Item>,
+    href && <DropdownMenu.Item key="tab" icon={LinkSquare02Icon} onSelect={() => window.open(href, '_blank', 'noopener')}>Open in new tab</DropdownMenu.Item>,
+    href && <DropdownMenu.Item key="link" icon={Link04Icon} onSelect={() => copyLink(href)}>Copy link</DropdownMenu.Item>,
+    sidebar && <SidebarPinItem key="pin" {...sidebar} />,
+  ],
+  [
+    onNewChat && <DropdownMenu.Item key="chat" icon={PlusSignIcon} onSelect={onNewChat}>New chat</DropdownMenu.Item>,
+    onRename && <DropdownMenu.Item key="rename" icon={PenIcon} onSelect={onRename}>Rename</DropdownMenu.Item>,
+    onInvite && <DropdownMenu.Item key="invite" icon={UserAdd01Icon} onSelect={onInvite}>Invite user…</DropdownMenu.Item>,
+    onOpenSettings && <DropdownMenu.Item key="settings" icon={Settings02Icon} onSelect={onOpenSettings}>Workspace settings</DropdownMenu.Item>,
+  ],
+  [
+    onMarkRead && <DropdownMenu.Item key="read" icon={MailOpen01Icon} onSelect={onMarkRead}>Mark as read</DropdownMenu.Item>,
+    mute && (
+      <DropdownMenu.Item key="mute" icon={mute.muted ? Notification01Icon : NotificationOff01Icon} onSelect={() => mute.onMutedChange(!mute.muted)}>
+        {mute.muted ? 'Unmute' : 'Mute'}
+      </DropdownMenu.Item>
+    ),
+  ],
+  [
+    removal?.kind === 'delete' && <DropdownMenu.Item key="delete" icon={Delete02Icon} danger onSelect={removal.onSelect}>Delete workspace…</DropdownMenu.Item>,
+    removal?.kind === 'dismiss' && <DropdownMenu.Item key="dismiss" icon={ViewOffSlashIcon} onSelect={removal.onSelect}>Remove from my list…</DropdownMenu.Item>,
+  ],
+])
+
+/** `WorkspaceMoreItems`, from a button. */
+export const WorkspaceMoreMenu = ({ title, triggerVariant = 'ghost', triggerClassName, ...items }: WorkspaceMoreMenuProps) => (
   <DropdownMenu icon={MoreHorizontalIcon} aria-label={`More for ${title}`} triggerVariant={triggerVariant} triggerClassName={triggerClassName} align="end">
-    {onMarkRead && <DropdownMenu.Item icon={MailOpen01Icon} onSelect={onMarkRead}>Mark as read</DropdownMenu.Item>}
-    {onMarkRead && (href || removal) && <DropdownMenu.Separator />}
-    {href && (
-      <>
-        <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => window.open(href, '_blank', 'noopener')}>Open in new tab</DropdownMenu.Item>
-        <DropdownMenu.Item icon={Link04Icon} onSelect={() => copyLink(href)}>Copy link</DropdownMenu.Item>
-      </>
-    )}
-    {href && removal && <DropdownMenu.Separator />}
-    {removal?.kind === 'delete' && <DropdownMenu.Item icon={Delete02Icon} danger onSelect={removal.onSelect}>Delete workspace…</DropdownMenu.Item>}
-    {removal?.kind === 'dismiss' && <DropdownMenu.Item icon={ViewOffSlashIcon} onSelect={removal.onSelect}>Remove from my list…</DropdownMenu.Item>}
+    <WorkspaceMoreItems {...items} />
   </DropdownMenu>
 )

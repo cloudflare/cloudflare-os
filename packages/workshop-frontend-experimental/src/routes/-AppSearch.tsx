@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import {
-  AppWindowIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, PencilEdit02Icon, PuzzleIcon, Settings01Icon,
+  AppWindowIcon, LibrariesIcon, FlashIcon, Folder02Icon, PencilEdit02Icon, PuzzleIcon, Settings01Icon,
   Store02Icon,
 } from '@/components/icons'
 import { SearchDialog, type SearchEntry } from '@/blocks/SearchDialog'
@@ -95,7 +95,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   // Those gone to most, which are offered before anything is typed.
   const mainPages: SearchEntry[] = [
     { key: 'workspaces', group: 'Go to', title: 'Workspaces', icon: <Folder02Icon />, onSelect: () => void navigate({ to: '/workspaces' }) },
-    { key: 'library', group: 'Go to', title: 'Library', keywords: ['apps', 'gadgets', 'files'], icon: <DashboardCircleIcon />, onSelect: () => void navigate({ to: '/library' }) },
+    { key: 'library', group: 'Go to', title: 'Library', keywords: ['apps', 'gadgets', 'files'], icon: <LibrariesIcon />, onSelect: () => void navigate({ to: '/library' }) },
     { key: 'automations', group: 'Go to', title: 'Automations', keywords: ['scheduled tasks', 'schedules', 'triggers', 'hooks'], icon: <FlashIcon />, onSelect: () => void navigate({ to: '/automations' }) },
     // Under Automations, as the sidebar has them.
     ...apps.map(({ id, title, icon }): SearchEntry => ({

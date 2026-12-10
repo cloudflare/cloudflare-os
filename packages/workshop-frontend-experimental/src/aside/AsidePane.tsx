@@ -2,13 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { cn } from '@cloudflare/kumo/utils'
 import { getSnapshotSharingErrorCode, SNAPSHOT_SHARING_ERROR_CODES } from '@gadgets/workshop-shared/api'
-import { AlertCircleIcon, InboxIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
+import { AlertCircleIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
 import { FileView } from '@/blocks/FileView'
 import { GadgetFrame } from '@/blocks/GadgetFrame'
 import { UiUnderway } from '@/blocks/UiUnderway'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus } from '@/blocks/PaneStatus'
 import { TemplateOffer } from '@/blocks/TemplateOffer'
+import { appPinSource } from '@/blocks/pinDrag'
 import { SidePane, type SidePaneItem } from '@/blocks/SidePane'
 import { WorktreeView } from '@/blocks/WorktreeView'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
@@ -20,7 +21,6 @@ import { GadgetCodeView } from '@/gadgets/GadgetCodeView'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
-import { recordOpened } from '@/library/libraryRecent'
 import { CreateTemplate } from '@/library/CreateTemplate'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
@@ -70,11 +70,17 @@ export type AsidePaneProps = {
       /** Beside the page: one of what can be shown beside the chat. */
       placement: 'beside'
       onHide: () => void
+      /** Everything the page has to show beside it, and showing another of them (see `SidePane`). */
+      choices?: { items: readonly AsideItem[]; onSelect: (key: string) => void }
       /** Goes to its own page, where it is as it is kept, without the changes of the chat beside it. */
       onOpenPage?: () => void
       /** It takes all of the page's room, and `onShrink` has it back beside the page (see `SidePane`). */
       expanded?: boolean
       onShrink?: () => void
+      /** Has it take all of the page's room, from its size menu (see `SidePane`). */
+      onExpand?: () => void
+      /** The page it is beside is a chat, or one about to be (see `SidePane`). */
+      besideChat?: boolean
     }
   | {
       /** The page itself. */
@@ -98,7 +104,15 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({ key: item.key, title, icon: asideItemIcon(item) })
+const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({
+  key: item.key,
+  title,
+  icon: asideItemIcon(item),
+  // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not.
+  pin: item.kind === 'output' && item.output.type === 'gadget'
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon })
+    : undefined,
+})
 
 /**
  * A file or an output, as the card that shows it: beside the page, or as the page. A gadget runs
@@ -145,13 +159,6 @@ export const AsidePane = (props: AsidePaneProps) => {
     frame,
     narrow: narrow === true,
   })
-  // Opened, beside a chat or a workspace or on its own page, for the Library's Recent tab: here,
-  // as wherever it is opened from shows it here.
-  const openedIn = gadget?.workspaceId
-  const openedId = gadget?.workpieceId
-  useEffect(() => {
-    if (openedIn !== undefined && openedId !== undefined) recordOpened(preferenceStore, { workspaceId: openedIn, workpieceId: openedId })
-  }, [preferenceStore, openedIn, openedId])
   // A gadget's settings, connections and code are its workspace's, which whoever it was shared
   // with to use does not build in, rename or delete there.
   const workspaces = useWorkspaces()
@@ -365,8 +372,11 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
+      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice)), onSelect: props.choices.onSelect }}
       expanded={props.expanded}
       onShrink={props.onShrink}
+      onExpand={props.onExpand}
+      besideChat={props.besideChat}
       // An app has a page of its own, and what else was made is the library's.
       openPage={props.onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open app' : 'Open in Library', onOpen: props.onOpenPage }}
     >
@@ -403,40 +413,6 @@ export const AsidePane = (props: AsidePaneProps) => {
     </>
   )
 }
-
-export type EmptyAsidePaneProps = {
-  /** The library is being read for what the workspace has made. */
-  reading: boolean
-  /** Why the library could not be read. */
-  problem?: string
-  /** Reads on after a problem. */
-  onRetry?: () => void
-  onHide: () => void
-  /** Filling a narrow screen (see `SidePane`). */
-  narrow?: boolean
-}
-
-/**
- * The pane beside a chat with nothing in it yet: opened before what its workspace has made was
- * known, while the library is read for it, and then if it has made nothing.
- */
-export const EmptyAsidePane = ({ reading, problem, onRetry, onHide, narrow }: EmptyAsidePaneProps) => (
-  <SidePane placement="beside" onHide={onHide} narrow={narrow}>
-    {problem ? (
-      <PaneNotice
-        onTint
-        icon={AlertCircleIcon}
-        title="Couldn’t load the library"
-        description={problem}
-        action={onRetry && { label: 'Try again', onClick: onRetry }}
-      />
-    ) : reading ? (
-      <PaneNotice title="Loading…" />
-    ) : (
-      <PaneNotice onTint icon={InboxIcon} title="Nothing made here yet" description="The apps, documents and files this workspace’s chats make open here, beside the page." />
-    )}
-  </SidePane>
-)
 
 // How long the Share button shows how copying the template's link went.
 const COPY_SHOWN_FOR = 1500

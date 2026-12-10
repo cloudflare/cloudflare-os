@@ -1,4 +1,4 @@
-import { writeLiveWorkOpen } from './liveWork'
+import { writeThinkingDisplay } from './thinkingDisplay'
 import { flag, watched } from './watched'
 
 const store = watched('workshop-app:developer-mode', flag, false)
@@ -13,6 +13,6 @@ export const subscribeDevMode = store.subscribe
  * turning developer mode off leaves it as it is.
  */
 export const writeDevMode = (on: boolean) => {
-  if (on && !store.read()) writeLiveWorkOpen(true)
+  if (on && !store.read()) writeThinkingDisplay('expanded')
   store.write(on)
 }

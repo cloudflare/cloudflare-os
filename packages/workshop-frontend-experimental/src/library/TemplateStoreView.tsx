@@ -105,11 +105,12 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
         <>
           {/* The way back to the library, then the templates, which is where this is. */}
           <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
-            <HeaderBubble>
+            {/* Carried on from by a template's page's way back, which comes here. */}
+            <HeaderBubble name="templates-back">
               <Button icon={ArrowLeft01Icon} aria-label="Back to Library" title="Back to Library" onClick={onBack} />
             </HeaderBubble>
-            {/* With the icon a template's page has on its way back here, which carries on from this. Cut off where what the header ends in leaves no room for all of it. */}
-            <HeaderBubble name="templates" className="min-w-0">
+            {/* Cut off where what the header ends in leaves no room for all of it. */}
+            <HeaderBubble className="min-w-0">
               <h1 aria-current="page" className="flex h-(--control-size) min-w-0 items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em] [&>svg]:shrink-0">
                 <DiscoverCircleIcon aria-hidden="true" />
                 <span className="truncate">Templates</span>

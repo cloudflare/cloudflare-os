@@ -4,6 +4,7 @@ import {
 } from '@/components/icons'
 import { DropdownMenu } from '@gadgets/ui'
 import { MUTE_DURATIONS, type MuteDuration } from './muteDurations'
+import type { PinnedApp } from './PinnedWorkspaces'
 import type { SidebarChat } from './SidebarChatItem'
 
 /** What can be done from the sidebar to what it lists, each only where it is given. */
@@ -15,10 +16,17 @@ export type SidebarActions = {
   onMuteWorkspace?: (workspaceId: string, mute: MuteDuration | false) => void
   onMarkWorkspaceRead?: (workspaceId: string) => void
   onNewChat?: (workspaceId: string) => void
+  /** Pins a chat to the top of the recent chats, or unpins it. */
+  onPinChat?: (chat: SidebarChat, pinned: boolean) => void
   onMuteChat?: (chat: SidebarChat, muted: boolean) => void
   /** Takes a chat out of the sidebar, until it needs the viewer again. */
   onHideChat?: (chat: SidebarChat) => void
+  /** Pins an app, by its `appPinKey`, at a place among everything pinned (`at`, else first), or unpins it. */
+  onPinApp?: (app: Pick<PinnedApp, 'id' | 'title' | 'icon'>, pinned: boolean, at?: number) => void
 }
+
+/** An app pinned to the sidebar, as its menu says it. */
+export type MenuApp = PinnedApp
 
 /** A workspace as its menu says it: whether it is pinned, muted, or has anything unread. */
 export type MenuWorkspace = { id: string; pinned?: boolean; muted?: boolean; unread?: boolean; href?: string }
@@ -29,17 +37,18 @@ const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener')
 const MuteDurationItems = ({ onMute }: { onMute: (duration: MuteDuration) => void }) =>
   MUTE_DURATIONS.map(({ id, label }) => <DropdownMenu.Item key={id} onSelect={() => onMute(id)}>{label}</DropdownMenu.Item>)
 
-const PinItem = ({ workspace, actions }: { workspace: MenuWorkspace; actions: SidebarActions }) =>
+// Beside a chat's own pin, the workspace's says whose it is.
+const PinItem = ({ workspace, actions, named = false }: { workspace: MenuWorkspace; actions: SidebarActions; named?: boolean }) =>
   actions.onPinWorkspace && (
     <DropdownMenu.Item icon={workspace.pinned ? PinOffIcon : PinIcon} onSelect={() => actions.onPinWorkspace?.(workspace.id, !workspace.pinned)}>
-      {workspace.pinned ? 'Unpin from sidebar' : 'Pin to sidebar'}
+      {named ? (workspace.pinned ? 'Unpin workspace' : 'Pin workspace') : workspace.pinned ? 'Unpin from sidebar' : 'Pin to sidebar'}
     </DropdownMenu.Item>
   )
 
 /**
- * What a chat's menu in the sidebar has: opening it elsewhere and going to its workspace; pinning its
- * workspace and muting either, the workspace for a while or until it is unmuted; and hiding it
- * from the sidebar.
+ * What a chat's menu in the sidebar has: opening it elsewhere and going to its workspace; pinning the
+ * chat, pinning its workspace, and muting either, the workspace for a while or until it is
+ * unmuted; and hiding it from the sidebar.
  */
 export const ChatMenuItems = ({ chat, actions }: { chat: SidebarChat; actions: SidebarActions }) => {
   const workspace: MenuWorkspace = { id: chat.workspaceId, pinned: chat.workspacePinned, muted: chat.workspaceMuted }
@@ -50,7 +59,12 @@ export const ChatMenuItems = ({ chat, actions }: { chat: SidebarChat; actions: S
       {chat.href && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => openInNewTab(chat.href!)}>Open in new tab</DropdownMenu.Item>}
       <DropdownMenu.Item icon={Folder02Icon} onSelect={() => actions.onOpenWorkspace(chat.workspaceId)}>Go to workspace</DropdownMenu.Item>
       <DropdownMenu.Separator />
-      <PinItem workspace={workspace} actions={actions} />
+      {actions.onPinChat && (
+        <DropdownMenu.Item icon={chat.pinned ? PinOffIcon : PinIcon} onSelect={() => actions.onPinChat?.(chat, !chat.pinned)}>
+          {chat.pinned ? 'Unpin chat' : 'Pin chat'}
+        </DropdownMenu.Item>
+      )}
+      <PinItem workspace={workspace} actions={actions} named />
       {/* What is muted is unmuted as it is; the rest is muted from one item. */}
       {actions.onMuteChat && !chat.ghost && chat.muted && <DropdownMenu.Item icon={Notification01Icon} onSelect={() => actions.onMuteChat?.(chat, false)}>Unmute chat</DropdownMenu.Item>}
       {actions.onMuteWorkspace && chat.workspaceMuted && <DropdownMenu.Item icon={Notification01Icon} onSelect={() => actions.onMuteWorkspace?.(chat.workspaceId, false)}>Unmute workspace</DropdownMenu.Item>}
@@ -77,6 +91,15 @@ export const ChatMenuItems = ({ chat, actions }: { chat: SidebarChat; actions: S
     </>
   )
 }
+
+/** What a pinned app's menu in the sidebar has: opening it elsewhere, and unpinning it. */
+export const AppMenuItems = ({ app, actions }: { app: MenuApp; actions: SidebarActions }) => (
+  <>
+    {app.href && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => openInNewTab(app.href!)}>Open in new tab</DropdownMenu.Item>}
+    {app.href && actions.onPinApp && <DropdownMenu.Separator />}
+    {actions.onPinApp && <DropdownMenu.Item icon={PinOffIcon} onSelect={() => actions.onPinApp?.(app, false)}>Unpin from sidebar</DropdownMenu.Item>}
+  </>
+)
 
 /**
  * What a workspace's menu in the sidebar has: opening it elsewhere, a new chat in it, marking it

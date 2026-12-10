@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { PlusSignIcon, UserAdd01Icon } from '@/components/icons'
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
+import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import type { AsideItem } from '@/aside/asideItems'
 import { runsWantingAttention, type Agent } from '@/automations/agents'
 import { AGENT_DRAFT, AUTOMATION_DRAFT } from '@/automations/startDrafts'
@@ -80,6 +80,8 @@ export type WorkspacePaneProps = {
   onOpenLibrary: () => void
   /** Starts a chat in the workspace, with `draft` written in its composer where something is to be asked for, to be finished before it is sent. */
   onNewChat: (draft?: string) => void
+  /** Starts a chat in the workspace that makes one of `format`, as the Library's New does. Left out, its Library tab's New starts a chat. */
+  onMakeAs?: (format: BlueprintOutput) => void
   /** The workspace's address, which inviting people copies and its link lets anyone in to. Left out, nobody is invited from here. */
   link?: string
   /** Leaves the page once the workspace has been deleted, or removed from the viewer's list. */
@@ -108,7 +110,7 @@ export const WorkspacePane = ({ onOpenOutput, onOpenLibrary, ...props }: Workspa
   return <MemberWorkspacePane {...props} />
 }
 
-const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHref, onOpenAgent, agentHref, onOpenItem, itemHref, outputHref, onOpenSettings, onNewChat, link, onRemoved, inviteRequested = false, onInviteHandled }: Omit<WorkspacePaneProps, 'onOpenOutput' | 'onOpenLibrary'>) => {
+const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHref, onOpenAgent, agentHref, onOpenItem, itemHref, outputHref, onOpenSettings, onNewChat, onMakeAs, link, onRemoved, inviteRequested = false, onInviteHandled }: Omit<WorkspacePaneProps, 'onOpenOutput' | 'onOpenLibrary'>) => {
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   const title = workspace?.title
@@ -268,7 +270,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
             />
           </Tabs.Panel>
           <Tabs.Panel value="library" className="flex flex-col gap-8">
-            <WorkspaceLibraryList workspaceId={workspaceId} onOpenItem={onOpenItem} itemHref={itemHref} outputHref={outputHref} onOpenSettings={onOpenSettings} onMake={() => onNewChat()} />
+            <WorkspaceLibraryList workspaceId={workspaceId} onOpenItem={onOpenItem} itemHref={itemHref} outputHref={outputHref} onOpenSettings={onOpenSettings} onMake={(format) => (format && onMakeAs ? onMakeAs(format) : onNewChat())} />
           </Tabs.Panel>
           <Tabs.Panel value="automations" className="flex flex-col gap-8">
             <AutomationsTab

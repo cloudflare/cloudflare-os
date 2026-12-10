@@ -12,8 +12,8 @@ const CHATS = [
 ]
 
 /**
- * A gadget as its own page: its title, and at the end Chat, with a new
- * chat beside it or one of the workspace's to carry on in, then more and Share, a menu of Invite user and Create template.
+ * A gadget as its own page: Chat first, with a new chat beside it or one of the workspace's to
+ * carry on in, then its title, and at the end more and Share, a menu of Invite user and Create template.
  */
 export const GadgetPagePreview = () => {
   const { report, say } = useReport()
@@ -23,7 +23,7 @@ export const GadgetPagePreview = () => {
   const [stands, setStands] = useState<'none' | 'changes' | 'current'>('none')
   const [viewingCode, setViewingCode] = useState(false)
   return (
-    <Section title="SidePane as a gadget's page (the title shown starts the header; the title, with a chevron as a chat's has, opens the gadget's settings; Chat, the one labelled control and the header’s one primary button, last of all, opens to the chat the page was opened from, first, as the way back to it, then New chat and up to four of the workspace's chats, those that last had it beside them first and saying so, or with no chats and none to go back to starts a new one at once; Share, where it can be shared, opens a menu of Invite user, which lets others use the app with the same data, and a template item that says where the app stands, Create template, which lets others copy it, Release update, while it has changes, or Copy template link, once it is up to date, each saying so under its name, and takes the link’s place, which moves into more; more has Export, opening to what it can be exported as and saved to; the switch at the start of the header shows its code in its place and back)">
+    <Section title="SidePane as a gadget's page (Chat, the header’s one primary button, an icon alone, starts the header, ahead of the title shown; the title, with a chevron as a chat's has, opens the gadget's settings; Chat opens to the chat the page was opened from, first, as the way back to it, then New chat and up to four of the workspace's chats, those that last had it beside them first and saying so, or with no chats and none to go back to starts a new one at once; Share, where it can be shared, opens a menu of Invite user, which lets others use the app with the same data, and a template item that says where the app stands, Create template, which lets others copy it, Release update, while it has changes, or Copy template link, once it is up to date, each saying so under its name, and takes the link’s place, which moves into more; more has, first, Show the code, which shows its code in its place, and Show the app back, then Export, opening to what it can be exported as and saved to)">
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => setChats('some')}>With chats</Button>
         <Button onClick={() => setChats('none')}>No chats yet</Button>

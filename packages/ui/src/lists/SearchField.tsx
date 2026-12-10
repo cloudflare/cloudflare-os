@@ -9,6 +9,8 @@ export type SearchFieldProps = {
   label: string
   /** It is open whether or not it is being typed in, where its row has nothing better to do with the room. */
   expanded?: boolean
+  /** It has the focus once it is there, open, for a page where searching is the first thing done. */
+  autoFocus?: boolean
   className?: string
 }
 
@@ -18,7 +20,7 @@ export type SearchFieldProps = {
  * long as there is text in it. Escape clears it, and from empty puts it away. `expanded`, it is
  * open all along.
  */
-export const SearchField = ({ value, onValueChange, label, expanded = false, className }: SearchFieldProps) => {
+export const SearchField = ({ value, onValueChange, label, expanded = false, autoFocus = false, className }: SearchFieldProps) => {
   const inputRef = useRef<HTMLInputElement>(null)
   const [focused, setFocused] = useState(false)
   const open = expanded || focused || value !== ''
@@ -49,6 +51,7 @@ export const SearchField = ({ value, onValueChange, label, expanded = false, cla
         placeholder={label}
         value={value}
         enterKeyHint="search"
+        autoFocus={autoFocus}
         autoComplete="off"
         spellCheck={false}
         onChange={(event) => onValueChange(event.target.value)}

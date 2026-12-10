@@ -1,13 +1,19 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
+import { HeaderBubble } from '@gadgets/ui'
+import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
+import { asideItemIcon } from '@/aside/asideItemIcon'
+import { useChatLibrary } from '@/aside/useChatLibrary'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { paneFocus } from '@/aside/PaneFocus'
+import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
 import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConnection'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
+import { setChatPinned } from '@/workspaces/pinnedChats'
+import { recentChatKey } from '@/workspaces/recentChats'
 
 /**
  * One chat in a workspace, and what is shown beside it (`?open=`, see `asideItems`), which the
@@ -81,12 +87,14 @@ function WorkspaceChat() {
       }
       onOpenAgent={(agentKey) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey } })}
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
-      onDeleted={() =>
-        navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace: true })
-      }
+      onDeleted={() => {
+        setChatPinned(preferences, { key: recentChatKey(workspaceId, chatId), title: '' }, false)
+        void navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace: true })
+      }}
       onOpenSettings={() =>
         navigate({ to: '/workspace/$workspaceId/chat/$chatId/settings', params: { workspaceId, chatId }, search: {}, state: { fromChat: true } })
       }
+      headerEnd={<ChatLibraryPicker workspaceId={workspaceId} chatId={chatId} />}
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
       onOpenFocus={openFocus}
@@ -108,5 +116,28 @@ function WorkspaceChat() {
       />
     )}
     </>
+  )
+}
+
+/**
+ * The library's button at the end of the chat's header: what the workspace has made, to show
+ * beside the chat. Its own component, so that what it reads renders it alone, not the chat. While
+ * something is shown beside the chat the button is in the side pane's header instead, which it
+ * slides over to and back from (`LIBRARY_PICKER`).
+ */
+const ChatLibraryPicker = ({ workspaceId, chatId }: { workspaceId: string; chatId: number }) => {
+  const { items, reading } = useChatLibrary({ workspaceId, chatId })
+  const shown = Route.useSearch({ select: (search) => search.open })
+  const aside = useAsideNavigation()
+  if (parseAsideRef(shown)) return null
+  return (
+    <HeaderBubble name={LIBRARY_PICKER} origin="end">
+      <LibraryPicker
+        items={items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))}
+        reading={reading}
+        onSelect={(key) => aside.show(key, { workspaceId, chatId })}
+        align="end"
+      />
+    </HeaderBubble>
   )
 }

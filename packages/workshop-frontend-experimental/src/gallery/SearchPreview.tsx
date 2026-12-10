@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  AiMagicIcon, Alert02Icon, ChipIcon, DashboardCircleIcon, Folder02Icon, Moon02Icon, PanelLeftIcon,
+  AiMagicIcon, Alert02Icon, ChipIcon, LibrariesIcon, Folder02Icon, Moon02Icon, PanelLeftIcon,
   PencilEdit02Icon, Search01Icon, Settings01Icon, UserIcon,
 } from '@/components/icons'
 import { SearchDialog, type SearchEntry, type SearchPage } from '@/blocks/SearchDialog'
@@ -60,7 +60,7 @@ export const SearchPreview = () => {
   const entries: SearchEntry[] = [
     { title: 'New chat', group: 'Go to', keywords: ['home', 'start'], icon: <PencilEdit02Icon /> },
     { title: 'Workspaces', group: 'Go to', icon: <Folder02Icon /> },
-    { title: 'Library', group: 'Go to', keywords: ['apps', 'files'], icon: <DashboardCircleIcon /> },
+    { title: 'Library', group: 'Go to', keywords: ['apps', 'files'], icon: <LibrariesIcon /> },
     workspace('Garden planning', 'GP', 'Just now'),
     workspace('Launch readiness', 'LR', 'Yesterday'),
     workspace('Weekly digest', 'WD', 'Monday'),

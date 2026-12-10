@@ -57,8 +57,12 @@ export class RecentChats {
 
   snapshot = () => this.#snapshot
 
-  /** Follows the account's recent chats until the function given back is called. */
-  start(api: RpcStub<AuthenticatedApi>): () => void {
+  /**
+   * Follows the account's recent chats until the function given back is called. `onRemoved` runs
+   * when a tracked chat is explicitly removed by the server (deleted, or its workspace removed),
+   * never for chats merely absent from an initial bounded snapshot.
+   */
+  start(api: RpcStub<AuthenticatedApi>, onRemoved?: (key: string) => void): () => void {
     return keepSubscribed((released, current) => api.subscribeToUnreadState('recent', new RecentListener(
       (state) => {
         if (!current()) return
@@ -67,12 +71,18 @@ export class RecentChats {
       },
       (workspaceId, chatId, chat) => {
         if (!current()) return
+        const key = recentChatKey(workspaceId, chatId)
         const threads = new Map(this.#snapshot.threads)
         // Only a thread has a head (its title, its latest message, whether it works or waits); a
         // row without one says nothing to list it by.
-        if (chat && 'chatTitle' in chat) threads.set(recentChatKey(workspaceId, chatId), chat)
-        else threads.delete(recentChatKey(workspaceId, chatId))
-        this.#publish({ threads })
+        if (chat && 'chatTitle' in chat) {
+          threads.set(key, chat)
+          this.#publish({ threads })
+        } else {
+          threads.delete(key)
+          this.#publish({ threads })
+          if (chat === null) onRemoved?.(key)
+        }
       },
       released,
     )))

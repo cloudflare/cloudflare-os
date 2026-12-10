@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
+import type { PinSource } from '@/blocks/pinDrag'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { CompactionSummary } from '@/blocks/CompactionSummary'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
@@ -14,7 +15,7 @@ import { SystemRow, type SystemRowProps } from '@/blocks/SystemRow'
 import { UserMessage } from '@/blocks/UserMessage'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
-import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
+import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
 import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
@@ -40,6 +41,8 @@ export type ChatItemHandlers = {
   onOpenFocus?: (focus: ItemFocus) => void
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
+  /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
+  outputPin?: (output: OutputItem) => Omit<PinSource, 'from'> | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -102,10 +105,13 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   const toggle = () => disclosure.toggle(item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
   const devMode = useDevMode()
-  // With thinking always shown, how a reply came about is open unless it was put away, as the one that
-  // is alone starts out open in `WorkLog`.
-  const [alwaysShowThinking] = useLiveWorkOpen()
-  const thinkingByDefault = alwaysShowThinking || !!tracedWhileShown
+  // How a reply came about is above it unless it was put away, or, where thinking is hidden, until
+  // it is opened by its brain button — except a reply that arrived while the live steps were open,
+  // which keeps the trace it was handed until put away. Its steps are each open where thinking is
+  // expanded, and otherwise one line each.
+  const [thinkingDisplay] = useThinkingDisplay()
+  const thinkingByDefault = thinkingDisplay !== 'hidden' || tracedWhileShown === true
+  const stepsOpen = thinkingDisplay === 'expanded'
   // In developer mode, what else a message's more menu copies.
   const developerCopies = devMode ? { id: String(item.id), json: () => handlers.rawMessage(item.id) } : undefined
 
@@ -157,8 +163,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
             ? {
                 open: isThinkingShown(open, thinking, thinkingByDefault),
                 onToggle: () => toggleThinking(disclosure, thinking, thinkingByDefault),
-                // Its steps open where they were watched as it came, and one line each where it is looked back on.
-                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: tracedWhileShown }),
+                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
                 shownAlready: tracedWhileShown,
               }
             : undefined}
@@ -173,6 +178,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           format={item.format}
           href={handlers.outputHref?.(item)}
           onOpen={() => handlers.onOpenOutput(item)}
+          pin={handlers.outputPin?.(item)}
         />
       )
     case 'action': {
