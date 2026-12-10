@@ -287,8 +287,15 @@ class TestApprovalQueue extends RpcTarget {
     return { branch: null };
   }
 
-  async holdsAction(): Promise<boolean> {
-    return false;
+  /** Actions this queue answers `holdsAction()` for, as though the Workshop had recorded them. */
+  #holding = new Set<number>();
+
+  holdActions(ids: number[]): void {
+    for (const id of ids) this.#holding.add(id);
+  }
+
+  async holdsAction(action: number): Promise<boolean> {
+    return this.#holding.has(action);
   }
 
   // No test here fetches through the session's caller's policy.
@@ -634,6 +641,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     queue.releasePausedActionSubmission();
+  }
+
+  holdActions(queueId: string, ids: number[]): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.holdActions(ids);
   }
 
   async applyStorage(

@@ -34,6 +34,8 @@ type TestHooks = {
   chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
   pauseActionSubmission(queueId: string): void;
   waitForPausedActionSubmission(queueId: string): Promise<void>;
+  releasePausedActionSubmission(queueId: string): void;
+  holdActions(queueId: string, ids: number[]): void;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -513,6 +515,11 @@ function chatHarness(
       runHook(hook, instance => instance.pauseActionSubmission(queueId))),
     submissionPaused: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.waitForPausedActionSubmission(queueId))),
+    releaseSubmission: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.releasePausedActionSubmission(queueId))),
+    /** Answer `holdsAction()` yes for these actions, as though the Workshop had recorded them. */
+    holdActions: (ids: number[]): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.holdActions(queueId, ids))),
   };
 }
 
@@ -1463,10 +1470,6 @@ const messageName = (id: string) => `${SPACE_NAME}/messages/${id}`;
 /** The files the gatekeeper keeps, by their allocation records. */
 const allocations = async (chat: ReturnType<typeof chatHarness>) =>
   (await chat.storageKeys("chat:attachmentAllocation:")).filter(key => !key.endsWith("totalBytes"));
-
-/** A file of this many MiB to attach. */
-const megabytes = (filename: string, size: number) =>
-  ({filename, mimeType: "application/pdf", content: new ArrayBuffer(size * 1024 * 1024)});
 
 /** A two-byte file to attach, named as given. */
 const tinyPng = (filename: string) => ({filename, mimeType: "image/png", content: new Uint8Array([1, 2]).buffer});
@@ -2487,32 +2490,50 @@ describe("Google Chat attachments", () => {
     await chat.restart();
     await posting;
   };
-  it("keeps an unconfirmed send's files while there is room, in case the queue has it", async () => {
+  it("keeps a send out of history until the approval queue confirms it", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    await chat.pauseNextSubmission();
+    const posting = space.post("Waiting", {attachments: [png()]});
+    await chat.submissionPaused();
+    const listed = async () => (await chat.call("space.listMessages", [{}]) as ChatMessageInfo[][]).flat()
+      .map(message => message.text);
+    expect(await listed()).toEqual([]);
+    await chat.releaseSubmission();
+    using _message = (await posting).message;
+    expect(await listed()).toEqual(["Waiting"]);
+  });
+
+  it("keeps a send whose submission was cut off when the approval queue holds it", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
-    // The queue may have recorded the send and only its reply been lost.
+    // The queue recorded the send, and only its reply was lost.
     await cutOff(chat, [png("unconfirmed.png")]);
-    await chat.ageAttachments(2 * 60 * 60 * 1000);
-    using space = await chat.session();
-    using _later = (await space.post("Later", {attachments: [png("later.png")]})).message;
-    expect(await allocations(chat)).toHaveLength(2);
+    await chat.holdActions([1]);
+    using _space = await chat.session();
+    expect((await chat.call("space.listMessages", [{}]) as ChatMessageInfo[][]).flat().map(message => message.text))
+      .toEqual(["Unconfirmed"]);
     await chat.applyAction(1);
     expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["unconfirmed.png"]);
   });
 
-  it("lets an unconfirmed send's files go once they would crowd out a new send's", async () => {
+  it("deletes a send whose submission was cut off, and its files, when the approval queue doesn't hold it", async () => {
+    const chat = chatHarness(chatBackend());
+    await cutOff(chat, [png("unconfirmed.png")]);
+    expect(await allocations(chat)).toHaveLength(1);
+    using _space = await chat.session();
+    expect(await allocations(chat)).toEqual([]);
+    expect(await chat.storageKeys("chat:action:")).toEqual([]);
+  });
+
+  it("keeps a send whose submission failed when the approval queue holds it", async () => {
     const backend = chatBackend();
-    const chat = chatHarness(backend);
-    await cutOff(chat, [megabytes("a.pdf", 10), megabytes("b.pdf", 10)]);
+    const chat = chatHarness(backend, undefined, "space", "Reply lost by the test.");
+    await chat.holdActions([1]);
     using space = await chat.session();
-    using _queued = (await space.post("Queued", {attachments: [megabytes("c.pdf", 10), megabytes("d.pdf", 10)]})).message;
-    await chat.ageAttachments(2 * 60 * 60 * 1000);
-    // 40 MiB kept and 11 MiB more would pass the connection's 50 MiB.
-    using _crowding = (await space.post("Crowding", {attachments: [megabytes("e.pdf", 10), megabytes("f.pdf", 1)]})).message;
-    expect(await allocations(chat)).toHaveLength(4);
-    await expect(chat.applyAction(1)).rejects.toThrow(/cleared to make room for later messages/);
-    await chat.applyAction(3);
-    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["e.pdf", "f.pdf"]);
+    using _message = (await space.post("Held", {attachments: [png("held.png")]})).message;
+    await chat.applyAction(1);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["held.png"]);
   });
 
   it("lets go of a send's files when the approval queue refuses it", async () => {

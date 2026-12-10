@@ -203,35 +203,13 @@ class ChatStore {
    */
   async captureAttachments(inputs: readonly ChatAttachmentInput[]): Promise<ChatQueuedAttachment[]> {
     if (inputs.length === 0) return [];
-    // Keep only file handles and sizes: the queue can hold many large text sends.
+    // Keep only file handles: the queue can hold many large text sends. A send the approval queue
+    // has yet to confirm keeps its files until it is settled (see #settle()).
     const referenced = new Set<string>();
-    let keptBytes = 0;
-    const unconfirmed: Array<{ id: number; since: number; files: ActionFileReference[] }> = [];
-    const stale = Date.now() - ATTACHMENT_GRACE_MS;
-    for (const { id, action } of this.#scan()) {
-      const files = attachmentFiles(action);
-      if (files.length === 0) continue;
-      const since = this.#kv.get<number>(`chat:unsubmitted:${id}`);
-      if (since !== undefined && since <= stale) unconfirmed.push({ id, since, files });
-      for (const file of files) {
-        referenced.add(file.handle);
-        keptBytes += file.size;
-      }
+    for (const { action } of this.#scan()) {
+      for (const file of attachmentFiles(action)) referenced.add(file.handle);
     }
-    this.#files.pruneUnreferenced(referenced, stale);
-    // A send whose submission was cut off before the approval queue took it can never be applied or
-    // rejected, but one whose reply was lost after the queue took it is still pending there, and no
-    // read can tell the two apart. So their files are kept like any other's until they would crowd
-    // out this send's, and then the oldest go first. Applying such a send afterwards says why it can't.
-    const needed = inputs.reduce((total, { content }) => total + content.byteLength, 0);
-    for (const { id, files } of unconfirmed.toSorted((left, right) => left.since - right.since)) {
-      if (keptBytes + needed <= MAX_PENDING_ATTACHMENT_BYTES) break;
-      for (const file of files) {
-        this.#files.delete(file);
-        keptBytes -= file.size;
-      }
-      this.#kv.put(`chat:filesReleased:${id}`, true);
-    }
+    this.#files.pruneUnreferenced(referenced, Date.now() - ATTACHMENT_GRACE_MS);
     const captured: ChatQueuedAttachment[] = [];
     try {
       for (const { filename, mimeType, content } of inputs) {
@@ -248,16 +226,12 @@ class ChatStore {
     return this.#files.read(file);
   }
 
-  /** Whether this send's files were let go to make room, its submission never confirmed. */
-  filesReleased(id: number): boolean {
-    return this.#kv.get(`chat:filesReleased:${id}`) !== undefined;
-  }
 
   submit(action: ChatAction): number {
     const id = this.#kv.get<number>("chat:nextActionId") ?? 1;
     try {
       this.#kv.put(`chat:action:${id}`, action);
-      // Until the approval queue takes it: one interrupted before then is known only here.
+      // Unread until the approval queue confirms it (ApprovalQueue.submitAction(), rules 1 and 2).
       this.#kv.put(`chat:unsubmitted:${id}`, Date.now());
     } catch (error) {
       // Nothing names the files now, so they would hold the connection's quota until a sweep.
@@ -273,14 +247,28 @@ class ChatStore {
     this.#kv.delete(`chat:unsubmitted:${id}`);
   }
 
+  /** Actions whose submission the approval queue has not confirmed, oldest first. */
+  unconfirmed(): number[] {
+    return [...this.#kv.list({ prefix: "chat:unsubmitted:" })]
+      .map(([key]) => Number(key.slice("chat:unsubmitted:".length)))
+      .toSorted((left, right) => left - right);
+  }
+
+  #confirmed(id: number): boolean {
+    return this.#kv.get(`chat:unsubmitted:${id}`) === undefined;
+  }
+
   get(id: number): ChatAction | undefined {
+    if (!this.#confirmed(id)) return undefined;
     const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
     return action && this.#resolved(action);
   }
 
   list(): PendingChatAction[] {
     return [...this.#kv.list<ChatAction>({ prefix: "chat:action:" })]
-      .map(([key, action]) => ({ id: Number(key.slice("chat:action:".length)), action: this.#resolved(action) }))
+      .map(([key, action]) => ({ id: Number(key.slice("chat:action:".length)), action }))
+      .filter(({ id }) => this.#confirmed(id))
+      .map(({ id, action }) => ({ id, action: this.#resolved(action) }))
       .toSorted((left, right) => left.id - right.id);
   }
 
@@ -351,7 +339,6 @@ class ChatStore {
     const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
     for (const file of action ? attachmentFiles(action) : []) this.#files.delete(file);
     this.#kv.delete(`chat:action:${id}`);
-    this.#kv.delete(`chat:filesReleased:${id}`);
     this.markSubmitted(id);
     this.clearAttempt(id);
   }
@@ -485,6 +472,8 @@ type ChatContext = {
   queue: SharedApprovalQueue;
   store: ChatStore;
   self: ChatUser;
+  /** Actions this instance is submitting: unconfirmed, but only their own submission settles them. */
+  submitting: Set<number>;
   /** Set for a single-conversation binding: the only space any capability may reach. */
   readonly boundSpace?: string;
   /** Immutable thread boundary inherited by every capability descended from a thread. */
@@ -551,14 +540,23 @@ async function submitChatAction(
   description: ActionDescription,
 ): Promise<number> {
   const actionId = ctx.store.submit(action);
+  ctx.submitting.add(actionId);
   try {
     await ctx.queue.submitAction(actionId, description);
-    ctx.store.markSubmitted(actionId);
-    return actionId;
   } catch (error) {
-    ctx.store.remove(actionId);
-    throw error;
+    // The Workshop may have recorded it and lost only the reply (ApprovalQueue.submitAction(), rule
+    // 3). Kept if it holds it, deleted if not, and left unread for the next session to settle if
+    // there is no answer.
+    const held = await ctx.queue.holdsAction(actionId).catch(() => undefined);
+    if (held !== true) {
+      if (held === false) ctx.store.remove(actionId);
+      throw error;
+    }
+  } finally {
+    ctx.submitting.delete(actionId);
   }
+  ctx.store.markSubmitted(actionId);
+  return actionId;
 }
 
 /** Manual approval can run out of order, and an older change applied later would undo this one. */
@@ -1772,6 +1770,28 @@ export class GoogleChatGatekeeperImpl
   /** Conversation setups in flight by who they are with: two applied at once would make two group chats. */
   #settingUp = new SingleFlight();
   #spaceWrites = new SpaceWritePacer();
+  /** Actions this instance is submitting (see ChatContext.submitting). */
+  #submitting = new Set<number>();
+  /** One settling of unconfirmed actions at a time, which every session starting meanwhile awaits. */
+  #settling = new SingleFlight<string>();
+
+  /**
+   * Settle actions whose submission was cut off before the approval queue confirmed it
+   * (ApprovalQueue.submitAction(), rule 4): kept if the Workshop holds one, deleted with its files
+   * if not. No session reads or submits until this is done; if the question fails, so does the
+   * session, and the next one asks again.
+   */
+  async #settle(approvalQueue: RpcStub<ApprovalQueue>): Promise<void> {
+    const store = new ChatStore(this.ctx.storage);
+    const leftOver = () => store.unconfirmed().filter(id => !this.#submitting.has(id));
+    if (leftOver().length === 0) return;
+    await this.#settling.run("settle", async () => {
+      for (const id of leftOver()) {
+        if (await approvalQueue.holdsAction(id)) store.markSubmitted(id);
+        else store.remove(id);
+      }
+    });
+  }
   #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
@@ -1896,6 +1916,7 @@ export class GoogleChatGatekeeperImpl
       // What every read through this binding reports (see #context).
       subresources: boundSpace === undefined ? [chatAccountSubresource(self)] : spaceSubresources([boundSpace]),
     });
+    await this.#settle(approvalQueue);
     const ctx = this.#context(self, approvalQueue);
     if (boundThread !== undefined) return new ChatThreadImpl(ctx, boundThread);
     return boundSpace === undefined
@@ -1905,7 +1926,10 @@ export class GoogleChatGatekeeperImpl
 
   [restore](params: ChatHookParams): ChatHookDelivery {
     return new ChatHookDeliveryImpl(params,
-      async approvalQueue => this.#context(await this.#getSelf(), approvalQueue));
+      async approvalQueue => {
+        await this.#settle(approvalQueue);
+        return this.#context(await this.#getSelf(), approvalQueue);
+      });
   }
 
   /** What every capability of this connection shares, over one approval queue. */
@@ -1920,6 +1944,7 @@ export class GoogleChatGatekeeperImpl
       queue,
       store: new ChatStore(this.ctx.storage),
       self,
+      submitting: this.#submitting,
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
@@ -1957,9 +1982,10 @@ export class GoogleChatGatekeeperImpl
 
   async applyAction(actionId: number): Promise<void> {
     const store = new ChatStore(this.ctx.storage);
+    // Asked to apply it, the Workshop shows it holds it (ApprovalQueue.submitAction(), rule 2).
+    store.markSubmitted(actionId);
     const action = store.get(actionId);
     if (!action) throw new Error(`Unknown pending Google Chat action: ${actionId}`);
-    store.markSubmitted(actionId);
     await this.#exclusively(actionId, async () => {
       const revert = await this.#perform(store, actionId, action, await this.#getSelf());
       store.setRevert(actionId, revert);
@@ -2043,10 +2069,6 @@ export class GoogleChatGatekeeperImpl
           };
         const needsThread = threadName !== undefined || action.startsThread === true;
         const post = async () => {
-          if (store.filesReleased(actionId)) {
-            throw new Error("This message's files were cleared to make room for later messages, since its " +
-              "submission for approval was never confirmed. Deny it and send it again.");
-          }
           // A send to exactly some people must reach only them, so each upload and each attempt at
           // the post checks who is in the conversation once its token is in hand, just before it
           // goes out. Google has no create that holds only while the members are unchanged, so
@@ -2179,8 +2201,8 @@ export class GoogleChatGatekeeperImpl
 
   async rejectAction(actionId: number): Promise<void | { restart?: boolean }> {
     const store = new ChatStore(this.ctx.storage);
-    const action = store.get(actionId);
     store.markSubmitted(actionId);
+    const action = store.get(actionId);
     // No record: the overseer still lists this action as pending, but we hold nothing for it. Most
     // often an apply ran here and removed the record, but its reply was lost before the overseer
     // recorded it, so the write may already be in Google. Nothing here can be withdrawn or undone,
