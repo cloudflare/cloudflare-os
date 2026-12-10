@@ -1,10 +1,12 @@
-import { ArrowLeft01Icon, DiscoverCircleIcon, Layout01Icon } from '@/components/icons'
+import { useRef } from 'react'
+import { ArrowLeft01Icon, DiscoverCircleIcon, Layout01Icon, Upload01Icon } from '@/components/icons'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import { Button, EmptyState, HeaderBubble, type ListOrder, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, useNarrowScreen } from '@gadgets/ui'
 import { PromoCarousel } from '@/blocks/PromoCarousel'
 import { CardGrid } from '@/components/CardGrid'
 import { Shelf } from '@/components/Shelf'
 import { CreateTemplateMenu } from './CreateTemplateMenu'
+import { TEMPLATE_FILE_EXTENSION } from './templateFile'
 import { recentlyAdded, templatesByType } from './templateList'
 import { TemplateEntries } from './TemplateEntries'
 import { TemplateEntry } from './TemplateEntry'
@@ -41,6 +43,15 @@ export type TemplateStoreViewProps = {
    * closes the menu.
    */
   onCreateTemplate?: (app: OutputSummary) => void
+  /**
+   * Takes in a template from a file chosen from the device, as another Workshop saved one
+   * (Download, on a template's page). Left out, there is no way to upload one.
+   */
+  onUpload?: (file: File) => void
+  /** One is being uploaded, which Upload waits for. */
+  uploading?: boolean
+  /** Why the last thing asked of the page, such as an upload, was not done. */
+  problem?: string
 }
 
 /** What the banner makes much of: the organization's own first, then the rest, each the latest created first. */
@@ -54,10 +65,14 @@ const promoted = (templates: Template[]) => {
  * of the organization's own (`PromoCarousel`), whichever tab is showing. Its front makes much of a
  * few: the latest created, two to a line, then some of each kind they make, each with the way to
  * the rest. A tab lists all of them, and one each those of a kind, under the controls a list has; a
- * search or a filter lists what it leaves in place of the front.
+ * search or a filter lists what it leaves in place of the front. Beside Create template, Upload
+ * takes one in from a file.
  */
-export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, onOpenTemplate, templateHref, onBack, apps, onCreateTemplate }: TemplateStoreViewProps) => {
+export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, onOpenTemplate, templateHref, onBack, apps, onCreateTemplate, onUpload, uploading = false, problem }: TemplateStoreViewProps) => {
   const narrow = useNarrowScreen()
+  // The device's own window for choosing a file, which the header's Upload and the empty page's both open.
+  const fileInput = useRef<HTMLInputElement>(null)
+  const chooseFile = () => fileInput.current?.click()
   const kinds = templatesByType(templates)
   const tabs = [
     { value: DISCOVER_TAB, label: 'Discover' },
@@ -101,24 +116,58 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
               </h1>
             </HeaderBubble>
           </nav>
-          {/* What the page offers to do, at the header's end, as the library's New is. */}
-          <HeaderBubble origin="end" className="ms-auto">
-            <CreateTemplateMenu apps={apps} onCreate={onCreateTemplate} />
-          </HeaderBubble>
+          {/* What the page offers to do, at the header's end, as the library's Explore and New are. */}
+          <div className="ms-auto flex items-center gap-1.5">
+            {onUpload && (
+              <HeaderBubble origin="end">
+                {/* Its icon alone on a narrow screen, where Create template is a word shorter to make room for it. */}
+                {narrow
+                  ? <Button icon={Upload01Icon} aria-label="Upload template" title="Upload template" disabled={uploading} onClick={chooseFile} />
+                  : <Button icon={Upload01Icon} title="Upload a template saved as a .gadget file" disabled={uploading} onClick={chooseFile}>{uploading ? 'Uploading…' : 'Upload'}</Button>}
+              </HeaderBubble>
+            )}
+            <HeaderBubble origin="end">
+              <CreateTemplateMenu apps={apps} onCreate={onCreateTemplate} short={narrow && onUpload !== undefined} />
+            </HeaderBubble>
+          </div>
+          {onUpload && (
+            <input
+              ref={fileInput}
+              type="file"
+              accept={TEMPLATE_FILE_EXTENSION}
+              hidden
+              // The button is what is reached and named.
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                // Emptied, so that choosing the same file again is still a change.
+                event.target.value = ''
+                if (file) onUpload(file)
+              }}
+            />
+          )}
         </>
       )}
     >
       {nothing ? (
-        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col pt-2 pb-8">
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 pt-2 pb-8">
+          {problem && <p role="alert" className="px-4 text-center text-base text-kumo-danger">{problem}</p>}
           <EmptyState
             icon={Layout01Icon}
             title="No templates yet"
-            description="Templates are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create template."
-            actions={[{ label: 'Back to library', icon: ArrowLeft01Icon, onClick: onBack }]}
+            description={onUpload
+              ? 'Templates are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create template, or upload one saved as a file.'
+              : 'Templates are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create template.'}
+            actions={[
+              { label: 'Back to library', icon: ArrowLeft01Icon, onClick: onBack },
+              ...(onUpload ? [{ label: uploading ? 'Uploading…' : 'Upload template', icon: Upload01Icon, onClick: chooseFile }] : []),
+            ]}
           />
         </div>
       ) : (
         <div className="mx-auto flex w-full max-w-3xl flex-col pt-2 pb-8">
+          {problem && <p role="alert" className="px-4 pb-4 text-base text-kumo-danger">{problem}</p>}
           {/* Over the tabs, as the page's own rather than one of theirs. */}
           {templates.length > 0 && (
             <div className="pb-6">

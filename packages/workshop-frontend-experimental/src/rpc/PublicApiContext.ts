@@ -19,3 +19,14 @@ export const useTemplateReader = (): TemplateReader | null => {
   const { publicApi } = useSyncExternalStore(connection?.subscribe ?? noSubscribe, connection?.getSnapshot ?? noConnection)
   return given ?? publicApi
 }
+
+/**
+ * The app's public API for a template as a file (`downloadBlueprint`), or null between
+ * connections, and in a development preview, which has no file to give.
+ */
+export const useTemplateDownloads = (): Pick<PublicApi, 'downloadBlueprint'> | null => {
+  const given = useContext(PublicApiContext)
+  const connection = given ? undefined : sharedConnection()
+  const { publicApi } = useSyncExternalStore(connection?.subscribe ?? noSubscribe, connection?.getSnapshot ?? noConnection)
+  return given ? null : publicApi
+}

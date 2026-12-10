@@ -17,7 +17,7 @@ export type TemplatesState =
 /** The part of the user's API the templates are read and kept through. */
 export type TemplatesApi = Pick<
   RpcStub<AuthenticatedApi>,
-  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint'
+  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint' | 'importBlueprint'
 >
 
 /** A gadget to make a template from, by where it is and what it is called. */
@@ -250,6 +250,17 @@ export class TemplateStore {
       overseer[Symbol.dispose]()
     }
     await this.reload()
+  }
+
+  /**
+   * Takes in a template from a file another Workshop saved one as (`importBlueprint()`, which
+   * reads it as it comes, and refuses what is not one). It is a copy of the user's own, under a
+   * new id, which is given; then the saved are read again, which it is now among.
+   */
+  upload = async (file: ReadableStream<Uint8Array>): Promise<string> => {
+    const id = await this.#connected().importBlueprint(file)
+    await this.reload()
+    return id
   }
 
   /**

@@ -34,6 +34,11 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     deleteOrphanedBlueprint: async (id: string) => {
       orphansDeleted.push(id)
     },
+    importBlueprint: async (file: ReadableStream<Uint8Array>) => {
+      const text = await new Response(file).text()
+      if (text !== 'a template') throw new Error('Not a template file.')
+      return 'tpl-uploaded'
+    },
     openWorkspace: (workspaceId: string) => ({
       getGadget: (workpieceId: number) => ({
         createBlueprint: async (title?: string, description?: string) => {
@@ -202,6 +207,16 @@ describe('TemplateStore creating', () => {
     expect(orphansDeleted).toEqual(['tpl-gone'])
     expect(deleted).toEqual([])
     expect(disposed).toEqual([])
+    expect(reads()).toBe(2)
+  })
+
+  it('takes in a template from a file, gives its new id and reads the saved again; one that is refused reads nothing', async () => {
+    const { api, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    expect(await store.upload(new Blob(['a template']).stream())).toBe('tpl-uploaded')
+    expect(reads()).toBe(2)
+    await expect(store.upload(new Blob(['a picture']).stream())).rejects.toThrow('Not a template file.')
     expect(reads()).toBe(2)
   })
 

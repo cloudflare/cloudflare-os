@@ -5,6 +5,7 @@ import {
 } from '@/components/icons'
 import { ConnectionNeeds } from '@/blocks/ConnectionNeeds'
 import { EditTemplateDialog } from '@/blocks/EditTemplateDialog'
+import { TemplateMoreMenu, type TemplateMoreMenuProps } from '@/blocks/TemplateMoreMenu'
 import { TemplatePreview } from '@/blocks/TemplatePreview'
 import { Button, ConfirmMenu, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
 import { ClampedText } from '@/components/ClampedText'
@@ -40,6 +41,10 @@ export type TemplatePageViewProps = {
    * be deleted.
    */
   owner?: { onEdit?: (fields: { title: string; description: string }) => Promise<void>; onDelete: () => void; busy?: boolean; problem?: string; orphaned?: boolean }
+  /** What else can be done with it, from a more menu after its star (`TemplateMoreMenu`), such as saving it as a file. */
+  more?: Omit<TemplateMoreMenuProps, 'title'>
+  /** Why the last thing asked of it from that menu was not done. */
+  problem?: string
   /** Others of its kind, to go on to. */
   related: Template[]
   onOpenTemplate: (template: Template) => void
@@ -58,7 +63,7 @@ const HEADING = 'text-lg font-medium text-kumo-default'
  * of what it makes, what it is for, the services it has to be connected to, the same facts at
  * length, and others of its kind.
  */
-export const TemplatePageView = ({ template, status, starred, onStarredChange, onUse, connected, onConnect, owner, related, onOpenTemplate, templateHref, onBack }: TemplatePageViewProps) => {
+export const TemplatePageView = ({ template, status, starred, onStarredChange, onUse, connected, onConnect, owner, more, problem, related, onOpenTemplate, templateHref, onBack }: TemplatePageViewProps) => {
   const narrow = useNarrowScreen()
   const connectionsId = useId()
   const informationId = useId()
@@ -139,12 +144,14 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
               aria-pressed={starred}
               onClick={() => onStarredChange(!starred)}
             />
+            {more && <TemplateMoreMenu title={title} {...more} />}
             <Button variant="primary" disabled={!onUse} onClick={onUse}>Use template</Button>
           </div>
         </div>
 
         {owner?.orphaned && <p className="-mt-4 text-base text-kumo-subtle">The workspace it was made in is gone, so it can’t be edited or updated. It can still be used, or deleted.</p>}
         {owner?.problem && <p role="alert" className="-mt-4 text-base text-kumo-danger">{owner.problem}</p>}
+        {problem && <p role="alert" className="-mt-4 text-base text-kumo-danger">{problem}</p>}
 
         <FactStrip
           facts={[

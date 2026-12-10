@@ -8,6 +8,7 @@ import { TemplatePageView } from './TemplatePageView'
 import { templateHold, templateNeeds, templateType, type Template } from './templates'
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
 import { useSharedTemplate, useTemplates } from './useTemplates'
+import { useTemplateDownload } from './useTemplateDownload'
 import { useTemplateOwner } from './useTemplateOwner'
 
 /** How many others of its kind a template's page goes on to. */
@@ -49,6 +50,8 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   // Deleted, there is nothing here to show: back to the templates.
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
 
+  const { download, downloading, problem: downloadProblem } = useTemplateDownload()
+
   // A service is connected where the user has an account of it that can be used.
   const connected = connections.status === 'ready' && template
     ? new Set(templateNeeds(template).filter(({ vendorId }) => connections.connections.some((each) => each.vendorId === vendorId && each.kind === 'account' && each.account.credentialsValid)).map(({ key }) => key))
@@ -78,6 +81,8 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
           problem: owner.problem,
           orphaned: hold.kind === 'orphaned',
         }}
+        more={{ onDownload: template && download && (() => download(template)), downloading }}
+        problem={downloadProblem}
         related={template ? recentlyAdded(templates).filter((other) => other.id !== template.id && templateType(other).id === templateType(template).id).slice(0, RELATED) : []}
         onOpenTemplate={onOpenTemplate}
         templateHref={templateHref}
