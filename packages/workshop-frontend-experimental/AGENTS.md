@@ -667,7 +667,9 @@ The header ends in Explore templates (Explore, on a narrow screen) and New, whos
 (`/library/templates`, `TemplateStoreView`) are what the backend calls blueprints, the way a store
 lists apps, with Create template at the header's end (`CreateTemplateMenu`: whatever the user may
 change, `templatable`, under a field to find one by; choosing one goes on as Create template…
-does). A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
+does), and before it Upload, which takes a `.gadget` file in as a template of the user's own
+(`importBlueprint()`, `TemplateStore.upload()`) and goes to its page; on a narrow screen it is its
+icon alone and Create template says Create. A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
 was, and making one is publishing it: `GadgetClient.createBlueprint()` stores and propagates it in
 one step, so there is no draft, and "publish" is not said anywhere. A gadget has one from its
 Share menu (Create template, under Invite user), its settings, and its row's More menu, Create
@@ -677,7 +679,18 @@ the owner, `Overseer.listBlueprints()` on demand for other builders), with Relea
 releases what the gadget has kept since as its next version (`updateBlueprint` with `updateCode`),
 or Update connections where only its bindings changed (`updateBindings`, the same version),
 and no way to make another. Only the gadget's own templates count (each names its `gadgetId`; an
-owner's not yet backfilled one counts once the workspace is next opened); there is no step for a screenshot. And a banner of the organization's
+owner's not yet backfilled one counts once the workspace is next opened). The form also takes a picture
+(`TemplateScreenshotField`; `library/templateScreenshot.ts` crops the image chosen to 16 by 9 and
+compresses it, as the old app did) and what the template says of each connection it carries
+(`TemplateConnectionFields`: a name, a note for whoever uses it, and whether its creator's own is
+suggested to start with). The connections are read once the form shows (`TemplateStore.connections()`:
+`listBindings()` less what a template leaves out, `inTemplates`, each with its
+`getBlueprintAnnotation()`), and only what was changed is kept (`changedNotes`,
+`setBlueprintAnnotation()`), before the template is made. A template whose last change stopped
+part-way is `unfinished` (the workspace's `dirty`, which the owner's account does not say, so
+`useMadeTemplates` reads `listBlueprints()` for the owner too, `withUnfinished`): the dialog and
+the gadget's settings say so, with Try again (`retryBlueprintPublish()`) in place of releasing,
+and a creation that stops part-way goes to it, under why, rather than offering a second. And a banner of the organization's
 own over everything else (`PromoCarousel`, in the workspace colours, moving on by itself while it
 is not pointed at or focused, and not with reduced motion): a tab each (`?tab=`) for its front (Discover: the latest created two
 to a line, then some of each kind they make, each a `Shelf` with the way to the rest), for all of
@@ -695,7 +708,15 @@ kind from Kumo's tokens until its creator gives a screenshot), what it is for, t
 needs connected in place of an app's privacy (`ConnectionNeeds`), the facts at length, and others
 of its kind. A template the user made, from a workspace that is still there (`Template.source`), ends
 in Your template, the same rows as its gadget's settings have, and goes back to the templates once
-deleted. A section's title is a group of settings' (`text-lg`).
+deleted. A section's title is a group of settings' (`text-lg`). After its star is a more menu
+(`TemplateMoreMenu`): Download, which saves it as a `.gadget` file another Workshop can upload
+(`PublicApi.downloadBlueprint()`, `useTemplateDownload`; the signed-out page has it too), and, for a
+deployment admin and nobody else, Feature for everyone or Stop featuring (`useTemplateFeaturing`
+over `TemplateFeaturing`, plain and tested, with an admin capability of its own for the visit),
+offered only where `isBlueprintFeatured()` says it can be; the templates are read again once it is
+changed, as the featured are the organization's own. A template of the user's with no workspace
+to change it from (`templateHold`: one whose workspace is gone, which the page says, or one they
+uploaded) has Delete alone, which takes it out of their account (`deleteOrphanedBlueprint()`).
 
 The templates are the deployment's featured blueprints (`listFeaturedBlueprints()`), which are the
 organization's own, then the user's saved and uploaded ones (`listLibraryBlueprints()`), then those
@@ -1371,12 +1392,16 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   `subscribeToOwnBlueprints()` for the owner, so Release update shows once its gadget keeps changes
   in any chat. Other builders read `Overseer.listBlueprints()` on demand. Across from its title is
   View template, which goes to its page; its rows are Edit details (`EditTemplateDialog`: its title
-  and what it is for, `updateBlueprint`),
+  and what it is for, its picture, changed or taken away, and what it says of the gadget's
+  connections, as Create template asks; `updateBlueprint`, with `updateBindings` where a note was
+  changed, so that it reaches the template with the rest),
   Release update where its gadget has code to release (`unpublishedChanges.code`, sent with
   `updateCode`, which takes the bindings too), Update connections where only its bindings changed
   (`unpublishedChanges.bindings`: a binding renamed, rebound or given a new note, sent with
   `updateBindings`, no new version; `releaseWords` names both), else Updates with Up to date, and Delete template,
-  which asks "Delete template?" without the name, as the name would read as the gadget.
+  which asks "Delete template?" without the name, as the name would read as the gadget. One whose
+  last change stopped part-way has a row before them that says so, with Try again
+  (`retryBlueprintPublish()`, see The Library page).
   `useTemplateOwner` does them, one at a time. Export is the More menu's
   (`ExportItems`) in a menu of its own.
 - Connections and Agents: what it is bound to (`GadgetSettings`, plain and tested,

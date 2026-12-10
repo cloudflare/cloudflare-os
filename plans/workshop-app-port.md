@@ -96,8 +96,8 @@ In the Context Library (`gatekeeper-context`), not the kernel:
 Checked and needing no kernel change: developer mode's model picker (`listModels()`,
 `setPreferredModel()`, and the model sent with a message); paging a chat's history (the
 scaffold's `limit`); unread, marking a chat unread from a message, and notifications; costs, which
-are the server's `totalCost`; retrying a template's failed publish (`retryBlueprintPublish()`
-exists, the app doesn't use it yet); the connections list, which each page subscribes to for
+are the server's `totalCost`; retrying a template's failed publish (`retryBlueprintPublish()`,
+which the app offers as Try again where the workspace lists the template as `dirty`); the connections list, which each page subscribes to for
 itself but could share in the app; the home composer offering the user's own skills when a
 workspace is chosen, where `Overseer.listSlashCommands()` would give that workspace's; and
 gatekeeper apps' workspace titles (`resolveWorkspaceTitles`), which read the whole workspace list
@@ -115,7 +115,7 @@ where the app's `WorkspacesProvider` already has it.
 | **Chats and the sidebar** | | |
 | Keeping a chat's changes at the end of its turn on the server, as a policy of the workspace, under the chat lock and safe over a restart | left for later; meanwhile the browser that has the chat open keeps them when its agent goes idle, or when it opens on changes left idle, and the workspace has no collaborators, updating from mainline and retrying once on a stale head (scaffold; main always asks), so nothing is kept by itself while no tab has it open and two tabs can both try | a turn-end keep policy in the Overseer that says why it leaves changes to be kept by hand |
 | The sidebar lists workspaces, not each chat in them as the prototype did | not ported yet | none (`getUnreadThreads()` for unread chats; `listChats({kind: "chats", limit})` for all, paged) |
-| Right-click menus on library rows and cards and templates, opening what the item's ⋯ has; templates have no ⋯ yet | a design addition for Balint to agree | none |
+| Right-click menus on library rows and cards and templates, opening what the item's ⋯ has; a listed template has no ⋯ yet (its page has one, for Download and featuring) | a design addition for Balint to agree | none |
 | A Share button in a chat's header | `ChatHeader` has no place for it (`ChatLayout`'s `headerEnd` could take one) | none |
 | **Agents and automations** | | |
 | Setting up an agent to report back to the chat that made it | the chat isn't a field of the spawner | `reportsToChatId` on `newAgentSpawnerGatekeeper`, and a way for a run's report to reach that chat |
@@ -143,7 +143,7 @@ where the app's `WorkspacesProvider` already has it.
 | A creation's card drawn as the file it will make, and a gadget colour on output cards | needs the previews; prototype styling | none for the kind of file (row 31) or a colour drawn from it; a preview of what will be made needs a previews API |
 | **Templates, settings and skills** | | |
 | Making a template in an existing workspace; it is always a new one | no call from the app (the agent's `createGadget` takes a blueprint) | `createGadgetFromBlueprint` on the Overseer, with the bindings chosen |
-| A screenshot when publishing, and service logos on template cards | scope | none (`createBlueprint()` and `updateBlueprint()` take a screenshot; the logos are on each vendor) |
+| ~~A screenshot when publishing~~, and service logos on template cards | the screenshot is done: Create template and a template's Edit details take a picture (`TemplateScreenshotField`); the logos are scope | none (the logos are on each vendor) |
 | One key per AI provider rather than per model | a key is a field of each model (`addModel(copySecretsFrom)` copies it); scope | a per-user provider credential |
 | The user's own decision models | the model form turns them away; scope | none (`addModel()` and `listModels("decision")` take them) |
 | A skill's Auto-use and exact casing kept past the visit, in the Context Library's app | the Context Library doesn't store them; Auto-use does nothing yet | none in the kernel; `gatekeeper-context` keeps a title apart from the skill's name, and Auto-use, used when skills are found |
