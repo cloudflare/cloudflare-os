@@ -40,8 +40,10 @@ const remove = (storageKey: string) => {
   }
 }
 
-// Signing out has begun on this page (`endKeptDrafts`), and no one has signed in on it since.
+// Signing out has begun on this page (`endKeptDrafts`), and no one has signed in on it since;
+// and whether the page is then sure to go, so that it keeps nothing more at all.
 let signingOut = false
+let leaving = false
 
 // Whether it was kept: not where there is no storage, or no room in it.
 const put = (storageKey: string, value: Kept) => {
@@ -92,6 +94,7 @@ export const keptDraftIsOwn = (key: string): boolean => {
  * (`keptDraftRevision`), or nothing where it kept none.
  */
 export const writeKeptDraft = (key: string, draft: unknown, now = Date.now()): number | undefined => {
+  if (leaving) return undefined
   if (draft === undefined || JSON.stringify(draft).length > MAX_KEPT_DRAFT_LENGTH) {
     remove(PREFIX + key)
     return undefined
@@ -121,18 +124,22 @@ export const forgetKeptDraftIf = (key: string, revision: number | undefined) => 
 export const forgetKeptDrafts = () => storageKeys().forEach(remove)
 
 /**
- * Forgets every draft kept on this device, for signing out, and from then on takes none for this
- * page's own to write over (`keptDraftIsOwn`): the page is still up for a moment, and a composer
- * on it given back a message that did not go would otherwise keep it again, to outlast the
- * sign-out. What is written in a draft is still kept as it is written, so a page that stays
- * after all, as when the browser asks before leaving and is told to stay, loses nothing by it.
+ * Forgets every draft kept on this device, for signing out. The page is still up for a moment,
+ * and what a composer on it keeps meanwhile would outlast the sign-out: a message that did not
+ * go, given back to a new composer, or a draft changed by something that was only read now, as
+ * the format it starts with. So where the page is sure to go (`sureToLeave`), it keeps nothing
+ * more at all. Where it may yet stay, as when the browser asks before leaving and is told to
+ * stay, what is written in a draft is kept as ever, and only what is put back with no one
+ * writing it is not (`keptDraftIsOwn`).
  */
-export const endKeptDrafts = () => {
+export const endKeptDrafts = (sureToLeave: boolean) => {
   signingOut = true
+  leaving = sureToLeave
   forgetKeptDrafts()
 }
 
 /** Someone has signed in on this page, after signing out had begun on it: its drafts are theirs to have back, as on any page. */
 export const resumeKeptDrafts = () => {
   signingOut = false
+  leaving = false
 }

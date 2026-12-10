@@ -108,11 +108,21 @@ describe('kept drafts', () => {
     expect([...store.keys()]).toEqual(['workshop-app:theme'])
   })
 
-  it('forgets every draft as signing out begins, and takes none for its own to write over from then on', () => {
+  it('forgets every draft as signing out begins, and keeps no more from a page that is sure to go', () => {
     writeKeptDraft('ada/new', ['hello'])
     // Another tab's: every draft on the device goes.
     localStorage.setItem('workshop-app:draft:ada/chat/w/1', JSON.stringify({ at: 1, by: 'another-tab', draft: ['theirs'] }))
-    endKeptDrafts()
+    endKeptDrafts(true)
+    expect(store.size).toBe(0)
+    // Whatever would keep one in the moments before it goes: a message given back, a draft changed by what was only read now.
+    expect(writeKeptDraft('ada/new', ['hello again'])).toBeUndefined()
+    expect(store.size).toBe(0)
+    resumeKeptDrafts()
+  })
+
+  it('keeps what is written in a page that may yet stay, and takes none for its own to write over', () => {
+    writeKeptDraft('ada/new', ['hello'])
+    endKeptDrafts(false)
     expect(store.size).toBe(0)
     // A composer given back a message that did not go asks before it keeps it again: not now, though nothing is there.
     expect(keptDraftIsOwn('ada/new')).toBe(false)

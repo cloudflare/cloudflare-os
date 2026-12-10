@@ -436,12 +436,14 @@ where it was left, offers it afresh, as it is by then. A draft given something t
 of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
-same prefix), and from then on the page keeps none again by itself (`endKeptDrafts`, which
-`keptDraftIsOwn` goes by): it is still up for a moment, and a composer on it given back a message
-that did not go would otherwise keep it again, to outlast the sign-out. What is written in a
-draft is kept as ever, so a page that stays after all, as when the browser asks before leaving
-over unsaved code and is told to stay, loses nothing by it, and signing in on it again puts it
-back as any other (`resumeKeptDrafts`). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+same prefix). The page is still up for a moment after that, and what a composer on it keeps
+meanwhile would outlast the sign-out: a message that did not go, given back to a new composer,
+or a draft changed by what was only read now, as the format it starts with. So a page that is
+sure to go keeps nothing more at all (`endKeptDrafts`). One that may yet stay, as the browser
+asks before leaving over a gadget's unsaved code (`codeDrafts.any`) and may be told to stay,
+keeps what is written in it as ever, and only what is put back with no one writing it is not
+kept again (`keptDraftIsOwn`); signing in on it again puts it back as any other
+(`resumeKeptDrafts`). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
 A change that leaves what is kept as it was keeps nothing again (`Composer`'s `lastKept`): what
 the viewer is looking at comes and goes in the draft without a word being written, and writing
 the same out again would be in place of what another tab has kept of the chat since.

@@ -155,11 +155,29 @@ it('keeps no draft again for a first message that fails once signing out has beg
   field()!.focus()
   await userEvent.keyboard('the first message{Enter}')
   await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
-  // Signing out forgets the drafts, and the page is still up for a moment.
-  endKeptDrafts()
+  // Signing out forgets the drafts, and the page, which may yet stay, is still up for a moment.
+  endKeptDrafts(false)
   fail(new Error('Could not start.'))
   // The words are back in the draft, for a page that stays, and are not kept to outlast the sign-out.
   await expect.poll(words, SOON).toBe('the first message')
+  expect(readKeptDraft('ada/new')).toBeUndefined()
+})
+
+it('keeps nothing of a draft that is changed by what is only read once signing out has begun', async () => {
+  let fail!: (error: Error) => void
+  const start = vi.fn<Start>(() => new Promise((_, reject) => { fail = reject }))
+  render({ start, draftKey: 'ada/new' })
+  await expect.poll(field, SOON).not.toBeNull()
+  field()!.focus()
+  await userEvent.keyboard('the first message{Enter}')
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  // Signing out, from a page that is sure to go.
+  endKeptDrafts(true)
+  fail(new Error('Could not start.'))
+  await expect.poll(words, SOON).toBe('the first message')
+  // The format the page asked for is only known now, and becomes the draft's: a change nobody wrote.
+  render({ start, draftKey: 'ada/new', format: { noun: 'Document', icon: 'fileText', onRemove: () => {} } })
+  await expect.poll(() => container.querySelector('[data-billow-item]'), SOON).not.toBeNull()
   expect(readKeptDraft('ada/new')).toBeUndefined()
 })
 

@@ -1,4 +1,5 @@
 import { browserPushSupport, disableBrowserPush } from '@/notifications/browserPush'
+import { codeDrafts } from '@/gadgets/codeDrafts'
 import { endKeptDrafts } from '@/prefs/keptDrafts'
 import { readServerConfig } from './serverConfig'
 import { clearToken } from './token'
@@ -16,8 +17,9 @@ const CF_ACCESS_LOGOUT = '/cdn-cgi/access/logout'
  */
 export const signOut = async () => {
   clearToken()
-  // Before anything is waited for: the page is still up meanwhile, and is to keep none again by itself.
-  endKeptDrafts()
+  // Before anything is waited for, as the page is still up meanwhile. It is sure to go unless
+  // the browser asks first, which it does over a gadget's unsaved code, and is told to stay.
+  endKeptDrafts(!codeDrafts.any)
   if (browserPushSupport() === 'supported') await disableBrowserPush().catch(() => {})
   // Read when the user signed in, so it is known here.
   const config = await readServerConfig()?.catch(() => undefined)
