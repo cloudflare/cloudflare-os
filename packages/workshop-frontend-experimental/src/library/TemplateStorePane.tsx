@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useListView } from '@gadgets/ui'
@@ -47,6 +47,14 @@ export const TemplateStorePane = ({ tab = DISCOVER_TAB, onTabChange, onOpenTempl
   const connection = useConnectionNotice()
   // An upload under way, or why the last was not taken in.
   const [upload, setUpload] = useState<{ uploading?: true; problem?: string }>({})
+  // Whether this page is still the one shown, for an upload that ends after it was left.
+  const here = useRef(false)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
   useDocumentTitle('Templates')
 
   const uploadTemplate = (file: File) => {
@@ -59,7 +67,9 @@ export const TemplateStorePane = ({ tab = DISCOVER_TAB, onTabChange, onOpenTempl
       (id) => {
         setUpload({})
         // By the id it was given, whether or not the list has it yet: its page reads it for itself.
-        onOpenTemplate({ id })
+        // Only from here: whoever has gone on to something else meanwhile is not taken from it,
+        // and finds the template among their own.
+        if (here.current) onOpenTemplate({ id })
       },
       (error: unknown) => setUpload({ problem: `Couldn’t upload ${file.name}: ${messageOf(error)}` }),
     )
