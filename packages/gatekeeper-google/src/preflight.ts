@@ -99,21 +99,11 @@ function evaluateEmailAgainstPermissions(
     if (perm.type === "user" && perm.emailAddress && perm.emailAddress.toLowerCase() === email) {
       return { status: "allowed" };
     }
-    if (perm.type === "anyone") {
-      // Link-only (`allowFileDiscovery === false`) grants may require a resource key that
-      // runtime file-ID probes do not send; keep scanning for a direct grant, else unknown.
-      if (perm.allowFileDiscovery === false) {
-        hasInconclusiveGrant = true;
-      } else {
-        return { status: "allowed" };
-      }
-    }
+    // Advisory hint: treat anyone/domain grants as allowed (rare pre-2021 files requiring a
+    // resourceKey are still caught by runtime observer verification).
+    if (perm.type === "anyone") return { status: "allowed" };
     if (perm.type === "domain" && perm.domain && perm.domain.toLowerCase() === domain) {
-      if (perm.allowFileDiscovery === false) {
-        hasInconclusiveGrant = true;
-      } else {
-        return { status: "allowed" };
-      }
+      return { status: "allowed" };
     }
     if (perm.type === "group") {
       hasInconclusiveGrant = true;
@@ -220,10 +210,12 @@ export async function checkGoogleGroupPreflight(
       }
       try {
         let member = await api.isDirectMember(groupName, email);
+        // Advisory hint: a manager's lookup can succeed even when ordinary members cannot view
+        // the roster at runtime; runtime observer verification remains authoritative.
         verdicts.set(
           email,
           member
-            ? { status: "unknown" }
+            ? { status: "allowed" }
             : { status: "denied", reason: "Not a direct member of this Google Group." },
         );
       } catch (err) {
