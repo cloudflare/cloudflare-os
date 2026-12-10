@@ -5,7 +5,7 @@ import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
 import { useUnsentWork } from '@/hooks/unsentWork'
-import { forgetKeptDraftIf, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
+import { forgetKeptDraftIf, keptDraftRevision, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { ComposerAddMenu, type ComposerAddActions } from './ComposerAddMenu'
@@ -199,7 +199,13 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const [opensWith] = useState(() =>
     (initialDraft || draftKey === undefined ? undefined : draftFromKept(readKeptDraft(draftKey), newId, format?.value))
       ?? draftOf({ ...initialDraft, format: format?.value }, newId))
-  const keep = (kept: DraftDocument) => draftKey !== undefined && writeKeptDraft(draftKey, keptDraftOf(kept))
+  // Which keeping of the draft is this composer's: the one it opened with, then the last it
+  // made. One that kept nothing leaves the last as it was, which is then what may still be there.
+  const [openedAt] = useState(() => (initialDraft || draftKey === undefined ? undefined : keptDraftRevision(draftKey)))
+  const keptAt = useRef(openedAt)
+  const keep = (kept: DraftDocument) => {
+    if (draftKey !== undefined) keptAt.current = writeKeptDraft(draftKey, keptDraftOf(kept)) ?? keptAt.current
+  }
   // The draft as its editor has it, which says each change.
   const [draft, setDraft] = useState(opensWith)
   const words = draftWords(draft)
@@ -535,8 +541,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
       if (left) field.replaceDocument(left, { history: 'reset', selection: 'end' })
     })
     // A composer that went while its message was on its way is not there to say the draft has gone.
-    // Only what was sent: a draft written under the same key since, as in another tab, is not this one's to forget.
-    if (!editor.current && draftKey !== undefined) forgetKeptDraftIf(draftKey, keptDraftOf(sent))
+    // Only its own keeping: a draft kept under the same key since, as in another tab, is not this one's to forget.
+    if (!editor.current && draftKey !== undefined) forgetKeptDraftIf(draftKey, keptAt.current)
     links?.onSent()
     clearAttachments()
   }

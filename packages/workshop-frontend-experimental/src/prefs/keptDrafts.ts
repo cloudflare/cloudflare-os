@@ -35,6 +35,16 @@ const remove = (storageKey: string) => {
   }
 }
 
+// Whether it was kept: not where there is no storage, or no room in it.
+const put = (storageKey: string, value: Kept) => {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Where a chat's draft is kept: its writer's own, by the chat. */
 export const chatDraftKey = (userId: string, workspaceId: string, chatId: number) => `${userId}/chat/${workspaceId}/${chatId}`
 
@@ -49,27 +59,42 @@ export const newChatDraftKey = (userId: string) => `${userId}/new`
 export const readKeptDraft = (key: string): unknown => kept(PREFIX + key).read()?.draft
 
 /**
+ * Which keeping of the draft under `key` is there now, which tells it from one kept there since
+ * (what `writeKeptDraft` gave for it): for whoever reads a draft and may later forget it
+ * (`forgetKeptDraftIf`). Undefined where none is kept.
+ */
+export const keptDraftRevision = (key: string): number | undefined => kept(PREFIX + key).read()?.at
+
+/**
  * Keeps `draft`, which is JSON, under `key`, in place of what was kept there; or nothing, for
  * `undefined` and for one longer than is kept (`MAX_KEPT_DRAFT_LENGTH`). No more than
- * `MAX_KEPT_DRAFTS` are kept: those kept longest ago go first.
+ * `MAX_KEPT_DRAFTS` are kept: those kept longest ago go first. Gives which keeping this is
+ * (`keptDraftRevision`), or nothing where it kept none.
  */
-export const writeKeptDraft = (key: string, draft: unknown, now = Date.now()) => {
-  if (draft === undefined || JSON.stringify(draft).length > MAX_KEPT_DRAFT_LENGTH) return remove(PREFIX + key)
-  kept(PREFIX + key).write({ at: now, draft })
+export const writeKeptDraft = (key: string, draft: unknown, now = Date.now()): number | undefined => {
+  if (draft === undefined || JSON.stringify(draft).length > MAX_KEPT_DRAFT_LENGTH) {
+    remove(PREFIX + key)
+    return undefined
+  }
+  if (!put(PREFIX + key, { at: now, draft })) return undefined
   const keys = storageKeys()
-  if (keys.length <= MAX_KEPT_DRAFTS) return
-  // One that cannot be read goes before any that can.
-  const oldestFirst = keys.map((storageKey) => ({ storageKey, at: kept(storageKey).read()?.at ?? -Infinity })).toSorted((a, b) => a.at - b.at)
-  for (const { storageKey } of oldestFirst.slice(0, keys.length - MAX_KEPT_DRAFTS)) remove(storageKey)
+  if (keys.length > MAX_KEPT_DRAFTS) {
+    // One that cannot be read goes before any that can.
+    const oldestFirst = keys.map((storageKey) => ({ storageKey, at: kept(storageKey).read()?.at ?? -Infinity })).toSorted((a, b) => a.at - b.at)
+    for (const { storageKey } of oldestFirst.slice(0, keys.length - MAX_KEPT_DRAFTS)) remove(storageKey)
+  }
+  return now
 }
 
 /**
- * Forgets the draft kept under `key` if it is still `draft`, as it was given to `writeKeptDraft`:
- * for whoever kept it and is no longer there to write over it, as a composer that went while its
- * message was on its way is not. One written under the key since, as from another tab, stays.
+ * Forgets the draft kept under `key` if it is still the keeping `revision` says (what
+ * `keptDraftRevision` or `writeKeptDraft` gave): for whoever read or kept it and is no longer
+ * there to write over it, as a composer that went while its message was on its way is not. One
+ * kept under the key since, as from another tab, stays. Which keeping it is, not what the draft
+ * says, is what is compared: a draft read back and written out again need not come out the same.
  */
-export const forgetKeptDraftIf = (key: string, draft: unknown) => {
-  if (JSON.stringify(readKeptDraft(key)) === JSON.stringify(draft)) remove(PREFIX + key)
+export const forgetKeptDraftIf = (key: string, revision: number | undefined) => {
+  if (revision !== undefined && keptDraftRevision(key) === revision) remove(PREFIX + key)
 }
 
 /** Forgets every draft kept on this device, whoever wrote it. */

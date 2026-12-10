@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chatDraftKey, forgetKeptDraftIf, forgetKeptDrafts, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
+import { chatDraftKey, forgetKeptDraftIf, forgetKeptDrafts, keptDraftRevision, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
 
 let store: Map<string, string>
 
@@ -68,14 +68,26 @@ describe('kept drafts', () => {
     expect(store.size).toBe(MAX_KEPT_DRAFTS)
   })
 
-  it('forgets a draft only while it is still the one that was kept', () => {
-    writeKeptDraft('ada/new', ['the first message'])
-    // Another tab has written a newer one under the same key since.
-    writeKeptDraft('ada/new', ['a second thought'])
-    forgetKeptDraftIf('ada/new', ['the first message'])
+  it('forgets a draft only while it is still the keeping that was read or made', () => {
+    const first = writeKeptDraft('ada/new', ['the first message'], 1)
+    expect(first).toBe(1)
+    expect(keptDraftRevision('ada/new')).toBe(first)
+    // Another tab has kept a newer one under the same key since.
+    const second = writeKeptDraft('ada/new', ['a second thought'], 2)
+    forgetKeptDraftIf('ada/new', first)
     expect(readKeptDraft('ada/new')).toEqual(['a second thought'])
-    forgetKeptDraftIf('ada/new', ['a second thought'])
+    // Whoever kept nothing has nothing to forget, whatever is there.
+    forgetKeptDraftIf('ada/new', undefined)
+    expect(readKeptDraft('ada/new')).toEqual(['a second thought'])
+    forgetKeptDraftIf('ada/new', second)
     expect(readKeptDraft('ada/new')).toBeUndefined()
+    expect(keptDraftRevision('ada/new')).toBeUndefined()
+  })
+
+  it('says which keeping it made, and none where it kept nothing', () => {
+    expect(writeKeptDraft('ada/new', ['words'], 5)).toBe(5)
+    expect(writeKeptDraft('ada/new', undefined, 6)).toBeUndefined()
+    expect(writeKeptDraft('ada/new', ['x'.repeat(MAX_KEPT_DRAFT_LENGTH)], 7)).toBeUndefined()
   })
 
   it('forgets every draft, and nothing else that is kept', () => {

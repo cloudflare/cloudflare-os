@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
-import { forgetKeptDrafts, readKeptDraft } from '@/prefs/keptDrafts'
+import { forgetKeptDrafts, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { ApiContext } from '@/rpc/ApiContext'
 import { ConnectionNotice } from '@/rpc/ConnectionNotice'
 import { ConnectionNoticeContext } from '@/rpc/ConnectionNoticeContext'
@@ -112,6 +112,21 @@ it('makes the workspace for a file added before the chat exists, uploads it ther
   expect(text).toBe('see this')
   expect(files).toEqual([{ oid: expect.stringMatching(/^blob-/), mimeType: 'text/plain', name: 'notes.txt' }])
   expect(ensured).toHaveBeenCalledOnce()
+})
+
+it('forgets the draft it opened with once that has gone, sent as it was found', async () => {
+  // As a composer kept it: a skill, its fields in the order they were written in then, which is not the order it is read back in.
+  const skill = { key: 'skill:brief', name: 'brief', kind: 'skill', title: 'Brief', description: 'Writes a brief' }
+  writeKeptDraft('ada/new', [{ type: 'command', data: skill }, 'for Monday'])
+  const start = vi.fn<Start>(async () => ({ workspaceId: MOCK_WORKSPACE_ID, chatId: 1 }))
+  render({ start, draftKey: 'ada/new' })
+  await expect.poll(words, SOON).toContain('for Monday')
+  await expect.poll(() => sendButton()?.disabled, SOON).toBe(false)
+  sendButton()!.click()
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  expect(start.mock.calls[0][3]).toMatchObject({ key: 'skill:brief' })
+  // Its composer is gone by the time the message has: the draft is not there for home to open with again.
+  await expect.poll(() => readKeptDraft('ada/new'), SOON).toBeUndefined()
 })
 
 const file = (name: string) => new File([name], `${name}.txt`, { type: 'text/plain' })
