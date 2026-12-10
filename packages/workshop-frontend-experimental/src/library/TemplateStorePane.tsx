@@ -16,7 +16,8 @@ export type TemplateStorePaneProps = {
   /** The tab that is showing; the front when none is said. */
   tab?: string
   onTabChange: (tab: string) => void
-  onOpenTemplate: (template: Template) => void
+  /** Goes to a template's page, which reads it by its id. */
+  onOpenTemplate: (template: Pick<Template, 'id'>) => void
   /** A template's page, for it to link to so that it can be opened in another tab. */
   templateHref?: (template: Template) => string
   /** Goes back to the library. */
@@ -57,9 +58,8 @@ export const TemplateStorePane = ({ tab = DISCOVER_TAB, onTabChange, onOpenTempl
     templateStore.upload(file.stream() as ReadableStream<Uint8Array>).then(
       (id) => {
         setUpload({})
-        const read = templateStore.getSnapshot()
-        const uploaded = read.status === 'ready' ? read.templates.find((each) => each.id === id) : undefined
-        if (uploaded) onOpenTemplate(uploaded)
+        // By the id it was given, whether or not the list has it yet: its page reads it for itself.
+        onOpenTemplate({ id })
       },
       (error: unknown) => setUpload({ problem: `Couldn’t upload ${file.name}: ${messageOf(error)}` }),
     )

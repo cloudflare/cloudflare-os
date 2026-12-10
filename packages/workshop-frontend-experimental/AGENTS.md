@@ -829,7 +829,8 @@ The header ends in Explore templates (Explore, on a narrow screen) and New, whos
 lists apps, with Create template at the header's end (`CreateTemplateMenu`: whatever the user may
 change, `templatable`, under a field to find one by; choosing one goes on as Create template…
 does), and before it Upload, which takes a `.gadget` file in as a template of the user's own
-(`importBlueprint()`, `TemplateStore.upload()`) and goes to its page; on a narrow screen it is its
+(`importBlueprint()`, `TemplateStore.upload()`) and goes to its page by the id it was given,
+whether or not the list has it yet; on a narrow screen it is its
 icon alone and Create template says Create. A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
 was, and making one is publishing it: `GadgetClient.createBlueprint()` stores and propagates it in
 one step, so there is no draft, and "publish" is not said anywhere. A gadget has one from its
