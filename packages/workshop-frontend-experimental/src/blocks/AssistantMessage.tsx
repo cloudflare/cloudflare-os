@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Markdown, type MarkdownFiles } from '@gadgets/ui'
 import { InlineView } from './InlineView'
+import type { InlineViewFileReader } from './inlineViewFrame'
 import { MessageBubble, type MessageBubbleProps, type MessageDetails, type MessageJoins } from './MessageBubble'
 import { MessageFileImage } from './MessageFileImage'
 import { MessageFileLink } from './MessageFileLink'
@@ -19,8 +20,9 @@ export type AnswerPart =
     }
 
 /**
- * The files of its workspace a reply refers to by `worktree://`, to download or show: only those
- * it pinned as it was written, as they were then. `source` is the URL as the reply has it.
+ * The files of its workspace a reply refers to by `worktree://`, to download, show or have its
+ * views read: only those it pinned as it was written, as they were then. `source` is the URL as
+ * the reply has it.
  */
 export type MessageFiles = {
   /** Whether the reply pinned `source`, so that it can be read. */
@@ -29,6 +31,11 @@ export type MessageFiles = {
   onDownload: (source: string) => Promise<void>
   /** The file's bytes and the type they are shown as, as an image; nothing for one that is not an image. */
   loadImage: (source: string, signal: AbortSignal) => Promise<{ content: Uint8Array; type: string } | undefined>
+  /**
+   * The file as it was pinned, for a view the reply drew to read (`InlineView`'s `readFile`): the
+   * blob it is, and its bytes as they come. Rejects, naming it, for one the reply did not pin.
+   */
+  read: InlineViewFileReader
 }
 
 export type AssistantMessageProps = {
@@ -93,7 +100,7 @@ export const AssistantMessage = ({ text, parts, joins, onMarkUnread, developerCo
           ? <MessageBubble key={index} {...bubble}><Markdown files={drawnFiles}>{part.text}</Markdown></MessageBubble>
           : (
             <MessageBubble key={index} {...bubble} view>
-              <InlineView html={part.html} title={part.title} error={part.error} onSend={onSendSuggestion} />
+              <InlineView html={part.html} title={part.title} error={part.error} onSend={onSendSuggestion} readFile={files?.read} />
             </MessageBubble>
           )
       })}

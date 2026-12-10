@@ -322,12 +322,27 @@ export type Scenario = {
   /** The workspace has read restricted data, so every approval asks for a full read. */
   restricted?: boolean
   /**
+   * How much the workspace says it stores (`WorkspaceMetadata.storageBytes`), which a real one
+   * says only once it is filling up: what the chat and the workspace's page warn of.
+   */
+  storageBytes?: number
+  /**
    * The bytes of files sent in the chat that are fetched when opened, rather than sent inline, by
    * id; or how to make them, for a file that takes a moment to build, such as an Office package.
    */
   files?: Record<string, Uint8Array | (() => Promise<Uint8Array>)>
+  /**
+   * The files of the workspace its replies pinned (`AiChatMessage.embeds`), as the blobs they
+   * were then, by OID: what a reply's links, images and views read.
+   */
+  blobs?: Record<string, Uint8Array>
   /** The worktrees the chat's agent has made, by the id its `createWorktree` call recorded. */
   worktrees?: Record<number, MockWorktree>
+  /**
+   * What the agent is left to work from once the script compacts the chat (a `metadata` step with
+   * `compactedTo`), as Markdown: the compaction's divider opens to it.
+   */
+  compactionSummary?: string
   /** What the workspace says to the first messages sent, which it refuses, in order. */
   refusals?: string[]
   /** How long a message takes to be sent, in milliseconds, so that one on its way can be seen. */

@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
-import { carriedOpen, outputPage, outputSettings, validateAsideParam } from '@/aside/asideItems'
+import { carriedOpen, outputPage, outputSettings, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { asideFor, carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { WORKSPACE_TABS, WorkspacePane, type WorkspaceTab } from '@/workspaces/WorkspacePane'
@@ -9,17 +9,22 @@ const validateTab = (value: unknown): WorkspaceTab | undefined =>
 
 /**
  * One workspace: its chats, or with `?tab=`, its agents, what it has made, what runs in it by
- * itself or who has access to it, and what is shown beside it (`?open=`, see `asideItems`), which
+ * itself or who has access to it, and what is shown beside it (`?open=`, see `asideItems`, at the
+ * spot `?at=` names where it is a gadget that said where the user was in it), which
  * the frame lays out (`_app`). The old app's `?chat=`, which a notification opens, goes to that
  * chat's own page before this (`legacyTarget`). `?invite` asks for the dialog to invite people, which
  * search does, and is forgotten once it has been.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/')({
-  validateSearch: (search: Record<string, unknown>): { tab?: WorkspaceTab; open?: string; invite?: true } => ({
-    tab: validateTab(search.tab),
-    open: validateAsideParam(search.open),
-    invite: search.invite === true || search.invite === 'true' ? true : undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>): { tab?: WorkspaceTab; open?: string; at?: string; invite?: true } => {
+    const open = validateAsideParam(search.open)
+    return {
+      tab: validateTab(search.tab),
+      open,
+      at: spotFor(search, open),
+      invite: search.invite === true || search.invite === 'true' ? true : undefined,
+    }
+  },
   component: Workspace,
 })
 
@@ -63,6 +68,7 @@ function Workspace() {
       // In place, with the rest of the address as it was, so that going back does not ask again.
       onInviteHandled={() => navigate({ to: '.', search: (previous: Record<string, unknown>) => ({ ...previous, invite: undefined }), replace: true })}
       onNewChat={(draft) => navigate({ to: '/', search: { workspace: workspaceId, open: carriedOpen(open) }, state: draft === undefined ? undefined : { draft } })}
+      onMakeAs={(format) => navigate({ to: '/', search: { workspace: workspaceId, format: format.id, open: carriedOpen(open) } })}
       // Its own address, whole, as it is copied to be opened elsewhere.
       link={new URL(router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId } }).href, window.location.origin).href}
       // Deleted, or out of the viewer's list, it is left for home, as there is nothing here to go back to.

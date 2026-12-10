@@ -12,7 +12,8 @@ import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { withEdits } from './libraryEdits'
 import { libraryList, outputKey } from './libraryList'
 import { keepStars, withStar } from './libraryStars'
-import { ALL_TAB, LibraryView, RECENT_TAB } from './LibraryView'
+import { ALL_TAB, LibraryView } from './LibraryView'
+import { useSidebarPinning } from './pinnedApps'
 import { useLibraryActions } from './useLibraryActions'
 import { startableFormats, useOutputFormats } from './useOutputFormats'
 
@@ -45,14 +46,10 @@ export type LibraryPaneProps = {
 export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, onOpenSettings }: LibraryPaneProps) => {
   const read = useLibrary()
   const preferences = usePreferences()
-  const { starredOutputs, openedOutputs } = usePreferencesSnapshot()
+  const { starredOutputs } = usePreferencesSnapshot()
   const stars = starredOutputs.map(outputKey)
-  const opened = openedOutputs.map(outputKey)
   const connection = useConnectionNotice()
   const offers = useOutputFormats()
-  // Recent, for whoever has opened anything, and everything otherwise. What waits on the user is
-  // first on either.
-  const startsAt = opened.length > 0 ? RECENT_TAB : ALL_TAB
   useDocumentTitle('Library')
   // What each asks of the user, as its workspace says.
   const summaries = useWorkspaceSummaries()
@@ -76,18 +73,18 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
   const changeStars = (next: string[]) => {
     if (!connection?.blocked()) keepStars(preferences, next)
   }
+  const sidebarOf = useSidebarPinning()
 
   return (
     <>
       <LibraryView
-        tab={tab ?? startsAt}
+        tab={tab ?? ALL_TAB}
         onTabChange={onTabChange}
         library={library}
         list={list}
         formats={startableFormats(offers)}
         stars={stars}
         onStarsChange={changeStars}
-        opened={opened}
         onOpenOutput={onOpenOutput}
         outputHref={outputHref}
         onOpenWorkspace={onOpenWorkspace}
@@ -98,6 +95,7 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
         me={{ name: user.name, avatarUrl }}
         actionsOf={actionsOf}
         waitingOf={(output) => gadgetAsks(summaries, output.workspaceId, output.workpieceId)}
+        sidebarOf={sidebarOf}
         problem={problem}
       />
       {dialogs}

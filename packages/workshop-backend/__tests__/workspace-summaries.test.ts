@@ -78,7 +78,8 @@ const setup = async (): Promise<Fixture> => {
 const ask = (impl: Impl, id: number, caller: GatekeeperCaller,
     state: "pending" | "approved" = "pending") => {
   let gatekeeperId = impl.storage.gatekeepers.get(7) ? 7 : 99;
-  if (gatekeeperId === 99 && !impl.storage.gatekeepers.get(99)) impl.storage.gatekeepers.put({id: 99, resourceTitle: "Tracker"} as never);
+  if (gatekeeperId === 99 && !impl.storage.gatekeepers.get(99)) impl.storage.gatekeepers.put({id: 99, resourceTitle: "Tracker",
+    creationSpec: {type: "aiModel", modelId: "m", provider: "anthropic", modelName: "claude"}} as never);
   putAction(impl.storage, id, {state, gatekeeperId});
   impl.storage.actions.put({...impl.storage.actions.get(id)!, caller});
 };

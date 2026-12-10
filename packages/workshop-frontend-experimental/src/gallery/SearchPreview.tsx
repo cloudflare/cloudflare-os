@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import {
-  AiMagicIcon, Alert02Icon, ChipIcon, DashboardCircleIcon, Folder02Icon, Moon02Icon, PanelLeftIcon,
+  AiMagicIcon, Alert02Icon, ChipIcon, LibrariesIcon, Folder02Icon, Moon02Icon, PanelLeftIcon,
   PencilEdit02Icon, Search01Icon, Settings01Icon, UserIcon,
 } from '@/components/icons'
 import { SearchDialog, type SearchEntry, type SearchPage } from '@/blocks/SearchDialog'
 import { Button } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
+import type { OutputFormatOffer, OutputSummary } from '@gadgets/workshop-shared/api'
+import { exampleTemplates } from '@/library/exampleTemplates'
 import { libraryEntries } from '@/library/libraryEntries'
+import { formatEntries, templateEntries } from '@/library/templateSearchEntries'
 import { suggestedEntries } from '@/routes/-appSearchSuggestions'
 import { workspaceActionEntries } from '@/workspaces/workspaceActionEntries'
 import { Section } from './Section'
@@ -30,6 +32,14 @@ const LIBRARY = [
   [14, 'Quarterly sales dashboard', 'Launch readiness', undefined],
 ].map(([workpieceId, title, workspaceTitle, output]) => ({ workspaceId: String(workspaceTitle).toLowerCase().replace(/\W+/g, '-'), workpieceId, title, workspaceTitle, output })) as unknown as OutputSummary[]
 
+// What the deployment offers to start something new as, the last with something to set up first.
+const FORMATS: OutputFormatOffer[] = [
+  { blueprintId: 'document', output: { id: 'document', noun: 'Document', plural: 'Documents', icon: 'fileText' }, description: 'A page of writing.', requiresSetup: false },
+  { blueprintId: 'spreadsheet', output: { id: 'spreadsheet', noun: 'Spreadsheet', plural: 'Spreadsheets', icon: 'table' }, description: 'Rows and columns.', requiresSetup: false },
+  { blueprintId: 'jira-dashboard', output: { id: 'dashboard', noun: 'Dashboard', plural: 'Dashboards', icon: 'appWindow' }, description: 'Figures from Jira.', requiresSetup: true },
+]
+const TEMPLATES = exampleTemplates()
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Search, as ⌘K and the sidebar's button open it. */
@@ -50,7 +60,7 @@ export const SearchPreview = () => {
   const entries: SearchEntry[] = [
     { title: 'New chat', group: 'Go to', keywords: ['home', 'start'], icon: <PencilEdit02Icon /> },
     { title: 'Workspaces', group: 'Go to', icon: <Folder02Icon /> },
-    { title: 'Library', group: 'Go to', keywords: ['apps', 'files'], icon: <DashboardCircleIcon /> },
+    { title: 'Library', group: 'Go to', keywords: ['apps', 'files'], icon: <LibrariesIcon /> },
     workspace('Garden planning', 'GP', 'Just now'),
     workspace('Launch readiness', 'LR', 'Yesterday'),
     workspace('Weekly digest', 'WD', 'Monday'),
@@ -118,6 +128,9 @@ export const SearchPreview = () => {
     onInvite: where === 'workspace' ? () => setSaid('Asked to invite people to Garden planning.') : undefined,
   })
   const made = libraryEntries(libraryRead ? LIBRARY : [], (output) => setSaid(`Opened ${output.title}.`))
+  // Something new as a format, and the templates by name, as the app offers them: found by typing.
+  const startAs = formatEntries(FORMATS, (format) => setSaid(`Started a new chat that asks for a ${format}.`), (id) => setSaid(`Went to the template ${id}, to set it up.`))
+  const startFrom = templateEntries(TEMPLATES, (id) => setSaid(`Went to the template ${id}.`))
   const settingsEntry: SearchEntry = { key: 'settings', group: 'Go to', title: 'Settings', icon: <Settings01Icon />, onSelect: () => setSaid('Went to Settings.') }
   const settings: SearchEntry[] = [
     {
@@ -180,7 +193,7 @@ export const SearchPreview = () => {
   const SAYS = { elsewhere: 'Open from another page', workspace: 'Open from a workspace’s page', chat: 'Open from a chat' } as const
 
   return (
-    <Section title="SearchDialog (the sidebar’s Search, and ⌘K anywhere in the app: before anything is typed, a new chat, in the workspace from a chat or a workspace’s page (with the model from a chat, inviting from the page), with no heading; three recent workspaces; the pages gone to most; then a few settings reached for under Settings (the model is there before its value is read) ending in the way to Settings; then what fits, best first, under what each is, the library included; the arrow keys and Enter, or a click, to go; a setting changes in place, staying open to show it, or goes on to a page to type or choose it, with Backspace or Escape to come back (what was typed goes on into the page where it still finds something: “haiku” finds the model, and goes on to Haiku alone), and says why under the field when it is refused; while the library is still being read, a search that finds nothing says it is looking)">
+    <Section title="SearchDialog (the sidebar’s Search, and ⌘K anywhere in the app: before anything is typed, a new chat, in the workspace from a chat or a workspace’s page (with the model from a chat, inviting from the page), with no heading; three recent workspaces; the pages gone to most; then a few settings reached for under Settings (the model is there before its value is read) ending in the way to Settings; then what fits, best first, under what each is, the library included, with something new as one of the deployment’s formats (“new” or “doc”; a dashboard has something to set up first, so its template is gone to) and the templates by name (“budget”); the arrow keys and Enter, or a click, to go; a setting changes in place, staying open to show it, or goes on to a page to type or choose it, with Backspace or Escape to come back (what was typed goes on into the page where it still finds something: “haiku” finds the model, and goes on to Haiku alone), and says why under the field when it is refused; while the library is still being read, a search that finds nothing says it is looking)">
       <Button icon={Search01Icon} onClick={() => setOpen(true)}>Search</Button>
       <Button onClick={() => setWhere(NEXT[where])}>{SAYS[NEXT[where]]}</Button>
       <Button onClick={() => setLibraryRead(!libraryRead)}>{libraryRead ? 'Show library as still being read' : 'Show library as read'}</Button>
@@ -189,7 +202,7 @@ export const SearchPreview = () => {
       <SearchDialog
         open={open}
         onOpenChange={setOpen}
-        entries={[...(shownHere ? [shownHere.newChat, shownHere.invite].filter((entry) => entry !== undefined) : []), ...entries, ...made, settingsEntry, ...settings]}
+        entries={[...(shownHere ? [shownHere.newChat, shownHere.invite].filter((entry) => entry !== undefined) : []), ...entries.slice(0, 1), ...startAs, ...entries.slice(1), ...made, ...startFrom, settingsEntry, ...settings]}
         suggested={suggestedEntries({
           workspaces: entries.slice(3),
           pages: entries.slice(1, 3),
@@ -199,7 +212,7 @@ export const SearchPreview = () => {
           context: shownHere,
         })}
         reading={!libraryRead}
-        placeholder="Search workspaces, library, pages and settings"
+        placeholder="Search workspaces, library, templates, pages and settings"
       />
     </Section>
   )

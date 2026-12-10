@@ -4,6 +4,7 @@ import { ArrowUpRight01Icon, GitBranchIcon } from '@/components/icons'
 import { CARD } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { LinkButton } from '@gadgets/ui'
+import { PinTrigger, type PinSource } from './pinDrag'
 
 export type OutputCardProps = {
   title: string
@@ -16,6 +17,8 @@ export type OutputCardProps = {
   href?: string
   /** Opens it in place, such as beside the chat. */
   onOpen: () => void
+  /** What dragging it to the sidebar pins (`appPinSource`): nothing, without it. */
+  pin?: Omit<PinSource, 'from'>
 }
 
 const caption = ({ kind, draft, format }: Pick<OutputCardProps, 'kind' | 'draft' | 'format'>) => {
@@ -25,23 +28,25 @@ const caption = ({ kind, draft, format }: Pick<OutputCardProps, 'kind' | 'draft'
 }
 
 /** Something the agent made that can be opened: a document, an app, a checkout of code. */
-export const OutputCard = ({ title, kind, draft, format, href, onOpen }: OutputCardProps) => (
-  <LinkButton
-    href={href}
-    onClick={onOpen}
-    className={cn(CARD, 'group flex w-fit max-w-[min(100%,28rem)] min-w-[min(100%,20rem)] items-center gap-3 p-2 pe-4 text-left text-base/5 hover:bg-kumo-tint')}
-  >
-    <span className="grid size-14 shrink-0 place-items-center rounded-[13px] bg-kumo-fill text-kumo-subtle">
-      {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <FormatIcon name={format?.icon} className="size-6" />}
-    </span>
-    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <span className="truncate font-medium text-kumo-default">{title}</span>
-      <span className="flex min-w-0 items-center gap-2 text-sm text-kumo-subtle">
-        {/* Without the ring Kumo gives a badge in a link that is pointed at: the card says that already. */}
-        {draft && <Badge variant="neutral" className="[a:hover_&]:ring-0">Draft</Badge>}
-        <span className="truncate">{caption({ kind, draft, format })}</span>
+export const OutputCard = ({ title, kind, draft, format, href, onOpen, pin }: OutputCardProps) => (
+  <PinTrigger source={pin}>
+    <LinkButton
+      href={href}
+      onClick={onOpen}
+      className={cn(CARD, 'group flex w-fit max-w-[min(100%,28rem)] min-w-[min(100%,20rem)] items-center gap-3 p-2 pe-4 text-left text-base/5 hover:bg-kumo-tint')}
+    >
+      <span data-pin-icon className="grid size-14 shrink-0 place-items-center rounded-[13px] bg-kumo-fill text-kumo-subtle">
+        {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <FormatIcon name={format?.icon} className="size-6" />}
       </span>
-    </span>
-    <ArrowUpRight01Icon aria-hidden="true" weight="bold" className="size-4 shrink-0 text-kumo-subtle group-hover:text-kumo-default" />
-  </LinkButton>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate font-medium text-kumo-default">{title}</span>
+        <span className="flex min-w-0 items-center gap-2 text-sm text-kumo-subtle">
+          {/* Without the ring Kumo gives a badge in a link that is pointed at: the card says that already. */}
+          {draft && <Badge variant="neutral" className="[a:hover_&]:ring-0">Draft</Badge>}
+          <span className="truncate">{caption({ kind, draft, format })}</span>
+        </span>
+      </span>
+      <ArrowUpRight01Icon aria-hidden="true" weight="bold" className="size-4 shrink-0 text-kumo-subtle group-hover:text-kumo-default" />
+    </LinkButton>
+  </PinTrigger>
 )

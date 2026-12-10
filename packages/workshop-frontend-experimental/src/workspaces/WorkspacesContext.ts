@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { MuteDuration } from '@/blocks/muteDurations'
 import type { WorkspaceRemoval } from '@/blocks/WorkspaceMoreMenu'
 import type { LiveWorkspaceFields } from './LiveWorkspace'
 import type { WorkspacesState } from './WorkspacesFeed'
@@ -10,10 +11,10 @@ export type WorkspacesContextValue = {
   /** Renames a workspace, shown at once and undone if the server refuses. */
   rename: (id: string, title: string) => Promise<void>
   /**
-   * Mutes a workspace's notifications until it is unmuted, or unmutes it, shown at once and
-   * undone if the server refuses.
+   * Mutes a workspace's notifications for a while, counted from now, or until it is unmuted, or
+   * unmutes it (`false`), shown at once and undone if the server refuses.
    */
-  setMuted: (id: string, muted: boolean) => Promise<void>
+  setMuted: (id: string, mute: MuteDuration | false) => Promise<void>
   /**
    * Deletes a workspace or removes it from the list (see `removeWorkspace`), which the list shows
    * once the account says it has gone, as neither can be shown at once and undone.
@@ -41,8 +42,9 @@ export const useSetWorkspacePinned = (): WorkspacesContextValue['setPinned'] => 
 export const useRenameWorkspace = (): WorkspacesContextValue['rename'] => useWorkspacesContext().rename
 
 /**
- * Mutes or unmutes a workspace's notifications (`setWorkspaceNotificationMute`, to the server):
- * its finished tasks then notify no tab or device. Rejects with why, once it is undone.
+ * Mutes a workspace's notifications, for a while or until it is unmuted, or unmutes it
+ * (`setWorkspaceNotificationMute`, to the server): its finished tasks then notify no tab or
+ * device. Rejects with why, once it is undone.
  */
 export const useSetWorkspaceMuted = (): WorkspacesContextValue['setMuted'] => useWorkspacesContext().setMuted
 

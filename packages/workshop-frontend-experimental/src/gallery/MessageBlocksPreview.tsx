@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
-import { AssistantMessage } from '@/blocks/AssistantMessage'
+import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { messageInfo, thinkingOf } from '@/blocks/messageInfo'
 import type { ToolStepEntry } from '@/blocks/ToolStep'
 import { UserMessage } from '@/blocks/UserMessage'
 import { answerParts } from '@/chat/answerParts'
-import { PLANS_ANSWER } from '@/chat/mock/liveViews'
+import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID, UNPINNED_ANSWER } from '@/chat/mock/liveViews'
 import { BUDGET_XLSX, Q3_PLAN_DOCX, ROADMAP_PPTX } from '@/chat/mock/officeFiles'
 import { useOpen, useReport } from './previewState'
 import { Section } from './Section'
@@ -22,6 +22,17 @@ const THROWS = 'It tried to count:\n\n<inline-html>\n<title>Tally</title>\n<p>Co
 const EMPTY = 'Here it is:\n\n<inline-html>\n<title>Nothing</title>\n</inline-html>'
 const UNCLOSED = 'A chart:\n\n<inline-html>\n<title>Weeks</title>\n<svg viewBox="0 0 10 10">'
 const FILES_ANSWER = 'The [results](worktree://out/q3%20results.csv) are ready, with a chart:\n\n![Weekly tickets](worktree://out/chart.svg)\n\nThe [old export](worktree://out/gone.csv) and ![its chart](worktree://out/gone.png) were removed before I could keep them.'
+
+// What a reply that pinned the spending figures can read: that file, and no other.
+const SPENDING_FILES: MessageFiles = {
+  has: (source) => source === SPENDING_FILE,
+  onDownload: async () => {},
+  loadImage: async () => undefined,
+  read: async (source) => {
+    if (source !== SPENDING_FILE) throw new Error(`File unavailable: ${source}`)
+    return { oid: SPENDING_OID, stream: new Blob([SPENDING_JSON as BlobPart]).stream() }
+  },
+}
 
 const TRACE: ToolStepEntry[] = [
   { type: 'call', key: 'info-read', icon: 'file', label: 'Read src/chart.tsx', reasoning: 'The window is probably a constant.', sections: [] },
@@ -89,6 +100,46 @@ export const MessageBlocksPreview = () => {
           <UserMessage parts={[{ type: 'text', text: 'Keep it under 100 words.' }]} unread />
         </Column>
       </Section>
+      <Section title="UserMessage with what its sender was looking at (a pill ahead of the words, which the agent was told with them: a gadget; a spot in it, with what was there in its card; a long one, cut short and whole in its card; with files; with files alone; while it waits for the agent; and one that goes nowhere, as while its chat is still being made. Choosing one that goes somewhere shows the gadget at that spot)">
+        <Column>
+          <UserMessage
+            parts={[{ type: 'text', text: 'Tidy this up' }]}
+            focus={{ title: 'Budget' }}
+            onOpenFocus={() => say('show Budget')}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'Why is this so low?' }]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } }}
+            onOpenFocus={() => say('show Budget at Q3 › cell B7')}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'Make this paragraph shorter, and say who signs it off.' }]}
+            focus={{ title: 'Quarterly platform review for the leadership offsite', spot: { label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph', context: 'We plan to open six roles across the platform teams, two of them senior, and to backfill the on-call rota before the end of the year.' } }}
+            onOpenFocus={() => say('show the review at its paragraph')}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'Does this match the chart?' }]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7' } }}
+            attachments={[{ id: 'image', name: 'chart.svg', mimeType: 'image/svg+xml', content: picture }]}
+            onOpenFocus={() => say('show Budget at Q3 › cell B7')}
+            onOpenAttachment={(id) => say(`open attachment ${id}`)}
+          />
+          <UserMessage
+            parts={[]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7' } }}
+            attachments={[{ id: 'only', name: 'chart.svg', mimeType: 'image/svg+xml', content: picture }]}
+            onOpenFocus={() => say('show Budget at Q3 › cell B7')}
+            onOpenAttachment={(id) => say(`open attachment ${id}`)}
+          />
+          <UserMessage
+            parts={[{ type: 'text', text: 'And this one?' }]}
+            focus={{ title: 'Budget', spot: { label: 'Q3 › cell C1' } }}
+            onOpenFocus={() => say('show Budget at Q3 › cell C1')}
+            unread
+          />
+          <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', spot: { label: 'Slide 3' } }} />
+        </Column>
+      </Section>
       <Section title="Message details (a click on the message shows a bubble under it of what there is to know about it, folding to their first line before they leave: a reply that took no steps, one with steps to open, one's own message, another person's, one not read yet; a click or the chevron puts them away; the brain button on a reply that took steps shows them above it, apart from the details)">
         <Column>
           <AssistantMessage
@@ -140,8 +191,25 @@ export const MessageBlocksPreview = () => {
               has: (source) => source !== 'worktree://out/gone.csv' && source !== 'worktree://out/gone.png',
               onDownload: async (source) => say(`download ${source}`),
               loadImage: async () => ({ content: picture, type: 'image/svg+xml' }),
+              read: async (source) => {
+                throw new Error(`File unavailable: ${source}`)
+              },
             }}
           />
+        </Column>
+      </Section>
+      <Section title="AssistantMessage with a view that reads its reply’s files (a view drawn from a data file the reply pinned, read with embeds.json, which the reply also links; one that asks for a file the reply did not pin, which says so under it)">
+        <Column>
+          <AssistantMessage
+            text={SPENDING_ANSWER}
+            parts={answerParts(SPENDING_ANSWER)}
+            files={{ ...SPENDING_FILES, onDownload: async (source) => say(`download ${source}`) }}
+            onSendSuggestion={async (message) => {
+              say(`send: ${message}`)
+              return true
+            }}
+          />
+          <AssistantMessage text={UNPINNED_ANSWER} parts={answerParts(UNPINNED_ANSWER)} files={SPENDING_FILES} />
         </Column>
       </Section>
       <p role="status" className="text-sm text-kumo-subtle">{report}</p>

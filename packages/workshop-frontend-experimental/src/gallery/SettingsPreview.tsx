@@ -8,6 +8,7 @@ import { ProfilePicture } from '@/blocks/ProfilePicture'
 import { SettingPresets } from '@/blocks/SettingPresets'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
 import { SettingsSidebar } from '@/blocks/SettingsSidebar'
+import { StandingApprovals, type StandingApprovalKind } from '@/blocks/StandingApprovals'
 import { ModelDialog, type ModelDialogProps } from '@/settings/ModelDialog'
 import { PreferenceSettings } from '@/settings/PreferenceSettings'
 import type { ModelSource } from '@/settings/modelForm'
@@ -23,6 +24,11 @@ const OWN_MODEL: ModelSource = {
   profile: { type: 'agent', id: 'gpt-proxy', name: 'GPT through our proxy' },
   config: { provider: 'openai', model: 'gpt-proxy', apiToken: null, apiUrl: 'https://proxy.example.com/v1', extraHeaders: { 'X-Proxy-Key': null, 'X-Team': 'design' }, contextWindow: 128000 },
 }
+// One that judges rather than chats (a decision model), which the form says of it.
+const OWN_DECISION_MODEL: ModelSource = {
+  profile: { type: 'agent', id: '@cf/cloudflare/clef', name: 'Clef (Workers AI)' },
+  config: { provider: 'cloudflare', model: '@cf/cloudflare/clef', apiToken: null, accountId: '0123456789abcdef0123456789abcdef' },
+}
 const PROVIDERS: ModelDialogProps['providers'] = ['anthropic', 'openai', 'google', 'cloudflare', 'ollama']
 
 // The model dialog's states, by the button that opens each.
@@ -31,6 +37,7 @@ const MODEL_DIALOGS: { label: string; props: Pick<ModelDialogProps, 'mode' | 'ga
   { label: 'Add own model, with AI Gateway', props: { mode: { kind: 'add' }, gateway: true, providers: ['anthropic', 'openai'] } },
   { label: 'Edit, key saved', props: { mode: { kind: 'edit', source: OWN_MODEL }, gateway: false, providers: PROVIDERS } },
   { label: 'Duplicate', props: { mode: { kind: 'duplicate', source: OWN_MODEL }, gateway: false, providers: PROVIDERS } },
+  { label: 'Edit a decision model', props: { mode: { kind: 'edit', source: OWN_DECISION_MODEL }, gateway: false, providers: PROVIDERS } },
   { label: 'Reading the model', props: { mode: { kind: 'edit', reading: true }, gateway: false, providers: PROVIDERS } },
   { label: 'Couldn’t read it', props: { mode: { kind: 'edit', reading: true, problem: 'Model not found.' }, gateway: false, providers: PROVIDERS } },
 ]
@@ -41,6 +48,20 @@ const WORKSPACES: MutableWorkspace[] = [
   { id: 'reports', title: 'Weekly reports', label: 'WR' },
   { id: 'inbox', title: 'Inbox triage', label: 'IT' },
 ]
+
+// The kinds a workspace's connections offer to approve ahead of time, two of them of one name.
+const APPROVALS: StandingApprovalKind[] = [
+  { key: 'planning:post', label: 'Post a message', connection: '#planning' },
+  { key: 'leads:post', label: 'Post a message', connection: '#platform-leads' },
+  { key: 'budget:append', label: 'Append to a document', connection: 'Q3 budget' },
+  { key: 'budget:comment', label: 'Add a comment', connection: 'Q3 budget' },
+]
+
+// Those not approved yet, under the connection each is on.
+const approvalOffersOf = (approved: readonly string[]) =>
+  [...new Set(APPROVALS.map(({ connection }) => connection))]
+    .map((connection) => ({ key: connection, connection, kinds: APPROVALS.filter((kind) => kind.connection === connection && !approved.includes(kind.key)) }))
+    .filter(({ kinds }) => kinds.length > 0)
 
 const THEMES = [
   { id: 'system', label: 'As the system' },
@@ -69,6 +90,7 @@ export const SettingsPreview = () => {
   const [fileText, setFileText] = useState('---\nname: summarize-meeting-notes\ndescription: Turn a transcript into decisions, owners and next steps.\n---\n\n# Summarize meeting notes\n\n1. List the decisions that were made.\n2. Name an owner for each action.\n')
   const [picture, setPicture] = useState<string>()
   const [quiet, setQuiet] = useState(['design'])
+  const [approved, setApproved] = useState(['planning:post'])
   const [browserOn, setBrowserOn] = useState(false)
   const [browserPending, setBrowserPending] = useState(false)
   const [modelDialog, setModelDialog] = useState<number>()
@@ -76,7 +98,7 @@ export const SettingsPreview = () => {
 
   return (
     <>
-      <Section title="PreferenceSettings: the Preferences part as it is, kept in this browser (so what is changed here is changed for the app, such as Always show thinking, which the assistant’s status turns on and off too)">
+      <Section title="PreferenceSettings: the Preferences part as it is, kept in this browser (so what is changed here is changed for the app, such as Thinking, which the composer’s model menu sets too)">
         <div className="flex w-full max-w-2xl flex-col gap-6"><PreferenceSettings /></div>
       </Section>
       <Section title="TextField: a line, with a label over it, one that cannot be kept, disabled, and several lines">
@@ -263,6 +285,21 @@ export const SettingsPreview = () => {
           <MutedWorkspaces title="With none" muted={[]} others={WORKSPACES} problem="Couldn’t mute the workspace." onMute={(id) => say(`muted ${id}`)} onUnmute={() => {}} />
         </div>
       </Section>
+      <Section title="StandingApprovals: what a workspace approves without asking, each with Stop (one through a connection it no longer has, and one being stopped), and across from the title the way to approve another ahead of any request, which opens in place to what could be approved under the connection each is on and asks before it is; with nothing approved; in a workspace that has read sensitive data, which offers no more; while it is read; when it could not be; and with something that could not be done">
+        <div className="flex w-full max-w-3xl flex-col gap-12">
+          <StandingApprovals
+            approved={[...APPROVALS.filter(({ key }) => approved.includes(key)), { key: 'gone', label: 'Send email', connection: '', orphaned: true }, { key: 'busy', label: 'Add a reaction', connection: '#planning', pending: true }]}
+            offers={approvalOffersOf(approved)}
+            onApprove={(key) => setApproved((current) => [...current, key])}
+            onStop={(key) => setApproved((current) => current.filter((other) => other !== key))}
+          />
+          <StandingApprovals approved={[]} offers={approvalOffersOf([])} onApprove={(key) => say(`always approve ${key}`)} onStop={() => {}} />
+          <StandingApprovals approved={APPROVALS.slice(0, 1)} offers={approvalOffersOf([])} restricted onApprove={() => {}} onStop={(key) => say(`stopped ${key}`)} />
+          <StandingApprovals onApprove={() => {}} onStop={() => {}} />
+          <StandingApprovals failure={{ message: 'The workspace couldn’t be reached.', onRetry: () => say('tried again') }} onApprove={() => {}} onStop={() => {}} />
+          <StandingApprovals approved={[]} offers={approvalOffersOf([])} problem="Couldn’t always approve Post a message: the workspace couldn’t be reached." onApprove={() => {}} onStop={() => {}} />
+        </div>
+      </Section>
       <Section title="FileEditor: what is written in a file, saved with Cmd or Ctrl and S, then one that is only read">
         <div className="flex w-full max-w-3xl flex-col gap-3">
           <FileEditor aria-label="SKILL.md" value={fileText} onValueChange={setFileText} onSave={() => say('saved SKILL.md')} />
@@ -295,7 +332,7 @@ export const SettingsPreview = () => {
           </ul>
         </div>
       </Section>
-      <Section title="ModelListItem: the deployment's, the user's own with the way to remove it, what each is used for, one known only by its id, and one being removed">
+      <Section title="ModelListItem: the deployment's, the user's own with the way to remove it, what each is used for, one known only by its id, one being removed, and those that only decide, the user's own and the deployment's">
         <div className="flex w-full max-w-3xl flex-col gap-3">
           <SettingsGroup title="Models">
             <ul aria-label="Models" className="flex flex-col">
@@ -304,12 +341,14 @@ export const SettingsPreview = () => {
               <ModelListItem name="My local Llama, with a name long enough that it has to be cut off somewhere along the line" id="ollama/llama-with-an-id-that-is-long-too" roles={['quick']} onEdit={() => say('opened it to edit')} onDuplicate={() => say('opened a duplicate')} onRemove={() => say('removed the model')} />
               <ModelListItem name="gpt-5.1-pro" id="gpt-5.1-pro" onEdit={() => say('opened it to edit')} onDuplicate={() => say('opened a duplicate')} onRemove={() => say('removed the model')} />
               <ModelListItem name="Being removed" id="openai/going" onRemove={() => {}} busy />
+              <ModelListItem name="Clef (Workers AI)" id="@cf/cloudflare/clef" decides onEdit={() => say('opened it to edit')} onDuplicate={() => say('opened a duplicate')} onRemove={() => say('removed the model')} />
+              <ModelListItem name="Clef Flash (Workers AI)" id="@cf/cloudflare/clef-flash" decides builtIn />
             </ul>
           </SettingsGroup>
         </div>
         <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
       </Section>
-      <Section title="ModelDialog: adding one of the user's own models, whose fields follow the provider (a key, Workers AI's account, Ollama's address, and under More options an address, extra headers and limits), with no keys asked for where AI Gateway has its own; changing one, whose saved key and header say Saved and are kept unless typed over (change the address and they must be typed again); duplicating one, its key copied; while the model is read, and where it could not be. Saving fails for a model called taken, and what can't be kept says why once Add model is pressed. Under them, the line shown where the administrator turned adding models off">
+      <Section title="ModelDialog: adding one of the user's own models, whose fields follow the provider (a key, Workers AI's account, Ollama's address, and under More options an address, extra headers and limits), with no keys asked for where AI Gateway has its own; changing one, whose saved key and header say Saved and are kept unless typed over (change the address and they must be typed again); duplicating one, its key copied; one that only decides, which the form says of it, as it does when Workers AI's Clef is chosen to add; while the model is read, and where it could not be. Saving fails for a model called taken, and what can't be kept says why once Add model is pressed. Under them, the line shown where the administrator turned adding models off">
         <div className="flex w-full max-w-3xl flex-col gap-3">
           <div className="flex flex-wrap gap-2">
             {MODEL_DIALOGS.map(({ label }, index) => (

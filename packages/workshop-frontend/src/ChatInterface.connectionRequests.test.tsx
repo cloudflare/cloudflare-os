@@ -97,7 +97,7 @@ it("hands what was made to the request it was made for, after the modal moved on
   const made = {getId: async () => 7, [Symbol.dispose]: () => {}} as
       unknown as RpcStub<GatekeeperClient<any>>;
   await act(async () => {
-    await madeFor.onCreated(made, 7);
+    await madeFor.onCreated!(made, 7);
     madeFor.onClose();
   });
 

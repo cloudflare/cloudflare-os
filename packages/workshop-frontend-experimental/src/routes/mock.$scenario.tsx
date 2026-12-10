@@ -1,9 +1,13 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { asideItemFor, formatAsideRef, keptVersion, parseAsideRef } from '@/aside/asideItems'
-import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
+import { AsidePane } from '@/aside/AsidePane'
+import { asideItemIcon } from '@/aside/asideItemIcon'
+import { paneFocus } from '@/aside/PaneFocus'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
+import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
+import type { ItemFocus } from '@/chat/chatItems'
 import { ChatPane, type ChatPaneProps } from '@/chat/ChatPane'
 import { ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
@@ -11,7 +15,7 @@ import { MockControls } from '@/chat/mock/MockControls'
 import { createMockApi, MOCK_WORKSPACE_ID } from '@/chat/mock/mockApi'
 import type { Scenario } from '@/chat/mock/scenario'
 import { SCENARIOS } from '@/chat/mock/scenarios'
-import { useNarrowScreen } from '@gadgets/ui'
+import { HeaderBubble, useNarrowScreen } from '@gadgets/ui'
 import { NarrowShell } from '@/layouts/NarrowShell'
 import { SplitLayout } from '@/layouts/SplitLayout'
 import { ApiContext } from '@/rpc/ApiContext'
@@ -139,19 +143,22 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
 }) => {
   const [open, setOpen] = useState<string>()
   const named = parseAsideRef(open)
-  // Had back before what the workspace has made is known: open empty while the library is read.
-  const [askedEmpty, setAskedEmpty] = useState(false)
-  if (askedEmpty && named) setAskedEmpty(false)
-  const openedEmpty = askedEmpty && !named
+  // What is shown, for the handlers below, which are made once.
+  const shown = useRef(open)
+  useLayoutEffect(() => {
+    shown.current = open
+  }, [open])
+  // Where the user is in a gadget shown, kept here as the app keeps it in its address (`?at=`):
+  // it is that gadget's, and means nothing once another is shown.
+  const [at, setAt] = useState<{ of?: string; anchor?: string }>({})
+  const anchor = at.of === open ? at.anchor : undefined
+  const spot = useMemo(() => ({ anchor, onChange: (next: string | undefined) => setAt({ of: open, anchor: next }) }), [open, anchor])
   const library = useChatLibrary(CHAT)
   const { items, known } = library
-  const firstFound = openedEmpty ? items[0]?.key : undefined
-  useEffect(() => {
-    if (firstFound !== undefined) setOpen(firstFound)
-  }, [firstFound])
+  const pickable = items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))
   // The chat's settings, in the chat's place, with nothing beside them.
   const [settings, setSettings] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<ChatSettingsTab>('library')
+  const [settingsTab, setSettingsTab] = useState<ChatSettingsTab>('settings')
   // The workspace's page, in the chat's place, which its crumb goes to.
   const [workspace, setWorkspace] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('chats')
@@ -177,7 +184,19 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   // Made once, so the chat's rows are not rendered again for them.
   const [handlers] = useState(() => ({
     onOpenAttachment: (file: { id: string }) => setOpen(formatAsideRef({ kind: 'file', fileId: file.id })),
-    onOpenOutput: (output: { workpieceId: number }) => setOpen(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId })),
+    // Choosing to show what is shown already is coming back to it, as in the app (`useAsideNavigation`).
+    onOpenOutput: (output: { workpieceId: number }) => {
+      const next = formatAsideRef({ kind: 'output', workpieceId: output.workpieceId })
+      if (shown.current === next) paneFocus.returned()
+      setOpen(next)
+    },
+    // What a sent message says its sender was looking at: the gadget, at that spot, as the app's chat page shows it.
+    onOpenFocus: ({ gadgetId, spot: sentAt }: ItemFocus) => {
+      const next = formatAsideRef({ kind: 'output', workpieceId: gadgetId })
+      paneFocus.open(CHAT.workspaceId, { gadgetId, spot: sentAt })
+      setOpen(next)
+      if (sentAt) setAt({ of: next, anchor: sentAt.anchor })
+    },
     // The scenario's chat is the one the update is proposed in: back to it from the gadget's page.
     onUpdateProposed: () => {
       setFullScreen(false)
@@ -194,12 +213,11 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   const narrow = useNarrowScreen()
   // Nothing to expand into on a narrow screen, where it fills the window already.
   const asPage = expanded && named !== undefined && !narrow
-  const aside = !settings && openedEmpty ? (
-    <EmptyAsidePane reading={library.reading} problem={library.problem} onRetry={library.retry} onHide={() => setAskedEmpty(false)} narrow={narrow} />
-  ) : named && !settings && (asPage ? (
+  const aside = named && !settings && (asPage ? (
     <AsidePane
       placement="page"
       item={keptVersion(asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known))}
+      spot={spot}
       fullScreen={fullScreen}
       onFullScreenChange={setFullScreen}
       // Its Chat goes back to the scenario's chat, which is the only one there is.
@@ -213,10 +231,15 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
     <AsidePane
       placement="beside"
       item={asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known)}
+      spot={spot}
       onHide={() => setOpen(undefined)}
+      // The library's button, here while the pane is open, as the app has it.
+      choices={{ items, onSelect: setOpen }}
       onOpenPage={() => toPage(true)}
       expanded={filling}
       onShrink={() => setFilling(false)}
+      onExpand={() => setFilling(true)}
+      besideChat={!workspace}
       fullScreen={fullScreen}
       onFullScreenChange={setFullScreen}
       onUpdateProposed={handlers.onUpdateProposed}
@@ -224,11 +247,6 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       narrow={narrow}
     />
   ))
-  const openAside = !named && !settings && !openedEmpty ? () => (items.length > 0 ? setOpen(items[0].key) : setAskedEmpty(true)) : undefined
-  const closeAside = () => {
-    setOpen(undefined)
-    setAskedEmpty(false)
-  }
   const page = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {asPage ? null : workspace ? (
@@ -262,14 +280,25 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       ) : (
         <ChatPane
           {...CHAT}
+          headerEnd={named ? undefined : (
+            <HeaderBubble name={LIBRARY_PICKER} origin="end">
+              <LibraryPicker
+                items={pickable}
+                reading={library.reading}
+                onSelect={setOpen}
+                align="end"
+              />
+            </HeaderBubble>
+          )}
           onOpenWorkspace={openWorkspace}
           onDeleted={openWorkspace}
           onOpenSettings={() => {
-            setSettingsTab('library')
+            setSettingsTab('settings')
             setSettings(true)
           }}
           onOpenAttachment={handlers.onOpenAttachment}
           onOpenOutput={handlers.onOpenOutput}
+          onOpenFocus={handlers.onOpenFocus}
           onSetUpConnection={onSetUpConnection}
           onAlwaysApprove={onAlwaysApprove}
         />
@@ -282,7 +311,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   // As the app is laid out on a narrow screen, without the sidebar.
   if (narrow) {
     return (
-      <NarrowShell status={status} aside={aside} onOpenAside={openAside}>
+      <NarrowShell status={status} aside={aside}>
         {page}
       </NarrowShell>
     )
@@ -294,9 +323,9 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
         asideAlone={asPage || (filling && !narrow)}
         asideFullScreen={fullScreen && !narrow}
         aside={aside}
-        onOpenAside={openAside}
-        onCloseAside={closeAside}
+        onCloseAside={() => setOpen(undefined)}
         onExpandAside={named && !asPage ? () => setFilling(true) : undefined}
+        asideChoices={settings ? undefined : { items: pickable, onSelect: setOpen }}
         edgeInset={8}
         status={status}
       >

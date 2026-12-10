@@ -3,40 +3,12 @@ import { AlertCircleIcon, SquareLock01Icon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Banner, Button, DropdownMenu, EmptyState, groupSurface, ListGroup, useNarrowScreen } from '@gadgets/ui'
 import { ServiceLogo } from '@/components/ServiceLogo'
+import { accessServices, serviceStanding, type ConfirmAccessAction, type ConfirmAccessIssue, type ConfirmAccessRow, type ConfirmAccessService } from './confirmAccess'
 
-/** One protected resource, as the dialog asks about it. */
-export type ConfirmAccessRow = {
-  key: string
-  title: string
-  service: { name: string; logoUrl?: string; color?: string }
-  /** The user's accounts at its service, by the name they know each by. */
-  accounts: { id: number; name: string; expired: boolean }[]
-  /** The one chosen, by id. */
-  chosen?: number
-  /** The one chosen will do: signed in, given the access it needs, and not the one just refused. */
-  ready: boolean
-  /** What is wrong with the one chosen, where something is, and what puts it right. */
-  issue?: ConfirmAccessIssue
-  /** Connects an account at its service, or another one. Absent for a service that sets itself up. */
-  connect?: { pending: boolean; onSelect: () => void }
-}
+export type { ConfirmAccessAction, ConfirmAccessIssue, ConfirmAccessRow } from './confirmAccess'
 
-/** Something the dialog does at a service, under way while `pending`. */
-export type ConfirmAccessAction = { pending: boolean; onSelect: () => void }
-
-/**
- * What keeps the account chosen for a resource from doing: its sign-in ran out (`signed-out`), it
- * was not given the kind of access the resource needs (`needs-access`), or the service refused it
- * for the resource, in the service's or the overseer's own words (`refused`).
- */
-export type ConfirmAccessIssue =
-  | { kind: 'signed-out'; signIn: ConfirmAccessAction }
-  | { kind: 'needs-access'; /** What it was not given, by the service's names for it: "Channels". */ missing: string[]; grant: ConfirmAccessAction }
-  | { kind: 'refused'; reason: string }
-
-
-// What the row's button says for what is wrong with the account chosen, and while it is being put right.
-// `short` is for a phone's card, where it shares a line with the service's name.
+// What a button says for what is wrong with the account chosen, and while it is being put right.
+// `short` is for a phone, where it shares a line with what it is for.
 const CALLS = {
   'signed-out': { label: 'Sign in again', short: 'Sign in', doing: 'Signing in…', says: 'Signed out. Choose it to sign in again' },
   'needs-access': { label: 'Give access', short: 'Allow', doing: 'Asking…', says: '' },
@@ -51,37 +23,60 @@ const accessWords = (missing: readonly string[]) => {
     : 'Connected without the access this needs. Choose it to allow it.'
 }
 
+// The two ways an account is chosen: for one resource, and for everything read at a service.
+type Choosing = Pick<ConfirmAccessFormProps, 'onChoose' | 'onChooseForService'>
+
+type AccountMenuProps = {
+  /** What the account is chosen for, as the menu's name says it: a resource's title, or its service's name for all it reads there. */
+  of: string
+  accounts: ConfirmAccessRow['accounts']
+  /** The one chosen, by id. */
+  chosen?: number
+  /** What is wrong with the one chosen, where something is. */
+  issue?: ConfirmAccessIssue
+  /** Connects another account at the service. */
+  connect?: ConfirmAccessAction
+  onChoose: (accountId: number) => void
+  /** Said in place of an account where none is the one chosen: "Multiple accounts". */
+  placeholder?: string
+  /** On a phone, where what would put it right is said shorter. */
+  compact?: boolean
+  /** Under a service's name on a phone's card, as quiet as it and starting where it does. */
+  inline?: boolean
+  /** Only its chevron shows while the account will do, for one that is said elsewhere: a resource's, which its service's line names. */
+  unnamed?: boolean
+}
+
 /**
- * The account a resource is shown with, at the end of its row. Where it will do, its name, quiet,
- * with a chevron that opens in place to the user's other accounts there, ticked as chosen, and the
- * way to connect another; plain text where there is nothing else to choose. Where it will not, the
- * row's button in its place says what would put it right, and opens to the same accounts with that
- * one first, saying what is wrong with it: one signed out or not given access is chosen to put it
- * right, and one refused cannot be chosen, with the reason.
+ * The account something is shown with. Where it will do, its name, quiet, with a chevron that
+ * opens in place to the user's other accounts there, ticked as chosen, and the way to connect
+ * another; plain text where there is nothing else to choose. Where it will not, a button in its
+ * place says what would put it right, and opens to the same accounts with that one first, saying
+ * what is wrong with it: one signed out or not given access is chosen to put it right, and one
+ * refused cannot be chosen, with the reason.
  */
-const AccountMenu = ({ row, onChoose, compact = false }: { row: ConfirmAccessRow; onChoose: ConfirmAccessFormProps['onChoose']; compact?: boolean }) => {
-  const { title, accounts, chosen, connect, issue } = row
+const AccountMenu = ({ of, accounts, chosen, issue, connect, onChoose, placeholder = 'Choose an account', compact = false, inline = false, unnamed = false }: AccountMenuProps) => {
   const current = accounts.find(({ id }) => id === chosen)
   const fix = issue?.kind === 'signed-out' ? issue.signIn : issue?.kind === 'needs-access' ? issue.grant : undefined
   const pending = connect?.pending || fix?.pending
   const call = issue && CALLS[issue.kind]
-  const named = call?.label ?? current?.name ?? 'Choose an account'
+  const named = call?.label ?? current?.name ?? placeholder
   const label = connect?.pending ? 'Connecting…' : fix?.pending && call ? call.doing : compact ? call?.short ?? named : named
-  if (!issue && accounts.length === 1 && !connect) return <span className={cn('max-w-full min-w-0 truncate text-kumo-subtle', compact ? 'text-sm' : 'px-3')}>{label}</span>
+  if (!issue && accounts.length === 1 && !connect) return <span className={cn('max-w-full min-w-0 truncate text-kumo-subtle', inline ? 'text-sm' : 'px-3')}>{label}</span>
   const others = accounts.filter(({ id }) => id !== current?.id)
   return (
     <DropdownMenu
-      label={<span className="min-w-0 truncate">{label}</span>}
+      label={<span className={unnamed && !issue ? 'sr-only' : 'min-w-0 truncate'}>{label}</span>}
       caret
-      aria-label={issue ? `${named} for ${title}` : `Account for ${title}: ${current?.name ?? named}`}
+      aria-label={issue ? `${named} for ${of}` : `Account for ${of}: ${current?.name ?? named}`}
       triggerVariant={issue ? 'secondary' : 'ghost'}
       triggerClassName={cn(
         'max-w-full min-w-0',
         // On a phone's card, one that will do is the line under the service's name, as quiet as it.
-        !issue && (compact ? '-ms-2 h-7 px-2 text-sm font-normal text-kumo-subtle' : 'px-3 font-normal text-kumo-subtle'),
+        !issue && (inline ? '-ms-2 h-7 px-2 text-sm font-normal text-kumo-subtle' : 'px-3 font-normal text-kumo-subtle'),
         pending && 'pointer-events-none opacity-60',
       )}
-      align={compact && !issue ? 'start' : 'end'}
+      align={inline && !issue ? 'start' : 'end'}
       inPlace
     >
       {issue && current
@@ -95,87 +90,172 @@ const AccountMenu = ({ row, onChoose, compact = false }: { row: ConfirmAccessRow
                 {issue.kind === 'refused' ? <span className="text-kumo-subtle">{current.name}</span> : current.name}
               </DropdownMenu.Item>
               {others.map(({ id, name, expired }) => (
-                <DropdownMenu.Item key={id} onSelect={() => onChoose(row.key, id)} description={expired ? 'Signed out' : undefined}>{name}</DropdownMenu.Item>
+                <DropdownMenu.Item key={id} onSelect={() => onChoose(id)} description={expired ? 'Signed out' : undefined}>{name}</DropdownMenu.Item>
               ))}
             </>
           )
-        : accounts.length > 1 && (
-            <DropdownMenu.RadioGroup value={chosen === undefined ? '' : String(chosen)} onValueChange={(id) => onChoose(row.key, Number(id))} aria-label={`Account for ${title}`}>
-              {accounts.map(({ id, name, expired }) => (
-                <DropdownMenu.RadioItem key={id} value={String(id)}>{expired ? `${name} (signed out)` : name}</DropdownMenu.RadioItem>
-              ))}
-            </DropdownMenu.RadioGroup>
-          )}
+        : accounts.length > 1 && <AccountChoices of={of} accounts={accounts} chosen={chosen} onChoose={onChoose} />}
       {(issue || accounts.length > 1) && connect && <DropdownMenu.Separator />}
       {connect && <DropdownMenu.Item onSelect={connect.onSelect}>Use another account</DropdownMenu.Item>}
     </DropdownMenu>
   )
 }
 
-const Row = ({ row, onChoose }: { row: ConfirmAccessRow; onChoose: ConfirmAccessFormProps['onChoose'] }) => {
-  const { title, service, accounts, connect } = row
+// The user's accounts at a service as a menu's choices, the one chosen ticked, or none where there is not one.
+const AccountChoices = ({ of, accounts, chosen, onChoose }: Pick<AccountMenuProps, 'of' | 'accounts' | 'chosen' | 'onChoose'>) => (
+  <DropdownMenu.RadioGroup value={chosen === undefined ? '' : String(chosen)} onValueChange={(id) => onChoose(Number(id))} aria-label={`Account for ${of}`}>
+    {accounts.map(({ id, name, expired }) => (
+      <DropdownMenu.RadioItem key={id} value={String(id)}>{expired ? `${name} (signed out)` : name}</DropdownMenu.RadioItem>
+    ))}
+  </DropdownMenu.RadioGroup>
+)
+
+/**
+ * The account one resource is shown with, at the end of its line, which says only what its
+ * service's line does not. While the service's resources are all shown with one account, that is
+ * nothing, but for a chevron under the service's own where the user has other accounts there,
+ * which opens to them, to show this one with another; and for one the account was refused for,
+ * the way to switch it, with why. Once they are shown with more than one, each says which, and
+ * what is wrong with it.
+ */
+const ResourceAccount = ({ row, service, onChoose, compact = false }: { row: ConfirmAccessRow; service: ConfirmAccessService; onChoose: ConfirmAccessFormProps['onChoose']; compact?: boolean }) => {
+  // Its own to say: which account, once they differ, and that this one was refused for it.
+  const own = service.several || row.issue?.kind === 'refused'
+  if (!own && row.accounts.length < 2) return null
+  // One menu whatever it says, so that the button the focus is on stays as an account is chosen
+  // from it. The way to connect another is the service's, and here only where this one's will not do.
   return (
-    <div className="flex items-center gap-3 rounded-2xl p-3 text-base">
-      <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
-      <span className="flex min-w-0 flex-1 flex-col leading-snug">
-        <span className="truncate font-medium text-kumo-default">{title}</span>
-        <span className="truncate text-kumo-subtle">{service.name}</span>
-      </span>
-      {/* An account's name at most a little over half the row, so that a long one is cut short before what
-          it is for. What would put it right is said whole: the title gives way to it. */}
-      {accounts.length > 0 && (
-        <div className={cn('flex justify-end', row.issue ? 'shrink-0' : 'max-w-[55%] min-w-0')}><AccountMenu row={row} onChoose={onChoose} /></div>
-      )}
-      {accounts.length === 0 && connect && (
-        <Button disabled={connect.pending} onClick={connect.onSelect} className="shrink-0">
-          {connect.pending ? 'Connecting…' : 'Connect'}
-        </Button>
-      )}
-    </div>
+    <AccountMenu
+      of={row.title}
+      accounts={row.accounts}
+      chosen={row.chosen}
+      issue={own ? row.issue : undefined}
+      connect={own && row.issue ? row.connect : undefined}
+      onChoose={(id) => onChoose(row.key, id)}
+      compact={compact}
+      unnamed={!own}
+    />
   )
 }
 
+// What a service reads, a line each: its name in full, as what tells two apart is often at its
+// end, and the account it is shown with where that is its own to say.
+const ResourceLines = ({ service, onChoose, compact = false }: { service: ConfirmAccessService; onChoose: ConfirmAccessFormProps['onChoose']; compact?: boolean }) => (
+  <ul aria-label={`What it reads at ${service.name}`} className="flex flex-col">
+    {service.rows.map((row) => (
+      <li key={row.key} className={cn('flex items-center gap-3', !compact && 'ps-16 pe-3')}>
+        <span className="min-w-0 flex-1 py-1 leading-snug wrap-anywhere text-kumo-default">{row.title}</span>
+        <div className={cn('flex justify-end', row.issue ? 'shrink-0' : 'max-w-[55%] min-w-0')}>
+          <ResourceAccount row={row} service={service} onChoose={onChoose} compact={compact} />
+        </div>
+      </li>
+    ))}
+  </ul>
+)
+
 /**
- * On a phone, one card for each service, as a connection to it: its logo and name, and under the
- * name the account the resources are shown with, which opens to the others. Only where something
- * is to be done is there a button at its end: connecting one, or putting the one chosen right, for
- * them all, whose menu says what is wrong. The resources it reads are chips under that, those the
- * account will not do for in the warning's colour.
+ * One service, on a line of its own over what is read at it: its logo and name, and at its end
+ * the account they are shown with, chosen once for them all, the way to connect one, or what
+ * would put that account right. Its resources are under its name, each able to be shown with
+ * another account (`ResourceAccount`).
  */
-const ServiceCard = ({ rows, onChoose, onTint }: { rows: ConfirmAccessRow[]; onChoose: ConfirmAccessFormProps['onChoose']; onTint: boolean }) => {
-  const lead = rows.find(({ issue }) => issue) ?? rows[0]
-  const { service, accounts, connect, issue } = lead
-  const hurt = rows.filter((row) => row.issue)
-  // Refused, it says so of all the card's resources it was refused for, not of the first one.
-  const row = { ...lead, key: service.name, title: service.name, issue: issue?.kind === 'refused' ? { kind: 'refused' as const, reason: issueWords(issue, hurt.length) } : issue }
-  const chooseAll = (_: string, id: number) => rows.forEach(({ key }) => onChoose(key, id))
-  const current = accounts.find(({ id }) => id === lead.chosen)
+const ServiceGroup = ({ service, onChoose, onChooseForService }: { service: ConfirmAccessService } & Choosing) => {
+  const { name, accounts, connect, issue } = service
   return (
-    <section aria-label={service.name} className={cn('flex flex-col gap-3 rounded-3xl p-4 text-base', onTint ? 'bg-kumo-base ring-1 ring-kumo-line' : 'bg-kumo-tint')}>
-      <header className="flex items-center gap-3">
-        <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
-        <span className="flex min-w-0 flex-1 flex-col items-start leading-snug">
-          <span className="max-w-full truncate font-medium text-kumo-default">{service.name}</span>
-          {accounts.length === 0 || issue
-            ? <span className="max-w-full truncate text-sm text-kumo-subtle">{current?.name ?? 'Not connected yet'}</span>
-            : <AccountMenu row={row} onChoose={chooseAll} compact />}
-        </span>
-        {issue && <AccountMenu row={row} onChoose={chooseAll} compact />}
+    <section aria-label={name} className="flex flex-col pb-1 text-base">
+      <header className="flex items-center gap-3 p-3 pb-1">
+        <ServiceLogo name={name} src={service.logoUrl} color={service.color} small />
+        <span className="min-w-0 flex-1 truncate font-medium text-kumo-default">{name}</span>
+        {/* An account's name at most a little over half the line, so that a long one is cut short before the
+            service's. What would put it right is said whole: the name gives way to it. */}
+        {accounts.length > 0 && (
+          <div className={cn('flex justify-end', issue ? 'shrink-0' : 'max-w-[55%] min-w-0')}>
+            <ServiceAccount service={service} onChooseForService={onChooseForService} />
+          </div>
+        )}
         {accounts.length === 0 && connect && (
           <Button disabled={connect.pending} onClick={connect.onSelect} className="shrink-0">
             {connect.pending ? 'Connecting…' : 'Connect'}
           </Button>
         )}
       </header>
-      <ul aria-label={`What it reads at ${service.name}`} className="flex flex-wrap gap-1.5">
-        {rows.map((each) => (
-          <li key={each.key} className={cn('flex max-w-full items-center gap-1 rounded-full px-3 py-1 text-sm', each.issue ? 'bg-kumo-warning-tint text-kumo-warning' : onTint ? 'bg-kumo-tint text-kumo-default' : 'bg-kumo-base text-kumo-default')}>
-            {each.issue && <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />}
-            <span className="truncate">{each.title}</span>
-            {each.issue && <span className="sr-only">: {issueWords(each.issue, 1)}</span>}
-          </li>
-        ))}
-      </ul>
+      <ResourceLines service={service} onChoose={onChoose} />
+    </section>
+  )
+}
+
+/**
+ * The account a service's resources are shown with, chosen once for them all: choosing here
+ * shows every one of them with it, those shown with another included. It names the account while
+ * they share one, and says there are several once they do not.
+ */
+const ServiceAccount = ({ service, onChooseForService, issue = service.issue, compact = false, inline = false }: {
+  service: ConfirmAccessService
+  onChooseForService: ConfirmAccessFormProps['onChooseForService']
+  /** What is wrong with the account, where it is not only what the service says of it. */
+  issue?: ConfirmAccessIssue
+  compact?: boolean
+  inline?: boolean
+}) => (
+  <AccountMenu
+    of={service.name}
+    accounts={service.accounts}
+    chosen={service.chosen}
+    issue={issue}
+    connect={service.connect}
+    onChoose={(id) => onChooseForService(service.id, id)}
+    placeholder={service.several ? 'Multiple accounts' : undefined}
+    compact={compact}
+    inline={inline}
+  />
+)
+
+/**
+ * On a phone, one card for each service, as a connection to it: its logo and name, and under the
+ * name the account the resources are shown with, which opens to the others. Only where something
+ * is to be done is there a button at its end: connecting one, or putting the one chosen right, for
+ * them all, whose menu says what is wrong. The resources it reads are chips under that, those the
+ * account will not do for in the warning's colour; where the user has more than one account
+ * there, they are lines instead, each with the way to show it with another.
+ */
+const ServiceCard = ({ service, onChoose, onChooseForService, onTint }: { service: ConfirmAccessService; onTint: boolean } & Choosing) => {
+  const { name, rows, accounts, connect } = service
+  const each = accounts.length > 1
+  const hurt = rows.filter((row) => row.issue)
+  const refused = rows.find((row) => row.issue?.kind === 'refused')?.issue
+  // With one account, what it was refused for has no line of its own to say so: it is said here, of all it was refused for.
+  const issue = service.issue ?? (!each && refused ? { kind: 'refused' as const, reason: issueWords(refused, hurt.length) } : undefined)
+  const current = accounts.find(({ id }) => id === service.chosen)
+  return (
+    <section aria-label={name} className={cn('flex flex-col gap-3 rounded-3xl p-4 text-base', onTint ? 'bg-kumo-base ring-1 ring-kumo-line' : 'bg-kumo-tint')}>
+      <header className="flex items-center gap-3">
+        <ServiceLogo name={name} src={service.logoUrl} color={service.color} small />
+        <span className="flex min-w-0 flex-1 flex-col items-start leading-snug">
+          <span className="max-w-full truncate font-medium text-kumo-default">{name}</span>
+          {accounts.length === 0 || issue
+            ? <span className="max-w-full truncate text-sm text-kumo-subtle">{current?.name ?? 'Not connected yet'}</span>
+            : <ServiceAccount service={service} onChooseForService={onChooseForService} compact inline />}
+        </span>
+        {issue && <ServiceAccount service={service} issue={issue} onChooseForService={onChooseForService} compact />}
+        {accounts.length === 0 && connect && (
+          <Button disabled={connect.pending} onClick={connect.onSelect} className="shrink-0">
+            {connect.pending ? 'Connecting…' : 'Connect'}
+          </Button>
+        )}
+      </header>
+      {each
+        ? <ResourceLines service={service} onChoose={onChoose} compact />
+        : (
+            <ul aria-label={`What it reads at ${name}`} className="flex flex-wrap gap-1.5">
+              {rows.map((row) => (
+                <li key={row.key} className={cn('flex max-w-full items-center gap-1 rounded-full px-3 py-1 text-sm', row.issue ? 'bg-kumo-warning-tint text-kumo-warning' : onTint ? 'bg-kumo-tint text-kumo-default' : 'bg-kumo-base text-kumo-default')}>
+                  {row.issue && <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />}
+                  <span className="truncate">{row.title}</span>
+                  {row.issue && <span className="sr-only">: {issueWords(row.issue, 1)}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
     </section>
   )
 }
@@ -188,15 +268,13 @@ const issueWords = (issue: ConfirmAccessIssue, count: number) => {
   return `${these} ${count > 1 ? 'aren’t' : 'isn’t'} shared with this account.`
 }
 
-const standing = ({ accounts, issue }: ConfirmAccessRow) => (accounts.length === 0 ? 0 : issue ? 1 : 2)
-
 /**
  * What someone a workspace or gadget was shared with confirms before it opens: that their own
- * accounts can see what it reads, as whoever shared it could. Each protected resource once, however
- * many of its connections read it, under its service's logo, those with no account to show it
- * with first, then those whose account will not do, then the rest, each with the one chosen, a choice of those they have, or the way to connect one, and what would
- * make the one chosen do, where it would not, in its place. Asked again, it says which were refused. Put away
- * any other way than confirming, it is cancelled, which leaves it unopened.
+ * accounts can see what it reads, as whoever shared it could. Each service once, with the account
+ * its resources are shown with, chosen once for them all, and under it each protected resource
+ * once, however many of its connections read it, which can be shown with another account of
+ * theirs. Asked again, it says which were refused. Put away any other way than confirming, it is
+ * cancelled, which leaves it unopened.
  */
 export type ConfirmAccessFormProps = {
   /** What is being opened, as a sentence names it: "Q3 planning", "this workspace". */
@@ -207,7 +285,10 @@ export type ConfirmAccessFormProps = {
   rows?: ConfirmAccessRow[]
   /** Why the last thing asked for, connecting an account, say, did not go through. */
   problem?: string
+  /** Shows one resource with an account, whatever the rest at its service are shown with. */
   onChoose: (key: string, accountId: number) => void
+  /** Shows everything read at a service (`ConfirmAccessRow.service.id`) with one account, those shown with another included. */
+  onChooseForService: (serviceId: string, accountId: number) => void
   /** Confirms with the accounts chosen, once each will do. */
   onConfirm: () => void
   /** What it is drawn on, which its list is raised from: a pane's tint, a page's base, or the window's canvas. */
@@ -220,14 +301,17 @@ export type ConfirmAccessFormProps = {
  * What someone a workspace or gadget was shared with confirms before it opens: that their own
  * accounts can see what it reads, as whoever shared it could. It is the page, where what it opens
  * would be, in one column in its middle: what it asks, as the pane's notices say what they do
- * (`EmptyState`), the resources, which scroll within about six and a half rows, and the way on
- * under them, held in sight at the bottom where the page scrolls, Try again where it is asked again. Each protected resource once, however many of its connections read it, under its service's logo,
- * those with no account to show it with first, then those whose account will not do, then the
- * rest, each with the one chosen, a choice of those they have, or the way to connect one, and what
- * would make the one chosen do, where it would not, in its place. Asked again, it says which were
- * refused. In a pane, going elsewhere is not confirming, so it has Cancel only where it is given one.
+ * (`EmptyState`), the services, which scroll within about six and a half rows, and the way on
+ * under them, held in sight at the bottom where the page scrolls, Try again where it is asked
+ * again. Each service once, under its logo (`accessServices`), those with no account to show
+ * their resources with first, then those whose account will not do, then the rest, each with the
+ * account chosen for all it reads there, a choice of those they have, or the way to connect one,
+ * and what would make the one chosen do, where it would not, in its place. Under it is what it
+ * reads, each protected resource once, however many of its connections read it, which can be
+ * shown with another of their accounts than the rest. Asked again, it says which were refused. In
+ * a pane, going elsewhere is not confirming, so it has Cancel only where it is given one.
  */
-export const ConfirmAccessForm = ({ what, again = false, rows, problem, onChoose, onConfirm, surface = 'tint', onCancel }: ConfirmAccessFormProps) => {
+export const ConfirmAccessForm = ({ what, again = false, rows, problem, onChoose, onChooseForService, onConfirm, surface = 'tint', onCancel }: ConfirmAccessFormProps) => {
   const narrow = useNarrowScreen()
   return (
     <section aria-label="Confirm your access" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -243,7 +327,7 @@ export const ConfirmAccessForm = ({ what, again = false, rows, problem, onChoose
             row is shorter than that, and would have room left under it. */}
         <div className={cn('flex shrink-0 flex-col rounded-3xl md:max-h-[26rem] md:overflow-hidden md:shrink', rows && rows.length > 1 && 'md:min-h-32', !narrow && rows && groupSurface(surface === 'tint'))}>
           <div className="min-h-0 md:overflow-y-auto md:overscroll-contain">
-            <Resources rows={rows} onChoose={onChoose} onTint={surface === 'tint'} narrow={narrow} />
+            <Resources rows={rows} onChoose={onChoose} onChooseForService={onChooseForService} onTint={surface === 'tint'} narrow={narrow} />
           </div>
         </div>
         {problem && <div className="shrink-0"><Banner title={problem} /></div>}
@@ -270,29 +354,27 @@ const confirmWords = (again: boolean) => (again ? 'Try again' : 'Confirm and ope
 
 const readyAll = (rows: readonly ConfirmAccessRow[] | undefined) => rows !== undefined && rows.every((row) => row.ready)
 
-/** The resources, once each, or that they are being read. */
-const Resources = ({ rows, onChoose, onTint, narrow }: Pick<ConfirmAccessFormProps, 'rows' | 'onChoose'> & { onTint: boolean; narrow: boolean }) => {
-  // What has no account to show it with first, then what is wrong with the one it has, then what
-  // will do, in the order it was first had in, which putting one right does not change, so that a
-  // row does not move away from the button just pressed.
+/** The services, each with what is read at it, or that they are being read. */
+const Resources = ({ rows, onChoose, onChooseForService, onTint, narrow }: Pick<ConfirmAccessFormProps, 'rows'> & Choosing & { onTint: boolean; narrow: boolean }) => {
+  const services = rows && accessServices(rows)
+  // What has no account to show its resources with first, then what is wrong with the one it has,
+  // then what will do, in the order it was first had in, which putting one right does not change,
+  // so that a service does not move away from the button just pressed.
   const [order, setOrder] = useState<string[]>()
-  if (rows && !order) setOrder(rows.toSorted((a, b) => standing(a) - standing(b)).map(({ key }) => key))
+  if (services && !order) setOrder(services.toSorted((a, b) => serviceStanding(a) - serviceStanding(b)).map(({ id }) => id))
   // One that turns up later goes last.
-  const place = (key: string) => {
-    const at = order?.indexOf(key) ?? -1
+  const place = (id: string) => {
+    const at = order?.indexOf(id) ?? -1
     return at === -1 ? Number.MAX_SAFE_INTEGER : at
   }
-  if (!rows) return <p role="status" className="appears-late grid min-h-24 place-items-center text-base text-kumo-subtle">Loading your accounts…</p>
-  const sorted = rows.toSorted((a, b) => place(a.key) - place(b.key))
+  if (!services) return <p role="status" className="appears-late grid min-h-24 place-items-center text-base text-kumo-subtle">Loading your accounts…</p>
+  const sorted = services.toSorted((a, b) => place(a.id) - place(b.id))
   if (narrow) {
-    // Each service once, where its first resource would be.
-    const services = new Map<string, ConfirmAccessRow[]>()
-    for (const row of sorted) services.set(row.service.name, [...(services.get(row.service.name) ?? []), row])
     return (
       <div role="group" aria-label="Protected resources" className="flex flex-col gap-3">
-        {[...services.values()].map((group) => <ServiceCard key={group[0].service.name} rows={group} onChoose={onChoose} onTint={onTint} />)}
+        {sorted.map((service) => <ServiceCard key={service.id} service={service} onChoose={onChoose} onChooseForService={onChooseForService} onTint={onTint} />)}
       </div>
     )
   }
-  return <ListGroup label="Protected resources" onTint={onTint} bare>{sorted.map((row) => <Row key={row.key} row={row} onChoose={onChoose} />)}</ListGroup>
+  return <ListGroup label="Protected resources" onTint={onTint} bare>{sorted.map((service) => <ServiceGroup key={service.id} service={service} onChoose={onChoose} onChooseForService={onChooseForService} />)}</ListGroup>
 }

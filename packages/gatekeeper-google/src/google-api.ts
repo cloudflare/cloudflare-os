@@ -11,7 +11,7 @@ import PostalMime, { addressParser } from "postal-mime";
 import type {Attachment as PostalAttachment} from "postal-mime";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
 import type { GmailSendAs, GmailSender } from "./gmail-send-as";
-import { reportGoogleRequestFailure, safeProviderCode } from "./google-response";
+import { readGoogleJson, reportGoogleRequestFailure, safeProviderCode } from "./google-response";
 
 /** The From and Reply-To an outbound message is written with. */
 type MessageSender = Pick<GmailSender, "from" | "replyTo">;
@@ -234,10 +234,14 @@ export async function getGoogleAccountProfile(accessToken: string | AccessTokenP
 
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`Failed to fetch user info: ${response.status} ${response.statusText}`);
+    throw new GoogleUserInfoError(response.status, response.statusText);
   }
 
-  const data = await response.json() as Partial<GoogleAccountProfile>;
+  const data = await readGoogleJson<Partial<GoogleAccountProfile>>(response, {
+    provider: "Google user info",
+    operation: "userinfo",
+    maxBytes: 64 * 1024,
+  });
   if (!data.sub) throw new Error("Google user info did not include a stable account ID.");
   return data as GoogleAccountProfile;
 }

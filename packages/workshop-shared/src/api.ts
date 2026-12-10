@@ -674,6 +674,11 @@ export type ObserverBindingNeed = {
   /** Stable vendor-scoped type ID from the binding; authoritative over URL-based scope selection. */
   resourceTypeId?: string;
   /**
+   * Set for an ambient connection: the workspace provisions it again from the owner's account on
+   * its next open, so removing it doesn't take it out of scope.
+   */
+  ambient?: true;
+  /**
    * Set only when this binding was already configured but its chosen account failed verification on
    * this attempt (expired credentials, a revoked grant, an upstream outage, or a genuine denial).
    * Absent for a binding that has simply never been configured. Deliberately carries no
@@ -3468,8 +3473,8 @@ export type AdminGatekeeperInfo = {
   /** The vendor whose gatekeeper serves it. Absent for one with no vendor (a model, a spawner). */
   vendorId?: string;
   /** How it was created, without the `configuration` an agent suggested for it unless the call
-   * ran under a grant. Absent for one created before this was recorded. */
-  creationSpec?: GatekeeperCreationSpec;
+   * ran under a grant. */
+  creationSpec: GatekeeperCreationSpec;
   /** Who created it: the member who added it, or whoever started the agent turn that created its
    * resource. Absent for an ambient connection (`creationSpec.type` "ambient"), which the
    * workspace takes from a singleton account its owner holds and no person creates, and for a
@@ -3582,7 +3587,7 @@ export type ChatAttachmentInfo =
  * MAX_BUFFERED_BLOB_SIZE bytes; `stream` for a larger file or one that is not text, read from the
  * workspace's store as the caller pulls, never held whole on the server; `absent` for a path
  * naming nothing or a directory; `unreadable` for a symlink or a submodule, with a message that
- * can quote the link's target.
+ * can quote the link's target, and a submodule's commit (see FileAtCommit).
  */
 export type AdminFileContent =
   | Exclude<FileAtCommit, { kind: "blob" }>
@@ -3815,10 +3820,8 @@ export interface AdminWorkspaceView extends RpcTarget {
    * Overseer.listObserverRequirements() lists them. It is what sharing the workspace, or one
    * gadget, asks of the recipient: an account that each of those connections verifies. Read from
    * the workspace's own records: no connection is asked. Throws for a gadget that cannot be
-   * shared, and when a connection `grant` reaches was made before connections could verify
-   * collaborators: any such connection for "workspace", and for a gadget only one it reaches. A
-   * live gadget grant's needs carry their `paths`, naming the gadgets, agent spawners and hooks
-   * on the way. */
+   * shared. A live gadget grant's needs carry their `paths`, naming the gadgets, agent spawners
+   * and hooks on the way. */
   listObserverRequirements(grant: CollaboratorGrant): Promise<ObserverBindingNeed[]>;
 
   /** The active share links, as Overseer.listShareLinks() lists them. Each has its id, note,
@@ -5223,7 +5226,8 @@ export type TreeNode =
  * the file's UTF-8 content; `absent` means the path names no entry at that commit (or names a
  * directory); `unreadable` means the entry exists but is not a regular file -- a symlink or a
  * submodule -- and carries a descriptive, path-flavored message suitable for display in place
- * of the file.
+ * of the file. A submodule's also carries `commitId`, the commit it pins, which belongs to
+ * another repository and so has no content here.
  *
  * `blob` names a regular file by its git blob instead of carrying its content: the caller reads
  * the bytes with Overseer.readBlob(). It is how content that is not text arrives (a NUL byte, or
@@ -5234,7 +5238,7 @@ export type FileAtCommit =
   | { kind: "text"; text: string }
   | { kind: "blob"; blob: BytesRef }
   | { kind: "absent" }
-  | { kind: "unreadable"; message: string };
+  | { kind: "unreadable"; message: string; commitId?: GitOid };
 
 /**
  * Maximum number of paths one Overseer.readFilesAtCommit() call may name. Callers with more
@@ -5468,6 +5472,20 @@ export const AGENT_SPAWNER_CONNECTION_ID = "agent-spawner";
  */
 export const AI_MODEL_CONNECTION_ID = "ai-model";
 
+/** One binding in an agent spawner's own env (see `AgentSpawnerInfo.env`). */
+export type AgentSpawnerEnvEntry = {
+  /** Binding name as spawned agents see it (`env.NAME`). */
+  name: string;
+
+  /** Target workpiece (a gadget or gatekeeper). */
+  target: WorkpieceId;
+
+  /** Denormalized display title of the target workpiece. */
+  targetTitle: string;
+
+  /** Present while this edge is still provisional to a chat. */
+  chatId?: number;
+};
 /** One of a workspace's agent spawners, as Overseer.listAgentSpawners() lists them. */
 export type AgentSpawnerInfo = {
   /** The spawner's id, which is its agent's: its runs name it as `AiChatMetadata.spawnerId`. */
@@ -5484,6 +5502,13 @@ export type AgentSpawnerInfo = {
    * still provisional to that chat, listed only when it was the chat asked about.
    */
   bindings: {gadgetId: WorkpieceId, name: string, chatId?: number}[];
+
+  /**
+   * The bindings given to agents this spawner starts (`GatekeeperRecord.bindings`). With `chatId`,
+   * edges still provisional to that chat are included too. Absent only on responses from older
+   * backends that did not list spawner env entries.
+   */
+  env?: AgentSpawnerEnvEntry[];
 };
 
 /**
@@ -5784,6 +5809,15 @@ export interface Overseer extends RpcTarget {
    * programmatically spawn AI agents to complete tasks.
    */
   newAgentSpawnerGatekeeper(config: AgentSpawnerConfig): Promise<GatekeeperClient<any>>;
+
+  /**
+   * Update an existing agent spawner's display name, model, and accepted env bindings in place,
+   * preserving its workpiece ID so past agent runs remain attached to it. Any provisional edges
+   * currently pending in a chat are preserved unless an entry in `config.env` uses the same name,
+   * in which case the call throws without modifying the spawner. Throws if `id` is not an agent
+   * spawner or if any env binding is invalid. Not available in use-only sessions.
+   */
+  updateAgentSpawner(id: WorkpieceId, config: AgentSpawnerConfig): Promise<void>;
 
   /**
    * Create a new gatekeeper for the admin binding: this deployment's Admin API, read-only, as the
@@ -8683,7 +8717,7 @@ export type GadgetBindingInfo = {
    * What kind of connection the target is, as its creation spec says (see
    * GatekeeperCreationSpec): a vendor's resource (`"gatekeeper"`), an AI model, an agent spawner
    * (see Overseer.listAgentSpawners()) or an ambient singleton. Gadgets bind only connections.
-   * Absent when the target is gone, or is a connection made before creation specs were recorded.
+   * Absent when the target is gone.
    */
   kind?: GatekeeperCreationSpec["type"];
 
@@ -9096,7 +9130,15 @@ export interface WorkpieceClient extends RpcTarget {
    * For a gadget, this deletes its registry entry (including its binding map) and hooks and
    * clears its files; gatekeepers it bound survive, possibly no longer bound by any gadget. For
    * a gatekeeper, this destroys the connection itself -- distinct from merely unbinding it from
-   * one gadget (GadgetClient.unbind()).
+   * one gadget (GadgetClient.unbind()) -- and rejects the actions still queued on it, as the
+   * caller's decision. That throws, keeping the connection, while a chat that recorded
+   * requirements through it exists (delete those first; see GatekeeperClient.listChatsUsing()),
+   * or while a decision on one of its queued actions is in flight.
+   *
+   * Callers are expected to check listChatsUsing() first rather than inspect this error to
+   * discover that chats stand in the way: exceptions are not control flow. If a caller ever
+   * needs to skip that proactive check, add a tryRemove() that returns the blocking chats on
+   * failure instead of throwing.
    */
   remove(): Promise<void>;
 
@@ -9239,14 +9281,32 @@ export interface GadgetClient extends WorkpieceClient {
   renameBinding(oldName: string, newName: string): Promise<void>;
 
   /**
-   * Point the binding `name` at another gatekeeper, `target`, in one step, keeping its name and
-   * blueprint annotation, as when a model binding is changed to another model. Throws, changing
+   * Point the binding `name` at another gatekeeper, `target`, in one step, keeping its blueprint
+   * annotation, as when a model binding is changed to another model. If `newName` is provided and
+   * differs from `name`, also renames the binding atomically in the same write. Throws, changing
    * nothing, unless the binding is accepted (not proposed by a chat) and still points at
    * `expectedTarget`, as read from listBindings(), so that a change made meanwhile is not
-   * overwritten; or if `target` could not be bound (see bind()). The old gatekeeper survives, as
-   * with unbind().
+   * overwritten; if `newName` is invalid, reserved, or already bound in this gadget (including by
+   * a pending chat binding); or if `target` could not be bound (see bind()). The old gatekeeper
+   * and any hooks bound through it survive, as with unbind().
    */
-  rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId): Promise<void>;
+  rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId,
+      newName?: string): Promise<void>;
+
+  /**
+   * Create a new external-resource gatekeeper for `resourceUrl` through the calling user's
+   * connected account `accountId` and point the accepted binding `name` at it in one step,
+   * keeping its blueprint annotation. If `newName` is provided and differs from `name`, also
+   * updates the binding's name in the same write. Doing this on the server avoids the restart
+   * race where creating a vendor connection in a shared workspace severs the session before a
+   * follow-up `rebind()` arrives. If `expectedTarget` was already created by the calling user
+   * with the same `accountId` and `resourceUrl`, skips minting a new gatekeeper and still applies
+   * `newName` if given. Throws without creating a gatekeeper if the binding is missing, pending,
+   * no longer points at `expectedTarget`, or if `newName` is invalid, reserved, or already bound.
+   * Existing hooks on `expectedTarget` are left untouched, as with unbind().
+   */
+  rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
+      resourceUrl: string, newName?: string): Promise<void>;
 
   /**
    * Get the blueprint annotation for the named binding, if one has been set. Annotations live on
@@ -9335,6 +9395,19 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
   /** Get the creation spec describing how this gatekeeper was originally created. */
   getCreationSpec(): Promise<GatekeeperCreationSpec>;
 
+  /**
+   * The connected account ID (in the calling user's own account) that was used to create this
+   * gatekeeper, or `null` if it was created by another user, without an account, or before this
+   * was recorded. Used to pre-select the same account when the creator edits a binding.
+   */
+  getCreatedAccountId(): Promise<number | null>;
+
+  /**
+   * The existing chats that recorded requirements by reading through this connection, which
+   * `remove()` refuses to leave behind. Data copied elsewhere and reads that reported no
+   * subresources are not found.
+   */
+  listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]>;
   // TODO: Get/set permissions.
 }
 

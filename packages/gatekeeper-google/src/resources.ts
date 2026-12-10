@@ -12,6 +12,7 @@ import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
 import { validateGroupMemberAddress } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
+import { validateTaskListId } from "./tasks-api";
 
 /** Host serving the synthetic BigQuery resource URLs. */
 export const BIGQUERY_HOST = "bigquery.googleapis.com";
@@ -189,6 +190,33 @@ export const GOOGLE_CHAT_THREAD_RESOURCE: SupportedResource = {
   title: "Google Chat Thread",
   description:
       "Read and reply in one selected thread as you, including its reactions and attachments.",
+  grantable: true,
+};
+
+/**
+ * One selected Google Tasks list. Listed before {@link GOOGLE_TASKS_RESOURCE} so pattern matching
+ * checks the narrower list pattern first, and grouped under it so both share one connect card.
+ */
+export const GOOGLE_TASK_LIST_RESOURCE: SupportedResource = {
+  id: "task-list",
+  urlPattern: "https://tasks.google.com/#list/:listId",
+  title: "Google Task List",
+  description: "Read and manage tasks in one selected Google Tasks list.",
+  grantable: true,
+  groupedWith: "tasks-account",
+};
+
+/**
+ * All Google Tasks lists owned by the connected Google account.
+ *
+ * Deliberately not shareable: Google Tasks lists are private to the connected account, so no other
+ * collaborator can be verified against them.
+ */
+export const GOOGLE_TASKS_RESOURCE: SupportedResource = {
+  id: "tasks-account",
+  urlPattern: "https://tasks.google.com/#",
+  title: "Google Tasks",
+  description: "Read, create, and organize task lists and tasks in Google Tasks.",
   grantable: true,
 };
 
@@ -437,6 +465,18 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
       // `bigquery` (not `bigquery.readonly`): dry-runs go through `jobs.insert` for scope
       // enforcement, which `readonly` doesn't permit. Read-only is enforced at the API layer.
       "https://www.googleapis.com/auth/bigquery",
+    ],
+  },
+  {
+    resource: GOOGLE_TASK_LIST_RESOURCE,
+    scopes: [
+      "https://www.googleapis.com/auth/tasks",
+    ],
+  },
+  {
+    resource: GOOGLE_TASKS_RESOURCE,
+    scopes: [
+      "https://www.googleapis.com/auth/tasks",
     ],
   },
 ];
@@ -757,7 +797,9 @@ export type ResourceTarget =
   | { kind: "driveFile"; fileId: string; access?: DriveAccessLevel }
   | { kind: "chatAccount" }
   | { kind: "chatSpace"; spaceId: string }
-  | { kind: "chatThread"; spaceId: string; threadId: string };
+  | { kind: "chatThread"; spaceId: string; threadId: string }
+  | { kind: "tasksAccount" }
+  | { kind: "taskList"; listId: string };
 
 /** The grantable resource each {@link ResourceTarget} kind belongs to. */
 export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource> = {
@@ -774,6 +816,8 @@ export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource>
   chatAccount: GOOGLE_CHAT_RESOURCE,
   chatSpace: GOOGLE_CHAT_SPACE_RESOURCE,
   chatThread: GOOGLE_CHAT_THREAD_RESOURCE,
+  tasksAccount: GOOGLE_TASKS_RESOURCE,
+  taskList: GOOGLE_TASK_LIST_RESOURCE,
 };
 
 /** A Drive binding's target: all of Drive, a folder or a file, with its access level. */
@@ -856,6 +900,7 @@ export function parseResourceUrl(url: string): ResourceTarget {
     case BIGQUERY_HOST: return parseBigQueryUrl(parsed);
     case "drive.google.com": return parseDriveUrl(parsed);
     case "chat.google.com": return parseChatUrl(parsed);
+    case "tasks.google.com": return parseTasksUrl(parsed);
   }
   throw new Error(`Unsupported Google resource URL host: ${parsed.hostname}`);
 }
@@ -1073,4 +1118,41 @@ function parseBigQueryUrl(parsed: URL): ResourceTarget {
   }
   if (queryProjectId === projectId) queryProjectId = undefined;
   return { kind: "bigquery", projectId, datasetId, tableId, queryProjectId };
+}
+
+/**
+ * Parses a Google Tasks resource URL:
+ * - `https://tasks.google.com/` or `https://tasks.google.com/#` → whole account
+ * - `https://tasks.google.com/#list/<listId>` → one concrete task list (`@default` is rejected so
+ *   bindings always pin a concrete list ID resolved in the configurator).
+ */
+function parseTasksUrl(parsed: URL): ResourceTarget {
+  if (parsed.pathname !== "/" || parsed.search !== "") {
+    throw new Error(
+      "Google Tasks resource URLs must be https://tasks.google.com/# or " +
+      "https://tasks.google.com/#list/<listId>.",
+    );
+  }
+  if (parsed.hash === "" || parsed.hash === "#") {
+    return { kind: "tasksAccount" };
+  }
+  if (parsed.hash.startsWith("#list/")) {
+    let rawId: string;
+    try {
+      rawId = decodeURIComponent(parsed.hash.slice("#list/".length));
+    } catch {
+      throw new Error("Invalid percent-encoding in Google Tasks list URL.");
+    }
+    if (rawId === "@default") {
+      throw new Error(
+        "Google Tasks list URL must use a concrete list ID, not \"@default\".",
+      );
+    }
+    const listId = validateTaskListId(rawId);
+    return { kind: "taskList", listId };
+  }
+  throw new Error(
+    "Google Tasks resource URLs must be https://tasks.google.com/# or " +
+    "https://tasks.google.com/#list/<listId>.",
+  );
 }

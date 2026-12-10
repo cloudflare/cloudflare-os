@@ -37,7 +37,7 @@ export const useNotificationEntries = (): SearchEntry[] => {
       icon: <WorkspaceIcon label={workspaceLabel(title)} {...looks[id]} small />,
       onSelect: () => {
         requireConnection()
-        return setMuted(id, to)
+        return setMuted(id, to && 'indefinite')
       },
     }))
 

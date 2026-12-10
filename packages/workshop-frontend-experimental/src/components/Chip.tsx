@@ -13,6 +13,8 @@ export type ChipProps = {
   icon?: ReactNode
   /** Makes the chip a link that opens in a new tab, when it is a web address. */
   href?: string
+  /** Makes the chip a button, where what it names can be gone to in the app, said to whoever cannot see it as `label`. */
+  action?: { label: string; onClick: () => void }
   /**
    * What there is to say of it beyond its name, in a card over it while it is pointed at, by its
    * own icon: as it is, or the way to find out, asked as the card is about to show. Where that
@@ -28,7 +30,7 @@ export type ChipProps = {
  * line is cut short, whole on hover. It is 21px, or less on lines too short for that, in the
  * middle of its line (`Chip.css`).
  */
-export const Chip = ({ children, icon, href: given, about }: ChipProps) => {
+export const Chip = ({ children, icon, href: given, action, about }: ChipProps) => {
   const href = webUrl(given)
   const name = typeof children === 'string' ? children : undefined
   // A name cut short is whole on hover: as the browser says it, or in its card where it has one,
@@ -45,7 +47,9 @@ export const Chip = ({ children, icon, href: given, about }: ChipProps) => {
   )
   const chip = href
     ? <a href={href} target="_blank" rel="noreferrer noopener" title={title} onPointerEnter={measure} onFocus={measure} className="chip">{content}</a>
-    : <span title={title} onPointerEnter={measure} className="chip">{content}</span>
+    : action
+      ? <button type="button" aria-label={action.label} title={title} onClick={action.onClick} onPointerEnter={measure} onFocus={measure} className="chip">{content}</button>
+      : <span title={title} onPointerEnter={measure} className="chip">{content}</span>
   if (!about) return chip
   // Its card goes where the chip does.
   const said = () => {

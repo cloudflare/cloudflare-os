@@ -5,11 +5,19 @@
 // Runs against a real OverseerDurableObject (the TEST_OVERSEER binding, like
 // git-migration-do.test.ts); the gatekeeper facet and the client's User DO are the only fakes.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
+import type { SharingMetricInput } from "@gadgets/observability/metrics";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import { SharingOpen } from "../src/sharing-metrics.js";
 import type { GatekeeperRecord, ObserverRecord } from "../src/storage-schema/overseer-storage.js";
+
+const recorded: SharingMetricInput[] = [];
+vi.mock("@gadgets/observability/metrics", async (original) => ({
+  ...await original<object>(),
+  recordSharing: (input: SharingMetricInput) => recorded.push(input),
+}));
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -305,5 +313,56 @@ describe("a binding that fails verification", () => {
           .toEqual(mode === "replaced" ? replacement : undefined);
       expect(registrations).toEqual(new Set());
     });
+  });
+});
+
+// Admit "alice" to the workspace as an open would, returning the `sharing/v1` points it recorded
+// for what `addObserver` made of it.
+async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
+                            addObserver?: (id: number) => Promise<void>)
+    : Promise<SharingMetricInput[]> {
+  let stub = env.TEST_OVERSEER.getByName(name);
+  return await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+    let impl = instance["impl"];
+    seedOwner(impl);
+    // A workspace that exists: SharingOpen records nothing for one with no owner.
+    impl.ownerId = "owner-user";
+    seed(impl);
+    impl.storage.observers.put(
+        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10, 2: 20 } });
+    setObserverFacets(impl, { addObserver });
+    recorded.length = 0;
+    let open = new SharingOpen(impl, "alice-user", "workspace");
+    await open.track(() =>
+        impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, open))
+        .catch(() => {});
+    return [...recorded];
+  });
+}
+
+// The `sharing/v1` points an open writes for what admission did with each failed binding (see
+// SharingOpen).
+describe("an open's recorded verification failures", () => {
+  it("records a binding that still fails as what refused the open", async () => {
+    let points = await recordedOpen("observer-metrics-refused", impl => seedGatekeepers(impl),
+        async id => { if (id === 1) throw new Error("Not permitted."); });
+    expect(points).toMatchObject([
+      { eventType: "open", outcome: "refused", stage: "verify", reason: "verify_failed",
+        connectionsInScope: 2 },
+      { eventType: "connection.failed", vendorId: "testvendor", cause: "add_observer_threw",
+        disposition: "refused" },
+    ]);
+  });
+
+  it("records a binding that passes once asked again as repaired, in an admitted open",
+      async () => {
+    let attempts = 0;
+    let points = await recordedOpen("observer-metrics-repaired", impl => seedGatekeepers(impl),
+        async id => { if (id === 1 && attempts++ === 0) throw new Error("Expired."); });
+    expect(points).toMatchObject([
+      { eventType: "open", outcome: "admitted", stage: "verify" },
+      { eventType: "connection.failed", vendorId: "testvendor", cause: "add_observer_threw",
+        disposition: "repaired" },
+    ]);
   });
 });

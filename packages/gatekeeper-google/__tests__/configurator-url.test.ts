@@ -32,10 +32,13 @@ import googleGroupConfigurator from "../src/configurator/google-group-configurat
 import chatAccountConfigurator from "../src/configurator/chat-account-configurator-ui";
 import chatSpaceConfigurator from "../src/configurator/chat-space-configurator-ui";
 import chatThreadConfigurator from "../src/configurator/chat-thread-configurator-ui";
+import tasksConfigurator from "../src/configurator/tasks-configurator-ui";
+import type { TasksConfiguratorRpc } from "../src/configurator/tasks-configurator-types";
 import {
   BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
   GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
+  GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
 
@@ -486,5 +489,130 @@ describe("BigQuery configurator URLs", () => {
     // The data project itself is the default, so naming it as the query project leaves no mark.
     expect(values(minted)).toEqual({ target: chosen.target, queryProject: target.queryProjectId ?? null });
     expect(new URLPattern(BIGQUERY_RESOURCE.urlPattern).test(minted)).toBe(true);
+  });
+});
+
+describe("Google Tasks configurator URLs", () => {
+  const both = [GOOGLE_TASKS_RESOURCE.urlPattern, GOOGLE_TASK_LIST_RESOURCE.urlPattern];
+  const listOnly = [GOOGLE_TASK_LIST_RESOURCE.urlPattern];
+  const accountOnly = [GOOGLE_TASKS_RESOURCE.urlPattern];
+
+  const makeUi = (defaultId = "real-default-id", existing = new Set(["real-default-id", "list-1", "list:colon"])): TasksConfiguratorRpc => ({
+    listTaskLists: async () => [],
+    getDefaultTaskListId: async () => defaultId,
+    hasTaskList: async id => existing.has(id),
+  });
+
+  it("round-trips account and concrete task list URLs", async () => {
+    const ui = makeUi();
+    const accountMinted = tasksConfigurator.resourceUrl!({
+      values: { mode: "account", listId: null },
+      acceptedResourceUrlPatterns: both,
+      ui: noUi,
+    });
+    expect(accountMinted).toBe("https://tasks.google.com/#");
+    expect(parseResourceUrl(accountMinted)).toEqual({ kind: "tasksAccount" });
+    expect(new URLPattern(GOOGLE_TASKS_RESOURCE.urlPattern).test(accountMinted)).toBe(true);
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: accountMinted,
+      resourceUrlPattern: GOOGLE_TASKS_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui,
+    })).toEqual({ mode: "account", listId: null });
+
+    const listMinted = tasksConfigurator.resourceUrl!({
+      values: { mode: "list", listId: "list:colon" },
+      acceptedResourceUrlPatterns: both,
+      ui: noUi,
+    });
+    expect(listMinted).toBe("https://tasks.google.com/#list/list%3Acolon");
+    expect(parseResourceUrl(listMinted)).toEqual({ kind: "taskList", listId: "list:colon" });
+    expect(new URLPattern(GOOGLE_TASK_LIST_RESOURCE.urlPattern).test(listMinted)).toBe(true);
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: listMinted,
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui,
+    })).toEqual({ mode: "list", listId: "list:colon" });
+  });
+
+  it("resolves #list/@default to a concrete ID and keeps list mode when lookup fails", async () => {
+    const ui = makeUi("concrete-default-42");
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://tasks.google.com/#list/@default",
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui,
+    })).toEqual({ mode: "list", listId: "concrete-default-42" });
+
+    const failingUi: TasksConfiguratorRpc = {
+      listTaskLists: async () => [],
+      getDefaultTaskListId: async () => { throw new Error("network"); },
+      hasTaskList: async () => false,
+    };
+    // Must stay in list mode with null listId (never silently widen to account mode).
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://tasks.google.com/#list/@default",
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui: failingUi,
+    })).toEqual({ mode: "list", listId: null });
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://tasks.google.com/#list/missing-id",
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui: failingUi,
+    })).toEqual({ mode: "list", listId: null });
+  });
+
+  it("enforces acceptedResourceUrlPatterns and rejects @default in isReady/resourceUrl", () => {
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "account", listId: null }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(false);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "list", listId: "@default" }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(false);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "list", listId: "list-1" }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(true);
+    // A seeded or explicit list mode must stay blocked when only tasks-account is accepted (never widen).
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "list", listId: "list-1" }, acceptedResourceUrlPatterns: accountOnly,
+    })).toBe(false);
+    expect(() => tasksConfigurator.resourceUrl!({
+      values: { mode: "list", listId: "list-1" }, acceptedResourceUrlPatterns: accountOnly, ui: noUi,
+    })).toThrow(/Google Task List/);
+
+    // Unset mode never auto-readies account-wide access: with both scopes it defaults to list
+    // mode (requires a concrete listId), and with accountOnly (e.g. a type-only task-list request
+    // on an account holding only tasks-account) it stays not-ready until the user explicitly
+    // chooses mode: "account".
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: null }, acceptedResourceUrlPatterns: both,
+    })).toBe(false);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: both,
+    })).toBe(true);
+    expect(tasksConfigurator.resourceUrl!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: both, ui: noUi,
+    })).toBe("https://tasks.google.com/#list/list-1");
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: null }, acceptedResourceUrlPatterns: accountOnly,
+    })).toBe(false);
+    expect(() => tasksConfigurator.resourceUrl!({
+      values: { mode: null, listId: null }, acceptedResourceUrlPatterns: accountOnly, ui: noUi,
+    })).toThrow(/access scope/);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "account", listId: null }, acceptedResourceUrlPatterns: accountOnly,
+    })).toBe(true);
+    expect(tasksConfigurator.resourceUrl!({
+      values: { mode: "account", listId: null }, acceptedResourceUrlPatterns: accountOnly, ui: noUi,
+    })).toBe("https://tasks.google.com/#");
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(true);
+    expect(tasksConfigurator.resourceUrl!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: listOnly, ui: noUi,
+    })).toBe("https://tasks.google.com/#list/list-1");
   });
 });

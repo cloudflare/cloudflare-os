@@ -23,8 +23,6 @@ export type NarrowShellProps = {
   status?: ReactNode
   /** What is open beside the page, which here covers it. */
   aside?: ReactNode
-  /** Shows the aside, when none is showing: tapped at the window's far edge, where a pill shows. */
-  onOpenAside?: () => void
 }
 
 // The room the sidebar's button takes at the start of a page's header: the button and the header's gap.
@@ -114,11 +112,10 @@ const NarrowAside = ({ arrives, children }: {
  * in sight is tapped to put the sidebar away again, and so is Escape.
  *
  * What is open beside the page on a wider screen comes over all of it here, from the far edge, as
- * the page moves a little aside beneath it. It is had back by a tap at that edge, where a pill
- * shows, and goes by its own back button. Neither is swiped, which the system's own gestures at
- * the window's edges would take.
+ * the page moves a little aside beneath it, and goes by its own back button. Neither is swiped,
+ * which the system's own gestures at the window's edges would take.
  */
-export const NarrowShell = ({ children, sidebar, status, aside, onOpenAside }: NarrowShellProps) => {
+export const NarrowShell = ({ children, sidebar, status, aside }: NarrowShellProps) => {
   const reduceMotion = useReducedMotion() ?? false
   const shown = Boolean(aside)
   const sidebarOpen = sidebar?.open ?? false
@@ -179,14 +176,6 @@ export const NarrowShell = ({ children, sidebar, status, aside, onOpenAside }: N
             onClick={() => sidebar.onOpenChange(false)}
             className="absolute inset-0 z-40 cursor-pointer outline-none"
           />
-        )}
-        {!shown && !sidebarOpen && onOpenAside && (
-          // Down the far edge, below the header so as not to be in the way of its buttons, and
-          // under the aside, which uncovers it as it goes.
-          <button type="button" aria-label="Show the side pane" onClick={onOpenAside} className="group absolute top-16 right-0 bottom-0 z-20 w-6 cursor-pointer outline-none">
-            {/* In the middle of the window: the strip starts below the header, 4rem down. */}
-            <span aria-hidden="true" className="absolute top-[calc(50%-2rem)] right-1.5 h-12 w-1.5 -translate-y-1/2 rounded-full bg-kumo-contrast opacity-25 transition-opacity group-focus-visible:opacity-70" />
-          </button>
         )}
         <AnimatePresence initial={false}>
           {shown ? <NarrowAside key="aside" arrives={!asideWasThere}>{aside}</NarrowAside> : null}

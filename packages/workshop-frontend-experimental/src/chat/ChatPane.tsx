@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
+import { appPinSource } from '@/blocks/pinDrag'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { ComposerCommand } from '@/blocks/composerCommand'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
+import type { DraftFocus } from '@/blocks/composerDraft'
 import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
 import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
@@ -15,16 +17,20 @@ import { UserMessage } from '@/blocks/UserMessage'
 import { WorkLog } from '@/blocks/WorkLog'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
-import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
+import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
+import type { ThinkingDisplay } from '@/prefs/thinkingDisplay'
 import { ChatLayout } from '@/layouts/ChatLayout'
+import { chatDraftKey } from '@/prefs/keptDrafts'
+import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
-import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ChatItem, type MessagePart, type OutputItem } from './chatItems'
+import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
 import { keepChangeLines, keepReason } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
@@ -32,6 +38,7 @@ import { useGadgetTitles, type GadgetTitle } from './useGadgetTitles'
 import type { ProposedChanges } from './proposedChanges'
 import type { KeepAsk } from './ChatSession'
 import { ChatStatusLine } from './ChatStatusLine'
+import { ComposerModelPicker } from './ComposerModelPicker'
 import { describeModelProblem, useDefaultModel } from './useDefaultModel'
 import { slashRequestFor, missingCommand } from './slashCommands'
 import { useChatCommands } from './useChatCommands'
@@ -40,6 +47,10 @@ import { THINKING, WRITING } from './statusWords'
 import { useLinkConnections } from './useLinkConnections'
 import { startWithFormat, type StartFormat } from './startWithFormat'
 import { useComposerOffers } from './useComposerOffers'
+import { useDraftUploads } from './useDraftUploads'
+import { useViewing } from './useViewing'
+import { canShowFocus, messageFocusOf, offersUpToNow } from './viewing'
+import { useLibrary } from '@/library/OutputsFeedContext'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
 import { useOpenNewOutputs } from './useOpenNewOutputs'
@@ -58,6 +69,8 @@ export type ChatPaneProps = {
   onOpenAgent?: (agentKey: string) => void
   /** Opens the chat's settings, from its title. */
   onOpenSettings?: () => void
+  /** At the far end of its header: the library's button, to show what its workspace has made beside it (`LibraryPicker`). */
+  headerEnd?: ReactNode
   /**
    * What the chat leaves to whoever can do it: opening a file or an output, which is for whoever
    * lays out the page it opens beside, and what this app cannot do itself yet. Left out, the chat
@@ -65,6 +78,8 @@ export type ChatPaneProps = {
    */
   onOpenAttachment?: ChatItemHandlers['onOpenAttachment']
   onOpenOutput?: ChatItemHandlers['onOpenOutput']
+  /** Shows the gadget a sent message says its sender was looking at, at the spot in it. Left out, a message's focus only says so. */
+  onOpenFocus?: ChatItemHandlers['onOpenFocus']
   outputHref?: ChatItemHandlers['outputHref']
   onSetUpConnection?: ChatItemHandlers['onSetUpConnection']
   onAlwaysApprove?: ChatItemHandlers['onAlwaysApprove']
@@ -114,8 +129,10 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
   outputOf(items, gadgetId)
     ?? { kind: 'output', id: 0, key: `keep-${gadgetId}`, workpieceId: gadgetId, title: title ?? 'Untitled', type: 'gadget', draft: changes.created.some((made) => made.gadgetId === gadgetId) }
 
-export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
+  // What the viewer is looking at in the gadget beside the chat, which the next message can say.
+  const viewing = useViewing(workspaceId, chatId)
   // What the bindings it waits to keep reach, by the names people know them by.
   const keeping = chat.status === 'ready' ? chat.keep?.changes : undefined
   const keepBindings = useBindingTitles(workspaceId, chatId, keeping?.bindings ?? NO_BINDINGS)
@@ -144,17 +161,21 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const [notice, setNotice] = useState<string>()
   const [disclosure] = useState(() => new DisclosureStore())
   const composer = useRef<ComposerHandle>(null)
+  // The viewer's own draft of the next message, kept on this device as it is written.
+  const draftKey = chatDraftKey(useApi().user.id, workspaceId, chatId)
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
-  // Open to start with where thinking is always shown (`prefs/liveWork`), and opened or put away by hand for
-  // this chat alone: that is not the setting, which would open how every reply came about with it. The
-  // setting changed since then wins again.
-  const [alwaysShowThinking] = useLiveWorkOpen()
-  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: boolean }>()
-  const liveWorkOpen = liveWorkToggled?.setting === alwaysShowThinking ? liveWorkToggled.open : alwaysShowThinking
-  // Watched as they happen, the steps start open, and a step's key is toggled to put it away (`WorkLog`'s
-  // `startOpen`), which the reply they go to keeps where it arrives into them.
+  // Shown to start with, unless thinking is hidden (`prefs/thinkingDisplay`), when there is only the
+  // status until it is clicked; put away or opened by hand for this chat alone, which the setting
+  // changed since then undoes.
+  const [thinkingDisplay] = useThinkingDisplay()
+  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: ThinkingDisplay }>()
+  const liveWorkOpen = liveWorkToggled?.setting === thinkingDisplay ? liveWorkToggled.open : thinkingDisplay !== 'hidden'
+  // Each step starts open where thinking is expanded, and as one line where it is collapsed, and a step's
+  // key is toggled to have it the other way (`WorkLog`'s `startOpen`), which the reply they go to keeps
+  // where it arrives into them.
+  const stepsOpen = thinkingDisplay === 'expanded'
   const toggledWork = useOpenKeys(disclosure, work.map(({ key }) => key))
   // The work handed over to a reply as it arrives (`work` is empty again): what showed it folds at
   // once (see `closingWork`), until there are steps again.
@@ -191,6 +212,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     ? handingOver ? lastWork.current.filter(({ type }) => type === 'writing') : lastWork.current
     : work
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
+  // Its files go up as they are added, unless the workspace has no room for one, and the message
+  // then carries them as they are there.
+  const uploads = useDraftUploads(workspaceId, undefined, workspace?.storageBytes)
   const look = useWorkspaceLooks()[workspaceId]
   const restricted = workspace?.containsRestrictedData === true
   // The way on once the credits ran out: opened by Continue, and by itself once for each time
@@ -220,7 +244,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const [startsWith, setStartsWith] = useState<StartFormat>()
   const [offersWanted, setOffersWanted] = useState(false)
   const wantOffers = useHandler(() => setOffersWanted(true))
-  const offers = useComposerOffers({ wanted: offersWanted, builds, onConnect: setAdding, onStartWith: setStartsWith, onDraft: (text) => composer.current?.appendToDraft(text) })
+  const offers = useComposerOffers({ wanted: offersWanted, builds, workspaceId, onConnect: setAdding, onStartWith: setStartsWith, onDraft: (text) => composer.current?.appendToDraft(text) })
   const addActions = useMemo(() => ({ offers }), [offers])
   const startsWithFormat = useMemo(() => ({ value: startsWith, onChange: setStartsWith }), [startsWith])
   const draftLinks = links?.draft
@@ -281,6 +305,15 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     return known && { description: known.description, facts: [known.kind === 'skill' ? 'Skill' : 'Command', ...(known.source ? [known.source] : [])] }
   })
 
+  // What a sent message says its sender was looking at is shown where it still can be; what
+  // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
+  const library = useLibrary()
+  const openFocus = useHandler((focus: ItemFocus) => {
+    const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
+    if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
+    setNotice(`${focus.title} can’t be shown here.`)
+  })
+
   const handlers = useMemo((): ChatItemHandlers => {
     const unavailable = (what: string) => () => setNotice(`${what} isn’t available in this app yet.`)
     return {
@@ -295,7 +328,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       loadAttachment: actions.attachmentContent,
       messageFiles: (item) => actions.messageFiles(item.id),
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
+      onOpenFocus: onOpenFocus && openFocus,
       outputHref,
+      // What is in the library, which a draft or a worktree is not.
+      outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon })),
       onApprove: (action) => {
         const { creation } = action
         if (!creation || !onApproveCreation) return actions.approveAction(action.actionId)
@@ -309,10 +345,12 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onApproveWebFetch: actions.approveWebFetches,
       onDenyWebFetch: actions.denyWebFetch,
       onSendSuggestion: sendSuggestion,
+      compactionSummary: actions.compactionSummary,
+      blocked: () => connection?.blocked() ?? false,
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
@@ -340,7 +378,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   }, [items, disclosure, handlers, restricted, handedTraces.keys])
 
   // Resolves to whether the message went; until it has, the draft stays.
-  const sendMessage = useHandler(async (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[]) => {
+  const sendMessage = useHandler(async (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => {
     // Whoever says something is taken to where it will appear, and to what answers it, wherever
     // in the conversation they were reading. Only what others say waits for a reader who is not
     // at the end.
@@ -370,7 +408,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     // The connections after the words, each where its capsule shows it.
     const given = connections?.flatMap(({ key }) => added.current.get(key) ?? []) ?? []
     const { text: written, capsules } = withCapsules(words, given)
-    const sent = await actions.send(request ?? written, model.id, files, capsules.length ? capsules : undefined, formats)
+    // What the viewer was looking at goes with the words, where its pill was left on; a skill goes without.
+    const spendOffers = offersUpToNow()
+    const sent = await actions.send(request ?? written, model.id, uploads?.attachable(files) ?? files, capsules.length ? capsules : undefined, formats, focus && !request ? messageFocusOf(focus) : undefined)
+    if (sent && !request) spendOffers()
     // Unless another format has been chosen to start with meanwhile.
     if (sent) setStartsWith((current) => (current === asked ? undefined : current))
     return sent
@@ -415,6 +456,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const agentActive = ready && chat.agentActive
   const waiting = ready ? chat.waiting : undefined
   const composerCommands = commands.commands
+  const draftUploads = uploads?.composer
   const commandsLoading = commands.loading
   const { summary: logged, take: takeLogs, peek: peekLogs, discard: discardLogs } = useCapturedLogs(workspaceId, chatId)
   const addLogs = useHandler(() => {
@@ -433,18 +475,22 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     <Composer
       ref={composer}
       onSend={sendMessage}
+      draftKey={draftKey}
+      uploads={draftUploads}
       commands={composerCommands}
       commandsLoading={commandsLoading}
       onCommandsWanted={wantOffers}
       links={draftLinks}
       addActions={addActions}
       format={startsWithFormat}
+      viewing={viewing}
       stop={agentActive && waiting ? { waiting, onStop: stopAgent } : undefined}
       problem={sendProblem === undefined ? undefined : { message: sendProblem, onDismiss: dismissProblem }}
+      endSlot={<ComposerModelPicker modelId={modelId} onProblem={setProblem} />}
     />
     <ChatStatusLine usage={usage} modelId={modelId} />
     </div>
-  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
+  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, draftKey, draftUploads, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, viewing, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
 
   const hasEarlier = ready && chat.hasEarlier
   const loadingEarlier = ready && chat.loadingEarlier
@@ -455,7 +501,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   )
 
   return (
-    <ChatLayout header={header} composer={composerElement}>
+    <ChatLayout header={header} headerEnd={headerEnd} composer={<><WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mb-2" />{composerElement}</>}>
       {chat.status === 'ready' && (
         <MessageList
           ref={list}
@@ -497,10 +543,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             writing={chat.activity === WRITING}
             details={{
               open: liveWorkOpen && !handedOver.over,
-              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: alwaysShowThinking }),
+              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: thinkingDisplay }),
               handedOver: handingOver,
               content: (
-                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen />
+                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen={stepsOpen} />
               ),
             }}
           />

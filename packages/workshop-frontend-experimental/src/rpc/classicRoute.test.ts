@@ -14,6 +14,16 @@ describe('classicRoute', () => {
     expect(classicRoute('/workspace/ws1', '?open=0&tab=library')).toBe('/workspace/ws1?w=0')
   })
 
+  it('keeps where the user is in the gadget shown, which the old UI names the same way', () => {
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=12&at=sheet%2Fq3%2Fcell%2FB7')).toBe('/workspace/ws1?chat=7&w=12&at=sheet%2Fq3%2Fcell%2FB7')
+    expect(classicRoute('/app/ws1-12', '?at=slide-3')).toBe('/workspace/ws1?w=12&at=slide-3')
+    // A spot that is all digits stays the words it is, as each router writes it.
+    expect(classicRoute('/workspace/ws1', '?open=12&at=%2242%22')).toBe('/workspace/ws1?w=12&at=%2242%22')
+    // It is the gadget's, and means nothing without one.
+    expect(classicRoute('/workspace/ws1/chat/7', '?at=sheet%2Fq3')).toBe('/workspace/ws1?chat=7')
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=file-abc&at=sheet%2Fq3')).toBe('/workspace/ws1?chat=7')
+  })
+
   it('keeps a workspace page, a new chat in it and its agents on the workspace page', () => {
     expect(classicRoute('/workspace/ws1', '')).toBe('/workspace/ws1')
     expect(classicRoute('/workspace/ws1/', '')).toBe('/workspace/ws1')
@@ -41,6 +51,17 @@ describe('classicRoute', () => {
     expect(classicRoute('/workspaces', '')).toBe('/workspaces')
     expect(classicRoute('/settings', '?section=preferences')).toBe('/profile')
     expect(classicRoute('/settings', '?section=admin-services')).toBe('/admin?tab=gatekeepers')
+    expect(classicRoute('/settings', '?section=models')).toBe('/providers')
+  })
+
+  it('keeps what the audit log is narrowed to, which the old UI has in its address too', () => {
+    expect(classicRoute('/settings', '?section=admin-audit')).toBe('/admin?tab=audit')
+    expect(classicRoute('/settings', '?section=admin-audit&kind=grant&pending=true')).toBe('/admin?tab=audit&kind=grant&pending=true')
+    expect(classicRoute('/settings', '?section=admin-audit&admin=ada&bogus=1&exposed=nothing')).toBe('/admin?tab=audit&admin=ada')
+    // A name that reads as a number is quoted, as the old UI's router takes only a string for one.
+    expect(classicRoute('/settings', '?section=admin-audit&admin=42')).toBe('/admin?tab=audit&admin=%2242%22')
+    // Another part's address keeps none.
+    expect(classicRoute('/settings', '?section=admin-access&kind=grant')).toBe('/admin?tab=access')
   })
 
   it('goes home for a page the old UI has nothing like', () => {

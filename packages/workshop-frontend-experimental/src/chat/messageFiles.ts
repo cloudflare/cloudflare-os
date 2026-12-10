@@ -55,7 +55,8 @@ const readAtMost = async (stream: ReadableStream<Uint8Array>, most: number, sign
 /**
  * What a reply can read of the files it refers to by `worktree://`: only those the workspace pinned
  * in it as it was written (`AiChatMessage.embeds`), each as the blob it was then, and never the
- * path as it is now, which another reply may have changed. `overseer` gives the workspace's
+ * path as it is now, which another reply may have changed. A view the reply drew reads the same
+ * ones, whole (`read`), whichever of them its code names. `overseer` gives the workspace's
  * connection as it is at each read, none while it cannot be reached.
  */
 export const messageFiles = (embeds: ChatEmbeds, overseer: () => Pick<Overseer, 'readBlob'> | undefined): MessageFiles => {
@@ -86,6 +87,14 @@ export const messageFiles = (embeds: ChatEmbeds, overseer: () => Pick<Overseer, 
       // What it is shown as is what its bytes say, never its name alone (`previewOf`).
       const preview = previewOf({ name: fileNameOf(source), mimeType: '' }, content)
       return preview.kind === 'image' ? { content, type: preview.type } : undefined
+    },
+    read: async (source) => {
+      const oid = source.startsWith('worktree://') ? oidOf(source) : undefined
+      // Named, as a view may read several, and it is the view's code that is told.
+      if (!oid) throw new Error(`File unavailable: ${source}`)
+      const connection = overseer()
+      if (!connection) throw new Error('The workspace can’t be reached right now.')
+      return { oid, stream: await connection.readBlob(oid) }
     },
   }
 }

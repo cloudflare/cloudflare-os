@@ -170,6 +170,22 @@ describe('scenarios', () => {
     expect(of(rows(), 'error').map(({ recovery }) => recovery)).toEqual([undefined, undefined, 'continue'])
   })
 
+  it('data-view: the view’s reply pins the data file, which is read as pinned, and no other is', async () => {
+    const { session, rows } = await watch(scenario('data-view'), () => [])
+
+    const [answer] = of(rows(), 'assistant').filter(({ parts }) => parts.some(({ type }) => type === 'view'))
+    const files = session.messageFiles(answer.id)!
+    const { stream } = await files.read('worktree://OUTPUTS/spending.json')
+    expect(await new Response(stream).json()).toMatchObject({ total: 85_300, months: expect.arrayContaining([['Jun', 20_800]]) })
+    await expect(files.read('worktree://OUTPUTS/budget.json')).rejects.toThrow('File unavailable: worktree://OUTPUTS/budget.json')
+  })
+
+  it('storage-full: the turn the full workspace refuses ends on an error with no Retry, only the way on elsewhere', async () => {
+    const { rows } = await watch(scenario('storage-full'), () => [])
+
+    expect(of(rows(), 'error')).toMatchObject([{ text: expect.stringContaining('9.6 of 10 GB used'), recovery: 'elsewhere' }])
+  })
+
   it('send-refused: a refused message says so and did not go; sent again, it goes and is answered', async () => {
     const { session, overseer, ready, rows } = await open(scenario('send-refused'))
     const before = rows().length
@@ -277,6 +293,15 @@ describe('scenarios', () => {
       'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'compaction',
     ])
     expect(of(rows(), 'user')[0].parts[0]).toEqual({ type: 'command', name: 'release-notes' })
+  })
+
+  it('steer-slash: the compaction is asked its summary by where it cut, and says how much it left in full', async () => {
+    const { session, rows } = await watch(scenario('steer-slash'), () => [])
+
+    const [divider] = of(rows(), 'divider')
+    // Cut at the last reply, which is all there is between the cut and the command.
+    expect(divider).toMatchObject({ marks: 'compaction', compactedTo: 6, kept: 1 })
+    expect(await session.compactionSummary(divider.compactedTo!)).toContain('Keep the notes under 100 words.')
   })
 
   it('long-history: opens on the latest page and pages back to the start', async () => {

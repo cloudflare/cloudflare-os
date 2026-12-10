@@ -1581,7 +1581,8 @@ describe("client-facing reads (readCommitTree / readFilesAtCommit)", () => {
       ["src", { kind: "absent" }],
       ["link.md", { kind: "unreadable", message: "link.md is a symlink to README.md" }],
       ["vendored", { kind: "unreadable", message:
-          `vendored is a submodule (gitlink) pointing at commit ${GITLINK_TARGET}` }],
+          `vendored is a submodule (gitlink) pointing at commit ${GITLINK_TARGET}`,
+          commitId: GITLINK_TARGET }],
       ["docs/naïve.md", { kind: "text", text: "naïve UTF-8 name\n" }],
       ["no/such/dir/file.txt", { kind: "absent" }],
       ["README.md/child", { kind: "absent" }],
@@ -2306,6 +2307,7 @@ describe("local-only reads", () => {
     expect(t.cache.readLocalFileAtCommit(COMMIT_1, "vendored")).toStrictEqual({
       kind: "unreadable",
       message: `vendored is a submodule (gitlink) pointing at commit ${GITLINK_TARGET}`,
+      commitId: GITLINK_TARGET,
     });
     expect(t.cache.readLocalFileAtCommit(COMMIT_1, "vendored"))
         .toStrictEqual(pulled.get("vendored"));

@@ -573,7 +573,7 @@ Five events trigger it:
 | Event | What grows |
 |---|---|
 | `addGatekeeper()` with a vendor-backed `creationSpec` | **build** scope — a live `build` session can `getGatekeeperById()`/`openSession()` on it with no observer check |
-| `bindWorkpiece()` for a permanent (non-`chatId`) edge onto a vendor-backed connection — or onto a legacy (pre-`creationSpec`) one, which nobody *can* be verified against, so it restarts and quarantines and fresh gadget opens then fail closed on the reconnect-required error — or onto an agent spawner that binds a gadget the binding gadget did not reach | that gadget's scope, and the scope of every gadget whose agent spawners reach it — the gadget UI a session holding it drives can now invoke the connection, or drive the newly reached gadget, whose recorded history its holders were never verified against |
+| `bindWorkpiece()` for a permanent (non-`chatId`) edge onto a vendor-backed connection — or onto an agent spawner that binds a gadget the binding gadget did not reach | that gadget's scope, and the scope of every gadget whose agent spawners reach it — the gadget UI a session holding it drives can now invoke the connection, or drive the newly reached gadget, whose recorded history its holders were never verified against |
 | A merge that promotes a pending binding edge, or a pending gadget's bindings, into a permanent gadget's reach — or promotes the gadget an enabled hook was recorded for | those gadgets' scopes, same reason (a newly promoted gadget's own scope widens too, but nobody can have opened it yet, so it severs nobody); a promoted hook gadget makes the hook live, widening the scopes that reach that gadget, as `enableHook` does |
 | `enableHook` on a vendor-backed connection the hook's gadget does not already reach | that gadget's scope (and its spawner readers') — the hook delivers the connection's data into the gadget it wakes, which is `BoundHookRecord.gadgetId` (or `defaultGadgetId`), trusted as it is for the firing's attribution (§10); a hook naming no gadget counts as waking every gadget, and one recorded for a still-provisional gadget reaches nothing until promotion (the merge diff reports that widening) |
 | Approving a creation queued by the agent's `createExternalResource` | every role's scope — the connection was published without a restart because until now it only simulated its resource, so nobody was verified against the real one. The restart is unconditional on role, since the connection may already be bound |
@@ -876,11 +876,22 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    reachable) is the different case Step 5's scope test handles: the gatekeeper still knows the
    id, but the observer can no longer reach what it produces, so they are de-registered from it
    instead of blocking.
-8. **Removing a connection that read restricted data** — removal is not guarded by
-   `containsRestrictedData`. The record is what observer verification runs against, so removing a
-   producer drops the check for data that outlives it in chat history and storage. The intended
-   remedy is that a future connection-removal UI asks the owner to certify that no sensitive data
-   from that connection has been retained in the workspace, for any connection.
+8. **Removing a connection that read restricted data** — by design, `GatekeeperClient.remove()`
+   lets any `build` member delete a connection without owner approval, even when the workspace
+   has read restricted data from it. Deleting the connection removes its observer check, including
+   for data it supplied that remains in gadget storage or in chats that recorded no requirement
+   (`remove()` is refused while a chat that did exists; see "Removal" in §10). The
+   workspace share dialog offers it to whoever may invite, which is every `build` member unless
+   `ownerInvitesOnly` is set and then only the owner, on its Protected resources page for each
+   non-ambient connection listed there, behind a confirmation that says recipients will no longer
+   be verified against it, that gadgets and agents can no longer read from it, and which chats
+   that read through it (`GatekeeperClient.listChatsUsing()`) are deleted with it. The
+   confirmation does not mention the data that stays in the workspace.
+   The page lists what `listObserverRequirements()` returns, which is connections to a vendor:
+   never an AI-model connection or an agent spawner.
+   When a user removes a connection, Workshop records its queued actions as rejected by that
+   user without asking the gatekeeper to reject them. They stay in action history but cannot be
+   approved. A removal is refused while a decision on one of them is in flight.
 
 ---
 
@@ -1210,9 +1221,8 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   same rule; one refused keeps the hooks they hold until their next admitted open, whose resync
   replaces the whole set. A failure or timeout
   of a background check records nothing and throws: the open owes the seeding to a later one, and
-  fanout keeps them as a failed recipient. A workspace with a legacy connection admits no
-  collaborator. Requirements at or below a watermark are not checked again, so a vendor-side
-  revocation of a resource already checked waits for the next open.
+  fanout keeps them as a failed recipient. Requirements at or below a watermark are not checked
+  again, so a vendor-side revocation of a resource already checked waits for the next open.
 - **Races.** After verifying, admission recomputes what it must verify and runs the pass again
   (at most three times) if a connection in its scope appeared or disappeared, or its requirements
   changed: one recorded meanwhile, one a gadget it newly reaches had recorded, or one dropped
@@ -1233,6 +1243,13 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   subresources.
 - **Removal.** A disconnected connection's audit records stay, but admission ignores them: its
   checks go with it, even when data it read survives (edge case 8).
+  `GatekeeperClient.remove()` throws, keeping the connection, while a chat that recorded
+  requirements through it exists (`listChatsUsing()`), so no removal leaves such a chat behind.
+  A caller deletes those chats first (`Overseer.deleteChat()`), while admission still checks the
+  connection; `remove()` checks and removes in one step, so a chat that records a requirement
+  meanwhile keeps the connection. Chats already deleted stay deleted. Reads that reported no
+  subresources, gadget-attributed reads, copies in gadgets, gadget storage, committed code and
+  the action audit log are not deleted.
 - **Direct contexts only.** A chat binding read records requirements only on that chat, checked
   against "build" collaborators; a gadget binding read only on that gadget, checked against
   "build" collaborators and those holding a gadget that reaches it. Gadget session access, root

@@ -249,39 +249,6 @@ describe("gadget snapshots", () => {
     expect(snapshotNames(impl)).toHaveLength(1);
   }));
 
-  it.each(["bound", "historical"] as const)(
-      "open snapshots of gadgets with a %s legacy connection, which refuse live admission", source =>
-      withImpl(workspace(), async impl => {
-    impl.storage.gatekeepers.put({
-      id: 7, resourceTitle: "Legacy connection", class: fakeGatekeeperClass,
-    });
-    await seedGadget(impl, GADGET_ID, { shared: "live", ...source === "bound" ? { target: 7 } : {} });
-    if (source === "historical") {
-      let id = impl.storage.nextActionId.get();
-      impl.storage.nextActionId.put(id + 1);
-      impl.storage.actions.put({
-        id, gatekeeperId: 7, caller: { from: "gadget", gadgetId: GADGET_ID },
-        createdAt: new Date(0), state: "approved", type: "observation",
-        description: { title: "Read", description: "Cached data", subresources: ["document"] },
-      });
-    }
-    using gadget = await impl.getGadgetFacet(GADGET_ID);
-    await gadget.write("note", "cached data");
-    using client = await openViewer(impl);
-
-    // Held live, the gadget is refused, with no snapshot to fall back to.
-    await expect(client.getGadget(GADGET_ID)).rejects.toThrow();
-    await expect(client.getGadgetSnapshot(GADGET_ID)).rejects.toThrow();
-    expect(impl.storage.observers.get(VIEWER)).toBeUndefined();
-    // Held as a view, it opens with what the gadget stored.
-    let record = impl.storage.collaborators.get(VIEWER)!;
-    record.addedBy = record.addedBy.map(edge => ({ ...edge, mode: "view" as const }));
-    impl.storage.collaborators.put(record);
-    using snapshot = await client.getGadgetSnapshot(GADGET_ID);
-    using copy = await snapshot.connectToGadget();
-    expect(await copy.read("note")).toBe("cached data");
-  }));
-
   it("open only as snapshots for a view grant, refusing live admission unverified", () =>
       withImpl(workspace(), async impl => {
     impl.storage.gatekeepers.put({

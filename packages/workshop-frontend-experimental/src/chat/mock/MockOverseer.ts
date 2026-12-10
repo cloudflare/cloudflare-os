@@ -19,6 +19,7 @@ import {
   type CollaboratorInfo,
   type CommitInfo,
   type FileAtCommit,
+  type PreApprovableAction,
   type PresenceSubscriber,
   type SlashCommandRequest,
   type TreeNode,
@@ -149,8 +150,8 @@ export class MockOverseer {
   // How many of the chat's messages the viewer has not read, which only marking it unread makes more than none.
   #unread = 0
   #actionSubscribers = new Set<ActionEvents>()
-  // Standing approvals, as `gatekeeperId:tag`.
-  #rules = new Set<string>()
+  // Standing approvals, by `gatekeeperId:tag`.
+  #rules = new Map<string, { gatekeeperId: number; actionKind: ActionKind }>()
   // What the gadget asks outside the chat, by id (`Scenario.gadgetAsks`).
   #gadgetAsks: Scenario['gadgetAsks']
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
@@ -179,6 +180,8 @@ export class MockOverseer {
   #title: string
   #owner: Scenario['owner']
   #restricted: boolean
+  #storageBytes: number | undefined
+  #compactionSummary: string
   #templateUpdate: boolean
   #agents: NonNullable<Scenario['agents']>
   #handles = new Set<Handle>()
@@ -203,6 +206,8 @@ export class MockOverseer {
     this.#title = scenario.title
     this.#owner = scenario.owner
     this.#restricted = scenario.restricted === true
+    this.#storageBytes = scenario.storageBytes
+    this.#compactionSummary = scenario.compactionSummary ?? 'What was said so far, summed up.'
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
@@ -216,6 +221,7 @@ export class MockOverseer {
     // A copy, since files sent in the chat join them, and a restart begins from the scenario again.
     this.#files = { ...scenario.files }
     this.#worktrees = scenario.worktrees ?? {}
+    for (const [oid, content] of Object.entries(scenario.blobs ?? {})) this.#blobs.set(oid, content)
     this.#agents = scenario.agents ?? { spawners: [], gadgets: [], runs: [] }
     // The gadgets bound to them are listed from the start.
     for (const { id, title } of this.#agents.gadgets) this.#gadgets.set(id, new MockGadget(title, () => this.#backUp()))
@@ -251,6 +257,8 @@ export class MockOverseer {
             applyBlueprint: (blueprintId: string) => this.#proposeUpdate(id, blueprintId, handle),
             setTitle: (title: string) => this.#renameGadget(id, title, handle),
             remove: () => this.#removeGadget(id, handle),
+            // Nothing has been said of its connections for a template, which it has none of.
+            getBlueprintAnnotation: async () => null,
             // The agents it starts, and the connection its asks go through.
             listBindings: async () => {
               if (handle.broken) throw handle.broken
@@ -539,7 +547,7 @@ export class MockOverseer {
 
   /** The workspace as its page reads it: the viewer's own, unless the scenario names its owner. */
   async getMetadata(): Promise<WorkspaceMetadata> {
-    return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted }
+    return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted, storageBytes: this.#storageBytes }
   }
 
   /** Everyone with access but the owner: whoever else is there, each let in by the owner to edit. */
@@ -688,7 +696,14 @@ export class MockOverseer {
       const messages = limit === undefined ? older : older.slice(-limit)
       return { messages, nextBeforeSequence: messages.length < older.length ? messages[0].sequence : undefined }
     }
-    if (chatId !== CHAT_ID || limit === undefined) return { messages: chatId === CHAT_ID ? older : [] }
+    if (chatId !== CHAT_ID) return { messages: [] }
+    if (limit === undefined) {
+      // Without a limit a page is bounded below by the compaction before it, and says its summary.
+      const { compactedTo } = this.#metadata
+      const cut = compactedTo !== undefined && (beforeSequence === undefined || compactedTo < beforeSequence) ? compactedTo : undefined
+      if (cut === undefined) return { messages: older }
+      return { messages: older.filter(({ sequence }) => sequence >= cut), compacted: { to: cut, summary: this.#compactionSummary } }
+    }
     const messages = older.slice(-limit)
     return { messages, nextBeforeSequence: messages.length < older.length ? messages[0].sequence : undefined }
   }
@@ -726,17 +741,19 @@ export class MockOverseer {
       const image = handle.mimeType.startsWith('image/')
       return { id, oid: handle.oid, mimeType: handle.mimeType, name: handle.name, size: content.byteLength, content: image ? content : undefined }
     })
+    // What its sender was looking at, with the gadget's title as it is now, as the workspace stamps it.
+    const focus = typeof message === 'string' && options?.focus ? { focus: { ...options.focus, gadgetTitle: this.#gadget(options.focus.gadgetId).title } } : {}
     if (typeof message !== 'string') {
       this.#append({ type: 'slashCommand', request: message, author: VIEWER })
     } else if (attachments?.length) {
       if (this.#metadata.activeAgent) throw new Error('The agent is still running.')
-      this.#append({ type: 'message', message, author: VIEWER, attachments })
+      this.#append({ type: 'message', message, author: VIEWER, attachments, ...focus })
     } else if (this.#metadata.activeAgent) {
       // A running agent is steered: the message waits in the metadata until the script reads it.
-      const queuedSteers = [...(this.#metadata.queuedSteers ?? []), { text: message, author: VIEWER }]
+      const queuedSteers = [...(this.#metadata.queuedSteers ?? []), { text: message, author: VIEWER, ...focus }]
       this.#setMetadata({ queuedSteers })
     } else {
-      this.#append({ type: 'message', message, author: VIEWER })
+      this.#append({ type: 'message', message, author: VIEWER, ...focus })
     }
     this.player.fire('onSend')
   }
@@ -784,7 +801,7 @@ export class MockOverseer {
 
   /** Approves what is pending under the new rule, and what the script queues under it later. */
   async setAutoApprovedActionKind(gatekeeperId: number, actionKind: ActionKind) {
-    this.#rules.add(`${gatekeeperId}:${actionKind.tag}`)
+    this.#rules.set(`${gatekeeperId}:${actionKind.tag}`, { gatekeeperId, actionKind })
     const pending = this.#messages.filter((message) => this.#autoApproves(message))
     for (const { actionId } of pending) this.#resolve(actionId, { state: 'approved', resolvedBy: VIEWER, autoApproved: true })
     if (pending.length) this.player.fire('onApprove')
@@ -795,6 +812,31 @@ export class MockOverseer {
 
   async removeAutoApprovedActionKind(gatekeeperId: number, tag: string) {
     this.#rules.delete(`${gatekeeperId}:${tag}`)
+  }
+
+  async listAutoApprovedActionKinds() {
+    return [...this.#rules.values()]
+  }
+
+  /**
+   * What the workspace could approve without asking: the kinds its actions so far have been of,
+   * each on the connection it was made through, which is all that is known here of what its
+   * connections offer, and what its gadget asks to do outside the chat.
+   */
+  async listPreApprovableActions(): Promise<PreApprovableAction[]> {
+    const offered = new Map<string, PreApprovableAction>()
+    const offer = (gatekeeperId: number | undefined, resourceTitle: string | undefined, actionKind: ActionKind | undefined) => {
+      if (gatekeeperId === undefined || !actionKind) return
+      const key = `${gatekeeperId}:${actionKind.tag}`
+      if (!offered.has(key)) offered.set(key, { gatekeeperId, resourceTitle: resourceTitle ?? '', actionKind, alreadyEnabled: this.#rules.has(key) })
+    }
+    const others = [...this.#others.values()].flatMap(({ messages }) => logs(messages))
+    for (const entry of [...this.#outside.values(), ...this.#elsewhere, ...logs(this.#messages), ...others]) {
+      if (entry.type === 'action' && entry.description.autoApprovable) offer(entry.gatekeeperId, entry.resourceTitle, entry.description.actionKind)
+    }
+    const asks = this.#gadgetAsks
+    if (asks) offer(asks.connection.target, asks.connection.resourceTitle, { tag: 'append', label: 'Append to document' })
+    return [...offered.values()]
   }
 
   /**
@@ -998,7 +1040,7 @@ export class MockOverseer {
     const unread = this.#metadata.queuedSteers ?? []
     this.#setMetadata({ activeAgent: undefined, queuedSteers: undefined })
     // A steer the agent never read prompts the next turn as an ordinary message.
-    for (const { text, author } of unread) this.#append({ type: 'message', message: text, author })
+    for (const { text, author, focus } of unread) this.#append({ type: 'message', message: text, author, ...(focus && { focus }) })
     if (unread.length) this.player.fire('onSend')
   }
 

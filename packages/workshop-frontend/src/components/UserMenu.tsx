@@ -4,13 +4,17 @@ import { useAuthenticatedApi } from '../AuthContext'
 import { useAvatar } from '../useAvatar'
 import { useUiFeatureFlag } from '../FeatureFlagsContext'
 import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
+import { inNativeApp } from '../features/native-app/nativeApp'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './menuStyles'
 
 export default function UserMenu() {
   const { authenticatedApi, logout, currentUser, isAdmin } = useAuthenticatedApi()
   const navigate = useNavigate()
   // Users the `workshop-frontend-experimental` flag is on for stay in this UI until they choose the new one here.
+  // The native app is not offered it: the new UI has none of what the app relies on this one for
+  // (push registration, the unread badge, connect popups).
   const nextUi = useUiFeatureFlag('workshop-frontend-experimental')
+  const offerNextUi = nextUi.enabled && !inNativeApp()
 
   const avatarUrl = useAvatar(authenticatedApi, currentUser?.id)
 
@@ -56,7 +60,7 @@ export default function UserMenu() {
             Admin
           </DropdownMenu.Item>
         )}
-        {nextUi.enabled && (
+        {offerNextUi && (
           <DropdownMenu.Item onClick={() => switchToNextUi()} className={MENU_ITEM}>
             Try the new design
           </DropdownMenu.Item>

@@ -1,8 +1,9 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, Overseer, CapsuleSpecifier, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
 import {
   EMPTY_FEED,
+  itemFocus,
   toChatFeed,
   type ChatFeed,
   type ChatItem,
@@ -23,7 +24,7 @@ import { liveToolLabel, liveToolSections, toolIcon } from './toolCalls'
 import { messageOptions } from './messageOptions'
 import { messageFiles } from './messageFiles'
 import { readAttachment } from './readAttachment'
-import { uploadAttachments } from './uploadAttachments'
+import { uploadAttachments, type Attachable } from './uploadAttachments'
 import { ActionUpdates, ChatSubscriber, type ChatEvents } from './ChatSubscriber'
 import { NO_USAGE, sameUsage, usageOf, type ChatUsage } from './chatUsage'
 
@@ -540,9 +541,12 @@ export class ChatSession {
    * uploaded for it to carry and the connections in `capsules` given to the chat, `formats` saying
    * where its words name a format or a template, and resolves to whether it went, so that whoever
    * drafted it can keep the draft when it did not. The message and the reply come back through the
-   * subscription, not from here; a failure is reported in the snapshot's `sendError`.
+   * subscription, not from here; a failure is reported in the snapshot's `sendError`. A file that
+   * was uploaded as the draft was written (`DraftUploads`) goes as it is. `focus` is what its
+   * sender was looking at, which a skill or command goes without; it does not keep words from
+   * steering a running agent.
    */
-  send = async (message: string | SlashCommandRequest, modelId: string, files: readonly File[] = [], capsules?: CapsuleSpecifier[], formats?: MessageFormatRef[]): Promise<boolean> => {
+  send = async (message: string | SlashCommandRequest, modelId: string, files: readonly Attachable[] = [], capsules?: CapsuleSpecifier[], formats?: MessageFormatRef[], focus?: MessageFocus): Promise<boolean> => {
     if (this.options.connection?.blocked()) return false
     const overseer = this.#overseer
     if (!overseer || !this.#loaded) {
@@ -565,7 +569,7 @@ export class ChatSession {
     }
     try {
       const attachments = await uploadAttachments(overseer, files)
-      await overseer.sendChatMessage(this.chatId, message, modelId, messageOptions({ capsules, attachments, formats }))
+      await overseer.sendChatMessage(this.chatId, message, modelId, messageOptions({ capsules, attachments, formats, focus: typeof message === 'string' ? focus : undefined }))
     } catch (error) {
       if (run === this.#run) {
         this.#sendError = messageOf(error)
@@ -826,6 +830,32 @@ export class ChatSession {
       this.#messageFiles.set(message, files)
     }
     return files
+  }
+
+  // The summaries read so far, by where their compaction cut: a compaction's does not change.
+  #summaries = new Map<number, Promise<string>>()
+
+  /**
+   * What a compaction left the agent to work from in place of the messages before `compactedTo`
+   * (`DividerItem.compactedTo`), as Markdown. The workspace gives it with a page of the history
+   * read as compactions bound it (`AiChatHistoryPage.compacted`, without a `limit`): the page
+   * before `compactedTo + 1` is the one message at the cut, so little else comes with it. Read
+   * once for each compaction, and again after a failure, which rejects with why.
+   */
+  compactionSummary = (compactedTo: number): Promise<string> => {
+    const known = this.#summaries.get(compactedTo)
+    if (known) return known
+    const overseer = this.#overseer
+    if (!overseer || this.options.connection?.down) return Promise.reject(new Error('The workspace can’t be reached right now.'))
+    const reading = Promise.resolve(overseer.getChatHistory(this.chatId, compactedTo + 1)).then(({ compacted }) => {
+      if (compacted?.to !== compactedTo) throw new Error('That summary is no longer kept.')
+      return compacted.summary
+    })
+    this.#summaries.set(compactedTo, reading)
+    reading.catch(() => {
+      if (this.#summaries.get(compactedTo) === reading) this.#summaries.delete(compactedTo)
+    })
+    return reading
   }
 
   /**
@@ -1296,10 +1326,11 @@ export class ChatSession {
     this.#awaitingDecision = chat.awaitingDecision === true
     this.#compactedTo = chat.compactedTo
     const { viewerId } = this.options
-    const queue = (chat.queuedSteers ?? []).map(({ text, author }): PendingSteer => ({
+    const queue = (chat.queuedSteers ?? []).map(({ text, author, focus }): PendingSteer => ({
       text,
       from: author.id === viewerId ? undefined : author.name,
       unread: true,
+      ...(focus && { focus: itemFocus(focus) }),
     }))
     // A steer leaves the queue when the agent reads it, and its message follows separately. It is
     // kept in between, as read, so the row it is shown as does not go and come back. With the

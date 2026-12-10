@@ -1,10 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { Avatar, CardAction, EditableTitle, LIST_ACTION, LinkButton, Tooltip } from '@gadgets/ui'
+import { Avatar, CardAction, EditableTitle, LinkButton, Tooltip } from '@gadgets/ui'
+import { ContextMenu } from '@/components/ContextMenu'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
-import { LibraryMoreMenu, type LibraryMoreActions } from './LibraryMoreMenu'
+import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
+import { PinTrigger, type PinSource } from './pinDrag'
+import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
 import { StarButton } from './StarButton'
 import { TemplatePreview } from './TemplatePreview'
 import { WaitingBadge } from './WaitingBadge'
@@ -29,13 +32,17 @@ export type LibraryCardProps = {
   /** Its page, so that it can be opened in another tab. */
   href?: string
   onSelect: () => void
-  /** What else can be done to it from its more menu, for whoever may (`LibraryMoreMenu`). */
+  /** What else can be done to it from its more menu, for whoever may (`LibraryMoreItems`). */
   more?: LibraryMoreActions
+  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  sidebar?: SidebarPinning
   /** How many things it asks that wait on the user, which it says at the end of its last line. */
   waiting?: number
+  /** What dragging it to the sidebar pins (`appPinSource`): nothing, without it. */
+  pin?: Omit<PinSource, 'from'>
 }
 
-const CARD = 'flex flex-1 flex-col rounded-3xl p-1.5 text-left text-base group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kumo-contrast/5 group-has-data-popup-open:bg-kumo-contrast/5'
+const CARD = 'flex flex-1 flex-col rounded-3xl p-1.5 text-left text-base group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kumo-contrast/5 group-data-popup-open:bg-kumo-contrast/5'
 
 // A picture says nothing until its tooltip does, so it is not kept waiting.
 const TOOLTIP_DELAY = 150
@@ -44,14 +51,15 @@ const TOOLTIP_DELAY = 150
  * One output on the Library page, as a card, as a template is one (`TemplateCard`): a picture of
  * what it is (`TemplatePreview`), with the icon of the workspace it is in in its corner, which goes
  * there, and its type's beside that, then its title, and at its end whose it is, as their picture,
- * and when it was. Each of those says what it is when pointed
- * at. Pointed at, more and its star show in its corner; a starred one keeps its star. Renamed from
- * more, its title is typed where it is, and the card opens nothing until that is done. On a narrow
- * screen, where two cards share a line, more is left out, which the output's own page has.
+ * and when it was, and a mark while it is pinned to the sidebar. Each of those says what it is
+ * when pointed at. Pointed at, its star shows in its corner; a starred one keeps its star.
+ * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
+ * Renamed from there, its title is typed where it is, and the card opens nothing until that is done.
  */
-export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0 }: LibraryCardProps) => {
+export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const whose = owner && (owner.you ? 'Yours' : `Shared by ${owner.name}`)
   const [renaming, setRenaming] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
   const editing = renaming && onRename !== undefined
   const content = (name: ReactNode) => (
@@ -61,7 +69,7 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
         <TemplatePreview icon={icon} className="rounded-[1.125rem]" />
         {/* After the workspace's, which is over it, outside the link. */}
         <Tooltip delay={TOOLTIP_DELAY} content={kind}>
-          <span role="img" aria-label={kind} className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
+          <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
             <FormatIcon name={icon} className="size-4" />
           </span>
         </Tooltip>
@@ -78,13 +86,14 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
             </Tooltip>
           )}
           {time && <span className="truncate">{time}</span>}
+          {sidebar?.pinned && <SidebarPinMark />}
           {waiting > 0 && <WaitingBadge count={waiting} className="ms-auto" />}
         </span>
       </span>
     </>
   )
-  return (
-    <div className="group relative flex flex-col rounded-3xl bg-kumo-tint">
+  const card = (
+    <div className="group relative flex flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
       {editing ? (
         <div className={CARD}>
           {content(
@@ -93,14 +102,18 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
           )}
         </div>
       ) : (
-        <LinkButton
-          href={href}
-          onClick={onSelect}
-          // The whole card opens the output, apart from the buttons over it.
-          className={cn(CARD, 'cursor-pointer')}
-        >
-          {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
-        </LinkButton>
+        <PinTrigger source={pin}>
+          <LinkButton
+            href={href}
+            onClick={onSelect}
+            data-result
+            // The whole card opens the output, apart from the buttons over it.
+            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
+            className={cn(CARD, 'cursor-pointer outline-none')}
+          >
+            {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
+          </LinkButton>
+        </PinTrigger>
       )}
       {/*
         Over the picture's corner, as large as the picture is, and outside the card's link, as a
@@ -122,24 +135,16 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
       </span>
       {/* Each on a surface of its own, as they are over a picture. */}
       <span className="absolute top-3 right-3 flex gap-1">
-        {!editing && (
-          <span className="contents max-md:hidden">
-            <CardAction>
-              <LibraryMoreMenu
-                title={title}
-                href={href}
-                onOpen={onSelect}
-                {...more}
-                onRename={onRename && (() => setRenaming(true))}
-                triggerClassName={cn(LIST_ACTION, 'bg-kumo-base ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint')}
-              />
-            </CardAction>
-          </span>
-        )}
         <CardAction shown={starred}>
           <StarButton title={title} starred={starred} onStarredChange={onStarredChange} className="bg-kumo-base ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint" />
         </CardAction>
       </span>
     </div>
+  )
+  return (
+    // Not while it is being renamed, when a right-click is the field's own.
+    <ContextMenu trigger={card} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
+      <LibraryMoreItems href={href} onOpen={onSelect} {...more} onRename={onRename && (() => setRenaming(true))} sidebar={sidebar} />
+    </ContextMenu>
   )
 }

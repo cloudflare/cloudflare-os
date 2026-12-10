@@ -5,6 +5,7 @@ import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
 import { GoogleCalendarApi, hasCalendarReadRole } from "./calendar-api";
 import type { GoogleCalendarInfo } from "./calendar-types";
+import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
@@ -23,6 +24,7 @@ import type {
 } from "./configurator/bigquery-configurator-types";
 import type { CalendarConfiguratorRpc } from "./configurator/calendar-configurator-types";
 import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-types";
+import type { TasksConfiguratorRpc } from "./configurator/tasks-configurator-types";
 import type {
   GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorGroupCheck, GoogleGroupConfiguratorRpc,
 } from "./configurator/google-group-configurator-types";
@@ -58,6 +60,19 @@ const writeOffers = new WeakMap<object, boolean>();
 /** What a creation location picker was opened for (see GatekeeperUser.startCreationConfigurator()). */
 const creationPurposes = new WeakMap<object, CreationPurpose>();
 const calendarConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
+type TasksConfiguratorCache = { credentialsId: string; options: Promise<ConfiguratorOption[]> };
+const tasksConfiguratorCaches = new WeakMap<object, TasksConfiguratorCache>();
+type TasksSnapshotGetter = (opts?: AccessTokenRequest) => Promise<{
+  token: GoogleAccessToken;
+  credentialsId: string;
+}>;
+type TasksCredentialsIdGetter = () => Promise<string | undefined>;
+const tasksSnapshotGetters = new WeakMap<object, {
+  getSnapshot: TasksSnapshotGetter;
+  getCredentialsId: TasksCredentialsIdGetter;
+}>();
+const TASKS_CONFIGURATOR_PAGE_SIZE = 1000;
+const TASKS_CONFIGURATOR_MAX_PAGES = 20;
 const groupConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
 const bigQueryConfiguratorCaches = new WeakMap<object, Map<string, Promise<unknown>>>();
 const BIGQUERY_CONFIGURATOR_CACHE_MAX_ENTRIES = 200;
@@ -154,6 +169,19 @@ function sameNameKey(title: string): string {
   return (displayText(title) ?? "").normalize("NFKC").replace(/[\p{C}\p{Z}]/gu, "").toLowerCase();
 }
 
+/** Whether each title looks like another's among `titles` (see `sameNameKey`). */
+function sameNamed(titles: string[]): boolean[] {
+  let keys = titles.map(sameNameKey);
+  let counts = new Map<string, number>();
+  for (let key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return keys.map(key => counts.get(key)! > 1);
+}
+
+/** The tail of an ID, enough to tell apart entries whose names look alike. */
+function idTail(id: string): string {
+  return id.length > 8 ? `…${id.slice(-8)}` : id;
+}
+
 /**
  * Adds the tail of a Drive ID to each node whose name looks like another's in the same page, which
  * is enough to tell them apart. Duplicate names are ordinary, and a node's other columns can match
@@ -161,13 +189,10 @@ function sameNameKey(title: string): string {
  * no ID.
  */
 function tellApartSameNamed(nodes: DriveNode[]): DriveNode[] {
-  let keys = nodes.map(node => sameNameKey(node.title));
-  let counts = new Map<string, number>();
-  for (let key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  let collides = sameNamed(nodes.map(node => node.title));
   return nodes.map((node, index) => {
-    if (counts.get(keys[index])! < 2) return node;
-    let id = parseDriveNodeId(node.id)?.fileId ?? node.id;
-    let tail = id.length > 8 ? `…${id.slice(-8)}` : id;
+    if (!collides[index]) return node;
+    let tail = idTail(parseDriveNodeId(node.id)?.fileId ?? node.id);
     return { ...node, detail: node.detail ? `${node.detail} · ${tail}` : tail };
   });
 }
@@ -345,6 +370,123 @@ function calendarOption(calendar: GoogleCalendarInfo): ConfiguratorOption {
     subtitle: calendar.primary ? "Primary calendar" : calendar.id,
     meta: calendar.accessRole,
   };
+}
+
+async function tasksApiForCurrentGeneration(
+  picker: object,
+): Promise<{ api: GoogleTasksApi; credentialsId: string; assertCurrent: () => Promise<void> }> {
+  const access = tasksSnapshotGetters.get(picker)!;
+  const initial = await access.getSnapshot();
+  const credentialsId = initial.credentialsId;
+  const api = new GoogleTasksApi(async opts => {
+    if (!opts) {
+      const currentId = await access.getCredentialsId();
+      if (currentId !== credentialsId) {
+        throw new Error("Google account credentials changed; reopen the picker to continue.");
+      }
+      return initial.token.token;
+    }
+    const refreshed = await access.getSnapshot(opts);
+    if (refreshed.credentialsId !== credentialsId) {
+      throw new Error("Google account credentials changed; reopen the picker to continue.");
+    }
+    return refreshed.token.token;
+  });
+  const assertCurrent = async () => {
+    const currentId = await access.getCredentialsId();
+    if (currentId !== credentialsId) {
+      throw new Error("Google account credentials changed; reopen the picker to continue.");
+    }
+  };
+  return { api, credentialsId, assertCurrent };
+}
+
+@validateRpc()
+export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorRpc {
+  constructor(getSnapshot: TasksSnapshotGetter, getCredentialsId: TasksCredentialsIdGetter) {
+    super();
+    tasksSnapshotGetters.set(this, { getSnapshot, getCredentialsId });
+  }
+
+  async getDefaultTaskListId(): Promise<string> {
+    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    const list = await api.getDefaultTaskList();
+    await assertCurrent();
+    return list.info.id;
+  }
+
+  async hasTaskList(listId: string): Promise<boolean> {
+    if (listId === "@default") return false;
+    let safeId: string;
+    try {
+      safeId = validateTaskListId(listId);
+    } catch {
+      return false;
+    }
+    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    try {
+      await api.getTaskList(safeId);
+      await assertCurrent();
+      return true;
+    } catch (error) {
+      if (error instanceof TasksApiError && error.isNotFound) {
+        await assertCurrent();
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  async listTaskLists(query: string): Promise<ConfiguratorOption[]> {
+    const { api, credentialsId, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    let entry = tasksConfiguratorCaches.get(this);
+    if (!entry || entry.credentialsId !== credentialsId) {
+      const options = (async () => {
+        const defaultIdPromise = api.getDefaultTaskList().then(list => list.info.id, () => undefined);
+        const lists = [];
+        const seenTokens = new Set<string>();
+        let pageToken: string | undefined;
+        for (let page = 0; page < TASKS_CONFIGURATOR_MAX_PAGES; page++) {
+          const batch = await api.listTaskLists({
+            maxResults: TASKS_CONFIGURATOR_PAGE_SIZE,
+            pageToken,
+          });
+          lists.push(...batch.items);
+          if (!batch.nextPageToken || seenTokens.has(batch.nextPageToken)) break;
+          seenTokens.add(batch.nextPageToken);
+          pageToken = batch.nextPageToken;
+        }
+        const defaultId = await defaultIdPromise;
+        await assertCurrent();
+        // Google allows two lists one name, so a list whose name looks like another's shows its
+        // ID's tail, as Drive's nodes do (see `tellApartSameNamed`), or its whole ID where two
+        // such tails match too.
+        const collides = sameNamed(lists.map(list => list.info.title));
+        const tails = lists.map((list, index) => collides[index] ? idTail(list.info.id) : undefined);
+        const tailCounts = new Map<string, number>();
+        for (const tail of tails) if (tail) tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
+        return lists.map((list, index) => {
+          const tail = tails[index];
+          const subtitle = [
+            list.info.id === defaultId ? "Default list" : undefined,
+            tail && tailCounts.get(tail)! > 1 ? list.info.id : tail,
+          ].filter(Boolean).join(" · ");
+          return { value: list.info.id, title: list.info.title, ...(subtitle ? { subtitle } : {}) };
+        });
+      })();
+      // Don't let a transient API error or superseded credentials poison the cache.
+      options.catch(() => {
+        if (tasksConfiguratorCaches.get(this)?.options === options) {
+          tasksConfiguratorCaches.delete(this);
+        }
+      });
+      entry = { credentialsId, options };
+      tasksConfiguratorCaches.set(this, entry);
+    }
+    const resolved = await entry.options;
+    await assertCurrent();
+    return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+  }
 }
 
 type BigQueryNodeRef = { kind: BigQueryNodeKind; projectId: string; datasetId?: string; tableId?: string };

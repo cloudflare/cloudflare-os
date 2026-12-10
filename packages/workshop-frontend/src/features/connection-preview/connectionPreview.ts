@@ -101,13 +101,21 @@ export type OffersPreview = (
   overseer: RpcStub<Overseer>, preview: Pick<ConnectionPreview, 'gatekeeperId' | 'item'>,
 ) => Promise<PreviewOffer | undefined>
 
+/** A workspace's {@link OffersPreview}, told of each connection deleted from the workspace. */
+export type WorkspacePreviewOffers = OffersPreview & {
+  /** Every asking of `gatekeeperId` from now on rejects, including one already being answered. */
+  deleted: (gatekeeperId: WorkpieceId) => void
+}
+
 /**
  * The asking of one workspace's connections, where a number means one connection. Each is asked
  * until it answers, then no more for as long as this is kept, by whichever overseer reaches it:
- * describing a resource can cost its gatekeeper calls to its provider.
+ * describing a resource can cost its gatekeeper calls to its provider. A deleted connection's
+ * number is never given to another, so it is gone for as long as this is kept.
  */
-export const previewOffers = (listVendors: ListVendors): OffersPreview => {
+export const previewOffers = (listVendors: ListVendors): WorkspacePreviewOffers => {
   const known = new Map<WorkpieceId, Promise<PreviewOffer | undefined>>()
+  const gone = new Set<WorkpieceId>()
   let vendors: Promise<GatekeeperVendorInfo[]> | undefined
   const listed = () => vendors ??= Promise.resolve(listVendors()).catch(error => {
     vendors = undefined
@@ -127,15 +135,26 @@ export const previewOffers = (listVendors: ListVendors): OffersPreview => {
     }
   }
 
-  return (overseer, { gatekeeperId, item }) => {
+  const offers: OffersPreview = async (overseer, { gatekeeperId, item }) => {
     // An action that names an item is itself the offer of that item's preview.
-    if (item !== undefined) return Promise.resolve({})
-    let offer = known.get(gatekeeperId)
-    if (!offer) {
-      known.set(gatekeeperId, offer = describes(overseer, gatekeeperId))
-      // Not an answer: the next asking describes the connection again.
-      offer.catch(() => known.delete(gatekeeperId))
+    let offer: PreviewOffer | undefined = {}
+    if (item === undefined && !gone.has(gatekeeperId)) {
+      let asking = known.get(gatekeeperId)
+      if (!asking) {
+        known.set(gatekeeperId, asking = describes(overseer, gatekeeperId))
+        // Not an answer: the next asking describes the connection again.
+        asking.catch(() => known.delete(gatekeeperId))
+      }
+      offer = await asking
     }
+    // Checked again once answered: the connection may have been deleted meanwhile.
+    if (gone.has(gatekeeperId)) throw new Error('The connection was deleted from the workspace.')
     return offer
   }
+  return Object.assign(offers, {
+    deleted: (gatekeeperId: WorkpieceId) => {
+      gone.add(gatekeeperId)
+      known.delete(gatekeeperId)
+    },
+  })
 }

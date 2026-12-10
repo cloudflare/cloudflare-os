@@ -1,4 +1,4 @@
-import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -16,6 +16,16 @@ export type MessagePart =
 
 /** A file sent in a message; `oid` is the blob its bytes are read from, which one from before files had blobs has none of. */
 export type ChatAttachment = { id: string; oid?: string; name: string; mimeType: string; size: number; content?: Uint8Array }
+
+/**
+ * What the sender of a message was looking at as they sent it, which the agent was told
+ * (`MessageFocus`): a gadget, or a connection shown in a gadget's place, by the title it had then,
+ * and the spot in it where its page had said one.
+ */
+export type ItemFocus = { gadgetId: number; title: string; spot?: GadgetFocus }
+
+/** A focus as a row has it, from one as a message, or a steer that waits, carries it. */
+export const itemFocus = ({ gadgetId, gadgetTitle, spot }: MessageFocus & { gadgetTitle: string }): ItemFocus => ({ gadgetId, title: gadgetTitle, ...(spot && { spot }) })
 
 /** The external resource something acted on or read, linked when it has a web address. */
 export type ResourceLink = { title: string; url?: string }
@@ -68,6 +78,8 @@ export type UserItem = Row & {
   /** What was written, with what it mentions where it names them. */
   parts: MessagePart[]
   attachments: ChatAttachment[]
+  /** What they were looking at as they sent it, where the message says. */
+  focus?: ItemFocus
   /** Who sent it, when that is not the person looking: a collaborator, or a gadget that prompted the agent. */
   from?: string
   /** Sent while the agent was working, which has not read it yet. */
@@ -173,13 +185,34 @@ export type NoticeItem = Row & {
  * did something to the chat's changes (saved edits, accepted them, discarded them). Which model
  * wrote a message is in its details, so another taking over is not marked.
  */
-export type DividerItem = Row & { kind: 'divider'; marks: 'compaction' | 'changes' | 'merge' | 'revert'; label: string }
+export type DividerItem = Row & {
+  kind: 'divider'
+  marks: 'compaction' | 'changes' | 'merge' | 'revert'
+  label: string
+  /**
+   * On a compaction, where it cut: the first sequence the agent still reads in full, which is
+   * what the summary it left the agent with is read by.
+   */
+  compactedTo?: number
+  /**
+   * On a compaction, how many of the messages the conversation shows are between where it cut and
+   * where it is announced, which the agent still has in full: none for one that ran on its own,
+   * announced at the cut; those before the command for one asked for with `/compact`, announced
+   * under it. Absent where the cut is further back than has been loaded.
+   */
+  kept?: number
+}
 export type ErrorItem = Row & {
   kind: 'error'
   text: string
   usageLimit: boolean
-  /** What the user can do about it. Only the chat's last error, with no agent running, has one. */
-  recovery?: 'retry' | 'continue'
+  /**
+   * What the user can do about it. Only the chat's last error, with no agent running, has one: run
+   * the turn again, get more credits and carry on, or, for a turn refused because the workspace's
+   * storage is full (`WORKSPACE_TURN_QUOTA_BYTES`), which running it again cannot change, carry on
+   * in another workspace.
+   */
+  recovery?: 'retry' | 'continue' | 'elsewhere'
 }
 
 /**
@@ -210,9 +243,10 @@ export const continuesRun = (before: ChatItem | undefined, item: ChatItem): bool
 
 /**
  * A message sent to the running agent that is not among the chat's messages: it waits to be read
- * (`unread`), or it has just been read and its message is on its way.
+ * (`unread`), or it has just been read and its message is on its way. With what its sender was
+ * looking at, where it says (`focus`).
  */
-export type PendingSteer = { text: string; from?: string; unread: boolean }
+export type PendingSteer = { text: string; from?: string; unread: boolean; focus?: ItemFocus }
 
 /** What the mapping cannot read from the messages themselves. */
 export type FeedContext = {
@@ -346,6 +380,7 @@ const userItem = (message: Message<'message'>, viewerId: string | undefined): Om
     size,
     content,
   })),
+  ...(message.focus && { focus: itemFocus(message.focus) }),
   from: senderOf(message.author, viewerId),
   sentAt: message.timestamp,
 })
@@ -610,8 +645,14 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   const compactRequest = compactedTo === undefined ? undefined : messages.find((message) =>
     message.sequence >= compactedTo && message.type === 'slashCommand' &&
     message.request.id.builtin === true && message.request.id.commandId === 'compact')?.sequence
-  const compacted = (id: number) => {
-    items.push(emit<DividerItem>(`divider:${compactedTo}`, [id], () => ({ kind: 'divider', id, marks: 'compaction', label: 'Context compacted' })))
+  // Announced under its request, a compaction left what was said between the cut and there in
+  // full: the messages shown from the cut on, less the command itself, where the cut is loaded.
+  const compacted = (id: number, underRequest = false) => {
+    const kept = !underRequest ? 0
+      : compactedTo !== undefined && messages[0].sequence <= compactedTo
+        ? items.filter((item) => (item.kind === 'user' || item.kind === 'assistant') && item.id >= compactedTo && item.id !== id).length
+        : undefined
+    items.push(emit<DividerItem>(`divider:${compactedTo}`, [id, kept], () => ({ kind: 'divider', id, marks: 'compaction', label: 'Context compacted', compactedTo, kept })))
   }
   const notice = (message: AiChatMessage, kind: NoticeItem['notice'], text: string, detail?: string) => {
     items.push(emit<NoticeItem>(`notice:${message.sequence}`, [message, text], () => ({
@@ -648,7 +689,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (generated) index++
         const item = emit<UserItem>(`user:${id}`, [message, generated, viewerId], () => commandItem(message, generated, viewerId))
         if (item.parts.length) items.push(item)
-        if (id === compactRequest) compacted(id)
+        if (id === compactRequest) compacted(id, true)
         break
       }
 
@@ -814,7 +855,9 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (message.code === 'stopped' || message.message === STOPPED_ERROR) break
         carryOn()
         const usageLimit = message.code === 'usage_limit'
-        const recovery = index === messages.length - 1 && !context.agentActive ? (usageLimit ? 'continue' : 'retry') : undefined
+        // Nothing frees a workspace's storage, so a turn it refused for being full would be refused again.
+        const way = usageLimit ? 'continue' : message.code === 'storage_full' ? 'elsewhere' : 'retry'
+        const recovery = index === messages.length - 1 && !context.agentActive ? way : undefined
         items.push(emit<ErrorItem>(`error:${id}`, [message, recovery], () => ({ kind: 'error', id, text: message.message, usageLimit, recovery })))
         break
       }
@@ -829,13 +872,15 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   settle()
   // Last in the conversation, where their messages will be once the agent has read them.
   const after = messages.at(-1)?.sequence ?? 0
-  for (const { text, from, unread } of context.steers ?? []) {
-    items.push(emit<UserItem>(steerKey(), [text, from, unread], () => ({
+  for (const { text, from, unread, focus } of context.steers ?? []) {
+    // By what the focus says, as the metadata that carries it is new each time it is said.
+    items.push(emit<UserItem>(steerKey(), [text, from, unread, focus?.gadgetId, focus?.title, focus?.spot?.anchor, focus?.spot?.label, focus?.spot?.context], () => ({
       kind: 'user',
       id: after,
       text,
       parts: [{ type: 'text', text }],
       attachments: [],
+      ...(focus && { focus }),
       from,
       unread: unread || undefined,
     })))

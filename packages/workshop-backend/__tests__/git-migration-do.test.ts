@@ -12,13 +12,16 @@
 // #initializeNewWorkspace would stamp version 4 and shadow the scenario.
 //
 // The version-3 action-index backfill, the version-4 workpiece-type stamp, the version-5
-// blueprint-upstream backfill, the version-6 spawner-bindings move and the version-7 gadget-grant
-// freeze ride the same constructor trigger, so their tests live here too.
+// blueprint-upstream backfill, the version-6 spawner-bindings move, the version-7 gadget-grant
+// freeze and the version-12 removal of connections with no creation spec ride the same
+// constructor trigger, so their tests live here too.
 
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import type { UserDurableObject } from "../src/user.js";
+import { makeUserStorage } from "../src/storage-schema/user-storage.js";
 import { HISTORY_COMMIT_GAP_MS } from "../src/storage-schema/overseer-git-migration";
 import {
   OVERSEER_STORAGE_VERSION, UPSTREAM_BACKFILL_MESSAGE_LIMIT, migrateToBlueprintUpstreams,
@@ -31,12 +34,15 @@ import { makePreIndexActionStorage, putAction } from "./fixtures.js";
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
   }
 }
 
 // With no ownerId seeded, ownerCommitIdentity() resolves to this documented fallback without
 // contacting any user DO.
 const FALLBACK_OWNER = { name: "Workspace owner", email: "owner@localhost" };
+
+const CONNECTION_SPEC = { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" };
 
 // Mints a fresh stub per call: after abortAllDurableObjects() the previous stub is permanently
 // poisoned, and only a fresh stub re-constructs the object.
@@ -93,7 +99,7 @@ describe("git-storage migration via the Overseer constructor", () => {
       // after the git migration in the same blockConcurrencyWhile) must backfill it.
       putAction(makePreIndexActionStorage(impl.ctx.storage), 1);
       // On a connection the workspace still has (see migrateToRejectedOrphans).
-      impl.storage.gatekeepers.put({ id: 1, class: {} });
+      impl.storage.gatekeepers.put({ id: 1, class: {}, creationSpec: CONNECTION_SPEC });
     });
 
     await abortAllDurableObjects();
@@ -196,7 +202,9 @@ describe("action-index backfills via the Overseer constructor", () => {
       putAction(legacy, 2, { state: "approved" });
       putAction(legacy, 3, { gatekeeperId: 2 });
       // On connections the workspace still has (see migrateToRejectedOrphans).
-      for (let id of [1, 2]) impl.storage.gatekeepers.put({ id, class: {} });
+      for (let id of [1, 2]) {
+        impl.storage.gatekeepers.put({ id, class: {}, creationSpec: CONNECTION_SPEC });
+      }
       // Last write: arm the constructor's version-2 migration.
       impl.storage.version.put(2);
     });
@@ -469,6 +477,65 @@ describe("the gadget-grant freeze via the Overseer constructor", () => {
       impl.ownerProfileId = "owner";
       expect((await impl.getSharingManager()).getEffectiveAccess("bob"))
           .toEqual({ role: "use", gadgetIds: [100, 102] });
+    });
+  });
+});
+
+describe("the removal of connections with no creation spec via the Overseer constructor", () => {
+  it("removes each through the removal path, and keeps every other connection", async () => {
+    let owner = env.TEST_USER.getByName("creation-specs-owner");
+    await runInDurableObject(owner, (_instance, ctx) => makeUserStorage(ctx.storage).profile.put(
+        { type: "user", id: "owner", name: "Owner" }));
+    let codeVersion = 0;
+    await inOverseer("creation-specs", async impl => {
+      expect(impl.storage.version.get()).toBe(0);
+      impl.storage.ownerId.put(owner.id.toString());
+      impl.storage.chatMeta.put(
+          { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
+      // It asks for a decision on action 1 alone.
+      impl.storage.nextChatSequences.put(
+          { chatId: 1, nextSequence: 0, waiting: { kind: "approval" } });
+      impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Old", class: {} });
+      impl.storage.gatekeepers.put({ id: 2, class: {}, creationSpec: CONNECTION_SPEC });
+      impl.storage.gatekeepers.put({ id: 3, class: {}, bindings: { OLD: { target: 1 } },
+        creationSpec: { type: "agentSpawner", config: { displayName: "Triage", modelId: null } } });
+      impl.storage.gadgets.put({
+        type: "gadget", id: 100, title: "Desk", created: new Date(0), bindingName: "DESK",
+        bindings: { OLD: { target: 1 }, NEW: { target: 2 } },
+      });
+      putAction(impl.storage, 1, { gatekeeperId: 1 });
+      // Its apply was in flight when the workspace restarted.
+      impl.storage.actions.put({ ...impl.storage.actions.get(1), applying: true });
+      putAction(impl.storage, 2, { gatekeeperId: 2 });
+      impl.storage.actions.put({ ...impl.storage.actions.get(2), caller: { from: "user" } });
+      putAction(impl.storage, 3, { gatekeeperId: 1, type: "bindHook", state: "approved" });
+      impl.storage.actions.put({ ...impl.storage.actions.get(3), hookId: 5 });
+      impl.storage.boundHooks.put({
+        id: 5, actionId: 3, gatekeeperId: 1, vendorId: "testvendor", controller: {},
+        callback: {}, description: { title: "Hook", description: "Delivers events" },
+        enabled: false,
+      });
+      codeVersion = impl.storage.codeVersion.get();
+      impl.storage.version.put(11);
+    });
+
+    await abortAllDurableObjects();
+
+    await inOverseer("creation-specs", async impl => {
+      expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION);
+      expect(impl.storage.gatekeepers.get(1)).toBeUndefined();
+      expect(impl.storage.gatekeepers.get(2)).toBeDefined();
+      expect(impl.storage.gatekeepers.get(3).bindings).toEqual({});
+      expect(impl.storage.gadgets.get(100).bindings).toEqual({ NEW: { target: 2 } });
+      expect(impl.storage.codeVersion.get()).toBe(codeVersion + 1);
+      expect(impl.storage.actions.get(1)).toMatchObject({ state: "rejected",
+        applyError: { outcomeUnknown: true } });
+      expect(impl.storage.actions.get(1)).not.toHaveProperty("applying");
+      expect(impl.storage.nextChatSequences.get(1).waiting).toBeUndefined();
+      expect(impl.storage.actions.get(2).state).toBe("pending");
+      expect(impl.storage.boundHooks.get(5)).toBeUndefined();
+      expect(impl.storage.actions.get(3)).toMatchObject({ enabled: false });
+      expect(impl.storage.actions.get(3)).not.toHaveProperty("hookId");
     });
   });
 });

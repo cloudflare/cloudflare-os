@@ -5,6 +5,8 @@ import type {
   CollaboratorAccess,
   CollaboratorGrant,
   CollaboratorInfo,
+  ObserverBindingNeed,
+  ObserverBindingPathStep,
   ShareLinkInfo,
   UserDirectoryRecord,
   WorkspaceMetadata,
@@ -12,8 +14,9 @@ import type {
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { Building06Icon, UserGroupIcon } from '@/components/icons'
 import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
-import { ConfirmAccessForm, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
+import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { InviteField } from '@/blocks/InviteField'
+import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import type { SharingOverseer } from '@/workspaces/SharingSession'
@@ -49,6 +52,23 @@ const later = <T,>(value: () => T) => new Promise<T>((resolve, reject) => setTim
 const BUILD: CollaboratorAccess = { role: 'build' }
 const CHECKLIST = { id: 7, title: 'Launch checklist' }
 
+// What the workspace reads that whoever it is shared with is asked about.
+const REQUIREMENTS: ObserverBindingNeed[] = [
+  { gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' },
+  { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' },
+  { gatekeeperId: 6, vendorId: 'google', resourceTitle: 'Hiring plan' },
+  { gatekeeperId: 5, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' },
+]
+const DIGEST: ObserverBindingPathStep = { type: 'agentSpawner', id: 20, title: 'Weekly digest' }
+const NOTES: ObserverBindingPathStep = { type: 'gadget', id: 21, title: 'Meeting notes' }
+// How the launch checklist reaches each: the budget itself, and again through its agent; the
+// repositories through a gadget the agent uses; the hiring plan only as what it once read.
+const REACHED: Record<number, ObserverBindingPathStep[][]> = {
+  3: [[], [DIGEST]],
+  4: [[DIGEST, NOTES], [{ type: 'hook', id: 2, title: 'New merge request' }]],
+  6: [[{ type: 'historicalRequirement' }]],
+}
+
 // What someone has once `grant` is added to what they had: editing covers everything.
 const granted = (had: CollaboratorAccess | undefined, grant: CollaboratorGrant): CollaboratorAccess => {
   if (grant === 'workspace' || had?.role === 'build') return BUILD
@@ -83,7 +103,8 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       return meta
     }),
     listCollaborators: () => later(() => structuredClone(people)),
-    listObserverRequirements: () => later(() => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' }, { gatekeeperId: 5, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' }]),
+    // A gadget's say how each is reached, as the server's do for one shared to use.
+    listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? REQUIREMENTS : REQUIREMENTS.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null
@@ -290,41 +311,77 @@ const RemovalPreview = () => {
   )
 }
 
-const GOOGLE = { name: 'Google', color: '#e8f0fe' }
-const GITLAB = { name: 'GitLab', color: '#fc6d26' }
+const GOOGLE = { id: 'google', name: 'Google', color: '#e8f0fe' }
+const GITLAB = { id: 'gitlab', name: 'GitLab', color: '#fc6d26' }
+const SLACK = { id: 'slack', name: 'Slack', color: '#4a154b' }
 const idle = { pending: false, onSelect: () => {} }
 
-// The resources asked about, first time and again; the same doc read by three connections is one row.
-const ACCESS: Record<'first' | 'again', { label: string; rows: ConfirmAccessRow[] }> = {
+// One of the viewer's accounts, with what keeps it from doing wherever it is chosen.
+type DemoAccount = { id: number; name: string; expired?: boolean; issue?: ConfirmAccessIssue }
+// What is asked about, with the account it starts on and the one it was refused for.
+type DemoResource = { key: string; title: string; service: typeof GOOGLE; accounts: DemoAccount[]; refused?: { account: number; reason: string } }
+
+const PERSONAL: DemoAccount = { id: 1, name: 'ada@example.com' }
+const WORK: DemoAccount = { id: 2, name: 'ada@work.example.com', expired: true, issue: { kind: 'signed-out', signIn: idle } }
+const CHANNELS: DemoAccount = { id: 3, name: 'Ada · Analytical Engines', issue: { kind: 'needs-access', missing: ['Channel'], grant: idle } }
+
+// What is asked about, first time and again; the same doc read by three connections is one line.
+const ACCESS: Record<'first' | 'again' | 'one', { label: string; resources: DemoResource[] }> = {
   first: {
-    label: 'Confirming access',
-    rows: [
-      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }], chosen: 1, ready: true, connect: idle },
-      { key: 'sheet', title: 'Forecast', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }, { id: 2, name: 'ada@work.example.com', expired: true }], chosen: 2, ready: false, issue: { kind: 'signed-out', signIn: idle }, connect: idle },
-      { key: 'repos', title: 'All repositories', service: GITLAB, accounts: [], ready: false, connect: idle },
+    label: 'Confirming access: an account chosen once for each service (choose the work account for Google, or for one of its documents)',
+    resources: [
+      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [PERSONAL, WORK] },
+      { key: 'sheet', title: 'Forecast', service: GOOGLE, accounts: [PERSONAL, WORK] },
+      { key: 'deck', title: 'Q3 kickoff deck, with a name long enough that it has to wrap onto a second line', service: GOOGLE, accounts: [PERSONAL, WORK] },
+      { key: 'planning', title: '#planning', service: SLACK, accounts: [CHANNELS] },
+      { key: 'leads', title: '#platform-leads', service: SLACK, accounts: [CHANNELS] },
+      { key: 'repos', title: 'All repositories', service: GITLAB, accounts: [] },
     ],
   },
   again: {
-    label: 'Asked again, with why',
-    rows: [
-      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }], chosen: 1, ready: false, issue: { kind: 'refused', reason: 'This account can’t open the file.' }, connect: idle },
+    label: 'Asked again, with why: two that the account chosen can’t open, each switched by itself or all at once from Google’s line',
+    resources: [
+      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [PERSONAL, { ...WORK, expired: false, issue: undefined }], refused: { account: 1, reason: 'This account can’t open the file.' } },
+      { key: 'sheet', title: 'Hiring plan', service: GOOGLE, accounts: [PERSONAL, { ...WORK, expired: false, issue: undefined }], refused: { account: 1, reason: 'This account can’t open the file.' } },
+      { key: 'deck', title: 'Q3 kickoff deck', service: GOOGLE, accounts: [PERSONAL, { ...WORK, expired: false, issue: undefined }] },
     ],
+  },
+  one: {
+    label: 'One resource, and the one account they have there',
+    resources: [{ key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [PERSONAL] }],
   },
 }
 
+// The lines as the form is given them: each with the account chosen for it, the first to start with, and what is wrong with that one.
+const accessRows = (resources: DemoResource[], chosen: Record<string, number>): ConfirmAccessRow[] => resources.map(({ key, title, service, accounts, refused }) => {
+  const account = accounts.find(({ id }) => id === (chosen[key] ?? accounts[0]?.id))
+  const issue = account?.issue ?? (account && refused?.account === account.id ? { kind: 'refused' as const, reason: refused.reason } : undefined)
+  return {
+    key,
+    title,
+    service,
+    accounts: accounts.map(({ id, name, expired = false }) => ({ id, name, expired })),
+    chosen: account?.id,
+    ready: account !== undefined && !issue,
+    issue,
+    connect: idle,
+  }
+})
+
 const ConfirmAccessDemo = ({ which }: { which: keyof typeof ACCESS }) => {
   const [chosen, setChosen] = useState<Record<string, number>>({})
-  const { label, rows } = ACCESS[which]
+  const { label, resources } = ACCESS[which]
   return (
     <figure className="flex flex-col gap-2">
-      <figcaption className="text-sm text-kumo-subtle">{label}</figcaption>
+      <figcaption className="max-w-[36rem] text-sm text-kumo-subtle">{label}</figcaption>
       {/* As a gadget's pane has it, on its tint, at about a pane's height. */}
-      <div className="flex h-[32rem] w-[36rem] max-w-full flex-col rounded-2xl bg-kumo-tint ring-1 ring-kumo-line">
+      <div className="flex h-[36rem] w-[36rem] max-w-full flex-col rounded-2xl bg-kumo-tint ring-1 ring-kumo-line">
         <ConfirmAccessForm
           what="Q3 planning"
           again={which === 'again'}
-          rows={rows.map((row) => ({ ...row, chosen: chosen[row.key] ?? row.chosen, ready: row.ready || chosen[row.key] === 1 }))}
+          rows={accessRows(resources, chosen)}
           onChoose={(key, id) => setChosen((current) => ({ ...current, [key]: id }))}
+          onChooseForService={(serviceId, id) => setChosen((current) => ({ ...current, ...Object.fromEntries(resources.filter(({ service }) => service.id === serviceId).map(({ key }) => [key, id])) }))}
           onConfirm={() => setChosen({})}
         />
       </div>
@@ -332,13 +389,50 @@ const ConfirmAccessDemo = ({ which }: { which: keyof typeof ACCESS }) => {
   )
 }
 
+const resource = (key: string, title: string, service: { name: string; color?: string }, more: { url?: string; detail?: string } = {}): ProtectedResourceEntry =>
+  ({ kind: 'resource', resource: { key, title, service, ...more } })
+const BUDGET = resource('budget', 'Q3 budget', GOOGLE)
+const REPOS = resource('repos', 'All repositories', GITLAB, { url: 'https://gitlab.com' })
+const ADMIN = resource('admin', 'Deployment admin', { name: 'Deployment admin' }, { detail: 'Only deployment admins can open what you share' })
+
+// What a workspace's are listed as, and a gadget's, under what puts each in scope.
+const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
+  { label: 'A workspace’s', entries: [BUDGET, REPOS, ADMIN] },
+  {
+    label: 'A gadget’s, with why',
+    entries: [
+      BUDGET,
+      {
+        kind: 'reason',
+        key: 'agent',
+        title: 'Weekly digest',
+        detail: 'Agent that this gadget can start',
+        entries: [
+          BUDGET,
+          { kind: 'reason', key: 'notes', title: 'Meeting notes, with a name long enough that it has to wrap onto a second line', detail: 'Gadget that Weekly digest uses', entries: [REPOS] },
+        ],
+      },
+      { kind: 'reason', key: 'hook', title: 'New merge request', detail: 'Automation that runs this gadget', entries: [REPOS] },
+      { kind: 'reason', key: 'past', title: 'Read in the past', detail: 'What this gadget read from these may still be stored in it', entries: [resource('hiring', 'Hiring plan', GOOGLE)] },
+    ],
+  },
+]
+
 /** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
 export const SharingPreview = () => (
   <>
-    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
+    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit, and its protected resources say what puts each in scope; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
       {Object.keys(SETUPS).map((setup) => <DialogDemo key={setup} setup={setup} />)}
     </Section>
-    <Section title="ConfirmAccessForm (someone it was shared with confirms their own accounts can see what it reads before it opens, as the page, where it would be: each protected resource once, however many connections read it, with the one account they have there, a choice of several, or Connect; what would make the one chosen do, such as signing in again; asked again, why each was refused; Confirm only once each will do)">
+    <Section title="ProtectedResourceList (what whoever it is shared with must see for themselves, each under its service’s logo, linked where it has an address; a gadget’s under what puts each in scope: what it reads itself first, then its agents, the gadgets they use, its automations, and what it only read in the past, one reached more than one way under each)">
+      {RESOURCE_LISTS.map(({ label, entries }) => (
+        <figure key={label} className="flex w-full max-w-md flex-col gap-2 self-start">
+          <figcaption className="text-sm text-kumo-subtle">{label}</figcaption>
+          <ProtectedResourceList entries={entries} />
+        </figure>
+      ))}
+    </Section>
+    <Section title="ConfirmAccessForm (someone it was shared with confirms their own accounts can see what it reads before it opens, as the page, where it would be: each service once, with the account everything read there is shown with, chosen once for them all, a choice of several, or Connect, and what would make the one chosen do, such as signing in again; under it what it reads, each resource once, however many connections read it, with a chevron where they have another account to show it with; shown with more than one, the service says so and each says which; asked again, why each was refused, and the way to switch it; Confirm only once each will do)">
       {(Object.keys(ACCESS) as (keyof typeof ACCESS)[]).map((which) => <ConfirmAccessDemo key={which} which={which} />)}
     </Section>
     <RowsPreview />

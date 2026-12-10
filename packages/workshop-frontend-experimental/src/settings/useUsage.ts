@@ -13,23 +13,39 @@ export type UsageState =
     }
   | { status: 'failed'; message: string; retry: () => void }
 
+// Everything that shows the usage, each told to read it again.
+const readers = new Set<() => void>()
+
+/**
+ * Says that the usage, or what pays for it, was changed here, as by choosing the account to bill,
+ * so that everything showing it reads it again, wherever it was changed: the settings, search,
+ * the out-of-credits dialog and the billing account prompt each read their own.
+ */
+export const usageChanged = () => {
+  for (const read of readers) read()
+}
+
 /**
  * What the user has used of their allowance, and the Cloudflare account that pays for the rest.
  * Read again when the window is come back to, as connecting an account and adding credits both
- * happen in another, and whenever `refresh` is called. Nothing is read while it is not `enabled`,
- * and what was read is read again each time it becomes so.
+ * happen in another, and whenever `refresh` is called, here or by anything else that shows it
+ * (`usageChanged`). Nothing is read while it is not `enabled`, and what was read is read again
+ * each time it becomes so.
  */
 export const useUsage = (enabled = true) => {
   const { api, reconnecting } = useApi()
   const [state, setState] = useState<UsageState>({ status: 'loading' })
   const [reads, setReads] = useState(0)
-  const refresh = () => setReads((count) => count + 1)
 
   useEffect(() => {
     if (!enabled) return
-    const onFocus = () => setReads((count) => count + 1)
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
+    const read = () => setReads((count) => count + 1)
+    readers.add(read)
+    window.addEventListener('focus', read)
+    return () => {
+      readers.delete(read)
+      window.removeEventListener('focus', read)
+    }
   }, [enabled])
 
   useEffect(() => {
@@ -56,5 +72,5 @@ export const useUsage = (enabled = true) => {
     }
   }, [api, reconnecting, reads, enabled])
 
-  return { state, refresh }
+  return { state, refresh: usageChanged }
 }

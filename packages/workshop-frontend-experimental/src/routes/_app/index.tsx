@@ -1,13 +1,15 @@
 import { useCallback, useRef, useState } from 'react'
 import { createFileRoute, useNavigate, useRouterState } from '@tanstack/react-router'
-import { validateAsideParam } from '@/aside/asideItems'
+import { spotFor, validateAsideParam } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
 import { carryAside } from '@/aside/useAsideNavigation'
 import { greeting } from '@/chat/greeting'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { NEW_CHAT_TITLE, NewChatPane } from '@/chat/NewChatPane'
+import { promptFromSearch } from '@/chat/promptLink'
 import { startConversation } from '@/chat/startConversation'
 import { startableFormats, useOutputFormats } from '@/library/useOutputFormats'
+import { newChatDraftKey } from '@/prefs/keptDrafts'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
 import { UpdateNotice } from '@/settings/admin/UpdateNotice'
@@ -15,25 +17,35 @@ import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { workspaceTitle } from '@/workspaces/workspaceList'
+import { useOpeningDraft } from '../-useOpeningDraft'
 
-/** Where a new chat starts: in a workspace (`workspace`), with what is shown beside it (`open`), or in a new one. */
-export type NewChatSearch = { format?: string; workspace?: string; open?: string }
+/**
+ * Where a new chat starts: in a workspace (`workspace`), with what is shown beside it (`open`, at
+ * the spot `at` where it is a gadget that said where the user was in it), or in a new one; and
+ * what a link to it asks for it to start with written (`prompt`).
+ */
+export type NewChatSearch = { format?: string; workspace?: string; open?: string; at?: string; prompt?: string }
 
 /**
  * The start of a new conversation: in the workspace `?workspace=` names, which the picker under
  * the composer changes in place, or else in a new workspace, which sending the first message
  * creates with it. What is shown beside it (`?open=`) is the workspace's, and stays beside the
  * chat. `?format=` is what the first message asks for something as, by the format's id
- * (`document`), as the library's New menu starts one.
+ * (`document`), as the library's New menu starts one. `?prompt=` is what a link asks for the
+ * composer to start with written in it, unsent, as the old Workshop's home page took it: the
+ * address is home's again once it is.
  */
 export const Route = createFileRoute('/_app/')({
   validateSearch: (search: Record<string, unknown>): NewChatSearch => {
     const workspace = typeof search.workspace === 'string' && search.workspace !== '' ? search.workspace : undefined
+    // Only a workspace has anything to show beside it.
+    const open = workspace === undefined ? undefined : validateAsideParam(search.open)
     return {
       format: typeof search.format === 'string' ? search.format : undefined,
       workspace,
-      // Only a workspace has anything to show beside it.
-      open: workspace === undefined ? undefined : validateAsideParam(search.open),
+      open,
+      at: spotFor(search, open),
+      prompt: promptFromSearch(search.prompt),
     }
   },
   component: Home,
@@ -43,9 +55,10 @@ function Home() {
   const { api, user } = useApi()
   const navigate = useNavigate()
   const preferences = usePreferences()
-  const { format: formatId, workspace: namedId, open } = Route.useSearch()
-  // Written in the composer as the page opens, where the page before had something to ask for.
-  const draft = useRouterState({ select: ({ location }) => location.state.draft })
+  const { format: formatId, workspace: namedId, open, prompt } = Route.useSearch()
+  // Written in the composer as the page opens, where the page before had something to ask for,
+  // or the link that was followed here does.
+  const draft = useOpeningDraft(prompt)
   // Started from a gadget's page, beside the gadget, it is greeted by the gadget's name.
   const about = useRouterState({ select: ({ location }) => (open ? location.state.gadgetTitle : undefined) })
   // One the deployment does not offer starts nothing.
@@ -124,11 +137,14 @@ function Home() {
         onValueChange: (id) => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, workspace: id, open: undefined }), replace: true }),
       } : undefined}
       initialText={draft}
+      draftKey={newChatDraftKey(user.id)}
       startIn={startIn}
+      storageBytes={startable.find(({ id }) => id === startIn)?.storageBytes}
       listCommands={listCommands}
       ensureWorkspace={ensureWorkspace}
-      start={(text, files, modelId, command, formats, connections) =>
-        startConversation(() => (startIn === undefined ? api.newWorkspace() : api.openWorkspace(startIn)), text, files, modelId, command, formats, connections)}
+      madeWorkspaceId={made}
+      start={(text, files, modelId, command, formats, connections, focus) =>
+        startConversation(() => (startIn === undefined ? api.newWorkspace() : api.openWorkspace(startIn)), text, files, modelId, command, formats, connections, focus)}
       // From a workspace, in its place, so that going back goes to where it was started from
       // rather than to an empty chat.
       onStarted={({ workspaceId, chatId }) => {

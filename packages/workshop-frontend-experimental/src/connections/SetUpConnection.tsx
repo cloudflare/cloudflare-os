@@ -1,18 +1,21 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { RpcPromise } from 'capnweb'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type GatekeeperClient, type ModelKind } from '@gadgets/workshop-shared/api'
-import { getResourceTypeId, type ResourceConfiguratorFrame as Frame } from '@gadgets/workshop-shared/gatekeeper'
+import { findResourceType, getResourceTypeId, type ResourceConfiguratorFrame as Frame } from '@gadgets/workshop-shared/gatekeeper'
 import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { SetUpAgentDialog, type AgentModel, type AgentSetup } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog } from '@/blocks/SetUpConnectionDialog'
 import { useDefaultModel } from '@/chat/useDefaultModel'
 import { useBindableModels } from '@/gadgets/useBindableModels'
+import { useDevMode } from '@/hooks/useDevMode'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
 import { openConnectWindow } from './connectHandoff'
 import { accountLabel, groupedKinds, isGranted, newAccountOf } from './connectionList'
 import { ResourceConfiguratorFrame } from './ResourceConfiguratorFrame'
 import { useConnections } from './useConnections'
+import { useWorkspaceConnections } from './useWorkspaceConnections'
 
 /** An agent's connection request (a `connectionRequest` message), as much of it as setting it up needs. */
 export type ConnectionRequest = {
@@ -84,6 +87,8 @@ export type MakeAgentProps = {
   reason?: string
   /** Goes back to choosing what to connect. */
   onBack?: () => void
+  /** The gadget it is made for, from its settings: it starts with access to it and to what it is bound to. */
+  gadget?: ConnectionGadget
   /**
    * Hands the agent just made in the workspace to what it was made for; the dialog closes once
    * it resolves. Both are let go of after.
@@ -92,13 +97,24 @@ export type MakeAgentProps = {
 }
 
 /**
- * Makes an agent in a workspace (an agent spawner, `newAgentSpawnerGatekeeper`), named and given
- * one of the user's models, with access to nothing: the chat's agent gives it what its runs need.
+ * Makes an agent in a workspace (an agent spawner, `newAgentSpawnerGatekeeper`), named, given one
+ * of the user's models, and given what its runs can use (`AgentSpawnerConfig.env`), chosen among
+ * what the workspace has (`useWorkspaceConnections`, `agentAccessChoices`): nothing unless it is
+ * switched on, but for one made for a `gadget`, which starts with the gadget and what it is bound
+ * to, as the old app's did. In developer mode each is named as its runs' code knows it. The
+ * chat's agent can give it more later.
  */
-export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onMade }: MakeAgentProps) => {
+export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, gadget, onMade }: MakeAgentProps) => {
   const { api } = useApi()
   const models = useAgentModels(open)
   const preferred = useDefaultModel()
+  const connections = useWorkspaceConnections(workspaceId, open)
+  const showsNames = useDevMode()
+  // Once both are read, so that what is switched on by itself does not change under the user.
+  const choices = useMemo(
+    () => (connections === undefined || (gadget && gadget.bound === undefined) ? undefined : agentAccessChoices({ gadget, connections })),
+    [gadget, connections],
+  )
   return (
     <SetUpAgentDialog
       open={open}
@@ -106,11 +122,12 @@ export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onM
       reason={reason}
       models={models}
       initialModel={preferred.status === 'ready' ? preferred.id : undefined}
+      access={{ choices, nameProblem: accessNameProblem, showsNames }}
       onBack={onBack}
       onSetUp={async (setup) => {
         // Disposed by hand: `using` is not lowered for every browser this runs in.
         const overseer = api.openWorkspace(workspaceId)
-        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: {} })
+        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: agentEnv(setup.access) })
         try {
           await onMade({ overseer, agent, setup })
         } finally {
@@ -243,12 +260,24 @@ export type ConnectResourceProps = Making & {
   /** What the service is called. */
   name: string
   logoUrl?: string
+  /** Stable vendor-scoped type ID (`SupportedResource.id`); preferred over `resourceUrlPattern`. */
+  resourceTypeId?: string
   /** The kind of resource (`SupportedResource.urlPattern`); absent when it is not known. */
   resourceUrlPattern?: string
   /** Which one, when it is known, to fill the service's form in with; or what to suggest in a creation form. */
   resourceUrl?: string
+  /** Connected account to pre-select when the user holds it (e.g. when editing an existing binding). */
+  initialAccountId?: number
   /** What is connected, in words: "GitHub repository". */
   resource?: string
+  /** Dialog title override (defaults to "Connect {service}" or the create/save title). */
+  title?: string
+  /** Primary button label override (defaults to "Connect" / "Connecting…"). */
+  accept?: { label: string; pending: string }
+  /** Optional warning banner shown above the configurator (e.g. existing hooks that editing won't update). */
+  notice?: string
+  /** Restrict grouped configurators to this binding's exact resource type (e.g. when editing). */
+  lockResourceType?: boolean
   /** Why the agent asked for it. */
   reason?: string
   /** Goes back to choosing what to connect, where that was chosen before this. */
@@ -264,7 +293,7 @@ export type ConnectResourceProps = Making & {
  * account, then where, in that form opened for saving.
  */
 export const ConnectResource = ({
-  open, onOpenChange, vendorId, name, logoUrl, resourceUrlPattern: pattern, resourceUrl, resource, reason, onBack, onConnect, create, save,
+  open, onOpenChange, vendorId, name, logoUrl, resourceTypeId, resourceUrlPattern: pattern, resourceUrl, initialAccountId, resource, title, accept, notice, lockResourceType = false, reason, onBack, onConnect, create, save,
 }: ConnectResourceProps) => {
   const { api, reconnecting } = useApi()
   const connection = useConnectionNotice()
@@ -273,14 +302,23 @@ export const ConnectResource = ({
   const accounts = listed?.flatMap((each) => (each.kind === 'account' ? [each.account] : []))
   const vendor = listed?.[0]?.vendor
   const resources = listed?.[0]?.resources ?? []
-  const kind = resources.find(({ urlPattern }) => urlPattern === pattern)
-  // The kinds its form may choose: those shown with it, or, created or saved, just it.
-  const kinds = pattern === undefined ? [] : create || save ? [pattern] : groupedKinds(resources, pattern)
+  const kind = findResourceType(resources, resourceTypeId, pattern)
+  const resolvedPattern = kind?.urlPattern ?? pattern
+  // The kinds its form may choose: those shown with it, or just this type when creating, saving,
+  // or editing an existing binding (so grouped pickers can't swap in an incompatible interface).
+  const kinds = resolvedPattern === undefined ? [] : create || save || lockResourceType ? [resolvedPattern] : groupedKinds(resources, resolvedPattern)
   // A save only hands the account a file, so it is given no access to anything for it.
   const grantable = save ? [] : resources.filter((candidate) => candidate.grantable && kinds.includes(candidate.urlPattern)).map(({ urlPattern }) => urlPattern)
 
-  // The account chosen; until one is, the first that can be used.
-  const [chosen, setChosen] = useState<number>()
+  // The account chosen; until one is, the pre-selected account if available, else the first that can be used.
+  const [chosen, setChosen] = useState<number | undefined>(() => (open ? initialAccountId : undefined))
+  // Reset account choice whenever the dialog opens on a different initialAccountId.
+  const [seedKey, setSeedKey] = useState<string>(`${open}:${initialAccountId ?? ''}`)
+  const nextSeedKey = `${open}:${initialAccountId ?? ''}`
+  if (seedKey !== nextSeedKey) {
+    setSeedKey(nextSeedKey)
+    setChosen(open ? initialAccountId : undefined)
+  }
   // The accounts there were when another was asked for, so the one that comes is chosen.
   const [before, setBefore] = useState<ReadonlySet<number>>()
   const made = before && accounts && newAccountOf(accounts, vendorId, before)
@@ -288,12 +326,17 @@ export const ConnectResource = ({
     setBefore(undefined)
     setChosen(made.id)
   }
-  const selected = accounts?.find(({ id }) => id === chosen) ?? accounts?.find(({ credentialsValid }) => credentialsValid) ?? accounts?.[0]
+  // When editing an existing binding (`lockResourceType`), require an explicit account choice
+  // whenever the original account isn't known or available, so Save can't silently rebind under
+  // different credentials.
+  const selected = lockResourceType
+    ? accounts?.find(({ id }) => id === chosen)
+    : accounts?.find(({ id }) => id === chosen) ?? accounts?.find(({ credentialsValid }) => credentialsValid) ?? accounts?.[0]
   const usable = selected?.credentialsValid ? selected : undefined
   const ungranted = usable ? grantable.filter((each) => !isGranted(usable.description.grantedResourceUrlPatterns, each)) : []
   // The form opens once the kind asked for may be reached, offering what else in it may be too;
   // giving access asks for all of them at once.
-  const needsGrant = usable !== undefined && pattern !== undefined && ungranted.includes(pattern)
+  const needsGrant = usable !== undefined && resolvedPattern !== undefined && ungranted.includes(resolvedPattern)
   const accepted = kinds.filter((each) => !ungranted.includes(each))
   const grant = async () => {
     if (connection?.blocked() || !usable) return false
@@ -309,11 +352,15 @@ export const ConnectResource = ({
   const [ready, setReady] = useState(false)
   // A creation of a kind without a form needs nothing more than the account.
   const formless = create !== undefined && kind !== undefined && !kind.creationConfigurator
-  // Only once the kind is known, as whether it has a creation form is.
-  const accountId = open && usable && !needsGrant && pattern && !formless && (!(create || save) || kind) ? usable.id : undefined
+  // When editing a saved binding, the deployment admin may have disabled this resource type (or
+  // its vendor). Once the catalog has loaded without a match, show a terminal unavailable state
+  // instead of starting a configurator whose save will fail or prompting to connect an account.
+  const unavailable = lockResourceType && state.status === 'ready' && kind === undefined
+  // Only once the kind is known, as whether it has a creation form or is still enabled is.
+  const accountId = open && usable && !needsGrant && (resolvedPattern || resourceTypeId) && !formless && (!(create || save || lockResourceType) || kind) ? usable.id : undefined
   const purpose = save ? 'save' : create ? 'create' : 'connect'
-  // A save names the kind by its id, as `saveFile()` does.
-  const typeId = save && kind ? getResourceTypeId(kind) : pattern
+  // Prefer the stable type ID whenever the kind advertises one; fall back to the pattern.
+  const typeId = kind ? getResourceTypeId(kind) : (resourceTypeId ?? resolvedPattern)
   useEffect(() => {
     if (accountId === undefined || typeId === undefined || reconnecting) return
     let current = true
@@ -348,11 +395,13 @@ export const ConnectResource = ({
       name={name}
       logoUrl={logoUrl ?? vendor?.logo?.url}
       color={vendor?.color}
-      title={create?.title ?? save?.title}
-      accept={save ? { label: 'Save', pending: 'Saving…' } : create && { label: 'Create', pending: 'Creating…' }}
+      title={title ?? create?.title ?? save?.title}
+      accept={accept ?? (save ? { label: 'Save', pending: 'Saving…' } : create && { label: 'Create', pending: 'Creating…' })}
       noAccount={save ? `Connect your ${name} account first. It’s saved there.` : create && `Connect your ${name} account first. It’s created there.`}
-      resource={resource}
+      resource={resource ?? kind?.title}
       reason={reason}
+      notice={notice}
+      unavailable={unavailable ? 'This connection type is no longer available.' : undefined}
       onBack={onBack}
       accounts={accounts?.map((account) => ({
         id: account.id,
@@ -378,7 +427,7 @@ export const ConnectResource = ({
       // The rest of what the form could offer, as the old app asks for it beside the form.
       onGrantMore={!needsGrant && usable && ungranted.length > 0 ? grant : undefined}
       fields={save?.fields}
-      configurator={formless ? undefined : pattern === undefined ? (
+      configurator={formless ? undefined : resolvedPattern === undefined ? (
         <p className="text-base/5 text-kumo-subtle">The agent didn’t say what kind of resource it wants. Ask it again.</p>
       ) : shown && 'problem' in shown ? (
         <p role="alert" className="text-base/5 text-kumo-danger">{shown.problem}</p>
@@ -388,7 +437,7 @@ export const ConnectResource = ({
           key={accountId}
           frame={shown?.frame}
           opening={<p role="status" className="appears-late text-base text-kumo-subtle">Opening {name}’s form…</p>}
-          initialResource={resourceUrl ? { resourceUrl, resourceUrlPattern: pattern } : undefined}
+          initialResource={resourceUrl ? { resourceUrl, resourceUrlPattern: resolvedPattern } : undefined}
           acceptedResourceUrlPatterns={accepted}
           ensureResources={async (urlPatterns) => {
             if (connection?.blocked() || !shown) return false

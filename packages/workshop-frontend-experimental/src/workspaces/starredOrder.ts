@@ -1,28 +1,27 @@
-import { MAX_STARRED_WORKSPACES } from '@/prefs/preferenceFields'
+import { withStar, withStarOrder } from '@/library/libraryStars'
+import { MAX_WORKSPACE_STARS } from '@/prefs/preferenceFields'
 import type { UserPreferences } from '@/prefs/UserPreferences'
 
 /**
- * The starred workspaces in the order the user put them in (`order`, their ids, as the preferences'
- * `starredWorkspaces` keep it). One the order does not have was starred since, so it comes first, as
- * the latest starred does, in the order it was given. Ids the order has that are not starred, or no
- * longer listed, are passed over.
+ * Those of `listed` that are in `order` (ids, as the preferences' `workspaceStars` or `pinOrder`
+ * keep them), in its order, after those it does not have, in the order they were given: those were
+ * starred or pinned since, so they come first, as the latest does. Ids the order has that are not
+ * listed are passed over.
  */
-export const orderStarred = <T extends { id: string }>(starred: T[], order: readonly string[]): T[] => {
+export const orderStarred = <T extends { id: string }>(listed: T[], order: readonly string[]): T[] => {
   const place = new Map(order.map((id, index) => [id, index]))
-  const unplaced = starred.filter(({ id }) => !place.has(id))
-  const placed = starred.filter(({ id }) => place.has(id)).toSorted((a, b) => place.get(a.id)! - place.get(b.id)!)
+  const unplaced = listed.filter(({ id }) => !place.has(id))
+  const placed = listed.filter(({ id }) => place.has(id)).toSorted((a, b) => place.get(a.id)! - place.get(b.id)!)
   return [...unplaced, ...placed]
 }
 
-/** Keeps `order` (every starred workspace's id) as the order of the user's starred workspaces. */
-export const keepStarredOrder = (preferences: UserPreferences, order: string[]) =>
-  preferences.change(() => ({ starredWorkspaces: order.slice(0, MAX_STARRED_WORKSPACES) }))
+const keepStars = (preferences: UserPreferences, stars: (current: string[]) => string[]) =>
+  preferences.change((current) => ({ workspaceStars: stars(current.workspaceStars).slice(0, MAX_WORKSPACE_STARS) }))
 
-/**
- * Takes a workspace out of the order the starred are kept in, as it is starred, so that it comes
- * first as the latest starred does, rather than back in the place it had when last starred.
- */
-export const leaveStarredOrder = (preferences: UserPreferences, id: string) => {
-  if (!preferences.getSnapshot().starredWorkspaces.includes(id)) return
-  preferences.change(({ starredWorkspaces }) => ({ starredWorkspaces: starredWorkspaces.filter((other) => other !== id) }))
-}
+/** Stars a workspace on the Workspaces page, first, as the latest starred is, or unstars it. */
+export const setWorkspaceStarred = (preferences: UserPreferences, id: string, starred: boolean) =>
+  keepStars(preferences, (stars) => withStar(stars, id, starred))
+
+/** Puts the starred workspaces listed (`order`, their ids) in that order, any others after them. */
+export const keepStarredOrder = (preferences: UserPreferences, order: string[]) =>
+  keepStars(preferences, (stars) => withStarOrder(stars, order))

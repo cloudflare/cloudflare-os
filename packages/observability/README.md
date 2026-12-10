@@ -160,3 +160,108 @@ WHERE blob1 = 'subservice/v1' AND blob8 = 'gatekeeper.google.api'
 GROUP BY service, operation
 ORDER BY requests DESC
 ```
+
+## Sharing
+
+A third family, `sharing/v1`, records how collaborators fare opening what is shared with them.
+The Workshop backend writes it through `recordSharing()` whenever `METRICS` is bound, as it does
+activity. A point holds closed words, counts and the actor, owner and workspace ids, never a
+title, URL, account or error message; a value outside its list, or a vendor or resource type that
+is not a word, is written as `invalid`. Each point is written once, to its actor, under the index
+`sharing|<eventType>|usr_<actor>`. An open's points are written when it ends, its `open` point
+first and then at most 32 `connection.failed` points, those that refused it first, so they stay
+within Analytics Engine's 250 points per invocation.
+
+| Event type | One point for |
+|---|---|
+| `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused, or check refused by `isViewOnly()`. Only attempts on a workspace that exists count. Nothing is written for an id that is not a workspace id of this deployment, or for a workspace never set up, deleted or being deleted: its workspace opens are refused as `WORKSPACE_NOT_FOUND`, and gadget opens on sessions opened before its deletion began are not recorded either. (Points written by earlier versions of the Workshop may still hold the retired reason `not_found` for such attempts, owners reopening their deleted workspaces among them; the current version never writes it) |
+| `connection.failed` | each connection that failed a verification pass of an open, once, with the cause of its latest failure. A pass counts only if what it verified, and the account choices it verified with, were still current when it ended; one overtaken by a change is run again and its results dropped |
+
+| Column | Slot | Holds |
+|---|---|---|
+| `discriminator` | `blob1` | `sharing/v1` |
+| `eventType` | `blob2` | the event type |
+| `scope` | `blob3` | `actor` |
+| `actorId` | `blob4` | the collaborator |
+| `ownerId`, `workspaceId` | `blob5`, `blob6` | the workspace and its owner |
+| `outcome` | `blob7` | `open`: `admitted` or `refused`; empty otherwise |
+| `grant` | `blob8` | what an open was for: `workspace` (a "build" collaborator, or anyone refused before their access was known), `shell` (a "use" collaborator's workspace, which verifies nothing), `gadget`, or `snapshot` |
+| `source` | `blob9` | a workspace open's `share_key` or `direct` |
+| `stage` | `blob10` | how far an open got: `lookup`, `redeem`, `access` or `verify` |
+| `reason` | `blob11` | why an open was refused, below |
+| `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections; empty when the id asked for is not a workpiece id |
+| `vendorId` | `blob13` | the connection's vendor |
+| `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a connection created before resource types had stable ids |
+| `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
+| `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope). One still failing when an open ended in `error` is stale and not written |
+| `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
+| `present` | `double2` | 0 |
+| `connectionsInScope` | `double3` | the connections the open verified the collaborator against, not ambient ones |
+
+An open stopped before `verify` has 0 in `connectionsInScope`, so read it from points whose
+`stage` is `verify`. There, 0 means no connections other than ambient ones, not nothing to
+verify: an open whose only connections are ambient still verifies them, and can be refused over
+them. The reasons, by the stage they stop an open at:
+
+| Stage | Reason | Why |
+|---|---|---|
+| `redeem` | `share_links_disabled` | the workspace takes only collaborators its owner adds |
+| `access` | `key_unknown`, `link_revoked`, `grant_gone` | the share key opened with matches no link, its link is revoked, or none of the gadgets its link grants can still be shared; and the opener has no other access. Revoking a link keeps its original key but deletes the copies made of it, so a revoked copy counts as `key_unknown`: `link_revoked` is not every opening of a revoked link |
+| `access` | `access_denied` | the opener has no access, and no share key explains why. A redeemed link grants nothing once its creator no longer has "build" access, and an opener with no other access is then counted here, with `source` `share_key` |
+| `access` | `no_gadget_access`, `view_only` | a gadget's open, or a "use" collaborator's check of whether they may only view it (`isViewOnly()`, which clients ask before opening), that the opener's access does not include; or a live open of a gadget it includes only as a snapshot |
+| `access` | `snapshots_disabled` | a snapshot's open while the deployment forbids snapshots |
+| `verify` | `not_asked`, `cancelled`, `disconnected` | the open could not ask the collaborator to choose accounts or the client chose not to (including the user leaving), the user declined, or the connection was lost while asking |
+| `verify` | `verify_failed` | connections still failed after the open asked again, or could not ask |
+| any | `error` | anything else, such as a client answering for the wrong connections or what had to be verified changing while it was |
+
+Shared opens a day by how far they got and why they were refused, by grant:
+
+```sql
+SELECT
+  blob8 AS grant, blob10 AS stage, blob7 AS outcome, blob11 AS reason,
+  SUM(_sample_interval) AS opens
+FROM gadgets_metrics_v1
+WHERE blob1 = 'sharing/v1' AND blob2 = 'open' AND timestamp > NOW() - INTERVAL '1' DAY
+GROUP BY grant, stage, outcome, reason
+```
+
+The share of verified opens admitted, by how many connections other than ambient ones they had to
+verify:
+
+```sql
+SELECT
+  blob8 AS grant, double3 AS non_ambient_connections,
+  SUM(IF(blob7 = 'admitted', _sample_interval, 0)) / SUM(_sample_interval) AS admitted_rate
+FROM gadgets_metrics_v1
+WHERE blob1 = 'sharing/v1' AND blob2 = 'open' AND blob10 = 'verify'
+  AND timestamp > NOW() - INTERVAL '7' DAY
+GROUP BY grant, non_ambient_connections
+ORDER BY grant, non_ambient_connections
+```
+
+The connections that refused opens, by vendor and resource type:
+
+```sql
+SELECT
+  blob13 AS vendor, blob14 AS resource_type, blob15 AS cause, SUM(_sample_interval) AS refusals
+FROM gadgets_metrics_v1
+WHERE blob1 = 'sharing/v1' AND blob2 = 'connection.failed' AND blob16 = 'refused'
+  AND timestamp > NOW() - INTERVAL '7' DAY
+GROUP BY vendor, resource_type, cause
+ORDER BY refusals DESC
+```
+
+Of the `connection.failed` points written, the share marked `repaired`, by vendor, resource type
+and cause. This is a share of points written, not of every failure: an open with more than 32
+failed connections writes those that refused it first, and drops the rest, so a capped open counts
+none of its repairs past the cap. `_sample_interval` corrects for Analytics Engine's sampling only.
+
+```sql
+SELECT
+  blob13 AS vendor, blob14 AS resource_type, blob15 AS cause,
+  SUM(IF(blob16 = 'repaired', _sample_interval, 0)) / SUM(_sample_interval) AS repaired_rate
+FROM gadgets_metrics_v1
+WHERE blob1 = 'sharing/v1' AND blob2 = 'connection.failed'
+  AND timestamp > NOW() - INTERVAL '7' DAY
+GROUP BY vendor, resource_type, cause
+```

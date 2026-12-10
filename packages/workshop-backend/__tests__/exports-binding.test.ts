@@ -45,7 +45,8 @@ async function withImpl(fn: (impl: Impl) => Promise<void>): Promise<void> {
         { id: CHAT_ID, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
     // Never instantiated: these tests only route to and describe the gatekeeper.
     const unusedClass = {} as unknown as GatekeeperRecord["class"];
-    impl.storage.gatekeepers.put({ id: 5, resourceTitle: "DB", class: unusedClass });
+    impl.storage.gatekeepers.put({ id: 5, resourceTitle: "DB", class: unusedClass,
+      creationSpec: { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" } });
     impl.storage.gadgets.put({
       type: "gadget", id: 100, title: "App", created: new Date(0), bindingName: "APP",
       bindings: { DB: { target: 5 } },

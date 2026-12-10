@@ -1,7 +1,8 @@
 import { documentLength, type BillowDocument, type ItemDefinition, type ItemNode, type ModelRange } from '@/billow'
-import type { FormatIconName } from '@/components/FormatIcon'
+import { isFormatIconName, type FormatIconName } from '@/components/FormatIcon'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
+import { withDictated } from './dictation'
 import { linksIn } from './draftLinks'
 
 /**
@@ -14,15 +15,40 @@ export type DraftFormat = { noun: string; icon: FormatIconName; template?: true;
 export type DraftLink = { url: string }
 
 /**
+ * What someone is looking at, as it is said to people: a gadget, by its title, and where its page
+ * said one, the spot in it, by its label, with what is there as the agent is told.
+ */
+export type FocusName = { title: string; spot?: { label: string; context?: string } }
+
+/**
+ * What the viewer is looking at beside a draft, which its message can say, so that "this" means
+ * something: a gadget and, where its page said one, the spot in it. Whoever has the composer
+ * offers it (`Composer`'s `viewing`), and what the draft's pill holds is what is sent.
+ */
+export type DraftFocus = {
+  /** Tells one offer of it from the next: the draft is given a pill for each once, and one taken off stays off until another. */
+  offer: number
+  gadgetId: number
+  /** The gadget's title. */
+  title: string
+  /** Where in it: what names the spot to the gadget, what names it to people, and what is there, as the agent is told. */
+  spot?: { anchor: string; label: string; context?: string }
+}
+
+/** What a focus is called: "Budget", or "Budget › Q3 › cell B7" where its gadget's page said a spot. */
+export const focusLabel = ({ title, spot }: FocusName) => (spot ? `${title} › ${spot.label}` : title)
+
+/**
  * What a draft holds besides its words, each a pill at its start, ahead of them, that is deleted
  * as one character is: the skill or command it goes with, the format or template it starts with,
- * and the connections it gives the chat. And among its words, the links written in it, each a
- * pill where it was written, which is one of its words.
+ * the connections it gives the chat, and what the viewer is looking at beside it. And among its
+ * words, the links written in it, each a pill where it was written, which is one of its words.
  */
 export type DraftRegistry = {
   command: ItemDefinition<ComposerCommand, { key: string }>
   format: ItemDefinition<DraftFormat, null>
   connection: ItemDefinition<ComposerConnection, { key: string }>
+  focus: ItemDefinition<DraftFocus, null>
   link: ItemDefinition<DraftLink, DraftLink>
 }
 
@@ -69,12 +95,20 @@ export const draftFormat = (draft: DraftDocument) => draftPills(draft).find((pil
 export const draftConnections = (draft: DraftDocument): ComposerConnection[] =>
   draftPills(draft).flatMap((pill) => (pill.itemType === 'connection' ? [pill.data] : []))
 
+/** What the viewer is looking at beside the draft, where its message is to say so. */
+export const draftFocus = (draft: DraftDocument) => draftPills(draft).find((pill) => pill.itemType === 'focus')
+
+/** Whether two focuses say the same thing, to the message and on their pill. */
+export const sameFocus = (a: DraftFocus, b: DraftFocus) =>
+  a.offer === b.offer && a.gadgetId === b.gadgetId && a.title === b.title &&
+  a.spot?.anchor === b.spot?.anchor && a.spot?.label === b.spot?.label && a.spot?.context === b.spot?.context
+
 /**
  * Whether a draft may be as it is: its pills all at its start, ahead of its words, as a message
  * is sent with what it holds named apart from what it says, not where it was written; and among
- * them one skill or command at most, one format at most, and each connection once. What would
- * make it otherwise, such as words typed ahead of a pill or a pill pasted among the words, is
- * not taken.
+ * them one skill or command at most, one format at most, one focus at most, and each connection
+ * once. What would make it otherwise, such as words typed ahead of a pill or a pill pasted among
+ * the words, is not taken.
  */
 export const draftAllowed = (draft: DraftDocument) => {
   const pills = draftPills(draft)
@@ -82,6 +116,7 @@ export const draftAllowed = (draft: DraftDocument) => {
   return draft.slice(0, pills.length).every(isPill) &&
     pills.filter((pill) => pill.itemType === 'command').length <= 1 &&
     pills.filter((pill) => pill.itemType === 'format').length <= 1 &&
+    pills.filter((pill) => pill.itemType === 'focus').length <= 1 &&
     new Set(keys).size === keys.length
 }
 
@@ -99,8 +134,11 @@ const textOf = (draft: DraftDocument) => draft.map((node, index) => {
   return after && linksIn(url + after)[0] !== url ? `${url} ` : url
 }).join('')
 
-/** Whether there is anything in the draft at all, a pill or a word. */
-export const draftIsEmpty = (draft: DraftDocument) => draftPills(draft).length === 0 && draftWords(draft) === ''
+/**
+ * Whether there is nothing in the draft that was put there, a pill or a word. What the viewer is
+ * looking at beside it is offered to it, not put in it: a draft with that alone is still empty.
+ */
+export const draftIsEmpty = (draft: DraftDocument) => draftPills(draft).every((pill) => pill.itemType === 'focus') && draftWords(draft) === ''
 
 /**
  * A change to a draft that was not typed in it: what the draft then is, and where a place in it
@@ -241,6 +279,83 @@ export const draftOf = (
   ], text)
 
 /**
+ * What is kept of a draft between visits, as JSON: its words, with the links among them where
+ * they were written, and those of its pills that say all there is to them, which are the skill or
+ * command it goes with and the format it starts with. A connection is not kept: it was made for
+ * the page that had the draft, which is the only one that knows what it stands for. Nor is what
+ * the viewer was looking at: that is of the gadget beside the draft as it was then, and the page
+ * that shows the gadget again, where it was left, offers it afresh.
+ */
+export type KeptDraft = (string | KeptPill)[]
+type KeptPill = { type: 'command'; data: ComposerCommand } | { type: 'format'; data: DraftFormat } | { type: 'link'; data: DraftLink }
+
+const keptPillOf = (pill: DraftPill): KeptPill | undefined => {
+  switch (pill.itemType) {
+    case 'command': return { type: 'command', data: pill.data }
+    case 'format': return { type: 'format', data: pill.data }
+    case 'link': return { type: 'link', data: pill.data }
+    case 'connection': return undefined
+    case 'focus': return undefined
+  }
+}
+
+/** What to keep of a draft, or nothing for one with nothing in it that is kept. */
+export const keptDraftOf = (draft: DraftDocument): KeptDraft | undefined => {
+  const kept = draft.flatMap((node): KeptDraft => {
+    const pill = typeof node === 'string' ? node : keptPillOf(node)
+    return pill === undefined ? [] : [pill]
+  })
+  return kept.some((node) => typeof node !== 'string' || node.trim() !== '') ? kept : undefined
+}
+
+const isText = (value: unknown): value is string => typeof value === 'string'
+const textOrNone = (value: unknown): value is string | undefined => value === undefined || isText(value)
+
+// A pill as it was kept, read as anything: nothing, for what is not one a draft can hold.
+const readKeptPill = (value: unknown): KeptPill | undefined => {
+  const { type, data } = (value ?? {}) as { type?: unknown; data?: Record<string, unknown> | null }
+  if (typeof data !== 'object' || data === null) return undefined
+  if (type === 'command') {
+    const { key, name, title, description, kind, source } = data
+    if (!isText(key) || !isText(name) || !isText(title) || !isText(description) || (kind !== 'skill' && kind !== 'builtin') || !textOrNone(source)) return undefined
+    return { type, data: { key, name, title, description, kind, ...(source !== undefined && { source }) } }
+  }
+  if (type === 'format') {
+    const { noun, icon, template, description } = data
+    if (!isText(noun) || noun === '' || !isFormatIconName(icon) || (template !== undefined && template !== true) || !textOrNone(description)) return undefined
+    return { type, data: { noun, icon, ...(template && { template }), ...(description !== undefined && { description }) } }
+  }
+  // A link as one can be written in a draft, which is what its pill is given back from the clipboard as too.
+  if (type === 'link' && isText(data.url) && data.url.startsWith('https://')) return { type, data: { url: data.url } }
+  return undefined
+}
+
+/**
+ * The draft that was kept as `kept` (`keptDraftOf`), read as anything, since anything may be
+ * there: what of it a draft can hold, the format it starts with and the skill or command it goes
+ * with first, one of each, then its words with their links. Starting with `format` instead, where
+ * whoever has the composer says what it starts with. Undefined where nothing of a draft is there.
+ * `id` names each pill, as the draft's editor would.
+ */
+export const draftFromKept = (kept: unknown, id: () => string, format?: DraftFormat): DraftDocument | undefined => {
+  if (!Array.isArray(kept)) return undefined
+  const nodes = kept.flatMap((node: unknown): KeptDraft => {
+    const read = isText(node) ? node : readKeptPill(node)
+    return read === undefined ? [] : [read]
+  })
+  const pills = nodes.filter((node): node is KeptPill => !isText(node))
+  const command = pills.flatMap((pill) => (pill.type === 'command' ? [pill.data] : []))[0]
+  const starts = format ?? pills.flatMap((pill) => (pill.type === 'format' ? [pill.data] : []))[0]
+  const start = draftOf({ command, format: starts }, id)
+  const words = nodes.flatMap((node): DraftDocument => {
+    if (isText(node)) return node ? [node] : []
+    return node.type === 'link' ? [{ type: 'item', id: id(), itemType: 'link', data: node.data }] : []
+  })
+  const draft: DraftDocument = [...start, ...words]
+  return draftIsEmpty(draft) ? undefined : draft
+}
+
+/**
  * The draft's words and how far into them a place in the draft is: what a link being typed is
  * read from.
  */
@@ -259,9 +374,23 @@ export const appendedText = (draft: DraftDocument, text: string): { range: Model
   return { range: { anchor: end - (words.length - words.trimEnd().length), focus: end }, replacement: [`\n\n${text}`] }
 }
 
+/**
+ * What adding dictated words (`said`) to the end of the draft changes: they follow what is
+ * written, a space apart unless it ends in one, so that the draft reads on.
+ */
+export const dictatedText = (draft: DraftDocument, said: string): { range: ModelRange; replacement: DraftDocument } => {
+  const end = documentLength(draft)
+  const words = wordsOf(draft)
+  return { range: { anchor: end, focus: end }, replacement: [withDictated(words, said).slice(words.length)] }
+}
+
 /** How one pill reads where only text can be had: on the clipboard, and to a screen reader. */
-export const pillText = (pill: NewDraftPill) =>
-  pill.itemType === 'command' ? `/${pill.data.name}` : pill.itemType === 'format' ? pill.data.noun : pill.itemType === 'link' ? pill.data.url : pill.data.title
+export const pillText = (pill: NewDraftPill) => {
+  if (pill.itemType === 'command') return `/${pill.data.name}`
+  if (pill.itemType === 'format') return pill.data.noun
+  if (pill.itemType === 'link') return pill.data.url
+  return pill.itemType === 'focus' ? focusLabel(pill.data) : pill.data.title
+}
 
 /** The site a link is on, which its pill is called by: its host, without a leading `www.`. */
 export const linkSite = (url: string) => {
@@ -277,5 +406,6 @@ export const pillLabel = (pill: NewDraftPill) => {
   if (pill.itemType === 'command') return `${pill.data.kind === 'skill' ? 'Skill' : 'Command'}: ${pill.data.title}`
   if (pill.itemType === 'format') return pill.data.template ? `Start with the ${pill.data.noun} template` : `Start with ${pill.data.noun}`
   if (pill.itemType === 'link') return `Link: ${pill.data.url}`
+  if (pill.itemType === 'focus') return `Viewing: ${focusLabel(pill.data)}`
   return `Connection: ${pill.data.title}`
 }

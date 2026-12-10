@@ -5,7 +5,7 @@ import { Button, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useApi } from '@/rpc/ApiContext'
 import { AdminAccessSettings } from './admin/AdminAccessSettings'
-import { AdminAuditSettings } from './admin/AdminAuditSettings'
+import { AdminAuditSettings, type AdminAuditSettingsProps } from './admin/AdminAuditSettings'
 import { AdminProvider } from './admin/AdminContext'
 import { AdminFormatSettings } from './admin/AdminFormatSettings'
 import { AdminGeneralSettings } from './admin/AdminGeneralSettings'
@@ -32,6 +32,8 @@ export type SettingsPaneProps = {
   onSectionChange: (section: SettingsSection | undefined) => void
   /** A part's address, so that it can be opened in another tab. */
   sectionHref?: (section: SettingsSection) => string
+  /** What the admin's audit log is narrowed to, which the address holds beside its part, and the way to narrow it. */
+  audit: AdminAuditSettingsProps
 }
 
 /**
@@ -41,7 +43,7 @@ export type SettingsPaneProps = {
  * for one thing at a time: the list of the parts is the page, and a part is gone into from it,
  * with the way back at the start of its header.
  */
-export const SettingsPane = ({ section, onSectionChange, sectionHref }: SettingsPaneProps) => {
+export const SettingsPane = ({ section, onSectionChange, sectionHref, audit }: SettingsPaneProps) => {
   const { user } = useApi()
   const avatarUrl = useOwnAvatar()
   const narrow = useNarrowScreen()
@@ -64,7 +66,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref }: Settings
     'admin-formats': <AdminFormatSettings />,
     'admin-models': <AdminModelSettings />,
     'admin-access': <AdminAccessSettings />,
-    'admin-audit': <AdminAuditSettings />,
+    'admin-audit': <AdminAuditSettings {...audit} />,
     'admin-updates': <AdminUpdateSettings />,
   }
 

@@ -19,9 +19,10 @@ export const AUDIT_KINDS: readonly AdminAuditKind[] = ['workspace', 'user', 'wri
 export const AUDIT_EXPOSURES: readonly AdminAccessExposure[] = ['content', 'metadata']
 
 /**
- * What the audit log is narrowed to, each passed to `AdminApi.listAdminAudit()` as it is. Kept for
- * the visit to the part: the settings' address names only the part. Ported from main's Audit tab,
- * which kept them in its address.
+ * What the audit log is narrowed to, each passed to `AdminApi.listAdminAudit()` as it is. Kept in
+ * the settings' address beside the part (`?section=admin-audit&kind=grant`), under the names
+ * main's Audit tab has them by in its own, so that a narrowed log can be linked, lasts a reload,
+ * and a link to main's arrives narrowed the same way (`auditFilterOf`).
  */
 export type AuditFilter = {
   /** Only this admin's records, by canonical user id. */
@@ -67,6 +68,37 @@ export const AUDIT_METHOD_GROUPS: { label: string; methods: readonly AuditMethod
   { label: 'Content grants', methods: ADMIN_GRANT_METHODS.toSorted() },
   { label: 'Settings changes', methods: ADMIN_SETTING_METHODS.toSorted() },
 ]
+
+const isAuditMethod = (value: unknown): value is AuditMethod =>
+  AUDIT_METHOD_GROUPS.some(({ methods }) => (methods as readonly unknown[]).includes(value))
+
+const isAuditKind = (value: unknown): value is AdminAuditKind => (AUDIT_KINDS as readonly unknown[]).includes(value)
+
+const isAuditExposure = (value: unknown): value is AdminAccessExposure => (AUDIT_EXPOSURES as readonly unknown[]).includes(value)
+
+// A name or an id as an address has it. The router reads one that looks like a number or a
+// boolean as that, which is still the name it was written as.
+const text = (value: unknown) =>
+  typeof value === 'number' || typeof value === 'boolean' ? String(value) : typeof value === 'string' && value !== '' ? value : undefined
+
+/**
+ * The filters an address's search names, leaving out any that is malformed, so that an address
+ * someone wrote or kept narrows the log by what it can and nothing else.
+ */
+export const auditFilterOf = (search: Record<string, unknown>): AuditFilter => {
+  const filter: AuditFilter = {}
+  const admin = text(search.admin)
+  if (admin !== undefined) filter.admin = admin
+  if (isAuditMethod(search.method)) filter.method = search.method
+  if (isAuditKind(search.kind)) filter.kind = search.kind
+  const workspace = text(search.workspace)
+  if (workspace !== undefined) filter.workspace = workspace
+  const owner = text(search.owner)
+  if (owner !== undefined) filter.owner = owner
+  if (isAuditExposure(search.exposed)) filter.exposed = search.exposed
+  if (search.pending === true) filter.pending = true
+  return filter
+}
 
 /** Whether anything is narrowed. */
 export const isFiltered = (filter: AuditFilter) => Object.values(filter).some((value) => value !== undefined)

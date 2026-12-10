@@ -1,11 +1,14 @@
 import { useRef, useState } from 'react'
-import { AddConnectionDialog, type ConnectionChoice } from '@/blocks/AddConnectionDialog'
+import { AddConnectionDialog, type ConnectionChoice, type ExistingConnection } from '@/blocks/AddConnectionDialog'
+import { AdminConnectionDialog } from '@/blocks/AdminConnectionDialog'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import { composerOffers } from '@/chat/composerOffers'
 import { ChatModelDialog } from '@/blocks/ChatModelDialog'
-import { SetUpAgentDialog } from '@/blocks/SetUpAgentDialog'
+import { SetUpAgentDialog, type AgentAccessChoice } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog, type SetUpConnectionAccount } from '@/blocks/SetUpConnectionDialog'
+import { accessNameProblem } from '@/connections/agentAccess'
+import { ADMIN_CHOICE, AGENT_SERVICE } from '@/connections/connectionChoices'
 import { Button, Dialog } from '@gadgets/ui'
 import { Section } from './Section'
 
@@ -38,10 +41,29 @@ const FakeForm = ({ onReady }: { onReady: (ready: boolean) => void }) => (
 
 const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 700))
 
+// What an agent made for a gadget can be given: the gadget and what it is bound to, given unless
+// switched off, then the rest of what the workspace has, left out unless switched on.
+const ACCESS: AgentAccessChoice[] = [
+  { id: 7, title: 'Tip jar', detail: 'This app', kind: 'app', name: 'GADGET', given: true },
+  { id: 3, title: 'cloudflare/gadgets', detail: 'GitHub', service: GITHUB, name: 'GITHUB', given: true },
+  { id: 5, title: 'Claude Haiku', detail: 'AI model', kind: 'model', name: 'LLM', given: true },
+  { id: 9, title: 'Team calendar', detail: 'Google', service: { name: 'Google' }, name: 'GOOGLE' },
+  { id: 10, title: 'Deployment admin', detail: 'This deployment’s admin settings, read-only', kind: 'admin', name: 'ADMIN' },
+  { id: 11, title: 'Inbox', detail: 'Agent · thinks with Claude Sonnet', kind: 'agent', name: 'AGENT' },
+]
+
+// The ways an agent is set up: asked for by a chat's agent, or added by the user, with what it can use.
+type AgentCase = 'asked' | 'access' | 'names' | 'reading'
+
 /** Setting up what an agent asked to be connected to, or to have created, and an agent it asked for. */
 export const SetUpConnectionPreview = () => {
   const [open, setOpen] = useState<Case>()
   const [agentOpen, setAgentOpen] = useState(false)
+  const [agentCase, setAgentCase] = useState<AgentCase>('asked')
+  const openAgent = (shown: AgentCase) => {
+    setAgentCase(shown)
+    setAgentOpen(true)
+  }
   // Which model the agent asked for: one of a kind the user has, a decision model, of which they
   // have none, or one whose kind could not be read.
   const [modelAsked, setModelAsked] = useState<'language' | 'decision' | 'unread'>()
@@ -51,13 +73,16 @@ export const SetUpConnectionPreview = () => {
   const shown = open ?? 'ready'
 
   return (
-    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model, and a model it asked for is one of the user's of the kind its gadget calls)">
+    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model, and a model it asked for is one of the user's of the kind its gadget calls. An agent is also given what its runs can use, each with a switch: made for an app, the app and what it is connected to are on to start with, and the rest of what the workspace has is off; in developer mode each has the name its runs’ code knows it by, renamed in place, and refused with why where two share one; and it says so while what it can use is read)">
       <Button onClick={() => setOpen('none')}>No account yet</Button>
       <Button onClick={() => setOpen('expired')}>Sign-in expired</Button>
       <Button onClick={() => setOpen('grant')}>Needs access</Button>
       <Button onClick={() => { setReady(false); setOpen('ready') }}>Choose which</Button>
       <Button onClick={() => setOpen('create')}>Create a document</Button>
-      <Button onClick={() => setAgentOpen(true)}>Set up an agent</Button>
+      <Button onClick={() => openAgent('asked')}>Set up an agent</Button>
+      <Button onClick={() => openAgent('access')}>Set up an agent, with what it can use</Button>
+      <Button onClick={() => openAgent('names')}>…in developer mode</Button>
+      <Button onClick={() => openAgent('reading')}>…while that is read</Button>
       <Button onClick={() => setModelAsked('language')}>Add a model</Button>
       <Button onClick={() => setModelAsked('decision')}>Add a decision model, with none</Button>
       <Button onClick={() => setModelAsked('unread')}>Add a model, unreadable</Button>
@@ -81,10 +106,11 @@ export const SetUpConnectionPreview = () => {
       <SetUpAgentDialog
         open={agentOpen}
         onOpenChange={setAgentOpen}
-        reason="I need an agent that writes a short joke each time the gadget’s button is pressed."
+        reason={agentCase === 'asked' ? 'I need an agent that writes a short joke each time the gadget’s button is pressed.' : undefined}
         models={MODELS}
         initialModel="sonnet"
-        onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}.`))}
+        access={agentCase === 'asked' ? undefined : { choices: agentCase === 'reading' ? undefined : ACCESS, nameProblem: accessNameProblem, showsNames: agentCase === 'names' }}
+        onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}, ${setup.access.length > 0 ? `given ${setup.access.map(({ name }) => `env.${name}`).join(', ')}` : 'given nothing'}.`))}
       />
       <ChatModelDialog
         open={modelAsked !== undefined}
@@ -101,6 +127,14 @@ export const SetUpConnectionPreview = () => {
     </Section>
   )
 }
+
+// What the workspace of an app already has, which the app is given as it is: the last is refused.
+const EXISTING: ExistingConnection[] = [
+  { key: '3', service: { name: 'GitHub', logoUrl: GITHUB.logoUrl }, title: 'cloudflare/gadgets', description: 'GitHub' },
+  { key: '9', service: { name: 'Google' }, title: 'Team calendar', description: 'Google' },
+  { key: '11', service: AGENT_SERVICE, title: 'Inbox', description: 'Agent · thinks with Claude Sonnet' },
+  { key: 'refused', service: { name: 'Notion' }, title: 'Roadmap', description: 'Notion' },
+]
 
 const CHOICES: ConnectionChoice[] = [
   { key: 'repo', service: { name: 'GitHub', logoUrl: GITHUB.logoUrl }, title: 'Repository', description: 'Code, issues and pull requests', connected: true },
@@ -141,6 +175,9 @@ export const AddConnectionPreview = () => {
   const [chosen, setChosen] = useState<ConnectionChoice>()
   const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(false)
+  // Added to an app from its settings, rather than to the draft: what its workspace has comes
+  // first, and a deployment admin is offered the admin connection.
+  const [forApp, setForApp] = useState(false)
   const [said, setSaid] = useState('Open + and choose a service, or paste or type a Google Doc’s, GitHub’s or Notion’s link.')
   // The services as the + menu offers them, each opening the dialog at its kinds, or at the form of its one.
   const [within, setWithin] = useState<string>()
@@ -197,9 +234,10 @@ export const AddConnectionPreview = () => {
   }
 
   return (
-    <Section title="AddConnectionDialog, then SetUpConnectionDialog with Back, and ComposerConnectionLines (the + menu’s services, found by typing, yours first, each opening at which of its kinds, or at the form of its one, with Back to the list, which the button opens at with every service’s, the one dialog going from page to page, its surface taking each one’s size; then it is a pill at the start of the draft, to go with the message, and is refused beside a skill; a link pasted, or typed and ended with a space, is a line over the draft while it waits on something: a Google Doc’s connects by itself, connecting, then a pill at the start of the draft, the link gone from the words, or says why not, with “missing” in it, offering the form; GitHub’s waits for Connect; Notion’s for which account; taking a line off leaves the link as it was written)">
-      <Button onClick={() => { setLoading(false); close(true) }}>Add a connection</Button>
-      <Button onClick={() => { setLoading(true); close(true) }}>While services are read</Button>
+    <Section title="AddConnectionDialog, then SetUpConnectionDialog with Back, AdminConnectionDialog, and ComposerConnectionLines (the + menu’s services, found by typing, yours first, each opening at which of its kinds, or at the form of its one, with Back to the list, which the button opens at with every service’s, the one dialog going from page to page, its surface taking each one’s size; then it is a pill at the start of the draft, to go with the message, and is refused beside a skill; added to an app from its settings, what its workspace already has is listed first, each given as it is at once, saying so while it is and why where it could not be, as Roadmap; a deployment admin is offered Deployment admin, whose page says what it lets be read and who can open the workspace while it has it; a link pasted, or typed and ended with a space, is a line over the draft while it waits on something: a Google Doc’s connects by itself, connecting, then a pill at the start of the draft, the link gone from the words, or says why not, with “missing” in it, offering the form; GitHub’s waits for Connect; Notion’s for which account; taking a line off leaves the link as it was written)">
+      <Button onClick={() => { setLoading(false); setForApp(false); close(true) }}>Add a connection</Button>
+      <Button onClick={() => { setLoading(true); setForApp(false); close(true) }}>While services are read</Button>
+      <Button onClick={() => { setLoading(false); setForApp(true); close(true) }}>Add to an app, as a deployment admin</Button>
       <div className="w-full">
         <Composer
           ref={composer}
@@ -213,9 +251,35 @@ export const AddConnectionPreview = () => {
         />
       </div>
       <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
-      <Dialog open={choosing} onOpenChange={close} wide={chosen !== undefined} page={chosen ? { key: chosen.key, depth: 1 } : { key: '', depth: 0 }}>
+      <Dialog open={choosing} onOpenChange={close} wide={chosen !== undefined && chosen.key !== ADMIN_CHOICE.key} page={chosen ? { key: chosen.key, depth: 1 } : { key: '', depth: 0 }}>
         {!chosen ? (
-          <AddConnectionDialog open={choosing} onOpenChange={close} to="this chat" service={within} choices={loading ? undefined : CHOICES.filter(({ service }) => within === undefined || service.name === within)} onChoose={setChosen} />
+          <AddConnectionDialog
+            open={choosing}
+            onOpenChange={close}
+            to={forApp ? '“Tip jar”' : 'this chat'}
+            service={within}
+            choices={loading ? undefined : [...(forApp ? [ADMIN_CHOICE] : []), ...CHOICES.filter(({ service }) => within === undefined || service.name === within)]}
+            onChoose={setChosen}
+            existing={forApp ? {
+              connections: EXISTING,
+              onUse: async ({ key, title }) => {
+                await later(true)
+                if (key === 'refused') throw new Error('This connection is no longer available.')
+                setSaid(`Gave ${title} to “Tip jar” as it is.`)
+                close(false)
+              },
+            } : undefined}
+          />
+        ) : chosen.key === ADMIN_CHOICE.key ? (
+          <AdminConnectionDialog
+            open={choosing}
+            onOpenChange={close}
+            onBack={() => setChosen(undefined)}
+            onAdd={async () => {
+              await later(true)
+              setSaid('Added the deployment admin connection to “Tip jar”.')
+            }}
+          />
         ) : (
           <SetUpConnectionDialog
             open={choosing}

@@ -5,7 +5,7 @@ export type ThinkingKeys = { shown: string; hidden: string }
 /**
  * Where a reply's row keeps whether how it came about was shown or put away. Both ways are kept, as
  * a choice of the viewer's, rather than one flip of whatever it starts out as: what it starts out as
- * changes with Always show thinking, and a flip would then turn every choice made before around.
+ * changes with the Thinking setting, and a flip would then turn every choice made before around.
  */
 export const thinkingKeys = (itemKey: string): ThinkingKeys => ({ shown: `${itemKey}:thinking`, hidden: `${itemKey}:thinking-hidden` })
 

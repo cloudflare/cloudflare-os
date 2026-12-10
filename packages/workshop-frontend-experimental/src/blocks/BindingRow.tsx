@@ -26,8 +26,8 @@ export type BindingRowProps = {
   onRemove?: () => void
   /** Gives it another name in the gadget's code, where the name is shown. Left out where it cannot be. */
   onRename?: (name: string) => Promise<SaveOutcome>
-  /** Has a model reach another of the user's models under the same name. Left out where it cannot. */
-  onChangeModel?: () => void
+  /** Edits what this binding reaches (reconfigures a service, changes a model, or edits an agent). */
+  onEdit?: () => void
   /** What an agent wants of the user, said under the line in its colour, with a dot on its mark. */
   attention?: { words: string; tone: 'warning' | 'danger' }
   /** Opens what it reaches, as an agent's page: its title is then the way there. */
@@ -71,10 +71,12 @@ export const removalWords = ({ title, name, service, kind, gadget, showsCodeName
  * which, clicked into, is a field. A name that could not be kept stays in it, with why under the line, until it is put right or Escape puts
  * the name back.
  */
-export const BindingRow = ({ title, name, service, kind, model, pending = false, gadget, showsCodeName = false, onRemove, onRename, onChangeModel, onOpen, href, attention }: BindingRowProps) => {
+export const BindingRow = ({ title, name, service, kind, model, pending = false, gadget, showsCodeName = false, onRemove, onRename, onEdit, onOpen, href, attention }: BindingRowProps) => {
   const { field: { onValueChange, invalid, ...field }, problem } = useEditedField({ value: name, onSave: (next) => (onRename ? onRename(next) : NOT_RENAMED) })
   const [greeting, setGreeting] = useState(false)
   const removal = removalWords({ title, name, service, kind, gadget, showsCodeName })
+  const editLabel = kind === 'model' ? 'Change model' : kind === 'agent' ? 'Edit agent' : 'Edit connection'
+  const editAriaLabel = kind === 'model' ? `Change the model of env.${name}` : kind === 'agent' ? `Edit agent ${title}` : `Edit connection ${title}`
   const through = kind === 'agent'
     ? (model ? `Agent · thinks with ${model}` : 'Agent')
     : kind === 'model' ? 'AI model' : service?.name
@@ -132,11 +134,11 @@ export const BindingRow = ({ title, name, service, kind, model, pending = false,
       {/* Only the chat it was proposed in has it until its changes are kept. */}
       {pending && <Tag className="shrink-0">Waiting in a chat</Tag>}
       {/* One corner, the actions side by side in it. */}
-      {(onChangeModel || onRemove) && (
+      {(onEdit || onRemove) && (
         <CardAction>
-          {onChangeModel && (
-            <Tooltip content="Change model">
-              <Button variant="ghost" icon={ArrowLeftRightIcon} aria-label={`Change the model of env.${name}`} className={LIST_ACTION} onClick={onChangeModel} />
+          {onEdit && (
+            <Tooltip content={editLabel}>
+              <Button variant="ghost" icon={kind === 'model' ? ArrowLeftRightIcon : PenIcon} aria-label={editAriaLabel} className={LIST_ACTION} onClick={onEdit} />
             </Tooltip>
           )}
           {onRemove && (

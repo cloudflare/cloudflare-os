@@ -1,7 +1,7 @@
-import type { UserMessageAttachment, UserMessagePart } from '@/blocks/UserMessage'
+import type { UserMessageAttachment, UserMessagePart, UserMessageProps } from '@/blocks/UserMessage'
 
-/** The first message of a chat just started, as the page that sent it drew it. */
-export type FirstMessage = { parts: UserMessagePart[]; attachments: UserMessageAttachment[] }
+/** The first message of a chat just started, as the page that sent it drew it, with what its sender was looking at where it says. */
+export type FirstMessage = { parts: UserMessagePart[]; attachments: UserMessageAttachment[]; focus?: UserMessageProps['focus'] }
 
 // Only the latest: a chat is started, then opened at once. Kept here rather than in the history's
 // state, which can't hold a format's icon.

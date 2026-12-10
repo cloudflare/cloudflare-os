@@ -52,6 +52,8 @@ const actionMessage = (sequence: number, actionLog: ActionLogEntry): AiChatMessa
   ({ chatId: 0, sequence, timestamp: new Date(0), author: agentAuthor, type: 'action', actionId: actionLog.id, actionLog })
 
 const page = (...messages: AiChatMessage[]): AiChatHistoryPage => ({ messages })
+/** The page compaction bounds at `to`: the one message at the cut, and the summary of what is before it. */
+const compactedAt = (to: number, summary: string): AiChatHistoryPage => ({ messages: [userMessage(to, 'recent')], compacted: { to, summary } })
 
 /** A workspace's Overseer, plus what a test needs to act as the server: the subscriber it was given. */
 const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number, AiChatHistoryPage> = {}) => {
@@ -964,6 +966,22 @@ describe('ChatSession', () => {
         queue({ text: 'And in French', author: grace })
         expect(ready(session).waiting).toEqual(['And in French'])
       })
+
+      it('say what their sender was looking at, while they wait and once the agent has read them', async () => {
+        const { session, queue } = await steering()
+        const spot = { anchor: 'cell/B7', label: 'Q3 › cell B7' }
+        const focused = () => ready(session).items.flatMap((item) => (item.kind === 'user' && item.focus ? [item.focus] : []))
+
+        queue({ text: 'Why is this so low?', author: userAuthor, focus: { gadgetId: 7, gadgetTitle: 'Budget', spot } })
+        expect(focused()).toEqual([{ gadgetId: 7, title: 'Budget', spot }])
+        // The same row for as long as it says the same, though the workspace says it anew each time.
+        const row = ready(session).items.at(-1)
+        queue({ text: 'Why is this so low?', author: userAuthor, focus: { gadgetId: 7, gadgetTitle: 'Budget', spot: { ...spot } } })
+        expect(ready(session).items.at(-1)).toBe(row)
+
+        queue()
+        expect(focused()).toEqual([{ gadgetId: 7, title: 'Budget', spot }])
+      })
     })
 
     it('stops the running agent, and passes on a refusal', async () => {
@@ -1381,6 +1399,19 @@ describe('ChatSession', () => {
       })
     })
 
+    it('sends a file that was uploaded as the draft was written as it is, and uploads the rest', async () => {
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      const session = await started(fake)
+      const uploaded = { oid: 'oid-before', mimeType: 'image/png', name: 'chart.png' }
+
+      await session.send('see these', 'model-1', [uploaded, new File(['notes'], 'notes.txt', { type: 'text/plain' })])
+
+      expect(fake.uploadBlob).toHaveBeenCalledOnce()
+      expect(fake.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'see these', 'model-1', {
+        attachments: [uploaded, { oid: 'oid-5', mimeType: 'text/plain', name: 'notes.txt' }],
+      })
+    })
+
     it('does not send the message when a file cannot be uploaded', async () => {
       const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
       fake.uploadBlob.mockRejectedValueOnce(new Error('Blob too large'))
@@ -1431,6 +1462,23 @@ describe('ChatSession', () => {
       const session = await started(working)
       expect(await session.send('about [0]', 'model-1', [], capsules)).toBe(false)
       expect(ready(session).sendError).toBe('Connections can be added once the agent has finished.')
+    })
+
+    it('says what its sender was looking at, also in words that steer a working agent, and never with a skill', async () => {
+      const focus = { gadgetId: 7, spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
+      const idle = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      expect(await (await started(idle)).send('why is this so low?', 'model-1', [], undefined, undefined, focus)).toBe(true)
+      expect(idle.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'why is this so low?', 'model-1', { focus })
+
+      const busy = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]))
+      expect(await (await started(busy)).send('and this one?', 'model-1', [], undefined, undefined, { gadgetId: 7 })).toBe(true)
+      expect(busy.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'and this one?', 'model-1', { focus: { gadgetId: 7 } })
+
+      // The workspace refuses a skill that carries one.
+      const request = { id: { gatekeeperId: 7, commandId: 'c1/brief/SKILL.md' }, args: 'for Tuesday', commandPosition: 0 }
+      const skilled = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      expect(await (await started(skilled)).send(request, 'model-1', [], undefined, undefined, focus)).toBe(true)
+      expect(skilled.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, request, 'model-1', undefined)
     })
 
     it('holds files back while the agent works, which only plain text can steer', async () => {
@@ -1911,6 +1959,44 @@ describe('ChatSession', () => {
       await expect(files.loadImage('worktree://out/gone.png', signal)).rejects.toThrow('isn’t available')
       await expect(files.loadImage('worktree://out/other.png', signal)).rejects.toThrow('isn’t available')
       expect(fake.readBlob.mock.calls.map(([oid]) => oid)).toEqual(['blob-a'])
+    })
+  })
+
+  describe('a compaction’s summary', () => {
+    it('is read once, with the one message at the cut, as the page compaction bounds there carries it', async () => {
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), compactedTo: 6 }]), { 0: page(userMessage(6, 'recent')) })
+      const session = await started(fake)
+      fake.getChatHistory.mockResolvedValueOnce(compactedAt(6, '## Goal\n\nShip the dashboard.'))
+
+      expect(await session.compactionSummary(6)).toBe('## Goal\n\nShip the dashboard.')
+      // Before the message after the cut, and with no limit, which is what has the workspace say the summary.
+      expect(fake.getChatHistory).toHaveBeenLastCalledWith(0, 7)
+      expect(await session.compactionSummary(6)).toBe('## Goal\n\nShip the dashboard.')
+      expect(fake.getChatHistory).toHaveBeenCalledTimes(2)
+    })
+
+    it('says why it could not be read, and is read again when asked again', async () => {
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), compactedTo: 6 }]), { 0: page(userMessage(6, 'recent')) })
+      const session = await started(fake)
+
+      fake.getChatHistory.mockRejectedValueOnce(new Error('temporarily unavailable'))
+      await expect(session.compactionSummary(6)).rejects.toThrow('temporarily unavailable')
+      // The page of another compaction, as when that one is no longer the chat's.
+      fake.getChatHistory.mockResolvedValueOnce(compactedAt(2, 'An older summary.'))
+      await expect(session.compactionSummary(6)).rejects.toThrow('no longer kept')
+      fake.getChatHistory.mockResolvedValueOnce(compactedAt(6, 'The summary.'))
+      expect(await session.compactionSummary(6)).toBe('The summary.')
+    })
+
+    it('is not asked for over a connection that is down', async () => {
+      const connection = down()
+      connection.down = false
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), compactedTo: 6 }]), { 0: page(userMessage(6, 'recent')) })
+      const session = await started(fake, 0, { connection })
+      connection.down = true
+
+      await expect(session.compactionSummary(6)).rejects.toThrow('can’t be reached')
+      expect(fake.getChatHistory).toHaveBeenCalledOnce()
     })
   })
 })

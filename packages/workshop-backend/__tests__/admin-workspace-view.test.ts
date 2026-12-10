@@ -379,7 +379,7 @@ const REPO_GADGET_REQUIREMENT = {
 };
 const LIBRARY_REQUIREMENT: ObserverBindingNeed = {
   gatekeeperId: AMBIENT_GATEKEEPER_ID, vendorId: "library", resourceTitle: "Library",
-  resourceUrl: undefined, resourceTypeId: undefined,
+  resourceUrl: undefined, resourceTypeId: undefined, ambient: true,
 };
 
 // Writes `files` as a commit by COMMITTER.
@@ -1895,9 +1895,6 @@ describe("a chat's pending changes", () => {
   }));
 });
 
-// What a workspace refuses a grant that reaches a connection with no creationSpec.
-const LEGACY_CONNECTION = "legacy connection that cannot verify collaborators' access";
-
 describe("sharing reads", () => {
   it("list observers, requirements, share links and rules whole, and blueprints without ids",
       () => withWorkspace(async ws => {
@@ -2045,32 +2042,14 @@ describe("sharing reads", () => {
 
   it("record a grant whose requirements cannot be listed as a read that failed",
       () => withWorkspace(async ws => {
-    let impl = ws.impl;
     let view = await open(ws);
-    // A connection made before connections could verify collaborators, which no gadget binds.
-    let legacyId = impl.allocateWorkpieceId();
-    impl.storage.gatekeepers.put({ id: legacyId, resourceTitle: "Old", class: {} as any });
 
     await expect(view.listObserverRequirements({ gadgetId: 999 }))
         .rejects.toThrow("No such gadget: 999");
-    // "workspace" reaches every connection, so the legacy one fails it.
-    await expect(view.listObserverRequirements("workspace")).rejects.toThrow(LEGACY_CONNECTION);
-    // The gadget does not reach it, so its grant answers.
-    expect(await view.listObserverRequirements({ gadgetId: ws.gadgetId }))
-        .toStrictEqual([REPO_GADGET_REQUIREMENT]);
-    // Once the gadget binds it, the gadget's grant fails as well.
-    let gadget = impl.storage.gadgets.get(ws.gadgetId);
-    impl.storage.gadgets.put(
-        { ...gadget, bindings: { ...gadget.bindings, OLD: { target: legacyId } } });
-    await expect(view.listObserverRequirements({ gadgetId: ws.gadgetId }))
-        .rejects.toThrow(LEGACY_CONNECTION);
 
     let records = (await deploymentRecords(ws)).slice(1);
     expect(records.map(r => [r.method, r.args, r.access])).toStrictEqual([
       ["listObserverRequirements", { gadgetId: 999 }, "metadata"],
-      ["listObserverRequirements", { grant: "workspace" }, "metadata"],
-      ["listObserverRequirements", { gadgetId: ws.gadgetId }, "metadata"],
-      ["listObserverRequirements", { gadgetId: ws.gadgetId }, "metadata"],
     ]);
     for (let record of records) expect(record).not.toHaveProperty("refused");
   }));

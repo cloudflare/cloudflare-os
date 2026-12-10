@@ -19,6 +19,9 @@ const sameBounds = (a: Bounds | undefined, b: Bounds | undefined) => a?.top === 
 /** What a row says of itself, or the one thing in it says, as a tile's link does for the place it is in. */
 const flag = (row: Element, name: string) => row.getAttribute(name) ?? row.firstElementChild?.getAttribute(name) ?? null
 
+/** A row swiped aside carries its own surface, so the shared ones leave it, rather than join it to a neighbour. */
+const swiped = (row: Element | undefined) => row !== undefined && flag(row, 'data-swiping') !== null
+
 /**
  * Joins active and hover surfaces, preserving the direction from which the pointer approached.
  * The rows are the list's children that match `rowSelector`; the current one has `aria-current`,
@@ -95,10 +98,11 @@ export const useWorkspaceUnderlay = (rowSelector = '[data-workspace-id]', axis: 
 
     const update = (hoverChanged = false) => {
       // A row whose menu is open keeps the hover while the pointer is in the menu.
-      const hovered = rows.find((row) => flag(row, 'data-menu-open') !== null) ?? pointed
+      const menuRow = rows.find((row) => flag(row, 'data-menu-open') !== null)
+      const hovered = menuRow ?? (swiped(pointed) ? undefined : pointed)
       const selected = rows.find((row) => {
         const current = flag(row, 'aria-current')
-        return current !== null && current !== 'false'
+        return current !== null && current !== 'false' && !swiped(row)
       })
       const listTop = list.getBoundingClientRect().top
       const measure = (row: HTMLButtonElement | undefined): Bounds | undefined => {
@@ -219,6 +223,9 @@ export const useWorkspaceUnderlay = (rowSelector = '[data-workspace-id]', axis: 
     }
     const observer = new ResizeObserver(onLayout)
     observer.observe(list)
+    // A row starts and stops being swiped by its own state, which renders nothing here.
+    const swipes = new MutationObserver(() => update(true))
+    swipes.observe(list, { attributes: true, attributeFilter: ['data-swiping'], subtree: true })
 
     refreshRef.current = () => {
       const nextRows = Array.from(list.querySelectorAll<HTMLButtonElement>(`:scope > ${rowSelector}`))
@@ -243,6 +250,7 @@ export const useWorkspaceUnderlay = (rowSelector = '[data-workspace-id]', axis: 
     return () => {
       refreshRef.current = null
       observer.disconnect()
+      swipes.disconnect()
       generation++
       for (const animation of animations) animation.cancel()
       underlay.removeAttribute('style')

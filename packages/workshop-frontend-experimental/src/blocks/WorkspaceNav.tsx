@@ -1,20 +1,21 @@
 import { useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
-import { createPortal } from 'react-dom'
-import { motion, type MotionValue } from 'motion/react'
 import { cn } from '@cloudflare/kumo/utils'
 import { ContextMenu } from '@/components/ContextMenu'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { NewWorkspaceRow } from './NewWorkspaceRow'
-import { PinnedWorkspaces } from './PinnedWorkspaces'
+import { AppPinIcon } from './AppPinIcon'
+import { PinnedWorkspaces, placeAmongTiles, tileIconIn, tileKey, type PinnedApp } from './PinnedWorkspaces'
 import { SidebarChatItem, type SidebarChat } from './SidebarChatItem'
-import { ChatMenuItems, WorkspaceMenuItems, type MenuWorkspace, type SidebarActions } from './SidebarMenus'
+import { AppMenuItems, ChatMenuItems, WorkspaceMenuItems, type MenuApp, type MenuWorkspace, type SidebarActions } from './SidebarMenus'
 import { WorkspaceListItem, type WorkspaceListItemProps } from './WorkspaceListItem'
 import { WorkspaceRailItem } from './WorkspaceRailItem'
+import { AppRailItem } from './AppRailItem'
 import { useScrollFadeFallback } from '@gadgets/ui'
 import { heldOrder, sameOrder } from './heldOrder'
 import { useRowSlide } from './useRowSlide'
 import { railWorkspacesOf, type RailWorkspace } from './railWorkspaces'
-import { usePinDrag, type PinDrag, type PinDragSource } from './usePinDrag'
+import { appOfPinKey, workspaceOfPinKey, workspacePinKey } from '@/prefs/pinKeys'
+import { PinDragScope, usePinDrag, usePinTrigger, usePinZone, type PinSource } from './pinDrag'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 
 export type SidebarWorkspace = Omit<WorkspaceListItemProps, 'selected' | 'onSelect'> & {
@@ -25,11 +26,17 @@ export type SidebarWorkspace = Omit<WorkspaceListItemProps, 'selected' | 'onSele
   muted?: boolean
 }
 
+/** Something pinned to the sidebar: a workspace, or an app (`actions.onPinApp`). */
+export type SidebarPin = { kind: 'workspace'; workspace: SidebarWorkspace } | { kind: 'app'; app: PinnedApp }
+
 export type WorkspaceNavProps = {
-  /** The workspaces pinned to the sidebar, as tiles over everything else in it (`PinnedWorkspaces`). */
-  pinned?: SidebarWorkspace[]
-  /** Puts the pinned workspaces in another order, giving their ids in the new one. */
-  onReorderPinned?: (ids: string[]) => void
+  /** What is pinned to the sidebar, workspaces and apps among each other in the user's order, as tiles over everything else in it (`PinnedWorkspaces`). */
+  pinned?: SidebarPin[]
+  /** Puts what is pinned in another order, giving their keys (`prefs/pinKeys.ts`) in the new one. */
+  onReorderPinned?: (keys: string[]) => void
+  /** The pinned app that is open, by its id. */
+  selectedAppId?: string
+  onSelectApp?: (id: string) => void
   /** Workspaces listed as rows before the chats: in the app, the latest, while there is nothing else to list. */
   workspaces: SidebarWorkspace[]
   selectedWorkspaceId?: string
@@ -54,7 +61,7 @@ export type WorkspaceNavProps = {
   fades?: boolean
 }
 
-type MenuTarget = { kind: 'chat'; chat: SidebarChat } | { kind: 'workspace'; workspace: MenuWorkspace }
+type MenuTarget = { kind: 'chat'; chat: SidebarChat } | { kind: 'workspace'; workspace: MenuWorkspace } | { kind: 'app'; app: MenuApp }
 
 /**
  * Rows that share one highlight between the selected row and the one pointed at (see
@@ -75,34 +82,31 @@ const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; child
   )
 }
 
-type GhostMotion = { x: MotionValue<number>; y: MotionValue<number>; scale: MotionValue<number>; opacity: MotionValue<number> }
-
-/** A workspace's icon as it is dragged: jiggling while held, at the middle of where `ghost` puts it. */
-const PinGhost = ({ drag, ghost }: { drag: PinDrag; ghost: GhostMotion }) =>
-  createPortal(
-    <motion.div aria-hidden="true" className="pointer-events-none fixed top-0 left-0 z-50" style={{ x: ghost.x, y: ghost.y, opacity: ghost.opacity }}>
-      <motion.div className="-translate-x-1/2 -translate-y-1/2" style={{ scale: ghost.scale }}>
-        <span className={cn('flex transition-[filter] duration-300', drag.result ? 'drop-shadow-none' : 'jiggle drop-shadow-lg')}>
-          <WorkspaceIcon label={drag.workspaceLabel} {...drag.workspaceLook} />
-        </span>
-      </motion.div>
-    </motion.div>,
-    document.body,
-  )
-
 /**
- * The sidebar's list: the pinned workspaces, as tiles, then the workspaces given as rows, then the
- * viewer's recent chats, each under its workspace's icon. A row is dragged with a mouse onto the
- * tiles to pin its workspace, which its icon, jiggling, follows the pointer for. The chats keep their order while the list is pointed at, focused or
+ * The sidebar's list: the pinned workspaces and apps, as tiles, then the workspaces given as rows,
+ * then the viewer's recent chats, each under its workspace's icon, the pinned first. A chat swiped
+ * leftward is pinned or unpinned. A row is dragged with a mouse onto the tiles to pin its
+ * workspace, which its icon, jiggling, follows the pointer for; the tiles are where anything
+ * dragged to be pinned from elsewhere in the app is let go of too, an app among the apps
+ * (`PinDragProvider`, which it makes where there is none around it). The chats keep their order while the list is pointed at, focused or
  * has a menu open, so that nothing moves from under the pointer; what changed meanwhile takes its
  * place once it is left. A row's menu is opened by right-clicking it, or pressing and holding it on
- * a touch screen. On the rail, each workspace is its icon, the pinned ones first and then those the
- * chats are in, a card of its chats beside it while it is pointed at. Give it a `key` that changes
- * with `rail`: the highlights measure the rows they started with.
+ * a touch screen. On the rail, each workspace and app is its icon, the pinned ones first, in the
+ * tiles' order, and then the workspaces the chats are in, a workspace with a card of its chats
+ * beside it while it is pointed at. Give it a `key` that changes with `rail`: the highlights
+ * measure the rows they started with.
  */
-export const WorkspaceNav = ({
+export const WorkspaceNav = (props: WorkspaceNavProps) => (
+  <PinDragScope>
+    <WorkspaceNavList {...props} />
+  </PinDragScope>
+)
+
+const WorkspaceNavList = ({
   pinned = [],
   onReorderPinned,
+  selectedAppId,
+  onSelectApp,
   workspaces,
   selectedWorkspaceId,
   onSelectWorkspace,
@@ -117,6 +121,8 @@ export const WorkspaceNav = ({
 }: WorkspaceNavProps) => {
   const scrollRef = useRef<HTMLDivElement>(null)
   useScrollFadeFallback(scrollRef)
+  const pinnedWorkspaces = pinned.flatMap((pin) => (pin.kind === 'workspace' ? [pin.workspace] : []))
+  const pinnedApps = pinned.flatMap((pin) => (pin.kind === 'app' ? [pin.app] : []))
 
   const [pointed, setPointed] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -125,12 +131,15 @@ export const WorkspaceNav = ({
   const [menu, setMenu] = useState<MenuTarget>()
   const pressed = useRef<MenuTarget>(undefined)
   // What is not among the recent chats is first whatever is held (`SidebarChat.ghost`), and one
-  // that comes to be among them while it is held stays where it was.
+  // that comes to be among them while it is held stays where it was. The pinned come next, in
+  // their order whatever is held, so that one pinned or unpinned goes to its place at once.
   const ghostKeys = chats.filter(({ ghost }) => ghost).map(({ id }) => id)
-  const keys = chats.filter(({ ghost }) => !ghost).map(({ id }) => id)
-  const [shown, setShown] = useState([...ghostKeys, ...keys])
+  const pinnedKeys = chats.filter((chat) => !chat.ghost && chat.pinned).map(({ id }) => id)
+  const keys = chats.filter((chat) => !chat.ghost && !chat.pinned).map(({ id }) => id)
+  const [shown, setShown] = useState([...ghostKeys, ...pinnedKeys, ...keys])
   const held = pointed || focused || menuOpen
-  const order = [...ghostKeys, ...(held ? heldOrder(shown.filter((key) => !ghostKeys.includes(key)), keys) : keys)]
+  const fixed = new Set([...ghostKeys, ...pinnedKeys])
+  const order = [...ghostKeys, ...pinnedKeys, ...(held ? heldOrder(shown.filter((key) => !fixed.has(key)), keys) : keys)]
   if (!sameOrder(order, shown)) setShown(order)
   const byId = new Map(chats.map((chat) => [chat.id, chat]))
   const ordered = order.map((key) => byId.get(key)!)
@@ -141,9 +150,12 @@ export const WorkspaceNav = ({
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')
     const chat = chatId ? byId.get(chatId) : undefined
     if (chat) return { kind: 'chat', chat }
+    const appId = element.closest('[data-app-id]')?.getAttribute('data-app-id')
+    const app = appId ? pinnedApps.find(({ id }) => id === appId) : undefined
+    if (app) return { kind: 'app', app }
     const workspaceId = element.closest('[data-workspace-id]')?.getAttribute('data-workspace-id')
     if (!workspaceId) return undefined
-    const listed = [...pinned, ...workspaces].find(({ id }) => id === workspaceId)
+    const listed = [...pinnedWorkspaces, ...workspaces].find(({ id }) => id === workspaceId)
     const fromChats = ordered.find((each) => each.workspaceId === workspaceId)
     return {
       kind: 'workspace',
@@ -156,41 +168,72 @@ export const WorkspaceNav = ({
     pressed.current = targetOf(event.target)
   }
 
-  // What dragging a row pins: its workspace, or nothing, back where it was, if that is pinned already. A tile is moved, or unpinned.
-  const pinnedIds = new Set(pinned.map(({ id }) => id))
-  const pinSourceOf = (element: Element): PinDragSource | undefined => {
-    if (rail || !actions?.onPinWorkspace) return undefined
-    const tileId = element.closest('[data-pin-drop] [data-workspace-id]')?.getAttribute('data-workspace-id')
-    const tile = tileId ? pinned.find(({ id }) => id === tileId) : undefined
-    if (tile) return { workspaceId: tile.id, workspaceLabel: tile.workspaceLabel, workspaceLook: tile.workspaceLook, pinned: true }
+  // A chat swiped leftward is pinned or unpinned, a ghost included, which is then listed as the pinned are.
+  const swipes = !rail && actions?.onPinChat !== undefined
+
+  // What dragging a row pins: its workspace, which the area does not take where that is pinned
+  // already. A tile is moved, or unpinned.
+  const tileKeys = pinned.map(tileKey)
+  const pinSourceOf = (element: Element): PinSource | undefined => {
+    if (rail) return undefined
+    const from = element.closest('[data-pin-key], [data-chat-key], [data-workspace-id]')?.querySelector('[data-pin-icon]')
+    const key = element.closest('[data-pin-drop] [data-pin-key]')?.getAttribute('data-pin-key')
+    const tile = key ? pinned.find((pin) => tileKey(pin) === key) : undefined
+    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, from, app: tile.app }
+    if (!actions?.onPinWorkspace) return undefined
+    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} />, pinned: true, from }
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')
     const chat = chatId ? byId.get(chatId) : undefined
     const workspaceId = chat?.workspaceId ?? element.closest('[data-workspace-id]')?.getAttribute('data-workspace-id')
     if (!workspaceId) return undefined
-    const alreadyPinned = pinnedIds.has(workspaceId)
     const workspace = workspaces.find(({ id }) => id === workspaceId)
-    if (chat) return { workspaceId, workspaceLabel: chat.workspaceLabel, workspaceLook: chat.workspaceLook, pinned: false, alreadyPinned }
-    return workspace && { workspaceId, workspaceLabel: workspace.workspaceLabel, workspaceLook: workspace.workspaceLook, pinned: false, alreadyPinned }
+    const look = chat ?? workspace
+    return look && { key: workspacePinKey(workspaceId), ghost: <WorkspaceIcon label={look.workspaceLabel} {...look.workspaceLook} />, swipes: chat !== undefined && swipes, from }
   }
-  const pinDrag = usePinDrag(pinSourceOf, {
-    onPin: (workspaceId, at) => actions?.onPinWorkspace?.(workspaceId, true, at),
-    onMove: (workspaceId, at) => {
-      const ids = pinned.map(({ id }) => id).filter((id) => id !== workspaceId)
-      ids.splice(at, 0, workspaceId)
-      onReorderPinned?.(ids)
+  const pinTrigger = usePinTrigger(pinSourceOf)
+  const dropRef = useRef<HTMLDivElement>(null)
+  usePinZone({
+    has: (key) => tileKeys.includes(key),
+    // Among the tiles as they are laid out without the one being dragged, whatever each is.
+    place: (_, x, y) => {
+      const at = placeAmongTiles(dropRef.current, x, y)
+      return rail || at === undefined ? { over: false, at: 0 } : { over: true, at }
     },
-    onUnpin: (workspaceId) => actions?.onPinWorkspace?.(workspaceId, false),
+    drop: (source, at) => {
+      if (source.pinned) {
+        const moved = tileKeys.filter((key) => key !== source.key)
+        moved.splice(at, 0, source.key)
+        return onReorderPinned?.(moved)
+      }
+      const workspaceId = workspaceOfPinKey(source.key)
+      if (workspaceId) return actions?.onPinWorkspace?.(workspaceId, true, at)
+      if (source.app) actions?.onPinApp?.({ id: source.key, ...source.app }, true, at)
+    },
+    unpin: (source) => {
+      const workspaceId = workspaceOfPinKey(source.key)
+      if (workspaceId) return actions?.onPinWorkspace?.(workspaceId, false)
+      if (appOfPinKey(source.key)) actions?.onPinApp?.({ id: source.key, title: source.app?.title ?? '' }, false)
+    },
+    tileIcon: (key) => tileIconIn(dropRef.current, key),
   })
-  const { drag } = pinDrag
+  const drag = usePinDrag()
 
-  // The row the menu is open on, as its chat's key or its workspace's id.
-  const menuOn = menuOpen ? (menu?.kind === 'chat' ? menu.chat.id : menu?.workspace.id) : undefined
+  // The row the menu is open on, as its chat's key or its workspace's id, or the app's.
+  const menuOn = menuOpen ? (menu?.kind === 'chat' ? menu.chat.id : menu?.kind === 'app' ? menu.app.id : menu?.workspace.id) : undefined
+  const menuOnTile = menu?.kind === 'workspace' && menuOn ? workspacePinKey(menuOn) : menuOn
 
   const workspaceItem = ({ id, pinned: _pinned, muted: _muted, ...workspace }: SidebarWorkspace) => (
     <WorkspaceListItem key={id} id={id} {...workspace} selected={id === selectedWorkspaceId} menuOpen={id === menuOn} onSelect={() => onSelectWorkspace(id)} />
   )
   const chatItem = (chat: SidebarChat) => (
-    <SidebarChatItem key={chat.id} {...chat} selected={chat.id === selectedChatId} menuOpen={chat.id === menuOn} onSelect={() => onSelectChat?.(chat)} />
+    <SidebarChatItem
+      key={chat.id}
+      {...chat}
+      selected={chat.id === selectedChatId}
+      menuOpen={chat.id === menuOn}
+      onSelect={() => onSelectChat?.(chat)}
+      onTogglePinned={swipes ? () => actions?.onPinChat?.(chat, !chat.pinned) : undefined}
+    />
   )
   const chatRows = ordered.map(chatItem)
 
@@ -199,7 +242,8 @@ export const WorkspaceNav = ({
       key={id}
       id={id}
       {...workspace}
-      selected={id === selectedWorkspaceId}
+      // On an app's page, the app is what is open, as the tiles have it.
+      selected={id === selectedWorkspaceId && selectedAppId === undefined}
       menuOpen={id === menuOn}
       onSelect={() => onSelectWorkspace(id)}
       chats={its}
@@ -207,15 +251,19 @@ export const WorkspaceNav = ({
       onSelectChat={onSelectChat}
     />
   )
-  // The pinned first, apart from the rest, as the expanded sidebar has them over its list.
-  const onRail = railWorkspacesOf([...pinned, ...workspaces], ordered)
-  const pinnedOnRail = onRail.slice(0, pinned.length)
-  const restOnRail = onRail.slice(pinned.length)
+  // The pinned first, workspaces and apps in the tiles' order, apart from the rest, as the expanded
+  // sidebar has them over its list.
+  const onRail = railWorkspacesOf([...pinnedWorkspaces, ...workspaces], ordered)
+  const railById = new Map(onRail.map((workspace) => [workspace.id, workspace]))
+  const pinnedOnRail = pinned.map((pin) => (pin.kind === 'workspace'
+    ? railItem(railById.get(pin.workspace.id)!)
+    : <AppRailItem key={pin.app.id} {...pin.app} selected={pin.app.id === selectedAppId} menuOpen={pin.app.id === menuOn} onSelect={() => onSelectApp?.(pin.app.id)} />))
+  const restOnRail = onRail.slice(pinnedWorkspaces.length)
   const nothing = empty && pinned.length === 0 && workspaces.length === 0 && chats.length === 0
   const list = rail
     ? (
         <>
-          {pinnedOnRail.length > 0 && <RowGroup rows="[data-workspace-id]" rail>{pinnedOnRail.map(railItem)}</RowGroup>}
+          {pinnedOnRail.length > 0 && <RowGroup rows=":is([data-workspace-id], [data-app-id])" rail>{pinnedOnRail}</RowGroup>}
           {pinnedOnRail.length > 0 && restOnRail.length > 0 && <div aria-hidden="true" className="mx-auto my-2 h-px w-4 shrink-0 bg-kumo-line" />}
           {(restOnRail.length > 0 || nothing) && (
             <RowGroup rows="[data-workspace-id]" rail>
@@ -234,7 +282,6 @@ export const WorkspaceNav = ({
             </RowGroup>
           )}
           {chatRows.length > 0 && <RowGroup rows="[data-chat-key]" rail={false}>{chatRows}</RowGroup>}
-          {drag && <PinGhost drag={drag} ghost={pinDrag.ghost} />}
         </>
       )
 
@@ -255,8 +302,7 @@ export const WorkspaceNav = ({
       }}
       onContextMenuCapture={press}
       onTouchStartCapture={press}
-      onPointerDown={pinDrag.onPointerDown}
-      onDragStart={pinDrag.onDragStart}
+      {...pinTrigger}
       className={cn(
         'flex min-h-0 min-w-0 flex-1 flex-col',
         // Held down on a touch screen for its menu, not the browser's own for a link, nor a selection.
@@ -266,14 +312,14 @@ export const WorkspaceNav = ({
       {/* Stays put over the list, which scrolls under it. */}
       {!rail && (
         <PinnedWorkspaces
-          workspaces={pinned}
-          selectedId={selectedWorkspaceId}
-          menuOpenId={menuOn}
-          onSelect={onSelectWorkspace}
+          tiles={pinned}
+          selectedKey={selectedAppId ?? (selectedWorkspaceId === undefined ? undefined : workspacePinKey(selectedWorkspaceId))}
+          menuOpenKey={menuOnTile}
+          onSelect={(tile) => (tile.kind === 'workspace' ? onSelectWorkspace(tile.workspace.id) : onSelectApp?.(tile.app.id))}
           onReorder={onReorderPinned}
-          // The area does not open for a workspace it has already.
+          // The area does not open for what it has already.
           drag={drag?.alreadyPinned ? undefined : drag}
-          dropRef={pinDrag.dropRef}
+          dropRef={dropRef}
         />
       )}
       {/* Scrolled with no scrollbar, expanded or on the rail, with room around it for the rows' focus rings, which scrolling would clip. */}
@@ -288,7 +334,7 @@ export const WorkspaceNav = ({
   return (
     <ContextMenu
       trigger={nav}
-      aria-label={menu?.kind === 'chat' ? `${menu.chat.title}, options` : 'Workspace options'}
+      aria-label={menu?.kind === 'chat' ? `${menu.chat.title}, options` : menu?.kind === 'app' ? 'App options' : 'Workspace options'}
       open={menuOpen}
       onOpenChange={(open) => {
         // Only over a row: elsewhere in the list there is nothing for it to be of.
@@ -299,6 +345,7 @@ export const WorkspaceNav = ({
     >
       {menu?.kind === 'chat' && actions && <ChatMenuItems chat={menu.chat} actions={actions} />}
       {menu?.kind === 'workspace' && <WorkspaceMenuItems workspace={menu.workspace} actions={actions} />}
+      {menu?.kind === 'app' && <AppMenuItems app={menu.app} actions={actions} />}
     </ContextMenu>
   )
 }

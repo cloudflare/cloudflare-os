@@ -6,10 +6,12 @@ import type { Ref } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { forgetKeptDrafts, readKeptDraft } from '@/prefs/keptDrafts'
 import { Composer, type ComposerHandle, type ComposerProps } from './Composer'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
-import type { DraftFormat } from './composerDraft'
+import type { DraftFocus, DraftFormat } from './composerDraft'
+import type { AttachmentUpload, ComposerUploads } from './useComposerAttachments'
 // As the app draws it: how a draft keeps its spaces, for one, is its styles' doing.
 import '@/styles.css'
 
@@ -18,6 +20,9 @@ const repo: ComposerConnection = { key: 'repo', title: 'cloudflare/gadgets', kin
 const brief: ComposerCommand = { key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting.', kind: 'skill' }
 const asDocument: DraftFormat = { noun: 'Document', icon: 'fileText' }
 const asSlides: DraftFormat = { noun: 'Slides', icon: 'presentation' }
+// What the viewer is looking at beside the draft: a gadget, and then a spot in it, which is another offer.
+const budget: DraftFocus = { offer: 1, gadgetId: 7, title: 'Budget' }
+const cell: DraftFocus = { offer: 2, gadgetId: 7, title: 'Budget', spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
 
 let container: HTMLDivElement
 let root: Root
@@ -30,6 +35,8 @@ beforeEach(() => {
 afterEach(() => {
   root.unmount()
   container.remove()
+  forgetKeptDrafts()
+  vi.unstubAllGlobals()
 })
 
 const render = async (props: Partial<ComposerProps> & { ref?: Ref<ComposerHandle> }) => {
@@ -186,4 +193,342 @@ it('keeps the format chosen since when what was written before is undone', async
   await expect.poll(words).toBe('')
   expect(pills()).toEqual(['Slides'])
   expect(onChange).not.toHaveBeenCalled()
+})
+
+it('opens with the draft that was kept there, to carry on from its end, and keeps nothing once it has gone', async () => {
+  await render({ draftKey: 'ada/chat/w/4', commands: [brief] })
+  await type('/')
+  await type('meeting{Enter}')
+  await expect.poll(pills).toEqual(['Meeting Brief'])
+  await type('see https://x.example/doc for Tues')
+  await expect.poll(pills).toEqual(['Meeting Brief', 'x.example'])
+  // The page goes, and comes back.
+  root.unmount()
+  root = createRoot(container)
+  const onSend = await render({ draftKey: 'ada/chat/w/4' })
+  await expect.poll(pills).toEqual(['Meeting Brief', 'x.example'])
+  await expect.poll(words).toBe('see  for Tues')
+  await type('day{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see https://x.example/doc for Tuesday', [], brief, undefined]])
+  await expect.poll(words).toBe('')
+  expect(readKeptDraft('ada/chat/w/4')).toBeUndefined()
+})
+
+it('keeps each draft apart, and what one is given to start with in place of what was kept', async () => {
+  await render({ draftKey: 'ada/chat/w/4' })
+  await type('for this chat')
+  await expect.poll(() => readKeptDraft('ada/chat/w/4')).toEqual(['for this chat'])
+  root.unmount()
+  root = createRoot(container)
+  await render({ draftKey: 'ada/chat/w/5' })
+  expect(words()).toBe('')
+  root.unmount()
+  root = createRoot(container)
+  // As a prompt link's words are: the draft from then on, so they are kept as they are.
+  await render({ draftKey: 'ada/chat/w/4', initialDraft: { text: 'from a link', files: [] } })
+  await expect.poll(words).toBe('from a link')
+  expect(readKeptDraft('ada/chat/w/4')).toEqual(['from a link'])
+})
+
+it('tells whoever has the composer of the format a draft was kept with', async () => {
+  await render({ draftKey: 'ada/new', format: { value: asDocument, onChange: () => {} } })
+  await type('about the offsite')
+  await expect.poll(() => readKeptDraft('ada/new')).toEqual([{ type: 'format', data: asDocument }, 'about the offsite'])
+  root.unmount()
+  root = createRoot(container)
+  const onChange = vi.fn<(format: DraftFormat | undefined) => void>()
+  await render({ draftKey: 'ada/new', format: { onChange } })
+  await expect.poll(pills).toEqual(['Document'])
+  await expect.poll(() => onChange.mock.calls).toEqual([[asDocument]])
+})
+
+// A draft whose files are uploaded as they are added, by a keeper the test stands in for: what
+// it was told, and the composer drawn again with how far each file has got.
+const uploading = async (props: Partial<ComposerProps> = {}) => {
+  const told = { onAdd: vi.fn<ComposerUploads['onAdd']>(), onRemove: vi.fn<ComposerUploads['onRemove']>(), onRetry: vi.fn<ComposerUploads['onRetry']>() }
+  const onSend = await render({ ...props, uploads: { of: new Map(), ...told } })
+  await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File(['notes'], 'notes.txt', { type: 'text/plain' }))
+  await expect.poll(() => told.onAdd.mock.calls.length).toBe(1)
+  const file = told.onAdd.mock.calls[0][0][0]
+  const got = (state: AttachmentUpload) => root.render(<Composer {...props} onSend={onSend} uploads={{ of: new Map([[file, state]]), ...told }} />)
+  return { onSend, told, file, got }
+}
+const progress = () => container.querySelector('[role="progressbar"]')
+const button = (name: string) => container.querySelector<HTMLElement>(`button[aria-label="${name}"]`)
+
+it('holds a draft whose file is still on its way up, saying how far it has got, and sends it once it is there', async () => {
+  const { onSend, file, got } = await uploading()
+  field()!.focus()
+  await type('see this{Enter}')
+  // Still to start: no part of it to say.
+  await expect.poll(() => progress()?.getAttribute('aria-label')).toBe('Uploading notes.txt')
+  expect(progress()!.hasAttribute('aria-valuenow')).toBe(false)
+  expect(button('Send')!.hasAttribute('disabled')).toBe(true)
+  got({ status: 'uploading', sent: 2 })
+  await expect.poll(() => progress()?.getAttribute('aria-valuenow')).toBe('40')
+  await type('{Enter}')
+  expect(onSend).not.toHaveBeenCalled()
+  got({ status: 'uploaded' })
+  await expect.poll(progress).toBeNull()
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see this', [file], undefined, undefined]])
+})
+
+it('says why a file did not get there, tries it again when asked, and lets the draft go once it is taken off', async () => {
+  const { onSend, told, file, got } = await uploading()
+  got({ status: 'failed', message: 'Couldn’t upload notes.txt: The connection was lost.' })
+  await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t upload notes.txt: The connection was lost.')
+  field()!.focus()
+  await type('see this{Enter}')
+  expect(onSend).not.toHaveBeenCalled()
+  button('Try uploading notes.txt again')!.click()
+  expect(told.onRetry.mock.calls).toEqual([[file]])
+  // Its button goes as it is tried, so the draft has the focus.
+  await expect.poll(focused).toBe('Message')
+  button('Remove notes.txt')!.click()
+  await expect.poll(() => told.onRemove.mock.calls).toEqual([[[file]]])
+  await expect.poll(() => container.querySelector('[role="alert"]')).toBeNull()
+  // Back in the draft, to carry on.
+  await expect.poll(focused).toBe('Message')
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see this', [], undefined, undefined]])
+})
+
+it('offers no way to try again a file a message cannot carry, and calls off one that is taken off on its way', async () => {
+  const { told, file, got } = await uploading()
+  got({ status: 'uploading', sent: 1 })
+  await expect.poll(() => button('Cancel uploading notes.txt')).not.toBeNull()
+  got({ status: 'failed', message: 'notes.txt is larger than 100 MB, the most a file can be.', final: true })
+  await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('notes.txt is larger than 100 MB, the most a file can be.')
+  expect(button('Try uploading notes.txt again')).toBeNull()
+  got({ status: 'uploading', sent: 1 })
+  await expect.poll(() => button('Cancel uploading notes.txt')).not.toBeNull()
+  button('Cancel uploading notes.txt')!.click()
+  await expect.poll(() => told.onRemove.mock.calls).toEqual([[[file]]])
+})
+
+it('tells whoever uploads them of the files a draft opens with, and that they went with its message', async () => {
+  const told = { onAdd: vi.fn<ComposerUploads['onAdd']>(), onRemove: vi.fn<ComposerUploads['onRemove']>(), onRetry: vi.fn<ComposerUploads['onRetry']>() }
+  const file = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+  const onSend = await render({ initialDraft: { text: 'see this', files: [file] }, uploads: { of: new Map([[file, { status: 'uploaded' }]]), ...told } })
+  expect(told.onAdd.mock.calls).toEqual([[[file]]])
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see this', [file], undefined, undefined]])
+  await expect.poll(() => told.onRemove.mock.calls).toEqual([[[file]]])
+})
+
+// A browser's recognizer that hears what the test says it does, and keeps it on the device.
+class Recognizer extends EventTarget {
+  static made: Recognizer[] = []
+  declare processLocally: boolean
+  continuous = false
+  interimResults = false
+  lang = ''
+  calls: string[] = []
+
+  constructor() {
+    super()
+    Recognizer.made.push(this)
+  }
+
+  start() {
+    this.calls.push('start')
+    queueMicrotask(() => this.dispatchEvent(new Event('start')))
+  }
+
+  stop() {
+    this.calls.push('stop')
+  }
+
+  abort() {
+    this.calls.push('abort')
+  }
+
+  // Everything heard so far, as a browser gives it each time, with those new since `resultIndex`.
+  hears(results: { text: string; final?: boolean }[], resultIndex = 0) {
+    this.dispatchEvent(Object.assign(new Event('result'), { resultIndex, results: results.map(({ text, final = false }) => ({ isFinal: final, 0: { transcript: text } })) }))
+  }
+}
+Recognizer.prototype.processLocally = false
+
+// A composer in a browser that can dictate, with something written in it, and the microphone pressed.
+const dictating = async (props: Partial<ComposerProps> = {}) => {
+  Recognizer.made = []
+  vi.stubGlobal('SpeechRecognition', Recognizer)
+  const onSend = await render(props)
+  await type('Dear all,')
+  button('Start voice typing')!.click()
+  await expect.poll(() => button('Stop voice typing')).not.toBeNull()
+  return { onSend, recognizer: Recognizer.made.at(-1)! }
+}
+const said = () => container.querySelector('[role="group"][aria-label="Voice typing"]:not([inert] *)')?.querySelector('p')?.textContent
+
+it('shows what is said apart from the draft, and adds it after the words once the microphone is stopped', async () => {
+  const { recognizer } = await dictating()
+  await expect.poll(said).toBe('Listening…')
+  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tues' }])
+  await expect.poll(said).toBe('Book a room for Tues')
+  // The draft is the writer's meanwhile.
+  expect(words()).toBe('Dear all,')
+  expect(field()!.getAttribute('aria-describedby')).toBeTruthy()
+  button('Stop voice typing')!.click()
+  expect(recognizer.calls).toEqual(['start', 'stop'])
+  await expect.poll(() => button('Add what you said now')).not.toBeNull()
+  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tuesday.', final: true }], 1)
+  recognizer.dispatchEvent(new Event('end'))
+  await expect.poll(words).toBe('Dear all, Book a room for Tuesday.')
+  await expect.poll(said).toBeUndefined()
+  // Back in the draft, after what was added.
+  await expect.poll(focused).toBe('Message')
+  await type(' Thanks')
+  await expect.poll(words).toBe('Dear all, Book a room for Tuesday. Thanks')
+})
+
+it('sends what was said with the draft, and keeps it in a draft that did not go', async () => {
+  let went = false
+  const { onSend, recognizer } = await dictating({ onSend: async () => went })
+  recognizer.hears([{ text: 'book a room' }])
+  await expect.poll(said).toBe('book a room')
+  field()!.focus()
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['Dear all, book a room', [], undefined, undefined]])
+  await expect.poll(words).toBe('Dear all, book a room')
+  expect(said()).toBeUndefined()
+  expect(recognizer.calls).toEqual(['start', 'abort'])
+  went = true
+  await type('{Enter}')
+  await expect.poll(words).toBe('')
+})
+
+it('sends what was said alone, by the button, where nothing is written', async () => {
+  Recognizer.made = []
+  vi.stubGlobal('SpeechRecognition', Recognizer)
+  const onSend = await render({})
+  expect(button('Send')!.hasAttribute('disabled')).toBe(true)
+  button('Start voice typing')!.click()
+  await expect.poll(() => button('Stop voice typing')).not.toBeNull()
+  Recognizer.made[0].hears([{ text: 'just this', final: true }])
+  await expect.poll(() => button('Send')!.hasAttribute('disabled')).toBe(false)
+  button('Send')!.click()
+  await expect.poll(() => onSend.mock.calls).toEqual([['just this', [], undefined, undefined]])
+})
+
+it('adds what was said with the tick, and puts it away with the cross or Escape', async () => {
+  const { onSend, recognizer } = await dictating()
+  recognizer.hears([{ text: 'one' }])
+  await expect.poll(() => button('Add to message')).not.toBeNull()
+  button('Add to message')!.click()
+  await expect.poll(words).toBe('Dear all, one')
+  await expect.poll(focused).toBe('Message')
+
+  button('Start voice typing')!.click()
+  await expect.poll(() => Recognizer.made.length).toBe(2)
+  Recognizer.made[1].hears([{ text: 'two' }])
+  await expect.poll(said).toBe('two')
+  button('Discard what you said')!.click()
+  await expect.poll(said).toBeUndefined()
+  await expect.poll(focused).toBe('Message')
+
+  button('Start voice typing')!.click()
+  await expect.poll(() => Recognizer.made.length).toBe(3)
+  Recognizer.made[2].hears([{ text: 'three' }])
+  await expect.poll(said).toBe('three')
+  field()!.focus()
+  await type('{Escape}')
+  await expect.poll(said).toBeUndefined()
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['Dear all, one', [], undefined, undefined]])
+})
+
+it('says why voice typing stopped, keeping what was settled, until it is dismissed', async () => {
+  const { recognizer } = await dictating()
+  recognizer.hears([{ text: 'so far', final: true }, { text: ' and' }])
+  recognizer.dispatchEvent(Object.assign(new Event('error'), { error: 'not-allowed' }))
+  await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('Voice typing was blocked. Check the microphone permission in your browser.')
+  expect(said()).toBe('so far')
+  expect(button('Start voice typing')).not.toBeNull()
+  button('Discard what you said')!.click()
+  await expect.poll(() => container.querySelector('[role="alert"]')).toBeNull()
+  expect(words()).toBe('Dear all,')
+})
+
+it('has no microphone where the browser cannot keep what is said on the device', async () => {
+  vi.stubGlobal('SpeechRecognition', undefined)
+  // One that knows nothing of working on the device.
+  vi.stubGlobal('webkitSpeechRecognition', class extends EventTarget {})
+  await render({})
+  expect(button('Start voice typing')).toBeNull()
+  expect(button('Send')).not.toBeNull()
+})
+
+it('says what the viewer is looking at as a pill, which goes with the words and is no reason to send by itself', async () => {
+  const onSend = await render({ viewing: cell })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  expect(button('Send')).toHaveProperty('disabled', true)
+  // Offered, not written: the focus stays where it was, and nothing is kept of it.
+  expect(focused()).toBe('Message')
+  await type('why is this so low?{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['why is this so low?', [], undefined, undefined, cell]])
+  // It went with that message, and is not given to the next.
+  await expect.poll(words).toBe('')
+  expect(pills()).toEqual([])
+})
+
+it('sends what the viewer is looking at with words that steer a working agent', async () => {
+  const onSend = await render({ viewing: cell, stop: { waiting: [], onStop: () => false } })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await type('and this one?{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['and this one?', [], undefined, undefined, cell]])
+})
+
+it('takes what the viewer is looking at off with Backspace, and leaves it off until something else is offered', async () => {
+  const onSend = await render({ viewing: budget })
+  await expect.poll(pills).toEqual(['Budget'])
+  await type('{Backspace}')
+  await expect.poll(pills).toEqual([])
+  // The same offer said again, as its gadget is renamed, does not bring it back.
+  root.render(<Composer onSend={onSend} viewing={{ ...budget, title: 'Budget 2027' }} />)
+  await type('tidy this up')
+  await expect.poll(words).toBe('tidy this up')
+  expect(pills()).toEqual([])
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['tidy this up', [], undefined, undefined]])
+  // Another is: the viewer has moved to a spot.
+  root.render(<Composer onSend={onSend} viewing={cell} />)
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+})
+
+it('keeps the pill of what the viewer is looking at as it is said now, and takes it away when nothing is', async () => {
+  const onSend = await render({ viewing: budget })
+  await type('about this')
+  await expect.poll(pills).toEqual(['Budget'])
+  root.render(<Composer onSend={onSend} viewing={{ ...budget, spot: cell.spot }} />)
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  // What was written before it changed is undone without the pill going back to what it said then.
+  await type('{Control>}z{/Control}')
+  await expect.poll(words).toBe('')
+  expect(pills()).toEqual(['Budget › Q3 › cell B7'])
+  root.render(<Composer onSend={onSend} />)
+  await expect.poll(pills).toEqual([])
+  expect(focused()).toBe('Message')
+})
+
+it('leaves what the viewer is looking at out of a draft that goes with a skill, and has it back with the skill gone', async () => {
+  const onSend = await render({ commands: [brief], viewing: cell })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await type('/')
+  await expect.poll(focused).toBe('Search what to add')
+  await type('meeting{Enter}')
+  await expect.poll(pills).toEqual(['Meeting Brief'])
+  await type('for Tuesday{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['for Tuesday', [], brief, undefined]])
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+})
+
+it('keeps nothing of what the viewer is looking at with a draft', async () => {
+  await render({ draftKey: 'ada/chat/w/9', viewing: cell })
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  expect(readKeptDraft('ada/chat/w/9')).toBeUndefined()
+  await type('why is this so low?')
+  await expect.poll(() => readKeptDraft('ada/chat/w/9')).toEqual(['why is this so low?'])
 })

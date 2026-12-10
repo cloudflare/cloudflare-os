@@ -884,7 +884,7 @@ it("names who made each connection, and no one for an ambient one", async () => 
   using view = await admin.inspectWorkspace(id, REASON);
   const gatekeepers = await waitFor("the ambient connection to be listed", async () => {
     const listed = await view.listGatekeepers();
-    if (listed.some(gatekeeper => gatekeeper.creationSpec?.type === "ambient")) return listed;
+    if (listed.some(gatekeeper => gatekeeper.creationSpec.type === "ambient")) return listed;
     // Each open provides what is missing.
     (await owner.openWorkspace(id))[Symbol.dispose]();
     return null;
@@ -892,12 +892,12 @@ it("names who made each connection, and no one for an ambient one", async () => 
   expect(await newestRecord({ workspace: id }))
       .toMatchObject({ method: "listGatekeepers", access: "metadata" });
 
-  const made = gatekeepers.find(gatekeeper => gatekeeper.creationSpec?.type === "gatekeeper");
+  const made = gatekeepers.find(gatekeeper => gatekeeper.creationSpec.type === "gatekeeper");
   expect(made).toMatchObject({
     id: await connection.getId(), createdBy: { type: "user", id: ownerName },
   });
   // No person creates an ambient connection.
-  const ambient = gatekeepers.find(gatekeeper => gatekeeper.creationSpec?.type === "ambient");
+  const ambient = gatekeepers.find(gatekeeper => gatekeeper.creationSpec.type === "ambient");
   expect(ambient).toMatchObject({ creationSpec: { type: "ambient", vendorId: TEST_VENDOR_ID } });
   expect(ambient?.createdBy).toBeUndefined();
 });
