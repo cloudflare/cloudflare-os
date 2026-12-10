@@ -809,6 +809,33 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await chat.storageKeys("chat:action:1")).toEqual([]);
   });
 
+  it("settles an earlier change left unconfirmed while a later one was being prepared", async () => {
+    const backend = chatBackend();
+    backend.state.messages.push(threadMessage("root", "A", "2024-01-01T00:00:00Z"));
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.getMessage(messageName("root"))).message;
+    await chat.failSubmissionOf(1);
+    await chat.pauseNextSubmission();
+    const adding = Promise.resolve(message.addReaction("👍")).then(() => "added", (error: Error) => error.message);
+    await chat.submissionPaused();
+    // The removal starts while the add is still being submitted, and is held as it reads the message.
+    const held = chat.holdNextRequest((url, method) => method === "GET" && url.pathname.endsWith("/messages/root"));
+    const removing = message.removeReaction("👍");
+    const release = await held;
+    // Meanwhile the add's submission and the question after it both fail.
+    await chat.pauseHoldsAction();
+    await chat.releaseSubmission();
+    await chat.holdsActionPaused();
+    await chat.failHoldsAction();
+    expect(await adding).toMatch(/submitAction\(\) call failed/);
+    release();
+    await removing;
+    // The removal asked about the add just before it was submitted, so it can be applied.
+    await chat.applyAction(2);
+    expect(await chat.storageKeys("chat:action:1")).toEqual([]);
+  });
+
   it("builds the next edit on an earlier one the queue turns out to hold", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);

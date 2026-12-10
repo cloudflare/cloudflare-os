@@ -226,6 +226,11 @@ class ChatStore {
     return this.#files.read(file);
   }
 
+  /** Delete the files an action that was never stored would have attached. */
+  releaseFiles(action: ChatAction): void {
+    for (const file of attachmentFiles(action)) this.#files.delete(file);
+  }
+
 
   submit(action: ChatAction): number {
     const id = this.#kv.get<number>("chat:nextActionId") ?? 1;
@@ -482,8 +487,8 @@ type ChatContext = {
   submitting: Set<number>;
   /**
    * Settle actions left unconfirmed, through this session's queue (see `#settle`). Every write calls
-   * it before it reads or reserves anything: a later change to the same message would otherwise be
-   * built on, or wait on, an action whose fate is unknown.
+   * it before it reads or reserves anything, and again just before it submits: a later change to the
+   * same message would otherwise be built on, or wait on, an action whose fate is unknown.
    */
   settle(): Promise<void>;
   /** Set for a single-conversation binding: the only space any capability may reach. */
@@ -566,6 +571,14 @@ async function submitChatAction(
   action: ChatAction,
   description: ActionDescription,
 ): Promise<number> {
+  // Settled again: an earlier submission still in flight when this write began, and skipped then,
+  // may since have been left unconfirmed, and this change would otherwise wait on it.
+  try {
+    await ctx.settle();
+  } catch (error) {
+    ctx.store.releaseFiles(action);
+    throw error;
+  }
   const actionId = ctx.store.submit(action);
   ctx.submitting.add(actionId);
   try {
