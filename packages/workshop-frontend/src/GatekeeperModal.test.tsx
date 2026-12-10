@@ -1262,4 +1262,67 @@ describe('GatekeeperModal edit mode', () => {
     await act(async () => { finishSave() })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('disables Save when an open resource configurator is not ready even if the binding name changed', async () => {
+    stubResizeObserver()
+    testState.ready = false
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
+    const onRename = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        accountId: 1,
+        onSave,
+        onRename,
+      },
+    }, { resource })
+
+    await vi.waitFor(() => expect(document.body.querySelector('[data-testid="resource-configurator"]')).not.toBeNull())
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'RENAMED_CATALOG')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    expect(saveButton.disabled).toBe(true)
+    await act(async () => { saveButton.click() })
+    expect(onRename).not.toHaveBeenCalled()
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('saves on Enter in the binding name input for non-rename-only edit modes', async () => {
+    const onSave = vi.fn<(modelId: string, bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    testState.chatModels = [{ type: 'agent', id: 'm1', name: 'Model One' }]
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'aiModel',
+        bindingName: 'LLM',
+        modelId: 'm1',
+        modelName: 'Model One',
+        modelKind: 'language',
+        onSave,
+      },
+    })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'PRIMARY_LLM')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+
+    expect(onSave).toHaveBeenCalledWith('m1', 'PRIMARY_LLM')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

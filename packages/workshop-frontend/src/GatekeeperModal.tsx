@@ -1059,7 +1059,8 @@ export default function GatekeeperModal({
     editMode?.kind === 'gatekeeper' &&
     editMode.onRename &&
     bindingNameChanged &&
-    !accountEdited,
+    !accountEdited &&
+    !(selectedAccountId !== null && configuratorFrameState?.frame && !awaitingGrant),
   )
 
   const handleCreateResourceConnection = async () => {
@@ -1160,7 +1161,7 @@ export default function GatekeeperModal({
           value={bindingName}
           onChange={(e) => setBindingName(e.target.value)}
           onKeyDown={(e) => {
-            if (isRenameOnlyView && e.key === 'Enter' && !isImeComposing(e) && canCreate && !creating) {
+            if (e.key === 'Enter' && !isImeComposing(e) && canCreate && !creating) {
               e.preventDefault()
               handleCreate()
             }
