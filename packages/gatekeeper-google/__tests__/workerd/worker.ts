@@ -304,15 +304,16 @@ class TestApprovalQueue extends RpcTarget {
 
   /** A `holdsAction()` call to hold until the test fails it. */
   #pausedHolds?: {
-    reached: Promise<void>; markReached: () => void; failed: Promise<void>; fail: () => void; taken?: true;
+    reached: Promise<void>; markReached: () => void;
+    decided: Promise<boolean>; decide: (fail: boolean) => void; taken?: true;
   };
 
   /** Hold the next `holdsAction()` call until `failPausedHoldsAction()`, which makes it throw. */
   pauseHoldsAction(): void {
     const reached = Promise.withResolvers<void>();
-    const failed = Promise.withResolvers<void>();
+    const decided = Promise.withResolvers<boolean>();
     this.#pausedHolds = {
-      reached: reached.promise, markReached: reached.resolve, failed: failed.promise, fail: failed.resolve,
+      reached: reached.promise, markReached: reached.resolve, decided: decided.promise, decide: decided.resolve,
     };
   }
 
@@ -323,7 +324,13 @@ class TestApprovalQueue extends RpcTarget {
 
   failPausedHoldsAction(): void {
     if (!this.#pausedHolds) throw new Error("No test holdsAction() call is paused.");
-    this.#pausedHolds.fail();
+    this.#pausedHolds.decide(true);
+  }
+
+  /** Let the paused `holdsAction()` call answer as it would have. */
+  answerPausedHoldsAction(): void {
+    if (!this.#pausedHolds) throw new Error("No test holdsAction() call is paused.");
+    this.#pausedHolds.decide(false);
   }
 
   async holdsAction(action: number): Promise<boolean> {
@@ -331,9 +338,9 @@ class TestApprovalQueue extends RpcTarget {
     if (paused && !paused.taken) {
       paused.taken = true;
       paused.markReached();
-      await paused.failed;
+      const fail = await paused.decided;
       this.#pausedHolds = undefined;
-      throw new Error("The test's holdsAction() call failed.");
+      if (fail) throw new Error("The test's holdsAction() call failed.");
     }
     return this.#holding.has(action);
   }
@@ -711,6 +718,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     queue.failPausedHoldsAction();
+  }
+
+  answerPausedHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.answerPausedHoldsAction();
   }
 
   async applyStorage(

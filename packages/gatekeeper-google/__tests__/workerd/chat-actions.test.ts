@@ -40,6 +40,7 @@ type TestHooks = {
   failSubmissionOf(queueId: string, actionId: number): void;
   waitForPausedHoldsAction(queueId: string): Promise<void>;
   failPausedHoldsAction(queueId: string): void;
+  answerPausedHoldsAction(queueId: string): void;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -534,6 +535,8 @@ function chatHarness(
       runHook(hook, instance => instance.waitForPausedHoldsAction(queueId))),
     failHoldsAction: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.failPausedHoldsAction(queueId))),
+    answerHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.answerPausedHoldsAction(queueId))),
   };
 }
 
@@ -834,6 +837,37 @@ describe("Google Chat gatekeeper behaviors", () => {
     // The removal asked about the add just before it was submitted, so it can be applied.
     await chat.applyAction(2);
     expect(await chat.storageKeys("chat:action:1")).toEqual([]);
+  });
+
+  it("submits no reply whose pending thread root is rejected while the reply settles", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    using thread = (await root.getThread()).thread;
+    // An unrelated send is being submitted while the reply is prepared, and is left unconfirmed.
+    await chat.failSubmissionOf(2);
+    await chat.pauseNextSubmission();
+    const unrelated = Promise.resolve(space.post("Unrelated")).then(() => "sent", (error: Error) => error.message);
+    await chat.submissionPaused();
+    const held = chat.holdNextRequest((url, method) => method === "GET" && url.pathname === `/v1/${SPACE_NAME}`);
+    const replying = Promise.resolve(thread.post("Reply", {attachments: [tinyPng("reply.png")]}))
+      .then(() => "posted", (error: Error) => error.message);
+    const release = await held;
+    await chat.pauseHoldsAction();
+    await chat.releaseSubmission();
+    await chat.holdsActionPaused();
+    await chat.failHoldsAction();
+    expect(await unrelated).toMatch(/submitAction\(\) call failed/);
+    // The reply's settling asks about it, and the thread's root is rejected meanwhile.
+    await chat.pauseHoldsAction();
+    release();
+    await chat.holdsActionPaused();
+    await chat.rejectAction(1);
+    await chat.answerHoldsAction();
+    expect(await replying).toMatch(/first message was rejected/);
+    expect((await chat.readQueue()).submissions.map(entry => entry.actionId)).toEqual([1, 2]);
+    expect(await allocations(chat)).toEqual([]);
   });
 
   it("builds the next edit on an earlier one the queue turns out to hold", async () => {
