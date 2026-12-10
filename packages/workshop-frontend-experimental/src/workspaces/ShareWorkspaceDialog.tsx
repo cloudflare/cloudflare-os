@@ -1,23 +1,23 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
-  ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, LinkSquare02Icon, SquareLock01Icon,
+  ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
   UserGroupIcon, ViewIcon,
 } from '@/components/icons'
 import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
-import { AccessMenu, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote, webUrl } from '@gadgets/ui'
+import { AccessMenu, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
+import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
-import { ServiceLogo } from '@/components/ServiceLogo'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
-import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
+import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
 import { useInvite } from './useInvite'
 import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
@@ -453,7 +453,9 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
 /**
  * What a workspace reads that someone it is shared with must be able to see with their own
  * account, in the share dialog's place: each by its name, under its service's logo, linked where it
- * has an address, which is what to give them access to first.
+ * has an address, which is what to give them access to first. A gadget's are under what puts each
+ * in scope (`resourceTree`): what it reads itself, then what its agents, the gadgets they use and
+ * its automations do.
  */
 const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => (
   <>
@@ -467,28 +469,7 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
       <p className="text-base text-pretty text-kumo-subtle">
         People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
       </p>
-      <ListGroup label="Protected resources">
-        {resources.map(({ key, title, url, service, detail }) => {
-          const href = webUrl(url)
-          const row = (
-            <>
-              <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
-              <span className="flex min-w-0 flex-1 flex-col leading-snug">
-                <span className="truncate font-medium text-kumo-default">{title}</span>
-                <span className="truncate text-kumo-subtle">{detail ?? service.name}</span>
-              </span>
-            </>
-          )
-          return href ? (
-            <a key={key} href={href} target="_blank" rel="noreferrer noopener" className="group flex items-center gap-3 rounded-2xl p-3 text-base hover:bg-kumo-contrast/5">
-              {row}
-              <LinkSquare02Icon aria-label="Opens in a new tab" className="size-4 shrink-0 text-kumo-subtle opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100" />
-            </a>
-          ) : (
-            <div key={key} className="flex items-center gap-3 rounded-2xl p-3 text-base">{row}</div>
-          )
-        })}
-      </ListGroup>
+      <ProtectedResourceList entries={resourceTree(resources)} />
     </div>
   </>
 )

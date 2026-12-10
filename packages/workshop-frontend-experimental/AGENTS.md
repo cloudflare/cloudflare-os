@@ -1633,7 +1633,14 @@ by the server as it turns it off (`revokeShareLink(linkId, "everyone")`).
 What it reads at other services is said at the dialog's foot (Protected resources, and how many),
 which goes on to a page of its own listing each once under its service's logo, however many of its
 connections read it (`protectedResources`, by its address, else its title): what whoever it is
-shared with will be asked about. They are asked as they open it (`connections/ObserverAccessProvider`,
+shared with will be asked about. A gadget's page says why each is, as a tree (`resourceTree`,
+plain and tested, drawn by `blocks/ProtectedResourceList`): what the gadget reads itself first,
+then, under each agent it can start, gadget it uses and automation that runs it, what that puts
+in scope, and last what it only read in the past (`ObserverBindingNeed.paths`, which the server
+gives only for a gadget shared to use). One reached more than one way is under each and still
+counted once; the routes are representative, so taking one away may leave a resource asked about.
+A workspace's have no routes and stay a flat list, and so does the question itself, whose needs
+carry none. They are asked as they open it (`connections/ObserverAccessProvider`,
 beneath `RpcGate`, which hands every `openWorkspace()` and `getGadget()` the overseer's
 `ObserverConfigCallback`), by `ConfirmAccessForm`, never in a dialog: as the page, in the pane of
 the gadget being opened, which shows it while it loads (`useAccessQuestion`), or, for a workspace

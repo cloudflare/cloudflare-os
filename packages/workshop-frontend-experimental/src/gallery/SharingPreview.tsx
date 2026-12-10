@@ -5,6 +5,8 @@ import type {
   CollaboratorAccess,
   CollaboratorGrant,
   CollaboratorInfo,
+  ObserverBindingNeed,
+  ObserverBindingPathStep,
   ShareLinkInfo,
   UserDirectoryRecord,
   WorkspaceMetadata,
@@ -14,6 +16,7 @@ import { Building06Icon, UserGroupIcon } from '@/components/icons'
 import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { ConfirmAccessForm, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { InviteField } from '@/blocks/InviteField'
+import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import type { SharingOverseer } from '@/workspaces/SharingSession'
@@ -49,6 +52,23 @@ const later = <T,>(value: () => T) => new Promise<T>((resolve, reject) => setTim
 const BUILD: CollaboratorAccess = { role: 'build' }
 const CHECKLIST = { id: 7, title: 'Launch checklist' }
 
+// What the workspace reads that whoever it is shared with is asked about.
+const REQUIREMENTS: ObserverBindingNeed[] = [
+  { gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' },
+  { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' },
+  { gatekeeperId: 6, vendorId: 'google', resourceTitle: 'Hiring plan' },
+  { gatekeeperId: 5, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' },
+]
+const DIGEST: ObserverBindingPathStep = { type: 'agentSpawner', id: 20, title: 'Weekly digest' }
+const NOTES: ObserverBindingPathStep = { type: 'gadget', id: 21, title: 'Meeting notes' }
+// How the launch checklist reaches each: the budget itself, and again through its agent; the
+// repositories through a gadget the agent uses; the hiring plan only as what it once read.
+const REACHED: Record<number, ObserverBindingPathStep[][]> = {
+  3: [[], [DIGEST]],
+  4: [[DIGEST, NOTES], [{ type: 'hook', id: 2, title: 'New merge request' }]],
+  6: [[{ type: 'historicalRequirement' }]],
+}
+
 // What someone has once `grant` is added to what they had: editing covers everything.
 const granted = (had: CollaboratorAccess | undefined, grant: CollaboratorGrant): CollaboratorAccess => {
   if (grant === 'workspace' || had?.role === 'build') return BUILD
@@ -83,7 +103,8 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       return meta
     }),
     listCollaborators: () => later(() => structuredClone(people)),
-    listObserverRequirements: () => later(() => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' }, { gatekeeperId: 5, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' }]),
+    // A gadget's say how each is reached, as the server's do for one shared to use.
+    listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? REQUIREMENTS : REQUIREMENTS.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null
@@ -332,11 +353,48 @@ const ConfirmAccessDemo = ({ which }: { which: keyof typeof ACCESS }) => {
   )
 }
 
+const resource = (key: string, title: string, service: { name: string; color?: string }, more: { url?: string; detail?: string } = {}): ProtectedResourceEntry =>
+  ({ kind: 'resource', resource: { key, title, service, ...more } })
+const BUDGET = resource('budget', 'Q3 budget', GOOGLE)
+const REPOS = resource('repos', 'All repositories', GITLAB, { url: 'https://gitlab.com' })
+const ADMIN = resource('admin', 'Deployment admin', { name: 'Deployment admin' }, { detail: 'Only deployment admins can open what you share' })
+
+// What a workspace's are listed as, and a gadget's, under what puts each in scope.
+const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
+  { label: 'A workspace’s', entries: [BUDGET, REPOS, ADMIN] },
+  {
+    label: 'A gadget’s, with why',
+    entries: [
+      BUDGET,
+      {
+        kind: 'reason',
+        key: 'agent',
+        title: 'Weekly digest',
+        detail: 'Agent that this gadget can start',
+        entries: [
+          BUDGET,
+          { kind: 'reason', key: 'notes', title: 'Meeting notes, with a name long enough that it has to wrap onto a second line', detail: 'Gadget that Weekly digest uses', entries: [REPOS] },
+        ],
+      },
+      { kind: 'reason', key: 'hook', title: 'New merge request', detail: 'Automation that runs this gadget', entries: [REPOS] },
+      { kind: 'reason', key: 'past', title: 'Read in the past', detail: 'What this gadget read from these may still be stored in it', entries: [resource('hiring', 'Hiring plan', GOOGLE)] },
+    ],
+  },
+]
+
 /** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
 export const SharingPreview = () => (
   <>
-    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
+    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit, and its protected resources say what puts each in scope; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
       {Object.keys(SETUPS).map((setup) => <DialogDemo key={setup} setup={setup} />)}
+    </Section>
+    <Section title="ProtectedResourceList (what whoever it is shared with must see for themselves, each under its service’s logo, linked where it has an address; a gadget’s under what puts each in scope: what it reads itself first, then its agents, the gadgets they use, its automations, and what it only read in the past, one reached more than one way under each)">
+      {RESOURCE_LISTS.map(({ label, entries }) => (
+        <figure key={label} className="flex w-full max-w-md flex-col gap-2 self-start">
+          <figcaption className="text-sm text-kumo-subtle">{label}</figcaption>
+          <ProtectedResourceList entries={entries} />
+        </figure>
+      ))}
     </Section>
     <Section title="ConfirmAccessForm (someone it was shared with confirms their own accounts can see what it reads before it opens, as the page, where it would be: each protected resource once, however many connections read it, with the one account they have there, a choice of several, or Connect; what would make the one chosen do, such as signing in again; asked again, why each was refused; Confirm only once each will do)">
       {(Object.keys(ACCESS) as (keyof typeof ACCESS)[]).map((which) => <ConfirmAccessDemo key={which} which={which} />)}
