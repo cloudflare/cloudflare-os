@@ -14384,11 +14384,15 @@ class OverseerImpl implements AgentHooks {
         if (!result) {
           return { gatekeeperId: gk.id, vendorId, resourceType, title, shareability, byRecipient: fillAll({ status: "unknown" }) };
         }
-        let byRecipient: Record<string, PreflightConnectionStatus> = {};
+        let byRecipient = new Map<string, PreflightConnectionStatus>();
         for (let email of emails) {
-          byRecipient[email] = result[email] ?? { status: "unknown" };
+          let entry = Object.hasOwn(result, email) ? result[email] : undefined;
+          byRecipient.set(email, entry ?? { status: "unknown" });
         }
-        return { gatekeeperId: gk.id, vendorId, resourceType, title, shareability, byRecipient };
+        return {
+          gatekeeperId: gk.id, vendorId, resourceType, title, shareability,
+          byRecipient: Object.fromEntries(byRecipient),
+        };
       } catch (err) {
         this.logger.warn("preflight check failed; falling back to unknown", {
           event: "sharing.preflight.failed",

@@ -14,8 +14,8 @@ describe("checkDriveFilesPreflight", () => {
     mockFetch(() =>
       new Response(JSON.stringify({
         permissions: [
-          { type: "user", emailAddress: "Alice@Cloudflare.com" },
-          { type: "domain", domain: "partner.dev" },
+          { id: "p1", type: "user", role: "reader", emailAddress: "Alice@Cloudflare.com" },
+          { id: "p2", type: "domain", role: "reader", domain: "partner.dev" },
         ],
       }), { status: 200 }),
     );
@@ -31,7 +31,7 @@ describe("checkDriveFilesPreflight", () => {
     expect(res["bob@partner.dev"]).toEqual({ status: "allowed" });
     expect(res["pjones@cloudflare.com"]).toEqual({
       status: "denied",
-      reason: "Not listed in file sharing permissions.",
+      reason: "Not shared with this person in Google Drive.",
       shareUrl: "https://docs.google.com/document/d/file-1/edit",
     });
   });
@@ -46,7 +46,7 @@ describe("checkDriveFilesPreflight", () => {
   it("returns unknown (not denied) when an unexpanded group permission is present", async () => {
     mockFetch(() =>
       new Response(JSON.stringify({
-        permissions: [{ type: "group", emailAddress: "eng@cloudflare.com" }],
+        permissions: [{ id: "g1", type: "group", role: "reader", emailAddress: "eng@cloudflare.com" }],
       }), { status: 200 }),
     );
 
@@ -57,13 +57,41 @@ describe("checkDriveFilesPreflight", () => {
   it("combines multiple subresource files using worst-case (denied > unknown > allowed)", async () => {
     mockFetch((url) => {
       if (url.includes("/file-1/")) {
-        return new Response(JSON.stringify({ permissions: [{ type: "anyone" }] }), { status: 200 });
+        return new Response(JSON.stringify({
+          permissions: [{ id: "a1", type: "anyone", role: "reader" }],
+        }), { status: 200 });
       }
-      return new Response(JSON.stringify({ permissions: [{ type: "user", emailAddress: "owner@cloudflare.com" }] }), { status: 200 });
+      return new Response(JSON.stringify({
+        permissions: [{ id: "u1", type: "user", role: "owner", emailAddress: "owner@cloudflare.com" }],
+      }), { status: 200 });
     });
 
-    const res = await checkDriveFilesPreflight("tok", ["file-1", "file-2"], ["pjones@cloudflare.com", "owner@cloudflare.com"]);
+    const res = await checkDriveFilesPreflight(
+      "tok",
+      ["file-1", "file-2"],
+      ["pjones@cloudflare.com", "owner@cloudflare.com"],
+    );
     expect(res["owner@cloudflare.com"]).toEqual({ status: "allowed" });
     expect(res["pjones@cloudflare.com"]?.status).toBe("denied");
+  });
+
+  it("ignores non-email prototype keys and validates fileId via DriveApi", async () => {
+    mockFetch(() =>
+      new Response(JSON.stringify({
+        permissions: [{ id: "a1", type: "anyone", role: "reader" }],
+      }), { status: 200 }),
+    );
+
+    const res = await checkDriveFilesPreflight(
+      "tok",
+      ["file-1"],
+      ["__proto__", "constructor", "alice@cloudflare.com"],
+    );
+    expect(Object.keys(res)).toEqual(["alice@cloudflare.com"]);
+    expect(res["alice@cloudflare.com"]).toEqual({ status: "allowed" });
+
+    await expect(
+      checkDriveFilesPreflight("tok", ["../evil"], ["alice@cloudflare.com"]),
+    ).rejects.toThrow();
   });
 });
