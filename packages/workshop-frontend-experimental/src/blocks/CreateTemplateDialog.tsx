@@ -39,7 +39,7 @@ export type MadeTemplate = {
  * what stopped was deleting it, deleting it.
  */
 export const unfinishedWords = (unfinished: true | 'delete') => unfinished === 'delete'
-  ? { action: 'Finish deleting', pending: 'Deleting…', status: 'Deleting it stopped part-way' }
+  ? { action: 'Finish deleting', pending: 'Deleting…', status: 'Deleting it didn’t finish' }
   : { action: 'Publish again', pending: 'Publishing…', status: 'Its last change stopped part-way' }
 
 /** What releasing `changes` is called: a new version for code, the connections alone otherwise. */
