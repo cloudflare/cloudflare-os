@@ -79,7 +79,10 @@ describe("opening a workspace that does not exist", () => {
 
   it("refuses any opener of a workspace being deleted", async () => {
     let stub = env.TEST_OVERSEER.getByName("open-deleting-workspace");
+    // As beginDeletion() leaves it: the stored owner, someone other than the opener, stays until
+    // the storage is deleted, so the owner check alone would let the refusal through.
     await runInDurableObject(stub, (instance: OverseerDurableObject) => {
+      instance["impl"].storage.ownerId.put(env.TEST_USER.newUniqueId().toString());
       instance["impl"].storage.deleting.put(true);
     });
     recorded.length = 0;
