@@ -16,7 +16,7 @@ const CF_ACCESS_LOGOUT = '/cdn-cgi/access/logout'
  */
 export const signOut = async () => {
   clearToken()
-  // Before anything is waited for: the page is still up meanwhile, and keeps no draft from here on.
+  // Now, and again as the page goes: it is still up meanwhile, and may keep one in between.
   endKeptDrafts()
   if (browserPushSupport() === 'supported') await disableBrowserPush().catch(() => {})
   // Read when the user signed in, so it is known here.

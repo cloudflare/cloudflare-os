@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chatDraftKey, forgetKeptDraftIf, forgetKeptDrafts, keptDraftIsOwn, keptDraftRevision, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
+import { chatDraftKey, endKeptDrafts, forgetKeptDraftIf, forgetKeptDrafts, keptDraftIsOwn, keptDraftRevision, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
 
 let store: Map<string, string>
 
@@ -108,16 +108,25 @@ describe('kept drafts', () => {
     expect([...store.keys()]).toEqual(['workshop-app:theme'])
   })
 
-  it('forgets every draft and keeps no more once signing out has begun', async () => {
-    // A page of its own: once it has ended, it keeps nothing for as long as it is there.
-    vi.resetModules()
-    const page = await import('./keptDrafts')
-    page.writeKeptDraft('ada/new', ['hello'])
-    page.endKeptDrafts()
-    expect(page.readKeptDraft('ada/new')).toBeUndefined()
-    // As a composer given back a message that did not go would write, in the moments before the page goes.
-    expect(page.writeKeptDraft('ada/new', ['hello again'])).toBeUndefined()
+  it('forgets every draft as signing out begins, and again as the page goes', () => {
+    const page = new EventTarget()
+    vi.stubGlobal('window', page)
+    writeKeptDraft('ada/new', ['hello'])
+    endKeptDrafts()
     expect(store.size).toBe(0)
+    // As a composer given back a message that did not go keeps it, in the moments before the page goes.
+    writeKeptDraft('ada/new', ['hello again'])
+    expect(readKeptDraft('ada/new')).toEqual(['hello again'])
+    page.dispatchEvent(new Event('pagehide'))
+    expect(store.size).toBe(0)
+  })
+
+  it('goes on keeping what is written in a page that stays after all', () => {
+    vi.stubGlobal('window', new EventTarget())
+    endKeptDrafts()
+    // The browser asked before leaving, and was told to stay.
+    expect(writeKeptDraft('ada/new', ['still here'], 3)).toBe(3)
+    expect(readKeptDraft('ada/new')).toEqual(['still here'])
   })
 
   it('keeps nothing where there is no storage', () => {
