@@ -346,6 +346,7 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
     slidesSession: async () => hook.openSlidesSession(facetName, id, await propsOf("slides"), queueId),
     formSession: async () => hook.openFormSession(facetName, id, await propsOf("form"), queueId),
     formHistory: async () => hook.formHistoricalSubresources(facetName, id, await propsOf("form")),
+    formDescribe: async () => hook.formDescribe(facetName, id, await propsOf("form")),
     driveSession: async () => hook.openDriveSession(facetName, id, await propsOf("drive"), queueId),
     /**
      * An observer's account, which Google lets open `files`, holding a Drive grant only with
@@ -847,14 +848,24 @@ describe("a Google Form binding's observations and observers", () => {
     ]);
   });
 
+  // A response's own lastSubmittedAt, passed back as the cutoff, keeps all nine of Google's
+  // fractional digits: rounded down to milliseconds, every poll would return that response again.
   it("asks for responses submitted after a moment in RFC 3339 UTC, and refuses one it can't read", async () => {
     const backend = workspaceBackend();
     const form = workspaceHarness(backend, "form", {formId: FORM});
     using session = await form.formSession();
-    using cursor = await session.listResponses({submittedAfter: "2026-12-01T12:00:00+02:00"});
-    await cursor.next();
+    for (const submittedAfter of [
+      "2026-12-01T12:00:00+02:00", "2026-12-02T10:00:00.045123456Z", "2026-12-01T12:00:00.5+02:00",
+      "2026-12-01",
+    ]) {
+      using cursor = await session.listResponses({submittedAfter});
+      await cursor.next();
+    }
     let listed = backend.state.formRequests.filter(url => url.pathname.endsWith("/responses"));
-    expect(listed.map(url => url.searchParams.get("filter"))).toEqual(["timestamp > 2026-12-01T10:00:00.000Z"]);
+    expect([...new Set(listed.map(url => url.searchParams.get("filter")))]).toEqual([
+      "timestamp > 2026-12-01T10:00:00Z", "timestamp > 2026-12-02T10:00:00.045123456Z",
+      "timestamp > 2026-12-01T10:00:00.5Z", "timestamp > 2026-12-01T00:00:00.000Z",
+    ]);
     await expect(Promise.resolve(session.listResponses({submittedAfter: "last week"}))).rejects.toThrow(
       '"submittedAfter" must be an ISO 8601 timestamp, such as "2026-12-01T00:00:00Z".');
   });
@@ -924,6 +935,19 @@ describe("a Google Form binding's observations and observers", () => {
       const userObjectId = await form.observer("editor-token", [FORM]);
       await expect(form.verify([{id: "editor", userObjectId}], [subresource])).rejects.toThrow();
     });
+
+  // The Workshop shows a description to collaborators no read has been checked for.
+  it("describes the form without its title, which only a checked read discloses", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    const description = await form.formDescribe();
+    expect(description).toMatchObject({
+      url: `https://docs.google.com/forms/d/${FORM}/edit`, title: "Google Form", tsType: "GoogleFormSession",
+    });
+    expect(JSON.stringify(description)).not.toContain("Survey");
+    // It still opens the form, so a connection its account cannot read fails at once.
+    expect(backend.state.formRequests.map(url => url.pathname)).toEqual([`/v1/forms/${FORM}`]);
+  });
 
   it("admits at addObserver without asking Google, and has no history to export", async () => {
     const backend = workspaceBackend();

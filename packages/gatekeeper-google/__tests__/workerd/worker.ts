@@ -969,6 +969,14 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       .startSession(queueStub);
   }
 
+  /** The form binding's description, as the Overseer stores and forwards it. */
+  async formDescribe(
+      facetName: string, id: string, props: GoogleFormsGatekeeperImplProps,
+  ): Promise<ResourceDescription> {
+    return await this.#googleFile<GoogleFormsGatekeeperImpl>("GoogleFormsGatekeeperImpl", facetName, id, props)
+      .describe();
+  }
+
   /** The form binding's historical subresources, which the Overseer would import. */
   async formHistoricalSubresources(
       facetName: string, id: string, props: GoogleFormsGatekeeperImplProps,

@@ -56,13 +56,19 @@ export class GoogleFormsGatekeeperImpl
 
   #api = new GoogleFormsApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
 
+  /**
+   * Names the form generically. Its title is the form's own data, which only the observer checks of
+   * a read may disclose, and the Workshop shows this description to collaborators no read has been
+   * checked for. The form is still opened, so a connection to one its account cannot read fails
+   * here rather than on its first read.
+   */
   async describe(): Promise<ResourceDescription> {
     let { formId } = this.ctx.props;
-    let title = await this.#api.getFormTitle(formId) ?? "Untitled form";
+    await this.#api.getFormTitle(formId);
     return {
       url: formUrl(formId),
-      title,
-      snippet: `Google Form: ${title} (read-only)`,
+      title: "Google Form",
+      snippet: "Google Form (read-only). Call getForm() for its title and questions.",
       suggestedBindingName: "GOOGLE_FORM",
       tsType: "GoogleFormSession",
     };
@@ -205,12 +211,25 @@ function noResponse(responseId: string): Error {
     `No response with ID "${responseId}" to this form. Call listResponses() for response IDs.`);
 }
 
-/** `timestamp` as the RFC 3339 UTC form the Forms API filters by, or an agent-readable refusal. */
+/**
+ * An RFC 3339 timestamp: a date, a time with up to nine fractional digits, as Google writes
+ * `lastSubmittedTime`, and `Z` or an offset.
+ */
+const RFC3339 = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(\.\d{1,9})?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/**
+ * `timestamp` as the RFC 3339 UTC form the Forms API filters by, or an agent-readable refusal. An
+ * RFC 3339 timestamp keeps all its fractional digits: a `lastSubmittedAt` passed back as a cutoff
+ * names that response's own moment, which rounding down to milliseconds would put before it, so
+ * every poll would return it again.
+ */
 function rfc3339(timestamp: string): string {
-  let time = Date.parse(timestamp);
+  let parts = RFC3339.exec(timestamp);
+  let time = Date.parse(parts ? `${parts[1]}T${parts[2]}${parts[4]!.toUpperCase()}` : timestamp);
   if (Number.isNaN(time)) {
     throw new Error(
       '"submittedAfter" must be an ISO 8601 timestamp, such as "2026-12-01T00:00:00Z".');
   }
-  return new Date(time).toISOString();
+  let utc = new Date(time).toISOString();
+  return parts ? `${utc.slice(0, 19)}${parts[3] ?? ""}Z` : utc;
 }

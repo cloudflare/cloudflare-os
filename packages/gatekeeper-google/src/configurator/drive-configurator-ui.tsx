@@ -935,7 +935,10 @@ export default {
             }
             return page.needsGrant
               ? { items: [], unavailable: "Listing shared drives needs one more permission from Google. Allow it below, then select Retry." }
-              : { items: page.nodes.map(node => toItem(node, accepted)), nextCursor: page.nextCursor };
+              : {
+                items: page.nodes.map(node => toItem(node, accepted)), nextCursor: page.nextCursor,
+                ...(page.notice ? { notice: page.notice } : {}),
+              };
           }}
           loadItem={async id => {
             const copy = convertedNode(id);

@@ -717,6 +717,12 @@ describe("a Google Form", () => {
     }
   });
 
+  it("shows what the gatekeeper says of a listing", async () => {
+    const frame = await open();
+    frame.ui.listDriveNodes.mockResolvedValueOnce({ nodes: [], notice: "Paste the editors' link." });
+    await expect(frame.list("drive")).resolves.toEqual({ items: [], notice: "Paste the editors' link." });
+  });
+
   // An admin who leaves the form type off the card says nothing of the editable types.
   it("keeps what asking for the form type came to apart from the editable types", async () => {
     const frame = await open([...DRIVE_TYPES, GOOGLE_DOC_RESOURCE.urlPattern]);

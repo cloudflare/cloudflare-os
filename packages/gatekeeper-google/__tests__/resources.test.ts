@@ -719,11 +719,11 @@ describe("parseResourceUrl", () => {
       expect(GOOGLE_FORM_RESOURCE.creatable).toBeUndefined();
     });
 
-    // Read-write `forms.body` from the start, so adding edits later retracts no grant.
-    it("asks for the read-write form scope, the responses scope and the picker's metadata", () => {
+    // Only what reading needs: Google asks apps for no more than they use now.
+    it("asks for read-only form and response scopes, and the picker's metadata", () => {
       expect(resourceUrlPatternsToOAuthScopes([GOOGLE_FORM_RESOURCE.urlPattern])).toEqual([
         ...IDENTITY_SCOPES,
-        "https://www.googleapis.com/auth/forms.body",
+        "https://www.googleapis.com/auth/forms.body.readonly",
         "https://www.googleapis.com/auth/forms.responses.readonly",
         "https://www.googleapis.com/auth/drive.metadata.readonly",
       ]);
@@ -736,8 +736,12 @@ describe("parseResourceUrl", () => {
       expect(resourcesCoveredByScopes(form, ["https://www.googleapis.com/auth/drive.readonly"]))
         .toEqual([]);
       expect(resourcesCoveredByScopes(form, [
-        "https://www.googleapis.com/auth/forms.body.readonly",
+        "https://www.googleapis.com/auth/forms.body",
         "https://www.googleapis.com/auth/forms.responses.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly",
+      ])).toEqual(form);
+      expect(resourcesCoveredByScopes(form, [
+        "https://www.googleapis.com/auth/forms.body.readonly",
         "https://www.googleapis.com/auth/drive.metadata.readonly",
       ])).toEqual([]);
     });

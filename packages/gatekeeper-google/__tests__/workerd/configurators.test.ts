@@ -386,6 +386,21 @@ describe("Google resource configurators", () => {
       expect(calls.map(url => url.pathname)).not.toContain("/drive/v3/files");
     });
 
+    // Its ID is the published form's own, which cannot be connected; searched for, it finds nothing.
+    it.each([
+      "https://docs.google.com/forms/d/e/1FAIpQLSd-abc/viewform?usp=sf_link",
+      "https://docs.google.com/forms/u/1/d/e/1FAIpQLSd-abc/viewform",
+      "https://forms.gle/AbC123",
+    ])("says which link to paste for a respondents' link, %s, asking Drive nothing", async link => {
+      const calls = stubDrive({});
+      await expect(picker().listDriveNodes("drive", link, null)).resolves.toEqual({
+        nodes: [],
+        notice: "That is the link respondents fill the form in at, which can't be connected. Paste " +
+          "the link the form's editors open it at, which ends in /edit, or search for the form by name.",
+      });
+      expect(calls).toEqual([]);
+    });
+
     it("finds nothing for a Docs link to a file of another kind", async () => {
       stubDrive({ "/files/F7": { id: "F7", name: "Q3.pdf", mimeType: "application/pdf" } });
 

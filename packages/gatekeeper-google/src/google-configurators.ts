@@ -736,6 +736,21 @@ function linkedDriveTarget(text: string): ResourceTarget | undefined {
 }
 
 /**
+ * What the picker says of a pasted link respondents fill a form in at: `/forms/d/e/<id>/viewform`,
+ * or a `forms.gle` link to one, which names the form by an ID of its own that cannot be connected.
+ */
+const RESPONDENT_LINK_NOTICE = "That is the link respondents fill the form in at, which can't be " +
+  "connected. Paste the link the form's editors open it at, which ends in /edit, or search for the " +
+  "form by name.";
+
+/** Whether `text` is a link respondents fill a form in at (see {@link RESPONDENT_LINK_NOTICE}). */
+function isRespondentLink(text: string): boolean {
+  let url = URL.parse(text.trim());
+  if (url?.hostname === "forms.gle") return true;
+  return url?.hostname === "docs.google.com" && /^\/forms(?:\/u\/\d+)?\/d\/e(?:\/|$)/.test(url.pathname);
+}
+
+/**
  * The picker's id for the folder or file a pasted link names (see {@link linkedDriveTarget}).
  * Undefined for anything else, which is searched for by name.
  */
@@ -762,6 +777,7 @@ function linkedDriveNodeId(text: string): string | undefined {
 async function listDriveNodes(
   picker: object, parentId: string, query: string, cursor: string | null, foldersOnly = false,
 ): Promise<DriveNodePage> {
+  if (!foldersOnly && isRespondentLink(query)) return { nodes: [], notice: RESPONDENT_LINK_NOTICE };
   let linked = linkedDriveNodeId(query);
   if (linked) {
     // Only a folder link can name a folder, so no other is read.

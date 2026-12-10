@@ -132,10 +132,9 @@ export const GOOGLE_SLIDES_RESOURCE: SupportedResource = {
 };
 
 /**
- * A single Google Form, read-only: its questions and its responses. Its scopes are the read-write
- * `forms.body`, not `forms.body.readonly`, though it offers only reads: edits are planned for this
- * same resource, and growing its scopes later would retract every existing grant until each
- * account reconnected.
+ * A single Google Form, read-only: its questions and its responses, under read-only scopes. Google
+ * asks for no more than an app uses now, so editing forms will add `forms.body`, and every existing
+ * grant will then need its account to consent again.
  */
 export const GOOGLE_FORM_RESOURCE: SupportedResource = {
   id: "form",
@@ -385,8 +384,7 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
   {
     resource: GOOGLE_FORM_RESOURCE,
     scopes: [
-      // Read-write, though the form is only read; see GOOGLE_FORM_RESOURCE.
-      "https://www.googleapis.com/auth/forms.body",
+      "https://www.googleapis.com/auth/forms.body.readonly",
       "https://www.googleapis.com/auth/forms.responses.readonly",
       // Read-only Drive file metadata, so the Drive picker can browse to the form.
       "https://www.googleapis.com/auth/drive.metadata.readonly",
@@ -634,9 +632,11 @@ const SCOPE_COVERED_BY: Record<string, readonly string[]> = {
     "https://www.googleapis.com/auth/presentations", DRIVE_READONLY_SCOPE, DRIVE_READWRITE_SCOPE,
   ],
   "https://www.googleapis.com/auth/spreadsheets": [DRIVE_READWRITE_SCOPE],
-  // The Forms API takes full `drive` for every read and edit of a form and its responses, but
-  // takes `drive.readonly` only for reading the form, never its responses.
-  "https://www.googleapis.com/auth/forms.body": [DRIVE_READWRITE_SCOPE],
+  // The Forms API reads a form under `drive.readonly` or `drive`, but its responses only under
+  // full `drive`.
+  "https://www.googleapis.com/auth/forms.body.readonly": [
+    "https://www.googleapis.com/auth/forms.body", DRIVE_READONLY_SCOPE, DRIVE_READWRITE_SCOPE,
+  ],
   "https://www.googleapis.com/auth/forms.responses.readonly": [DRIVE_READWRITE_SCOPE],
   [DRIVE_READONLY_SCOPE]: [DRIVE_READWRITE_SCOPE],
   [DRIVE_FILE_SCOPE]: [DRIVE_READWRITE_SCOPE],

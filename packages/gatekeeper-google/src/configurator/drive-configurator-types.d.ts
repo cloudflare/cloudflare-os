@@ -44,6 +44,8 @@ export type DriveNode = {
 export type DriveNodePage = {
   nodes: DriveNode[];
   nextCursor?: string;
+  /** What to tell the user about this listing, such as why a pasted link found nothing. */
+  notice?: string;
   /**
    * The grant to ask for with `ensureResources` when this location cannot be listed without it
    * (shared drives); the page then has no nodes.
