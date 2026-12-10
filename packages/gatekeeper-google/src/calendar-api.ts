@@ -294,7 +294,12 @@ export class GoogleCalendarApi {
     }
 
     if (response.status === 204) return undefined as T;
-    return await response.json<T>();
+    // Without the parser's error, which quotes the body (an event's or calendar's text).
+    try {
+      return await response.json<T>();
+    } catch {
+      throw new Error("Google Calendar's response was not valid JSON.");
+    }
   }
 
   /** Every calendar on the account's list it can read, editable ones first. */

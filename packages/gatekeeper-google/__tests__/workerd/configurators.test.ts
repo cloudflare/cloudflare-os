@@ -618,6 +618,20 @@ describe("Google resource configurators", () => {
     expect(requests).toEqual([]);
   });
 
+  it("fails on a malformed Google response without quoting it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      return url.pathname.endsWith("/events")
+        ? new Response('{"summary": "Secret offsite with', { status: 200 })
+        : new Response("Not Found", { status: 404 });
+    }));
+
+    let lookup = new CalendarConfiguratorUI(vi.fn(async () => token("access-token")))
+      .canReadCalendar("colleague@example.com");
+
+    await expect(lookup).rejects.toThrow(/^Google Calendar's response was not valid JSON\.$/);
+  });
+
   it("refuses a connection, as the picker does, to a calendar the account sees only as free/busy", async () => {
     let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
