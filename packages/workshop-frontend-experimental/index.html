@@ -7,6 +7,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- What it is installed as, to a home screen or a dock: at the old app's paths, as the two are
+         one app at one address, whichever page is drawn. The manifest is fetched with the session,
+         which a deployment behind Cloudflare Access asks of every request. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <title>Cloudflare OS</title>
     <script>
       // The app follows the system's appearance, unless light or dark was chosen on this device

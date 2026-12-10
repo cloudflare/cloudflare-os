@@ -182,6 +182,13 @@ the deployment's own where it has one. A socket that outlived a deploy is made a
 five minutes) with what `VERSION_PATH` answers, and a version is left behind once at most
 (`rpc/staleSession.ts`, plain and tested), so that a rollout cannot loop it.
 
+The app is installed to a home screen or a dock by the manifest and the touch icon its page links
+(`index.html`), at the old app's addresses (`/manifest.webmanifest`, `/icons/`): the two are one
+app at one origin, whichever page the cookie draws, so there is one manifest between them. A
+deployment that serves both serves the old app's files there (`scripts/workshop-assets.ts` leaves
+this build's behind), and this app's own dev server and build serve the copies in `public/`,
+which that script fails the build over if they differ from the old app's. Change both together.
+
 What goes wrong is reported as the old app reports it (`rpc/errorReporting.ts`, ported, with its
 throttle tested), only in a build with `VITE_FRONTEND_ERROR_REPORTING=true`, which also gives the
 build hidden source maps: installed in `main.tsx` before the connection opens, with the root's
