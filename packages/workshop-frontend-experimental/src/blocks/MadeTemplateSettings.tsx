@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, ConfirmMenu, SettingRow, SettingsGroup } from '@gadgets/ui'
-import { releaseWords, UNFINISHED_WORDS, type MadeTemplate } from './CreateTemplateDialog'
+import { releaseWords, unfinishedWords, type MadeTemplate } from './CreateTemplateDialog'
 import { EditTemplateDialog, type TemplateEdits } from './EditTemplateDialog'
 import type { ReadConnections } from './TemplateConnectionFields'
 import type { PreparePicture } from './TemplateScreenshotField'
@@ -21,7 +21,10 @@ export type MadeTemplateSettingsProps = {
   readConnections?: ReadConnections
   /** Releases what its gadget has changed since, `template.changes`. Only offered where there is any. */
   onRelease: () => void
-  /** Sends its last change again, where that stopped part-way (`template.unfinished`). Left out, it is not said. */
+  /**
+   * Finishes its last change, where that stopped part-way (`template.unfinished`): publishes it
+   * again, or deletes it where that is what stopped. Left out, it is not said.
+   */
   onRetry?: () => void
   onDelete: () => void
 }
@@ -46,10 +49,12 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
       >
         {template.unfinished && onRetry && (
           <SettingRow
-            title={UNFINISHED_WORDS.status}
-            description="It may not show everywhere it is listed yet, or show there as it was. Trying again sends the same change, not what the app has changed since."
+            title={unfinishedWords(template.unfinished).status}
+            description={template.unfinished === 'delete'
+              ? 'It is no longer listed for anyone, but some of it is still kept. Finish deleting it to remove the rest.'
+              : 'It may not show everywhere it is listed yet, or show there as it was. Publishing again sends out its last version, not what the app has changed since. If you were deleting it, delete it instead.'}
           >
-            <Button variant="primary" disabled={busy} onClick={onRetry}>{UNFINISHED_WORDS.action}</Button>
+            <Button variant="primary" disabled={busy} onClick={onRetry}>{unfinishedWords(template.unfinished).action}</Button>
           </SettingRow>
         )}
         <SettingRow title="Edit details" description={prepareScreenshot ? 'Change its title, what it is for, its picture and what it says of its connections. Its code stays as it is.' : 'Change its title and what it is for. Its code stays as it is.'}>

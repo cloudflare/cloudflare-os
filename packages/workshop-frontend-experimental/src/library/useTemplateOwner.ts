@@ -22,6 +22,16 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
   // The template being worked on, and why the last could not be.
   const [busy, setBusy] = useState<string>()
   const [problem, setProblem] = useState<string>()
+  // Those whose deleting stopped part-way here. The workspace then says only that their last
+  // change stopped, and sending that again would publish what was being deleted.
+  const [deleteStopped, setDeleteStopped] = useState<ReadonlySet<string>>(new Set())
+  const stopped = (id: string, did: boolean) => setDeleteStopped((current) => {
+    if (current.has(id) === did) return current
+    const next = new Set(current)
+    if (did) next.add(id)
+    else next.delete(id)
+    return next
+  })
 
   const run = (id: string, what: string, act: () => Promise<void>) => {
     if (busy !== undefined) return
@@ -41,14 +51,34 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
     )
   }
 
+  const remove = (id: string) => {
+    if (workspaceId === undefined) return
+    run(id, 'delete the template', async () => {
+      try {
+        await templateStore.remove(workspaceId, id)
+      } catch (error) {
+        stopped(id, true)
+        throw error
+      }
+      stopped(id, false)
+      onRemoved?.()
+    })
+  }
+
   return {
     busy,
     problem,
+    /** Whether deleting it stopped part-way here, so that it is finished by deleting it (`MadeTemplate.unfinished` `'delete'`). */
+    deleteStopped: (id: string) => deleteStopped.has(id),
     release: (id: string, changes: BlueprintUnpublishedChanges) => {
       if (workspaceId !== undefined) run(id, 'update the template', () => templateStore.release(workspaceId, id, changes))
     },
-    /** Sends its last change again, where that stopped part-way. */
+    /**
+     * Finishes its last change, where that stopped part-way: deletes it again where deleting it
+     * is what stopped, and otherwise sends the change again, which publishes it.
+     */
     retry: (id: string) => {
+      if (deleteStopped.has(id)) return remove(id)
       if (workspaceId !== undefined) run(id, 'finish the template’s last change', () => templateStore.retry(workspaceId, id))
     },
     /**
@@ -72,14 +102,7 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
       }
       onChange?.(id)
     },
-    remove: (id: string) => {
-      if (workspaceId !== undefined) {
-        run(id, 'delete the template', async () => {
-          await templateStore.remove(workspaceId, id)
-          onRemoved?.()
-        })
-      }
-    },
+    remove,
     /** Deletes one with no workspace to delete it from: one whose workspace is gone, or one the viewer uploaded. */
     removeOrphan: (id: string) => run(id, 'delete the template', async () => {
       await templateStore.removeOrphan(id)

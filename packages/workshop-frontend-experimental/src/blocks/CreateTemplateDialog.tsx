@@ -22,14 +22,25 @@ export type MadeTemplate = {
   version: number
   /** What the gadget has changed since the template's last version, which can be released to it. Left out, nothing. */
   changes?: TemplateChanges
-  /** Its last change stopped part-way, so it may not show everywhere it is listed, until it is sent again. */
-  unfinished?: true
+  /**
+   * Its last change stopped part-way, so it may not show everywhere it is listed, until it is sent
+   * again; `'delete'` where what stopped is known to be deleting it, which is then what finishes
+   * it. The workspace says only that a change stopped, not which: publishing one that was being
+   * deleted would list it for everyone again, so what sends it again says what it does.
+   */
+  unfinished?: true | 'delete'
   /** Its picture, by its address, where its creator gave one. */
   screenshotUrl?: string
 }
 
-/** What is said of a template whose last change stopped part-way, and of sending it again. */
-export const UNFINISHED_WORDS = { action: 'Try again', pending: 'Trying…', status: 'Its last change stopped part-way' }
+/**
+ * What is said of a template whose last change stopped part-way (`MadeTemplate.unfinished`), and
+ * of finishing it: publishing it again, which is what sending the change again does, or, where
+ * what stopped was deleting it, deleting it.
+ */
+export const unfinishedWords = (unfinished: true | 'delete') => unfinished === 'delete'
+  ? { action: 'Finish deleting', pending: 'Deleting…', status: 'Deleting it stopped part-way' }
+  : { action: 'Publish again', pending: 'Publishing…', status: 'Its last change stopped part-way' }
 
 /** What releasing `changes` is called: a new version for code, the connections alone otherwise. */
 export const releaseWords = (changes: TemplateChanges) => changes.code
@@ -175,12 +186,12 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
                   <LinkButton href={templateHref?.(id)} onClick={() => onViewTemplate(id)} className="max-w-full truncate text-left font-medium text-kumo-default underline-offset-2 hover:underline">
                     {templateTitle}
                   </LinkButton>
-                  <span className="truncate text-kumo-subtle">{`${versionWords(version)} · ${unfinished ? UNFINISHED_WORDS.status : changes ? releaseWords(changes).status : 'Up to date'}`}</span>
+                  <span className="truncate text-kumo-subtle">{`${versionWords(version)} · ${unfinished ? unfinishedWords(unfinished).status : changes ? releaseWords(changes).status : 'Up to date'}`}</span>
                 </span>
                 {/* What stopped part-way is finished first: what the gadget has changed since is released after. */}
                 {unfinished && onRetry ? (
                   <Button variant="primary" disabled={pending !== undefined} onClick={() => retry(id)} className="shrink-0">
-                    {pending === id ? UNFINISHED_WORDS.pending : UNFINISHED_WORDS.action}
+                    {pending === id ? unfinishedWords(unfinished).pending : unfinishedWords(unfinished).action}
                   </Button>
                 ) : changes && !unfinished && (
                   <Button variant="primary" disabled={pending !== undefined} onClick={() => release(id, changes)} className="shrink-0">
