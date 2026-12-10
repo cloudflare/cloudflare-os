@@ -1655,7 +1655,10 @@ which chat made a gadget, so nothing claims to know it. The design record is
 `plans/gadget-to-chat.md`; the gallery has it as "SidePane as a gadget's page".
 
 Where the user is in it is in the page's address too (`?at=`, Beside the page), so a link to the
-page opens the gadget there and a reload leaves it where it was. The page has no composer, but
+page opens the gadget there and a reload leaves it where it was. A spot is a string whatever it
+looks like, so it is written to read back as one (`routedSearch.ts`: `?at=%2242%22` for a spot
+called `42`), where the address's other strings are written bare (`?open=12`) and read as what
+they look like. The page has no composer, but
 what its gadget says is kept: New chat finds the gadget still running beside it, at that spot,
 and its composer offers it to the first message (`NewChatPane`'s `useViewing`, for the workspace
 the chat starts in), which `newChat()` then carries.

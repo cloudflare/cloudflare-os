@@ -1,4 +1,5 @@
-import { createRouter as createTanStackRouter, stringifySearchWith } from '@tanstack/react-router'
+import { createRouter as createTanStackRouter } from '@tanstack/react-router'
+import { stringifyRoutedSearch } from './routedSearch'
 import { routeTree } from './routeTree.gen'
 
 export const createRouter = () =>
@@ -6,10 +7,7 @@ export const createRouter = () =>
     routeTree,
     scrollRestoration: true,
     defaultPreload: 'intent',
-    // Values are read back as JSON where they look like it (`?chat=4` is a number), but a string
-    // that does is written as it is, not quoted to keep it a string: `?open=12`, not `?open=%2212%22`.
-    // Each route's `validateSearch` takes either.
-    stringifySearch: stringifySearchWith(JSON.stringify),
+    stringifySearch: stringifyRoutedSearch,
   })
 
 declare module '@tanstack/react-router' {
