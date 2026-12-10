@@ -604,8 +604,8 @@ describe("Google resource configurators", () => {
     }]);
     await expect(ui.canReadCalendar("reader@example.com")).resolves.toBe(true);
     // Free/busy alone, or no access at all, offers nothing to connect, and says why.
-    await expect(ui.listCalendars("busy@example.com")).rejects.toThrow("You can only see when busy@example.com is busy");
-    await expect(ui.listCalendars("nobody@example.com")).rejects.toThrow("No calendar you can read at nobody@example.com");
+    await expect(ui.listCalendars("busy@example.com")).rejects.toThrow("You can only see when this person is busy");
+    await expect(ui.listCalendars("nobody@example.com")).rejects.toThrow("No calendar you can read at that address");
     // Though not over what the list matched.
     await expect(ui.listCalendars("eam@example.com")).resolves.toEqual([team]);
     // A failed lookup keeps what the list matched, and fails the search only when that is nothing.
