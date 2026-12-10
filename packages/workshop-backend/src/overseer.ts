@@ -14374,48 +14374,42 @@ class OverseerImpl implements AgentHooks {
       remainingMs: () => number): Promise<PreflightConnectionReport> {
     let vendorId = connectionVendorId(gk) ?? "unknown";
     let spec = gk.creationSpec?.type === "gatekeeper" ? gk.creationSpec : undefined;
-    let resourceType = spec?.resourceTypeId;
     let supported = resourcesByVendor.get(vendorId);
-    let matched = supported && spec
-      ? findResourceType(supported, spec.resourceTypeId, spec.typeUrlPattern)
-      : undefined;
-    let shareability: ConnectionShareability = matched?.shareability ?? "unverifiable";
-    let base = { gatekeeperId: gk.id, vendorId, resourceType, title: observerBindingTitle(gk), shareability };
-    let fillAll = (status: PreflightConnectionStatus) =>
-      Object.fromEntries(emails.map(e => [e, status]));
+    let shareability: ConnectionShareability =
+      (supported && spec && findResourceType(supported, spec.resourceTypeId, spec.typeUrlPattern)?.shareability)
+      ?? "unverifiable";
+    let base = {
+      gatekeeperId: gk.id, vendorId, resourceType: spec?.resourceTypeId,
+      title: observerBindingTitle(gk), shareability,
+    };
+    let fill = (status: PreflightConnectionStatus): PreflightConnectionReport =>
+      ({ ...base, byRecipient: Object.fromEntries(emails.map(e => [e, status])) });
 
-    if (shareability === "private") return { ...base, byRecipient: fillAll({ status: "private" }) };
-    if (shareability === "unverifiable" || emails.length === 0) {
-      return { ...base, byRecipient: fillAll({ status: "unverifiable" }) };
+    if (shareability !== "verifiable" || emails.length === 0) {
+      return fill({ status: shareability === "private" ? "private" : "unverifiable" });
     }
     // Only the workspace owner may probe live owner-credential ACLs (prevents non-owner build
     // collaborators who are Viewers on a Google Doc from learning ACLs Google hides from them).
-    if (!allowLiveProbe) return { ...base, byRecipient: fillAll({ status: "unknown" }) };
+    if (!allowLiveProbe) return fill({ status: "unknown" });
 
     try {
       let facet = await withTimeout(
-          this.getGatekeeperFacet(gk.id), remainingMs(), "Preflight facet load timed out.");
-      // Invoke directly on the Workers RPC facet (never `.call`, which extends the RPC property path).
-      let preflightFacet = facet as unknown as
+          this.getGatekeeperFacet(gk.id), remainingMs(), "Preflight facet load timed out.") as unknown as
           Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
       let result = await withTimeout(
-          preflightFacet.checkRecipientsAccess(emails, subresources),
-          remainingMs(),
-          "Preflight check timed out.");
-      if (!result) return { ...base, byRecipient: fillAll({ status: "unknown" }) };
-
-      let byRecipient = new Map<string, PreflightConnectionStatus>(
-        emails.map(email => [
-          email,
-          (Object.hasOwn(result, email) ? result[email] : undefined) ?? { status: "unknown" },
-        ]),
-      );
-      return { ...base, byRecipient: Object.fromEntries(byRecipient) };
+          facet.checkRecipientsAccess(emails, subresources), remainingMs(), "Preflight check timed out.");
+      if (!result) return fill({ status: "unknown" });
+      return {
+        ...base,
+        byRecipient: Object.fromEntries(emails.map(email => [
+          email, (Object.hasOwn(result, email) ? result[email] : undefined) ?? { status: "unknown" },
+        ])),
+      };
     } catch (err) {
       this.logger.warn("preflight check failed; falling back to unknown", {
         event: "sharing.preflight.failed", gatekeeperId: gk.id, vendorId, error: err,
       });
-      return { ...base, byRecipient: fillAll({ status: "unknown" }) };
+      return fill({ status: "unknown" });
     }
   }
   // Render the observer verification failures as one line per binding, naming the connection and the
