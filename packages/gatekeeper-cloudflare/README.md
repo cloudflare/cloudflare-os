@@ -17,13 +17,12 @@ This package provides Cloudflare OAuth integration for Gadgets. It serves three 
   defensively discard foreign-service events. Distributed trace summaries are account-only because
   their names, timing, services, and counts describe the whole cross-service trace; a Worker binding
   can still retrieve its own events for a known trace ID.
-
-Observability connections request `workers-observability.read`. The OAuth client must allow that
-scope or Cloudflare will omit/reject it. Existing billing-only connections can add the grant when the
-user first selects an observability resource. Cloudflare exposes account and Worker resource choices,
-but both map to this one indivisible OAuth scope; resource bindings provide the finer capability
-boundary after connection.
-
+  Observability connections request `workers-observability.read` and `workers-scripts.metadata_read`
+  (needed for per-Worker IAM binding without script source access). The OAuth client must allow both
+  scopes or Cloudflare will omit/reject them. Existing billing-only connections can add the grant
+  when the user first selects an observability resource. Cloudflare exposes account and Worker
+  resource choices, but both map to the same Observability OAuth scope set; resource bindings
+  provide the finer capability boundary after connection.
 Workers telemetry is retained by Cloudflare for at most seven days. Queries default to the last hour,
 and the Worker picker searches the full retention window. Suggested bindings are
 `CLOUDFLARE_OBSERVABILITY` for account access and `WORKER_OBSERVABILITY` for one Worker.
@@ -124,9 +123,14 @@ a visible truncation for an invisible one.
 
 You need a Cloudflare dashboard OAuth client (client id + secret). The dashboard OAuth endpoints and
 scopes are hardcoded in `src/oauth.ts`, so you only configure the client id/secret and register the
-redirect URI. Ensure the client's scope allowlist includes `workers-observability.read` when this
-deployment offers Workers Observability resources.
+redirect URI. Ensure the client's scope allowlist includes both `workers-observability.read` and
+`workers-scripts.metadata_read` when this deployment offers Workers Observability resources.
 
+> **Rollout prerequisite for existing deployments**: add `workers-scripts.metadata_read` to the
+> Cloudflare OAuth client's scope allowlist **before** rolling out this change. Fresh Observability
+> consent (including account-only bindings) and `reconnect()` on legacy Observability grants both
+> request `workers-scripts.metadata_read`, so an OAuth client restricted to `workers-observability.read`
+> will reject new consent and break legacy reconnects.
 ### Step 1: Register the redirect URI
 
 The gatekeeper's OAuth redirect URI is:
@@ -174,9 +178,9 @@ AUTH_GATEKEEPERS=cloudflare,google,github
 The order controls the order of the login buttons. For the AI Gateway billing / top-up flow, also
 set `ENABLE_CLOUDFLARE_LIMITS=true` (see [AI Gateway billing](../../docs/ai-gateway-billing.md)); a
 user enables billing by connecting Cloudflare, which requests the billing scopes
-(`offline_access aig.read aig.run user-details.read account-settings.read`). Connecting all
-Cloudflare gadget resources also requests `workers-observability.read`.
-
+(`offline_access aig.read aig.run user-details.read account-settings.read`). Connecting Workers
+Observability resources also requests `workers-observability.read` and
+`workers-scripts.metadata_read`.
 ### Step 4: Verify Setup
 
 1. Start the application in dev mode (see the root README.md).

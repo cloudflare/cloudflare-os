@@ -42,10 +42,10 @@ export type CloudflareObservabilityValueType = "string" | "number" | "boolean";
  * cannot end entirely before Cloudflare's seven-day retention window.
  */
 export type CloudflareObservabilityTimeframe = {
-  /** Inclusive start of the requested range. */
-  from: Date;
-  /** End of the requested range. */
-  to: Date;
+  /** Inclusive start of the requested range (`Date`, ISO-8601 timestamp string, or Unix epoch milliseconds). */
+  from: Date | string | number;
+  /** End of the requested range (`Date`, ISO-8601 timestamp string, or Unix epoch milliseconds). */
+  to: Date | string | number;
 };
 
 /** A comparison operation supported by Workers Observability filters. */

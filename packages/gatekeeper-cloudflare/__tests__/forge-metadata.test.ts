@@ -840,17 +840,25 @@ describe("Forge metadata compiler & runtime safety policy", () => {
     expect(satisfiesDualScopeOAuth(accountObsDual, ["workers-observability.read"])).toBe(true);
     expect(satisfiesDualScopeOAuth(accountObsDual, ["workers-scripts.metadata_read"])).toBe(false);
 
-    // Both account-wide and per-Worker observability work with workers-observability.read alone.
+    // Per-Worker observability requires both workers-observability.read and workers-scripts.metadata_read.
     expect(
       satisfiesDualScopeOAuth(workerObsDual, [
         "workers-observability.read",
         "workers-scripts.metadata_read",
       ]),
     ).toBe(true);
-    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-observability.read"])).toBe(true);
+    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-observability.read"])).toBe(false);
     expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-scripts.metadata_read"])).toBe(false);
     expect(satisfiesDualScopeOAuth(workerObsDual, ["user-details.read"])).toBe(false);
     expect(computeGrantedResourcePatterns(CF_SLICES, ["workers-observability.read"])).toEqual([
+      "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
+    ]);
+    expect(
+      computeGrantedResourcePatterns(CF_SLICES, [
+        "workers-observability.read",
+        "workers-scripts.metadata_read",
+      ]),
+    ).toEqual([
       "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
       "https://dash.cloudflare.com/:accountId/workers/services/view/:workerName/production/observability",
     ]);
