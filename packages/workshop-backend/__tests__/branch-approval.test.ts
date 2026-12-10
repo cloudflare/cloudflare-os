@@ -33,6 +33,7 @@ type Impl = OverseerDurableObject["impl"];
 const GK = 7;
 const SPEC = {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"} as const;
 const USER = {type: "user" as const, id: "approver", name: "Approver"};
+const CAROL = {type: "user" as const, id: "carol", name: "Carol"};
 const AUTHOR = {name: "Approver", email: "approver@example.com"};
 const STAGED: GatekeeperCaller = {from: "user"};
 const CHAT_A: GatekeeperCaller = {from: "user", chatId: 1};
@@ -1395,17 +1396,42 @@ describe("staging while a \"use\" collaborator uses the gadget", () => {
 
   it("applies at once what a rule covers, for who enabled it", async () => {
     const gatekeeper = legacyGatekeeper();
-    const {visit, client} = await workspace(gatekeeper.facet);
-    using overseer = await client();
-    await overseer.setAutoApprovedActionKind(GK, EDITS);
-    const enabledBy = await visit(impl => impl.storage.autoApproveTags.get(`${GK}:edit`)!.enabledBy);
+    const {visit} = await workspace(gatekeeper.facet);
     await visit(async impl => {
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: CAROL});
       use(impl);
       await impl.submitAction(GK, 1, description(true), GADGET);
       await impl.drainAutoApprovals(GK);
       expect(gatekeeper.applied).toEqual([1]);
-      expect(record(impl, 1).heldForReview).toBeUndefined();
-      expect(record(impl, 1)).toMatchObject({resolvedBy: enabledBy, autoApproved: true});
+      expect(record(impl, 1)).toMatchObject({resolvedBy: CAROL, autoApproved: true});
+    });
+  });
+
+  it("holds what a rule covered once the rule is removed, until one covers it again", async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    using overseer = await client();
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+    });
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      await impl.submitAction(GK, 2, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(states(impl, 1, 2)).toEqual(["pending", "pending"]);
+    });
+    await overseer.removeAutoApprovedActionKind(GK, "edit");
+    await visit(async impl => {
+      await impl.rejectPendingAction(record(impl, 1), USER);
+      await impl.drainAutoApprovals(GK);
+      expect(states(impl, 2)).toEqual(["pending"]);
+      expect(gatekeeper.applied).toEqual([]);
+    });
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([2]);
     });
   });
 

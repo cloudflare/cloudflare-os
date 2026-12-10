@@ -7927,13 +7927,16 @@ class OverseerImpl implements AgentHooks {
             this.#deciding.has(record.id))) {
       return items;
     }
+    let held = (record: ActionRecord & {type: "action"}) => record.heldForReview === true ||
+        (record.heldForReview === "unlessRule" && !this.#ruleFor(gatekeeperId, record.description));
     for (let record of this.#branchList(gatekeeperId, null, true)) {
-      if (this.#deciding.has(record.id) || record.heldForReview) break;
+      if (this.#deciding.has(record.id) || held(record)) break;
       if (this.#awaitsSave(record)) continue;
       items.push({
         record, resolvedBy: record.accepted?.by ??
             this.#ruleFor(gatekeeperId, record.description)?.enabledBy ?? this.#owner,
-        autoApproved: record.accepted?.autoApproved ?? true, eligible: () => !restricted(),
+        autoApproved: record.accepted?.autoApproved ?? true,
+        eligible: () => !restricted() && !held(record),
       });
     }
     return items;
@@ -9181,11 +9184,11 @@ class OverseerImpl implements AgentHooks {
       description,
       // A mainline gadget's action would apply at once as the owner (see #stagedRun), which a
       // "use" collaborator using the gadget is not, so it waits for a user who may apply it,
-      // unless a rule covers it.
+      // unless a rule covers it, for as long as one does.
       ...(caller.from === "gadget" && branchOf(caller) === null &&
-          this.#usedByCollaborator(caller.gadgetId ?? this.defaultGadgetId) &&
-          !this.#ruleFor(gatekeeperId, description)
-          ? {heldForReview: true as const} : {}),
+          this.#usedByCollaborator(caller.gadgetId ?? this.defaultGadgetId)
+          ? {heldForReview: this.#ruleFor(gatekeeperId, description) ? "unlessRule" : true} as const
+          : {}),
     };
 
     // The marking walk stamps the verified push closure "pending push" -- the read grant that

@@ -764,9 +764,9 @@ is that **every chat is built on it.**
     just before leaving may still be running. The kernel cannot tell whose request a gadget is
     serving, so presence stands in for it, and whoever else is using the gadget then has their
     actions held too. `build` collaborators do not count: they may apply any action themselves.
-    An action a rule covers is not held, and applies as the rule's enabler. The mark is made
-    when the action is submitted and stays until a `build` user decides it. See
-    "A known gap" below for what this does not catch.
+    An action a rule covers is held only if the rule is gone before it applies, and applies as
+    the rule's enabler. The mark is made when the action is submitted and stays until a `build`
+    user decides it. See "A known gap" below for what this does not catch.
   - **An earlier staged action on that connection is still pending.** Order is kept in staging
     as on a branch, so later actions wait behind one that failed or is held.
 - **A failure.** A staged action whose apply failed stays pending, and is retried the next time
