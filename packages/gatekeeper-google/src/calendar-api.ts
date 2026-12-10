@@ -26,10 +26,6 @@ export const MAX_FREE_BUSY_CALENDARS = 50;
  */
 export const CONTACTS_CALENDAR_SUFFIX = "#contacts@group.v.calendar.google.com";
 
-export type GoogleCalendarListOptions = {
-  maxResults?: number;
-};
-
 // Google's calendar roles split "can read the calendar", "can edit it" and "can see private event
 // details": `reader` and `writerWithoutPrivateAccess` see private events only as busy blocks, and
 // only the latter edits. The predicates below are the only places those distinctions are encoded,
@@ -301,8 +297,8 @@ export class GoogleCalendarApi {
     return await response.json<T>();
   }
 
-  async listCalendars(opts: GoogleCalendarListOptions = {}): Promise<GoogleCalendarInfo[]> {
-    let cap = opts.maxResults ?? 250;
+  /** Every calendar on the account's list it can read, editable ones first. */
+  async listCalendars(): Promise<GoogleCalendarInfo[]> {
     let calendars: GoogleCalendarInfo[] = [];
     let pageToken: string | undefined;
 
@@ -320,15 +316,11 @@ export class GoogleCalendarApi {
         `/users/me/calendarList?${params}`);
       calendars.push(...(body.items ?? []));
       pageToken = body.nextPageToken;
-      // Every page, as an editable calendar listed after the cap's worth of read-only ones should
-      // still rank ahead of them before the cap cuts.
     } while (pageToken);
 
-    return calendars
-      .toSorted((a, b) =>
-        calendarPickerRank(a) - calendarPickerRank(b) ||
-        (a.summary ?? a.id).localeCompare(b.summary ?? b.id))
-      .slice(0, cap);
+    return calendars.toSorted((a, b) =>
+      calendarPickerRank(a) - calendarPickerRank(b) ||
+      (a.summary ?? a.id).localeCompare(b.summary ?? b.id));
   }
 
   /**

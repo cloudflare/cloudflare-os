@@ -554,21 +554,28 @@ describe("Google resource configurators", () => {
     expect(requestUrl?.searchParams.get("minAccessRole")).toBe("reader");
   });
 
-  it("ranks an editable calendar on a later page ahead of a full page of read-only ones", async () => {
+  it("ranks editable calendars first and finds any calendar by search, past a full page of read-only ones", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     let readers = Array.from({ length: 250 }, (_, index) =>
-      ({ id: `reader${index}@example.com`, summary: `Reader ${index}`, accessRole: "reader" }));
+      ({ id: `reader${index}@example.com`, summary: `Reader ${index} (zebra@example.com)`, accessRole: "reader" }));
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
       let url = new URL(input instanceof Request ? input.url : input);
       return url.searchParams.has("pageToken")
-        ? Response.json({ items: [{ id: "team@example.com", summary: "Team", accessRole: "writer" }] })
+        ? Response.json({ items: [
+          { id: "team@example.com", summary: "Team", accessRole: "writer" },
+          { id: "zebra@example.com", summary: "Zebra Engineering", accessRole: "reader" },
+        ] })
         : Response.json({ items: readers, nextPageToken: "page-2" });
     }));
+    let ui = new CalendarConfiguratorUI(getToken);
 
-    let options = await new CalendarConfiguratorUI(getToken).listCalendars("");
+    let options = await ui.listCalendars("");
 
     expect(options).toHaveLength(250);
     expect(options[0]).toMatchObject({ value: "team@example.com" });
+    await expect(ui.listCalendars("Zebra Engineering")).resolves.toMatchObject([{ value: "zebra@example.com" }]);
+    // Its full ID finds it first, though every calendar ranked ahead of it mentions that address.
+    expect((await ui.listCalendars("zebra@example.com"))[0]).toMatchObject({ value: "zebra@example.com" });
   });
 
   it("opens a calendar typed in by its ID, even one not on the account's list", async () => {

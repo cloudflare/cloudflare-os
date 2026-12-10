@@ -282,6 +282,9 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 }
 
+// The most calendars the picker suggests for one search.
+const MAX_CALENDAR_OPTIONS = 250;
+
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfiguratorRpc {
@@ -307,17 +310,21 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     let options = calendarConfiguratorCaches.get(this);
     if (!options) {
       options = calendarApi(this)
-        .then(api => api.listCalendars({ maxResults: 250 }))
+        .then(api => api.listCalendars())
         .then(calendars => calendars.map(calendarOption));
       // Don't let a transient API error poison the cache permanently.
       options.catch(() => calendarConfiguratorCaches.delete(this));
       calendarConfiguratorCaches.set(this, options);
     }
     let resolved = await options;
-    let matches = resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+    let calendarId = query.trim();
+    // The calendar a complete ID names comes first, and the cap applies once matched, so a search
+    // still finds a calendar ranked past it.
+    let matches = resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query))
+      .toSorted((a, b) => Number(b.value === calendarId) - Number(a.value === calendarId))
+      .slice(0, MAX_CALENDAR_OPTIONS);
     // A complete calendar ID or email address typed in names a calendar to open even when it isn't
     // on the account's list, as a colleague's usually isn't. A failed lookup hides no list match.
-    let calendarId = query.trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(calendarId) || resolved.some(option => option.value === calendarId)) {
       return matches;
     }
