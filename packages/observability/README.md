@@ -187,18 +187,18 @@ within Analytics Engine's 250 points per invocation.
 | `outcome` | `blob7` | `open`: `admitted` or `refused`; empty otherwise |
 | `grant` | `blob8` | what an open was for: `workspace` (a "build" collaborator, or anyone refused before their access was known), `shell` (a "use" collaborator's workspace, which verifies nothing), `gadget`, or `snapshot` |
 | `source` | `blob9` | a workspace open's `share_key` or `direct` |
-| `stage` | `blob10` | how far an open got: `lookup`, `redeem`, `access`, `scope` or `verify` |
+| `stage` | `blob10` | how far an open got: `lookup`, `redeem`, `access` or `verify` |
 | `reason` | `blob11` | why an open was refused, below |
 | `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections; empty when the id asked for is not a workpiece id |
 | `vendorId` | `blob13` | the connection's vendor |
-| `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a record naming none |
+| `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a connection created before resource types had stable ids |
 | `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
 | `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope). One still failing when an open ended in `error` is stale and not written |
 | `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
 | `present` | `double2` | 0 |
 | `connectionsInScope` | `double3` | the connections the open verified the collaborator against, not ambient ones |
 
-An open stopped before `scope` has 0 in `connectionsInScope`, so read it from points whose
+An open stopped before `verify` has 0 in `connectionsInScope`, so read it from points whose
 `stage` is `verify`. There, 0 means no connections other than ambient ones, not nothing to
 verify: an open whose only connections are ambient still verifies them, and can be refused over
 them. The reasons, by the stage they stop an open at:
@@ -211,7 +211,6 @@ them. The reasons, by the stage they stop an open at:
 | `access` | `access_denied` | the opener has no access, and no share key explains why |
 | `access` | `no_gadget_access`, `view_only` | a gadget's open, or a "use" collaborator's check of whether they may only view it (`isViewOnly()`, which clients ask before opening), that the opener's access does not include; or a live open of a gadget it includes only as a snapshot |
 | `access` | `snapshots_disabled` | a snapshot's open while the deployment forbids snapshots |
-| `scope` | `legacy_connection` | a connection in scope predates collaborator verification; anything else that fails while choosing what to verify is `error` |
 | `verify` | `not_asked`, `cancelled`, `disconnected` | the open could not ask the collaborator to choose accounts or the client chose not to (including the user leaving), the user declined, or the connection was lost while asking |
 | `verify` | `verify_failed` | connections still failed after the open asked again, or could not ask |
 | any | `error` | anything else, such as a client answering for the wrong connections or what had to be verified changing while it was |

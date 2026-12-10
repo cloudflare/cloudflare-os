@@ -157,7 +157,8 @@ export const SHARING_V1_SLOTS = {
   vendorId: "blob13",
   /**
    * The connection's vendor-scoped resource type (`SupportedResource.id`, e.g. `drive-folder`),
-   * `ambient` for an auto-provided singleton, or `legacy` for a record that names no type.
+   * `ambient` for an auto-provided singleton, or `legacy` for a connection created before
+   * resource types had stable ids.
    */
   resourceType: "blob14",
   /** Why a connection failed verification, from `SHARING_CAUSES`. */
@@ -207,9 +208,9 @@ export type SharingSource = (typeof SHARING_SOURCES)[number];
 
 /**
  * How far an `open` got: finding the workspace, redeeming a share key, resolving the opener's
- * access, selecting the connections to verify, and verifying them.
+ * access, and verifying the connections it reaches.
  */
-export const SHARING_STAGES = ["lookup", "redeem", "access", "scope", "verify"] as const;
+export const SHARING_STAGES = ["lookup", "redeem", "access", "verify"] as const;
 
 /** How far a `sharing/v1` `open` got. */
 export type SharingStage = (typeof SHARING_STAGES)[number];
@@ -225,7 +226,6 @@ export const SHARING_REASONS = [
   "no_gadget_access",
   "view_only",
   "snapshots_disabled",
-  "legacy_connection",
   "not_asked",
   "cancelled",
   "disconnected",
