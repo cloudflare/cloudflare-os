@@ -16,6 +16,7 @@ import {
   CollaboratorGrant,
   ObserverBindingNeed,
   PermissionEdge,
+  PreflightShareResult,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
@@ -751,6 +752,35 @@ export default function ShareModal({
         (current + direction + directoryOptionCount) % directoryOptionCount)
     }
   }
+
+  // Advisory preflight hint for staged recipients (never used for access control).
+  const [preflight, setPreflight] = useState<PreflightShareResult | null>(null)
+  const [preflightLoading, setPreflightLoading] = useState(false)
+
+  useEffect(() => {
+    if (staged.length === 0 || inviteAccess === 'view' || typeof overseer.preflightShare !== 'function') {
+      setPreflight(null)
+      setPreflightLoading(false)
+      return
+    }
+    let cancelled = false
+    setPreflightLoading(true)
+    const emails = staged.map(r => r.id)
+    void Promise.resolve(overseer.preflightShare(emails, grantFor(gadgetId, inviteAccess)))
+      .then(result => {
+        if (!cancelled) {
+          setPreflight(result)
+          setPreflightLoading(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPreflight(null)
+          setPreflightLoading(false)
+        }
+      })
+    return () => { cancelled = true }
+  }, [overseer, staged, gadgetId, inviteAccess])
 
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
@@ -1494,6 +1524,84 @@ export default function ShareModal({
               View-only sharing is turned off on this deployment. Choose Can use to give live access.
             </p>
           )}
+          {staged.length > 0 && inviteAccess !== 'view' && preflightLoading && (
+            <p className="mt-2 px-1 text-[12px] text-kumo-subtle">Checking access to connected resources…</p>
+          )}
+          {staged.length > 0 && inviteAccess !== 'view' && !preflightLoading && preflight && preflight.connections.length > 0 && (() => {
+            const blocked: Array<{ title: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string }> = []
+            const unverifiable: string[] = []
+            for (const conn of preflight.connections) {
+              const statuses = Object.values(conn.byRecipient)
+              const priv = statuses.find(s => s.status === 'private')
+              const denied = statuses.find(s => s.status === 'denied')
+              if (priv) {
+                blocked.push({ title: conn.title, kind: 'private', reason: priv.reason })
+              } else if (denied && denied.status === 'denied') {
+                blocked.push({ title: conn.title, kind: 'denied', shareUrl: denied.shareUrl, reason: denied.reason })
+              } else if (statuses.some(s => s.status === 'unverifiable' || s.status === 'unknown')) {
+                unverifiable.push(conn.title)
+              }
+            }
+            return (
+              <div className="mt-2.5 flex flex-col gap-2">
+                {blocked.length > 0 && (
+                  <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3 py-2.5 text-[12px]">
+                    <div className="font-medium text-kumo-danger">
+                      {blocked.length === 1
+                        ? '1 connected resource may block access'
+                        : `${blocked.length} connected resources may block access`}
+                    </div>
+                    <ul className="mt-1.5 flex flex-col gap-1">
+                      {blocked.map((item, idx) => (
+                        <li key={idx} className="flex items-center justify-between gap-2 text-kumo-default">
+                          <span className="truncate">
+                            {item.title}
+                            {item.kind === 'private' && (
+                              <span className="ml-1.5 rounded-full bg-kumo-danger/15 px-1.5 py-0.5 text-[10.5px] font-medium text-kumo-danger">
+                                Private
+                              </span>
+                            )}
+                          </span>
+                          {item.shareUrl && (
+                            <a
+                              href={item.shareUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="shrink-0 font-medium text-kumo-info hover:underline"
+                            >
+                              Share ↗
+                            </a>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {unverifiable.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-kumo-line bg-kumo-tint/60 px-3 py-2 text-[12px] text-kumo-subtle">
+                    <span className="truncate">
+                      {unverifiable.length === 1
+                        ? `Couldn't verify access to ${unverifiable[0]} automatically`
+                        : `Couldn't verify access to ${unverifiable.length} connections automatically`}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 cursor-pointer font-medium text-kumo-info hover:underline"
+                      onClick={() => openSubpage('resources')}
+                    >
+                      Review ›
+                    </button>
+                  </div>
+                )}
+                {blocked.length === 0 && unverifiable.length === 0 && (
+                  <div className="rounded-xl border border-kumo-line bg-kumo-tint/40 px-3 py-2 text-[12px] text-kumo-subtle">
+                    ✓ Verified access to {preflight.connections.length}{' '}
+                    {preflight.connections.length === 1 ? 'connected resource' : 'connected resources'}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
 
           </div>
           )}
