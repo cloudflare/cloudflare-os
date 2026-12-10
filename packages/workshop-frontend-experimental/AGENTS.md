@@ -436,7 +436,9 @@ where it was left, offers it afresh, as it is by then. A draft given something t
 of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
-same prefix). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+same prefix), and the page keeps no more from then on (`endKeptDrafts`): it is still up for a
+moment, and a composer on it, as one given back a message that did not go, would otherwise keep
+a draft that outlasts the sign-out. A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
 A change that leaves what is kept as it was keeps nothing again (`Composer`'s `lastKept`): what
 the viewer is looking at comes and goes in the draft without a word being written, and writing
 the same out again would be in place of what another tab has kept of the chat since.

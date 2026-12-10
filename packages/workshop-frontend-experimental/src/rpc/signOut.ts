@@ -1,5 +1,5 @@
 import { browserPushSupport, disableBrowserPush } from '@/notifications/browserPush'
-import { forgetKeptDrafts } from '@/prefs/keptDrafts'
+import { endKeptDrafts } from '@/prefs/keptDrafts'
 import { readServerConfig } from './serverConfig'
 import { clearToken } from './token'
 
@@ -16,7 +16,8 @@ const CF_ACCESS_LOGOUT = '/cdn-cgi/access/logout'
  */
 export const signOut = async () => {
   clearToken()
-  forgetKeptDrafts()
+  // Before anything is waited for: the page is still up meanwhile, and keeps no draft from here on.
+  endKeptDrafts()
   if (browserPushSupport() === 'supported') await disableBrowserPush().catch(() => {})
   // Read when the user signed in, so it is known here.
   const config = await readServerConfig()?.catch(() => undefined)

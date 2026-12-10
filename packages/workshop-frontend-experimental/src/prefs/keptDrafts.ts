@@ -40,6 +40,9 @@ const remove = (storageKey: string) => {
   }
 }
 
+// Signing out has begun (`endKeptDrafts`): this page keeps nothing more.
+let ended = false
+
 // Whether it was kept: not where there is no storage, or no room in it.
 const put = (storageKey: string, value: Kept) => {
   try {
@@ -87,6 +90,7 @@ export const keptDraftIsOwn = (key: string): boolean => {
  * (`keptDraftRevision`), or nothing where it kept none.
  */
 export const writeKeptDraft = (key: string, draft: unknown, now = Date.now()): number | undefined => {
+  if (ended) return undefined
   if (draft === undefined || JSON.stringify(draft).length > MAX_KEPT_DRAFT_LENGTH) {
     remove(PREFIX + key)
     return undefined
@@ -114,3 +118,13 @@ export const forgetKeptDraftIf = (key: string, revision: number | undefined) => 
 
 /** Forgets every draft kept on this device, whoever wrote it. */
 export const forgetKeptDrafts = () => storageKeys().forEach(remove)
+
+/**
+ * Forgets every draft kept on this device and keeps no more from this page, for signing out: the
+ * page stays a moment longer, and a composer still on it, as one given back a message that did
+ * not go, would otherwise keep a draft that outlasts the sign-out.
+ */
+export const endKeptDrafts = () => {
+  ended = true
+  forgetKeptDrafts()
+}

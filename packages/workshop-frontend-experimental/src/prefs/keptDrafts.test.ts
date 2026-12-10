@@ -108,6 +108,18 @@ describe('kept drafts', () => {
     expect([...store.keys()]).toEqual(['workshop-app:theme'])
   })
 
+  it('forgets every draft and keeps no more once signing out has begun', async () => {
+    // A page of its own: once it has ended, it keeps nothing for as long as it is there.
+    vi.resetModules()
+    const page = await import('./keptDrafts')
+    page.writeKeptDraft('ada/new', ['hello'])
+    page.endKeptDrafts()
+    expect(page.readKeptDraft('ada/new')).toBeUndefined()
+    // As a composer given back a message that did not go would write, in the moments before the page goes.
+    expect(page.writeKeptDraft('ada/new', ['hello again'])).toBeUndefined()
+    expect(store.size).toBe(0)
+  })
+
   it('keeps nothing where there is no storage', () => {
     vi.stubGlobal('localStorage', undefined)
     expect(() => writeKeptDraft('ada/new', ['hello'])).not.toThrow()
