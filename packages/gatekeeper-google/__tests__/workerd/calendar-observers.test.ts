@@ -181,6 +181,15 @@ function calendarHarness(
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Array<Record<string, unknown>>;
     },
+    /** Holds the next observation titled `title` in authorization until released. */
+    pauseObservation: async (title: string) => {
+      await ready;
+      await runInDurableObject(hook, (instance: TestHooks) => instance.pauseObservation(queueId, title));
+    },
+    waitForPausedObservation: () =>
+      runInDurableObject(hook, (instance: TestHooks) => instance.waitForPausedObservation(queueId)),
+    releasePausedObservation: () =>
+      runInDurableObject(hook, (instance: TestHooks) => instance.releasePausedObservation(queueId)),
     /** Admits an observer whose account holds `token`. */
     addObserver: async (observerId: string, token: string) =>
       hook.calendarAddObserver(facetName, id, await ready, observerId,
@@ -488,17 +497,23 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups).toEqual([{token: "owner", eventId: "retro"}]);
   });
 
-  it("looks up no event a listing just showed shared, verifying that listing for a reader", async () => {
+  it("looks up no event a listing just showed shared, verifying that listing while it is authorized", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
     using session = await calendar.session();
+    await calendar.pauseObservation("List Google Calendar events");
 
-    await session.listEvents({timeMin, timeMax});
-    const [listing] = await calendar.observations();
-
-    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
-      .resolves.toEqual({allowedObserverIds: ["reader"]});
-    expect(calendar.backend.eventLookups).toEqual([]);
+    const listed = session.listEvents({timeMin, timeMax});
+    await calendar.waitForPausedObservation();
+    try {
+      const [listing] = await calendar.observations();
+      await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+        .resolves.toEqual({allowedObserverIds: ["reader"]});
+      expect(calendar.backend.eventLookups).toEqual([]);
+    } finally {
+      await calendar.releasePausedObservation();
+    }
+    await listed;
   });
 
   it("reuses no listing answer fetched with a bearer from credentials since replaced", async () => {

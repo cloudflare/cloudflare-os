@@ -973,8 +973,9 @@ export class UserAccount extends DurableObject<Env> {
    * Records that this account was just shown each event as shared with every reader, by a listing
    * fetched with `token` alone, so verifying that listing can reuse its answers. Recorded only if
    * `token` is still this account's current one: a gatekeeper can hold a bearer from credentials
-   * since replaced, perhaps another account's. Takes event IDs only, since any other answer
-   * recorded true would admit observers it never checked.
+   * since replaced, perhaps another account's. Each answer counts from when it is recorded, so it
+   * outlives what Google showed by however long the listing took to fetch. Takes event IDs only,
+   * since any other answer recorded true would admit observers it never checked.
    */
   async recordSharedEvents(subresources: string[], token: string): Promise<void> {
     if (subresources.some(subresource => parseAccountSubresource(subresource).kind !== "event")) {
