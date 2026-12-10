@@ -32,8 +32,12 @@ type TestHooks = {
   failNextObservation(queueId: string, title: string): void;
   chatStorageKeys(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string): Promise<string[]>;
   chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
-  chatMakeLegacyUnconfirmed(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number): Promise<void>;
+  chatMakeLegacy(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
+      unconfirmed: boolean): Promise<void>;
+  pauseHoldsAction(queueId: string): void;
+  waitForPausedHoldsAction(queueId: string): Promise<void>;
+  releaseHoldsAction(queueId: string): void;
   pauseActionSubmission(queueId: string): void;
   waitForPausedActionSubmission(queueId: string): Promise<void>;
   releasePausedActionSubmission(queueId: string): void;
@@ -513,9 +517,19 @@ function chatHarness(
       runHook(hook, instance => instance.chatStorageKeys(facetName, id, props, prefix))),
     ageAttachments: (ms: number): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.chatAgeAttachments(facetName, id, props, ms))),
-    /** Rewrite a queued action as the store before the journal left one a restart cut off. */
-    makeLegacyUnconfirmed: (actionId: number): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.chatMakeLegacyUnconfirmed(facetName, id, props, actionId))),
+    /**
+     * Rewrite a queued action as the store before the journal kept it, and if `unconfirmed`, as it
+     * left one a restart cut off.
+     */
+    makeLegacy: (actionId: number, {unconfirmed = false} = {}): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.chatMakeLegacy(facetName, id, props, actionId, unconfirmed))),
+    /** Have the approval queue's next holdsAction() wait, once reached, until released. */
+    pauseHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.pauseHoldsAction(queueId))),
+    holdsActionPaused: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.waitForPausedHoldsAction(queueId))),
+    releaseHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.releaseHoldsAction(queueId))),
     pauseNextSubmission: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.pauseActionSubmission(queueId))),
     submissionPaused: (): Promise<void> => ready.then(() =>
@@ -1227,6 +1241,27 @@ describe("Google Chat gatekeeper behaviors", () => {
     using _other = (await other).message;
     expect(await editing).toMatch(/never created/);
     expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2]);
+  });
+
+  it("refuses an edit whose queued edit it was read from is denied while it waits its turn", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    const seen = await messageReads(chat);
+    await chat.pauseNextSubmission();
+    const other = Promise.resolve(space.post("Unrelated"));
+    await chat.submissionPaused();
+    // Settled now, since it is refused before the test is ready to look.
+    const editing = Promise.resolve(message.edit("Done")).then(() => "queued", (error: unknown) => String(error));
+    await readMessageObserved(chat, seen);
+    await chat.rejectAction(2);
+    await chat.releaseSubmission();
+    using _other = (await other).message;
+    expect(await editing).toMatch(/was denied. Read the message and edit it again/);
+    expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2, 3]);
   });
 
   it("rebases queued edits onto the stored text when a retried send gets its request echoed", async () => {
@@ -2643,12 +2678,14 @@ describe("Google Chat attachments", () => {
   });
 });
 
-/** Wait until a message capability's read was observed, and a little longer for what follows it to start. */
-async function readMessageObserved(chat: ReturnType<typeof chatHarness>): Promise<void> {
-  while (!(await chat.readQueue()).observations.some(observation =>
-    (observation as {title?: string}).title === "Read a Google Chat message")) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+/** How many reads of a message capability the approval queue has seen. */
+const messageReads = async (chat: ReturnType<typeof chatHarness>) =>
+  (await chat.readQueue()).observations.filter(observation =>
+    (observation as {title?: string}).title === "Read a Google Chat message").length;
+
+/** Wait until a message capability's read past the first `seen` is observed, and a little longer. */
+async function readMessageObserved(chat: ReturnType<typeof chatHarness>, seen = 0): Promise<void> {
+  while (await messageReads(chat) <= seen) await new Promise(resolve => setTimeout(resolve, 5));
   await new Promise(resolve => setTimeout(resolve, 20));
 }
 
@@ -2758,7 +2795,7 @@ describe("Submitting Google Chat actions", () => {
       using space = await chat.session();
       using _message = (await space.post("Old", {attachments: [tinyPng("old.png")]})).message;
     }
-    await chat.makeLegacyUnconfirmed(1);
+    await chat.makeLegacy(1, {unconfirmed: true});
     await chat.restart();
     await chat.answerHoldsAction(held);
     expect(await history(chat)).toEqual(held ? ["Old"] : []);
@@ -2779,23 +2816,33 @@ describe("Submitting Google Chat actions", () => {
       using space = await chat.session();
       using _message = (await space.post("Old")).message;
     }
-    await chat.makeLegacyUnconfirmed(1);
+    await chat.makeLegacy(1, {unconfirmed: true});
     await chat.restart();
-    // The Workshop applies it while a session settles it: the queue no longer holds it pending.
-    const held = chat.holdNextRequest((url, method) =>
-      method === "POST" && url.pathname === `/v1/${SPACE_NAME}/messages`);
-    const applying = chat.applyAction(1);
-    const release = await held;
+    // The Workshop applies it while a session asks about it, so the queue no longer holds it pending.
+    await chat.pauseHoldsAction();
     const reading = history(chat);
-    while (!(await chat.readQueue()).observations.some(observation =>
-      (observation as {title?: string}).title === "Open a Google Chat conversation")) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    await new Promise(resolve => setTimeout(resolve, 20));
-    release();
-    await applying;
+    await chat.holdsActionPaused();
+    await chat.applyAction(1);
+    await chat.releaseHoldsAction();
     expect(await reading).toEqual(["Old"]);
     expect(await chat.storageKeys("chat:unsubmitted:")).toEqual([]);
+  });
+
+  it("rebases an edit the store before the journal queued when the send before it applies", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    {
+      using space = await chat.session();
+      using message = (await space.post("Hi <users/alice@example.com>")).message;
+      await message.edit("All done");
+    }
+    await chat.makeLegacy(1);
+    await chat.makeLegacy(2);
+    await chat.restart();
+    await chat.applyAction(1);
+    await chat.applyAction(2);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
   });
 
   it("applies a cut-off send the Workshop names before any session asks about it", async () => {

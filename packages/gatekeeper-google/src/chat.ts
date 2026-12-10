@@ -356,18 +356,23 @@ class ChatStore {
       .map(({ id, action }) => this.#listed(id, action));
   }
 
-  /** A resolved action as listings show it, naming the thread and message its send became. */
+  /** A resolved action as listings show it, with its ID. */
   #listed(id: number, action: ChatAction): PendingChatAction {
+    return { id, action: this.#listedAction(action) };
+  }
+
+  /** A resolved action as listings show it, naming the thread and message its send became. */
+  #listedAction(action: ChatAction): ChatAction {
     if (action.type === "sendMessage" && action.threadName) {
-      return { id, action: { ...action, threadName: this.threadName(action.threadName) } };
+      return { ...action, threadName: this.threadName(action.threadName) };
     }
     if (action.type === "updateMessage") {
       const queued = pendingMessageActionId(action.messageName);
       const messageName = queued === undefined ? action.messageName
         : this.sentMessage(queued) ?? action.messageName;
-      return { id, action: { ...action, messageName } };
+      return { ...action, messageName };
     }
-    return { id, action };
+    return action;
   }
 
   /** Whether a resolved action affects this conversation; a reply to a rejected pending root doesn't. */
@@ -460,6 +465,28 @@ class ChatStore {
   /** The form Chat stored an applied write's text in, when it differs from what was written. */
   storedText(actionId: number): string | undefined {
     return this.#kv.get<string>(`chat:storedText:${actionId}`);
+  }
+
+  /** Whether the journal remembers applying this action. */
+  wasApplied(actionId: number): boolean {
+    return this.#journal.wasApplied(actionId);
+  }
+
+  /**
+   * Edits the store before the journal queued name no write they were read from: that store
+   * rewrote them, when a write before them applied, to expect the form Chat stored it in. Their
+   * records are still in its format, so they are rewritten as it would have.
+   */
+  rebaseLegacyEdits(messageName: string, wrote: string, stored: string): void {
+    if (wrote === stored) return;
+    for (const [key, raw] of this.#kv.list<unknown>({ prefix: "chat:action:" })) {
+      const legacy = upgradeChatRecord(raw)?.payload;
+      if (legacy?.type !== "updateMessage") continue;
+      const action = this.#listedAction(this.resolved(legacy));
+      if (action.type === "updateMessage" && action.messageName === messageName && action.previousText === wrote) {
+        this.#kv.put(key, { ...legacy, previousText: stored });
+      }
+    }
   }
 
   setRevert(id: number, info: ChatRevertInfo): void {
@@ -609,9 +636,18 @@ async function submitChatAction<K extends keyof ChatActions>(
   }
 }
 
-/** Refuse an action built on a queued message or thread root that is no longer queued. */
+/**
+ * Refuse an action built on a queued message, thread root or edit that is no longer queued and was
+ * never applied.
+ */
 function requireQueuedTargets(ctx: ChatScope, action: ChatAction): void {
-  if (action.type === "updateMessage") resolveMessage(ctx, action.messageName);
+  if (action.type === "updateMessage") {
+    resolveMessage(ctx, action.messageName);
+    const { readFrom } = action;
+    if (readFrom !== undefined && ctx.store.get(readFrom) === undefined && !ctx.store.wasApplied(readFrom)) {
+      throw new Error("The queued edit this one was read from was denied. Read the message and edit it again.");
+    }
+  }
   if (action.type === "sendMessage" && action.threadName !== undefined) resolveThread(ctx, action.threadName);
 }
 
@@ -2302,6 +2338,7 @@ export class GoogleChatGatekeeperImpl
         }
         store.setSentMessage(actionId, created);
         store.noteStoredText(actionId, action.text, created.formattedText);
+        store.rebaseLegacyEdits(created.id, action.text, created.formattedText);
         return { type: "sentMessage", messageName: created.id };
       }
       case "updateMessage": {
@@ -2328,6 +2365,7 @@ export class GoogleChatGatekeeperImpl
             () => store.attemptWrite(actionId, () => api.updateMessageText(target.committed, action.text)));
         }
         store.noteStoredText(actionId, action.text, text);
+        store.rebaseLegacyEdits(target.committed, action.text, text);
         return { type: "updatedMessage", messageName: target.committed, previousText, text };
       }
       case "addReaction": {
