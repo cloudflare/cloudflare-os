@@ -125,21 +125,42 @@ describe('startConversation', () => {
       { gatekeeperId: 3, workspaceId: 'provisional', source: { accountId: 8, resourceUrl: 'https://example.com/repo' }, description: description('Repo'), vendorId: 'github' },
       { gatekeeperId: 4, workspaceId: 'provisional', source: { modelId: 'sonnet' }, description: description('Sonnet'), vendorId: 'ai-model' },
       { gatekeeperId: 5, workspaceId: 'provisional', source: { agent: { name: 'Helper', modelId: 'haiku' } }, description: description('Helper'), vendorId: 'agent-spawner' },
-      { gatekeeperId: 6, workspaceId: 'provisional', source: { admin: true as const }, description: description('Admin'), vendorId: 'deployment-admin' },
     ]
 
     await startConversation(() => fake.overseer, 'Compare', [], 'model-1', undefined, undefined, connections)
 
     // The agent with access to nothing: what it was given was the other workspace's.
-    expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku', 'admin'])
+    expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku'])
     const [text, , , options] = fake.newChat.mock.calls[0]
-    expect(text).toBe('Compare [0] [1] [2] [3] [4]')
-    expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52], ['Admin', 53]])
+    expect(text).toBe('Compare [0] [1] [2] [3]')
+    expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52]])
+  })
+
+  it('does not make the admin connection again in another workspace, where adding it has not been agreed to', async () => {
+    const fake = fakeOverseer('chosen')
+    const connections = [
+      { gatekeeperId: 3, workspaceId: 'provisional', source: { accountId: 8, resourceUrl: 'https://example.com/repo' }, description: description('Repo'), vendorId: 'github' },
+      { gatekeeperId: 6, workspaceId: 'provisional', source: { admin: true as const }, description: description('Admin'), vendorId: 'deployment-admin' },
+    ]
+
+    await expect(startConversation(() => fake.overseer, 'Compare', [], 'model-1', undefined, undefined, connections))
+      .rejects.toThrow('The Deployment admin connection was added for another workspace')
+    // Nothing was made there, the other connection in the same draft included, and no chat started.
+    expect(fake.made).toEqual([])
+    expect(fake.newChat).not.toHaveBeenCalled()
+
+    // In the workspace it was added in, it goes as it is.
+    const here = fakeOverseer('provisional')
+    await startConversation(() => here.overseer, 'Compare', [], 'model-1', undefined, undefined, connections)
+    expect(here.made).toEqual([])
+    expect(here.newChat).toHaveBeenCalledTimes(1)
   })
 
   it('does not make an agent again with nothing where it was given connections of the workspace it was added in', async () => {
     const fake = fakeOverseer('chosen')
     const connections = [
+      // Before the agent in the draft, so that it would be made first if they were made as they come.
+      { gatekeeperId: 3, workspaceId: 'provisional', source: { accountId: 8, resourceUrl: 'https://example.com/repo' }, description: description('Repo'), vendorId: 'github' },
       { gatekeeperId: 5, workspaceId: 'provisional', source: { agent: { name: 'Helper', modelId: 'haiku', grants: 2 } }, description: description('Helper'), vendorId: 'agent-spawner' },
     ]
 

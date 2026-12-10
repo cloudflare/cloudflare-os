@@ -13,13 +13,25 @@ export type NewConversationOverseer = Pick<Overseer, 'newChat' | 'getMetadata' |
 /** A connection the draft was given, in whichever workspace was chosen when it was added. */
 export type DraftConnection = Pick<AddedConnection, 'gatekeeperId' | 'workspaceId' | 'source' | 'description' | 'vendorId'>
 
-// The id of the same connection made again in `overseer`'s workspace.
-const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSource) => {
-  // An agent given some of its workspace's connections cannot use them here, and making it with
-  // none would send the message with an agent that can do less than was asked, without a word.
+/**
+ * Why a connection the draft was given in another workspace cannot be made again in the one the
+ * chat starts in, or nothing where it can. An agent given some of that workspace's connections
+ * cannot use them here, and made with none it would do less than was asked. The deployment's
+ * admin connection keeps everyone but deployment admins out of a workspace that has it, which
+ * adding it says first: made again here, it would do that to another workspace without a word.
+ */
+export const cannotFollow = (source: ConnectionSource): string | undefined => {
   if ('agent' in source && source.agent.grants) {
-    throw new Error(`“${source.agent.name}” was set up to use ${source.agent.grants === 1 ? 'a connection' : 'connections'} of the workspace it was added in, which this one doesn’t have. Remove it from the message and add it again here.`)
+    return `“${source.agent.name}” was set up to use ${source.agent.grants === 1 ? 'a connection' : 'connections'} of the workspace it was added in, which this one doesn’t have. Remove it from the message and add it again here.`
   }
+  if ('admin' in source) {
+    return 'The Deployment admin connection was added for another workspace. Remove it from the message and add it again here, where adding it says who can still open this workspace while it has it.'
+  }
+  return undefined
+}
+
+// The id of the same connection made again in `overseer`'s workspace, for one that can be (`cannotFollow`).
+const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSource) => {
   // Typed as nullable, but never null: it throws instead.
   const gatekeeper = ('agent' in source
     // One given nothing where it was first made is the same here.
@@ -27,7 +39,7 @@ const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSo
     : 'modelId' in source
       ? overseer.newAiModelGatekeeper(source.modelId)
       : 'admin' in source
-        // Refused unless this workspace is the user's own too.
+        // Never reached: one added elsewhere is turned away before anything is made (`cannotFollow`).
         ? overseer.newAdminGatekeeper()
         : overseer.newGatekeeper(source.accountId, source.resourceUrl)) as RpcPromise<GatekeeperClient<never>>
   try {
@@ -76,8 +88,13 @@ export const startConversation = async (
           })
         : Promise.all([
             uploadAttachments(overseer, files),
-            connections.length === 0 ? [] : metadata.then(({ id }) =>
-              Promise.all(connections.map(async (each) => (each.workspaceId === id ? each : { ...each, gatekeeperId: await madeAgain(overseer, each.source) })))),
+            connections.length === 0 ? [] : metadata.then(({ id }) => {
+              // All of them first: one that cannot follow stops the message before any other is
+              // made here, where it would stay, and may change who can open the workspace.
+              const refusal = connections.flatMap((each) => (each.workspaceId === id ? [] : cannotFollow(each.source) ?? []))[0]
+              if (refusal) throw new Error(refusal)
+              return Promise.all(connections.map(async (each) => (each.workspaceId === id ? each : { ...each, gatekeeperId: await madeAgain(overseer, each.source) })))
+            }),
           ]).then(([attachments, made]) => {
             const { text: written, capsules } = withCapsules(text, made)
             return overseer.newChat(written, modelId, 'review', messageOptions({ capsules, attachments, formats, focus }))
