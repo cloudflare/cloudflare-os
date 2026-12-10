@@ -12,7 +12,7 @@ import { TooltipProvider, Toasty } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import type {
   AiChatAuthorInfo, AiChatMetadata, AuthenticatedApi, CollaboratorInfo, ObserverBindingNeed, Overseer,
-  ShareLinkInfo,
+  PreflightShareResult, ShareLinkInfo,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import ShareModal, { type ShareTarget } from './ShareModal'
@@ -78,6 +78,7 @@ const renderModal = (
   {
     target = { kind: 'workspace' }, snapshot, remove = async () => {}, listChatsUsing = async () => [],
     deleteChat = async () => {}, listObserverRequirements = async () => requirements,
+    preflightShare,
   }: {
     target?: ShareTarget
     snapshot?: object
@@ -85,12 +86,14 @@ const renderModal = (
     listChatsUsing?: () => Promise<ChatUsing[]>
     deleteChat?: (chatId: number) => Promise<void>
     listObserverRequirements?: () => Promise<ObserverBindingNeed[]>
+    preflightShare?: (emails: string[]) => Promise<PreflightShareResult>
   } = {},
 ) => {
   const overseer = {
     listCollaborators: async () => [BEA],
     listShareLinks: async () => [link],
     listObserverRequirements,
+    ...(preflightShare ? { preflightShare } : {}),
     // The snapshot page's preview, left taking its snapshot unless the test gives one.
     getGadgetSnapshot: () => Object.assign(
       snapshot ? Promise.resolve(snapshot) : Promise.withResolvers<never>().promise,
@@ -626,4 +629,90 @@ it('keeps fifty gadgets inside a small viewport and scrolls the list to the last
   expect(lastBox.top).toBeGreaterThanOrEqual(scrolledBounds.top - 1)
   expect(lastBox.bottom).toBeLessThanOrEqual(scrolledBounds.bottom + 1)
   expect(scrolledBounds.bottom).toBeLessThanOrEqual(window.innerHeight)
+})
+
+it('shows advisory preflight blocked, unverifiable, and verified states in the share dialog', async () => {
+  previousViewport = { width: window.innerWidth, height: window.innerHeight }
+  await page.viewport(960, 760)
+  renderModal(FROZEN_LINK, true, {}, [
+    { gatekeeperId: 1, vendorId: 'google', resourceTitle: 'Gmail (dan@cloudflare.com)' },
+    { gatekeeperId: 2, vendorId: 'google', resourceTitle: 'Q3 Product Roadmap' },
+    CRM_REQUIREMENT,
+  ], {
+    preflightShare: async (emails) => {
+      const email = emails[0] ?? 'sam@cloudflare.com'
+      return {
+        connections: [
+          {
+            gatekeeperId: 1, vendorId: 'google', resourceType: 'gmail', title: 'Gmail (dan@cloudflare.com)',
+            shareability: 'private', byRecipient: { [email]: { status: 'private', reason: 'Private to owner' } },
+          },
+          {
+            gatekeeperId: 2, vendorId: 'google', resourceType: 'document', title: 'Q3 Product Roadmap',
+            shareability: 'verifiable',
+            byRecipient: { [email]: { status: 'denied', reason: 'Not shared', shareUrl: 'https://docs.google.com/document/d/abc/edit' } },
+          },
+          {
+            gatekeeperId: 8, vendorId: 'salesforce', resourceType: 'account', title: 'Pipeline dashboard',
+            shareability: 'unverifiable', byRecipient: { [email]: { status: 'unverifiable' } },
+          },
+        ],
+      }
+    },
+  })
+
+  const input = page.getByPlaceholder('Username or email')
+  await userEvent.fill(input, 'sam@cloudflare.com')
+  await userEvent.keyboard('{Enter}')
+
+  await expect.element(page.getByText('2 connected resources may block access')).toBeVisible()
+  await expect.element(page.getByText('Private', { exact: true })).toBeVisible()
+  await expect.element(page.getByRole('link', { name: 'Share ↗' })).toBeVisible()
+  await expect.element(page.getByText("Couldn't verify access to Pipeline dashboard automatically")).toBeVisible()
+
+  const screenshotDir = import.meta.env.VITE_SCREENSHOT_DIR as string | undefined
+  if (screenshotDir) {
+    await page.screenshot({ path: `${screenshotDir}/1-blocked-and-unverifiable.png` })
+  }
+
+  await userEvent.click(page.getByRole('button', { name: 'Review ›' }))
+  await expect.element(page.getByRole('heading', { name: 'Protected resources' })).toBeVisible()
+  if (screenshotDir) {
+    await page.screenshot({ path: `${screenshotDir}/2-protected-resources.png` })
+  }
+})
+
+it('shows verified preflight state when all connected resources allow access', async () => {
+  previousViewport = { width: window.innerWidth, height: window.innerHeight }
+  await page.viewport(960, 760)
+  renderModal(FROZEN_LINK, true, {}, [
+    { gatekeeperId: 2, vendorId: 'google', resourceTitle: 'Q3 Product Roadmap' },
+    { gatekeeperId: 3, vendorId: 'slack', resourceTitle: '#eng-weekly' },
+  ], {
+    preflightShare: async (emails) => {
+      const email = emails[0] ?? 'verified@cloudflare.com'
+      return {
+        connections: [
+          {
+            gatekeeperId: 2, vendorId: 'google', resourceType: 'document', title: 'Q3 Product Roadmap',
+            shareability: 'verifiable', byRecipient: { [email]: { status: 'allowed' } },
+          },
+          {
+            gatekeeperId: 3, vendorId: 'slack', resourceType: 'conversation', title: '#eng-weekly',
+            shareability: 'verifiable', byRecipient: { [email]: { status: 'allowed' } },
+          },
+        ],
+      }
+    },
+  })
+
+  const input = page.getByPlaceholder('Username or email')
+  await userEvent.fill(input, 'verified@cloudflare.com')
+  await userEvent.keyboard('{Enter}')
+
+  await expect.element(page.getByText('✓ Verified access to 2 connected resources')).toBeVisible()
+  const screenshotDir = import.meta.env.VITE_SCREENSHOT_DIR as string | undefined
+  if (screenshotDir) {
+    await page.screenshot({ path: `${screenshotDir}/3-verified.png` })
+  }
 })
