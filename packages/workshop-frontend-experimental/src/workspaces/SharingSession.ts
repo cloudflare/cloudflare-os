@@ -4,6 +4,7 @@ import type {
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   Overseer,
+  PreflightShareResult,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
@@ -12,6 +13,7 @@ type Calls =
   | 'getMetadata'
   | 'listCollaborators'
   | 'listObserverRequirements'
+  | 'preflightShare'
   | 'addCollaborator'
   | 'previewRemoveCollaborator'
   | 'removeCollaborator'
@@ -224,6 +226,14 @@ export class SharingSession {
     const person = await this.#require().addCollaborator(username, grantOf(target, access))
     if (person) await this.#reloadPeople()
     return person
+  }
+
+  /** Advisory preflight check before sharing with `recipientEmails` (never access control). */
+  async preflightShare(recipientEmails: string[], access: GadgetAccess = 'use'): Promise<PreflightShareResult> {
+    const overseer = this.#require()
+    if (typeof overseer.preflightShare !== 'function') return { connections: [] }
+    const target: ShareTarget = this.#sharing?.target ?? { kind: 'workspace' }
+    return overseer.preflightShare(recipientEmails, grantOf(target, access))
   }
 
   /**

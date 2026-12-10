@@ -4,7 +4,7 @@ import {
   ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, LinkSquare02Icon, SquareLock01Icon,
   UserGroupIcon, ViewIcon,
 } from '@/components/icons'
-import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
+import type { CollaboratorInfo, GatekeeperVendorInfo, PreflightShareResult } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
 import { AccessMenu, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote, webUrl } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
@@ -76,6 +76,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   // forbade them is kept, and sends nothing until use is chosen, so that a change of policy never
   // makes a view a live share.
   const [inviteAccess, setInviteAccess] = useState<GadgetAccess>('use')
+  const [preflight, setPreflight] = useState<PreflightShareResult | null>(null)
+  const [preflightLoading, setPreflightLoading] = useState(false)
+  const [preflightTick, setPreflightTick] = useState(0)
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
@@ -115,6 +118,41 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     ...collaborators.filter(({ access }) => covers(access, target) && !(gadget && inviteAccess === 'use' && holdsOnlyView(access, gadget.gadgetId))).map(({ profile }) => profile.id),
   ])
   const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+
+  // Advisory preflight hint when typing an email for live (`use`) access (never access control).
+  const preflightEmail = invite.value.trim()
+  const shouldPreflight = Boolean(
+    ready && standing?.canShare && inviteAccess !== 'view'
+    && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(preflightEmail),
+  )
+  useEffect(() => {
+    if (!shouldPreflight) {
+      setPreflight(null)
+      setPreflightLoading(false)
+      return
+    }
+    let cancelled = false
+    setPreflightLoading(true)
+    const timer = setTimeout(() => {
+      void session.preflightShare([preflightEmail], inviteAccess)
+        .then((res) => {
+          if (!cancelled) {
+            setPreflight(res)
+            setPreflightLoading(false)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setPreflight(null)
+            setPreflightLoading(false)
+          }
+        })
+    }, 200)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [session, shouldPreflight, preflightEmail, inviteAccess, preflightTick])
 
   const setLink = (access: GadgetAccess | 'off') => {
     if (linkPending || connection?.blocked()) return
@@ -244,6 +282,17 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     )}
                   />
                   {viewForbidden && <Banner title="View-only sharing is turned off on this deployment. Choose Can use to give live access." />}
+                  {shouldPreflight && preflightLoading && (
+                    <p className="px-1 text-xs text-kumo-subtle">Checking access to connected resources…</p>
+                  )}
+                  {shouldPreflight && !preflightLoading && preflight && preflight.connections.length > 0 && (
+                    <PreflightSummary
+                      preflight={preflight}
+                      vendors={ready.vendors}
+                      onReviewResources={() => setSubpage('resources')}
+                      onRecheck={() => setPreflightTick((n) => n + 1)}
+                    />
+                  )}
                   {invite.feedback && (invite.feedback.tone === 'error'
                     ? <div id={feedbackId}><Banner title={invite.feedback.message} /></div>
                     : <ShareNote id={feedbackId} tone={invite.feedback.tone}>{invite.feedback.message}</ShareNote>)}
@@ -492,6 +541,112 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
     </div>
   </>
 )
+
+const PreflightSummary = ({
+  preflight,
+  vendors,
+  onReviewResources,
+  onRecheck,
+}: {
+  preflight: PreflightShareResult
+  vendors: GatekeeperVendorInfo[] | undefined
+  onReviewResources: () => void
+  onRecheck: () => void
+}) => {
+  const vendorById = new Map((vendors ?? []).map((v) => [v.id, v]))
+  const blocked: Array<{ title: string; vendorId: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string }> = []
+  const unverifiable: string[] = []
+
+  for (const conn of preflight.connections) {
+    const statuses = Object.values(conn.byRecipient)
+    const priv = statuses.find((s) => s.status === 'private')
+    const denied = statuses.find((s) => s.status === 'denied')
+    if (priv) {
+      blocked.push({ title: conn.title, vendorId: conn.vendorId, kind: 'private', reason: priv.reason })
+    } else if (denied && denied.status === 'denied') {
+      blocked.push({ title: conn.title, vendorId: conn.vendorId, kind: 'denied', shareUrl: denied.shareUrl, reason: denied.reason })
+    } else if (statuses.some((s) => s.status === 'unverifiable' || s.status === 'unknown')) {
+      unverifiable.push(conn.title)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      {blocked.length > 0 && (
+        <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3.5 py-2.5 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-kumo-danger">
+              {blocked.length === 1
+                ? '1 connected resource may block access'
+                : `${blocked.length} connected resources may block access`}
+            </span>
+            <button
+              type="button"
+              onClick={onRecheck}
+              className="shrink-0 cursor-pointer text-xs font-medium text-kumo-subtle hover:text-kumo-default"
+            >
+              Check again
+            </button>
+          </div>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {blocked.map((item, idx) => {
+              const vendor = vendorById.get(item.vendorId)
+              return (
+                <li key={idx} className="flex items-center justify-between gap-2 text-kumo-default">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <ServiceLogo
+                      logo={vendor?.description.logo}
+                      name={vendor?.description.displayName ?? item.vendorId}
+                      size="sm"
+                    />
+                    <span className="truncate">{item.title}</span>
+                    {item.kind === 'private' && (
+                      <span className="shrink-0 rounded-full bg-kumo-danger/15 px-1.5 py-0.5 text-[11px] font-medium text-kumo-danger">
+                        Private
+                      </span>
+                    )}
+                  </span>
+                  {item.shareUrl && (
+                    <a
+                      href={item.shareUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 text-xs font-medium text-kumo-info hover:underline"
+                    >
+                      Share ↗
+                    </a>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+      {unverifiable.length > 0 && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-kumo-line bg-kumo-tint/60 px-3.5 py-2 text-xs text-kumo-subtle">
+          <span className="truncate">
+            {unverifiable.length === 1
+              ? `Couldn’t verify access to ${unverifiable[0]} automatically`
+              : `Couldn’t verify access to ${unverifiable.length} connections automatically`}
+          </span>
+          <button
+            type="button"
+            onClick={onReviewResources}
+            className="shrink-0 cursor-pointer font-medium text-kumo-info hover:underline"
+          >
+            Review ›
+          </button>
+        </div>
+      )}
+      {blocked.length === 0 && unverifiable.length === 0 && (
+        <ShareNote tone="info">
+          Verified access to {preflight.connections.length}{' '}
+          {preflight.connections.length === 1 ? 'connected resource' : 'connected resources'}
+        </ShareNote>
+      )}
+    </div>
+  )
+}
 
 /**
  * Who a workspace, or one of its gadgets, is shared with, and the way to share it with more, over
