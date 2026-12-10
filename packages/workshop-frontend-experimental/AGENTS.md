@@ -974,6 +974,19 @@ workspace approves without asking is listed in its own Settings tab, for whoever
 (`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`), each with Stop, which makes
 it ask again: the one lasting way to take back an Always approve given from a chat or a gadget.
 
+Which Cloudflare account to bill is asked wherever the user is (`settings/BillingAccountPrompt`,
+mounted once in `_app`, drawn by `BillingAccountDialog`), as the old app's `AccountSelectionModal`
+does: on a deployment that limits usage (`ServerConfig.cloudflareLimitsEnabled`), for as long as
+their connection has several accounts and none is chosen (`accountsToChoose`, in
+`settings/billingPrompt.ts`, plain and tested). Choosing one is the only way past it: Escape and
+a click beside it do nothing, and only with no account to choose from can it be put away, until
+the usage is read again, or the accounts read again. It comes up by itself, over whatever was
+being typed, so an account is picked and then said to be the one (Bill this account), none
+picked to begin with, rather than billed by one press. The out-of-credits dialog asks the same as a
+step of its own, so the prompt waits while that is open (`holdBillingPrompt`). Each thing that
+shows the usage reads its own (`useUsage`), and `refresh` tells them all (`usageChanged`), so an
+account chosen in one is chosen in the settings, search and the prompt alike.
+
 The user's own models are added, edited and duplicated in `settings/ModelDialog` (Edit and
 Duplicate from a row's more menu, Remove beside it), its rules plain and tested in
 `settings/modelForm.ts`: what is asked for follows the provider, and nothing of keys with AI

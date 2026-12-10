@@ -37,6 +37,7 @@ import { sharedConnection } from '@/rpc/sharedConnection'
 import { useIsAdmin } from '@/settings/admin/useIsAdmin'
 import { SiteFrame } from '@/rpc/SiteFrame'
 import { siteLogoUrl } from '@/rpc/siteLook'
+import { BillingAccountPrompt } from '@/settings/BillingAccountPrompt'
 import { OnboardingGate } from '@/settings/OnboardingGate'
 import { FIRST_SECTION, isSettingsSection, settingsNavGroups } from '@/settings/settingsSections'
 import { useOwnAvatar } from '@/settings/useOwnAvatar'
@@ -84,6 +85,8 @@ export const Route = createFileRoute('/_app')({
                             <OutputsFeedProvider>
                               <GatekeeperAppsProvider>
                                 <AppFrame />
+                                {/* Which Cloudflare account to bill, asked wherever the user is. */}
+                                <BillingAccountPrompt />
                               </GatekeeperAppsProvider>
                             </OutputsFeedProvider>
                           </ChatSessionsProvider>
