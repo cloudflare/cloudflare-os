@@ -17,6 +17,7 @@ export type DraftConnection = Pick<AddedConnection, 'gatekeeperId' | 'workspaceI
 const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSource) => {
   // Typed as nullable, but never null: it throws instead.
   const gatekeeper = ('agent' in source
+    // With access to nothing: what it was given where it was first made is that workspace's, not this one's.
     ? overseer.newAgentSpawnerGatekeeper({ displayName: source.agent.name, modelId: source.agent.modelId, env: {} })
     : 'modelId' in source
       ? overseer.newAiModelGatekeeper(source.modelId)

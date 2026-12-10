@@ -4,8 +4,9 @@ import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import { composerOffers } from '@/chat/composerOffers'
 import { ChatModelDialog } from '@/blocks/ChatModelDialog'
-import { SetUpAgentDialog } from '@/blocks/SetUpAgentDialog'
+import { SetUpAgentDialog, type AgentAccessChoice } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog, type SetUpConnectionAccount } from '@/blocks/SetUpConnectionDialog'
+import { accessNameProblem } from '@/connections/agentAccess'
 import { Button, Dialog } from '@gadgets/ui'
 import { Section } from './Section'
 
@@ -38,10 +39,29 @@ const FakeForm = ({ onReady }: { onReady: (ready: boolean) => void }) => (
 
 const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 700))
 
+// What an agent made for a gadget can be given: the gadget and what it is bound to, given unless
+// switched off, then the rest of what the workspace has, left out unless switched on.
+const ACCESS: AgentAccessChoice[] = [
+  { id: 7, title: 'Tip jar', detail: 'This app', kind: 'app', name: 'GADGET', given: true },
+  { id: 3, title: 'cloudflare/gadgets', detail: 'GitHub', service: GITHUB, name: 'GITHUB', given: true },
+  { id: 5, title: 'Claude Haiku', detail: 'AI model', kind: 'model', name: 'LLM', given: true },
+  { id: 9, title: 'Team calendar', detail: 'Google', service: { name: 'Google' }, name: 'GOOGLE' },
+  { id: 10, title: 'Deployment admin', detail: 'This deployment’s admin settings, read-only', kind: 'admin', name: 'ADMIN' },
+  { id: 11, title: 'Inbox', detail: 'Agent · thinks with Claude Sonnet', kind: 'agent', name: 'AGENT' },
+]
+
+// The ways an agent is set up: asked for by a chat's agent, or added by the user, with what it can use.
+type AgentCase = 'asked' | 'access' | 'names' | 'reading'
+
 /** Setting up what an agent asked to be connected to, or to have created, and an agent it asked for. */
 export const SetUpConnectionPreview = () => {
   const [open, setOpen] = useState<Case>()
   const [agentOpen, setAgentOpen] = useState(false)
+  const [agentCase, setAgentCase] = useState<AgentCase>('asked')
+  const openAgent = (shown: AgentCase) => {
+    setAgentCase(shown)
+    setAgentOpen(true)
+  }
   // Which model the agent asked for: one of a kind the user has, a decision model, of which they
   // have none, or one whose kind could not be read.
   const [modelAsked, setModelAsked] = useState<'language' | 'decision' | 'unread'>()
@@ -51,13 +71,16 @@ export const SetUpConnectionPreview = () => {
   const shown = open ?? 'ready'
 
   return (
-    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model, and a model it asked for is one of the user's of the kind its gadget calls)">
+    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model, and a model it asked for is one of the user's of the kind its gadget calls. An agent is also given what its runs can use, each with a switch: made for an app, the app and what it is connected to are on to start with, and the rest of what the workspace has is off; in developer mode each has the name its runs’ code knows it by, renamed in place, and refused with why where two share one; and it says so while what it can use is read)">
       <Button onClick={() => setOpen('none')}>No account yet</Button>
       <Button onClick={() => setOpen('expired')}>Sign-in expired</Button>
       <Button onClick={() => setOpen('grant')}>Needs access</Button>
       <Button onClick={() => { setReady(false); setOpen('ready') }}>Choose which</Button>
       <Button onClick={() => setOpen('create')}>Create a document</Button>
-      <Button onClick={() => setAgentOpen(true)}>Set up an agent</Button>
+      <Button onClick={() => openAgent('asked')}>Set up an agent</Button>
+      <Button onClick={() => openAgent('access')}>Set up an agent, with what it can use</Button>
+      <Button onClick={() => openAgent('names')}>…in developer mode</Button>
+      <Button onClick={() => openAgent('reading')}>…while that is read</Button>
       <Button onClick={() => setModelAsked('language')}>Add a model</Button>
       <Button onClick={() => setModelAsked('decision')}>Add a decision model, with none</Button>
       <Button onClick={() => setModelAsked('unread')}>Add a model, unreadable</Button>
@@ -81,10 +104,11 @@ export const SetUpConnectionPreview = () => {
       <SetUpAgentDialog
         open={agentOpen}
         onOpenChange={setAgentOpen}
-        reason="I need an agent that writes a short joke each time the gadget’s button is pressed."
+        reason={agentCase === 'asked' ? 'I need an agent that writes a short joke each time the gadget’s button is pressed.' : undefined}
         models={MODELS}
         initialModel="sonnet"
-        onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}.`))}
+        access={agentCase === 'asked' ? undefined : { choices: agentCase === 'reading' ? undefined : ACCESS, nameProblem: accessNameProblem, showsNames: agentCase === 'names' }}
+        onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}, ${setup.access.length > 0 ? `given ${setup.access.map(({ name }) => `env.${name}`).join(', ')}` : 'given nothing'}.`))}
       />
       <ChatModelDialog
         open={modelAsked !== undefined}

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { RpcPromise } from 'capnweb'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type GatekeeperClient, type ModelKind } from '@gadgets/workshop-shared/api'
 import { getResourceTypeId, type ResourceConfiguratorFrame as Frame } from '@gadgets/workshop-shared/gatekeeper'
@@ -7,12 +7,15 @@ import { SetUpAgentDialog, type AgentModel, type AgentSetup } from '@/blocks/Set
 import { SetUpConnectionDialog } from '@/blocks/SetUpConnectionDialog'
 import { useDefaultModel } from '@/chat/useDefaultModel'
 import { useBindableModels } from '@/gadgets/useBindableModels'
+import { useDevMode } from '@/hooks/useDevMode'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
 import { openConnectWindow } from './connectHandoff'
 import { accountLabel, groupedKinds, isGranted, newAccountOf } from './connectionList'
 import { ResourceConfiguratorFrame } from './ResourceConfiguratorFrame'
 import { useConnections } from './useConnections'
+import { useWorkspaceConnections } from './useWorkspaceConnections'
 
 /** An agent's connection request (a `connectionRequest` message), as much of it as setting it up needs. */
 export type ConnectionRequest = {
@@ -84,6 +87,8 @@ export type MakeAgentProps = {
   reason?: string
   /** Goes back to choosing what to connect. */
   onBack?: () => void
+  /** The gadget it is made for, from its settings: it starts with access to it and to what it is bound to. */
+  gadget?: ConnectionGadget
   /**
    * Hands the agent just made in the workspace to what it was made for; the dialog closes once
    * it resolves. Both are let go of after.
@@ -92,13 +97,24 @@ export type MakeAgentProps = {
 }
 
 /**
- * Makes an agent in a workspace (an agent spawner, `newAgentSpawnerGatekeeper`), named and given
- * one of the user's models, with access to nothing: the chat's agent gives it what its runs need.
+ * Makes an agent in a workspace (an agent spawner, `newAgentSpawnerGatekeeper`), named, given one
+ * of the user's models, and given what its runs can use (`AgentSpawnerConfig.env`), chosen among
+ * what the workspace has (`useWorkspaceConnections`, `agentAccessChoices`): nothing unless it is
+ * switched on, but for one made for a `gadget`, which starts with the gadget and what it is bound
+ * to, as the old app's did. In developer mode each is named as its runs' code knows it. The
+ * chat's agent can give it more later.
  */
-export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onMade }: MakeAgentProps) => {
+export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, gadget, onMade }: MakeAgentProps) => {
   const { api } = useApi()
   const models = useAgentModels(open)
   const preferred = useDefaultModel()
+  const connections = useWorkspaceConnections(workspaceId, open)
+  const showsNames = useDevMode()
+  // Once both are read, so that what is switched on by itself does not change under the user.
+  const choices = useMemo(
+    () => (connections === undefined || (gadget && gadget.bound === undefined) ? undefined : agentAccessChoices({ gadget, connections })),
+    [gadget, connections],
+  )
   return (
     <SetUpAgentDialog
       open={open}
@@ -106,11 +122,12 @@ export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onM
       reason={reason}
       models={models}
       initialModel={preferred.status === 'ready' ? preferred.id : undefined}
+      access={{ choices, nameProblem: accessNameProblem, showsNames }}
       onBack={onBack}
       onSetUp={async (setup) => {
         // Disposed by hand: `using` is not lowered for every browser this runs in.
         const overseer = api.openWorkspace(workspaceId)
-        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: {} })
+        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: agentEnv(setup.access) })
         try {
           await onMade({ overseer, agent, setup })
         } finally {

@@ -1345,6 +1345,17 @@ run's message that names it (`actionsWaiting`, of people's chats as much as runs
 known only by runs older than that first page is not listed on the tab (its page still finds
 it by its id), and what the tab says of an agent's runs is of those read (`allRuns`).
 
+An agent is made with what its runs can use (`AgentSpawnerConfig.env`; `MakeAgent`,
+`SetUpAgentDialog`'s `access`, and `connections/agentAccess.ts`, plain and tested): each of its
+workspace's connections (`useWorkspaceConnections`) with a switch, off until switched on, and,
+made from a gadget's settings, the gadget itself (as `GADGET`) and what the gadget is bound to,
+by the names its own code has them, on unless switched off, as the old app's were. The name its
+runs' code knows each by is shown, and typed over, only in developer mode: two given things
+cannot share one, nor take `GIT`, which every run has for its files (`accessNameProblem`). With
+nothing to give it says it starts with access to nothing. An agent added to a new chat that then
+starts in another workspace is made again there with access to nothing, as what it was given was
+the first workspace's (`startConversation`).
+
 What waits on the user in each workspace they build in comes from the account, opening no
 workspace, as two kinds. The gadgets that ask something, and how much, are in the workspace's
 summary, which every workspace keeps up to date (`AuthenticatedApi.subscribeToWorkspaceSummaries()`;
@@ -1515,7 +1526,7 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   added here, neither a service nor an AI model: the agent asks for what it needs in a chat, and a
   model is added to a chat (`ChatModelDialog`, from Add a connection, or from the card of an agent
   that asked for a model of a kind, which offers only that kind) for the agent to give to a
-  gadget, as an agent is (`MakeAgent`, named and given a model, with access to nothing). A model's row is titled by its model's name and changes model in place (`changeModel`,
+  gadget, as an agent is (`MakeAgent`; see Agents for what it is given). A model's row is titled by its model's name and changes model in place (`changeModel`,
   `ModelBindingDialog`): a connection to the new model, then the binding pointed at it in one step
   (`GadgetClient.rebind`), which keeps its blueprint annotation and is refused if the binding
   changed since it was read. A chat proposing a model says so in plain words when its changes wait to be

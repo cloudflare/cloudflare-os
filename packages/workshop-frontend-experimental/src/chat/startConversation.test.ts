@@ -20,7 +20,9 @@ const fakeOverseer = (workspaceId = 'ws-1', chatId = 0) => {
   // Only getId() of what they return is used; the RPC types they would return cannot be built here.
   const newGatekeeper = ((accountId: number, resourceUrl: string) => connection(`${accountId} ${resourceUrl}`)) as unknown as Overseer['newGatekeeper']
   const newAiModelGatekeeper = ((modelId: string) => connection(modelId)) as unknown as Overseer['newAiModelGatekeeper']
-  const newAgentSpawnerGatekeeper = (({ displayName, modelId }: { displayName: string; modelId: string | null }) => connection(`agent ${displayName} ${modelId}`)) as unknown as Overseer['newAgentSpawnerGatekeeper']
+  // With what it was given, which is none of this workspace's: only what it is made with is said.
+  const newAgentSpawnerGatekeeper = (({ displayName, modelId, env }: { displayName: string; modelId: string | null; env: Record<string, number> }) =>
+    connection(`agent ${displayName} ${modelId}${Object.keys(env).length > 0 ? ` with ${Object.keys(env).join(' ')}` : ''}`)) as unknown as Overseer['newAgentSpawnerGatekeeper']
   const overseer: NewConversationOverseer = { newChat, getMetadata, uploadBlob, listSlashCommands, newGatekeeper, newAiModelGatekeeper, newAgentSpawnerGatekeeper, [Symbol.dispose]: dispose }
   return { overseer, newChat, getMetadata, uploadBlob, dispose, made }
 }
@@ -107,6 +109,7 @@ describe('startConversation', () => {
 
     await startConversation(() => fake.overseer, 'Compare', [], 'model-1', undefined, undefined, connections)
 
+    // The agent with access to nothing: what it was given was the other workspace's.
     expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku'])
     const [text, , , options] = fake.newChat.mock.calls[0]
     expect(text).toBe('Compare [0] [1] [2] [3]')

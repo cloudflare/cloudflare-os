@@ -102,7 +102,8 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           onBack={() => setChosen(undefined)}
           onMade={async ({ agent, setup }) => {
             const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
-            await onAdded({ gatekeeperId, workspaceId, source: { agent: setup }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
+            // Made again in another workspace, it is given nothing: what it was given here is this workspace's.
+            await onAdded({ gatekeeperId, workspaceId, source: { agent: { name: setup.name, modelId: setup.modelId } }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
           }}
         />
       ) : !('vendorId' in chosen) ? (
