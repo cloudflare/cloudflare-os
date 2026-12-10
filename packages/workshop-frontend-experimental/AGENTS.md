@@ -1199,8 +1199,10 @@ workspace approves without asking is listed in its own Settings tab, for whoever
 `blocks/StandingApprovals`), each with Stop, which makes it ask again: the one lasting way to take
 back an Always approve given from a chat or a gadget. A rule is used only for what a chat in
 Review mode does, where the action may go without a person (`Overseer.setAutoApprovedActionKind()`).
-A chat in Auto mode goes by what is auto-approvable, and what a gadget does outside a chat is
-applied as it is submitted (the backend's staged actions): a rule changes neither. The list and
+A chat in Auto mode goes by what is auto-approvable, and what a gadget does outside a chat goes
+by the backend's rules for staged actions, which apply most as they are submitted and hold some
+for a person, as those of a gadget used by someone it was only shared with to use: a rule
+changes neither. The list and
 the question say what a rule covers and that it changes nothing for those, without saying what
 they do, so that Stop is not read as making them ask. Across from its title is the way to approve
 a kind ahead of any request: a menu of what the workspace's connections offer and it does not
