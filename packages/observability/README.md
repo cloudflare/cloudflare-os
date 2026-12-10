@@ -211,7 +211,7 @@ them. The reasons, by the stage they stop an open at:
 | `access` | `access_denied` | the opener has no access, and no share key explains why |
 | `access` | `no_gadget_access`, `view_only` | a gadget's open, or a "use" collaborator's check of whether they may only view it (`isViewOnly()`, which clients ask before opening), that the opener's access does not include; or a live open of a gadget it includes only as a snapshot |
 | `access` | `snapshots_disabled` | a snapshot's open while the deployment forbids snapshots |
-| `scope` | `legacy_connection` | a connection in scope predates collaborator verification |
+| `scope` | `legacy_connection` | a connection in scope predates collaborator verification; anything else that fails while choosing what to verify is `error` |
 | `verify` | `not_asked`, `cancelled`, `disconnected` | the open could not ask the collaborator to choose accounts or the client chose not to (including the user leaving), the user declined, or the connection was lost while asking |
 | `verify` | `verify_failed` | connections still failed after the open asked again, or could not ask |
 | any | `error` | anything else, such as a client answering for the wrong connections or what had to be verified changing while it was |
