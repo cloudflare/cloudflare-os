@@ -49,7 +49,8 @@ async function inOverseer(
   await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
     // Same private-impl access as the other overseer chokepoint tests; no production test hooks.
     const impl = (instance as unknown as {impl: any}).impl;
-    impl.storage.gatekeepers.put({id: GATEKEEPER, resourceTitle: "Remote repository", class: {} as any});
+    impl.storage.gatekeepers.put({id: GATEKEEPER, resourceTitle: "Remote repository", class: {} as any,
+      creationSpec: {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"}});
     const gitPull = vi.fn(async () => transfer);
     impl.getGatekeeperFacet = vi.fn(async () => ({gitPull}));
     const cache: WorkspaceGitCache = impl.gitCache;

@@ -3473,8 +3473,8 @@ export type AdminGatekeeperInfo = {
   /** The vendor whose gatekeeper serves it. Absent for one with no vendor (a model, a spawner). */
   vendorId?: string;
   /** How it was created, without the `configuration` an agent suggested for it unless the call
-   * ran under a grant. Absent for one created before this was recorded. */
-  creationSpec?: GatekeeperCreationSpec;
+   * ran under a grant. */
+  creationSpec: GatekeeperCreationSpec;
   /** Who created it: the member who added it, or whoever started the agent turn that created its
    * resource. Absent for an ambient connection (`creationSpec.type` "ambient"), which the
    * workspace takes from a singleton account its owner holds and no person creates, and for a
@@ -3820,10 +3820,8 @@ export interface AdminWorkspaceView extends RpcTarget {
    * Overseer.listObserverRequirements() lists them. It is what sharing the workspace, or one
    * gadget, asks of the recipient: an account that each of those connections verifies. Read from
    * the workspace's own records: no connection is asked. Throws for a gadget that cannot be
-   * shared, and when a connection `grant` reaches was made before connections could verify
-   * collaborators: any such connection for "workspace", and for a gadget only one it reaches. A
-   * live gadget grant's needs carry their `paths`, naming the gadgets, agent spawners and hooks
-   * on the way. */
+   * shared. A live gadget grant's needs carry their `paths`, naming the gadgets, agent spawners
+   * and hooks on the way. */
   listObserverRequirements(grant: CollaboratorGrant): Promise<ObserverBindingNeed[]>;
 
   /** The active share links, as Overseer.listShareLinks() lists them. Each has its id, note,
@@ -8688,7 +8686,7 @@ export type GadgetBindingInfo = {
    * What kind of connection the target is, as its creation spec says (see
    * GatekeeperCreationSpec): a vendor's resource (`"gatekeeper"`), an AI model, an agent spawner
    * (see Overseer.listAgentSpawners()) or an ambient singleton. Gadgets bind only connections.
-   * Absent when the target is gone, or is a connection made before creation specs were recorded.
+   * Absent when the target is gone.
    */
   kind?: GatekeeperCreationSpec["type"];
 

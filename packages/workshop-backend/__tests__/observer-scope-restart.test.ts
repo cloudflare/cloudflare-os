@@ -491,50 +491,6 @@ describe("restarting sessions when verification scope widens", () => {
     expect(restarts).toEqual([]);
   }));
 
-  // A pre-creationSpec record, which observerVendorId() refuses to classify: nobody can be
-  // verified against it, so sharing anything that reaches it requires the owner to remove it first.
-  function seedLegacyGatekeeper(impl: any, id: number): void {
-    impl.storage.gatekeepers.put({ id, resourceTitle: `Legacy ${id}`, class: {} as any });
-  }
-
-  it("an unrelated legacy connection does not block a use collaborator",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-
-    // Nothing binds the legacy record and no hook feeds it, so a session holding the gadget can't
-    // reach it: the scope filter must drop it before the legacy check throws, or one stale record
-    // would block every gadget open in the workspace.
-    expect(impl.listObserverRequirements({ gadgetId: 100 })).toEqual([]);
-    let fakeClientUser = { listProvidedAccounts: async () => [] } as any;
-    await expect(impl.ensureObserver("alice", fakeClientUser, { gadgetId: 100 }))
-        .resolves.toBeUndefined();
-  }));
-
-  it("...but a legacy connection still blocks a build collaborator",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-
-    // "Build" scope is everything, so the record is in scope and the intended fail-closed error
-    // still fires: the owner must remove it before the workspace can be shared at that level.
-    expect(() => impl.listObserverRequirements("workspace")).toThrow(/cannot verify collaborators/);
-  }));
-
-  it("...and still blocks opening the gadget that binds it, and only that one",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-    seedGadget(impl, 101);
-
-    // Bound, the record is genuinely in gadget 100's scope, and verification can't proceed without
-    // knowing what to verify against -- same fail-closed refusal as "build". Gadget 101 can't reach
-    // it, so opening that one is unaffected.
-    impl.bindWorkpiece(100, "DB", 1);
-    expect(() => impl.listObserverRequirements({ gadgetId: 100 }))
-        .toThrow(/cannot verify collaborators/);
-    expect(impl.listObserverRequirements({ gadgetId: 101 })).toEqual([]);
-  }));
-
   it("lists no requirements for a gadget that can't be opened",
       () => withImpl(async (impl) => {
     seedGatekeeper(impl, 1);
@@ -547,23 +503,6 @@ describe("restarting sessions when verification scope widens", () => {
     // binds.
     expect(() => impl.listObserverRequirements({ gadgetId: 100 })).toThrow(/No such gadget/);
     expect(() => impl.listObserverRequirements({ gadgetId: 999 })).toThrow(/No such gadget/);
-  }));
-
-  it("binding a legacy connection restarts a connected use collaborator and quarantines it",
-      () => withImpl(async (impl, restarts) => {
-    joinSession(impl, 100);
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-
-    // A legacy record has no vendor, so nobody CAN be verified against it -- but that must make
-    // it count on the widening diff, not vanish from both sides of it: binding it is still the
-    // moment live use sessions gain a route to it. The restart severs them and the quarantine
-    // holds until the reset; fresh use opens then fail closed (/cannot verify collaborators/,
-    // above).
-    impl.bindWorkpiece(100, "DB", 1);
-
-    expect(restarts).toHaveLength(1);
-    expect(() => impl.assertGatekeeperUsable(1)).toThrow(/restarting/);
   }));
 });
 

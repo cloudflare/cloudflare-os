@@ -16,7 +16,7 @@ import type {
 } from "@gadgets/workshop-shared/api";
 import {
   chatKeyPrefix, STAGING_KEY, type AgentSpawnerBindingProps, type BindingRecord,
-  type GadgetRecord, type LegacyAgentSpawnerConfig, type OverseerStorage,
+  type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig, type OverseerStorage,
 } from "./overseer-storage";
 import { migrateCodeLogToGit } from "./overseer-git-migration";
 import { retryOnDoReset } from "../do-retry";
@@ -29,7 +29,7 @@ import type { UserDurableObject } from "../user";
  * new workspace is born at (so it has nothing to migrate). The migrations themselves name
  * their versions literally, since each one's source and target are fixed for good.
  */
-export const OVERSEER_STORAGE_VERSION = 11;
+export const OVERSEER_STORAGE_VERSION = 12;
 
 /**
  * The most chat messages that migrateToBlueprintUpstreams() reads, over all of a workspace's
@@ -78,6 +78,12 @@ export interface OverseerMigrationHost {
    * every message it writes, before and after the migrations.
    */
   getChatTimestamp(): Date;
+
+  /**
+   * Removes a connection and what depends on it (see OverseerImpl.removeGatekeeper), announcing
+   * the change as a removal at run time does.
+   */
+  removeGatekeeper(id: WorkpieceId): void;
 }
 
 /**
@@ -555,4 +561,27 @@ export function migrateToHeldStaging(host: OverseerMigrationHost): void {
   host.logger.info("held the staged actions pending from before staging applied at once", {
     event: "storage.migration.staging-hold.completed",
   });
+}
+
+/**
+ * Version 11 -> 12: removes every connection with no `creationSpec`, each one made before
+ * connections recorded one (2026-03-03, during early alpha testing), so that every connection
+ * has one from here on. Each goes through OverseerMigrationHost.removeGatekeeper(), as a removal
+ * by nobody would, so the constructor runs this last: once it has recorded the applies the
+ * restart interrupted, which the rejections keep as unknown outcomes, and installed the tracking
+ * that tells User DOs and chat heads what the removals change. Nothing else runs in between, so
+ * nothing can see these connections first. An interrupted run removes the rest on the next.
+ */
+export function migrateToCreationSpecs(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 11) return;
+  for (let record of Array.from(host.storage.gatekeepers.list())) {
+    // Read as stored: a record this old has no spec, whatever the type says.
+    let stored: Partial<GatekeeperRecord> = record;
+    if (stored.creationSpec !== undefined) continue;
+    host.removeGatekeeper(record.id);
+    host.logger.info("removed a connection with no creation spec", {
+      event: "storage.migration.creation-spec.removed", gatekeeperId: record.id,
+    });
+  }
+  host.storage.version.put(12);
 }

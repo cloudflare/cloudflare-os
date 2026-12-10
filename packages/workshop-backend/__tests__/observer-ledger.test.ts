@@ -1235,19 +1235,6 @@ describe("background reads", () => {
     }
   }));
 
-  it("admits no one, calling nothing, while the workspace has a legacy connection", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    await admitOffline(world);
-    let calls: FacetCall[] = [];
-    fakeFacets(impl, { calls });
-    await read(world, ["x"]);
-    impl.storage.gatekeepers.put({ ...impl.storage.gatekeepers.get(CONN), id: CONN + 50,
-      creationSpec: undefined });
-    expect(await background(world)).toBe(false);
-    expect(calls).toEqual([]);
-  }));
-
   it("checks a long history in one call per 10,000 new keys", () => withWorld(async world => {
     let { impl } = world;
     // Admitted before any action: a watermark of -1.

@@ -31,6 +31,7 @@ declare module "cloudflare:workers" {
 type Impl = OverseerDurableObject["impl"];
 
 const GK = 7;
+const SPEC = {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"} as const;
 const USER = {type: "user" as const, id: "approver", name: "Approver"};
 const AUTHOR = {name: "Approver", email: "approver@example.com"};
 const STAGED: GatekeeperCaller = {from: "user"};
@@ -54,7 +55,7 @@ async function workspace(facet: object) {
     impl.storage.version.put(OVERSEER_STORAGE_VERSION);
     impl.storage.ownerId.put(user.id.toString());
     impl.ownerId = user.id.toString();
-    impl.storage.gatekeepers.put({id: GK, class: {} as never});
+    impl.storage.gatekeepers.put({id: GK, class: {} as never, creationSpec: SPEC});
     for (const [id, title] of [[1, "Mine"], [2, "Theirs"]] as const) {
       impl.storage.chatMeta.put(
           {id, title, started: new Date(0), lastActive: new Date(id), mode: "auto"});
@@ -192,7 +193,7 @@ describe("accepting a chat", () => {
     });
     await visit(async impl => {
       holdStaging(impl);
-      impl.storage.gatekeepers.put({id: GK2, class: {} as never});
+      impl.storage.gatekeepers.put({id: GK2, class: {} as never, creationSpec: SPEC});
       await impl.submitAction(GK, 1, description(), CHAT_A);
       await impl.submitAction(GK2, 2, description(), CHAT_A);
       const accept = impl.acceptBranch(1, impl.branchSnapshot(1), USER);
@@ -290,7 +291,7 @@ describe("accepting a chat", () => {
     const {visit, client} = await workspace(gatekeeper.facet);
     const through = await visit(async impl => {
       holdStaging(impl);
-      impl.storage.gatekeepers.put({id: GK2, class: {} as never});
+      impl.storage.gatekeepers.put({id: GK2, class: {} as never, creationSpec: SPEC});
       await impl.submitAction(GK, 1, description(), CHAT_A);
       await impl.submitAction(GK, 2, description(), STAGED);
       await impl.submitAction(GK2, 3, description(), STAGED);
@@ -375,7 +376,7 @@ describe("an unsaved resource", () => {
     const gatekeeper = creatable(legacyGatekeeper());
     const {visit} = await workspace(gatekeeper.facet);
     await visit(async impl => {
-      impl.storage.gatekeepers.put({id: 8, class: {} as never});
+      impl.storage.gatekeepers.put({id: 8, class: {} as never, creationSpec: SPEC});
       await impl.submitAction(GK, "create", description(), AGENT_A);
       await impl.submitAction(GK, 1, description(), CHAT_A);
       await impl.submitAction(8, 2, description(), CHAT_A);

@@ -321,9 +321,9 @@ export async function auditRecords(
 
 /** What kind each of a workspace's connections is, read through an audited view as `admin`. */
 export async function connectionKinds(admin: RpcStub<AdminApi>, workspaceId: string)
-    : Promise<(string | undefined)[]> {
+    : Promise<string[]> {
   using view = await admin.inspectWorkspace(workspaceId, "Checking the workspace's connections");
-  return (await view.listGatekeepers()).map(connection => connection.creationSpec?.type);
+  return (await view.listGatekeepers()).map(connection => connection.creationSpec.type);
 }
 
 /**

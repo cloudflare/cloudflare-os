@@ -143,7 +143,8 @@ async function reset(stub: DurableObjectStub<OverseerDurableObject>) {
 // A gatekeeper class cannot be minted in a test: record connection 31 with one the workspace
 // never instantiates, and answer what a decision asks of its facet.
 function fakeGatekeeper(impl: Impl, applyAction: () => Promise<void> = async () => {}) {
-  impl.storage.gatekeepers.put({id: 31, class: {} as any});
+  impl.storage.gatekeepers.put({id: 31, class: {} as any,
+    creationSpec: {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"}});
   vi.spyOn(impl, "getGatekeeperFacet").mockResolvedValue({applyAction, rejectAction: async () => {}} as
       unknown as Awaited<ReturnType<Impl["getGatekeeperFacet"]>>);
 }
