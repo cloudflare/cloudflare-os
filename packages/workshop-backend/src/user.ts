@@ -2606,10 +2606,15 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let disabledGatekeeperSet = new Set(config.disabledGatekeepers);
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
+    const userIsAdmin = isDeploymentAdmin(this.env, this.storage.profile.get().id);
 
     for (let [id, vendor] of this.vendors) {
       if (disabledGatekeeperSet.has(id)) {
         continue;  // Whole gatekeeper disabled by admin.
+      }
+      // Agent runtime is only available to super admins
+      if (id === "agentshell" && !userIsAdmin) {
+        continue;
       }
       promises.push((async () => {
         if (filter && !(await checkGatekeeperVendorFilter(vendor, id, filter))) {
@@ -2658,6 +2663,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let vendor = this.vendors.get(vendorId);
     if (!vendor) {
       throw new Error("No such service: " + vendorId);
+    }
+    // Agent runtime is only available to super admins
+    if (vendorId.toLowerCase() === "agentshell" && !isDeploymentAdmin(this.env, this.storage.profile.get().id)) {
+      throw new Error(`The "${vendorId}" gatekeeper is only available to super admins.`);
     }
     if ((await readAdminConfig(this.env)).disabledGatekeepers.includes(vendorId.toLowerCase())) {
       throw new Error(`The "${vendorId}" gatekeeper is disabled on this deployment.`);
@@ -2769,6 +2778,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async #provisionAmbientAccount(vendorId: string): Promise<void> {
     let vendor = this.vendors.get(vendorId);
     if (!vendor) throw new Error("No such service: " + vendorId);
+
+    // Agent runtime is only available to super admins
+    if (vendorId === "agentshell" && !isDeploymentAdmin(this.env, this.storage.profile.get().id)) {
+      throw new Error(`The "${vendorId}" gatekeeper is only available to super admins.`);
+    }
 
     if (ambientGatekeeperMode(await readAdminConfig(this.env), vendorId) === "disabled") {
       throw new Error(`The "${vendorId}" gatekeeper is disabled on this deployment.`);
