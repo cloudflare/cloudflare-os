@@ -138,6 +138,15 @@ export const endKeptDrafts = (sureToLeave: boolean) => {
   forgetKeptDrafts()
 }
 
+/**
+ * The page may stay after all, where signing out had it sure to go (`endKeptDrafts`): what is
+ * written in it is kept again. Nothing is forgotten by this, as signing out has done that, and
+ * another tab may have kept a draft of its own since.
+ */
+export const keepWrittenDraftsAgain = () => {
+  leaving = false
+}
+
 /** Someone has signed in on this page, after signing out had begun on it: its drafts are theirs to have back, as on any page. */
 export const resumeKeptDrafts = () => {
   signingOut = false

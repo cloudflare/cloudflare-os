@@ -48,9 +48,12 @@ describe('signOut', () => {
   it('keeps what is written in a page the browser asks about before it goes, though the code was only changed after signing out began', async () => {
     await signOut()
     expect(writeKeptDraft('ada/new', ['too soon'])).toBeUndefined()
-    // A gadget's code is changed while signing out waits, so the browser asks, and is told to stay.
+    // A gadget's code is changed while signing out waits, and another tab keeps a draft of its own.
     code.any = true
+    store.set('workshop-app:draft:ada/chat/w/4', JSON.stringify({ at: 9, by: 'another-tab', draft: ['a new session'] }))
+    // So the browser asks, and is told to stay: nothing more is forgotten, and what is written is kept.
     page.dispatchEvent(new Event('beforeunload'))
+    expect(readKeptDraft('ada/chat/w/4')).toEqual(['a new session'])
     expect(writeKeptDraft('ada/new', ['still here'], 3)).toBe(3)
     expect(readKeptDraft('ada/new')).toEqual(['still here'])
   })

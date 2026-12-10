@@ -1,6 +1,6 @@
 import { browserPushSupport, disableBrowserPush } from '@/notifications/browserPush'
 import { codeDrafts } from '@/gadgets/codeDrafts'
-import { endKeptDrafts } from '@/prefs/keptDrafts'
+import { endKeptDrafts, keepWrittenDraftsAgain } from '@/prefs/keptDrafts'
 import { readServerConfig } from './serverConfig'
 import { clearToken } from './token'
 
@@ -23,7 +23,7 @@ export const signOut = async () => {
   // Code may be changed while this waits, so it is asked again as the page starts to go, which
   // is when the browser decides whether to ask: a page that may stay keeps what is written in it.
   window.addEventListener('beforeunload', () => {
-    if (codeDrafts.any) endKeptDrafts(false)
+    if (codeDrafts.any) keepWrittenDraftsAgain()
   }, { once: true })
   if (browserPushSupport() === 'supported') await disableBrowserPush().catch(() => {})
   // Read when the user signed in, so it is known here.
