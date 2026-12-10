@@ -13,11 +13,11 @@ import { mayOfferAdminConnection } from './adminConnection'
  * turned it off since the page loaded; until it is read, and for anyone else, it is not offered.
  * The server checks all of it again when one is added.
  */
-export const useOffersAdminConnection = ({ workspaceId, orNew = false, wanted = true }: { workspaceId?: string; orNew?: boolean; wanted?: boolean }): boolean => {
+export const useOffersAdminConnection = ({ workspaceId, ownWorkspaceId, orNew = false, wanted = true }: { workspaceId?: string; ownWorkspaceId?: string; orNew?: boolean; wanted?: boolean }): boolean => {
   const { api, reconnecting } = useApi()
   const admin = useIsAdmin()
   const workspaces = useWorkspaces()
-  const asks = wanted && mayOfferAdminConnection({ admin, workspaces: workspaces.status === 'ready' ? workspaces.workspaces : undefined, workspaceId, orNew })
+  const asks = wanted && mayOfferAdminConnection({ admin, workspaces: workspaces.status === 'ready' ? workspaces.workspaces : undefined, workspaceId, ownWorkspaceId, orNew })
   const [enabled, setEnabled] = useState(false)
 
   useEffect(() => {

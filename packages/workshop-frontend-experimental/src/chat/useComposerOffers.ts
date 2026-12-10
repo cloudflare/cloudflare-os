@@ -18,11 +18,13 @@ import type { StartFormat } from './startWithFormat'
  * of their own (`workspaceId`, or the one a new chat makes, `newWorkspace`). The same list until
  * what it is read from changes, for a composer that is drawn again far less often than its chat.
  */
-export const useComposerOffers = ({ wanted, builds, workspaceId, newWorkspace, onConnect, onStartWith, onDraft }: {
+export const useComposerOffers = ({ wanted, builds, workspaceId, ownWorkspaceId, newWorkspace, onConnect, onStartWith, onDraft }: {
   wanted: boolean
   builds: boolean
   /** The workspace the chat is in, or starts in where that is chosen already. */
   workspaceId?: string
+  /** The workspace the page made for a chat still to start, which is the viewer's own though it is not listed yet. */
+  ownWorkspaceId?: string
   /** With no workspace yet, one is made for the chat, which is then the user's own. */
   newWorkspace?: boolean
   onConnect: (service: AddableService) => void
@@ -35,7 +37,7 @@ export const useComposerOffers = ({ wanted, builds, workspaceId, newWorkspace, o
   const connect = useHandler(onConnect)
   const startWith = useHandler(onStartWith)
   const draft = useHandler(onDraft)
-  const admin = useOffersAdminConnection({ workspaceId, orNew: newWorkspace, wanted: wanted && builds })
+  const admin = useOffersAdminConnection({ workspaceId, ownWorkspaceId, orNew: newWorkspace, wanted: wanted && builds })
   const services = useMemo(() => (connections.status === 'ready' ? addableServices(connections.connections, { admin }) : []), [connections, admin])
   return useMemo(() => composerOffers({
     formats,

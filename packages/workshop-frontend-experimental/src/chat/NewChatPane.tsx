@@ -95,6 +95,8 @@ export type NewChatPaneProps = {
    * `startIn`. Rejects with why it could not.
    */
   ensureWorkspace?: () => Promise<void>
+  /** The workspace `ensureWorkspace` made, once it has: the viewer's own, though it is not listed until it has a chat. */
+  madeWorkspaceId?: string
   /** What the composer starts with written in it, to be changed before it is sent. */
   initialText?: string
   /**
@@ -117,7 +119,7 @@ export type NewChatPaneProps = {
  * is made for it as its composer is first pointed at or written in, so that its commands are
  * read by the time they are looked for, and never for a page that is only seen.
  */
-export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
+export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
   const model = useDefaultModel()
   // What the viewer is looking at in a gadget beside the page, which the first message can say
   // where it starts in that gadget's workspace.
@@ -169,7 +171,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   }
   const startsWith = chosen ?? format
   const [offersWanted, setOffersWanted] = useState(false)
-  const offers = useComposerOffers({ wanted: offersWanted, builds: startIn !== undefined || ensureWorkspace !== undefined, workspaceId: startIn, newWorkspace: ensureWorkspace !== undefined, onConnect: connect, onStartWith: setChosen, onDraft: (text) => composer.current?.appendToDraft(text) })
+  const offers = useComposerOffers({ wanted: offersWanted, builds: startIn !== undefined || ensureWorkspace !== undefined, workspaceId: startIn, ownWorkspaceId: madeWorkspaceId, newWorkspace: ensureWorkspace !== undefined, onConnect: connect, onStartWith: setChosen, onDraft: (text) => composer.current?.appendToDraft(text) })
   const addActions = { offers }
   // The draft says when it no longer starts with it, its pill deleted, or does again.
   const composerFormat = {

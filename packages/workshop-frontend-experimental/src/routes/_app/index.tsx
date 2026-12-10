@@ -142,6 +142,7 @@ function Home() {
       storageBytes={startable.find(({ id }) => id === startIn)?.storageBytes}
       listCommands={listCommands}
       ensureWorkspace={ensureWorkspace}
+      madeWorkspaceId={made}
       start={(text, files, modelId, command, formats, connections, focus) =>
         startConversation(() => (startIn === undefined ? api.newWorkspace() : api.openWorkspace(startIn)), text, files, modelId, command, formats, connections, focus)}
       // From a workspace, in its place, so that going back goes to where it was started from

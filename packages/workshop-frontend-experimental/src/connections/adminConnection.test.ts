@@ -31,6 +31,15 @@ describe('mayOfferAdminConnection', () => {
     expect(mayOfferAdminConnection({ admin: true, workspaces: WORKSPACES })).toBe(false)
     expect(mayOfferAdminConnection({ admin: false, workspaces: WORKSPACES, orNew: true })).toBe(false)
   })
+
+  it('offers it in the workspace the page made for the chat, which is not listed until it has one', () => {
+    // Made for the first connection or the commands, a new chat's workspace has an id before it is listed.
+    expect(mayOfferAdminConnection({ admin: true, workspaces: WORKSPACES, workspaceId: 'made-here', orNew: true })).toBe(false)
+    expect(mayOfferAdminConnection({ admin: true, workspaces: WORKSPACES, workspaceId: 'made-here', ownWorkspaceId: 'made-here', orNew: true })).toBe(true)
+    expect(mayOfferAdminConnection({ admin: false, workspaces: WORKSPACES, workspaceId: 'made-here', ownWorkspaceId: 'made-here' })).toBe(false)
+    // One the user chose in its place is judged by the list, as before.
+    expect(mayOfferAdminConnection({ admin: true, workspaces: [], workspaceId: 'chosen', ownWorkspaceId: 'made-here' })).toBe(false)
+  })
 })
 
 describe('addableServices', () => {
