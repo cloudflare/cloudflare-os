@@ -787,9 +787,13 @@ export class GoogleDocGatekeeperImpl
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
     let docId = this.#bound.documentId;
-    let token = await this.#getAccessToken();
+    await this.#getAccessToken({ reloadStored: true });
     return checkDriveFilesPreflight(
-      token, [docId], recipientEmails, `https://docs.google.com/document/d/${docId}/edit`);
+      opts => this.#getAccessToken(opts),
+      [docId],
+      recipientEmails,
+      `https://docs.google.com/document/d/${docId}/edit`,
+    );
   }
 }
 

@@ -24,7 +24,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, type ConnectionShareability, Gatekeeper, GatekeeperUserVerifier, HookInitiator, type PreflightResult, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, type ConnectionShareability, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, type PreflightResult, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -14328,28 +14328,40 @@ class OverseerImpl implements AgentHooks {
   }
 
   static readonly #PREFLIGHT_TIMEOUT_MS = 5_000;
+  static readonly #MAX_PREFLIGHT_RECIPIENTS = 20;
 
   // Advisory preflight hint for the sharer before granting access: inspects in-scope connections
-  // using static `shareability` metadata and, for `"verifiable"` connections, owner/directory-only
-  // `checkRecipientsAccess()`. Never used for access control and never fails the share flow.
+  // using static `shareability` metadata and, for `"verifiable"` connections when the caller is
+  // authorized to inspect owner credentials, owner/directory-only `checkRecipientsAccess()`.
+  // Never used for access control and never fails the share flow.
   async preflightShare(
-      recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult> {
+      recipientEmails: string[],
+      grant: CollaboratorGrant,
+      options?: { allowLiveProbe?: boolean }): Promise<PreflightShareResult> {
     if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
     let scope = this.#observerScope(grant);
     if (scope.gatekeepers.length === 0) return { connections: [] };
 
+    let deadline = Date.now() + OverseerImpl.#PREFLIGHT_TIMEOUT_MS;
+    let remainingMs = () => Math.max(1, deadline - Date.now());
+    let allowLiveProbe = options?.allowLiveProbe ?? true;
+
     let emails = Array.from(new Set(
-        recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean)));
-    let vendors = await this.#listGatekeeperVendorsCached().catch((err) => {
-      this.logger.warn("preflight failed to list gatekeeper vendors; falling back to unverifiable", {
-        event: "sharing.preflight.vendors_failed", error: err,
-      });
-      return [];
-    });
+        recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean)))
+        .slice(0, OverseerImpl.#MAX_PREFLIGHT_RECIPIENTS);
+    let vendors = await withTimeout(
+        this.#listGatekeeperVendorsCached(), remainingMs(), "Preflight vendor discovery timed out.")
+        .catch((err) => {
+          this.logger.warn("preflight failed to list gatekeeper vendors; falling back to unverifiable", {
+            event: "sharing.preflight.vendors_failed", error: err,
+          });
+          return [];
+        });
     let resourcesByVendor = new Map(vendors.map(v => [v.id, v.supportedResources]));
 
     let connections = await Promise.all(scope.gatekeepers.map(gk =>
-      this.#preflightConnection(gk, emails, scope.requirements.get(gk.id), resourcesByVendor)));
+      this.#preflightConnection(
+          gk, emails, scope.requirements.get(gk.id), resourcesByVendor, allowLiveProbe, remainingMs)));
     return { connections };
   }
 
@@ -14357,13 +14369,16 @@ class OverseerImpl implements AgentHooks {
       gk: GatekeeperRecord,
       emails: string[],
       subresources: readonly string[] | undefined,
-      resourcesByVendor: Map<string, SupportedResource[]>): Promise<PreflightConnectionReport> {
+      resourcesByVendor: Map<string, SupportedResource[]>,
+      allowLiveProbe: boolean,
+      remainingMs: () => number): Promise<PreflightConnectionReport> {
     let vendorId = connectionVendorId(gk) ?? "unknown";
-    let resourceType = gk.creationSpec?.type === "gatekeeper"
-      ? gk.creationSpec.resourceTypeId : undefined;
-    let matched = resourcesByVendor.get(vendorId)?.find(r =>
-        (resourceType && getResourceTypeId(r) === resourceType) ||
-        (gk.resourceUrl && matchesResourceUrlPattern(gk.resourceUrl, r.urlPattern)));
+    let spec = gk.creationSpec?.type === "gatekeeper" ? gk.creationSpec : undefined;
+    let resourceType = spec?.resourceTypeId;
+    let supported = resourcesByVendor.get(vendorId);
+    let matched = supported && spec
+      ? findResourceType(supported, spec.resourceTypeId, spec.typeUrlPattern)
+      : undefined;
     let shareability: ConnectionShareability = matched?.shareability ?? "unverifiable";
     let base = { gatekeeperId: gk.id, vendorId, resourceType, title: observerBindingTitle(gk), shareability };
     let fillAll = (status: PreflightConnectionStatus) =>
@@ -14373,18 +14388,20 @@ class OverseerImpl implements AgentHooks {
     if (shareability === "unverifiable" || emails.length === 0) {
       return { ...base, byRecipient: fillAll({ status: "unverifiable" }) };
     }
+    // Only the workspace owner may probe live owner-credential ACLs (prevents non-owner build
+    // collaborators who are Viewers on a Google Doc from learning ACLs Google hides from them).
+    if (!allowLiveProbe) return { ...base, byRecipient: fillAll({ status: "unknown" }) };
 
     try {
-      let facet = await this.getGatekeeperFacet(gk.id);
-      let checkFn = facet.checkRecipientsAccess as unknown as
-        ((recipientEmails: readonly string[], subresources?: readonly string[]) =>
-          Promise<Record<string, PreflightResult>>) | undefined;
-      let result = checkFn
-        ? await withTimeout(
-            checkFn.call(facet, emails, subresources),
-            OverseerImpl.#PREFLIGHT_TIMEOUT_MS,
-            "Preflight check timed out.")
-        : undefined;
+      let facet = await withTimeout(
+          this.getGatekeeperFacet(gk.id), remainingMs(), "Preflight facet load timed out.");
+      // Invoke directly on the Workers RPC facet (never `.call`, which extends the RPC property path).
+      let preflightFacet = facet as unknown as
+          Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
+      let result = await withTimeout(
+          preflightFacet.checkRecipientsAccess(emails, subresources),
+          remainingMs(),
+          "Preflight check timed out.");
       if (!result) return { ...base, byRecipient: fillAll({ status: "unknown" }) };
 
       let byRecipient = new Map<string, PreflightConnectionStatus>(
@@ -17436,7 +17453,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async preflightShare(recipientEmails: string[], grant: CollaboratorGrant)
       : Promise<PreflightShareResult> {
-    return this.impl.preflightShare(recipientEmails, grant);
+    let caller = this.#sharingCaller();
+    let ownerId = await this.impl.getOwnerProfileId();
+    return this.impl.preflightShare(recipientEmails, grant, {
+      allowLiveProbe: caller.profileId === ownerId,
+    });
   }
 
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)

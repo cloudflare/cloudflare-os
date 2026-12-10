@@ -6164,9 +6164,12 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
     if (this.ctx.props.groupAddress === undefined) {
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
-    const token = await this.#getAccessToken();
-    const identity = new CloudIdentityApi(async () => token);
-    const group = await identity.lookupGroup(this.ctx.props.groupAddress);
-    return checkGoogleGroupPreflight(token, group.name, recipientEmails);
+    await this.#getAccessToken({ reloadStored: true });
+    const ctx = await this.#pinnedGroupReadContext();
+    return checkGoogleGroupPreflight(
+      opts => this.#getAccessToken(opts),
+      ctx.group.name,
+      recipientEmails,
+    );
   }
 }

@@ -6458,6 +6458,14 @@ export interface Overseer extends RpcTarget {
   listCollaborators(): Promise<CollaboratorInfo[]>;
 
   /**
+   * Advisory preflight check before sharing `grant` with `recipientEmails`. Reports each in-scope
+   * connection's static shareability and, for `"verifiable"` connections, owner-credential check
+   * results. Hint only — never used for access control (runtime observer verification remains
+   * authoritative).
+   */
+  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
+
+  /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
    * them as a collaborator by username/email, or grant an existing one more access. The caller must
    * be the owner or a "build" collaborator, since only their grants confer anything.
@@ -6466,14 +6474,6 @@ export interface Overseer extends RpcTarget {
    * anyone; one that covers the caller's earlier grants to them replaces those. Returns the
    * collaborator's info, or null if the username doesn't correspond to an existing account.
    */
-  /**
-   * Advisory preflight check before sharing `grant` with `recipientEmails`. Reports each in-scope
-   * connection's static shareability and, for `"verifiable"` connections, owner-credential check
-   * results. Hint only — never used for access control (runtime observer verification remains
-   * authoritative).
-   */
-  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
-
   addCollaborator(username: string, grant: CollaboratorGrant,
                   note?: string): Promise<CollaboratorInfo | null>;
 
@@ -9503,7 +9503,6 @@ export type PermissionEdge = {
   keyId: string;
 });
 
-/** Information about a single collaborator, returned by list/add operations. */
 /** Per-recipient advisory status for one connection in `Overseer.preflightShare()`. */
 export type PreflightConnectionStatus =
   | { status: "private"; reason?: string }
@@ -9526,6 +9525,7 @@ export type PreflightShareResult = {
   connections: PreflightConnectionReport[];
 };
 
+/** Information about a single collaborator, returned by list/add operations. */
 export type CollaboratorInfo = {
   profile: AiChatAuthorInfo;
   addedBy: PermissionEdge[];

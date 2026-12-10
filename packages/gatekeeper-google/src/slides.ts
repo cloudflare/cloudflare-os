@@ -267,9 +267,13 @@ export class GoogleSlidesGatekeeperImpl
     if (!id || id === UNCREATED_FILE_ID) {
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
-    let token = await this.#tokens.get();
+    await this.#tokens.get({ reloadStored: true });
     return checkDriveFilesPreflight(
-      token, [id], recipientEmails, `https://docs.google.com/presentation/d/${id}/edit`);
+      opts => this.#tokens.get(opts),
+      [id],
+      recipientEmails,
+      `https://docs.google.com/presentation/d/${id}/edit`,
+    );
   }
 }
 

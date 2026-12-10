@@ -2896,28 +2896,42 @@ export class GoogleDriveGatekeeperImpl
     recipientEmails: readonly string[],
     subresources?: readonly string[],
   ): Promise<Record<string, PreflightResult>> {
+    if (isSimulated(this.ctx.props)) {
+      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
+    }
     let fileIds = new Set<string>();
-    let props = this.ctx.props;
-    if ("fileId" in props && typeof props.fileId === "string" && props.fileId) {
-      fileIds.add(props.fileId);
-    } else if ("folderId" in props && typeof props.folderId === "string" && props.folderId) {
-      fileIds.add(props.folderId);
+    let incomplete = this.#observerTracker().hasLegacyConstraints();
+
+    let scope = this.#scope;
+    if (scope.kind === "file") {
+      fileIds.add(scope.fileId);
+    } else if (scope.kind === "folder") {
+      fileIds.add(scope.folderId);
     }
     for (let sub of subresources ?? []) {
       try {
         let parsed = parseFileSubresource(sub);
+        // `drive/content` requires `canDownload`, which owner-side permissions.list cannot prove.
+        if (parsed.kind === "content") incomplete = true;
         if (parsed.fileId) fileIds.add(parsed.fileId);
       } catch {
         // Skip non-file subresource tokens (e.g. legacy "global").
       }
     }
-    let ids = Array.from(fileIds).slice(0, 20);
+    let allIds = Array.from(fileIds);
+    if (allIds.length > 20) incomplete = true;
+    let ids = allIds.slice(0, 20);
     if (ids.length === 0) {
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
-    let token = await this.#getAccessToken();
+    await this.#getAccessToken({ reloadStored: true });
     let shareUrl = ids.length === 1 ? `https://drive.google.com/file/d/${ids[0]}/view` : undefined;
-    return checkDriveFilesPreflight(token, ids, recipientEmails, shareUrl);
+    return checkDriveFilesPreflight(
+      opts => this.#getAccessToken(opts),
+      ids,
+      recipientEmails,
+      { shareUrl, incomplete },
+    );
   }
 }
 
