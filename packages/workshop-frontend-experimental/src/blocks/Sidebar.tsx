@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  AppWindowIcon, ArrowLeftRightIcon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -13,9 +13,9 @@ import { FOCUS_RING } from '@/components/focusRing'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 import type { SidebarChat } from './SidebarChatItem'
 import type { SidebarActions } from './SidebarMenus'
-import { WorkspaceNav, type SidebarWorkspace } from './WorkspaceNav'
+import { WorkspaceNav, type SidebarPin, type SidebarWorkspace } from './WorkspaceNav'
 
-export type { SidebarActions, SidebarChat, SidebarWorkspace }
+export type { SidebarActions, SidebarChat, SidebarPin, SidebarWorkspace }
 
 /** A service as the connect button shows it. */
 export type SidebarConnection = {
@@ -35,10 +35,13 @@ export type SidebarApp = {
 
 export type SidebarProps = {
   user: { name: string; avatarUrl?: string }
-  /** The workspaces pinned to the sidebar, as tiles over the rest (`WorkspaceNav`). */
-  pinned?: SidebarWorkspace[]
-  /** Puts the pinned workspaces in another order, giving their ids in the new one. */
-  onReorderPinned?: (ids: string[]) => void
+  /** What is pinned to the sidebar, workspaces and apps among each other, as tiles over the rest (`WorkspaceNav`). */
+  pinned?: SidebarPin[]
+  /** Puts what is pinned in another order, giving their keys (`prefs/pinKeys.ts`) in the new one. */
+  onReorderPinned?: (keys: string[]) => void
+  /** The pinned app that is open, by its id. */
+  selectedAppId?: string
+  onSelectApp?: (id: string) => void
   /** Workspaces listed as rows before the chats: in the app, the latest, while there is nothing else to list. */
   workspaces: SidebarWorkspace[]
   selectedWorkspaceId?: string
@@ -184,6 +187,8 @@ export const Sidebar = ({
   user,
   pinned,
   onReorderPinned,
+  selectedAppId,
+  onSelectApp,
   workspaces,
   selectedWorkspaceId,
   onSelectWorkspace,
@@ -238,7 +243,7 @@ export const Sidebar = ({
   const libraryButton = (
     <span className="relative flex">
       <Button
-        icon={DashboardCircleIcon}
+        icon={LibrariesIcon}
         aria-label={waitingLabel('Library', waiting) ?? 'Library'}
         aria-current={library?.current ? 'page' : undefined}
         onClick={library?.onOpen}
@@ -300,6 +305,8 @@ export const Sidebar = ({
       key={collapsed ? 'rail' : 'list'}
       pinned={pinned}
       onReorderPinned={onReorderPinned}
+      selectedAppId={selectedAppId}
+      onSelectApp={onSelectApp}
       workspaces={workspaces}
       selectedWorkspaceId={selectedWorkspaceId}
       onSelectWorkspace={onSelectWorkspace}
@@ -374,7 +381,7 @@ export const Sidebar = ({
           <NavRows>
             <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage?.current} onClick={workspacesPage?.onOpen} />
             <NavRow
-              icon={<DashboardCircleIcon />}
+              icon={<LibrariesIcon />}
               label="Library"
               aria-label={waitingLabel('Library', waiting)}
               current={library?.current}

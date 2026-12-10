@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, Clock01Icon, DashboardCircleIcon, DiscoverCircleIcon, FileTextIcon, FlashIcon, Folder02Icon,
+  AppWindowIcon, Clock01Icon, LibrariesIcon, DiscoverCircleIcon, FileTextIcon, FlashIcon, Folder02Icon,
   InboxIcon, Layout01Icon, MessageMultiple02Icon, PencilEdit02Icon, PlusSignIcon, PuzzleIcon,
 } from '@/components/icons'
 import { DropdownMenu, EmptyState, NoMatches } from '@gadgets/ui'
@@ -29,7 +29,7 @@ export const EmptyStatePreview = () => {
         <div className="flex flex-wrap gap-4">
           <Surface>
             <EmptyState
-              icon={DashboardCircleIcon}
+              icon={LibrariesIcon}
               title="Nothing in your library yet"
               description="The apps, documents and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a template."
               actions={[

@@ -3,6 +3,8 @@ import { publishHeight } from '@gadgets/ui'
 
 export type ChatLayoutProps = {
   header?: ReactNode
+  /** At the far end of the header, such as the library's button (`LibraryPicker`). */
+  headerEnd?: ReactNode
   composer: ReactNode
   /** The message list, which owns its scrolling. */
   children?: ReactNode
@@ -13,11 +15,11 @@ export type ChatLayoutProps = {
  * floating over them, unfilled. Messages and composer share one centered column, so wide screens
  * keep a readable line length.
  */
-export const ChatLayout = ({ header, composer, children }: ChatLayoutProps) => {
+export const ChatLayout = ({ header, headerEnd, composer, children }: ChatLayoutProps) => {
   const rootRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
-  const hasHeader = Boolean(header)
+  const hasHeader = Boolean(header) || Boolean(headerEnd)
 
   // The bars are out of flow, so their heights are measured to keep the messages clear of them.
   // Variables on the root, not React state, so an animating composer does not re-render the chat.
@@ -44,7 +46,8 @@ export const ChatLayout = ({ header, composer, children }: ChatLayoutProps) => {
           header starts clear of what the frame puts there (`--header-lead`), such as a back button. */}
       {hasHeader && (
         <header ref={headerRef} className="pointer-events-none absolute inset-x-0 top-0 z-10 flex gap-1.5 p-3 ps-[calc(0.75rem+var(--header-lead,0px))]">
-          <div className="pointer-events-auto min-w-0">{header}</div>
+          {header && <div className="pointer-events-auto min-w-0">{header}</div>}
+          {headerEnd && <div className="pointer-events-auto ms-auto flex shrink-0">{headerEnd}</div>}
         </header>
       )}
     </div>

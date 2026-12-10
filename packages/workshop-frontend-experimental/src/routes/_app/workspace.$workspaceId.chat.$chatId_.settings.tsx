@@ -1,5 +1,5 @@
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { outputPage, outputSettings, type AsideItem } from '@/aside/asideItems'
+import type { AsideItem } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
 import { asideFor } from '@/aside/useAsideNavigation'
 import { CHAT_SETTINGS_TABS, ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
@@ -11,8 +11,7 @@ const validateTab = (value: unknown): ChatSettingsTab | undefined =>
 
 /**
  * A chat's settings, opened from its title: what can be done about the chat, or with `?tab=`, what
- * its workspace has made, or what the chat set up to run by itself, which the card of what the chat
- * has lists too.
+ * the chat set up to run by itself.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId_/settings')({
   validateSearch: (search: Record<string, unknown>): { tab?: ChatSettingsTab } => ({ tab: validateTab(search.tab) }),
@@ -55,8 +54,6 @@ function ChatSettings() {
           replace: true,
         })
       }
-      outputHref={(output) => router.buildLocation(outputPage(output)).href}
-      onOpenSettings={(output) => navigate(outputSettings(output))}
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
       onDeleted={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, replace: true })}
       onBack={() => {

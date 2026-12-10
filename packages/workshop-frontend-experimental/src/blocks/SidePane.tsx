@@ -3,19 +3,20 @@ import { animate, motion, useMotionValue, useMotionValueEvent, useTransform } fr
 import { Badge } from '@cloudflare/kumo'
 import { Button, DropdownMenu, HeaderBubble, motionTransition, useReducedMotion } from '@gadgets/ui'
 import {
-  ArrowLeft02Icon, ArrowRight03Icon, Cancel01Icon, CodeIcon, CollapseIcon, Download01Icon, FileDownIcon,
-  FullScreenIcon, LinkSquare02Icon, MoreHorizontalIcon, RedoIcon, Settings02Icon, Share08Icon, Tick02Icon,
-  ViewIcon,
+  ArrowLeft02Icon, ArrowRightFromLineIcon, Cancel01Icon, CodeIcon, CollapseIcon, Download01Icon, FileDownIcon, FullScreenIcon,
+  LayoutTwoColumnIcon, LinkSquare02Icon, MoreHorizontalIcon, PanelRightCloseIcon, RedoIcon,
+  Settings02Icon, Share08Icon, SquareIcon, Tick02Icon, ViewIcon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { AvatarStack, type AvatarStackProps } from '@/components/AvatarStack'
 import { Illustration } from '@/components/Illustration'
 import { Grabber } from '@/components/Grabber'
 import { clampSize, resistSize } from '@/components/resizing'
-import { IconSwitch } from '@/components/IconSwitch'
 import { CopyLinkButton } from './CopyLinkButton'
 import { ExportItems, type ExportItemsProps } from './ExportItems'
 import { GadgetChatMenu, type GadgetChatMenuProps } from './GadgetChatMenu'
+import { LIBRARY_PICKER, LibraryPicker } from './LibraryPicker'
+import type { PinSource } from './pinDrag'
 import { SidePaneTitle } from './SidePaneTitle'
 
 export type SidePaneItem = {
@@ -24,6 +25,8 @@ export type SidePaneItem = {
   title: string
   /** What kind of thing it is. */
   icon?: ReactElement
+  /** What dragging its title to the sidebar pins (`appPinSource`), if it can be pinned. */
+  pin?: Omit<PinSource, 'from'>
 }
 
 type Placement =
@@ -33,11 +36,24 @@ type Placement =
       /** Puts the pane away. */
       onHide: () => void
       /**
+       * Everything the page has to show beside it, such as what its workspace has made, and
+       * showing another of them: with more than one, the header starts with how many there are,
+       * which opens to them. The one shown need not be among them: it was opened from elsewhere.
+       */
+      choices?: { items: readonly SidePaneItem[]; onSelect: (key: string) => void }
+      /**
        * It takes all of the page's room, as the divider dragged all the way over has it do, and
        * `onShrink` has it back beside the page: Hide's first step, before it puts it away.
        */
       expanded?: boolean
       onShrink?: () => void
+      /** Has it take all of the page's room, from the size menu, as the divider dragged all the way over does. */
+      onExpand?: () => void
+      /**
+       * The page it is beside is a chat, rather than some other page, such as a workspace's: what
+       * the button that has it back, where it took all of its room, says it shows.
+       */
+      besideChat?: boolean
       /**
        * Goes to the one shown's own page, as it is kept rather than as the page beside it has it,
        * from more: what it says (`Open app`) and doing it.
@@ -50,7 +66,7 @@ type Placement =
       /** On a narrow screen, up to what it is in: the back button at the start of the header. */
       onBack?: () => void
       /** The way to a chat with it beside it (`GadgetChatMenu`), for whoever builds where it is. */
-      chat?: Omit<GadgetChatMenuProps, 'title' | 'compact'>
+      chat?: Omit<GadgetChatMenuProps, 'title'>
     }
 
 export type SidePaneProps = Placement & {
@@ -75,11 +91,11 @@ export type SidePaneProps = Placement & {
   /** Goes to the settings of the one shown, a gadget, for whoever may change it, from its menu and its title. */
   onOpenSettings?: () => void
   /**
-   * Toggles showing the code of the one shown, a gadget, in its place, from the header's switch.
+   * Toggles showing the code of the one shown, a gadget, in its place, from more, first in it.
    * Left out where it has none to show.
    */
   onViewCode?: () => void
-  /** Its code is shown in its place (`onViewCode`), which the title says, with the way back. */
+  /** Its code is shown in its place (`onViewCode`), so more offers the way back to the app instead. */
   viewingCode?: boolean
   /**
    * Invites people to use the one shown, with the same data as everyone else, for whoever may.
@@ -136,6 +152,11 @@ const ShareItems = ({ onInvite, template }: Pick<SidePaneProps, 'onInvite' | 'te
   )
 }
 
+/** How much room it has beside the page: some of it, all of the page's, or the window. */
+type Size = 'beside' | 'expanded' | 'fullScreen'
+// What each size is drawn as: on its line of the size menu, and on the menu's button while it is the size it has.
+const SIZE_ICONS = { beside: LayoutTwoColumnIcon, expanded: SquareIcon, fullScreen: FullScreenIcon }
+
 const CORNER = 24
 // Pulled this far out of where it was, the header goes the rest of the way when let go.
 const COMMITS_AT = 0.2
@@ -151,16 +172,22 @@ const AWAY_AFTER = 1000
 /**
  * A file or an output: a header, then what it shows on a surface of its own.
  *
- * Its size is the end of its header, each button one thing, in the same place wherever it is:
- * full screen, or out of it, then beside the page Hide, which puts the pane away, or first back
- * beside the page where it took all of the page's room, and as the page the way to a chat with it
- * beside it, which is gone in full screen. Going to its own page is in
+ * Its size is the end of its header: beside the page, one menu of the sizes it can have (side by
+ * side, all of the page's room, the window), the one it has ticked and drawn on the menu's button,
+ * with Hide, which puts the pane away; as the page, a button into full screen and out of it; with
+ * nothing shown, a button that puts it away. Going to its own page is in
  * more, as it goes somewhere rather than growing. Before those are who else is looking at it, more
- * (its own page, reloading it, downloading a file, exporting it, its code on a phone, and its
+ * (its code or back to the app, first, then its own page, reloading it, downloading a file,
+ * exporting it, and its
  * settings, which is where it is made into a template, updated, renamed and deleted), and sharing
  * it where it can be shared (a menu of Invite user and Create template), which goes into more as a
  * submenu of its own where the header has no room for it, or else a button to copy the link. The header starts with
- * the name of the one shown, which for a gadget goes to its settings.
+ * the name of the one shown, which for a gadget goes to its settings, after the library it is a view of, with
+ * how many the page has to show beside it, where that is more than one, which opens to them under
+ * a field to find one by. Where it took all of a page's
+ * room, a button that puts that page back comes first, ahead of the name, but on a phone, where the
+ * back button starts the header, at its end. As the page, Chat, to a chat with it beside it, is at
+ * the header's far end. Both are gone in full screen.
  *
  * What is shown fills the card under the header, out to its sides and bottom, with rounded top
  * corners and a line along the top. The bar at its top pushes the header up out of the way, and
@@ -239,17 +266,34 @@ export const SidePane = (props: SidePaneProps) => {
   }, [])
   const shares = onInvite !== undefined || template !== undefined
   const shareInMore = crammed && shares
-  // On a phone the switch between the app and its code is in more too, where it has no room.
-  const codeInMore = narrow && onViewCode !== undefined
 
   const beside = props.placement === 'beside' ? props : undefined
   const page = props.placement === 'page' ? props : undefined
-  // The header's one primary action: the way to a chat with it beside it.
-  const chat = page?.chat && active && !fullScreen && (
-    <HeaderBubble key="chat" origin="end">
-      <GadgetChatMenu {...page.chat} title={active.title} compact={narrow} />
+  // Taking all of a page's room, the header starts with the way to have that page back.
+  const showPage = beside?.expanded ? beside.onShrink : undefined
+  const showsPage = beside?.besideChat ? 'Show the chat' : 'Show the workspace'
+  const lead = active && !fullScreen && showPage && (
+    <HeaderBubble key="show-page">
+      <Button icon={ArrowRightFromLineIcon} aria-label={showsPage} title={showsPage} onClick={showPage} />
     </HeaderBubble>
   )
+  // As the page, its one primary action, at its far end: the way to a chat with it beside it.
+  const chat = page?.chat && active && !fullScreen && (
+    <HeaderBubble key="chat" origin="end">
+      <GadgetChatMenu {...page.chat} title={active.title} />
+    </HeaderBubble>
+  )
+  // Beside the page, its sizes are one menu at the end of the header, with the way to put it away.
+  const size: Size = fullScreen ? 'fullScreen' : beside?.expanded ? 'expanded' : 'beside'
+  const resize = (next: Size) => {
+    if (next === 'fullScreen') return onFullScreenChange?.(true)
+    if (fullScreen) onFullScreenChange?.(false)
+    if (next === 'expanded' && !beside?.expanded) beside?.onExpand?.()
+    if (next === 'beside' && beside?.expanded) beside.onShrink?.()
+  }
+  // What there is to show instead of the one shown, which is among them even where it was opened from elsewhere.
+  const listed = beside?.choices?.items.some(({ key }) => key === active?.key) ?? true
+  const others = beside?.choices && (listed || !active ? beside.choices.items : [active, ...beside.choices.items])
   const stepDown = beside ? beside.onHide : page?.onBack
   const openPage = beside?.openPage
 
@@ -262,17 +306,14 @@ export const SidePane = (props: SidePaneProps) => {
               <Button icon={ArrowLeft02Icon} aria-label="Back" title="Back" onClick={stepDown} />
             </HeaderBubble>
           )}
-          {/* First, so that it stays where it is whatever follows, and apart from what can be done with the one shown. */}
-          {active && onViewCode && !narrow && (
-            // Keyed, so that going to another swaps the bubble.
-            <HeaderBubble key={`code:${active.key}`}>
-              <IconSwitch
-                aria-label="Show the code"
-                title={viewingCode ? 'Show the app' : 'Show the code'}
-                icons={{ off: ViewIcon, on: CodeIcon }}
-                checked={viewingCode}
-                onCheckedChange={() => onViewCode()}
-              />
+          {/* But on a phone, which has it at the end. */}
+          {!narrow && lead}
+          {/* It is one of several: the library it is a view of, with how many it has, which opens to
+              them under a field to find one by, the one shown ticked, to show another. */}
+          {beside?.choices && others && others.length > 0 && (
+            // Named as the chat header's is, which it carries on from as it comes here.
+            <HeaderBubble key="choices" name={LIBRARY_PICKER}>
+              <LibraryPicker items={others} count={beside.choices.items.length} shown={active?.key} onSelect={beside.choices.onSelect} />
             </HeaderBubble>
           )}
           {active && (
@@ -282,6 +323,7 @@ export const SidePane = (props: SidePaneProps) => {
                 title={active.title}
                 icon={active.icon}
                 onOpenSettings={onOpenSettings}
+                pin={active.pin}
               />
             </HeaderBubble>
           )}
@@ -300,10 +342,10 @@ export const SidePane = (props: SidePaneProps) => {
                 </span>
               </HeaderBubble>
             )}
-            {active && (openPage || onReload || snapshot || onDownload || exports || shareInMore || codeInMore || onOpenSettings) && (
+            {active && (openPage || onReload || snapshot || onDownload || exports || shareInMore || onViewCode || onOpenSettings) && (
               <HeaderBubble origin="end">
                 <DropdownMenu icon={MoreHorizontalIcon} aria-label={active ? `More for ${active.title}` : 'More'} align="end">
-                  {codeInMore && (viewingCode
+                  {onViewCode && (viewingCode
                     ? <DropdownMenu.Item icon={ViewIcon} onSelect={onViewCode}>Show the app</DropdownMenu.Item>
                     : <DropdownMenu.Item icon={CodeIcon} onSelect={onViewCode}>Show the code</DropdownMenu.Item>)}
                   {shareInMore && (
@@ -322,7 +364,7 @@ export const SidePane = (props: SidePaneProps) => {
                       <ExportItems {...exports} />
                     </DropdownMenu.Submenu>
                   )}
-                  {onOpenSettings && (openPage || onReload || snapshot || onDownload || exports || shareInMore || codeInMore) && <DropdownMenu.Separator />}
+                  {onOpenSettings && (openPage || onReload || snapshot || onDownload || exports || shareInMore || onViewCode) && <DropdownMenu.Separator />}
                   {onOpenSettings && <DropdownMenu.Item icon={Settings02Icon} onSelect={onOpenSettings}>App settings</DropdownMenu.Item>}
                 </DropdownMenu>
               </HeaderBubble>
@@ -345,7 +387,8 @@ export const SidePane = (props: SidePaneProps) => {
                 <CopyLinkButton link={link} title={active.title} />
               </HeaderBubble>
             )}
-            {active && onFullScreenChange && !narrow && (
+            {/* As the page it has the one other size, so a button for it. */}
+            {active && page && onFullScreenChange && !narrow && (
               // Keyed, so that the one button swaps for the other.
               <HeaderBubble key={fullScreen ? 'exit-full-screen' : 'full-screen'} origin="end">
                 {fullScreen
@@ -353,14 +396,31 @@ export const SidePane = (props: SidePaneProps) => {
                   : <Button icon={FullScreenIcon} aria-label="Full screen" title="Full screen" onClick={() => onFullScreenChange(true)} />}
               </HeaderBubble>
             )}
-            {/* Last, towards the edge it goes to. In full screen the way out is the one before it. On a narrow screen the back button at the start puts it away. */}
-            {beside && !narrow && !fullScreen && (
-              <HeaderBubble key="hide" origin="end">
-                {beside.expanded && beside.onShrink
-                  ? <Button icon={ArrowRight03Icon} aria-label="Side by side" title="Side by side" onClick={beside.onShrink} />
-                  : <Button icon={ArrowRight03Icon} aria-label="Hide pane" title="Hide pane" onClick={beside.onHide} />}
+            {/* Last, towards the edge it goes to. On a narrow screen the back button at the start puts it away. */}
+            {beside && !narrow && (active ? (
+              <HeaderBubble key="size" origin="end">
+                <DropdownMenu icon={SIZE_ICONS[size]} aria-label="Pane size" caret align="end" inPlace>
+                  <DropdownMenu.RadioGroup value={size} onValueChange={resize} aria-label="Pane size">
+                    <DropdownMenu.RadioItem value="beside"><LayoutTwoColumnIcon aria-hidden="true" />Side by side</DropdownMenu.RadioItem>
+                    {beside.onExpand && beside.onShrink && (
+                      <DropdownMenu.RadioItem value="expanded"><SquareIcon aria-hidden="true" />Expanded</DropdownMenu.RadioItem>
+                    )}
+                    {onFullScreenChange && (
+                      <DropdownMenu.RadioItem value="fullScreen"><FullScreenIcon aria-hidden="true" />Full screen</DropdownMenu.RadioItem>
+                    )}
+                  </DropdownMenu.RadioGroup>
+                  <DropdownMenu.Separator />
+                  <DropdownMenu.Item icon={PanelRightCloseIcon} onSelect={beside.onHide}>Hide</DropdownMenu.Item>
+                </DropdownMenu>
               </HeaderBubble>
-            )}
+            ) : (
+              // With nothing shown it has no sizes to choose between, only the way to put it away.
+              <HeaderBubble key="hide" origin="end">
+                <Button icon={PanelRightCloseIcon} aria-label="Hide pane" title="Hide pane" onClick={beside.onHide} />
+              </HeaderBubble>
+            ))}
+            {/* On a phone, where the back button starts the header, the way back to the page is at its far end. */}
+            {narrow && lead}
             {/* As the page, the header's one primary action is at its far end. */}
             {chat}
           </span>

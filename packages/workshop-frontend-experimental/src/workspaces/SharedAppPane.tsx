@@ -46,7 +46,7 @@ export const SharedAppPane = ({ workspace, onOpenOutput, onOpenLibrary }: Shared
       fill
       header={(
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
-          <WorkspaceCrumb id={workspace.id} title={workspace.title} label={workspaceLabel(workspace.title)} look={look} expanded />
+          <WorkspaceCrumb id={workspace.id} title={workspace.title} label={workspaceLabel(workspace.title)} look={look} expanded pinnable={false} />
         </nav>
       )}
     >

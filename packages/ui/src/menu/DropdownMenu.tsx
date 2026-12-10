@@ -29,7 +29,7 @@ export type DropdownMenuProps = TriggerContent & {
   surfaceClassName?: string
   /** The trigger Button's variant. A ghost trigger has no surface, so the menu's fades in as it grows. */
   triggerVariant?: ButtonProps['variant']
-  /** A chevron after the label, for a trigger that would otherwise read as a button that acts at once. */
+  /** A chevron after the label, or after the icon where there is none, for a trigger that would otherwise read as a button that acts at once. */
   caret?: boolean
   /** Positions the popup against this element instead of the trigger. */
   anchorRef?: RefObject<HTMLElement | null>
@@ -101,7 +101,7 @@ const DropdownMenuRoot = ({
   const time = { '--menu-time': duration / BASE_DURATION } as CSSProperties
   const iconNode = renderIcon(icon)
   // In a span, so that it keeps a chevron's size rather than taking the Button's size for an icon.
-  const labelNode = caret && label !== undefined
+  const labelNode = caret
     ? <>{label}<span className="-me-1 flex"><ArrowDown01Icon aria-hidden="true" weight="bold" className="size-3" /></span></>
     : label
   // Only at full motion does the surface morph out of the trigger. Otherwise the trigger stays

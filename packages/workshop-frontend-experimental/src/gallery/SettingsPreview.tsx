@@ -76,7 +76,7 @@ export const SettingsPreview = () => {
 
   return (
     <>
-      <Section title="PreferenceSettings: the Preferences part as it is, kept in this browser (so what is changed here is changed for the app, such as Always show thinking, which the assistant’s status turns on and off too)">
+      <Section title="PreferenceSettings: the Preferences part as it is, kept in this browser (so what is changed here is changed for the app, such as Thinking, which the composer’s model menu sets too)">
         <div className="flex w-full max-w-2xl flex-col gap-6"><PreferenceSettings /></div>
       </Section>
       <Section title="TextField: a line, with a label over it, one that cannot be kept, disabled, and several lines">

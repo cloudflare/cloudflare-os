@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
+import { appPinSource } from '@/blocks/pinDrag'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { ComposerCommand } from '@/blocks/composerCommand'
@@ -15,7 +16,8 @@ import { UserMessage } from '@/blocks/UserMessage'
 import { WorkLog } from '@/blocks/WorkLog'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
-import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
+import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
+import type { ThinkingDisplay } from '@/prefs/thinkingDisplay'
 import { ChatLayout } from '@/layouts/ChatLayout'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { OutOfCredits } from '@/settings/OutOfCredits'
@@ -32,6 +34,7 @@ import { useGadgetTitles, type GadgetTitle } from './useGadgetTitles'
 import type { ProposedChanges } from './proposedChanges'
 import type { KeepAsk } from './ChatSession'
 import { ChatStatusLine } from './ChatStatusLine'
+import { ComposerModelPicker } from './ComposerModelPicker'
 import { describeModelProblem, useDefaultModel } from './useDefaultModel'
 import { slashRequestFor, missingCommand } from './slashCommands'
 import { useChatCommands } from './useChatCommands'
@@ -58,6 +61,8 @@ export type ChatPaneProps = {
   onOpenAgent?: (agentKey: string) => void
   /** Opens the chat's settings, from its title. */
   onOpenSettings?: () => void
+  /** At the far end of its header: the library's button, to show what its workspace has made beside it (`LibraryPicker`). */
+  headerEnd?: ReactNode
   /**
    * What the chat leaves to whoever can do it: opening a file or an output, which is for whoever
    * lays out the page it opens beside, and what this app cannot do itself yet. Left out, the chat
@@ -114,7 +119,7 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
   outputOf(items, gadgetId)
     ?? { kind: 'output', id: 0, key: `keep-${gadgetId}`, workpieceId: gadgetId, title: title ?? 'Untitled', type: 'gadget', draft: changes.created.some((made) => made.gadgetId === gadgetId) }
 
-export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the bindings it waits to keep reach, by the names people know them by.
   const keeping = chat.status === 'ready' ? chat.keep?.changes : undefined
@@ -147,14 +152,16 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
-  // Open to start with where thinking is always shown (`prefs/liveWork`), and opened or put away by hand for
-  // this chat alone: that is not the setting, which would open how every reply came about with it. The
-  // setting changed since then wins again.
-  const [alwaysShowThinking] = useLiveWorkOpen()
-  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: boolean }>()
-  const liveWorkOpen = liveWorkToggled?.setting === alwaysShowThinking ? liveWorkToggled.open : alwaysShowThinking
-  // Watched as they happen, the steps start open, and a step's key is toggled to put it away (`WorkLog`'s
-  // `startOpen`), which the reply they go to keeps where it arrives into them.
+  // Shown to start with, unless thinking is hidden (`prefs/thinkingDisplay`), when there is only the
+  // status until it is clicked; put away or opened by hand for this chat alone, which the setting
+  // changed since then undoes.
+  const [thinkingDisplay] = useThinkingDisplay()
+  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: ThinkingDisplay }>()
+  const liveWorkOpen = liveWorkToggled?.setting === thinkingDisplay ? liveWorkToggled.open : thinkingDisplay !== 'hidden'
+  // Each step starts open where thinking is expanded, and as one line where it is collapsed, and a step's
+  // key is toggled to have it the other way (`WorkLog`'s `startOpen`), which the reply they go to keeps
+  // where it arrives into them.
+  const stepsOpen = thinkingDisplay === 'expanded'
   const toggledWork = useOpenKeys(disclosure, work.map(({ key }) => key))
   // The work handed over to a reply as it arrives (`work` is empty again): what showed it folds at
   // once (see `closingWork`), until there are steps again.
@@ -296,6 +303,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       messageFiles: (item) => actions.messageFiles(item.id),
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       outputHref,
+      // What is in the library, which a draft or a worktree is not.
+      outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon })),
       onApprove: (action) => {
         const { creation } = action
         if (!creation || !onApproveCreation) return actions.approveAction(action.actionId)
@@ -312,7 +321,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
@@ -441,6 +450,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       format={startsWithFormat}
       stop={agentActive && waiting ? { waiting, onStop: stopAgent } : undefined}
       problem={sendProblem === undefined ? undefined : { message: sendProblem, onDismiss: dismissProblem }}
+      endSlot={<ComposerModelPicker modelId={modelId} onProblem={setProblem} />}
     />
     <ChatStatusLine usage={usage} modelId={modelId} />
     </div>
@@ -455,7 +465,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   )
 
   return (
-    <ChatLayout header={header} composer={composerElement}>
+    <ChatLayout header={header} headerEnd={headerEnd} composer={composerElement}>
       {chat.status === 'ready' && (
         <MessageList
           ref={list}
@@ -497,10 +507,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             writing={chat.activity === WRITING}
             details={{
               open: liveWorkOpen && !handedOver.over,
-              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: alwaysShowThinking }),
+              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: thinkingDisplay }),
               handedOver: handingOver,
               content: (
-                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen />
+                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen={stepsOpen} />
               ),
             }}
           />

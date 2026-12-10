@@ -1,18 +1,12 @@
 import { useMemo, useState } from 'react'
-import { ArrowLeft01Icon, InboxIcon } from '@/components/icons'
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
+import { ArrowLeft01Icon } from '@/components/icons'
 import type { AsideItem } from '@/aside/asideItems'
-import { asideItemIcon } from '@/aside/asideItemIcon'
-import { useChatLibrary } from '@/aside/useChatLibrary'
 import { setUpIn } from '@/automations/automations'
 import { AutomationsTab } from '@/automations/AutomationsTab'
-import { FileListItem } from '@/blocks/FileListItem'
-import { Button, EditableTitle, EmptyState, HeaderBubble, ListGroup, PageLayout, Tabs, groupByTime } from '@gadgets/ui'
+import { Button, EditableTitle, HeaderBubble, PageLayout, Tabs } from '@gadgets/ui'
 import { WorkspaceCrumb } from '@/blocks/WorkspaceCrumb'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
-import { withItemEdits } from '@/library/libraryEdits'
-import { useLibraryActions } from '@/library/useLibraryActions'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
@@ -21,11 +15,10 @@ import { ChatOptionsTab } from './ChatOptionsTab'
 import { useChatSession } from './useChatSession'
 
 /** What a chat's settings page shows beneath its title. */
-export type ChatSettingsTab = 'library' | 'automations' | 'settings'
+export type ChatSettingsTab = 'automations' | 'settings'
 
 export const CHAT_SETTINGS_TABS: { value: ChatSettingsTab; label: string }[] = [
   { value: 'settings', label: 'Settings' },
-  { value: 'library', label: 'Library' },
   { value: 'automations', label: 'Automations' },
 ]
 
@@ -39,14 +32,10 @@ export type ChatSettingsPaneProps = {
   onBack: () => void
   /** Goes to the page of the workspace the chat is in. */
   onOpenWorkspace: () => void
-  /** Shows a file or an output, such as beside the chat. */
+  /** Shows what an automation runs, such as beside the chat. */
   onOpenItem: (item: AsideItem) => void
   /** Where an item opens, for its row to link to so that it can be opened in another tab. */
   itemHref?: (item: AsideItem) => string
-  /** An output's own page, which sharing it from its more menu lets people in to. */
-  outputHref?: (output: OutputSummary) => string
-  /** Goes to an output's settings, from its more menu. */
-  onOpenSettings?: (output: OutputSummary) => void
   /** The chat was deleted from its Settings: go somewhere else, in place of it in the history. */
   onDeleted: () => void
 }
@@ -54,11 +43,10 @@ export type ChatSettingsPaneProps = {
 /**
  * What a chat has, apart from the conversation, a tab each: for whoever builds in its workspace,
  * what they can do about the chat (its notifications, marking it read, and deleting it), which it
- * starts with; what its workspace has made, as beside the chat (`useChatLibrary`), latest first,
- * grouped by when; and what the chat set up to run by itself, the hooks bound from it. Whoever may
- * only use the workspace starts with its library.
+ * starts with, and what the chat set up to run by itself, the hooks bound from it. What its
+ * workspace has made is not here: the chat's header and the pane beside it list it.
  */
-export const ChatSettingsPane = ({ workspaceId, chatId, initialTitle, tab, onTabChange, onBack, onOpenWorkspace, onOpenItem, itemHref, outputHref, onOpenSettings, onDeleted }: ChatSettingsPaneProps) => {
+export const ChatSettingsPane = ({ workspaceId, chatId, initialTitle, tab, onTabChange, onBack, onOpenWorkspace, onOpenItem, itemHref, onDeleted }: ChatSettingsPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
@@ -79,14 +67,6 @@ export const ChatSettingsPane = ({ workspaceId, chatId, initialTitle, tab, onTab
   }
   useDocumentTitle(title ? `Settings · ${title}` : 'Chat settings')
 
-  const library = useChatLibrary({ workspaceId, chatId })
-  // What is in the library has a more menu, as on the Library page; what is the chat's alone does not.
-  const { edits, actionsOf, problem: libraryProblem, dialogs } = useLibraryActions({ read: library.outputs, outputHref, onOpenSettings })
-  const moreOf = (item: AsideItem) => {
-    const output = item.kind === 'output' ? library.outputs.find((candidate) => candidate.workspaceId === workspaceId && candidate.workpieceId === item.output.workpieceId) : undefined
-    return output && actionsOf(output)
-  }
-  const groups = groupByTime(withItemEdits(library.items, edits).map((item) => ({ value: item, at: item.at })))
   const ownAutomations = useMemo(() => setUpIn(chatId), [chatId])
 
   return (
@@ -118,41 +98,6 @@ export const ChatSettingsPane = ({ workspaceId, chatId, initialTitle, tab, onTab
         </div>
         {chat.status === 'loading' && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading the chat…</p>}
         <Tabs value={tabs.some(({ value }) => value === tab) ? tab : tabs[0].value} onValueChange={onTabChange} tabs={tabs} aria-label="Chat" className="gap-6">
-          <Tabs.Panel value="library" className="flex flex-col gap-8">
-            {libraryProblem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{libraryProblem}</p>}
-            {chat.status === 'ready' && groups.length === 0 && !library.reading && !library.problem && (
-              <EmptyState
-                size="section"
-                tinted
-                icon={InboxIcon}
-                title="Nothing made here yet"
-                description="The apps, documents and files this workspace’s chats make show here, this chat’s among them."
-                actions={[{ label: 'Back to chat', icon: ArrowLeft01Icon, onClick: onBack }]}
-              />
-            )}
-            {groups.map(({ key, label, entries }) => (
-              <ListGroup key={key} label={label}>
-                {entries.map(({ value: item, time }) => (
-                  <FileListItem
-                    key={item.key}
-                    title={item.title}
-                    icon={asideItemIcon(item)}
-                    time={time}
-                    href={itemHref?.(item)}
-                    onSelect={() => onOpenItem(item)}
-                    more={moreOf(item)}
-                  />
-                ))}
-              </ListGroup>
-            ))}
-            {library.reading && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading the library…</p>}
-            {library.problem && (
-              <p className="flex items-center gap-3 px-4 text-base text-kumo-subtle">
-                Couldn’t load the library: {library.problem}
-                {library.retry && <Button variant="ghost" onClick={library.retry}>Try again</Button>}
-              </p>
-            )}
-          </Tabs.Panel>
           <Tabs.Panel value="automations" className="flex flex-col gap-8">
             {chat.status === 'ready' && (
               <AutomationsTab
@@ -175,7 +120,6 @@ export const ChatSettingsPane = ({ workspaceId, chatId, initialTitle, tab, onTab
           )}
         </Tabs>
       </div>
-      {dialogs}
     </PageLayout>
   )
 }

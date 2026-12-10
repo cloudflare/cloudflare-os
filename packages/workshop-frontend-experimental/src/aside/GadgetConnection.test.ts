@@ -41,7 +41,7 @@ afterEach(() => {
   roots.length = 0
 })
 
-const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean } = {}) => {
+const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly, branched = [] }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean; branched?: number[] } = {}) => {
   const disposed: string[] = []
   const servers: { [Symbol.dispose]: () => void }[] = []
   const lease = (name: string) => ({ [Symbol.dispose]: () => disposed.push(name) })
@@ -67,6 +67,8 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
     getGadget: vi.fn<GadgetOverseer['getGadget']>(() => gadget),
     getGadgetSnapshot: vi.fn<GadgetOverseer['getGadgetSnapshot']>(() => ({ ...gadget, getRefreshedAt: async () => new Date(5), refresh: async () => new Date(9) })),
     isViewOnly: vi.fn<GadgetOverseer['isViewOnly']>(async () => viewOnly === true),
+    // The chats named in `branched` have the gadget on their branch.
+    getChatMetadata: vi.fn<GadgetOverseer['getChatMetadata']>(async (id) => ({ ...chat(0), id, branchGadgets: branched.includes(id) ? [41] : undefined })),
     subscribeToPresence: async (subscriber) => {
       presence = subscriber as unknown as PresenceSubscriber
       return lease('presence')
@@ -82,7 +84,7 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
     ...breakable('overseer'),
   }
   const onEscape = vi.fn<() => void>()
-  const onConsoleLog = vi.fn<(log: ConsoleLogEvent) => void>()
+  const onConsoleLog = vi.fn<(log: ConsoleLogEvent, chatId: number | undefined) => void>()
   const onPointerAt = vi.fn<(y: number) => void>()
   // Asked whether it is view only only where the test says what it is.
   const mayBeViewOnly = viewOnly === undefined ? undefined : () => true
@@ -196,7 +198,7 @@ describe('GadgetConnection', () => {
   })
 
   it('connects only the page in its own frame, which has no origin', async () => {
-    const { connection, gadget, frame } = setUp()
+    const { connection, gadget, frame } = setUp({ branched: [3] })
     connection.start()
     handshake({})
     handshake(frame, 'https://example.com')
@@ -322,6 +324,196 @@ describe('GadgetConnection', () => {
     await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
     workpieces().entry(head('b'))
     await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(3))
+    connection.stop()
+  })
+
+  it('keeps its page, still connected, shown with another chat or none that shows the gadget the same', async () => {
+    const { connection, gadget, frame, links, disposed, onConsoleLog } = setUp()
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(frame)
+    await vi.waitFor(() => expect(links()).toHaveLength(1))
+    const statuses: string[] = []
+    connection.subscribe(() => statuses.push(connection.getSnapshot().ui.status))
+
+    connection.showWith(5)
+    connection.showWith(undefined)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
+    expect(gadget.connectToGadget).toHaveBeenCalledTimes(1)
+    expect(gadget.connectToGadget).toHaveBeenCalledWith(undefined)
+    expect(statuses).toEqual([])
+    expect(disposed).not.toContain('server 0')
+    // What its page logs goes to the chat it is shown with now: none.
+    const root = links()[0]! as unknown as { reportConsole(level: unknown, message: unknown): void }
+    root.reportConsole('log', ['hi'])
+    expect(onConsoleLog.mock.calls[0]![1]).toBeUndefined()
+    connection.stop()
+  })
+
+  it('reloads onto mainline when a branched chat leaves its branch, even if shown with none next', async () => {
+    const { connection, gadget, frame, chats } = setUp({ branched: [3] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledWith(3))
+
+    // Fork switched to Review with no pending changes: metadata flips onBranch true -> false.
+    chats().metadata({ ...chat(0), branchGadgets: undefined })
+    connection.showWith(undefined)
+    await vi.waitFor(() => expect(connection.getSnapshot().ui).toMatchObject({ status: 'ready', load: 2 }))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined))
+    connection.stop()
+  })
+
+  it('refreshes a chat-attributed server link when moving to another clean chat if handshake beat metadata', async () => {
+    const meta = deferred<AiChatMetadata | undefined>()
+    const { connection, overseer, gadget, frame } = setUp()
+    vi.mocked(overseer.getChatMetadata).mockImplementationOnce(() => meta.promise)
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    // Handshake happens before metadata for chat 3 resolves, so the link is attributed to chat 3.
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledWith(3))
+
+    meta.resolve({ ...chat(0), id: 3 })
+    await Promise.resolve()
+    // Moving to another clean chat refreshes so server errors are no longer tagged with chat 3.
+    connection.showWith(5)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined))
+    connection.stop()
+  })
+
+  it('replaces an in-flight forked load when switching to a clean chat even if an edit replay beats metadata', async () => {
+    const meta3 = deferred<AiChatMetadata | undefined>()
+    const bundle3 = deferred<UiBundle | null>()
+    const { connection, overseer, gadget, chats } = setUp()
+    vi.mocked(overseer.getChatMetadata).mockImplementation((chatId) => (chatId === 3 ? meta3.promise : Promise.resolve({ ...chat(0), id: chatId })))
+    vi.mocked(gadget.getUiBundle)
+      .mockImplementationOnce(() => bundle3.promise)
+      .mockImplementationOnce(async () => ({ jsCode: 'render()' }))
+    connection.start()
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledWith(3))
+
+    // Switch to clean chat 5 while chat 3 is still loading, then replay an edit for chat 3 before metadata resolves.
+    connection.showWith(5)
+    chats().changeApplied(3, 0, 1, person('agent'), { 41: [] })
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+
+    // Even if chat 3's deferred bundle and metadata settle afterwards, mainline stays shown for chat 5.
+    meta3.resolve({ ...chat(0), id: 3, branchGadgets: [41] })
+    bundle3.resolve({ jsCode: 'render()' })
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    const ui = connection.getSnapshot().ui
+    expect(ui.status === 'ready' && ui.load).toBe(2)
+    connection.stop()
+  })
+
+  it('ignores a late handshake from a published fork frame once a mainline replacement load is in flight', async () => {
+    const replacement = deferred<UiBundle | null>()
+    const { connection, gadget, frame } = setUp({ branched: [3] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    vi.mocked(gadget.getUiBundle).mockImplementationOnce(() => replacement.promise)
+
+    // Switch to clean chat 5: quiet reload starts fetching mainline while load 1's fork frame is still published.
+    connection.showWith(5)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+
+    // A late handshake from load 1's fork iframe must not connect to load 2's mainline server.
+    handshake(frame)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(gadget.connectToGadget).not.toHaveBeenCalled()
+
+    // Once load 2 publishes, its iframe connects cleanly to mainline.
+    replacement.resolve({ jsCode: 'render()' })
+    await vi.waitFor(() => {
+      const ui = connection.getSnapshot().ui
+      expect(ui.status === 'ready' && ui.load).toBe(2)
+    })
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledOnce())
+    expect(gadget.connectToGadget).toHaveBeenCalledWith(undefined)
+    connection.stop()
+  })
+
+  it('reloads when switching from a no-UI mainline gadget to a chat that adds its UI on a branch', async () => {
+    const { connection, gadget } = setUp({ bundle: Promise.resolve(null), branched: [5] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui).toEqual({ status: 'none' }))
+
+    vi.mocked(gadget.getUiBundle).mockImplementationOnce(async () => ({ jsCode: 'render()' }))
+    connection.showWith(5)
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5)
+    connection.stop()
+  })
+
+  it('ignores a late handshake from the old frame during a quiet reconnect until the replacement publishes', async () => {
+    const replacement = deferred<UiBundle | null>()
+    const { connection, gadget, frame } = setUp({ branched: [3] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+
+    vi.mocked(gadget.getUiBundle).mockImplementationOnce(() => replacement.promise)
+    connection.showWith(5)
+    connection.reconnect()
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+
+    // Old fork frame is still on screen while the quiet reconnect fetches mainline; reject its late handshake.
+    handshake(frame)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(gadget.connectToGadget).not.toHaveBeenCalled()
+
+    replacement.resolve({ jsCode: 'render()' })
+    await vi.waitFor(() => {
+      const ui = connection.getSnapshot().ui
+      expect(ui.status === 'ready' && ui.load).toBe(2)
+    })
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledOnce())
+    expect(gadget.connectToGadget).toHaveBeenCalledWith(undefined)
+    connection.stop()
+  })
+
+  it('loads it again quietly, the page shown staying, where the other chat has the gadget on its branch', async () => {
+    const { connection, gadget } = setUp({ branched: [5] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    const statuses: string[] = []
+    connection.subscribe(() => statuses.push(connection.getSnapshot().ui.status))
+
+    connection.showWith(5)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5))
+    await vi.waitFor(() => expect(statuses).toEqual(['ready']))
+    const ui = connection.getSnapshot().ui
+    expect(ui.status === 'ready' && ui.load).toBe(2)
+    connection.stop()
+  })
+
+  it('loads it again once the chat it is shown with comes to have the gadget on its branch', async () => {
+    const { connection, gadget, chats } = setUp()
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    connection.showWith(5)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
+
+    // Another chat gaining a branch does not disturb a mainline page kept for chat 5.
+    chats().metadata({ ...chat(0), id: 9, branchGadgets: [41] })
+    chats().metadata({ ...chat(0), id: 3, branchGadgets: [41] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
+
+    chats().metadata({ ...chat(0), id: 5, branchGadgets: [41] })
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5))
     connection.stop()
   })
 

@@ -6,14 +6,22 @@ import { Button, EmptyState, HeaderBubble, ListToolbar, NoMatches, PageLayout, f
 import { RemoveWorkspaceDialog } from '@/blocks/RemoveWorkspaceDialog'
 import { WorkspaceCard } from '@/blocks/WorkspaceCard'
 import { WorkspaceRow } from '@/blocks/WorkspaceRow'
+import { workspacePinSource } from '@/blocks/pinDrag'
 import { CardGrid } from '@/components/CardGrid'
 import { GroupedList } from '@/components/GroupedList'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { resultKeys } from '@/hooks/resultKeys'
 import { useUnread } from '@/notifications/UnreadContext'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
+import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { useSetWorkspacePinned, useWorkspaces } from './WorkspacesContext'
-import { keepStarredOrder, leaveStarredOrder, orderStarred } from './starredOrder'
+import { ShareWorkspaceDialog } from './ShareWorkspaceDialog'
+import { shareStanding } from './sharingRules'
+import { isWorkspaceMuted } from './workspaceMute'
+import { useRenameWorkspace, useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from './WorkspacesContext'
+import { workspacePinKey } from '@/prefs/pinKeys'
+import { leavePinOrder } from './pinOrder'
+import { keepStarredOrder, orderStarred, setWorkspaceStarred } from './starredOrder'
 import { useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { useWorkspaceRemoval } from './useWorkspaceRemoval'
@@ -26,25 +34,35 @@ export type WorkspacesPaneProps = {
   workspaceHref?: (id: string) => string
   /** Starts a chat in a new workspace. */
   onNewWorkspace: () => void
+  /** Starts a chat in a workspace, from its more menu. */
+  onNewChat?: (id: string) => void
+  /** Goes to a workspace's settings, from its more menu. */
+  onOpenSettings?: (id: string) => void
 }
 
 /**
  * All the user's workspaces: the starred ones first, in the order the user put them in (the latest
  * starred first until then), then the rest in the order chosen (most recently active first, until
- * another is), grouped as that order groups them, each marked while it has anything unread, and
- * while its chats are not kept up to date for the viewer (`chatsPaused`). Over
+ * another is), grouped as that order groups them, each marked while it has anything unread, while
+ * its chats are not kept up to date for the viewer (`chatsPaused`), and while it is pinned to the
+ * sidebar, which is apart from its star, with its more menu where it is right-clicked. Over
  * them, the list's controls: a search, rows or cards, the order, filters (unread among them), the
  * way to mark everything read while anything is unread, and the way to start a new one.
  */
-export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace }: WorkspacesPaneProps) => {
+export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace, onNewChat, onOpenSettings }: WorkspacesPaneProps) => {
   const workspaces = useWorkspaces()
   const setPinned = useSetWorkspacePinned()
+  const rename = useRenameWorkspace()
+  const setMuted = useSetWorkspaceMuted()
+  const { user } = useApi()
+  // The workspace people are being invited to, from its more menu.
+  const [inviting, setInviting] = useState<{ id: string; title: string; open: boolean }>()
   const preferences = usePreferences()
-  const { starredWorkspaces } = usePreferencesSnapshot()
+  const { workspaceStars } = usePreferencesSnapshot()
   const looks = useWorkspaceLooks()
   const connection = useConnectionNotice()
-  // Why the last star or unstar did not hold, or what was not marked read.
-  const [starProblem, setStarProblem] = useState<string>()
+  // Why the last pin or unpin did not hold, or what was not marked read.
+  const [problem, setProblem] = useState<string>()
   useDocumentTitle('Workspaces')
 
   // Those the user is in: an app shared with them alone is in their Library.
@@ -52,13 +70,14 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
   const removing = useWorkspaceRemoval()
   const unread = useUnread()
   const unreadIds = new Set(unread?.totals.workspaces.keys())
-  const list = useListView('workspaces', workspaceList(unreadIds))
+  const starredIds = new Set(workspaceStars)
+  const list = useListView('workspaces', workspaceList(unreadIds, starredIds))
   const shown = list.narrow(all)
-  const starred = orderStarred(shown.filter(({ pinned }) => pinned), starredWorkspaces)
+  const starred = orderStarred(shown.filter(({ id }) => starredIds.has(id)), workspaceStars)
   const timeOf = (workspace: WorkspaceMetadataWithTimestamps) => formatActivity(list.order.at(workspace))
   const groups = [
-    ...(starred.length > 0 ? [{ key: 'starred', label: 'Pinned', entries: starred.map((workspace) => ({ value: workspace, time: timeOf(workspace) })) }] : []),
-    ...list.arrange(shown.filter(({ pinned }) => !pinned)).map(({ key, label, entries }) => ({
+    ...(starred.length > 0 ? [{ key: 'starred', label: 'Starred', entries: starred.map((workspace) => ({ value: workspace, time: timeOf(workspace) })) }] : []),
+    ...list.arrange(shown.filter(({ id }) => !starredIds.has(id))).map(({ key, label, entries }) => ({
       key: `${list.order.id}:${key}`,
       label,
       entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
@@ -66,22 +85,29 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
   ]
 
   const star = (id: string, on: boolean) => {
-    setStarProblem(undefined)
+    if (!connection?.blocked()) setWorkspaceStarred(preferences, id, on)
+  }
+
+  // To the sidebar, where it comes first, as the latest pinned does.
+  const pin = (id: string, on: boolean) => {
+    setProblem(undefined)
     if (connection?.blocked()) return
-    if (on) leaveStarredOrder(preferences, id)
+    leavePinOrder(preferences, workspacePinKey(id))
     setPinned(id, on).catch((error: unknown) => {
-      setStarProblem(`Couldn’t ${on ? 'pin' : 'unpin'} the workspace: ${error instanceof Error ? error.message : String(error)}`)
+      setProblem(`Couldn’t ${on ? 'pin' : 'unpin'} the workspace: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
 
-  // The marks clear as the account says they have.
-  const markRead = (what: string, mark: () => Promise<void>) => {
-    setStarProblem(undefined)
+  // What a more menu asked for, shown at once by the list and said here if it was refused.
+  const attempt = (what: string, act: () => Promise<void>) => {
+    setProblem(undefined)
     if (connection?.blocked()) return
-    mark().catch((error: unknown) => {
-      setStarProblem(`Couldn’t mark ${what} read: ${error instanceof Error ? error.message : String(error)}`)
+    act().catch((error: unknown) => {
+      setProblem(`Couldn’t ${what}: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
+  // The marks clear as the account says they have.
+  const markRead = (what: string, mark: () => Promise<void>) => attempt(`mark ${what} read`, mark)
 
   // Only with all of the starred there: putting some of them in order would lose the others' places.
   const reorderStarred = list.narrowed ? undefined : (order: string[]) => {
@@ -92,8 +118,20 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
     workspaceLabel: workspaceLabel(workspace.title),
     workspaceLook: looks[workspace.id],
     title: workspaceTitle(workspace),
-    starred: workspace.pinned === true,
+    starred: starredIds.has(workspace.id),
     onStarredChange: (on: boolean) => star(workspace.id, on),
+    sidebar: { pinned: workspace.pinned === true, onPinnedChange: (on: boolean) => pin(workspace.id, on) },
+    more: {
+      onNewChat: onNewChat && (() => onNewChat(workspace.id)),
+      onRename: (title: string) => attempt('rename the workspace', () => rename(workspace.id, title)),
+      // Whoever may let people in, from where it is: its address.
+      onInvite: workspaceHref && shareStanding(workspace, user).canShare ? () => setInviting({ id: workspace.id, title: workspaceTitle(workspace), open: true }) : undefined,
+      onOpenSettings: onOpenSettings && (() => onOpenSettings(workspace.id)),
+      mute: {
+        muted: isWorkspaceMuted(workspace),
+        onMutedChange: (muted: boolean) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setMuted(workspace.id, muted)),
+      },
+    },
     href: workspaceHref?.(workspace.id),
     unread: unread && unreadIds.has(workspace.id) ? { onMarkRead: () => markRead('the workspace', () => unread.markWorkspaceRead(workspace.id)) } : undefined,
     chatsPaused: chatsPaused(workspace),
@@ -102,6 +140,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
       onSelect: () => removing.ask({ id: workspace.id, title: workspace.title, removal: removalOf(workspace) }),
     },
     onSelect: () => onOpenWorkspace(workspace.id),
+    pin: workspacePinSource({ id: workspace.id, label: workspaceLabel(workspace.title), look: looks[workspace.id] }),
   })
 
   // Under the list on a narrow screen, in reach of a thumb, and over it otherwise.
@@ -111,6 +150,8 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
       noun="workspaces"
       {...list.controls}
       at={narrow ? 'bottom' : 'top'}
+      // Searched as soon as the page is there, but on a narrow screen, where that would bring up the keyboard.
+      searchAutoFocus={!narrow}
       action={(
         <span className="flex gap-2">
           {/* While anything is unread, which the Unread filter narrows to. */}
@@ -139,7 +180,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
         </HeaderBubble>
       )}
     >
-      <div className={cn('mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8', nothing && 'flex-1')}>
+      <div onKeyDown={resultKeys} className={cn('mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8', nothing && 'flex-1')}>
         {!narrow && !nothing && toolbar}
         {workspaces.status === 'loading' && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading workspaces…</p>}
         {workspaces.status === 'failed' && <p className="px-4 text-base text-kumo-subtle">Couldn’t load workspaces: {workspaces.message}</p>}
@@ -152,7 +193,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
           />
         )}
         {all.length > 0 && shown.length === 0 && <NoMatches noun="workspaces" onShowAll={list.showAll} />}
-        {starProblem && <p role="alert" className="px-4 text-base text-kumo-subtle">{starProblem}</p>}
+        {problem && <p role="alert" className="px-4 text-base text-kumo-subtle">{problem}</p>}
         {shown.length > 0 && (
           // Another order or view is another list, cut to rather than moved to row by row.
           <div key={`${list.mode}:${list.order.id}`}>
@@ -181,6 +222,16 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
         )}
       </div>
       {removing.dialog && <RemoveWorkspaceDialog {...removing.dialog} />}
+      {inviting && workspaceHref && (
+        <ShareWorkspaceDialog
+          key={inviting.id}
+          workspaceId={inviting.id}
+          title={inviting.title}
+          page={new URL(workspaceHref(inviting.id), window.location.href).href}
+          open={inviting.open}
+          onOpenChange={(open) => setInviting((current) => current && { ...current, open })}
+        />
+      )}
     </PageLayout>
   )
 }

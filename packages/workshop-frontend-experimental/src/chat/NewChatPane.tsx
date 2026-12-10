@@ -186,7 +186,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
     }
   }
 
-  // In developer mode, the model before the send button.
+  // The model, and how thinking is shown, before the send button.
   const modelPicker = <ComposerModelPicker modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
   const composerProblem = problem === undefined ? undefined : { message: problem, onDismiss: () => setProblem(undefined) }
 

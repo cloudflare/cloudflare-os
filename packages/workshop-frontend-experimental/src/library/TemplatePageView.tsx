@@ -1,12 +1,12 @@
 import { useId, useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import {
-  ArrowLeft01Icon, Building06Icon, Delete02Icon, DiscoverCircleIcon, PenIcon, StarIcon, UserIcon,
+  ArrowLeft01Icon, Building06Icon, Delete02Icon, PenIcon, StarIcon, UserIcon,
 } from '@/components/icons'
 import { ConnectionNeeds } from '@/blocks/ConnectionNeeds'
 import { EditTemplateDialog } from '@/blocks/EditTemplateDialog'
 import { TemplatePreview } from '@/blocks/TemplatePreview'
-import { Button, ConfirmMenu, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
+import { Button, ConfirmMenu, HeaderBubble, PageLayout } from '@gadgets/ui'
 import { ClampedText } from '@/components/ClampedText'
 import { FactStrip } from '@/components/FactStrip'
 import { FormatIcon } from '@/components/FormatIcon'
@@ -57,18 +57,16 @@ const HEADING = 'text-lg font-medium text-kumo-default'
  * length, and others of its kind.
  */
 export const TemplatePageView = ({ template, status, starred, onStarredChange, onUse, connected, onConnect, owner, related, onOpenTemplate, templateHref, onBack }: TemplatePageViewProps) => {
-  const narrow = useNarrowScreen()
   const connectionsId = useId()
   const informationId = useId()
   const [editing, setEditing] = useState(false)
 
-  // Where the template is listed, which is the way back, then the template, which is where this is.
+  // The way back to where the template is listed, then the template, which is where this is. The
+  // way back stays put from the templates' own page, whose way back it carries on from.
   const header = (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
-      <HeaderBubble name="templates">
-        {narrow
-          ? <Button icon={ArrowLeft01Icon} aria-label="Back to Templates" onClick={onBack} />
-          : <Button icon={DiscoverCircleIcon} onClick={onBack}>Templates</Button>}
+      <HeaderBubble name="templates-back">
+        <Button icon={ArrowLeft01Icon} aria-label="Back to Templates" title="Back to Templates" onClick={onBack} />
       </HeaderBubble>
       {template && (
         // Cut off where there is not room for all of it.

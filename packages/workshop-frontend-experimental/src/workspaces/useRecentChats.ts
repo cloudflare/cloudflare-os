@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react'
+import type { PinnedChat } from '@/prefs/preferenceFields'
 import { setSidebarHidden, useSidebarHidden } from '@/prefs/sidebarHidden'
+import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
+import { setChatPinned } from './pinnedChats'
 import { RecentChats } from './RecentChatsStore'
 import { useRecentChatsContext } from './RecentChatsContext'
 import { chatsWaitingOf, recentChatsOf, type RecentChat } from './recentChats'
@@ -15,8 +18,14 @@ export type RecentChatsValue = {
   known: boolean
   /** Mutes a chat for the viewer, or unmutes it, shown at once and put back if refused. Rejects with why. */
   setMuted: (chat: RecentChat, muted: boolean) => Promise<void>
-  /** Takes a chat out of the sidebar on this device, until it waits on the viewer again. */
+  /** Takes a chat out of the sidebar on this device, until it waits on the viewer again, unpinning it. */
   hide: (chat: RecentChat) => void
+  /**
+   * Pins a chat to the top of the list, as the latest pinned, or unpins it, kept in the user's
+   * preferences. Any chat, listed or not, such as the one open (a ghost), which is then listed as
+   * the others are; pinning puts back one taken out of the sidebar.
+   */
+  setPinned: (chat: PinnedChat, pinned: boolean) => void
 }
 
 /**
@@ -29,9 +38,11 @@ export const useRecentChats = (): RecentChatsValue => {
   const store = useRecentChatsContext() ?? EMPTY
   const { threads, known } = useSyncExternalStore(store.subscribe, store.snapshot)
   const hidden = useSidebarHidden()
+  const preferences = usePreferences()
+  const { pinnedChats } = usePreferencesSnapshot()
 
   return {
-    chats: recentChatsOf(threads.values(), hidden, Date.now()),
+    chats: recentChatsOf(threads.values(), hidden, Date.now(), pinnedChats),
     waiting: chatsWaitingOf(threads.values()),
     known,
     setMuted: async (chat, muted) => {
@@ -46,6 +57,13 @@ export const useRecentChats = (): RecentChatsValue => {
         overseer[Symbol.dispose]()
       }
     },
-    hide: (chat) => setSidebarHidden(chat.key, chat.lastActive.getTime()),
+    hide: (chat) => {
+      setChatPinned(preferences, chat, false)
+      setSidebarHidden(chat.key, chat.lastActive.getTime())
+    },
+    setPinned: (chat, pinned) => {
+      if (pinned) setSidebarHidden(chat.key, undefined)
+      setChatPinned(preferences, chat, pinned)
+    },
   }
 }
