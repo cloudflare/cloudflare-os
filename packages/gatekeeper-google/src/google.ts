@@ -2924,8 +2924,11 @@ export class GoogleDriveGatekeeperImpl
     if (ids.length === 0) {
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
-    await this.#getAccessToken({ reloadStored: true });
-    let shareUrl = ids.length === 1 ? `https://drive.google.com/file/d/${ids[0]}/view` : undefined;
+    let shareUrl = ids.length !== 1
+      ? undefined
+      : scope.kind === "folder" && ids[0] === scope.folderId
+        ? nativeFileUrl("driveFolder", scope.folderId)
+        : `https://drive.google.com/file/d/${encodeURIComponent(ids[0]!)}/view`;
     return checkDriveFilesPreflight(
       opts => this.#getAccessToken(opts),
       ids,

@@ -300,12 +300,11 @@ export class GoogleSheetsGatekeeperImpl
     if (!id || id === UNCREATED_FILE_ID) {
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
-    await this.#tokens.get({ reloadStored: true });
     return checkDriveFilesPreflight(
       opts => this.#tokens.get(opts),
       [id],
       recipientEmails,
-      `https://docs.google.com/spreadsheets/d/${id}/edit`,
+      nativeFileUrl("sheets", id),
     );
   }
 }
