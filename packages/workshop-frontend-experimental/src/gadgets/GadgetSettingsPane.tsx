@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { agentKeyOf, attentionWords } from '@/automations/agents'
 import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
@@ -86,6 +86,15 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   const [adding, setAdding] = useState<{ open: boolean; start?: AddableService }>()
   // What was made for it is bound to it, as what its workspace already had is.
   const onAdded = useHandler((made: AddedConnection) => settings.bind(made.gatekeeperId))
+  // What a connection is added to, the same from one drawing to the next, so that the dialog is
+  // drawn again only as what the gadget is bound to changes.
+  const onBind = useHandler((connectionId: number) => settings.bind(connectionId))
+  const boundItems = snapshot.status === 'ready' && snapshot.bindings.status === 'ready' ? snapshot.bindings.items : undefined
+  const pending = gadget?.chatId !== undefined
+  const addingTo = useMemo(
+    () => ({ id: workpieceId, title, bound: boundItems && boundConnections(boundItems, services), pending, onBind }),
+    [workpieceId, title, boundItems, services, pending, onBind],
+  )
   // Not there until it is first asked for, as it reads the templates.
   const [creating, setCreating] = useState<boolean>()
   const made = useMadeTemplates(workspaceId, workpieceId, creating === true || tab !== 'settings')
@@ -200,13 +209,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           to={title ? `“${title}”` : 'this app'}
           start={adding.start}
           onAdded={onAdded}
-          gadget={{
-            id: workpieceId,
-            title,
-            bound: snapshot.status === 'ready' && snapshot.bindings.status === 'ready' ? boundConnections(snapshot.bindings.items, services) : undefined,
-            pending: gadget.chatId !== undefined,
-            onBind: (connectionId) => settings.bind(connectionId),
-          }}
+          gadget={addingTo}
         />
       )}
       {updatable && (

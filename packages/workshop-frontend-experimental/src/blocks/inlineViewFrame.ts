@@ -300,7 +300,10 @@ const themeStyle = ({ scheme, tokens }: InlineViewTheme) =>
 // The sandbox's head, with images also let in from where the bootstrap shows a pinned file's: an
 // object URL of the frame's own, and the worktree:// address the view wrote, which the browser
 // then gives up on by itself (see the bootstrap) rather than reporting the policy broken.
-const FRAME_SANDBOX_HEAD = SANDBOX_HEAD.replace('img-src data:;', 'img-src data: blob: worktree:;')
+const SANDBOX_IMAGES = 'img-src data:;'
+// Said at once, rather than every pinned image going unshown, should the sandbox's policy be reworded.
+if (!SANDBOX_HEAD.includes(SANDBOX_IMAGES)) throw new Error('inlineViewFrame: the sandbox page no longer has the image policy a view’s frame widens.')
+const FRAME_SANDBOX_HEAD = SANDBOX_HEAD.replace(SANDBOX_IMAGES, 'img-src data: blob: worktree:;')
 
 // The head of both the shell and the view's page: the sandbox, the theme, and what fits the view
 // into the answer. The body's padding keeps a child's margin inside the measured height and focus
