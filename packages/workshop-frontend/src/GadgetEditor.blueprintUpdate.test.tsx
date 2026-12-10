@@ -50,11 +50,18 @@ const mocks = vi.hoisted(() => {
     navigate: vi.fn<(options: {
       search: (prev: Record<string, unknown>) => unknown
       replace?: boolean
+      state?: { gadgetUnderChat?: number }
+      hash?: true
     }) => void>(),
+    // The router's current location: its path and its history entry's state.
+    location: { pathname: '/workspace/workspace', state: { __TSR_index: 0 } as {
+      __TSR_index: number
+      gadgetUnderChat?: number
+    } },
     search: {} as Record<string, unknown>,
     workspaceId: 'workspace',
     // The editor's handler for its gadget UI's host.openAgentChat(), as last rendered.
-    onOpenAgentChat: null as null | ((chatToken: string, signal: AbortSignal) => Promise<void>),
+    onOpenAgentChat: null as null | ((chatToken: string, options: { passive: boolean }, signal: AbortSignal) => Promise<void>),
     // Reports the workspace's chats to the editor, as the chat pane does when its list changes.
     reportChats: null as null | ((chats: readonly AiChatMetadata[]) => void),
     // The workpieces the workspace's subscription delivers.
@@ -128,6 +135,7 @@ vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ id: mocks.workspaceId }),
   useNavigate: () => mocks.navigate,
   useSearch: () => mocks.search,
+  useLocation: () => mocks.location,
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }))
 
@@ -325,6 +333,7 @@ beforeEach(() => {
   mocks.preview = null
   mocks.navigate.mockReset()
   mocks.search = {}
+  mocks.location = { pathname: '/workspace/workspace', state: { __TSR_index: 0 } }
   mocks.workspaceId = 'workspace'
   localStorage.clear()
   container = document.createElement('div')
@@ -490,13 +499,24 @@ async function reportChats(...chats: AiChatMetadata[]) {
 
 // A gadget's UI names a chat it spawned by its token (GadgetHost.openAgentChat).
 describe('GadgetEditor, opening a chat a gadget names', () => {
-  const navigatedChats = () => mocks.navigate.mock.calls
-    .map(([{ search }]) => (search({}) as { agent?: number }).agent)
-    .filter(chat => chat !== undefined)
+  const ACTIVE = { passive: false }
+  const PASSIVE = { passive: true }
 
-  async function openAgentChat(chatToken: string, signal = new AbortController().signal) {
+  const navigationsToChats = () => mocks.navigate.mock.calls
+    .map(([options]) => ({ ...options, agent: (options.search({}) as { agent?: number }).agent }))
+    .filter(({ agent }) => agent !== undefined)
+  const navigatedChats = () => navigationsToChats().map(({ agent }) => agent)
+
+  async function openAgentChat(
+      chatToken: string, options = ACTIVE, signal = new AbortController().signal) {
     if (!mocks.onOpenAgentChat) throw new Error('The gadget UI has no openAgentChat handler')
-    await act(async () => { await mocks.onOpenAgentChat!(chatToken, signal) })
+    await act(async () => { await mocks.onOpenAgentChat!(chatToken, options, signal) })
+  }
+
+  /** Moves the router to a history entry, as Back or a navigation would, and renders. */
+  async function goTo(state: typeof mocks.location.state) {
+    mocks.location = { ...mocks.location, state }
+    await act(async () => { root.render(<GadgetEditor />) })
   }
 
   async function reportChatTokens(chatIdsByToken: Record<string, number>) {
@@ -516,11 +536,73 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
     expect(currentView()).toEqual([view])
   })
 
+  it('adds a history entry for a chat it shows on a desktop', async () => {
+    await openEditor('desktop')
+    await reportChatTokens({ 'tok-a': 5 })
+
+    await openAgentChat('tok-a')
+
+    expect(navigationsToChats()).toEqual([expect.objectContaining({ replace: undefined, state: undefined })])
+  })
+
+  // Back belongs to the gadget, which a passive request leaves on screen.
+  it.each(['phone', 'desktop'] as const)(
+      'only selects the chat for a passive request on a %s, replacing the history entry', async screen => {
+    await openEditor(screen)
+    await reportChatTokens({ 'tok-a': 5 })
+
+    await openAgentChat('tok-a', PASSIVE)
+
+    expect(navigationsToChats()).toEqual([expect.objectContaining({ agent: 5, replace: true })])
+    expect(currentView()).toEqual(['Preview'])
+  })
+
+  it('leaves the gadget full screen for a passive request, and keeps it in the URL', async () => {
+    window.history.replaceState(null, '', '#fullscreen')
+    try {
+      await openEditor('desktop')
+      await reportChatTokens({ 'tok-a': 5 })
+
+      await openAgentChat('tok-a', PASSIVE)
+
+      expect(window.location.hash).toBe('#fullscreen')
+      expect(navigationsToChats()).toEqual([expect.objectContaining({ agent: 5, hash: true })])
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  })
+
+  it('reopens the gadget on Back from a chat it showed over it on a phone', async () => {
+    await openEditor('phone')
+    await reportChatTokens({ 'tok-a': 5 })
+
+    await openAgentChat('tok-a')
+    // Named even where the chat is already selected, so that its entry is pushed all the same.
+    expect(navigationsToChats()).toEqual([expect.objectContaining({ state: { gadgetUnderChat: GADGET.id } })])
+    await goTo({ __TSR_index: 1, gadgetUnderChat: GADGET.id })
+    expect(currentView()).toEqual(['Chat'])
+
+    await goTo({ __TSR_index: 0 })
+    expect(currentView()).toEqual(['Preview'])
+  })
+
+  it('leaves the chat on going forward from its entry, or back from another', async () => {
+    await openEditor('phone')
+    await reportChatTokens({ 'tok-a': 5 })
+    await openAgentChat('tok-a')
+    await goTo({ __TSR_index: 1, gadgetUnderChat: GADGET.id })
+
+    await goTo({ __TSR_index: 2 })
+    await goTo({ __TSR_index: 1 })
+
+    expect(currentView()).toEqual(['Chat'])
+  })
+
   it('waits for a chat whose metadata arrives after the request', async () => {
     await openEditor('desktop')
     await reportChatTokens({})
     let opened = false
-    const request = mocks.onOpenAgentChat!('tok-a', new AbortController().signal)
+    const request = mocks.onOpenAgentChat!('tok-a', ACTIVE, new AbortController().signal)
       .then(() => { opened = true })
     await act(async () => {})
     expect(opened).toBe(false)
@@ -545,7 +627,7 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
   it('drops a request whose gadget is hidden before its chat arrives', async () => {
     await openEditor('phone')
     await reportChatTokens({})
-    const request = mocks.onOpenAgentChat!('tok-a', new AbortController().signal)
+    const request = mocks.onOpenAgentChat!('tok-a', ACTIVE, new AbortController().signal)
     await click('Activity')
 
     await reportChatTokens({ 'tok-a': 5 })
@@ -559,7 +641,7 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
     await openEditor('desktop')
     await reportChatTokens({ 'tok-a': 5 })
     const abort = new AbortController()
-    const request = mocks.onOpenAgentChat!('tok-a', abort.signal)
+    const request = mocks.onOpenAgentChat!('tok-a', ACTIVE, abort.signal)
     abort.abort()
     await act(async () => { await request })
 
@@ -570,7 +652,7 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
     await openEditor('desktop')
     await reportChatTokens({})
     const abort = new AbortController()
-    const request = mocks.onOpenAgentChat!('tok-a', abort.signal)
+    const request = mocks.onOpenAgentChat!('tok-a', ACTIVE, abort.signal)
     abort.abort()
 
     await reportChatTokens({ 'tok-a': 5 })
@@ -606,7 +688,7 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
       from: 'the gadget',
       open: async () => {
         await act(async () => {
-          await mocks.onOpenAgentChat!(`tok-${AGENT_CHAT}`, new AbortController().signal)
+          await mocks.onOpenAgentChat!(`tok-${AGENT_CHAT}`, { passive: false }, new AbortController().signal)
         })
       },
     },

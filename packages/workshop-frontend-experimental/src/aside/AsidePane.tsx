@@ -109,20 +109,30 @@ export const AsidePane = (props: AsidePaneProps) => {
   const pointer = usePointerNearTop(fullScreen, NEAR_TOP)
   const navigate = useNavigate()
   const preferenceStore = usePreferences()
-  // Whether the gadget is in sight, not hidden behind its code or settings, and whether the pane
-  // fills a narrow screen, as they are when its page asks to show a run.
-  const inSight = useRef({ gadget: false, narrow: false })
+  // Whether the gadget is in sight, not hidden behind its code or settings, whether the pane fills
+  // a narrow screen, and whether it is beside the page in the window's room, as they are when its
+  // page asks to show a run.
+  const inSight = useRef({ gadget: false, narrow: false, beside: false })
   const { connection, snapshot } = useGadgetConnection(item.kind === 'output' ? item.output : undefined, {
     onEscape: () => onFullScreenChange(false),
     onPointerAt: (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
     shown: () => inSight.current.gadget,
     // The run's chat, with the gadget kept beside it, but where that would cover the chat. Full
     // screen is left on the way, as it is on going anywhere else.
-    onOpenAgentChat: ({ workspaceId, workpieceId, chatId }) => void navigate({
-      to: '/workspace/$workspaceId/chat/$chatId',
-      params: { workspaceId, chatId },
-      search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, formatAsideRef({ kind: 'output', workpieceId }), { workspaceId, chatId }) },
-    }),
+    //
+    // A passive request only swaps the chat beside the gadget, leaving the gadget where it is and
+    // Back the gadget's, so it replaces the history entry. Where the gadget is the page, or fills
+    // the window, it does nothing: going to the chat would move the gadget or leave full screen.
+    onOpenAgentChat: ({ workspaceId, workpieceId, chatId, passive }) => {
+      if (passive && !inSight.current.beside) return
+      const open = formatAsideRef({ kind: 'output', workpieceId })
+      void navigate({
+        to: '/workspace/$workspaceId/chat/$chatId',
+        params: { workspaceId, chatId },
+        search: { open: inSight.current.narrow && !passive ? undefined : carryAside(preferenceStore, open, { workspaceId, chatId }) },
+        replace: passive,
+      })
+    },
   })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
@@ -161,8 +171,12 @@ export const AsidePane = (props: AsidePaneProps) => {
   const settingsHere = settings?.key === item.key ? settings : undefined
   const viewingSettings = gadget !== undefined && readsCode && props.placement === 'beside' && settingsHere?.open === true
   useLayoutEffect(() => {
-    inSight.current = { gadget: !viewingCode && !viewingSettings, narrow: narrow === true }
-  }, [viewingCode, viewingSettings, narrow])
+    inSight.current = {
+      gadget: !viewingCode && !viewingSettings,
+      narrow: narrow === true,
+      beside: props.placement === 'beside' && !fullScreen,
+    }
+  }, [viewingCode, viewingSettings, narrow, props.placement, fullScreen])
   const router = useRouter()
   // As the page, it names the tab; beside one, the page does.
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)

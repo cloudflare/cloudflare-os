@@ -3,7 +3,7 @@
 // `GadgetUI` and `sandboxDocument`, which explain more; the bundle is turned into modules by the
 // shared `prepareUiPage`, which an export builds its page from too.
 import { RpcTarget } from 'capnweb'
-import type { ConsoleLogEvent, GadgetHost, UiBundle } from '@gadgets/workshop-shared/api'
+import type { ConsoleLogEvent, GadgetHost, OpenAgentChatOptions, UiBundle } from '@gadgets/workshop-shared/api'
 import { prepareUiPage, uiModuleKey } from '@gadgets/workshop-shared/ui-page'
 import { CAPNWEB_MODULE_URL, SANDBOX_HEAD } from '@/components/sandboxPage'
 
@@ -156,7 +156,7 @@ export type FrameEvents = {
  * the page reports of its focus is not kept, and there is never a spot to send it back to.
  */
 export class WorkshopGadgetHost extends RpcTarget implements GadgetHost {
-  constructor(private readonly opensAgentChat: (chatToken: string) => Promise<void>) {
+  constructor(private readonly opensAgentChat: (chatToken: string, options: { passive: boolean }) => Promise<void>) {
     super()
   }
 
@@ -165,10 +165,17 @@ export class WorkshopGadgetHost extends RpcTarget implements GadgetHost {
   /** Nothing to return to, so it is settled at once; the callback is let go of as the call ends. */
   async onNavigate(): Promise<void> {}
 
-  async openAgentChat(chatToken: string): Promise<void> {
+  async openAgentChat(chatToken: string, options?: OpenAgentChatOptions): Promise<void> {
     // The page is not trusted, and nothing checks what it sends here.
     if (typeof chatToken !== 'string') throw new TypeError('chatToken must be a string.')
-    await this.opensAgentChat(chatToken)
+    if (options !== undefined && (typeof options !== 'object' || options === null)) {
+      throw new TypeError('options must be an object.')
+    }
+    const passive: unknown = options?.passive
+    if (passive !== undefined && typeof passive !== 'boolean') {
+      throw new TypeError('options.passive must be a boolean.')
+    }
+    await this.opensAgentChat(chatToken, { passive: passive === true })
   }
 }
 

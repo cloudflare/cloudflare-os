@@ -10,6 +10,7 @@ import {
   MAX_FOCUS_LABEL_LENGTH,
   type GadgetFocus,
   type GadgetHost,
+  type OpenAgentChatOptions,
 } from '@gadgets/workshop-shared/api'
 import { prepareUiPage, uiModuleKey, type UiPage } from '@gadgets/workshop-shared/ui-page'
 import { CAPNWEB_MODULE_URL, SANDBOX_HEAD } from './sandboxDocument'
@@ -171,7 +172,7 @@ type HostEvents = {
   // Tells the gadget's author (and the agent, which sees the frame's console) why a call was
   // ignored.
   reportProblem(message: string): void
-  openAgentChat(chatToken: string): Promise<void>
+  openAgentChat(chatToken: string, options: { passive: boolean }): Promise<void>
 }
 
 // The Workshop as a gadget UI's host: one per frame. Gadget code is untrusted and the frontend has
@@ -208,9 +209,16 @@ class WorkshopGadgetHost extends RpcTarget implements GadgetHost {
     await this.#events.onNavigate(navigate as RpcStub<Navigate>)
   }
 
-  async openAgentChat(chatToken: string): Promise<void> {
+  async openAgentChat(chatToken: string, options?: OpenAgentChatOptions): Promise<void> {
     if (typeof chatToken !== 'string') throw new TypeError('chatToken must be a string.')
-    await this.#events.openAgentChat(chatToken)
+    if (options !== undefined && (typeof options !== 'object' || options === null)) {
+      throw new TypeError('options must be an object.')
+    }
+    const passive: unknown = options?.passive
+    if (passive !== undefined && typeof passive !== 'boolean') {
+      throw new TypeError('options.passive must be a boolean.')
+    }
+    await this.#events.openAgentChat(chatToken, { passive: passive === true })
   }
 }
 
@@ -342,10 +350,10 @@ interface GadgetUIProps {
   // Reports whether the "No gadget UI yet" placeholder is showing: true only once a load has
   // confirmed the gadget has no UI, so a spinner or a not-yet-loaded view never counts.
   onNoUiChange?: (showsNoUi: boolean) => void
-  // Shows the user the chat the gadget names (GadgetHost.openAgentChat). Without it, the request
-  // does nothing. `signal` aborts once the frame's RPC session ends, so a request still in
-  // progress can be dropped rather than act for a view that's gone.
-  onOpenAgentChat?: (chatToken: string, signal: AbortSignal) => Promise<void>
+  // Shows the user the chat the gadget names (GadgetHost.openAgentChat), or with `passive` only
+  // selects it. Without it, the request does nothing. `signal` aborts once the frame's RPC session
+  // ends, so a request still in progress can be dropped rather than act for a view that's gone.
+  onOpenAgentChat?: (chatToken: string, options: { passive: boolean }, signal: AbortSignal) => Promise<void>
 }
 
 // How long to wait for a UI bundle before offering a retry instead of a spinner. Not a latency
@@ -477,8 +485,8 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
       if (anchor !== undefined) await sendNavigate(frame, anchor)
     },
     reportProblem: reportFocusProblem,
-    openAgentChat: async chatToken => {
-      await onOpenAgentChatRef.current?.(chatToken, sessionSignal)
+    openAgentChat: async (chatToken, options) => {
+      await onOpenAgentChatRef.current?.(chatToken, options, sessionSignal)
     },
   })
 

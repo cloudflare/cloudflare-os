@@ -18,4 +18,11 @@ declare module '@tanstack/react-router' {
   interface Register {
     router: ReturnType<typeof createRouter>
   }
+
+  interface HistoryState {
+    // On a phone, the gadget that the chat this entry shows was opened over. The pane's
+    // visibility isn't in the URL, so this is how Back from the chat knows to reopen the gadget
+    // (see GadgetEditor).
+    gadgetUnderChat?: number
+  }
 }

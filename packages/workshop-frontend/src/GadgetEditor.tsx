@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react'
-import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router'
+import { useParams, useNavigate, useSearch, useLocation, Link } from '@tanstack/react-router'
 import { DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
 import {
   ShareNetwork,
@@ -1413,7 +1413,7 @@ export default function GadgetEditor() {
   // A spawned agent's chat opens over the working chat, which the gadget pane goes on showing,
   // and Back from it returns there. Any other chat, or the list, replaces the working chat.
   const navigateToChat = useCallback(
-    (chatId: number | null, options?: { replace?: boolean }) => {
+    (chatId: number | null, options?: { replace?: boolean; gadgetUnderChat?: WorkpieceId }) => {
       const overWorkingChat = chatId !== null ? isSpawnedChat(chatId) : agentChatId !== null
       if (!overWorkingChat) setUserNavigatedToList(chatId === null)
       const nextWorkingChatId = overWorkingChat ? workingChatId : chatId
@@ -1445,6 +1445,12 @@ export default function GadgetEditor() {
           agent: nextAgentChatId ?? undefined,
         }),
         replace: options?.replace,
+        // Keeps #fullscreen, which a chat selected behind the full-screen gadget leaves as it is.
+        hash: true,
+        // Also pushes an entry for a chat already selected, whose URL wouldn't change.
+        state: options?.gadgetUnderChat === undefined
+          ? undefined
+          : { gadgetUnderChat: options.gadgetUnderChat },
       })
     },
     // oxlint-disable-next-line exhaustive-deps -- isSpawnedChat reads a ref.
@@ -1463,14 +1469,39 @@ export default function GadgetEditor() {
   }
   const shownGadgetRef = useRef(shownGadget)
   shownGadgetRef.current = shownGadget
-  const showChat = (chatId: number) => {
+  // A passive request only changes which chat is selected, so it replaces the history entry: Back
+  // belongs to the gadget, and an entry per selection would make it step through chats instead.
+  const showChat = (chatId: number, { passive }: { passive: boolean }) => {
+    if (passive) {
+      navigateToChat(chatId, { replace: true })
+      return
+    }
     exitGadgetFullscreen()
-    navigateToChat(chatId)
-    if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+    const gadgetId = shownGadgetRef.current.gadgetId
+    if (isSinglePaneLayout() && gadgetId !== null) {
+      navigateToChat(chatId, { gadgetUnderChat: gadgetId })
+      setWorkspaceVisibility('closed')
+    } else {
+      navigateToChat(chatId)
+    }
   }
   const showChatRef = useRef(showChat)
   showChatRef.current = showChat
-  const handleOpenAgentChat = async (chatToken: string, signal: AbortSignal) => {
+  // Back from a chat opened over a gadget on a phone reopens the gadget.
+  const location = useLocation()
+  const leftLocationRef = useRef(location)
+  useEffect(() => {
+    const left = leftLocationRef.current
+    leftLocationRef.current = location
+    const gadgetId = left.state.gadgetUnderChat
+    if (gadgetId !== undefined && location.pathname === left.pathname &&
+        location.state.__TSR_index < left.state.__TSR_index && isSinglePaneLayout()) {
+      setWorkspaceVisibility('open', gadgetId)
+    }
+  }, [location, setWorkspaceVisibility])
+  const handleOpenAgentChat = async (
+    chatToken: string, options: { passive: boolean }, signal: AbortSignal,
+  ) => {
     const requestedBy = shownGadgetRef.current
     if (!requestedBy.onScreen) return
     const chatId = await chatTokens.find(chatToken, signal)
@@ -1482,7 +1513,7 @@ export default function GadgetEditor() {
         shown.workspaceId !== requestedBy.workspaceId || shown.gadgetId !== requestedBy.gadgetId) {
       return
     }
-    showChatRef.current(chatId)
+    showChatRef.current(chatId, options)
   }
 
   // ── keep single-chat routing aligned with the current mode ──────────────────

@@ -19,8 +19,11 @@ export type GadgetConnectionHandlers = {
   onPointerAt?: (y: number) => void
   /** Whether the gadget is what the viewer sees now, rather than hidden behind its code or settings. */
   shown?: () => boolean
-  /** Goes to the chat of one of its agents' runs, which its page asked to show (`GadgetHost.openAgentChat`). */
-  onOpenAgentChat?: (run: { workspaceId: string; workpieceId: number; chatId: number }) => void
+  /**
+   * Goes to the chat of one of its agents' runs, which its page asked to show
+   * (`GadgetHost.openAgentChat`), or with `passive` only to select it.
+   */
+  onOpenAgentChat?: (run: { workspaceId: string; workpieceId: number; chatId: number; passive: boolean }) => void
 }
 
 /**
@@ -72,10 +75,10 @@ export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape,
           mayBeViewOnly: () => !builds(output.workspaceId),
           // Its page goes on asking after it has gone, or while it is hidden: only a page still
           // connected, of a gadget still in sight, takes the viewer away.
-          onOpenAgentChat: onOpenAgentChat && (async (chatToken, signal) => {
+          onOpenAgentChat: onOpenAgentChat && (async (chatToken, { passive }, signal) => {
             if (!builds(output.workspaceId) || shown?.() === false) return
             const chatId = await findAgentChat(latestApi.current.openWorkspace(output.workspaceId), chatToken)
-            if (!signal.aborted && shown?.() !== false) onOpenAgentChat({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, chatId })
+            if (!signal.aborted && shown?.() !== false) onOpenAgentChat({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, chatId, passive })
           }),
         })
       : undefined
