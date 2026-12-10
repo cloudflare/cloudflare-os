@@ -375,7 +375,10 @@ code; an image that could not be read is said under the view, and read again onc
 files are given anew, as after a reconnect (`retryImages`). What a view's code sees (`agent`,
 `embeds`, those images) is the agent's contract, told to it in workshop-backend's `agent.ts`
 ("Live views in your answers") and kept as workshop-frontend's `uiBlockFrame` has it, as a view is
-written once for both apps: change it in neither alone. `InlineView.browser.test.tsx` runs it in a
+written once for both apps: change it in neither alone. Its frame's own policy only stops it
+fetching; what keeps it from carrying a file off by going to another address is the page's
+(`index.html`'s `frame-src srcdoc:`, as the old app's page has, which `framePolicy.test.ts`
+holds there). `InlineView.browser.test.tsx` runs it in a
 real frame, and the `data-view` scenario plays a view drawn from a data file.
 
 Points in the conversation that nobody said are lines across it (`FeedDivider`): what people did
@@ -652,7 +655,14 @@ in its card, and taken off as any pill is. Whoever has the composer offers it (`
 to, and one still to be kept only to the chat that made it), and what the draft's pill holds is
 what is sent (`onSend`'s `focus`). The rules are the old app's. Each offer is given a pill once,
 so one taken off stays off until the next: the gadget shown, even again, another spot, the viewer
-going into the gadget's page, a sent message's focus opened. The same spot said again, or the
+going into the gadget's page, a sent message's focus opened. A first message that could not be
+sent is given back to a new composer, which is told the offer it had turned down
+(`initialDraft.declinedOffer`), so that it does not take it up again. What the spot's page said is
+there (`spot.context`) is all sent, and the pill's card shows it only to a mouse, cut short, so a
+line over the draft opens to the whole of it, scrolled, from a tap or the keyboard too
+(`ComposerFocusContext`). The same gadget through another connection, as in another chat, is
+another version of it: what the last one's page said of the spot is dropped
+(`useGadgetFocus`), and its link is copied with the spot it is shown at (`?at=`). The same spot said again, or the
 gadget's page starting over where it was, is the same offer, whose pill only says what it says
 now, in place, so that undoing what was written since does not bring an older one back. An offer
 goes with one message at most: a message sent, with the pill or without, turns down every offer
