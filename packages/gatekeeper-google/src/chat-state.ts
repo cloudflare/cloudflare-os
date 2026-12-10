@@ -29,6 +29,11 @@ export type ChatSendMessageAction = ChatActionBase & {
   threadName?: string;
   /** A top-level send in a conversation that supports threading. */
   startsThread?: boolean;
+  /**
+   * The message replied to, set for `message.reply()` on a Chat bot connection, so that the
+   * reply settles the note on that question alone when it was one asked of the app.
+   */
+  replyToMessage?: string;
   /** Makes the eventual create idempotent across a retried apply. */
   requestId: string;
   /** Set when the conversation does not exist yet: applying the send creates it first. */

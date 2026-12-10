@@ -726,7 +726,8 @@ export type ChatSearchMessagesRequest = {
 };
 
 export class ChatApi {
-  constructor(private getAccessToken: AccessTokenProvider) {}
+  /** @param signal Aborts every request made through this client, with its waits for a token or a retry. */
+  constructor(private getAccessToken: AccessTokenProvider, private signal?: AbortSignal) {}
 
   async #request<T>(
     operation: string,
@@ -744,7 +745,7 @@ export class ChatApi {
     let uncertain = false;
     const response = await fetchWithAuthRetry(
       `${base}${path}`,
-      { ...rest, headers },
+      { ...(this.signal ? { signal: this.signal } : {}), ...rest, headers },
       this.getAccessToken,
       {
         operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS, onUncertainRetry: () => { uncertain = true; },
@@ -756,6 +757,8 @@ export class ChatApi {
     try {
       return await response.json<T>();
     } catch {
+      // Cut off while reading, rather than sent something else.
+      this.signal?.throwIfAborted();
       throw new Error(`Google Chat API ${operation} returned invalid JSON.`);
     }
   }
@@ -1088,13 +1091,21 @@ export class ChatApi {
 
   /** Returns the text as Chat stored it, in the `formattedText` form a later read compares against. */
   async updateMessageText(messageName: string, text: string): Promise<string> {
+    const updated = await this.updateRawMessageText(messageName, text);
+    // The plain `text` is no substitute: undo and queued edits compare this with `formattedText`.
+    return updated.formattedText ?? (await this.getMessage(messageName)).formattedText;
+  }
+
+  /**
+   * Replace a message's text, answering with the message as Google returned it. Unlike
+   * `updateMessageText`, it reads nothing back, so it also updates a Chat app's private message.
+   */
+  async updateRawMessageText(messageName: string, text: string): Promise<ChatMessageRaw> {
     const { spaceId, messageId } = chatMessageParts(messageName);
-    const updated = await this.#request<ChatMessageRaw>(
+    return await this.#request<ChatMessageRaw>(
       "messages.patch",
       `/spaces/${spaceId}/messages/${messageId}?updateMask=text`,
       { method: "PATCH", body: JSON.stringify({ text }), idempotent: true });
-    // The plain `text` is no substitute: undo and queued edits compare this with `formattedText`.
-    return updated.formattedText ?? (await this.getMessage(messageName)).formattedText;
   }
 
   async deleteMessage(messageName: string): Promise<void> {

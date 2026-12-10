@@ -90,11 +90,14 @@ export class HookDeliveryQueue<Message> {
    * @param messageId The provider's id for the message, which a duplicate push repeats.
    * @param message What `run()` hands the delivery callback.
    * @param now When the message is first due.
+   * @returns Whether it was queued: `false` for a duplicate.
    */
-  enqueue(hookKey: string, messageId: string, message: Message, now: number): void {
+  enqueue(hookKey: string, messageId: string, message: Message, now: number): boolean {
     this.#index();
     const key = rowKey(hookKey, messageId);
-    if (this.#kv.get(key) === undefined) this.#putPending(key, { message, attempts: 0, at: now });
+    if (this.#kv.get(key) !== undefined) return false;
+    this.#putPending(key, { message, attempts: 0, at: now });
+    return true;
   }
 
   /**
