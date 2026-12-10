@@ -1592,9 +1592,24 @@ export default function WorkpieceCodeInterface({
                 </div>
               )
             ) : activeResolved.kind === 'blob' && activeFile !== null ? (
-              <BinaryFileView
-                filename={activeFile} blob={activeResolved.blob} readBlob={reader.readBlob}
-              />
+              // In review, a binary that replaced a submodule or symlink says what it replaced:
+              // the preview alone would hide that the old entry is gone.
+              isDiffMode && activeReview?.kind === 'unreadable' ? (
+                <div className="flex h-full flex-col">
+                  <p className="m-0 border-b border-kumo-line px-4 py-2 text-sm text-kumo-subtle">
+                    In the review base, {activeReview.message}.
+                  </p>
+                  <div className="min-h-0 flex-1">
+                    <BinaryFileView
+                      filename={activeFile} blob={activeResolved.blob} readBlob={reader.readBlob}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <BinaryFileView
+                  filename={activeFile} blob={activeResolved.blob} readBlob={reader.readBlob}
+                />
+              )
             ) : activeFileUnreadable !== null ? (
               // In review, an entry with no text (a submodule the Changes list opens) diffs its
               // explanation against the review base's, so a repinned submodule shows its old and
