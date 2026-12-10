@@ -138,7 +138,8 @@ export const GOOGLE_CALENDAR_RESOURCE: SupportedResource = {
   title: "Google Calendar",
   description:
       "Read one selected calendar, a colleague's included, and manage it where your account can " +
-      "edit it. For scheduling across people, request one connection using " +
+      "edit it; add access=read to the URL's query for a connection that only reads. For " +
+      "scheduling across people, request one connection using " +
       "https://calendar.google.com/calendar/primary/?availability=allVisible, then call " +
       "checkAvailability once with up to 50 attendee email addresses. Do not request each " +
       "attendee's calendar.",
@@ -744,7 +745,7 @@ export type ResourceTarget =
   | { kind: "doc"; documentId: string }
   | { kind: "sheets"; spreadsheetId: string }
   | { kind: "slides"; presentationId: string }
-  | { kind: "calendar"; calendarId: string; availabilityMode: CalendarAvailabilityMode }
+  | { kind: "calendar"; calendarId: string; availabilityMode: CalendarAvailabilityMode; readOnly: boolean }
   | {
       kind: "bigquery"; projectId: string; datasetId?: string; tableId?: string;
       /** Where query jobs run and are billed when not the data's own project (see parseBigQueryUrl). */
@@ -969,7 +970,10 @@ function parseCalendarUrl(parsed: URL): ResourceTarget {
   // Least privilege unless the URL explicitly opts into all calendars.
   let availabilityMode: CalendarAvailabilityMode =
       parsed.searchParams.get("availability") === "allVisible" ? "allVisible" : "thisCalendar";
-  return { kind: "calendar", calendarId, availabilityMode };
+  // A connection changes events where the account can edit them unless the URL keeps it to reading,
+  // as every Calendar URL did before connections could be read-only.
+  let readOnly = parsed.searchParams.get("access") === "read";
+  return { kind: "calendar", calendarId, availabilityMode, readOnly };
 }
 
 /**

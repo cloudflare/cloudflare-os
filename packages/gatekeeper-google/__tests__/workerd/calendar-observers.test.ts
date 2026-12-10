@@ -89,7 +89,7 @@ async function connectAccount(name: string, token: string): Promise<string> {
 
 function calendarHarness(
     availabilityMode: GoogleCalendarGatekeeperImplProps["availabilityMode"] = "allVisible",
-    marker: Partial<Pick<GoogleCalendarGatekeeperImplProps, "reportsSubresources" | "calendarId">> = {}) {
+    marker: Partial<Pick<GoogleCalendarGatekeeperImplProps, "reportsSubresources" | "calendarId" | "readOnly">> = {}) {
   const backend: CalendarBackend = {
     freeBusy: {owner: id => [BOUND, ALICE, HOLIDAYS].includes(id)},
     freeBusyStatus: {},
@@ -188,6 +188,11 @@ function calendarHarness(
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Array<Record<string, unknown>>;
     },
+    submissions: async () => {
+      await ready;
+      const {submissions} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
+      return submissions;
+    },
     /** Holds the next observation titled `title` in authorization until released. */
     pauseObservation: async (title: string) => {
       await ready;
@@ -197,6 +202,7 @@ function calendarHarness(
       runInDurableObject(hook, (instance: TestHooks) => instance.waitForPausedObservation(queueId)),
     releasePausedObservation: () =>
       runInDurableObject(hook, (instance: TestHooks) => instance.releasePausedObservation(queueId)),
+    autoApprovable: async () => hook.calendarAutoApprovable(facetName, id, await ready),
     /** Admits an observer whose account holds `token`. */
     addObserver: async (observerId: string, token: string) =>
       hook.calendarAddObserver(facetName, id, await ready, observerId,
@@ -239,6 +245,25 @@ function calendarHarness(
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe("Google Calendar read-only connections", () => {
+  it("refuses changes before queuing them, names a connection that can make them, and offers nothing to auto-approve", async () => {
+    const calendar = calendarHarness("thisCalendar", {readOnly: true});
+    using session = await calendar.session();
+    const draft = {
+      title: "Focus",
+      start: {kind: "dateTime" as const, dateTime: new Date("2026-11-03T09:00:00Z")},
+      end: {kind: "dateTime" as const, dateTime: new Date("2026-11-03T10:00:00Z")},
+    };
+
+    await expect(session.createEvent(draft)).rejects.toThrow(
+      `https://calendar.google.com/calendar/${encodeURIComponent(BOUND)}/?availability=thisCalendar`);
+    await expect(session.updateEvent("standup", {title: "Renamed"})).rejects.toThrow(/read-only/);
+    await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar", readOnly: true});
+    await expect(calendar.autoApprovable()).resolves.toEqual([]);
+    await expect(calendar.submissions()).resolves.toEqual([]);
+  });
 });
 
 describe("Google Calendar subresources", () => {

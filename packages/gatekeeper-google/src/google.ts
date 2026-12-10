@@ -1252,6 +1252,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         }
         let props: GoogleCalendarGatekeeperImplProps = {
           userObjectId, calendarId: target.calendarId, availabilityMode: target.availabilityMode,
+          ...(target.readOnly ? {readOnly: true} : {}),
           reportsSubresources: true,
         };
         return {class: this.ctx.exports.GoogleCalendarGatekeeperImpl({props}), resource};
@@ -1810,6 +1811,11 @@ export type GoogleCalendarGatekeeperImplProps = {
   calendarId: string;
   availabilityMode: CalendarAvailabilityMode;
   /**
+   * Set when the user kept this connection to reading: it creates and changes no events, whatever
+   * the account's role. Absent where it changes events the account can edit.
+   */
+  readOnly?: true;
+  /**
    * Set on every binding made since each read reported what it showed, which addObserver() then
    * need not cover beyond describe(). Absent on older bindings, whose earlier reads may have shown
    * private event details unreported.
@@ -2068,7 +2074,8 @@ export class GoogleCalendarGatekeeperImpl
     let availability = this.ctx.props.availabilityMode === "allVisible"
         ? " Availability lookup covers all calendars visible to the account."
         : " Availability lookup is limited to this calendar.";
-    let readOnly = hasCalendarWriteRole(calendar) ? "" : " The account can only read this calendar.";
+    let readOnly = this.ctx.props.readOnly ? " This connection can only read the calendar."
+        : hasCalendarWriteRole(calendar) ? "" : " The account can only read this calendar.";
     return {
       url: `https://calendar.google.com/calendar/u/0/r?cid=${encodeURIComponent(this.ctx.props.calendarId)}`,
       title: `Calendar: ${calendar.summary}`,
@@ -2083,7 +2090,8 @@ export class GoogleCalendarGatekeeperImpl
   }
 
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return [CALENDAR_EVENTS_ACTION, CALENDAR_INVITATIONS_ACTION];
+    // A read-only connection queues no action to approve.
+    return this.ctx.props.readOnly ? [] : [CALENDAR_EVENTS_ACTION, CALENDAR_INVITATIONS_ACTION];
   }
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
@@ -2095,6 +2103,7 @@ export class GoogleCalendarGatekeeperImpl
       opts => this.#getAccessToken(opts),
       this.ctx.props.calendarId,
       this.ctx.props.availabilityMode,
+      this.ctx.props.readOnly === true,
       approvalQueue.dup(),
       pendingActions,
       (subresources, token) => account.recordSharedEvents(subresources, token),
@@ -2331,6 +2340,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   #api: GoogleCalendarApi;
   #calendarId: string;
   #availabilityMode: CalendarAvailabilityMode;
+  #readOnly: boolean;
   #approvalQueue: RpcStub<ApprovalQueue>;
   #pendingActions: PendingActionStore<GoogleCalendarAction>;
   #recordSharedEvents: (subresources: string[], token: string) => Promise<void>;
@@ -2339,6 +2349,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     getToken: AccessTokenProvider,
     calendarId: string,
     availabilityMode: CalendarAvailabilityMode,
+    readOnly: boolean,
     approvalQueue: RpcStub<ApprovalQueue>,
     pendingActions: PendingActionStore<GoogleCalendarAction>,
     recordSharedEvents: (subresources: string[], token: string) => Promise<void>,
@@ -2348,6 +2359,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     this.#api = new GoogleCalendarApi(getToken);
     this.#calendarId = calendarId;
     this.#availabilityMode = availabilityMode;
+    this.#readOnly = readOnly;
     this.#approvalQueue = approvalQueue;
     this.#pendingActions = pendingActions;
     this.#recordSharedEvents = recordSharedEvents;
@@ -2361,7 +2373,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   }
 
   async getCapabilities(): Promise<GoogleCalendarCapabilities> {
-    return {availabilityMode: this.#availabilityMode};
+    return {availabilityMode: this.#availabilityMode, readOnly: this.#readOnly};
   }
 
   async getCalendar(): Promise<GoogleCalendarInfo> {
@@ -2559,6 +2571,13 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   // Read for the refusal, before anything is queued: Google would refuse the write anyway, but
   // only after someone approved it. Returns the calendar, with the connected account's role.
   async #requireWriteRole(): Promise<GoogleCalendarInfo> {
+    if (this.#readOnly) {
+      throw new Error(
+        "This Google Calendar connection is read-only, so it can't create or change events. " +
+        "Changes take a connection that can make them, which the user chooses when connecting. " +
+        "Request one with this resource URL: https://calendar.google.com/calendar/" +
+        `${encodeURIComponent(this.#calendarId)}/?availability=${this.#availabilityMode}`);
+    }
     let calendar = await this.#api.getCalendar(this.#calendarId);
     if (!hasCalendarWriteRole(calendar)) {
       throw new Error(

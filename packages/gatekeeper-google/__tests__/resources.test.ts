@@ -50,9 +50,8 @@ describe("resource declarations", () => {
   });
 
   it("advertises one batched Calendar connection for scheduling", () => {
-    expect(GOOGLE_CALENDAR_RESOURCE.description).toBe(
-      "Read one selected calendar, a colleague's included, and manage it where your account can " +
-      "edit it. For scheduling across people, request one connection using " +
+    expect(GOOGLE_CALENDAR_RESOURCE.description).toContain(
+      "request one connection using " +
       "https://calendar.google.com/calendar/primary/?availability=allVisible, then call " +
       "checkAvailability once with up to 50 attendee email addresses. Do not request each " +
       "attendee's calendar.",
@@ -691,7 +690,15 @@ describe("parseResourceUrl", () => {
   describe("calendar", () => {
     it("decodes the calendar ID and defaults to the narrow availability mode", () => {
       expect(parseResourceUrl("https://calendar.google.com/calendar/a%40b.com"))
-        .toEqual({ kind: "calendar", calendarId: "a@b.com", availabilityMode: "thisCalendar" });
+        .toEqual({ kind: "calendar", calendarId: "a@b.com", availabilityMode: "thisCalendar", readOnly: false });
+    });
+
+    // Every Calendar URL made before connections could be read-only asks for changes.
+    it("keeps a connection to reading only on access=read", () => {
+      expect(parseResourceUrl("https://calendar.google.com/calendar/c1?access=read"))
+        .toMatchObject({ readOnly: true });
+      expect(parseResourceUrl("https://calendar.google.com/calendar/c1?access=write"))
+        .toMatchObject({ readOnly: false });
     });
 
     it("opts into allVisible only on the exact query value", () => {

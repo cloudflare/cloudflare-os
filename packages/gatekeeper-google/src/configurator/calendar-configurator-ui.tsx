@@ -8,36 +8,43 @@ async function readableCalendarId(suggested: string, ui: CalendarConfiguratorRpc
 }
 
 export default {
+  // No access is chosen for a blank form: a template that changes events would fail on a connection
+  // made read-only unasked, and one that changes events unasked is what Read only exists to avoid.
   initial: { availabilityMode: "thisCalendar" },
 
   isReady({ values }) {
     return typeof values.calendarId === "string" &&
-      values.calendarId.length > 0 && values.calendarId !== "primary";
+      values.calendarId.length > 0 && values.calendarId !== "primary" &&
+      (values.access === "read" || values.access === "write");
   },
 
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
     const parsed = new URL(resourceUrl);
     const availabilityMode = parsed.searchParams.get("availability") === "allVisible"
       ? "allVisible" : "thisCalendar";
-    // A failed lookup leaves the calendar for the user to choose, without dropping the mode.
+    // A requested URL asks for changes unless it says otherwise, as the gatekeeper reads it.
+    const access = parsed.searchParams.get("access") === "read" ? "read" : "write";
+    // A failed lookup leaves the calendar for the user to choose, without dropping the modes.
     const calendarId = await readableCalendarId(
       decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), ui,
     ).catch(() => undefined);
-    return { ...(calendarId ? { calendarId } : {}), availabilityMode };
+    return { ...(calendarId ? { calendarId } : {}), availabilityMode, access };
   },
 
   resourceUrl({ values }) {
     const calendarId = encodeURIComponent(values.calendarId ?? "");
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
-    return `https://calendar.google.com/calendar/${calendarId}/?availability=${availabilityMode}`;
+    const access = values.access === "write" ? "" : "&access=read";
+    return `https://calendar.google.com/calendar/${calendarId}/?availability=${availabilityMode}${access}`;
   },
 
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
+    const access = values.access === "read" || values.access === "write" ? values.access : null;
     return <Section>
       <Field
         label="Calendar"
-        description="Choose the calendar this connection can read, and manage where you can edit it. A colleague's calendar opens from their full email once they share event details with you."
+        description="Choose the calendar this connection reads. A colleague's calendar opens from their full email once they share event details with you."
       >
         <Autocomplete
           name="calendarId"
@@ -45,6 +52,31 @@ export default {
           placeholder="Search your calendars, or paste a colleague's full email..."
           loadOptions={query => ui.listCalendars(query)}
           onChange={calendarId => setValues({ calendarId })}
+        />
+      </Field>
+
+      <Field
+        label="Access"
+        description="Collaborators who can build in this workspace act with this connection's access, whatever their own."
+      >
+        <RadioCards
+          value={access}
+          options={[
+            {
+              value: "read",
+              title: "Read only",
+              description: "Read events. This connection can't create or change any.",
+            },
+            {
+              value: "write",
+              title: "Read and change events",
+              description: "Also create and change events where your account can edit the calendar.",
+            },
+          ]}
+          onChange={nextAccess => {
+            if (nextAccess !== "read" && nextAccess !== "write") return;
+            setValues({ access: nextAccess });
+          }}
         />
       </Field>
 

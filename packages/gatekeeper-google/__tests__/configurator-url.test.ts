@@ -178,7 +178,40 @@ describe("Calendar configurator URLs", () => {
       kind: "calendar",
       calendarId: "person@example.com",
       availabilityMode: "allVisible",
+      readOnly: false,
     });
+  });
+
+  // A URL asked for before connections could be read-only lets the connection change events.
+  it("keeps a requested connection's access through the form", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(),
+      canReadCalendar: vi.fn(async () => true),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+    const roundTrip = async (resourceUrl: string) => parseResourceUrl(calendarConfigurator.resourceUrl!({
+      values: await calendarConfigurator.initialValuesFromResourceUrl!({
+        resourceUrl, resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern, ui,
+      }),
+      ui,
+    }));
+
+    await expect(roundTrip("https://calendar.google.com/calendar/c1/?availability=thisCalendar"))
+      .resolves.toMatchObject({ readOnly: false });
+    await expect(roundTrip("https://calendar.google.com/calendar/c1/?availability=thisCalendar&access=read"))
+      .resolves.toMatchObject({ readOnly: true });
+  });
+
+  // A published template opens the form blank, and may change events or only read them.
+  it("waits on a blank form for the user to choose its access", () => {
+    const ui = {} as CalendarConfiguratorRpc;
+    const values = { ...calendarConfigurator.initial, calendarId: "c1" };
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    for (const [access, readOnly] of [["read", true], ["write", false]] as const) {
+      expect(calendarConfigurator.isReady!({ values: { ...values, access } })).toBe(true);
+      expect(parseResourceUrl(calendarConfigurator.resourceUrl!({ values: { ...values, access }, ui })))
+        .toMatchObject({ readOnly });
+    }
   });
 
   it("leaves a suggested calendar unselected when the recipient cannot read it", async () => {
@@ -195,7 +228,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "thisCalendar" });
+    expect(values).toEqual({ availabilityMode: "thisCalendar", access: "write" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
     expect(ui.canReadCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
@@ -216,7 +249,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "allVisible" });
+    expect(values).toEqual({ availabilityMode: "allVisible", access: "write" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
   });
 
@@ -237,6 +270,7 @@ describe("Calendar configurator URLs", () => {
     expect(values).toEqual({
       calendarId: "shared@example.com",
       availabilityMode: "allVisible",
+      access: "write",
     });
     expect(calendarConfigurator.isReady!({ values })).toBe(true);
     expect(ui.canReadCalendar).toHaveBeenCalledExactlyOnceWith("shared@example.com");

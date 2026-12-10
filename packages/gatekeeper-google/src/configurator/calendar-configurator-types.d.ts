@@ -6,6 +6,8 @@ export type { CalendarAvailabilityMode } from "../calendar-types";
 export type CalendarConfiguratorValues = {
   calendarId?: string | null;
   availabilityMode?: CalendarAvailabilityMode | null;
+  /** `read` keeps the connection to reading; `write` lets it change events the account can edit. */
+  access?: "read" | "write" | null;
 }
 
 export interface CalendarConfiguratorRpc {
