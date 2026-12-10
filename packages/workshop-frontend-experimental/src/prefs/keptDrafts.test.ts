@@ -108,17 +108,22 @@ describe('kept drafts', () => {
     expect([...store.keys()]).toEqual(['workshop-app:theme'])
   })
 
-  it('forgets every draft as signing out begins, and again as the page goes', () => {
+  it('forgets every draft as signing out begins, and as the page goes, those it has kept since', () => {
     const page = new EventTarget()
     vi.stubGlobal('window', page)
     writeKeptDraft('ada/new', ['hello'])
+    // Another tab's, kept before the sign-out: every draft on the device goes with it.
+    localStorage.setItem('workshop-app:draft:ada/chat/w/1', JSON.stringify({ at: 1, by: 'another-tab', draft: ['theirs'] }))
     endKeptDrafts()
     expect(store.size).toBe(0)
     // As a composer given back a message that did not go keeps it, in the moments before the page goes.
     writeKeptDraft('ada/new', ['hello again'])
     expect(readKeptDraft('ada/new')).toEqual(['hello again'])
+    // The page stayed, and another tab has signed in again and kept a draft of its own since.
+    localStorage.setItem('workshop-app:draft:ada/chat/w/4', JSON.stringify({ at: 9, by: 'another-tab', draft: ['a new session'] }))
     page.dispatchEvent(new Event('pagehide'))
-    expect(store.size).toBe(0)
+    expect(readKeptDraft('ada/new')).toBeUndefined()
+    expect(readKeptDraft('ada/chat/w/4')).toEqual(['a new session'])
   })
 
   it('goes on keeping what is written in a page that stays after all', () => {

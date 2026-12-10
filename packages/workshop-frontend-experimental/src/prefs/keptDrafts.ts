@@ -115,14 +115,20 @@ export const forgetKeptDraftIf = (key: string, revision: number | undefined) => 
 /** Forgets every draft kept on this device, whoever wrote it. */
 export const forgetKeptDrafts = () => storageKeys().forEach(remove)
 
+// Forgets the drafts this page kept itself, and no other's.
+const forgetOwnKeptDrafts = () => {
+  for (const storageKey of storageKeys()) if (kept(storageKey).read()?.by === PAGE) remove(storageKey)
+}
+
 /**
- * Forgets every draft kept on this device, for signing out, and again as the page goes: it is
- * still up for a moment, and a composer on it, as one given back a message that did not go, may
- * keep a draft meanwhile, which would otherwise outlast the sign-out. A page that stays after
- * all, as when the browser asks before leaving and is told to stay, goes on keeping what is
- * written in it, until it does go.
+ * Forgets every draft kept on this device, for signing out, and as the page goes, those it has
+ * kept since: it is still up for a moment, and a composer on it, as one given back a message
+ * that did not go, may keep a draft meanwhile, which would otherwise outlast the sign-out. A page
+ * that stays after all, as when the browser asks before leaving and is told to stay, goes on
+ * keeping what is written in it, until it does go. Only its own go with it: by then another tab
+ * may be signed in again, with drafts of its own.
  */
 export const endKeptDrafts = () => {
   forgetKeptDrafts()
-  if (typeof window !== 'undefined') window.addEventListener('pagehide', forgetKeptDrafts)
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', forgetOwnKeptDrafts)
 }
