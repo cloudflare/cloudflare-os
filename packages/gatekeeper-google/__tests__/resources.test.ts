@@ -4,6 +4,7 @@ import {
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
+  GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   GROUP_MAIL_GRANT, IDENTITY_SCOPES,
   LEGACY_GRANTED_RESOURCE_URL_PATTERNS, OFFICE_IMPORT_GRANT, RESOURCE_BY_KIND, RESOURCE_SCOPES,
   SCOPE_DERIVED_RESOURCE_URL_PATTERNS, SHARED_DRIVES_GRANT, SUPPORTED_RESOURCES, creatableKind,
@@ -46,6 +47,8 @@ describe("resource declarations", () => {
       "https://chat.google.com/:kind(room|dm)/:spaceId",
       "https://chat.google.com/:kind(room|dm)/:spaceId/:threadId{/:messageId}?",
       "https://bigquery.googleapis.com/:projectId/*",
+      "https://tasks.google.com/#list/:listId",
+      "https://tasks.google.com/#",
     ]);
   });
 
@@ -381,7 +384,7 @@ describe("resourcesCoveredByScopes", () => {
   });
 
   it("ignores unrelated scopes", () => {
-    expect(resourcesCoveredByScopes(allPatterns, ["https://www.googleapis.com/auth/tasks"]))
+    expect(resourcesCoveredByScopes(allPatterns, ["https://www.googleapis.com/auth/youtube.readonly"]))
       .toEqual([]);
   });
 
@@ -1305,5 +1308,60 @@ describe("stable resource grant identity", () => {
       resourceTypeIds: [], resourceUrlPatterns: [GOOGLE_SHEETS_RESOURCE.urlPattern],
     })).toEqual([]);
     expect(recordedResourceUrlPatterns({ resourceTypeIds: ["removed-type"] })).toEqual([]);
+  });
+});
+
+describe("Google Tasks resources", () => {
+  it("keeps tasks-account and task-list URLPatterns strictly disjoint and matches canonical URLs", () => {
+    const accountPattern = new URLPattern(GOOGLE_TASKS_RESOURCE.urlPattern);
+    const listPattern = new URLPattern(GOOGLE_TASK_LIST_RESOURCE.urlPattern);
+
+    expect(accountPattern.test("https://tasks.google.com/#")).toBe(true);
+    expect(accountPattern.test("https://tasks.google.com/")).toBe(true);
+    expect(accountPattern.test("https://tasks.google.com/#list/abc123")).toBe(false);
+
+    expect(listPattern.test("https://tasks.google.com/#list/abc123")).toBe(true);
+    expect(listPattern.test("https://tasks.google.com/#")).toBe(false);
+    expect(listPattern.test("https://tasks.google.com/")).toBe(false);
+    expect(listPattern.test("https://tasks.google.com/#list/")).toBe(false);
+
+    expect(GOOGLE_TASK_LIST_RESOURCE.groupedWith).toBe(GOOGLE_TASKS_RESOURCE.id);
+    expect(SUPPORTED_RESOURCES.indexOf(GOOGLE_TASK_LIST_RESOURCE))
+      .toBeLessThan(SUPPORTED_RESOURCES.indexOf(GOOGLE_TASKS_RESOURCE));
+  });
+
+  it("parses account and single-list Google Tasks URLs and rejects invalid forms", () => {
+    expect(parseResourceUrl("https://tasks.google.com/#")).toEqual({ kind: "tasksAccount" });
+    expect(parseResourceUrl("https://tasks.google.com/")).toEqual({ kind: "tasksAccount" });
+    expect(parseResourceUrl("https://tasks.google.com/#list/MTIzNDU6MDow"))
+      .toEqual({ kind: "taskList", listId: "MTIzNDU6MDow" });
+    expect(parseResourceUrl("https://tasks.google.com/#list/list%3A1"))
+      .toEqual({ kind: "taskList", listId: "list:1" });
+
+    // Reject @default (must be resolved to concrete ID before binding), encoded slashes, paths, queries
+    for (const bad of [
+      "https://tasks.google.com/#list/@default",
+      "https://tasks.google.com/#list/%40default",
+      "https://tasks.google.com/#list/",
+      "https://tasks.google.com/#list/a%2Fb",
+      "https://tasks.google.com/#list/a/b",
+      "https://tasks.google.com/#list/%E0%A4%A",
+      "https://tasks.google.com/#other",
+      "https://tasks.google.com/lists/abc",
+      "https://tasks.google.com/?foo=bar#",
+    ]) {
+      expect(() => parseResourceUrl(bad), bad).toThrow();
+    }
+  });
+
+  it("maps both Tasks resources to the tasks OAuth scope without polluting legacy grants", () => {
+    expect(resourceUrlPatternsToOAuthScopes([GOOGLE_TASKS_RESOURCE.urlPattern]))
+      .toContain("https://www.googleapis.com/auth/tasks");
+    expect(resourceUrlPatternsToOAuthScopes([GOOGLE_TASK_LIST_RESOURCE.urlPattern]))
+      .toContain("https://www.googleapis.com/auth/tasks");
+    expect(LEGACY_GRANTED_RESOURCE_URL_PATTERNS).not.toContain(GOOGLE_TASKS_RESOURCE.urlPattern);
+    expect(LEGACY_GRANTED_RESOURCE_URL_PATTERNS).not.toContain(GOOGLE_TASK_LIST_RESOURCE.urlPattern);
+    expect(SCOPE_DERIVED_RESOURCE_URL_PATTERNS).not.toContain(GOOGLE_TASKS_RESOURCE.urlPattern);
+    expect(SCOPE_DERIVED_RESOURCE_URL_PATTERNS).not.toContain(GOOGLE_TASK_LIST_RESOURCE.urlPattern);
   });
 });

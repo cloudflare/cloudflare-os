@@ -8,7 +8,7 @@ This package provides Google OAuth integration for Gadgets. It serves two purpos
   which becomes the user's identity.
   The sign-in grant is transient (discarded right after the email is read).
 - **Connections:** when a user connects Google (or signs in and later connects it), the scopes for
-  the selected resources (Gmail, Docs, Sheets, Slides, Drive, Calendar, or BigQuery — see below) are requested
+  the selected resources (Gmail, Docs, Sheets, Slides, Drive, Calendar, Chat, Tasks, or BigQuery - see below) are requested
   so gadgets can access those APIs on the user's behalf.
 
 A single Google OAuth client is used for both. Set it up as follows.
@@ -29,7 +29,7 @@ If you're running this project locally and want to use Google API integrations, 
 
 ### Step 2: Enable Required APIs
 
-You'll need to enable the Google APIs that you want to use. Currently supported: Gmail, Google Docs, Google Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, and BigQuery.
+You'll need to enable the Google APIs that you want to use. Currently supported: Gmail, Google Docs, Google Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, Google Tasks, and BigQuery.
 
 1. In the left sidebar, go to **APIs & Services** > **Library** (or [click here](https://console.cloud.google.com/apis/library))
 2. Search for "Gmail API"
@@ -56,6 +56,7 @@ You'll need to enable the Google APIs that you want to use. Currently supported:
 23. To offer **Google Group** connections (mail addressed to a group, shareable with its members), enable **Cloud Identity API**. Without it, that card reports the API is off, and everything else works.
 24. For Chat, enable **Google Chat API**, plus **People API** so direct messages and group chats can be named when Chat omits a participant's name, and so a whole-account Chat connection can search the organization's directory and confirm that everyone in a conversation it starts belongs to the organization.
 25. On the Google Chat API's **Configuration** tab, set an app name, avatar URL, and description, turn off **Interactive features**, and click **Save**. Reads work without this, but Google refuses every Chat send, edit, and reaction until a Chat app is configured.
+26. For Google Tasks, search for "Google Tasks API" and click **Enable**.
 
 The Google Drive API powers the Drive resource picker, which also chooses Docs, Sheets and Slides files, Drive discovery, and Drive scope checks. Native document, spreadsheet, or presentation content opened from a Drive binding is read through the Google Docs, Google Sheets, or Google Slides API. Direct Google Doc reads and edits still go through the Docs API, direct spreadsheet reads and edits go through the Sheets API, and direct presentation reads and edits go through the Slides API.
 
@@ -99,6 +100,7 @@ Across all resource types, the gatekeeper can request:
 - `calendar.events.freebusy` to check availability, which `calendar.events` does not cover. Adding it retracted every existing Calendar grant that lacks a whole-calendar scope: owners re-consent the next time they connect a calendar, and an existing binding checks availability only after its account reconnects or grants Calendar again.
 - `chat.spaces.readonly`, `chat.messages`, and `chat.memberships.readonly` for every Chat resource. A whole-account Chat connection adds `chat.users.readstate.readonly` for its unread-only search, and `chat.spaces.create` and `directory.readonly` to start direct messages and group chats with people in the connected account's Workspace directory. Starting a conversation is its own approval kind, separate from sending in an existing one, and people outside the organization can't be added to a new conversation.
 - `bigquery` for BigQuery dry-runs and queries. This is intentionally broader than `bigquery.readonly` because dry-runs use `jobs.insert`; the gatekeeper enforces read-only SQL and resource scope checks before running queries. Query jobs run in the connected project, which must grant the account `bigquery.jobs.create`; a dataset shared from a project that doesn't (a dataset-level grant never does) is connected with `?queryProject=<own-project>` on its resource URL, which runs and bills the jobs there while the data scope stays on the shared dataset. The configurator asks for that project only when BigQuery neither lists the data's project for the account nor accepts a dry-run job from it there, since its project list can omit a project the account may run jobs in.
+- `tasks` to read and manage Google Tasks lists and tasks (whole-account or a single selected task list). Creating lists, renaming lists, creating, editing, completing, reopening, and moving personal tasks, and clearing completed tasks can be auto-approved; clearing existing notes, editing or moving tasks assigned from Google Docs or Google Chat Spaces, and deleting tasks or lists always wait for explicit approval in a chat. Code the workspace owner runs outside any chat (a gadget, for example) normally applies its changes as it makes them, these included, with no approval prompt.
 
 ### Step 4: Test Users
 
@@ -154,7 +156,7 @@ User — see Step 4.)
 2. Create or open a gadget.
 3. Navigate to the **Connections** tab.
 4. Click **+ New Connection**.
-5. Choose a Google resource type: Gmail, Google Doc, Google Spreadsheet, Google Slides Presentation, Google Drive, Google Calendar, or BigQuery.
+5. Choose a Google resource type: Gmail, Google Doc, Google Spreadsheet, Google Slides Presentation, Google Drive, Google Calendar, Google Chat, Google Tasks, or BigQuery.
 6. If prompted, connect a Google account.
 7. You should be redirected to Google's consent screen in a new tab.
 8. The consent screen acts extra-scary since this is an "unverified" test app.
@@ -2149,10 +2151,11 @@ Every request made through `fetchWithAuthRetry()` (`src/auth-retry.ts`), which i
 | `google-people` | `people.googleapis.com` |
 | `google-bigquery` | `bigquery.googleapis.com` |
 | `google-events` | `workspaceevents.googleapis.com` |
+| `google-tasks` | `tasks.googleapis.com` |
 | `google-oauth` | `oauth2.googleapis.com` and `www.googleapis.com/oauth2` |
 | `google-other` | any other URL |
 
-Google's requests are counted by HTTP method, so the operation is `GET`, `POST`, `PATCH`, `PUT` or `DELETE`, except where a helper already names the request and passes the name on. Today only Google Chat's does, so a request to the Chat API made through it is `spaces.list`, `spaces.search`, `spaces.get`, `spaces.findDirectMessage`, `spaces.findGroupChats`, `spaces.setup`, `messages.list`, `messages.search`, `messages.get`, `messages.create`, `messages.patch`, `messages.delete`, `members.list`, `members.get`, `reactions.list`, `reactions.create`, `reactions.delete` or `media.upload`. Every other request goes by its method: Gmail's, Drive's, Calendar's, BigQuery's, People's and Workspace Events', a Chat attachment's download, and those of Docs, Sheets and Slides, whose helpers name a request in words for an error message and not in one word. An attempt that was answered carries its status: below 400 it is `success`, a 429 is `refused` with reason `rate`, and any other status is `error` with reason `http`, a 401 or 403 that is then replayed with another token included. An attempt that threw is `error`, with reason `timeout` when its own time limit ran out or the caller's timed wait for an answer did, and with reason `network` otherwise. Each carries its milliseconds, from just before the request to its answer or failure; no body is read for it.
+Google's requests are counted by HTTP method, so the operation is `GET`, `POST`, `PATCH`, `PUT` or `DELETE`, except where a helper already names the request and passes the name on. Today Google Chat's and Google Tasks' do. A request to the Chat API made through its helper is `spaces.list`, `spaces.search`, `spaces.get`, `spaces.findDirectMessage`, `spaces.findGroupChats`, `spaces.setup`, `messages.list`, `messages.search`, `messages.get`, `messages.create`, `messages.patch`, `messages.delete`, `members.list`, `members.get`, `reactions.list`, `reactions.create`, `reactions.delete` or `media.upload`; one to the Tasks API is `tasklists.list`, `tasklists.get`, `tasklists.insert`, `tasklists.patch`, `tasklists.delete`, `tasks.list`, `tasks.get`, `tasks.insert`, `tasks.patch`, `tasks.move`, `tasks.delete` or `tasks.clear`. Every other request goes by its method: Gmail's, Drive's, Calendar's, BigQuery's, People's and Workspace Events', a Chat attachment's download, and those of Docs, Sheets and Slides, whose helpers name a request in words for an error message and not in one word. An attempt that was answered carries its status: below 400 it is `success`, a 429 is `refused` with reason `rate`, and any other status is `error` with reason `http`, a 401 or 403 that is then replayed with another token included. An attempt that threw is `error`, with reason `timeout` when its own time limit ran out or the caller's timed wait for an answer did, and with reason `network` otherwise. Each carries its milliseconds, from just before the request to its answer or failure; no body is read for it.
 
 Some calls are not counted. A request that does not go through `fetchWithAuthRetry()` is not: the OAuth code exchange, the token refresh, the token revocation and the verified-email read at sign-in (all in `src/google-api.ts`), and the download of a Slides thumbnail's image. A Google request its caller gave up before an answer is not, unless what gave it up was the caller's own timeout, and then only an attempt that had been sent: one that would have begun after the timeout, following a retry's pause or a token's minting, is never sent and never counted. Of a PDF's calls, a model request that was given up, or broken off by its own image, before the service answered is not counted, since the service did not fail it; nor is an `open` or `reopen` that was ended from here, by the file's read failing or its page being given up; nor a conversion that the download's own failure ended before it answered. And the conversion of a PDF that is returned as its own text alone is written when that text is read to its end, fails or is cancelled: such a text has no idle minute, so one that is left unread writes nothing.
 

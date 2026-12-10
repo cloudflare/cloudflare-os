@@ -12,6 +12,7 @@ import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
   GMAIL_TYPES_MODULE_PREFIX, SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX,
   SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
+  TASK_LIST_TYPES_MODULE_PREFIX, TASKS_TYPES_MODULE_PREFIX,
 } from "../src/type-bundle";
 import { buildTab } from "./doc-fixture";
 
@@ -293,6 +294,17 @@ function slidesBundle(): string {
   ].join("\n");
 }
 
+function taskListBundle(): string {
+  return source("task-list-types.txt");
+}
+
+function tasksBundle(): string {
+  return [
+    source("task-list-types.txt"),
+    stripTypeModulePrefix(source("tasks-types.txt"), TASKS_TYPES_MODULE_PREFIX),
+  ].join("\n");
+}
+
 /** The vendor's flat declaration bundle, composed as `GatekeeperVendor.getTypeScriptTypes()` does. */
 function vendorBundle(): string {
   return [
@@ -301,6 +313,7 @@ function vendorBundle(): string {
     stripTypeModulePrefix(source("drive-read-types.txt"), DRIVE_READ_TYPES_MODULE_PREFIX),
     stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX),
     source("chat-types.txt"),
+    stripTypeModulePrefix(tasksBundle(), TASK_LIST_TYPES_MODULE_PREFIX),
   ].join("\n");
 }
 
@@ -347,6 +360,15 @@ message.addAttachment(file);
 
   it("compiles the exact Google Sheets agent declaration bundle without module dependencies", () => {
     expect(compileAgentTypes(sheetsBundle())).toEqual([]);
+  });
+
+  it("compiles the exact Google Tasks and Google Task List agent declaration bundles", () => {
+    expect(
+      compileAgentTypes(taskListBundle()).filter(message => !message.includes("'cloudflare:workers'")),
+    ).toEqual([]);
+    expect(
+      compileAgentTypes(tasksBundle()).filter(message => !message.includes("'cloudflare:workers'")),
+    ).toEqual([]);
   });
 
   it.each([

@@ -2,11 +2,14 @@ import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cl
 import { GmailForwardSnapshotStore } from "../../src/gmail-state";
 import { GmailGatekeeperImpl, type GmailGatekeeperImplProps } from "../../src/gmail";
 import { GoogleChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
+import { GoogleTasksGatekeeperImpl, type GoogleTasksGatekeeperImplProps } from "../../src/tasks";
+import type { GoogleTaskList } from "../../src/task-list-types";
+import type { GoogleTasksSession } from "../../src/tasks-types";
 import {
-  BigQueryGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
-  GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl, GoogleVerifier, UserAccount as GoogleUserAccount,
-  type BigQueryGatekeeperImplProps, type GoogleCalendarGatekeeperImplProps,
-  type GoogleDriveGatekeeperImplProps, type HookDriverRef,
+  BigQueryGatekeeperImpl, GatekeeperUserImpl, GoogleCalendarGatekeeperImpl, GoogleDocGatekeeperImpl,
+  GoogleDriveGatekeeperImpl, GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl, GoogleVerifier,
+  UserAccount as GoogleUserAccount, type BigQueryGatekeeperImplProps,
+  type GoogleCalendarGatekeeperImplProps, type GoogleDriveGatekeeperImplProps, type HookDriverRef,
 } from "../../src/google";
 import type { GoogleDocGatekeeperImplProps } from "../../src/docs";
 import type { BigQuerySession } from "../../src/bigquery-types";
@@ -17,7 +20,7 @@ import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
 import type { GoogleSlidesGatekeeperImplProps } from "../../src/slides";
 import type { GooglePresentationSession } from "../../src/slides-types";
 import type {
-  ActionKind, BranchView, HookController, ResourceDescription,
+  ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache, HookController, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {TestGitCache} from "../test-git-cache";
 import type {
@@ -42,9 +45,9 @@ export { GmailHookController } from "../../src/gmail-hooks";
 // The PDF renderer's entrypoint, which the pool binds as a deployment binds the renderer Worker.
 export { PdfRenderer } from "@gadgets/pdf-renderer";
 export {
-  BigQueryGatekeeperImpl, GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleChatGatekeeperImpl,
-  GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl, GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl,
-  GoogleVerifier,
+  BigQueryGatekeeperImpl, GatekeeperUserImpl, GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl,
+  GoogleChatGatekeeperImpl, GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
+  GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl, GoogleTasksGatekeeperImpl, GoogleVerifier,
 };
 
 /** A Google Drive, Docs, Sheets or Slides binding: which gatekeeper, and its props. */
@@ -155,6 +158,7 @@ class TestApprovalQueue extends RpcTarget {
   #observations: unknown[] = [];
   #rejection?: string;
   #pausedTitle?: string;
+  #pausedSkipCount = 0;
   #paused?: Promise<void>;
   #markPaused?: () => void;
   #release?: Promise<void>;
@@ -193,13 +197,17 @@ class TestApprovalQueue extends RpcTarget {
     }
     if (this.#pausedTitle && typeof description === "object" && description !== null &&
         "title" in description && description.title === this.#pausedTitle) {
-      this.#pausedTitle = undefined;
-      this.#markPaused?.();
-      await this.#release;
-      this.#paused = undefined;
-      this.#markPaused = undefined;
-      this.#release = undefined;
-      this.#releasePaused = undefined;
+      if (this.#pausedSkipCount > 0) {
+        this.#pausedSkipCount--;
+      } else {
+        this.#pausedTitle = undefined;
+        this.#markPaused?.();
+        await this.#release;
+        this.#paused = undefined;
+        this.#markPaused = undefined;
+        this.#release = undefined;
+        this.#releasePaused = undefined;
+      }
     }
   }
 
@@ -235,9 +243,10 @@ class TestApprovalQueue extends RpcTarget {
     this.#activeObservers.add(id);
   }
 
-  pauseObservation(title: string): void {
+  pauseObservation(title: string, skipCount = 0): void {
     if (this.#paused) throw new Error("A test observation is already paused.");
     this.#pausedTitle = title;
+    this.#pausedSkipCount = skipCount;
     this.#paused = new Promise(resolve => { this.#markPaused = resolve; });
     this.#release = new Promise(resolve => { this.#releasePaused = resolve; });
   }
@@ -600,10 +609,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return queue.read();
   }
 
-  pauseObservation(queueId: string, title: string): void {
+  pauseObservation(queueId: string, title: string, skipCount?: number): void {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.pauseObservation(title);
+    queue.pauseObservation(title, skipCount);
   }
 
   waitForPausedObservation(queueId: string): Promise<void> {
@@ -798,6 +807,146 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     queue.failNextObservation(title);
   }
 
+
+  // ── Google Tasks ────────────────────────────────────────────────────
+
+  #tasks(facetName: string, id: string, props: GoogleTasksGatekeeperImplProps) {
+    const exports = this.ctx.exports as unknown as {
+      GoogleTasksGatekeeperImpl(options: { props: GoogleTasksGatekeeperImplProps }):
+        DurableObjectClass<GoogleTasksGatekeeperImpl>;
+    };
+    return this.ctx.facets.get<GoogleTasksGatekeeperImpl>(facetName, () => ({
+      id, class: exports.GoogleTasksGatekeeperImpl({ props }),
+    }));
+  }
+
+  async tasksStartSession(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    queueId: string, rejection?: string,
+  ): Promise<void> {
+    this.#queues.set(queueId, new TestApprovalQueue(rejection));
+    this.#tasks(facetName, id, props);
+  }
+
+  async openTasksAccountSession(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, queueId: string,
+  ): Promise<GoogleTasksSession> {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    using queueStub = new RpcStub(queue);
+    return await this.#tasks(facetName, id, props).startSession(queueStub) as GoogleTasksSession;
+  }
+
+  async openTaskListSession(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, queueId: string,
+  ): Promise<GoogleTaskList> {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    using queueStub = new RpcStub(queue);
+    return await this.#tasks(facetName, id, props).startSession(queueStub) as GoogleTaskList;
+  }
+
+  #mintedTasks = new Map<string, { id: string; class: DurableObjectClass<GoogleTasksGatekeeperImpl> }>();
+
+  async tasksMintBinding(
+    facetName: string, id: string, userObjectId: string, url: string, queueId: string,
+  ): Promise<void> {
+    this.#queues.set(queueId, new TestApprovalQueue());
+    const user = this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId } });
+    const { class: gkClass } = await user.getGatekeeperClassFor(url);
+    this.#mintedTasks.set(facetName, {
+      id,
+      class: gkClass as DurableObjectClass<GoogleTasksGatekeeperImpl>,
+    });
+  }
+
+  async openMintedTaskListSession(
+    facetName: string, queueId: string,
+  ): Promise<GoogleTaskList> {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    const minted = this.#mintedTasks.get(facetName);
+    if (!minted) throw new Error(`Minted facet ${facetName} not initialized`);
+    using queueStub = new RpcStub(queue);
+    const facet = this.ctx.facets.get<GoogleTasksGatekeeperImpl>(facetName, () => minted);
+    return await facet.startSession(queueStub) as GoogleTaskList;
+  }
+
+  async tasksDescribe(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+  ): Promise<ResourceDescription> {
+    return this.#tasks(facetName, id, props).describe();
+  }
+
+  async tasksGetTypes(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+  ): Promise<string> {
+    return this.#tasks(facetName, id, props).getTypeScriptTypes();
+  }
+
+  async tasksGetAutoApprovableActions(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+  ): Promise<ActionKind[]> {
+    return this.#tasks(facetName, id, props).getAutoApprovableActions();
+  }
+
+  /**
+   * Applies one action through `applyActions()`, throwing the failure it reports. Callers name
+   * actions in the order the Workshop would list them; the list itself is theirs to keep honest.
+   */
+  async tasksApplyAction(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, actionId: number,
+  ): Promise<void> {
+    const cache = new RpcStub(new TestGitCache());
+    try {
+      const { failed } = await this.#tasks(facetName, id, props).applyActions({ branch: null }, [actionId], cache);
+      if (failed !== undefined) throw new Error(failed.message);
+    } finally {
+      cache[Symbol.dispose]();
+    }
+  }
+
+  /** The facet's `startSession()` with a queue and view of the caller's, for the branch harness. */
+  async tasksStartBranchSession(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    queue: RpcStub<ApprovalQueue>, branch: BranchView,
+  ): Promise<GoogleTasksSession> {
+    // The stub's parameter type is the queue's unwrapped shape, which a generic method keeps a
+    // stub from matching; the value is the stub the Workshop would pass.
+    return await this.#tasks(facetName, id, props).startSession(queue as never, branch) as GoogleTasksSession;
+  }
+
+  /** The facet's `applyActions()`, for the branch harness. */
+  async tasksApplyActions(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    branch: BranchView, actions: number[], cache: RpcStub<GitCache>,
+  ): Promise<ApplyActionsResult> {
+    return this.#tasks(facetName, id, props).applyActions(branch, actions, cache);
+  }
+
+  async tasksRejectAction(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, actionId: number,
+  ): Promise<void> {
+    await this.#tasks(facetName, id, props).rejectAction(actionId);
+  }
+
+  async tasksVerifyObserverAccess(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
+  ): Promise<{ allowedObserverIds: string[] }> {
+    return this.#tasks(facetName, id, props).verifyObserverAccess(
+      observers.map(({ id: observerId, userObjectId }) => ({
+        id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }),
+      })),
+      subresources,
+    );
+  }
+
+  async tasksGetHistoricalSubresources(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+  ): Promise<string[]> {
+    return this.#tasks(facetName, id, props).getHistoricalSubresources();
+  }
   // ── Google Calendar ─────────────────────────────────────────────────
 
   #calendar(facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps) {
