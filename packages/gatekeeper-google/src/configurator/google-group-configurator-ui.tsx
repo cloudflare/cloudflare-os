@@ -1,5 +1,5 @@
 import {
-  Autocomplete, CheckboxList, Field, Fragment, h, Notice, RadioCards, Section,
+  Autocomplete, Field, Fragment, h, Notice, RadioCards, Section,
   type ConfiguratorUIRenderContext, type ConfiguratorUISpec,
 } from "@gadgets/configurator-ui";
 import type {
@@ -18,8 +18,6 @@ const GROUP_ADDRESS = /^[a-z0-9._%+'-]{1,64}@[a-z0-9.-]{1,253}$/;
 const GMAIL_GRANT = "https://groups.google.com/mail";
 const ACCESS_POLL_MS = 1500;
 const ACCESS_WAIT_MS = 3 * 60_000;
-/** The one option of the Include list. */
-const MAIL_OPTION = { value: "mail", title: "Mail", subtitle: "Mail sent to the group, read from your Gmail inbox" };
 
 // Module state, as the runtime keeps none for a module.
 
@@ -227,12 +225,20 @@ export default {
           onChange={chosen => setValues({ group: chosen })}
         />
       </Field>
-      <Field label="Include" description="The group's members see the same, once you share a gadget with them.">
-        <CheckboxList
-          name="mail"
-          value={withMail(values) ? MAIL_OPTION.value : null}
-          loadOptions={() => Promise.resolve([MAIL_OPTION])}
-          onChange={next => setValues({ mail: next === MAIL_OPTION.value ? null : "off" })}
+      <Field label="What to include" description="The group's members see the same, once you share a gadget with them.">
+        <RadioCards
+          value={withMail(values) ? "mail" : "off"}
+          options={[
+            {
+              value: "mail", title: "Details, members and mail",
+              description: "Also reads the mail sent to the group, from your Gmail inbox.",
+            },
+            {
+              value: "off", title: "Details and members only",
+              description: "Leaves the group's mail out, so no Gmail access is needed.",
+            },
+          ]}
+          onChange={next => setValues({ mail: next === "off" ? "off" : null })}
         />
       </Field>
       {withMail(values) && <Field label="Who emails this group?">

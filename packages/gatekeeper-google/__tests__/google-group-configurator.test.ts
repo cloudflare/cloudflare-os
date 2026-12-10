@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@gadgets/configurator-ui", () => ({
   h: (component: unknown, props: unknown, ...children: unknown[]) => ({ component, props, children }),
-  Fragment: "Fragment", Autocomplete: "Autocomplete", CheckboxList: "CheckboxList", Field: "Field",
+  Fragment: "Fragment", Autocomplete: "Autocomplete", Field: "Field",
   Notice: "Notice", RadioCards: "RadioCards", Section: "Section",
 }));
 

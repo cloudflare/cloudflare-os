@@ -15,7 +15,6 @@ vi.mock("@gadgets/configurator-ui", () => ({
   }),
   Autocomplete: "Autocomplete",
   Button: "Button",
-  CheckboxList: "CheckboxList",
   Field: "Field",
   Fragment: "Fragment",
   Notice: "Notice",
