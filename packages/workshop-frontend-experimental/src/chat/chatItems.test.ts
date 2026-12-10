@@ -508,6 +508,14 @@ describe('toChatFeed', () => {
       expect(only(feed(error('Out of credits', { code: 'usage_limit' })), 'error')).toMatchObject([{ usageLimit: true, recovery: 'continue' }])
     })
 
+    it('offers no Retry for a turn refused because the workspace is full, only the way on elsewhere, on the last', () => {
+      const full = error('This workspace’s storage is full (9.6 of 10 GB used), so the agent can’t run.', { code: 'storage_full' })
+      const messages = history([user('go'), full, user('again'), full])
+      expect(only(toChatFeed(messages), 'error').map(({ recovery }) => recovery)).toEqual([undefined, 'elsewhere'])
+      expect(only(toChatFeed(messages, { agentActive: true }), 'error').map(({ recovery }) => recovery)).toEqual([undefined, undefined])
+      expect(only(toChatFeed(messages), 'error')[1]).toMatchObject({ usageLimit: false, text: expect.stringContaining('9.6 of 10 GB used') })
+    })
+
     it('says the credits ran out only while the chat ends there and the agent is not at work', () => {
       const ranOut = [user('go'), error('Out of credits', { code: 'usage_limit' })]
       expect(outOfCreditsAt(feed(...ranOut).items)).toBe(only(feed(...ranOut), 'error')[0].key)

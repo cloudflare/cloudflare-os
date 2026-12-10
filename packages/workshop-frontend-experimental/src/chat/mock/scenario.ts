@@ -322,6 +322,11 @@ export type Scenario = {
   /** The workspace has read restricted data, so every approval asks for a full read. */
   restricted?: boolean
   /**
+   * How much the workspace says it stores (`WorkspaceMetadata.storageBytes`), which a real one
+   * says only once it is filling up: what the chat and the workspace's page warn of.
+   */
+  storageBytes?: number
+  /**
    * The bytes of files sent in the chat that are fetched when opened, rather than sent inline, by
    * id; or how to make them, for a file that takes a moment to build, such as an Office package.
    */

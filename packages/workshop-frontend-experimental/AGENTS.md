@@ -395,6 +395,22 @@ the usage as it opens and each time the window is come back to (`useUsage`), as 
 taken in another window. It does not run the turn again: the next message does. The
 `out-of-credits` scenario plays every step, its connection made at once.
 
+A workspace says how much it stores only once it is filling up (`WorkspaceMetadata.storageBytes`),
+and only to whoever has it open, so that comes with what the open workspace says of itself
+(`LiveWorkspace`), laid over its row in the list. What to say of it is
+`workspaces/workspaceStorage.ts`' (plain and tested): how full it is and what it refuses from
+there (`storageNotice`), on one line over a chat's composer and under the title of the
+workspace's page (`WorkspaceStorageNotice`, drawn by `StorageNotice`): a meter, what it has come
+to and how much is used, opening to what no longer works there and the way on, which is another
+workspace, as nothing frees storage yet. A file there is no room for is not uploaded only to be
+refused: `ChatPane` asks `storageRefusal` first, which keeps the workspace's own rule (a new file
+over 1 MiB that would take it past `WORKSPACE_FILE_QUOTA_BYTES`), and says so over the composer,
+the draft staying; one the workspace refuses all the same fails in the workspace's words. A turn
+refused because the workspace is full (an error with the code `storage_full`) is never offered
+Retry, which could only be refused again: the last one says the way on under it
+(`ErrorItem.recovery` `elsewhere`, `ErrorMessage`'s `storageFull`). The `storage-full` scenario
+plays it.
+
 What can be done with a message (how it came about, copy, details) shows beside it while it is pointed at, or
 reached by keyboard. A touch screen has nothing to point with, so there a tap on the message shows
 it, until the message or anything else is tapped again; a tap that is for something in the

@@ -180,6 +180,7 @@ export class MockOverseer {
   #title: string
   #owner: Scenario['owner']
   #restricted: boolean
+  #storageBytes: number | undefined
   #templateUpdate: boolean
   #agents: NonNullable<Scenario['agents']>
   #handles = new Set<Handle>()
@@ -204,6 +205,7 @@ export class MockOverseer {
     this.#title = scenario.title
     this.#owner = scenario.owner
     this.#restricted = scenario.restricted === true
+    this.#storageBytes = scenario.storageBytes
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
@@ -542,7 +544,7 @@ export class MockOverseer {
 
   /** The workspace as its page reads it: the viewer's own, unless the scenario names its owner. */
   async getMetadata(): Promise<WorkspaceMetadata> {
-    return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted }
+    return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted, storageBytes: this.#storageBytes }
   }
 
   /** Everyone with access but the owner: whoever else is there, each let in by the owner to edit. */

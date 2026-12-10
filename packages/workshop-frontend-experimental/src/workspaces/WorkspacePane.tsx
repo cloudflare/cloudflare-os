@@ -31,6 +31,7 @@ import { WorkspaceLibraryList } from './WorkspaceLibraryList'
 import { WorkspaceMemberList } from './WorkspaceMemberList'
 import { WorkspaceOptionsTab } from './WorkspaceOptionsTab'
 import { WorkspaceStandingApprovals } from './WorkspaceStandingApprovals'
+import { WorkspaceStorageNotice } from './WorkspaceStorageNotice'
 import { useRemoveWorkspace, useRenameWorkspace, useWorkspaces } from './WorkspacesContext'
 import { setWorkspaceLook, useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
@@ -238,6 +239,8 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               : <span className="px-2.5 py-1">{title || 'Workspace'}</span>}
           </h1>
           {headingProblem && <p role="alert" className="text-base text-kumo-subtle">{headingProblem}</p>}
+          {/* How full it is, once it is filling up. */}
+          <WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mt-1 max-w-full" />
         </div>
         <Tabs value={tab} onValueChange={onTabChange} tabs={tabs} aria-label="Workspace" className="gap-6">
           <Tabs.Panel value="chats" className="flex flex-col gap-8">

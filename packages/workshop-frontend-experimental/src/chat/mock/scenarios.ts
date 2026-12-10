@@ -555,6 +555,24 @@ const outOfCredits: Scenario = {
   script: when('onSend', turn({ message: error('You’ve used all of today’s free requests.', { code: 'usage_limit' }), delay: 600 })),
 }
 
+const storageFull: Scenario = {
+  id: 'storage-full',
+  title: 'Design archive',
+  description:
+    'A workspace whose storage is full. Over the composer is how full it is, which opens to what no longer ' +
+    'works there. Send a message: the turn is refused, with no Retry, and what to do instead under it. Send ' +
+    'one with a file over 1 MB: it is not uploaded, and why is said over the composer.',
+  storageBytes: 9_640_000_000,
+  history: history([
+    user('How many of the scans in the archive are duplicates?'),
+    agent({ text: 'Of the 4,812 scans, 1,306 are exact duplicates of another. They take up 2.1 GB between them.' }),
+  ]),
+  script: when('onSend', turn({
+    message: error('This workspace’s storage is full (9.6 of 10 GB used), so the agent can’t run.', { code: 'storage_full' }),
+    delay: 600,
+  })),
+}
+
 const sendRefused: Scenario = {
   id: 'send-refused',
   title: 'Incident summary',
@@ -786,6 +804,7 @@ export const SCENARIOS: Scenario[] = [
   worktree,
   errors,
   outOfCredits,
+  storageFull,
   sendRefused,
   workspaceRestart,
   connectionLost,

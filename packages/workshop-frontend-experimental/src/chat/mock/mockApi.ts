@@ -21,6 +21,8 @@ export const createMockApi = (scenario: Scenario): { session: ApiSession; public
     created: new Date(0),
     lastActive: new Date(),
     containsRestrictedData: scenario.restricted,
+    // A real listing does not keep it: the open workspace says it (`useLiveWorkspace`), which nothing here stands in for.
+    storageBytes: scenario.storageBytes,
     owner: scenario.owner,
   }
   // Removed from the viewer's list, as one shared with them can be; they keep their access.

@@ -170,6 +170,12 @@ describe('scenarios', () => {
     expect(of(rows(), 'error').map(({ recovery }) => recovery)).toEqual([undefined, undefined, 'continue'])
   })
 
+  it('storage-full: the turn the full workspace refuses ends on an error with no Retry, only the way on elsewhere', async () => {
+    const { rows } = await watch(scenario('storage-full'), () => [])
+
+    expect(of(rows(), 'error')).toMatchObject([{ text: expect.stringContaining('9.6 of 10 GB used'), recovery: 'elsewhere' }])
+  })
+
   it('send-refused: a refused message says so and did not go; sent again, it goes and is answered', async () => {
     const { session, overseer, ready, rows } = await open(scenario('send-refused'))
     const before = rows().length

@@ -178,8 +178,13 @@ export type ErrorItem = Row & {
   kind: 'error'
   text: string
   usageLimit: boolean
-  /** What the user can do about it. Only the chat's last error, with no agent running, has one. */
-  recovery?: 'retry' | 'continue'
+  /**
+   * What the user can do about it. Only the chat's last error, with no agent running, has one: run
+   * the turn again, get more credits and carry on, or, for a turn refused because the workspace's
+   * storage is full (`WORKSPACE_TURN_QUOTA_BYTES`), which running it again cannot change, carry on
+   * in another workspace.
+   */
+  recovery?: 'retry' | 'continue' | 'elsewhere'
 }
 
 /**
@@ -814,7 +819,9 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (message.code === 'stopped' || message.message === STOPPED_ERROR) break
         carryOn()
         const usageLimit = message.code === 'usage_limit'
-        const recovery = index === messages.length - 1 && !context.agentActive ? (usageLimit ? 'continue' : 'retry') : undefined
+        // Nothing frees a workspace's storage, so a turn it refused for being full would be refused again.
+        const way = usageLimit ? 'continue' : message.code === 'storage_full' ? 'elsewhere' : 'retry'
+        const recovery = index === messages.length - 1 && !context.agentActive ? way : undefined
         items.push(emit<ErrorItem>(`error:${id}`, [message, recovery], () => ({ kind: 'error', id, text: message.message, usageLimit, recovery })))
         break
       }

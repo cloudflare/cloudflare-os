@@ -21,6 +21,8 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
+import { storageRefusal } from '@/workspaces/workspaceStorage'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
@@ -355,6 +357,12 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     }
     setProblem(undefined)
     setNotice(undefined)
+    // A file the workspace has no room for is not uploaded only to be refused.
+    const noRoom = storageRefusal(workspace?.storageBytes, files)
+    if (noRoom) {
+      setProblem(noRoom)
+      return false
+    }
     // A skill is sent as itself, so a format does not go with it.
     const asked = command ? undefined : startsWith
     const named = asked && startWithFormat(asked, text)
@@ -455,7 +463,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   )
 
   return (
-    <ChatLayout header={header} composer={composerElement}>
+    <ChatLayout header={header} composer={<><WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mb-2" />{composerElement}</>}>
       {chat.status === 'ready' && (
         <MessageList
           ref={list}

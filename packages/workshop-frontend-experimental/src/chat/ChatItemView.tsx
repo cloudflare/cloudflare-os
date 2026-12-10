@@ -223,7 +223,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
     case 'error':
       return (
         <ErrorMessage
-          variant={item.usageLimit ? 'usageLimit' : 'error'}
+          variant={item.usageLimit ? 'usageLimit' : item.recovery === 'elsewhere' ? 'storageFull' : 'error'}
           onRetry={item.recovery === 'retry' ? handlers.onRetry : undefined}
           onContinue={item.recovery === 'continue' ? handlers.onContinue : undefined}
         >
