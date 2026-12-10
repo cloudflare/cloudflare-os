@@ -88,6 +88,58 @@ describe("fetchWithAuthRetry", () => {
     expect(tokens).toEqual(["Bearer token-1", "Bearer token-2"]);
   });
 
+  // A token refresh or a resend's pause can take a while, so a caller may need to check what the
+  // request depends on once its token is in hand, just before each attempt goes out.
+  it("asks the caller before each attempt, after its token, and stops when it refuses", async () => {
+    let events: string[] = [];
+    vi.stubGlobal("fetch", async () => {
+      events.push("send");
+      return new Response("{}", {
+        status: events.filter(event => event === "send").length === 1 ? 401 : 429,
+        headers: { "Retry-After": "0" },
+      });
+    });
+    let minted = 0;
+    await expect(fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA/messages",
+      { method: "POST", body: "{}" }, async () => { events.push("token"); return `token-${++minted}`; },
+      { idempotent: true, beforeSend: async afterUncertainAttempt => {
+        events.push(`check ${afterUncertainAttempt ? "after unknown outcome" : "nothing landed"}`);
+        if (events.filter(event => event.startsWith("check")).length === 3) throw new Error("Someone joined.");
+      } })).rejects.toThrow("Someone joined.");
+    // The 401 replay was checked with its fresh token and sent; the retry after the 429 was refused.
+    // Only the 429 left an outcome unknown: a refused token shows nothing landed.
+    expect(events).toEqual([
+      "token", "check nothing landed", "send", "token", "check nothing landed", "send",
+      "check after unknown outcome",
+    ]);
+  });
+
+  // A refusal after a retried 5xx doesn't show that nothing was written; one after a 401 replay does.
+  it("tells its caller when it retries an attempt whose outcome is unknown", async () => {
+    let statuses = [401, 503, 200];
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: statuses.shift() }));
+    let uncertain = 0;
+    let minted = 0;
+    let response = await fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA/messages",
+      { method: "POST", body: "{}" }, async () => `token-${++minted}`,
+      { idempotent: true, onUncertainRetry: () => { uncertain++; } });
+    expect(response.status).toBe(200);
+    expect(uncertain).toBe(1);
+  });
+
+  // A quota that resets every second is not helped by a retry a few milliseconds later.
+  it("waits at least the given delay before retrying a 429 that names no wait", async () => {
+    let sentAt: number[] = [];
+    vi.stubGlobal("fetch", async () => {
+      sentAt.push(Date.now());
+      return new Response("{}", { status: sentAt.length === 1 ? 429 : 200 });
+    });
+    let response = await fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA",
+      {}, async () => "token", { rateLimitDelayMs: 200 });
+    expect(response.status).toBe(200);
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(200);
+  });
+
   // A GET is replayed after a network failure, but an abort is the caller saying to stop.
   it("does not retry a request its caller's own signal aborted", async () => {
     let requests = 0;

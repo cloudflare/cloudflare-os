@@ -64,6 +64,23 @@ export type FetchWithAuthRetryOptions = {
   idempotent?: boolean;
   /** What the request does, a literal, for the metrics. The HTTP method unless given. */
   operation?: string;
+  /**
+   * Runs before each attempt is sent, once its token is in hand, to check what the request depends
+   * on. `afterUncertainAttempt` says whether an earlier attempt had an unknown outcome (see
+   * `onUncertainRetry`): false for the first attempt, and for a replay after a refused token. It
+   * throwing ends the request with its error, sending nothing more.
+   */
+  beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
+  /**
+   * Least wait before retrying a 429 that names no `Retry-After`, for a service whose quotas reset
+   * on a known interval. Omitted means the usual backoff alone.
+   */
+  rateLimitDelayMs?: number;
+  /**
+   * Called before retrying an attempt whose outcome is unknown (a 429, a 5xx, a timeout or a
+   * network failure), so a caller can tell that a later refusal may follow a write that landed.
+   */
+  onUncertainRetry?: () => void;
 };
 
 const BASE_DELAY_MS = 500;
@@ -175,8 +192,14 @@ export async function fetchWithAuthRetry(
   let reloaded = false;
   let token = await untilAborted(getAccessToken(), init.signal);
   let attempt = 0;
+  let uncertain = false;
+  const uncertainRetry = () => {
+    uncertain = true;
+    opts.onUncertainRetry?.();
+  };
 
   while (true) {
+    await opts.beforeSend?.(uncertain);
     // A fresh timeout signal per attempt so a retry gets the full budget, combined with any
     // caller-supplied signal.
     let signals: AbortSignal[] = [];
@@ -211,6 +234,7 @@ export async function fetchWithAuthRetry(
       // Network error or timeout: ambiguous, so retry only when the request is safe to replay,
       // and never once the caller's own signal has aborted it.
       if (replayable && idempotent && attempt < retries - 1 && !init.signal?.aborted) {
+        uncertainRetry();
         await pause(backoffDelayMs(attempt, null), init.signal);
         attempt++;
         continue;
@@ -250,8 +274,13 @@ export async function fetchWithAuthRetry(
     }
 
     if (replayable && canRetry(response.status, idempotent) && attempt < retries - 1) {
-      let delay = backoffDelayMs(attempt, response.headers.get("Retry-After"));
+      let retryAfter = response.headers.get("Retry-After");
+      let delay = backoffDelayMs(attempt, retryAfter);
+      if (response.status === 429 && !retryAfter && opts.rateLimitDelayMs !== undefined) {
+        delay = Math.max(delay, opts.rateLimitDelayMs);
+      }
       discard(response);
+      uncertainRetry();
       await pause(delay, init.signal);
       attempt++;
       continue;
