@@ -442,7 +442,9 @@ A composer that went while its message was on its way forgets the draft once the
 only if what is kept is still its own keeping, the one it opened with or last made
 (`keptDraftRevision`, `forgetKeptDraftIf`): one kept under the same key since, as in another tab,
 stays. Which keeping it is, not what the draft says, is what is compared, as a draft read back
-and written out again need not come out the same.
+and written out again need not come out the same. A message that did not go is put back in the
+draft (`initialDraft.unsent`) and kept again only in place of this page's own keeping
+(`keptDraftIsOwn`): what another tab kept under the key meanwhile is that tab's to have back.
 
 A draft's files go up as they are added to it, not as its message is sent, as a file can be
 100 MB (`chat/DraftUploads.ts`, plain and tested, held for the draft's page by `useDraftUploads`

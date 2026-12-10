@@ -129,6 +129,22 @@ it('forgets the draft it opened with once that has gone, sent as it was found', 
   await expect.poll(() => readKeptDraft('ada/new'), SOON).toBeUndefined()
 })
 
+it('puts a message that did not go back in the draft without writing over one another tab has kept since', async () => {
+  let fail!: (error: Error) => void
+  const start = vi.fn<Start>(() => new Promise((_, reject) => { fail = reject }))
+  render({ start, draftKey: 'ada/new' })
+  await expect.poll(field, SOON).not.toBeNull()
+  field()!.focus()
+  await userEvent.keyboard('the first message{Enter}')
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  // Another tab writes home's draft while this one's message is still going.
+  localStorage.setItem('workshop-app:draft:ada/new', JSON.stringify({ at: Date.now() + 1, by: 'another-tab', draft: ['a second thought'] }))
+  fail(new Error('Could not start.'))
+  // This tab has its own words back, and the other's are still what a reload there opens with.
+  await expect.poll(words, SOON).toBe('the first message')
+  expect(readKeptDraft('ada/new')).toEqual(['a second thought'])
+})
+
 const file = (name: string) => new File([name], `${name}.txt`, { type: 'text/plain' })
 
 it('keeps a file given under a first message that is still going out of the draft, so one that does not go has room for another', async () => {

@@ -221,7 +221,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
       setProblem(error instanceof Error ? error.message : String(error))
       setPending(undefined)
       // What it was looking at was offered and left off: the draft given back does not take it up again.
-      setUnsent({ text, files, command, connections, declinedOffer: !command && viewing && !focus ? viewing.offer : undefined })
+      setUnsent({ text, files, command, connections, declinedOffer: !command && viewing && !focus ? viewing.offer : undefined, unsent: true })
       return false
     }
   }

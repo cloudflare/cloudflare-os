@@ -5,7 +5,7 @@ import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
 import { useUnsentWork } from '@/hooks/unsentWork'
-import { forgetKeptDraftIf, keptDraftRevision, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
+import { forgetKeptDraftIf, keptDraftIsOwn, keptDraftRevision, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { ComposerAddMenu, type ComposerAddActions } from './ComposerAddMenu'
@@ -84,6 +84,12 @@ export type ComposerProps = {
     connections?: readonly ComposerConnection[]
     /** The offer of what the viewer is looking at (`viewing`) that the draft had turned down, so that it is not given it again. */
     declinedOffer?: number
+    /**
+     * It is a message of this page's that did not go, which was kept as it was written (`draftKey`):
+     * it is kept again only in place of this page's own keeping, not of a draft another tab has
+     * kept under the same key since, which stays for that tab to have back.
+     */
+    unsent?: true
   }
   /**
    * Where the draft is kept on this device as it is written (`prefs/keptDrafts`), for a reload to
@@ -249,7 +255,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const pressed = useRef(false)
   useLayoutEffect(() => {
     fieldRef.current = editor.current?.getElement() ?? null
-    if (initialDraft) keep(opensWith)
+    if (initialDraft && (!initialDraft.unsent || draftKey === undefined || keptDraftIsOwn(draftKey))) keep(opensWith)
     if (autoFocus) editor.current?.focus()
     // Only as it opens: where the focus is after that is the user's.
   }, [])

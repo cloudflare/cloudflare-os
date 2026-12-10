@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chatDraftKey, forgetKeptDraftIf, forgetKeptDrafts, keptDraftRevision, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
+import { chatDraftKey, forgetKeptDraftIf, forgetKeptDrafts, keptDraftIsOwn, keptDraftRevision, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
 
 let store: Map<string, string>
 
@@ -82,6 +82,16 @@ describe('kept drafts', () => {
     forgetKeptDraftIf('ada/new', second)
     expect(readKeptDraft('ada/new')).toBeUndefined()
     expect(keptDraftRevision('ada/new')).toBeUndefined()
+  })
+
+  it('tells a draft this page kept, or none, from one another tab has kept since', () => {
+    expect(keptDraftIsOwn('ada/new')).toBe(true)
+    writeKeptDraft('ada/new', ['the first message'])
+    expect(keptDraftIsOwn('ada/new')).toBe(true)
+    // As another tab keeps one: under the same key, by its own name.
+    localStorage.setItem('workshop-app:draft:ada/new', JSON.stringify({ at: 9, by: 'another-tab', draft: ['a second thought'] }))
+    expect(keptDraftIsOwn('ada/new')).toBe(false)
+    expect(readKeptDraft('ada/new')).toEqual(['a second thought'])
   })
 
   it('says which keeping it made, and none where it kept nothing', () => {

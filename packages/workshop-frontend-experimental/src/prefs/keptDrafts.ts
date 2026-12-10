@@ -10,11 +10,16 @@ export const MAX_KEPT_DRAFTS = 20
 /** The longest a draft is kept at, as the JSON it is kept as. A longer one is not kept, rather than kept in part. */
 export const MAX_KEPT_DRAFT_LENGTH = 50_000
 
-// A draft, and when it was kept.
-type Kept = { at: number; draft: unknown }
+// A draft, when it was kept, and by which page.
+type Kept = { at: number; by?: string; draft: unknown }
+
+// This page, by a name made up as it loads, which tells a draft it kept from one another tab did.
+const PAGE = Math.random().toString(36).slice(2)
 
 const parse = (value: unknown): Kept | undefined =>
-  isRecord(value) && typeof value.at === 'number' && value.draft !== undefined ? { at: value.at, draft: value.draft } : undefined
+  isRecord(value) && typeof value.at === 'number' && value.draft !== undefined
+    ? { at: value.at, draft: value.draft, ...(typeof value.by === 'string' && { by: value.by }) }
+    : undefined
 
 const kept = (storageKey: string) => stored<Kept | undefined>(storageKey, parse, undefined)
 
@@ -66,6 +71,16 @@ export const readKeptDraft = (key: string): unknown => kept(PREFIX + key).read()
 export const keptDraftRevision = (key: string): number | undefined => kept(PREFIX + key).read()?.at
 
 /**
+ * Whether what is under `key` is this page's to write over without having read it: a draft this
+ * page kept itself, or none. Not one kept by another page since, as in another tab, which would
+ * lose what was written there.
+ */
+export const keptDraftIsOwn = (key: string): boolean => {
+  const there = kept(PREFIX + key).read()
+  return there === undefined || there.by === PAGE
+}
+
+/**
  * Keeps `draft`, which is JSON, under `key`, in place of what was kept there; or nothing, for
  * `undefined` and for one longer than is kept (`MAX_KEPT_DRAFT_LENGTH`). No more than
  * `MAX_KEPT_DRAFTS` are kept: those kept longest ago go first. Gives which keeping this is
@@ -76,7 +91,7 @@ export const writeKeptDraft = (key: string, draft: unknown, now = Date.now()): n
     remove(PREFIX + key)
     return undefined
   }
-  if (!put(PREFIX + key, { at: now, draft })) return undefined
+  if (!put(PREFIX + key, { at: now, by: PAGE, draft })) return undefined
   const keys = storageKeys()
   if (keys.length > MAX_KEPT_DRAFTS) {
     // One that cannot be read goes before any that can.
