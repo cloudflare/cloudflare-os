@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "echo \"run 'pnpm dev-server' in the root directory instead\" >&2 && exit 1",
     "deploy": "vp run --no-cache build:configurator && wrangler deploy",
+    "compile:metadata": "node scripts/compile-cf-metadata.ts",
+    "compile:metadata:check": "node scripts/compile-cf-metadata.ts --check",
     "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
     "clean": "rm -rf dist src/generated"
   },
@@ -18,6 +20,7 @@
     "capnweb-validate": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/forge": "0.4.0",
     "@cloudflare/vitest-plugin": "catalog:",
     "@gadgets/scripts": "workspace:*",
     "miniflare": "catalog:",
