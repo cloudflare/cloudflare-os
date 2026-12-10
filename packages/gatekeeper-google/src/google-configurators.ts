@@ -332,7 +332,15 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
       if (matches.length > 0) return undefined;
       throw error;
     });
-    return calendar && hasCalendarReadRole(calendar) ? [calendarOption(calendar), ...matches] : matches;
+    if (calendar && hasCalendarReadRole(calendar)) return [calendarOption(calendar), ...matches];
+    if (matches.length > 0) return matches;
+    // Shown in the dialog in place of "No matches.", which would read as a typo. Google answers the
+    // same 404 for an unknown address as for a calendar the account can't open, so one message.
+    throw new Error(calendar
+      ? `You can only see when ${calendarId} is busy. Ask its owner to share event details with you, ` +
+        `or check their availability from your own calendar.`
+      : `No calendar you can read at ${calendarId}. Check the address, or ask its owner to share the ` +
+        `calendar with you.`);
   }
 }
 

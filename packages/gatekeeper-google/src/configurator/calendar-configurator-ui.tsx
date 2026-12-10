@@ -39,7 +39,7 @@ export default {
         <Autocomplete
           name="calendarId"
           value={values.calendarId}
-          placeholder="Search calendars, or enter a colleague's email..."
+          placeholder="Search your calendars, or paste a colleague's full email..."
           loadOptions={query => ui.listCalendars(query)}
           onChange={calendarId => setValues({ calendarId })}
         />
