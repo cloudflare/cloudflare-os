@@ -2376,12 +2376,16 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
 
   async listEvents(opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
     validateCalendarTimeWindow(opts.timeMin, opts.timeMax, 366);
-    // The bearers it was fetched with, so its answers are recorded only for the credentials that
-    // gave them.
-    let tokens = new Set<string>();
+    // How many requests each bearer made that Google didn't refuse it for, so its answers are
+    // recorded only for the credentials that gave them. A retry after a 401 names the bearer
+    // refused, which answered nothing for that request.
+    let served = new Map<string, number>();
     let api = new GoogleCalendarApi(async request => {
+      if (request?.staleToken !== undefined) {
+        served.set(request.staleToken, (served.get(request.staleToken) ?? 1) - 1);
+      }
       let token = await this.#getToken(request);
-      tokens.add(token);
+      served.set(token, (served.get(token) ?? 0) + 1);
       return token;
     });
     let {events: listed, sharing} = await api.listEvents(this.#calendarId, opts);
@@ -2393,9 +2397,10 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     // would ask the connected account, and one bearer answered for them all. Only a warmup: a failure
     // to record them, such as joining another check's failed lookup, leaves verification to ask.
     let shared = subresources.filter(subresource => parseAccountSubresource(subresource).kind === "event");
-    if (shared.length > 0 && tokens.size === 1) {
+    let bearers = [...served].filter(([, requests]) => requests > 0);
+    if (shared.length > 0 && bearers.length === 1) {
       try {
-        await this.#recordSharedEvents(shared, [...tokens][0]);
+        await this.#recordSharedEvents(shared, bearers[0][0]);
       } catch (error) {
         logger.warn("could not record a Calendar listing's shared events", {
           event: "google.calendar.shared_events.record_failed",
