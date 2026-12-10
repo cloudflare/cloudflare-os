@@ -14646,7 +14646,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
    * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects. An
-   * open by anyone but the owner is recorded as a `sharing/v1` `open`.
+   * open of a workspace that exists, by anyone but the owner, is recorded as a `sharing/v1` `open`.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,

@@ -23,12 +23,13 @@ const logger = createWorkshopLogger("workshop.sharing-metrics");
 // 250 points per invocation, shared with everything else the invocation records.
 const MAX_FAILURE_POINTS = 32;
 
-/** The workspace an open is of (OverseerImpl). */
+/**
+ * The workspace an open is of (OverseerImpl). Its `ownerId` is set only while the workspace
+ * exists: absent before it is set up and once its deletion begins.
+ */
 export interface SharingOpenHost {
   readonly ctx: {readonly id: {toString(): string}};
   readonly ownerId?: string;
-  /** Its stored owner, for while deletion has cleared `ownerId` and the owner may still open it. */
-  readonly storage: {readonly ownerId: {get(): string | undefined}};
 }
 
 /** The step of observer verification at which a connection failed. */
@@ -41,7 +42,8 @@ type ConnectionFailure = {
 /**
  * One open in progress, by user `actorId` (a hex User DO id): of a workspace, a gadget or a
  * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
- * verification scoped() and verifiedPass()); track() records it when it ends, unless
+ * verification scoped() and verifiedPass()); track() records it when it ends, unless the
+ * workspace does not exist (never set up, deleted or being deleted: it shares nothing) or
  * `actorId` turns out to be the workspace's owner, with a `connection.failed` point for each
  * connection that failed one of its passes: `refused` if it still failed when the open was
  * refused, `repaired` if not.
@@ -113,11 +115,12 @@ export class SharingOpen {
     }
   }
 
-  // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
+  // Records the open, refused with `refusal` if given, unless the workspace does not exist (see
+  // SharingOpenHost) or `actorId` is its owner. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
     try {
-      let ownerId = this.host.ownerId ?? this.host.storage.ownerId.get();
-      if (this.actorId === ownerId) return;
+      let ownerId = this.host.ownerId;
+      if (!ownerId || this.actorId === ownerId) return;
       let open = {
         actorId: this.actorId, ownerId, workspaceId: this.host.ctx.id.toString(),
         grant: this.grant, gadgetId: this.details.gadgetId,
@@ -150,7 +153,6 @@ export class SharingOpen {
   // carries no code, so it is marked where it is thrown (see refuse()).
   #refusalReason(error: unknown): SharingReason {
     switch (getOpenWorkspaceErrorCode(error)) {
-      case OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound: return "not_found";
       case OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied: return "access_denied";
       case OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled: return "share_links_disabled";
     }
