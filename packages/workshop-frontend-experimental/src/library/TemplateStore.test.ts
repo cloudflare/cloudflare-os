@@ -13,7 +13,8 @@ const own = (id: string, title: string, { pinned, version = 1 }: { pinned?: true
 const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const disposed: string[] = []
   const created: [string | undefined, string | undefined][] = []
-  const updated: [string, { updateCode?: boolean; title?: string; description?: string }][] = []
+  const pictures: unknown[] = []
+  const updated: [string, { updateCode?: boolean; title?: string; description?: string; screenshot?: unknown }][] = []
   const deleted: string[] = []
   const orphansDeleted: string[] = []
   const retried: string[] = []
@@ -42,14 +43,15 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     },
     openWorkspace: (workspaceId: string) => ({
       getGadget: (workpieceId: number) => ({
-        createBlueprint: async (title?: string, description?: string) => {
+        createBlueprint: async (title?: string, description?: string, screenshot?: unknown) => {
           created.push([title, description])
+          pictures.push(screenshot)
           return { id: 'tpl-1' }
         },
         [Symbol.dispose]: () => disposed.push(`gadget ${workpieceId}`),
       }),
       listBlueprints: async () => [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }],
-      updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string }) => {
+      updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string; screenshot?: unknown }) => {
         updated.push([id, options])
       },
       deleteBlueprint: async (id: string) => {
@@ -61,7 +63,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, created, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, created, pictures, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -204,6 +206,22 @@ describe('TemplateStore creating', () => {
     expect(updated).toEqual([])
     expect(reads()).toBe(2)
     expect(disposed).toEqual(['workspace ws'])
+  })
+
+  it('gives a template a picture as it is created, and changes or takes away the one it has', async () => {
+    const { api, pictures, updated } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const screenshot = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
+    await store.create(COUNTER, { screenshot })
+    await store.create(COUNTER)
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', screenshot })
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', screenshot: null })
+    expect(pictures).toEqual([screenshot, undefined])
+    expect(updated).toEqual([
+      ['tpl-1', { title: 'Tally', description: '', screenshot }],
+      ['tpl-1', { title: 'Tally', description: '', screenshot: null }],
+    ])
   })
 
   it('deletes a template from its workspace', async () => {

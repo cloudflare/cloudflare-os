@@ -2,7 +2,7 @@ import type { BlueprintGadgetSummary } from '@gadgets/workshop-shared/api'
 import type { MadeTemplate } from '@/blocks/CreateTemplateDialog'
 
 /** What is listed of a template made from a gadget, as its workspace says it, or its owner's account, which does not say `dirty`. */
-export type MadeSummary = Pick<BlueprintGadgetSummary, 'id' | 'title' | 'description' | 'version' | 'unpublishedChanges' | 'dirty'>
+export type MadeSummary = Pick<BlueprintGadgetSummary, 'id' | 'title' | 'description' | 'version' | 'unpublishedChanges' | 'dirty' | 'screenshotUrl'>
 
 /**
  * The templates made from a workspace's gadgets, as they are listed: what each has to release is
@@ -10,8 +10,8 @@ export type MadeSummary = Pick<BlueprintGadgetSummary, 'id' | 'title' | 'descrip
  * was made from, and one whose last change stopped part-way (`dirty`) is `unfinished`.
  */
 export const madeTemplatesOf = (summaries: readonly MadeSummary[]): MadeTemplate[] =>
-  summaries.map(({ id, title, description, version, unpublishedChanges, dirty }) => ({
-    id, title, description, version, ...(unpublishedChanges ? { changes: unpublishedChanges } : {}), ...(dirty ? { unfinished: true as const } : {}),
+  summaries.map(({ id, title, description, version, unpublishedChanges, dirty, screenshotUrl }) => ({
+    id, title, description, version, ...(unpublishedChanges ? { changes: unpublishedChanges } : {}), ...(dirty ? { unfinished: true as const } : {}), ...(screenshotUrl ? { screenshotUrl } : {}),
   }))
 
 /**

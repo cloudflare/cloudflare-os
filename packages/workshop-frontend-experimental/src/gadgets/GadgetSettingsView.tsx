@@ -7,7 +7,9 @@ import { DeveloperIds, type DeveloperId } from '@/blocks/DeveloperIds'
 import type { MadeTemplate, TemplateChanges } from '@/blocks/CreateTemplateDialog'
 import { ExportItems, type ExportItemsProps } from '@/blocks/ExportItems'
 import { Button, ConfirmMenu, DropdownMenu, EditableTitle, EmptyState, HeaderBubble, ListGroup, PageLayout, type SaveOutcome, SettingRow, SettingsCard, Tabs } from '@gadgets/ui'
+import type { TemplateEdits } from '@/blocks/EditTemplateDialog'
 import { MadeTemplateSettings } from '@/blocks/MadeTemplateSettings'
+import type { PreparePicture } from '@/blocks/TemplateScreenshotField'
 import { ModelBindingDialog, type ModelChoice } from '@/blocks/ModelBindingDialog'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus, type PaneStatusProps } from '@/blocks/PaneStatus'
@@ -63,8 +65,10 @@ export type GadgetSettingsViewProps = {
     onCreate: () => void
     /** Goes to a template's page. */
     onOpen: (id: string) => void
-    /** Keeps a new title and what it is for, rejecting with why it could not. */
-    onEdit: (id: string, fields: { title: string; description: string }) => Promise<void>
+    /** Keeps a new title and what it is for, and what was done to its picture, rejecting with why it could not. */
+    onEdit: (id: string, edits: TemplateEdits) => Promise<void>
+    /** Makes the picture an image chosen from the device is kept as, for editing a template's. */
+    prepareScreenshot?: PreparePicture
     /** Releases what its gadget has changed since, as the template lists it. */
     onRelease: (id: string, changes: TemplateChanges) => void
     /** Sends a template's last change again, where that stopped part-way. */
@@ -319,7 +323,8 @@ export const GadgetSettingsView = ({
                       title={made.length === 1 ? 'Template' : 'Templates'}
                       busy={template.busy !== undefined}
                       onOpen={() => template.onOpen(each.id)}
-                      onEdit={(fields) => template.onEdit(each.id, fields)}
+                      onEdit={(edits) => template.onEdit(each.id, edits)}
+                      prepareScreenshot={template.prepareScreenshot}
                       onRelease={() => each.changes && template.onRelease(each.id, each.changes)}
                       onRetry={template.onRetry && (() => template.onRetry?.(each.id))}
                       onDelete={() => template.onDelete(each.id)}

@@ -6,6 +6,7 @@ import { withStar } from './libraryStars'
 import { recentlyAdded } from './templateList'
 import { TemplatePageView } from './TemplatePageView'
 import { templateHold, templateNeeds, templateType, type Template } from './templates'
+import { templateScreenshot } from './templateScreenshot'
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
 import { useSharedTemplate, useTemplates } from './useTemplates'
 import { useTemplateDownload } from './useTemplateDownload'
@@ -78,7 +79,8 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
         }}
         connected={connected}
         owner={hold && {
-          onEdit: madeIn ? (fields) => owner.edit(templateId, fields) : undefined,
+          onEdit: madeIn ? (edits) => owner.edit(templateId, edits) : undefined,
+          prepareScreenshot: templateScreenshot,
           onDelete: () => (madeIn ? owner.remove(templateId) : owner.removeOrphan(templateId)),
           busy: owner.busy !== undefined,
           problem: owner.problem,

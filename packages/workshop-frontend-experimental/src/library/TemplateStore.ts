@@ -1,5 +1,5 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
-import type { AuthenticatedApi, BlueprintGadgetSummary, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUnpublishedChanges, BlueprintUserSummary, GatekeeperVendorInfo, OutputSummary, OwnBlueprintsSubscriber } from '@gadgets/workshop-shared/api'
+import type { AuthenticatedApi, BlueprintGadgetSummary, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintScreenshotUpload, BlueprintUnpublishedChanges, BlueprintUserSummary, GatekeeperVendorInfo, OutputSummary, OwnBlueprintsSubscriber } from '@gadgets/workshop-shared/api'
 import { keepSubscribed } from '@/rpc/keepSubscribed'
 import { templatesOf, type Template } from './templates'
 
@@ -178,15 +178,15 @@ export class TemplateStore {
 
   /**
    * Creates a new template from one of the user's apps, under `title` (its own unless another is
-   * given) and with what it is for, where that is said, from what it has committed
-   * (`GadgetClient.createBlueprint()`). Gives its id.
+   * given) and with what it is for and a picture of it, where they are given, from what it has
+   * committed (`GadgetClient.createBlueprint()`). Gives its id.
    */
-  create = async (app: TemplateSource, { title, description }: { title?: string; description?: string } = {}): Promise<string> => {
+  create = async (app: TemplateSource, { title, description, screenshot }: { title?: string; description?: string; screenshot?: BlueprintScreenshotUpload } = {}): Promise<string> => {
     // Disposed by hand: `using` is not lowered for every browser this runs in. Pipelined, so it is one round trip.
     const overseer = this.#connected().openWorkspace(app.workspaceId)
     const gadget = overseer.getGadget(app.workpieceId)
     try {
-      const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined)
+      const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined, screenshot)
       return id
     } finally {
       gadget[Symbol.dispose]()
@@ -239,13 +239,14 @@ export class TemplateStore {
   }
 
   /**
-   * Changes a template's title and what it is for (`Overseer.updateBlueprint()`), then reads the
-   * featured and the saved again, as a release does. Its code and version stay as they are.
+   * Changes a template's title and what it is for, and its picture where one is given, or `null`
+   * to take it away (`Overseer.updateBlueprint()`), then reads the featured and the saved again,
+   * as a release does. Its code and version stay as they are.
    */
-  update = async (workspaceId: string, templateId: string, { title, description }: { title: string; description: string }): Promise<void> => {
+  update = async (workspaceId: string, templateId: string, { title, description, screenshot }: { title: string; description: string; screenshot?: BlueprintScreenshotUpload | null }): Promise<void> => {
     const overseer = this.#connected().openWorkspace(workspaceId)
     try {
-      await overseer.updateBlueprint(templateId, { title, description })
+      await overseer.updateBlueprint(templateId, { title, description, ...(screenshot !== undefined ? { screenshot } : {}) })
     } finally {
       overseer[Symbol.dispose]()
     }

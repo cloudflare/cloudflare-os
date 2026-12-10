@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import type { BlueprintUnpublishedChanges } from '@gadgets/workshop-shared/api'
+import type { TemplateEdits } from '@/blocks/EditTemplateDialog'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { screenshotUpload } from './templateScreenshot'
 import { templateStore } from './useTemplates'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -48,12 +50,12 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
     retry: (id: string) => {
       if (workspaceId !== undefined) run(id, 'finish the template’s last change', () => templateStore.retry(workspaceId, id))
     },
-    /** Keeps a new title and what it is for; rejects with why it could not, for the dialog that asked to say. */
-    edit: async (id: string, fields: { title: string; description: string }) => {
+    /** Keeps a new title and what it is for, and what was done to its picture; rejects with why it could not, for the dialog that asked to say. */
+    edit: async (id: string, { title, description, screenshot }: TemplateEdits) => {
       if (workspaceId === undefined) throw new Error('Its workspace is gone.')
       if (connection?.blocked()) throw new Error('The Workshop is reconnecting.')
       try {
-        await templateStore.update(workspaceId, id, fields)
+        await templateStore.update(workspaceId, id, { title, description, screenshot: screenshot && await screenshotUpload(screenshot) })
       } catch (error) {
         onFailed?.(id)
         throw error

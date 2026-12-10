@@ -5,6 +5,7 @@ import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { CreateTemplate } from '@/library/CreateTemplate'
+import { templateScreenshot } from '@/library/templateScreenshot'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { useTemplateOwner } from '@/library/useTemplateOwner'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -118,7 +119,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           refreshBlueprint()
           setUpdating(true)
         } } : undefined}
-        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: owner.edit, onRelease: owner.release, onRetry: owner.retry, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
+        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: owner.edit, prepareScreenshot: templateScreenshot, onRelease: owner.release, onRetry: owner.retry, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
         exports={exports.menu}
         status={exports.status}
         workspace={workspace && { id: workspaceId, title: workspace.title, label: workspaceLabel(workspace.title), look }}

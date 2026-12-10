@@ -215,6 +215,8 @@ export const GadgetSettingsPreview = () => {
                   await later()
                   say(`edited ${id}: ${fields.title}`)
                 },
+                // The image as it is: the gallery makes nothing of it.
+                prepareScreenshot: async (file) => file,
                 onRelease: (id) => say(`released an update to ${id}`),
                 onRetry: (id) => say(`sent the last change of ${id} again`),
                 onDelete: (id) => say(`deleted ${id}`),

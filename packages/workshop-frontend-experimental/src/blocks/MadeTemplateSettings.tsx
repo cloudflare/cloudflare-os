@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Button, ConfirmMenu, SettingRow, SettingsGroup } from '@gadgets/ui'
 import { releaseWords, UNFINISHED_WORDS, type MadeTemplate } from './CreateTemplateDialog'
-import { EditTemplateDialog } from './EditTemplateDialog'
+import { EditTemplateDialog, type TemplateEdits } from './EditTemplateDialog'
+import type { PreparePicture } from './TemplateScreenshotField'
 
 export type MadeTemplateSettingsProps = {
   template: MadeTemplate
@@ -11,8 +12,10 @@ export type MadeTemplateSettingsProps = {
   onOpen?: () => void
   /** Releasing an update to it, or deleting it, is under way, which its buttons wait for. */
   busy?: boolean
-  /** Keeps a new title and what it is for, rejecting with why it could not. */
-  onEdit: (fields: { title: string; description: string }) => Promise<void>
+  /** Keeps a new title and what it is for, and what was done to its picture, rejecting with why it could not. */
+  onEdit: (edits: TemplateEdits) => Promise<void>
+  /** Makes the picture an image chosen from the device is kept as. Left out, editing it changes no picture. */
+  prepareScreenshot?: PreparePicture
   /** Releases what its gadget has changed since, `template.changes`. Only offered where there is any. */
   onRelease: () => void
   /** Sends its last change again, where that stopped part-way (`template.unfinished`). Left out, it is not said. */
@@ -28,7 +31,7 @@ export type MadeTemplateSettingsProps = {
  * its page. One whose last change stopped part-way has a row before the rest that says so, with
  * the way to send it again.
  */
-export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, onEdit, onRelease, onRetry, onDelete }: MadeTemplateSettingsProps) => {
+export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, onEdit, prepareScreenshot, onRelease, onRetry, onDelete }: MadeTemplateSettingsProps) => {
   const [editing, setEditing] = useState(false)
   const changes = template.changes
   return (
@@ -46,7 +49,7 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
             <Button variant="primary" disabled={busy} onClick={onRetry}>{UNFINISHED_WORDS.action}</Button>
           </SettingRow>
         )}
-        <SettingRow title="Edit details" description="Change its title and what it is for. Its code stays as it is.">
+        <SettingRow title="Edit details" description={prepareScreenshot ? 'Change its title, what it is for and its picture. Its code stays as it is.' : 'Change its title and what it is for. Its code stays as it is.'}>
           <Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button>
         </SettingRow>
         <SettingRow
@@ -74,11 +77,12 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
       </SettingsGroup>
       <EditTemplateDialog
         // Keyed, so that what was typed for one opening is not carried to the next.
-        key={`${template.id}:${template.title}:${template.description}`}
+        key={`${template.id}:${template.title}:${template.description}:${template.screenshotUrl}`}
         open={editing}
         onOpenChange={setEditing}
-        template={{ title: template.title, description: template.description }}
+        template={{ title: template.title, description: template.description, screenshotUrl: template.screenshotUrl }}
         onSave={onEdit}
+        prepareScreenshot={prepareScreenshot}
       />
     </>
   )
