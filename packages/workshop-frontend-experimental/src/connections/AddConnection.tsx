@@ -9,6 +9,7 @@ import { useBindableModels } from '@/gadgets/useBindableModels'
 import { Dialog } from '@gadgets/ui'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { useServerConfig } from '@/rpc/serverConfig'
 import type { ConnectionGadget } from './agentAccess'
 import { ADMIN_CHOICE, ADMIN_KEY, ADMIN_SERVICE, AGENT_CHOICE, AGENT_KEY, AGENT_SERVICE, MODEL_CHOICE, MODEL_KEY, MODEL_SERVICE, serviceChoices, type AddableConnection, type AddableService } from './connectionChoices'
 import { resourceOfUrl } from './connectionList'
@@ -85,6 +86,7 @@ const existingOf = ({ id, title, kind, service, vendorId, model }: WorkspaceConn
 export const AddConnection = memo(function AddConnection({ workspaceId, open, onOpenChange, to, start, onAdded, gadget }: AddConnectionProps) {
   const { api } = useApi()
   const connection = useConnectionNotice()
+  const feedbackReports = useServerConfig()?.feedbackReports === true
   const { state } = useConnections()
   // What is being set up, whose form is the page shown, until Back. It stays after closing, so
   // that the page shown is the one that closes; each opening starts at choosing, or at the one
@@ -152,6 +154,7 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           open={open}
           onOpenChange={onOpenChange}
           onBack={() => setChosen(undefined)}
+          feedbackReports={feedbackReports}
           onAdd={async () => {
             if (connection?.blocked()) return false
             // Disposed by hand: `using` is not lowered for every browser this runs in.

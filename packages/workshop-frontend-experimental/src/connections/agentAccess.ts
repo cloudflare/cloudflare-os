@@ -35,7 +35,7 @@ const GADGET_NAME = 'GADGET'
 
 const WORDS: Record<WorkspaceConnection['kind'] | BoundConnection['kind'], string | undefined> = {
   service: undefined,
-  admin: 'This deployment’s admin settings, read-only',
+  admin: 'This deployment’s admin settings, and writes it can ask for',
   agent: 'Agent',
   model: 'AI model',
 }
