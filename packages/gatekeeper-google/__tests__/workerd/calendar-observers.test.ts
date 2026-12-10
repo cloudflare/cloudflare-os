@@ -257,9 +257,9 @@ describe("Google Calendar read-only connections", () => {
       end: {kind: "dateTime" as const, dateTime: new Date("2026-11-03T10:00:00Z")},
     };
 
-    await expect(session.createEvent(draft)).rejects.toThrow(
+    await expect(Promise.resolve(session.createEvent(draft))).rejects.toThrow(
       `https://calendar.google.com/calendar/${encodeURIComponent(BOUND)}/?availability=thisCalendar`);
-    await expect(session.updateEvent("standup", {title: "Renamed"})).rejects.toThrow(/read-only/);
+    await expect(Promise.resolve(session.updateEvent("standup", {title: "Renamed"}))).rejects.toThrow(/read-only/);
     await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar", readOnly: true});
     await expect(calendar.autoApprovable()).resolves.toEqual([]);
     await expect(calendar.submissions()).resolves.toEqual([]);
