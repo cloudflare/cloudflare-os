@@ -42,6 +42,9 @@ export const createMockApi = (scenario: Scenario): { session: ApiSession; public
     // Not one of the deployment's admins: nothing of the deployment's is offered.
     amIAdmin: async () => false,
     getPreferredModel: async () => null,
+    // What the composer's model menu reads besides: no quick model chosen, and no gateway.
+    getQuickModel: async () => null,
+    getAiConfig: async () => ({ enabled: false }),
     // Until it has deleted itself or been removed from the list.
     subscribeToWorkspaces: async (subscriber: WorkspacesSubscriber) => {
       listeners.add(subscriber)
