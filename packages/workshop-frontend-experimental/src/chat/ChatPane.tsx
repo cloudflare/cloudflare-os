@@ -24,7 +24,6 @@ import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
-import { storageRefusal } from '@/workspaces/workspaceStorage'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
@@ -151,8 +150,6 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const composer = useRef<ComposerHandle>(null)
   // The viewer's own draft of the next message, kept on this device as it is written.
   const draftKey = chatDraftKey(useApi().user.id, workspaceId, chatId)
-  // Its files go up as they are added, and the message then carries them as they are there.
-  const uploads = useDraftUploads(workspaceId)
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
@@ -200,6 +197,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     ? handingOver ? lastWork.current.filter(({ type }) => type === 'writing') : lastWork.current
     : work
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
+  // Its files go up as they are added, unless the workspace has no room for one, and the message
+  // then carries them as they are there.
+  const uploads = useDraftUploads(workspaceId, undefined, workspace?.storageBytes)
   const look = useWorkspaceLooks()[workspaceId]
   const restricted = workspace?.containsRestrictedData === true
   // The way on once the credits ran out: opened by Continue, and by itself once for each time
@@ -366,12 +366,6 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     }
     setProblem(undefined)
     setNotice(undefined)
-    // A file the workspace has no room for is not uploaded only to be refused.
-    const noRoom = storageRefusal(workspace?.storageBytes, files)
-    if (noRoom) {
-      setProblem(noRoom)
-      return false
-    }
     // A skill is sent as itself, so a format does not go with it.
     const asked = command ? undefined : startsWith
     const named = asked && startWithFormat(asked, text)

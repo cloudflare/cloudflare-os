@@ -19,6 +19,18 @@ const workspaces = () => {
   return { calls, uploads: new DraftUploads(upload) }
 }
 
+// The same, over workspaces that have no room for the files named in `full`, by the workspace now uploaded into.
+const crowded = (full: Record<string, string[]>) => {
+  const calls: Call[] = []
+  let into: string | undefined
+  const upload: UploadBlob = (workspaceId, { stream, byteLength }) =>
+    new Promise((stored, refused) => {
+      calls.push({ workspaceId, byteLength, reader: stream.getReader(), stored, refused })
+    })
+  const uploads = new DraftUploads(upload, (asked) => (into !== undefined && full[into]?.includes(asked.name) ? `There isn’t room for ${asked.name}.` : undefined))
+  return { calls, uploads, enter: (workspaceId: string) => { into = workspaceId; uploads.into(workspaceId) } }
+}
+
 // Whatever was started has been asked of the workspace, and whatever it answered has been heard.
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve))
 
@@ -216,6 +228,44 @@ describe('DraftUploads', () => {
     await settled()
     expect(calls).toHaveLength(1)
     expect(uploads.getSnapshot().get(notes)).toEqual({ status: 'uploaded' })
+  })
+
+  it('does not send a file the workspace has no room for, says why, and will not try it again', async () => {
+    const { calls, uploads, enter } = crowded({ w: ['scan.pdf'] })
+    const scan = file('scan.pdf')
+    const note = file('note.txt')
+    enter('w')
+    uploads.add([scan, note])
+    await settled()
+    // Only the one there is room for was asked of the workspace.
+    expect(calls).toMatchObject([{ workspaceId: 'w' }])
+    expect(uploads.getSnapshot().get(scan)).toEqual({ status: 'failed', message: 'There isn’t room for scan.pdf.', final: true })
+    expect(uploads.getSnapshot().get(note)).toMatchObject({ status: 'uploading' })
+    uploads.retry(scan)
+    await settled()
+    expect(calls).toHaveLength(1)
+    // It does not count against how many a message carries.
+    uploads.add(['a', 'b', 'c', 'd'].map((name) => file(name)))
+    expect([...uploads.getSnapshot().values()].filter(({ status }) => status === 'uploading')).toHaveLength(5)
+  })
+
+  it('asks again whether there is room when the files go into another workspace', async () => {
+    const { calls, uploads, enter } = crowded({ full: ['scan.pdf'] })
+    const scan = file('scan.pdf')
+    enter('full')
+    uploads.add([scan])
+    await settled()
+    expect(calls).toHaveLength(0)
+    expect(uploads.getSnapshot().get(scan)).toMatchObject({ status: 'failed', final: true })
+    enter('roomy')
+    await settled()
+    expect(calls).toMatchObject([{ workspaceId: 'roomy' }])
+    expect(uploads.getSnapshot().get(scan)).toMatchObject({ status: 'uploading' })
+    // And is turned away again where there is none.
+    enter('full')
+    await settled()
+    expect(uploads.getSnapshot().get(scan)).toMatchObject({ status: 'failed', final: true })
+    expect(calls).toHaveLength(1)
   })
 
   it('calls off everything when the draft’s page goes', async () => {

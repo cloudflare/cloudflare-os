@@ -3,6 +3,7 @@ import type { ComposerUploads } from '@/blocks/useComposerAttachments'
 import { useHandler } from '@/hooks/useHandler'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { storageRefusal } from '@/workspaces/workspaceStorage'
 import { DraftUploads, type UploadBlob } from './DraftUploads'
 import type { Attachable } from './uploadAttachments'
 
@@ -19,11 +20,12 @@ export type DraftUploading = {
  * composer, where it can be called off, and one that failed can be tried again. Where the
  * workspace is still to be made (`ensureWorkspace`), it is made for the first file, as it is for
  * the first connection, and one chosen in its place is where the files go instead. Nothing is
- * sent over a lost connection: the files wait, and start again once it is back. Undefined where
- * there is neither a workspace nor a way to make one, which leaves the files to whoever sends
- * the message.
+ * sent over a lost connection: the files wait, and start again once it is back. A file the
+ * workspace has no room for, by what it last said it stores (`storageBytes`, see
+ * `storageRefusal`), is not sent at all, and says why. Undefined where there is neither a
+ * workspace nor a way to make one, which leaves the files to whoever sends the message.
  */
-export const useDraftUploads = (workspaceId: string | undefined, ensureWorkspace?: () => Promise<void>): DraftUploading | undefined => {
+export const useDraftUploads = (workspaceId: string | undefined, ensureWorkspace?: () => Promise<void>, storageBytes?: number): DraftUploading | undefined => {
   const { api, reconnecting } = useApi()
   const notice = useConnectionNotice()
   // Each over a hold of its own on the workspace, on the connection there is by then.
@@ -36,7 +38,9 @@ export const useDraftUploads = (workspaceId: string | undefined, ensureWorkspace
       overseer[Symbol.dispose]()
     }
   })
-  const [uploads] = useState(() => new DraftUploads(upload))
+  // Asked as each file is added, of what the workspace says it stores by then.
+  const refuses = useHandler((file: File) => storageRefusal(storageBytes, [file]))
+  const [uploads] = useState(() => new DraftUploads(upload, refuses))
   const states = useSyncExternalStore(uploads.subscribe, uploads.getSnapshot)
   useEffect(() => uploads.into(workspaceId), [uploads, workspaceId])
   useEffect(() => uploads.hold(reconnecting), [uploads, reconnecting])

@@ -474,9 +474,12 @@ there (`storageNotice`), on one line over a chat's composer and under the title 
 workspace's page (`WorkspaceStorageNotice`, drawn by `StorageNotice`): a meter, what it has come
 to and how much is used, opening to what no longer works there and the way on, which is another
 workspace, as nothing frees storage yet. A file there is no room for is not uploaded only to be
-refused: `ChatPane` asks `storageRefusal` first, which keeps the workspace's own rule (a new file
-over 1 MiB that would take it past `WORKSPACE_FILE_QUOTA_BYTES`), and says so over the composer,
-the draft staying; one the workspace refuses all the same fails in the workspace's words. A turn
+refused: a chat's uploads (`useDraftUploads`, given what the workspace last said it stores) ask
+`storageRefusal` as each file is added, which keeps the workspace's own rule (a new file over
+1 MiB that would take it past `WORKSPACE_FILE_QUOTA_BYTES`), and the file's tile and the line
+under the draft say so, with nothing to try again; one the workspace refuses all the same fails
+in the workspace's words. It is asked then and not as the message is sent, as by then the file is
+in the workspace and counted in what it stores. A turn
 refused because the workspace is full (an error with the code `storage_full`) is never offered
 Retry, which could only be refused again: the last one says the way on under it
 (`ErrorItem.recovery` `elsewhere`, `ErrorMessage`'s `storageFull`). The `storage-full` scenario

@@ -13,7 +13,12 @@ type Entry = {
   oid?: GitOid
   /** Turned away only for being one more than a message carries, which taking another off changes. */
   over?: true
+  /** Turned away only because the workspace it would go into had no room for it, which another workspace may have. */
+  noRoom?: true
 }
+
+/** Why the workspace a file would go into has no room for it, or nothing where it has (`storageRefusal`). */
+export type RefusesFile = (file: File) => string | undefined
 
 const WAITING: AttachmentUpload = { status: 'waiting' }
 const UPLOADED: AttachmentUpload = { status: 'uploaded' }
@@ -75,9 +80,10 @@ export const fileStream = (file: Blob, signal: AbortSignal, onTaken: (bytes: num
  * A blob is only in the workspace it was uploaded into, so when that changes every file starts
  * over in the new one.
  *
- * A file a message could not carry is not uploaded at all: one that is too large, and any past as
- * many as a message takes. Observable through `subscribe`/`getSnapshot` (for
- * `useSyncExternalStore`).
+ * A file a message could not carry is not uploaded at all: one that is too large, any past as
+ * many as a message takes, and one the workspace says it has no room for (`refuses`), which is
+ * asked as the file is added, so that it is not sent only to be refused. Observable through
+ * `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
  */
 export class DraftUploads {
   #entries = new Map<File, Entry>()
@@ -86,7 +92,7 @@ export class DraftUploads {
   #workspaceId: string | undefined
   #held = false
 
-  constructor(private readonly upload: UploadBlob) {}
+  constructor(private readonly upload: UploadBlob, private readonly refuses?: RefusesFile) {}
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener)
@@ -100,9 +106,11 @@ export class DraftUploads {
     if (workspaceId === this.#workspaceId) return
     this.#workspaceId = workspaceId
     for (const [file, entry] of this.#entries) {
-      if (entry.state.status === 'failed' && entry.state.final) continue
+      // What no message could carry stays turned away; one the last workspace had no room for is asked about again.
+      if (entry.state.status === 'failed' && entry.state.final && !entry.noRoom) continue
       entry.abort?.abort()
-      this.#entries.set(file, { state: WAITING })
+      // This one may have the room the last had not, or not have it.
+      this.#entries.set(file, this.#admitted(file))
     }
     this.#startWaiting()
   }
@@ -127,7 +135,7 @@ export class DraftUploads {
       const large = tooLarge(file)
       if (large) this.#entries.set(file, { state: { status: 'failed', message: large, final: true } })
       else if (this.#carried() >= MAX_ATTACHMENTS) this.#entries.set(file, { state: { status: 'failed', message: TOO_MANY_FILES, final: true }, over: true })
-      else this.#entries.set(file, { state: WAITING })
+      else this.#entries.set(file, this.#admitted(file))
     }
     this.#startWaiting()
   }
@@ -140,7 +148,7 @@ export class DraftUploads {
     }
     // One turned away for being one too many has room now.
     for (const [file, entry] of this.#entries) {
-      if (entry.over && this.#carried() < MAX_ATTACHMENTS) this.#entries.set(file, { state: WAITING })
+      if (entry.over && this.#carried() < MAX_ATTACHMENTS) this.#entries.set(file, this.#admitted(file))
     }
     this.#startWaiting()
   }
@@ -177,6 +185,12 @@ export class DraftUploads {
     for (const entry of this.#entries.values()) entry.abort?.abort()
     this.#entries.clear()
     this.#publish()
+  }
+
+  // A file a message can carry, as it starts: waiting to go up, unless the workspace has no room for it.
+  #admitted(file: File): Entry {
+    const noRoom = this.refuses?.(file)
+    return noRoom ? { state: { status: 'failed', message: noRoom, final: true }, noRoom: true } : { state: WAITING }
   }
 
   // How many of the files a message would carry: all but those it could not.
