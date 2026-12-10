@@ -10,6 +10,7 @@ import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
+import { clearCredentialExpiryLatch, notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
 import {
   PreviewOAuth,
   PreviewOAuthConfigurationError,
@@ -180,7 +181,7 @@ import CREATION_LOCATION_CONFIGURATOR_HTML from "./generated/creation-location-c
 import TASKS_CONFIGURATOR_HTML from "./generated/tasks-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
 import { obsContext } from "./observability.js";
-import { AccessTokenCache, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, type AccessTokenProvider } from "./auth-retry";
+import { AccessTokenCache, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, type AccessTokenProvider, untilAborted } from "./auth-retry";
 import { Mutex } from "./mutex";
 import { PendingActionStore } from "./pending-actions";
 import type { GoogleDocSnapshot } from "./doc-actions";
@@ -293,6 +294,18 @@ const NONCE_BYTES = 32;
 // bounded: an unbounded hang keeps the mutex, and every caller waiting for a token then queues
 // behind it.
 const TOKEN_MINT_TIMEOUT_MS = 20 * 1000;
+/** How long getGrantedAccountSubject() waits for Google to name the connected account. */
+const ACCOUNT_SUBJECT_TIMEOUT_MS = 10 * 1000;
+/**
+ * The credential generation Google refused to refresh for good, recorded as `credentialsDead`;
+ * with `retryAfter` when it may be asked again then, as for an admin's block.
+ */
+type CredentialsDead = { credentialsId: string; retryAfter?: number };
+/**
+ * A restoration of `credentialsId` the Workshop has not yet acknowledged, recorded as
+ * `restoreNotifyPending`; `id` tells one restoration from a later one of the same credentials.
+ */
+type RestoreNotice = { credentialsId: string; id: string };
 const AUTH_CODE_EXCHANGE_TIMEOUT_MS = 30 * 1000;
 const TOKEN_REVOKE_TIMEOUT_MS = 10 * 1000;
 
@@ -693,6 +706,13 @@ export class UserAccount extends DurableObject<Env> {
   // The last mint that failed permanently — revoked credentials, or a scope an admin has blocked.
   #mintFailure: { error: Error; at: number } | undefined;
 
+  // The `id` of the RestoreNotice the Workshop is being told of, so it is told once at a time.
+  #restoring: string | undefined;
+
+  // The Workshop being told these credentials expired, each notice until it ends, which telling it
+  // of new or restored ones waits for, so that no expiry lands after them.
+  #expiring = new Set<Promise<void>>();
+
   // Set while revoke() runs: the credentials it is revoking name no generation (see #credentialsId).
   #revoking = false;
 
@@ -805,6 +825,7 @@ export class UserAccount extends DurableObject<Env> {
     // not: they are outbound RPCs that can re-enter this object, and awaiting one while holding the
     // mutex would deadlock. So the locked section returns what the notifications need and the
     // notifications happen after it releases.
+    let expiring: Promise<void>[] = [];
     let completion = await this.#credentials.run(async () => {
       let callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
       if (!callback) {
@@ -837,10 +858,16 @@ export class UserAccount extends DurableObject<Env> {
       this.ctx.storage.kv.put<string>("credentialsId", crypto.randomUUID());
       // These credentials are new, so any recorded permanent failure no longer applies
       this.#mintFailure = undefined;
+      this.ctx.storage.kv.delete("credentialsDead");
+      this.ctx.storage.kv.delete("restoreNotifyPending");
+      clearCredentialExpiryLatch(this.ctx.storage.kv);
+      expiring = [...this.#expiring];
       this.ctx.storage.kv.put<string[]>("grantedScopes", response.grantedScopes);
       mergeGrantedResources(this.ctx.storage.kv, flow.requestedResources);
       return { callback, mode: flow.mode, stageId: undefined };
     });
+    // Awaited without the mutex, since the notice is an outbound RPC.
+    await Promise.all(expiring);
 
     let callback = completion.callback;
     let handoff: ConnectHandoff;
@@ -868,6 +895,9 @@ export class UserAccount extends DurableObject<Env> {
 
   /** Makes the grant staged under `stageId` live; see GatekeeperUser.commitReconnect. */
   async commitReconnect(stageId: string): Promise<void> {
+    // Expiry notices already under way end before the reconnect, as do any begun while it awaits.
+    await Promise.all(this.#expiring);
+    let expiring: Promise<void>[] = [];
     await this.#credentials.run(async () => {
       let staged = commitStagedCredentials<StagedGoogleCredentials>(
           this.ctx.storage.kv, Date.now(), stageId);
@@ -877,9 +907,15 @@ export class UserAccount extends DurableObject<Env> {
       this.ctx.storage.kv.put<string>("credentialsId", crypto.randomUUID());
       // These credentials are new, so any recorded permanent failure no longer applies
       this.#mintFailure = undefined;
+      this.ctx.storage.kv.delete("credentialsDead");
+      this.ctx.storage.kv.delete("restoreNotifyPending");
+      clearCredentialExpiryLatch(this.ctx.storage.kv);
+      expiring = [...this.#expiring];
       this.ctx.storage.kv.put<string[]>("grantedScopes", staged.grantedScopes);
       mergeGrantedResources(this.ctx.storage.kv, staged.requestedResources);
     });
+    // Awaited without the mutex, since the notice is an outbound RPC.
+    await Promise.all(expiring);
   }
 
   /**
@@ -1160,6 +1196,77 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
+   * The Google account ID (`sub`) of the connected account, when it is connected and grants
+   * `urlPattern`, unless Google refused to refresh its credentials for good (an admin's block only
+   * until MINT_FAILURE_COOLDOWN_MS on, when Google is asked again); asked of Google once per
+   * credential generation, within accountSubjectTimeoutMs(). Throws while a disconnect awaits
+   * Google, which may fail, or if credentials rotated meanwhile.
+   */
+  async getGrantedAccountSubject(urlPattern: string): Promise<string | undefined> {
+    if (this.#revoking) throw new Error("Google account is being disconnected.");
+    let kv = this.ctx.storage.kv;
+    if (!kv.get<string>("refreshToken")) return undefined;
+    let credBefore = this.#credentialsId();
+    let hasGrant = () => grantedResourceUrlPatterns(this.#recordedGrant()).includes(urlPattern);
+    let isDead = () => {
+      let dead = kv.get<CredentialsDead>("credentialsDead");
+      return dead !== undefined && dead.credentialsId === credBefore &&
+          (dead.retryAfter === undefined || dead.retryAfter > Date.now());
+    };
+    if (!credBefore || !hasGrant()) return undefined;
+    if (isDead()) {
+      // Google is not asked again, so the Workshop is told again until it acknowledges.
+      this.#notifyCredentialsDead();
+      return undefined;
+    }
+    // Refused before, so Google is asked again, past the cached subject and token.
+    let recover = kv.get<CredentialsDead>("credentialsDead")?.credentialsId === credBefore ? credBefore : undefined;
+    let cached = kv.get<{ credentialsId: string; sub: string }>("accountSubject");
+    let known = cached?.credentialsId === credBefore ? cached.sub : undefined;
+    if (known !== undefined && recover === undefined && this.#tokenSatisfies(kv.get<GoogleAccessToken>("accessToken"))) {
+      this.#retryRestoredNotice();
+      return known;
+    }
+    let getToken = async (opts?: AccessTokenRequest) => {
+      let recoverCredId = recover;
+      recover = undefined;
+      try {
+        return (await this.#getAccessToken(opts, recoverCredId)).token;
+      } catch (error) {
+        throw sanitizeTokenRefreshError(error);
+      }
+    };
+    let sub: string;
+    try {
+      let signal = AbortSignal.timeout(this.accountSubjectTimeoutMs());
+      if (known !== undefined) {
+        // Known already, so Google is asked only whether it still honours the grant, by a refresh,
+        // once the token runs out.
+        await untilAborted(getToken(), signal);
+        sub = known;
+      } else {
+        ({ sub } = await getGoogleAccountProfile(getToken, { signal }));
+      }
+    } catch (error) {
+      // Refused for good while being asked, as by a refresh Google turned down.
+      if (isDead()) return undefined;
+      throw error;
+    }
+    if (this.#credentialsId() !== credBefore) {
+      throw new Error("Google account credentials changed while checking account identity.");
+    }
+    // As when a refresh meanwhile was turned down, though this answered with a token held already.
+    if (isDead()) return undefined;
+    if (known === undefined) kv.put("accountSubject", { credentialsId: credBefore, sub });
+    return hasGrant() ? sub : undefined;
+  }
+
+  /** How long getGrantedAccountSubject() waits for Google. */
+  protected accountSubjectTimeoutMs(): number {
+    return ACCOUNT_SUBJECT_TIMEOUT_MS;
+  }
+
+  /**
    * Records that this account was shown each event as shared with every reader, by a listing begun
    * at `startedAt` and fetched with `token` alone, so verifying that listing can rely on it for as
    * long as an allowed answer is reused. Recorded only if `token` is still this account's current
@@ -1238,6 +1345,15 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   async getAccessToken(opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
+    return this.#getAccessToken(opts);
+  }
+
+  /**
+   * getAccessToken(), minting a token whatever is cached while Google's refusal of
+   * `recoverCredId` stays recorded, so that of callers recovering from it together only the first
+   * asks Google again (see getGrantedAccountSubject()).
+   */
+  async #getAccessToken(opts?: AccessTokenRequest, recoverCredId?: string): Promise<GoogleAccessToken> {
     let { CLIENT_ID: clientId, CLIENT_SECRET: clientSecret } = this.env;
     if (!clientId || !clientSecret) {
       throw new Error("The Google Gatekeeper is not configured.");
@@ -1250,8 +1366,11 @@ export class UserAccount extends DurableObject<Env> {
 
     // Fast path, deliberately outside the lock: the overwhelmingly common case is a valid cached
     // token, and that must not serialize behind anything.
+    let recovering = () => recoverCredId !== undefined &&
+        this.ctx.storage.kv.get<CredentialsDead>("credentialsDead")?.credentialsId === recoverCredId;
     let cached = this.ctx.storage.kv.get<GoogleAccessToken>("accessToken");
-    if (this.#tokenSatisfies(cached, opts)) {
+    if (!recovering() && this.#tokenSatisfies(cached, opts)) {
+      this.#retryRestoredNotice();
       return cached;
     }
 
@@ -1259,7 +1378,8 @@ export class UserAccount extends DurableObject<Env> {
     // inside the lock is what does the collapsing — the lock alone would just queue the mints.
     return this.#credentials.run(async () => {
       let fresh = this.ctx.storage.kv.get<GoogleAccessToken>("accessToken");
-      if (this.#tokenSatisfies(fresh, opts)) {
+      if (!recovering() && this.#tokenSatisfies(fresh, opts)) {
+        this.#retryRestoredNotice();
         return fresh;
       }
 
@@ -1275,6 +1395,7 @@ export class UserAccount extends DurableObject<Env> {
       if (!refreshToken) {
         throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
       }
+      let credBefore = this.#credentialsId();
 
       // Logged before the exchange so a mint that fails or hangs still leaves a trace. The events
       // are distinct because their rates mean different things: `expiry` should tick about once per
@@ -1304,6 +1425,15 @@ export class UserAccount extends DurableObject<Env> {
         let error = new Error(refreshFailureMessage(result));
         // Recorded before notifying so only the first caller of a burst does either.
         this.#mintFailure = { error, at: Date.now() };
+        // Kept for getGrantedAccountSubject(), which an eviction must not make forget it.
+        if (credBefore && this.#credentialsId() === credBefore) {
+          // An admin may lift a block without a reconnect, so it is asked about again.
+          this.ctx.storage.kv.put<CredentialsDead>("credentialsDead", {
+            credentialsId: credBefore,
+            ...(result.reason === "policyBlocked" ? { retryAfter: Date.now() + MINT_FAILURE_COOLDOWN_MS } : {}),
+          });
+          this.ctx.storage.kv.delete("restoreNotifyPending");
+        }
         this.#notifyCredentialsDead();
         throw error;
       }
@@ -1320,20 +1450,69 @@ export class UserAccount extends DurableObject<Env> {
         throw new Error("Google credentials changed while refreshing. Please try again.");
       }
 
+      // As when an admin lifts a policy block without a reconnect, which the Workshop is told of.
+      let restored = credBefore !== undefined && this.#credentialsId() === credBefore &&
+          this.ctx.storage.kv.get<CredentialsDead>("credentialsDead")?.credentialsId === credBefore
+        ? credBefore : undefined;
       this.ctx.storage.kv.put<GoogleAccessToken>("accessToken", result.token);
+      this.ctx.storage.kv.delete("credentialsDead");
+      this.#mintFailure = undefined;
+      if (restored !== undefined) {
+        // A later refusal is told afresh.
+        clearCredentialExpiryLatch(this.ctx.storage.kv);
+        // Kept until the Workshop acknowledges it, to be told again by a later call.
+        let notice: RestoreNotice = { credentialsId: restored, id: crypto.randomUUID() };
+        this.ctx.storage.kv.put<RestoreNotice>("restoreNotifyPending", notice);
+        this.#notifyCredentialsRestored(notice.id);
+      } else {
+        this.#retryRestoredNotice();
+      }
       return result.token;
     });
   }
 
   // Tell the workshop the credentials are permanently dead so the UI prompts a reconnect instead of
-  // every call failing opaquely. Fire and forget — a notification failure must not mask the error.
+  // every call failing opaquely: once acknowledged, until new or restored credentials re-arm it.
+  // Fire and forget; it never throws, so a notification failure can't mask the error.
   #notifyCredentialsDead(): void {
-    let callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
-    callback?.credentialsExpired().catch(notifyErr => {
-      logger.warn("failed to notify credential expiry", {
-        event: "credentials.expiry.notify.failed", error: notifyErr,
-      });
+    let kv = this.ctx.storage.kv;
+    let callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
+    let expiring: Promise<void> = notifyCredentialsExpiredOnce(kv, callback, "google").finally(() => {
+      this.#expiring.delete(expiring);
     });
+    this.#expiring.add(expiring);
+  }
+
+  #notifyCredentialsRestored(id: string): void {
+    if (this.#restoring === id) return;
+    let kv = this.ctx.storage.kv;
+    let callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
+    if (!callback) {
+      kv.delete("restoreNotifyPending");
+      return;
+    }
+    this.#restoring = id;
+    let expiring = [...this.#expiring];
+    (async () => {
+      // After the expiry notices under way, which would otherwise land after it.
+      await Promise.all(expiring);
+      if (kv.get<RestoreNotice>("restoreNotifyPending")?.id !== id) return;
+      await callback.credentialsRestored();
+      // Kept if a later restoration replaced it meanwhile, to be told in its turn.
+      if (kv.get<RestoreNotice>("restoreNotifyPending")?.id === id) kv.delete("restoreNotifyPending");
+    })().catch(notifyErr => {
+      logger.warn("failed to notify credential restoration", {
+        event: "credentials.restored.notify.failed", error: notifyErr,
+      });
+    }).finally(() => {
+      if (this.#restoring === id) this.#restoring = undefined;
+    });
+  }
+
+  // Tell the Workshop again of a restoration of the current credentials it has not acknowledged.
+  #retryRestoredNotice(): void {
+    let pending = this.ctx.storage.kv.get<RestoreNotice>("restoreNotifyPending");
+    if (pending && pending.credentialsId === this.#credentialsId()) this.#notifyCredentialsRestored(pending.id);
   }
 
   async alarm(_alarmInfo?: AlarmInvocationInfo): Promise<void> {
@@ -1364,7 +1543,9 @@ export class UserAccount extends DurableObject<Env> {
    * after an eviction meanwhile; then everything else, once the account's hooks are dropped.
    */
   async #forget(): Promise<void> {
-    for (const key of ["refreshToken", "accessToken", "credentialsId"]) this.ctx.storage.kv.delete(key);
+    for (const key of ["refreshToken", "accessToken", "credentialsId", "accountSubject", "credentialsDead", "restoreNotifyPending"]) {
+      this.ctx.storage.kv.delete(key);
+    }
     await this.#forgetHooks();
     this.ctx.storage.deleteAll();
   }

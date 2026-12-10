@@ -37,8 +37,8 @@ const TOKEN_EXPIRY_SAFETY_MS = 60_000;
 let cached: { email: string; token: string; expiresAt: number } | undefined;
 
 /**
- * Access tokens for acting as the Chat app, minted from its service-account key. `signal`, when set,
- * ends a token exchange in flight once it aborts.
+ * Access tokens for acting as the Chat app, minted from its service-account key. `signal` aborts
+ * this provider's own token exchanges; only finished ones are shared, so no other caller's.
  */
 export function chatAppTokens(env: ChatAppEnv, signal?: AbortSignal): AccessTokenProvider {
   let key: { client_email: string; private_key: string } | undefined;
@@ -67,8 +67,9 @@ function parseServiceAccountKey(json: string | undefined): { client_email: strin
   return { client_email: key.client_email, private_key: key.private_key };
 }
 
-/** Exchange a self-signed assertion for a token (OAuth 2.0 JWT bearer grant). */
+/** Exchange a self-signed assertion for a token (OAuth 2.0 JWT bearer grant), until `signal` aborts. */
 async function mintAppToken(key: { client_email: string; private_key: string }, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/chat.bot" })
     .setProtectedHeader({ alg: "RS256" })
     .setIssuer(key.client_email)
@@ -82,9 +83,15 @@ async function mintAppToken(key: { client_email: string; private_key: string }, 
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
     ...(signal ? { signal } : {}),
   });
-  const body = response.ok
-    ? await response.json<{ access_token?: string; expires_in?: number }>().catch(() => undefined)
-    : undefined;
+  let body: { access_token?: string; expires_in?: number } | undefined;
+  if (response.ok) {
+    try {
+      body = await response.json<{ access_token?: string; expires_in?: number }>();
+    } catch {
+      // Cut off while reading, rather than sent something else.
+      signal?.throwIfAborted();
+    }
+  }
   if (!body?.access_token || typeof body.expires_in !== "number") {
     throw new Error("Google refused the Chat app's service account.");
   }

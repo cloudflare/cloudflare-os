@@ -1,7 +1,7 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import { GmailForwardSnapshotStore } from "../../src/gmail-state";
 import { GmailGatekeeperImpl, type GmailGatekeeperImplProps } from "../../src/gmail";
-import { GoogleChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
+import { GoogleChatGatekeeperImpl as BaseChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
 import { GoogleTasksGatekeeperImpl, type GoogleTasksGatekeeperImplProps } from "../../src/tasks";
 import type { GoogleTaskList } from "../../src/task-list-types";
 import type { GoogleTasksSession } from "../../src/tasks-types";
@@ -46,7 +46,7 @@ export { GmailHookController } from "../../src/gmail-hooks";
 export { PdfRenderer } from "@gadgets/pdf-renderer";
 export {
   BigQueryGatekeeperImpl, GatekeeperUserImpl, GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl,
-  GoogleChatGatekeeperImpl, GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
+  GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
   GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl, GoogleTasksGatekeeperImpl, GoogleVerifier,
 };
 
@@ -72,10 +72,53 @@ export class GmailHookDriver extends GoogleGmailHookDriver {
 
 /**
  * The space's driver, unreachable as GmailHookDriver above is, and counting the Chat app's
- * messages it is handling, so that a test can act once one waits on another's check.
+ * messages it is handling, so that a test can act once one waits on another's check. With its
+ * storage's `test:manualSweepAbort`, a sweep waits until abortSweep() rather than for its budget;
+ * with `test:manualProbeAbort`, an owner check waits until abortOwnerProbe().
  */
 export class ChatHookDriver extends GoogleChatHookDriver {
   appMessagesIngesting = 0;
+  #sweepBudget: AbortController | undefined;
+  #probeBudget: AbortController | undefined;
+
+  protected override sweepBudget(): { signal: AbortSignal; dispose(): void } {
+    if (!this.ctx.storage.kv.get("test:manualSweepAbort")) return super.sweepBudget();
+    const budget = new AbortController();
+    this.#sweepBudget = budget;
+    return {
+      signal: budget.signal,
+      dispose: () => {
+        if (this.#sweepBudget === budget) this.#sweepBudget = undefined;
+      },
+    };
+  }
+
+  /** Abort the sweep running under `test:manualSweepAbort`, as its budget would. */
+  abortSweep(): void {
+    this.#sweepBudget?.abort(new Error("The Chat app's notes took too long to write."));
+  }
+
+  /** Whether a sweep under `test:manualSweepAbort` is running and not yet aborted. */
+  sweepWaiting(): boolean {
+    return this.#sweepBudget !== undefined && !this.#sweepBudget.signal.aborted;
+  }
+
+  protected override ownerProbeBudget(): { signal: AbortSignal; dispose(): void } {
+    if (!this.ctx.storage.kv.get("test:manualProbeAbort")) return super.ownerProbeBudget();
+    const budget = new AbortController();
+    this.#probeBudget = budget;
+    return {
+      signal: budget.signal,
+      dispose: () => {
+        if (this.#probeBudget === budget) this.#probeBudget = undefined;
+      },
+    };
+  }
+
+  /** Abort the owner check running under `test:manualProbeAbort`, as its deadline would. */
+  abortOwnerProbe(): void {
+    this.#probeBudget?.abort(new DOMException("Chat membership check timed out.", "TimeoutError"));
+  }
 
   override async forgetAccount(userObjectId: string): Promise<void> {
     if (this.ctx.storage.kv.get("test:unreachable")) throw new Error(UNREACHABLE);
@@ -95,17 +138,48 @@ export class ChatHookDriver extends GoogleChatHookDriver {
 
 /**
  * The account, with trackHookDriver() held while its storage has `test:holdTracking`, so that a
- * test can act while an enable waits on it; `test:trackingHeld` says one is waiting.
+ * test can act while an enable waits on it, `test:trackingHeld` saying one is waiting;
+ * getGrantedResourceUrlPatterns() so with `test:holdGrants` (a number lets that many calls pass
+ * first) and `test:grantsHeld`; and
+ * getGrantedAccountSubject() waiting `test:subjectTimeoutMs` for Google, when set.
  */
 export class UserAccount extends GoogleUserAccount {
   override async trackHookDriver(driver: HookDriverRef): Promise<boolean> {
-    const kv = this.ctx.storage.kv;
-    if (kv.get("test:holdTracking")) {
-      kv.put("test:trackingHeld", true);
-      while (kv.get("test:holdTracking")) await scheduler.wait(1);
-      kv.delete("test:trackingHeld");
-    }
+    await this.#whileHeld("test:holdTracking", "test:trackingHeld");
     return await super.trackHookDriver(driver);
+  }
+
+  override async getGrantedResourceUrlPatterns(): Promise<string[]> {
+    await this.#whileHeld("test:holdGrants", "test:grantsHeld");
+    return await super.getGrantedResourceUrlPatterns();
+  }
+
+  protected override accountSubjectTimeoutMs(): number {
+    return this.ctx.storage.kv.get<number>("test:subjectTimeoutMs") ?? super.accountSubjectTimeoutMs();
+  }
+
+  async #whileHeld(hold: string, held: string): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const value = kv.get<boolean | number>(hold);
+    if (!value) return;
+    if (typeof value === "number") {
+      kv.put(hold, value - 1 || true);
+      return;
+    }
+    kv.put(held, true);
+    while (kv.get(hold)) await scheduler.wait(1);
+    kv.delete(held);
+  }
+}
+
+/** The Chat gatekeeper, waiting `test:profileTimeoutMs` for a token's account, when set. */
+export class GoogleChatGatekeeperImpl extends BaseChatGatekeeperImpl {
+  protected override profileTimeoutMs(): number {
+    return this.ctx.storage.kv.get<number>("test:profileTimeoutMs") ?? super.profileTimeoutMs();
+  }
+
+  testSetProfileTimeout(ms: number): void {
+    this.ctx.storage.kv.put("test:profileTimeoutMs", ms);
   }
 }
 
@@ -327,13 +401,18 @@ class HookBindingQueue extends TestApprovalQueue {
     super();
   }
 
-  override async bindHook(controller: unknown): Promise<void> {
+  override async bindHook(controller: unknown, _hook?: unknown, bound?: { description: string }): Promise<void> {
     this.storage.kv.put("hookController", controller);
+    if (bound) this.storage.kv.put("hookDescription", bound.description);
   }
 }
 
 type HookState = {
   received: ChatMessageInfo[]; reply?: string; post?: string; failures: number; admissionFailures?: number;
+  /** While set, an entry is held once received, with `holding` set meanwhile, as GmailHookState's. */
+  held?: boolean; holding?: boolean;
+  /** While set, a firing's start is held, with `starting` set meanwhile. */
+  startHeld?: boolean; starting?: boolean;
 };
 
 /** A gadget's message hook: records each entry, optionally failing first, replying or posting. */
@@ -349,6 +428,11 @@ class RecordingHook extends RpcTarget {
         throw new Error("The test hook failed.");
       }
       this.state.received.push(entry.info);
+      if (this.state.held) {
+        this.state.holding = true;
+        while (this.state.held) await scheduler.wait(5);
+        this.state.holding = false;
+      }
       if (this.state.reply !== undefined) await entry.message.reply(this.state.reply);
       if (this.state.post !== undefined) await entry.conversation.post(this.state.post);
     } finally {
@@ -429,6 +513,42 @@ type TestExports = {
 function testHooks(exports: Cloudflare.Exports, id: string) {
   const { TestHooks } = exports as unknown as TestExports;
   return TestHooks.get(TestHooks.idFromString(id));
+}
+
+/** What each `TestConnectCallback` was told of an account's credentials, by its `props.name`. */
+export const connectCallbackEvents = new Map<string, string[]>();
+/** The `props.name`s of `TestConnectCallback`s whose next `credentialsRestored()` fails. */
+export const failingRestores = new Set<string>();
+/** Likewise, whose next `credentialsExpired()` fails. */
+export const failingExpiries = new Set<string>();
+/** Likewise, whose `credentialsExpired()` is held, once begun, while listed here. Polled, not awaited. */
+export const heldExpiries = new Set<string>();
+
+/** Stands for the Workshop's connect callback, recording what it is told of the credentials. */
+export class TestConnectCallback extends WorkerEntrypoint<Cloudflare.Env, { name: string }> {
+  #record(event: string): void {
+    connectCallbackEvents.set(this.ctx.props.name, [...connectCallbackEvents.get(this.ctx.props.name) ?? [], event]);
+  }
+
+  async credentialsExpired(): Promise<void> {
+    if (heldExpiries.has(this.ctx.props.name)) {
+      this.#record("credentialsExpired held");
+      while (heldExpiries.has(this.ctx.props.name)) await scheduler.wait(1);
+    }
+    if (failingExpiries.delete(this.ctx.props.name)) {
+      this.#record("credentialsExpired failed");
+      throw new Error("The Workshop is unreachable.");
+    }
+    this.#record("credentialsExpired");
+  }
+
+  async credentialsRestored(): Promise<void> {
+    if (failingRestores.delete(this.ctx.props.name)) {
+      this.#record("credentialsRestored failed");
+      throw new Error("The Workshop is unreachable.");
+    }
+    this.#record("credentialsRestored");
+  }
 }
 
 /**
@@ -797,6 +917,11 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
   ): ReturnType<GoogleChatGatekeeperImpl["revertAction"]> {
     return this.#chat(facetName, id, props).revertAction(actionId);
+  }
+
+  /** Make the facet wait `ms` for a token's account (see GoogleChatGatekeeperImpl above). */
+  async chatSetProfileTimeout(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void> {
+    await this.#chat(facetName, id, props).testSetProfileTimeout(ms);
   }
 
   /** The facet's storage keys under a prefix, to see what it still holds. */
@@ -1257,8 +1382,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return controller;
   }
 
-  startHook() {
+  async startHook() {
     this.#firings++;
+    if (this.#hook.startHeld) {
+      this.#hook.starting = true;
+      while (this.#hook.startHeld) await scheduler.wait(5);
+      this.#hook.starting = false;
+    }
     if (this.#hook.admissionFailures) {
       this.#hook.admissionFailures--;
       throw new Error("The test Workshop failed to start the firing.");
@@ -1286,15 +1416,21 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     this.#hookQueue.releasePausedObservation();
   }
 
-  /** What the hook received, how many of its failures remain, and what it queued and observed. */
+  /**
+   * What the hook received, how many of its failures remain, what it queued and observed, whether
+   * it holds an entry, whether a firing's start is held, and how many firings started.
+   */
   readHook(): {
     received: ChatMessageInfo[]; failures: number; submissions: Array<{ actionId: number }>;
-    observations: Array<{ title: string; subresources?: string[] }>;
+    observations: Array<{ title: string; subresources?: string[] }>; holding: boolean; starting: boolean;
+    firings: number; description?: string;
   } {
     const { submissions, observations } = this.#hookQueue.read();
     return {
       received: this.#hook.received, failures: this.#hook.failures, submissions,
       observations: observations as Array<{ title: string; subresources?: string[] }>,
+      holding: this.#hook.holding === true, starting: this.#hook.starting === true, firings: this.#firings,
+      description: this.ctx.storage.kv.get<string>("hookDescription"),
     };
   }
 
@@ -1944,6 +2080,28 @@ testChatPrototype.runChatTestOperation = async function(
         const {info, message} = await space.post(first as string, args[1] as Parameters<ChatSpace["post"]>[1]);
         disposeRpc(message);
         return info;
+      }
+      case "message.reply": {
+        const [, text] = args as [string, string];
+        const {message} = await space.getMessage(first as string);
+        try {
+          const {info, message: reply} = await message.reply(text);
+          disposeRpc(reply);
+          return info;
+        } finally {
+          disposeRpc(message);
+        }
+      }
+      case "thread.post": {
+        const [, text] = args as [string, string];
+        const {thread} = await space.getThread(first as string);
+        try {
+          const {info, message} = await thread.post(text);
+          disposeRpc(message);
+          return info;
+        } finally {
+          disposeRpc(thread);
+        }
       }
       case "space.listMessages": {
         const cursor = await space.listMessages(first as ChatListMessagesOptions);

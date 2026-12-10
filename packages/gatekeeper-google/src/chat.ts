@@ -70,7 +70,7 @@ import {
 } from "./chat-hooks";
 import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
 import { getGoogleAccountProfile } from "./google-api";
-import { AccessTokenCache, type AccessTokenRequest } from "./auth-retry";
+import { AccessTokenCache, type AccessTokenRequest, untilAborted } from "./auth-retry";
 import { CursorPager, CursorPagerOptions } from "./cursor";
 import { ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue } from "./shared-approval-queue";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
@@ -147,6 +147,8 @@ const REACTION_ACTION: ActionKind = { tag: "chatReaction", label: "Chat reaction
 const APP_REPLY_ACTION: ActionKind = { tag: "chatAppReply", label: "Reply in Chat as the Cloudflare OS app" };
 const APP_POST_ACTION: ActionKind = { tag: "chatAppPost", label: "Post in Chat as the Cloudflare OS app" };
 const CREDENTIALS_CHANGED = "Google account credentials changed while verifying binding.";
+/** How long loading a token waits for its credentials and for Google to name their account. */
+const PROFILE_TIMEOUT_MS = 10_000;
 
 /**
  * The kinds a user may opt into auto-approving. Starting a conversation is its own kind, so
@@ -515,11 +517,15 @@ type ChatContext = {
   /**
    * Set on a Chat bot connection, whose writes go through `api` as the Chat app (`self`), each
    * message's first line `prefix`. Reads still use the connected user's `ChatContext.api`.
+   * `queued` tells the conversation's driver, best effort, that the post `actionId` was queued for
+   * approval (see ChatHookDriver.queued()).
    */
   readonly app?: {
     api: ChatApi; self: ChatUser; prefix: string; displayName: string; connectionId: string; credentialsId?: string;
     /** Refuses once a reconnect replaced the connected user's credentials. */
     checkAccess(): Promise<void>;
+    queued(spaceName: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
+           actionId: number): Promise<void>;
   };
 };
 
@@ -951,8 +957,8 @@ async function queueChatMessage(
   ctx: ChatContext,
   spaceName: string,
   text: string,
-  { threadName, recipients, attachments = [] }:
-    { threadName?: string; recipients?: string[]; attachments?: readonly ChatAttachmentInput[] } = {},
+  { threadName, recipients, attachments = [], replyToMessage }:
+    { threadName?: string; recipients?: string[]; attachments?: readonly ChatAttachmentInput[]; replyToMessage?: string } = {},
 ): Promise<ChatMessageInfo> {
   // On a Chat bot connection the approver sees, and Google is sent, the gadget's signature line too.
   let body: string;
@@ -984,6 +990,7 @@ async function queueChatMessage(
     requestId: crypto.randomUUID(),
     ...(recipients ? { recipients } : {}),
     ...(files.length > 0 ? { attachments: files } : {}),
+    ...(ctx.app && replyToMessage !== undefined ? { replyToMessage } : {}),
     submittedAt: Date.now(),
   };
   const where = `${spaceLabel(recipient)}${threadName !== undefined ? `, as a reply in thread ${threadName}` : ""}`;
@@ -999,6 +1006,8 @@ async function queueChatMessage(
     actionKind,
     autoApprovable: true,
   });
+  // A thread not yet created holds no question asked of the app, so a post in it is for none.
+  if (ctx.app) await ctx.app.queued(spaceName, threadName, action.submittedAt, action.replyToMessage, id);
   // The caller's own submission echoed back: nothing here was read from Google.
   return pendingMessageInfo(id, action, ctx.app?.self ?? ctx.self);
 }
@@ -1610,8 +1619,11 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
       throw new Error(
         "This conversation does not support threaded replies; send a new message instead.");
     }
-    return postedEntry(this.ctx,
-      await queueChatMessage(this.ctx, info.spaceId, text, { threadName: info.threadId, attachments }));
+    // A reply to a question asked of the app settles that question's note alone; one to a pending
+    // message, whose provisional ID names no question, settles none.
+    return postedEntry(this.ctx, await queueChatMessage(this.ctx, info.spaceId, text, {
+      threadName: info.threadId, attachments, replyToMessage: info.id,
+    }));
   }
 
   async edit(text: string): Promise<void> {
@@ -1781,7 +1793,7 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
     private readonly params: ChatHookParams,
     private readonly context: (approvalQueue: RpcStub<ApprovalQueue>) => Promise<ChatContext>,
     /** Whether a Chat bot question may still be handed over (see ChatHookDriver.isQuestionCurrent()). */
-    private readonly questionCurrent: (queuedFor: ChatAppQuestion, credentialsId?: string) => Promise<boolean>,
+    private readonly questionCurrent: (queuedFor: ChatAppQuestion, messageName?: string, credentialsId?: string) => Promise<boolean>,
   ) {
     super();
   }
@@ -1808,7 +1820,7 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
         spaceSubresources([spaceName]));
       // Not a Chat bot question asked before the app was removed from the conversation, nor one
       // whose hook was dropped or whose owner left while the firing was authorized.
-      if (raw.queuedFor && !await this.questionCurrent(raw.queuedFor, ctx.app?.credentialsId)) return;
+      if (raw.queuedFor && !await this.questionCurrent(raw.queuedFor, raw.name, ctx.app?.credentialsId)) return;
       handedOver = true;
     } finally {
       if (!handedOver) {
@@ -1854,13 +1866,15 @@ export class GoogleChatGatekeeperImpl
       if (snapshot.credentialsId !== credentialsId) throw new Error(CREDENTIALS_CHANGED);
       return snapshot.token;
     };
-    let token = await load(opts);
+    // Bounded, so that a stalled Google holds no delivery, nor the driver's alarm behind it.
+    const signal = AbortSignal.timeout(this.profileTimeoutMs());
+    let token = await untilAborted(load(opts), signal);
     // Every newly loaded token is checked before either Chat or People can use it, including a
     // refresh on a live session. A reconnect must never silently change this binding's authority.
     const profile = await getGoogleAccountProfile(async retry => {
-      if (retry) token = await load(retry);
+      if (retry) token = await untilAborted(load(retry), signal);
       return token.token;
-    });
+    }, { signal });
     if (credentialsId !== undefined && await account.getCredentialsId() !== credentialsId) {
       throw new Error(CREDENTIALS_CHANGED);
     }
@@ -1873,6 +1887,11 @@ export class GoogleChatGatekeeperImpl
     this.#tokenCredentialsId = credentialsId;
     return token;
   });
+
+  /** How long loading a token waits for its credentials and for Google to name their account. */
+  protected profileTimeoutMs(): number {
+    return PROFILE_TIMEOUT_MS;
+  }
 
   /** The connected person's Google account. */
   #account() {
@@ -2105,11 +2124,16 @@ export class GoogleChatGatekeeperImpl
   [restore](params: ChatHookParams): ChatHookDelivery {
     return new ChatHookDeliveryImpl(params,
       async approvalQueue => this.#context(await this.#getSelf(), approvalQueue),
-      // Last before the hand-over, also not once a reconnect replaced the credentials this firing
-      // was authorized under, as one dropping the Chat bot grant does while it awaits authorization.
-      async (queuedFor, credentialsId) =>
-        await this.ctx.exports.ChatHookDriver.getByName(params.spaceName).isQuestionCurrent(queuedFor) &&
-        await this.#account().getCredentialsId() === credentialsId);
+      // Last before the hand-over, also not under credentials a reconnect replaced while this firing
+      // was authorized: retried under the new ones, which a reconnect dropping the Chat bot grant
+      // leaves undelivered (see ChatHookDriver.#mayDeliver()).
+      async (queuedFor, messageName, credentialsId) => {
+        if (!await this.ctx.exports.ChatHookDriver.getByName(params.spaceName).isQuestionCurrent(queuedFor, messageName)) {
+          return false;
+        }
+        if (await this.#account().getCredentialsId() !== credentialsId) throw new Error(CREDENTIALS_CHANGED);
+        return true;
+      });
   }
 
   /** What every capability of this connection shares, over one approval queue. */
@@ -2136,7 +2160,11 @@ export class GoogleChatGatekeeperImpl
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
-      ...(appContext ? { app: appContext } : {}),
+      ...(appContext ? { app: {
+        ...appContext,
+        queued: (spaceName, threadName, queuedAt, messageId, actionId) =>
+          this.#settleNotes(spaceName, threadName, messageId, { outcome: "queued", before: queuedAt, actionId }),
+      } } : {}),
     };
   }
 
@@ -2175,7 +2203,10 @@ export class GoogleChatGatekeeperImpl
         title: "Answer in Google Chat as the Cloudflare OS app",
         description: `Call this hook with each message that @mentions the Cloudflare OS app in ${spaceName}, ` +
           "or is sent to it directly there, from anyone in that conversation. It can read that conversation " +
-          `as you and queue replies as the app, signed "${app.displayName}", for approval.`,
+          `as you and queue replies as the app, signed "${app.displayName}", for approval. While a question ` +
+          `waits, the app also posts and updates a public status message there, signed "${app.displayName}", ` +
+          "saying it is thinking, still working, waiting for your approval, or was not allowed to post, " +
+          "without asking you.",
       });
       return;
     }
@@ -2197,7 +2228,19 @@ export class GoogleChatGatekeeperImpl
     if (!action) throw new Error(`Unknown pending Google Chat action: ${actionId}`);
     store.markSubmitted(actionId);
     await this.#exclusively(actionId, async () => {
-      const revert = await this.#perform(store, actionId, action, await this.#getSelf());
+      let revert: ChatRevertInfo;
+      try {
+        revert = await this.#perform(store, actionId, action, await this.#getSelf());
+      } catch (error) {
+        // The post waits for approval again, as the action does, so its questions' status
+        // messages no longer wait on it being sent.
+        if (this.ctx.props.app && action.type === "sendMessage") {
+          await this.#settleNotes(action.spaceName,
+            action.threadName === undefined ? undefined : store.threadName(action.threadName), action.replyToMessage,
+            { outcome: "applyFailed", before: action.submittedAt, actionId });
+        }
+        throw error;
+      }
       store.setRevert(actionId, revert);
       store.remove(actionId);
     });
@@ -2266,6 +2309,12 @@ export class GoogleChatGatekeeperImpl
         const threadName = action.threadName === undefined
           ? undefined : resolveThread(scope, action.threadName).name;
         requireInScope(scope, action.spaceName);
+        // Approved, so its questions no longer wait on their owner, however long Google takes. A
+        // thread not yet created, which this send then refuses, holds no question.
+        if (app) {
+          await this.#settleNotes(action.spaceName, threadName, action.replyToMessage,
+            { outcome: "applying", before: action.submittedAt, actionId });
+        }
         // A Chat bot connection writes as the app, so each upload and each attempt at the post
         // checks just before it goes out that the app may still write here for this person.
         const appAuthority = app && (async (mayHavePosted: boolean) => {
@@ -2382,6 +2431,13 @@ export class GoogleChatGatekeeperImpl
         }
         store.setSentMessage(actionId, created);
         store.rebaseEdits(spaceName, created.id, action.text, created.formattedText);
+        // Its time, when Google gave one, and when the gadget queued it, tell the questions it
+        // answered from those asked since.
+        if (app) {
+          await this.#settleNotes(spaceName, threadName, action.replyToMessage, {
+            outcome: "answered", replyTime: created.createdAt.valueOf() || undefined, before: action.submittedAt, actionId,
+          });
+        }
         return { type: "sentMessage", messageName: created.id };
       }
       case "updateMessage": {
@@ -2451,9 +2507,60 @@ export class GoogleChatGatekeeperImpl
     // Later actions in the same conversation were written against a simulation that included
     // this one, so the gadget has to start again.
     const restart = store.hasLaterInSpace(actionId, chatActionSpaceName(action));
-    if (action.type === "sendMessage" && store.wasAttempted(actionId)) store.markWithdrawnAttempt(actionId);
+    const attempted = action.type === "sendMessage" && store.wasAttempted(actionId);
+    if (attempted) store.markWithdrawnAttempt(actionId);
     store.remove(actionId);
+    if (this.ctx.props.app && action.type === "sendMessage") {
+      const threadName = action.threadName === undefined ? undefined : store.threadName(action.threadName);
+      // A question asked after the gadget queued this post is not one it was denied for.
+      await this.#settleNotes(action.spaceName, threadName, action.replyToMessage, attempted
+        ? { outcome: "withdrawn", messageName: `${action.spaceName}/messages/${clientMessageId(action)}`,
+            before: action.submittedAt, actionId }
+        : { outcome: "declined", before: action.submittedAt, actionId });
+    }
     return restart ? { restart } : undefined;
+  }
+
+  /**
+   * Tell the conversation's driver that the post `actionId` of this Chat bot connection's, queued
+   * at `before` in `threadName` (undefined outside a thread), replying to `messageId` when a reply
+   * to one, was queued for approval, is being sent, failed to be sent, was sent at `replyTime`, or
+   * was denied, perhaps after an attempt that may have sent it as `messageName`, so that it updates
+   * the status messages of the questions it answers there (see ChatHookDriver.answered()). Best
+   * effort: the post's outcome stands either way.
+   */
+  async #settleNotes(spaceName: string, threadName: string | undefined, messageId: string | undefined, settlement:
+                       | { outcome: "queued" | "applying" | "applyFailed" | "declined"; before: number; actionId: number }
+                       | { outcome: "answered"; replyTime?: number; before: number; actionId: number }
+                       | { outcome: "withdrawn"; messageName: string; before: number; actionId: number }): Promise<void> {
+    try {
+      const driver = this.ctx.exports.ChatHookDriver.getByName(spaceName);
+      const connectionId = this.#connectionId();
+      switch (settlement.outcome) {
+        case "queued":
+          await driver.queued(connectionId, threadName, settlement.before, messageId, settlement.actionId);
+          break;
+        case "applying":
+          await driver.applying(connectionId, threadName, settlement.before, messageId, settlement.actionId);
+          break;
+        case "applyFailed":
+          await driver.applyFailed(connectionId, threadName, settlement.before, messageId, settlement.actionId);
+          break;
+        case "answered":
+          await driver.answered(connectionId, threadName, settlement.replyTime, settlement.before, messageId,
+            settlement.actionId);
+          break;
+        case "declined":
+          await driver.declined(connectionId, threadName, settlement.before, messageId, settlement.actionId);
+          break;
+        case "withdrawn":
+          await driver.withdrawn(connectionId, threadName, settlement.messageName, settlement.before, messageId,
+            settlement.actionId);
+          break;
+      }
+    } catch (error) {
+      logger.warn("failed to update the Chat app's notes on a question", { event: "chat.app.note.failed", error });
+    }
   }
 
   async revertAction(actionId: number): Promise<RevertResult> {

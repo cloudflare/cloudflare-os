@@ -85,16 +85,23 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
   readonly #queue: HookDeliveryQueue<Message>;
   readonly #screen?: Screen<Hook, Message, Registration>;
   #running?: Promise<void>;
+  /**
+   * The deliveries not yet handed to a delivery stub, by hook key and message id, each with the
+   * `onCancel` callbacks of the remove() calls made meanwhile.
+   */
+  readonly #starting = new Map<string, ((messageId: string) => void)[]>();
 
   /**
    * @param kv The driver's `ctx.storage.kv`.
-   * @param onDrop Called once for each message dropped after repeated delivery failures.
+   * @param onDrop Called once for each message dropped after repeated delivery failures, with its
+   * hook's key and the id it was queued under.
    * @param screen Asked before a message's firing is started: resolve `false` to finish the message
    * without one. For a provider that can't narrow what it pushes to what a hook watches for, whose
    * every event would otherwise start a firing in each hook's workspace. A throw is retried, as a
    * delivery's is.
    */
-  constructor(kv: KvScannable, onDrop: () => void, screen?: Screen<Hook, Message, Registration>) {
+  constructor(kv: KvScannable, onDrop: (key: string, messageId: string) => void,
+              screen?: Screen<Hook, Message, Registration>) {
     this.#kv = kv;
     this.#screen = screen;
     this.#queue = new HookDeliveryQueue<Message>(kv, onDrop);
@@ -121,14 +128,20 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
 
   /**
    * Disable hook `key`: forget it, release its stubs, and end its queued deliveries.
+   * @param onCancel Called with the id of each queued message this ends that is not being
+   * delivered, as `HookDeliveryQueue.cancel()` calls it, and of each being delivered whose screen
+   * or `startHook()` then throws, which therefore never reaches the delivery stub.
    * @returns What it was registered with, if it was enabled.
    */
-  remove(key: string): Registration | undefined {
+  remove(key: string, onCancel?: (messageId: string) => void): Registration | undefined {
     const registration = this.#kv.get<Registration>(REGISTRATIONS + key);
     disposeStubs(this.#kv.get<object>(CAPABILITIES + key));
     this.#kv.delete(REGISTRATIONS + key);
     this.#kv.delete(CAPABILITIES + key);
-    this.#queue.cancel(key);
+    this.#queue.cancel(key, onCancel);
+    if (onCancel) {
+      for (const [starting, cancelled] of this.#starting) if (starting.startsWith(`${key}:`)) cancelled.push(onCancel);
+    }
     return registration;
   }
 
@@ -138,9 +151,9 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
       ([key, registration]) => [key.slice(REGISTRATIONS.length), registration]);
   }
 
-  /** Queue `message` for hook `key`, as `HookDeliveryQueue.enqueue()` does. */
-  enqueue(key: string, messageId: string, message: Message, now: number): void {
-    this.#queue.enqueue(key, messageId, message, now);
+  /** Queue `message` for hook `key`, as `HookDeliveryQueue.enqueue()` does, answering whether it was queued. */
+  enqueue(key: string, messageId: string, message: Message, now: number): boolean {
+    return this.#queue.enqueue(key, messageId, message, now);
   }
 
   /**
@@ -148,7 +161,7 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
    * joins it, as two runs would each deliver the same messages.
    */
   run(now: number): Promise<void> {
-    return this.#running ??= this.#queue.run(now, (key, message) => this.#deliver(key, message))
+    return this.#running ??= this.#queue.run(now, (key, message, messageId) => this.#deliver(key, messageId, message))
       .finally(() => { this.#running = undefined; });
   }
 
@@ -157,23 +170,42 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
     return this.#queue.nextDue();
   }
 
-  async #deliver(key: string, message: Message): Promise<void> {
+  async #deliver(key: string, messageId: string, message: Message): Promise<void> {
     // A disabled hook's rows are finished, and it gets no new ones.
     const capabilities = this.#kv.get<Held<Hook, Message> & HookCapabilities<Hook, Message>>(CAPABILITIES + key);
     if (!capabilities) return;
     try {
+      using firing = await this.#start(key, messageId, message, capabilities);
+      if (firing) await capabilities.delivery.deliver(firing.callback, firing.approvalQueue, message);
+    } finally {
+      disposeStubs(capabilities);
+    }
+  }
+
+  /**
+   * Screen `message` and start a firing of hook `key` for it, or resolve undefined when screened
+   * out. Should this throw, a remove() of the hook made meanwhile is told of the message.
+   */
+  async #start(key: string, messageId: string, message: Message,
+               capabilities: Held<Hook, Message> & HookCapabilities<Hook, Message>) {
+    const starting = `${key}:${messageId}`;
+    const cancelled: ((messageId: string) => void)[] = [];
+    this.#starting.set(starting, cancelled);
+    try {
       const registration = this.#kv.get<Registration>(REGISTRATIONS + key);
       if (this.#screen && registration !== undefined &&
           !await this.#screen(registration, capabilities, message)) {
-        return;
+        return undefined;
       }
       // A refused firing is retried like a failed one, being indistinguishable from a transient
       // failure; disabling the hook ends the retries. Awaited, not pipelined: workerd can't pass a
       // property of a pending result into another call.
-      using firing = await capabilities.initiator.startHook();
-      await capabilities.delivery.deliver(firing.callback, firing.approvalQueue, message);
+      return await capabilities.initiator.startHook();
+    } catch (error) {
+      for (const onCancel of cancelled) onCancel(messageId);
+      throw error;
     } finally {
-      disposeStubs(capabilities);
+      this.#starting.delete(starting);
     }
   }
 }

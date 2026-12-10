@@ -789,6 +789,8 @@ export class ChatApi {
     try {
       body = await response.json<T>();
     } catch {
+      // Cut off while reading, rather than sent something else.
+      this.signal?.throwIfAborted();
       throw new Error(`Google Chat API ${operation} returned invalid JSON.`);
     }
     // Nor is an answer handed back once access was lost while it was read.
@@ -1131,20 +1133,33 @@ export class ChatApi {
 
   /** Returns the text as Chat stored it, in the `formattedText` form a later read compares against. */
   async updateMessageText(messageName: string, text: string): Promise<string> {
-    const { spaceId, messageId } = chatMessageParts(messageName);
-    const updated = await this.#request<ChatMessageRaw>(
-      "messages.patch",
-      `/spaces/${spaceId}/messages/${messageId}?updateMask=text`,
-      { method: "PATCH", body: JSON.stringify({ text }), idempotent: true });
+    const updated = await this.updateRawMessageText(messageName, text);
     // The plain `text` is no substitute: undo and queued edits compare this with `formattedText`.
     return updated.formattedText ?? (await this.getMessage(messageName)).formattedText;
+  }
+
+  /**
+   * Replace a message's text, answering with the message as Google returned it. Unlike
+   * `updateMessageText`, it reads nothing back, so it also updates a Chat app's private message.
+   * `beforeSend` runs before each attempt, which it refuses by throwing.
+   */
+  async updateRawMessageText(messageName: string, text: string,
+    options: { beforeSend?: (afterUncertainAttempt: boolean) => Promise<void> } = {}): Promise<ChatMessageRaw> {
+    const { spaceId, messageId } = chatMessageParts(messageName);
+    return await this.#request<ChatMessageRaw>(
+      "messages.patch",
+      `/spaces/${spaceId}/messages/${messageId}?updateMask=text`,
+      { method: "PATCH", body: JSON.stringify({ text }), idempotent: true,
+        ...(options.beforeSend ? { beforeSend: options.beforeSend } : {}) });
   }
 
   /** `beforeSend` runs before each attempt, which it refuses by throwing. */
   async deleteMessage(messageName: string, { beforeSend }: { beforeSend?: () => Promise<void> } = {}): Promise<void> {
     const { spaceId, messageId } = chatMessageParts(messageName);
+    // Deleting one message again deletes nothing more, so a throttled or failed delete is retried;
+    // one that took effect before its response was lost then finds it gone (404).
     await this.#request<void>("messages.delete", `/spaces/${spaceId}/messages/${messageId}`,
-      { method: "DELETE", ...(beforeSend ? { beforeSend } : {}) });
+      { method: "DELETE", idempotent: true, ...(beforeSend ? { beforeSend } : {}) });
   }
 
   // ── Memberships ───────────────────────────────────────────────────
