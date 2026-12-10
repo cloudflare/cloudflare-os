@@ -5,6 +5,10 @@ import { keepSubscribed } from '@/rpc/keepSubscribed'
 import { inTemplates, staleNote, templateConnectionsOf, type TemplateAnnotations } from './templateConnections'
 import { templatesOf, type Template } from './templates'
 
+// Where a picture waits for its template's change to be sent again (`TemplateStore.retry`).
+const templateKey = (workspaceId: string, templateId: string) => `${workspaceId}/template/${templateId}`
+const gadgetKey = (workspaceId: string, gadgetId: number) => `${workspaceId}/gadget/${gadgetId}`
+
 /** The templates, as far as they have been read. */
 export type TemplatesState =
   | { status: 'loading' }
@@ -194,8 +198,14 @@ export class TemplateStore {
     const gadget = overseer.getGadget(app.workpieceId)
     try {
       await this.#keepNotes(gadget, notes)
-      const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined, screenshot)
-      return id
+      try {
+        const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined, screenshot)
+        return id
+      } catch (error) {
+        // It may have been made part-way, under an id that is not known here: its picture waits by the gadget it is of.
+        if (screenshot !== undefined) this.#pictures.set(gadgetKey(app.workspaceId, app.workpieceId), screenshot)
+        throw error
+      }
     } finally {
       gadget[Symbol.dispose]()
       overseer[Symbol.dispose]()
@@ -258,12 +268,28 @@ export class TemplateStore {
   /**
    * Sends a template's last change again where it stopped part-way (`Overseer.retryBlueprintPublish()`,
    * for one the workspace lists as `dirty`): what was being released then, not what its gadget
-   * has changed since. Then reads the featured and the saved again, as a release does.
+   * has changed since. A picture that was on its way with the change is not among what the
+   * workspace sends again, so it is sent after, where this still has it (by the template, or by
+   * `gadgetId` for one whose making stopped). Then reads the featured and the saved again, as a
+   * release does.
    */
-  retry = async (workspaceId: string, templateId: string): Promise<void> => {
+  retry = async (workspaceId: string, templateId: string, gadgetId?: number): Promise<void> => {
     const overseer = this.#connected().openWorkspace(workspaceId)
     try {
       await overseer.retryBlueprintPublish(templateId)
+      // The workspace sends the change again without its picture, which it does not keep: the
+      // one that was on its way with the change is sent after it, where it is still had here.
+      const keys = [templateKey(workspaceId, templateId), ...(gadgetId === undefined ? [] : [gadgetKey(workspaceId, gadgetId)])]
+      const waiting = keys.find((key) => this.#pictures.has(key))
+      if (waiting !== undefined) {
+        const screenshot = this.#pictures.get(waiting)
+        for (const key of keys) this.#pictures.delete(key)
+        try {
+          await overseer.updateBlueprint(templateId, { screenshot })
+        } catch (error) {
+          throw new Error(`It was published again, but its picture could not be kept (${error instanceof Error ? error.message : String(error)}). Add the picture again from Edit details.`, { cause: error })
+        }
+      }
     } finally {
       overseer[Symbol.dispose]()
     }
@@ -294,7 +320,14 @@ export class TemplateStore {
           gadget[Symbol.dispose]()
         }
       }
-      await overseer.updateBlueprint(templateId, { title, description, ...(screenshot !== undefined ? { screenshot } : {}), ...(noted ? { updateBindings: true } : {}) })
+      try {
+        await overseer.updateBlueprint(templateId, { title, description, ...(screenshot !== undefined ? { screenshot } : {}), ...(noted ? { updateBindings: true } : {}) })
+        this.#pictures.delete(templateKey(workspaceId, templateId))
+      } catch (error) {
+        // The change may be sent again (`retry`), which the picture is no part of unless it is kept here.
+        if (screenshot !== undefined) this.#pictures.set(templateKey(workspaceId, templateId), screenshot)
+        throw error
+      }
     } finally {
       overseer[Symbol.dispose]()
     }
@@ -337,6 +370,10 @@ export class TemplateStore {
     await this.#connected().deleteOrphanedBlueprint(templateId)
     await this.reload()
   }
+
+  // Pictures whose template change stopped part-way, by the template or by the gadget one was
+  // being made from: the workspace keeps the change to send again, but not its picture.
+  #pictures = new Map<string, BlueprintScreenshotUpload | null>()
 
   // Keeps what a template is to say of its gadget's connections, each only where its name is
   // still bound to what its note was written about (`staleNote`), read just before.

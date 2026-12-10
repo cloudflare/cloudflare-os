@@ -856,7 +856,10 @@ chose to. A template whose last change stopped
 part-way is `unfinished` (the workspace's `dirty`, which the owner's account does not say, so
 `useMadeTemplates` reads `listBlueprints()` for the owner too, `withUnfinished`): the dialog and
 the gadget's settings say so, with Publish again (`retryBlueprintPublish()`, `unfinishedWords`) in
-place of releasing. The workspace marks a delete that stopped part-way the same way, and sending
+place of releasing. The workspace sends the change again without its picture, which it does not
+keep, so the store holds the one that was on its way (by the template, or by the gadget for one
+whose making stopped before its id was known) and sends it after (`TemplateStore.retry`), for as
+long as the page is open; one that cannot be sent then says to add it again from Edit details. The workspace marks a delete that stopped part-way the same way, and sending
 that again would publish what was being deleted, so the button says what it does, and a delete
 that stopped here is `unfinished: 'delete'` (`useTemplateOwner`), finished by deleting it again.
 A creation that stops part-way goes to it, under why, rather than offering a second. And a banner of the organization's

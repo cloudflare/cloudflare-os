@@ -46,6 +46,8 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     openWorkspace: (workspaceId: string) => ({
       getGadget: (workpieceId: number) => ({
         createBlueprint: async (title?: string, description?: string, screenshot?: unknown) => {
+          // One whose making stops part-way, as one whose picture could not be written does.
+          if (title === 'Stops') throw new Error('Stopped part-way.')
           created.push([title, description])
           pictures.push(screenshot)
           calls.push('create')
@@ -65,6 +67,8 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       }),
       listBlueprints: async () => [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }],
       updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string; screenshot?: unknown }) => {
+        // A change that stops part-way, as one whose picture could not be written does.
+        if (options.title === 'Stops') throw new Error('Stopped part-way.')
         updated.push([id, options])
         calls.push('update')
       },
@@ -248,6 +252,37 @@ describe('TemplateStore creating', () => {
       ['LLM', 'model', { title: 'Claude Sonnet', description: '', suggest: false }],
     ])
     expect(disposed).toEqual(['gadget 7', 'workspace ws'])
+  })
+
+  it('sends a picture after the change it was on its way with, when that is sent again', async () => {
+    const { api, retried, updated } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const picture = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
+    await expect(store.update('ws', 'tpl-1', { title: 'Stops', description: '', screenshot: picture })).rejects.toThrow('Stopped part-way.')
+
+    // The workspace sends the change again without the picture, which is then sent by itself.
+    await store.retry('ws', 'tpl-1')
+    expect(retried).toEqual(['tpl-1'])
+    expect(updated).toEqual([['tpl-1', { screenshot: picture }]])
+
+    // Once: the next time there is nothing waiting.
+    await store.retry('ws', 'tpl-1')
+    expect(updated).toHaveLength(1)
+  })
+
+  it('sends the picture a template was being made with after its making is sent again, by the gadget it is of', async () => {
+    const { api, updated } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const picture = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
+    // Its id is not known here when its making stops: the workspace lists it, and its gadget says which it is.
+    await expect(store.create(COUNTER, { title: 'Stops', screenshot: picture })).rejects.toThrow('Stopped part-way.')
+    // Another gadget's is not this one's picture.
+    await store.retry('ws', 'tpl-2', 8)
+    expect(updated).toEqual([])
+    await store.retry('ws', 'tpl-1', COUNTER.workpieceId)
+    expect(updated).toEqual([['tpl-1', { screenshot: picture }]])
   })
 
   it('keeps no note of a connection that is bound to something else than its writer saw', async () => {

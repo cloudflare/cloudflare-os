@@ -77,9 +77,9 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
      * Finishes its last change, where that stopped part-way: deletes it again where deleting it
      * is what stopped, and otherwise sends the change again, which publishes it.
      */
-    retry: (id: string) => {
+    retry: (id: string, gadgetId?: number) => {
       if (deleteStopped.has(id)) return remove(id)
-      if (workspaceId !== undefined) run(id, 'finish the template’s last change', () => templateStore.retry(workspaceId, id))
+      if (workspaceId !== undefined) run(id, 'finish the template’s last change', () => templateStore.retry(workspaceId, id, gadgetId))
     },
     /**
      * Keeps a new title and what it is for, what was done to its picture, and what it says of the

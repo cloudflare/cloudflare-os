@@ -75,7 +75,7 @@ export const CreateTemplate = ({ gadget, open, onOpenChange, onReleased }: Creat
       }}
       onRetry={async (id) => {
         blocked()
-        await templateStore.retry(workspaceId, id)
+        await templateStore.retry(workspaceId, id, gadget.workpieceId)
         refresh()
         onReleased?.(id)
       }}
