@@ -4042,6 +4042,16 @@ class OverseerImpl implements AgentHooks {
     return rows;
   }
 
+  // `change`, based at `afterRevision` of the chat's `generation`, transformed over that
+  // generation's rows through `throughRevision` (see listChatChangesSince).
+  #rebaseChange(chatId: number, generation: number, afterRevision: number,
+                throughRevision: number, change: CodeChange): CodeChange {
+    let rows = this.listChatChangesSince(chatId, generation, afterRevision, throughRevision);
+    if (rows === undefined) throw chatStreamGoneError();
+    for (let row of rows) change = transformCodeChange(row.change, change).b;
+    return change;
+  }
+
   // The generation's live (unretired) rows, in revision order: the rows not yet materialized
   // into a "changes" message.
   listLiveChatChanges(chatId: number, generation: number): ChatChangeRecord[] {
@@ -4954,12 +4964,14 @@ class OverseerImpl implements AgentHooks {
       let content = await this.getCurrentChatContent(chatId, meta);
 
       // Prefetch any worktree edit bases the change needs (worktree content is lazy; see
-      // seedWorktreeEditBases). Transforms only ever drop file changes, so prefetching for the
-      // submitted change covers the transformed one; the synchronous tail re-checks against
-      // fresh content and retries on a miss. A touched worktree the chat holds no pin for yet
-      // has exactly one possible base -- its accepted commit, which the tail requires the
-      // submission's declaration (or the bridge's boundary) to name -- so it is resolved here
-      // from the record.
+      // seedWorktreeEditBases), for the change rebased over the rows it hasn't seen as the tail
+      // will rebase it: that drops an edit to a file a newer row replaced -- by a gitlink, say,
+      // whose base reads as no text, even once a Keep has moved it into the accepted commit.
+      // Transforms only ever drop file changes, so rows landing meanwhile can only shrink the
+      // set; the synchronous tail re-checks against fresh content and retries on a miss. A
+      // touched worktree the chat holds no pin for yet has exactly one possible base -- its
+      // accepted commit, which the tail requires the submission's declaration (or the bridge's
+      // boundary) to name -- so it is resolved here from the record.
       let worktreeBases = this.worktreePinBases(meta);
       for (let id of changedGadgets(submission.change)) {
         let record = this.storage.gadgets.get(id);
@@ -4969,7 +4981,12 @@ class OverseerImpl implements AgentHooks {
       }
       let worktreeSeeds = new Map<string, string | null>();
       if (worktreeBases.size > 0) {
-        await this.#prefetchWorktreeSeeds(content, submission.change, worktreeBases,
+        let rebased = bridge === undefined ? submission.change : this.#rebaseChange(
+            chatId, bridge.generation, submission.revision, bridge.finalRevision,
+            submission.change);
+        rebased = this.#rebaseChange(chatId, codeBase.generation,
+            bridge === undefined ? submission.revision : 0, codeBase.revision, rebased);
+        await this.#prefetchWorktreeSeeds(content, rebased, worktreeBases,
                                           worktreeSeeds, this.#readNewEditBase);
         // Enforce the write side of the tree-entry modes on the submission's worktree `set`s
         // and `remove`s, the same check the agent's writeFile tool makes: a path the current
@@ -5111,12 +5128,8 @@ class OverseerImpl implements AgentHooks {
 
     if (bridge !== undefined) {
       // Transform over the closed generation's remaining rows to its tip...
-      let oldRows = this.listChatChangesSince(
-          chatId, bridge.generation, submission.revision, bridge.finalRevision);
-      if (oldRows === undefined) throw chatStreamGoneError();
-      for (let row of oldRows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(
+          chatId, bridge.generation, submission.revision, bridge.finalRevision, transformed);
       // ...then across the boundary. For every touched gadget the boundary map covers, the
       // cross-generation step is the identity map (the boundary commit's tree *is* the chat
       // content at the reset); a bridge-ineligible gadget, or one whose current-generation pin
@@ -5141,18 +5154,11 @@ class OverseerImpl implements AgentHooks {
         declarations.set(gadgetId, commitId);
       }
       // Land in the current generation: transform over all of its rows.
-      let newRows = this.listChatChangesSince(chatId, codeBase.generation, 0, codeBase.revision);
-      if (newRows === undefined) throw chatStreamGoneError();
-      for (let row of newRows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(chatId, codeBase.generation, 0, codeBase.revision,
+                                       transformed);
     } else {
-      let rows = this.listChatChangesSince(
-          chatId, codeBase.generation, submission.revision, codeBase.revision);
-      if (rows === undefined) throw chatStreamGoneError();
-      for (let row of rows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(chatId, codeBase.generation, submission.revision,
+                                       codeBase.revision, transformed);
     }
 
     // Establish pins: validate each declaration against the gadget's current head (tolerating

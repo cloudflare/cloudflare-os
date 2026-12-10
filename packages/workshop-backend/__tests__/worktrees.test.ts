@@ -1426,6 +1426,28 @@ describe("epoch reset advances the accepted commit", () => {
     expect(await impl.readFileAtCommit(accepted, "a.txt")).toBe("one!\n");
   }));
 
+  it("bridges a queued edit across the Keep of a file the agent made a gitlink, dropping only that edit",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "notes.txt": "n\n", "vendor": "v\n" });
+    let { id } = await createThroughBarrier(impl, 1, c1);
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["other.txt", { set: "o\n" }]] } }] });
+    let before = codeBaseOf(impl, 1);
+    let link = { commitId: "2".repeat(40) };
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendor", { setGitlink: link }]] } }] });
+    await impl.mergeChanges(1, USER_META, "client-user");
+
+    // The client's batch, made before the agent step and arriving after the Keep: the gitlink
+    // now lives in the accepted commit, not the content.
+    let ack = await impl.submitCodeChange(1, {
+      generation: before.generation, revision: before.revision, clientId: "cli-straggler", seq: 1,
+      change: { [id]: [...editChange(id, "notes.txt", "n\n", "n!\n")[id],
+                       ...editChange(id, "vendor", "v\n", "v!\n")[id]] },
+    }, USER, "user-do");
+    expect(ack).toEqual({ generation: before.generation + 1, revision: 1 });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes.txt": "n!\n" });
+  }));
+
   it("accepts a clean worktree as a no-op, and one matching its head at the head",
       () => withImpl(async impl => {
     addChat(impl, 1);
