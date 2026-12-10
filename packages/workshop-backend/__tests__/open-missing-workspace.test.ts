@@ -30,49 +30,39 @@ async function openError(stub: DurableObjectStub<OverseerDurableObject>, userId:
   throw new Error("The open was admitted.");
 }
 
-// A fresh user, whose User DO lists nothing.
-function newUserId(): string {
-  return env.TEST_USER.newUniqueId().toString();
-}
-
-// An Overseer opened before it is set up asks the opener's User DO whether the workspace is theirs.
-describe("opening a workspace its opener's account does not list", () => {
-  it("refuses it as not found, records nothing, and leaves the object running", async () => {
+// A workspace that does not exist shares nothing, so no open of it is a `sharing/v1` point,
+// whoever opens it and however: an Overseer opened before it is set up (never, or no longer once a
+// deleted workspace's storage is gone) asks the opener's User DO whether the workspace is theirs,
+// and one being deleted refuses every open.
+describe("opening a workspace that does not exist", () => {
+  it("refuses an opener its account does not list, and leaves the object running", async () => {
     let stub = env.TEST_OVERSEER.getByName("open-missing-workspace");
-    let userId = newUserId();
+    let userId = env.TEST_USER.newUniqueId().toString();
     recorded.length = 0;
 
     expect(getOpenWorkspaceErrorCode(await openError(stub, userId)))
         .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-    // No listing and no share key: not an attempt to reach anything shared (most often a deleted
-    // workspace's owner reopening it).
-    expect(recorded).toEqual([]);
     // The same stub still reaches the object: a miss does not reset it.
     expect(getOpenWorkspaceErrorCode(await openError(stub, userId)))
         .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     expect(recorded).toEqual([]);
   });
 
-  it("records a refusal when the opener came by a share key", async () => {
+  it("refuses an opener with a share key", async () => {
     let stub = env.TEST_OVERSEER.getByName("open-missing-workspace-share-key");
-    let userId = newUserId();
     recorded.length = 0;
 
-    expect(getOpenWorkspaceErrorCode(await openError(stub, userId, "some-share-key")))
+    expect(getOpenWorkspaceErrorCode(
+        await openError(stub, env.TEST_USER.newUniqueId().toString(), "some-share-key")))
         .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-    expect(recorded).toMatchObject([{
-      eventType: "open", actorId: userId, source: "share_key", outcome: "refused", stage: "lookup",
-      reason: "not_found",
-    }]);
+    expect(recorded).toEqual([]);
   });
-});
 
-describe("opening a missing workspace its opener's account lists as shared", () => {
-  it("refuses it as not found and records the refusal", async () => {
+  it("refuses an opener whose account lists it as shared", async () => {
     let stub = env.TEST_OVERSEER.getByName("open-missing-shared-workspace");
     let workspaceId = await runInDurableObject(stub, (instance: OverseerDurableObject) =>
       instance["ctx"].id.toString());
-    let userId = newUserId();
+    let userId = env.TEST_USER.newUniqueId().toString();
     await runInDurableObject(env.TEST_USER.get(env.TEST_USER.idFromString(userId)),
         (_instance, state) => {
           makeUserStorage(state.storage).gadgets.put({
@@ -84,9 +74,19 @@ describe("opening a missing workspace its opener's account lists as shared", () 
 
     expect(getOpenWorkspaceErrorCode(await openError(stub, userId)))
         .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-    expect(recorded).toMatchObject([{
-      eventType: "open", actorId: userId, source: "direct", outcome: "refused", stage: "lookup",
-      reason: "not_found",
-    }]);
+    expect(recorded).toEqual([]);
+  });
+
+  it("refuses any opener of a workspace being deleted", async () => {
+    let stub = env.TEST_OVERSEER.getByName("open-deleting-workspace");
+    await runInDurableObject(stub, (instance: OverseerDurableObject) => {
+      instance["impl"].storage.deleting.put(true);
+    });
+    recorded.length = 0;
+
+    expect(getOpenWorkspaceErrorCode(
+        await openError(stub, env.TEST_USER.newUniqueId().toString(), "some-share-key")))
+        .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+    expect(recorded).toEqual([]);
   });
 });

@@ -41,17 +41,17 @@ type ConnectionFailure = {
 /**
  * One open in progress, by user `actorId` (a hex User DO id): of a workspace, a gadget or a
  * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
- * verification scoped() and verifiedPass()); track() records it when it ends, unless
- * `actorId` turns out to be the workspace's owner or notSharing() was called, with a
- * `connection.failed` point for each connection that failed one of its passes: `refused` if it
- * still failed when the open was refused, `repaired` if not.
+ * verification scoped() and verifiedPass()); track() records it when it ends, unless it found
+ * no workspace (one never set up, deleted or being deleted, which shares nothing) or `actorId`
+ * turns out to be the workspace's owner, with a `connection.failed` point for each connection
+ * that failed one of its passes: `refused` if it still failed when the open was refused,
+ * `repaired` if not.
  */
 export class SharingOpen {
   /** How far the open has got. */
   stage: SharingStage;
   #startedAt = Date.now();
   #reason?: SharingReason;
-  #notSharing = false;
   // The connections, not ambient ones, that observer verification last set out to verify.
   #connectionsInScope = 0;
   // Each connection that failed a verification pass the open acted on, by id: the cause of its
@@ -92,14 +92,6 @@ export class SharingOpen {
         : "access_denied";
   }
 
-  /**
-   * Marks the open as no attempt to reach anything shared, so that it is not recorded: one by an
-   * opener with no relationship to the workspace on record.
-   */
-  notSharing(): void {
-    this.#notSharing = true;
-  }
-
   /** Observer verification will verify `scope`. */
   scoped(scope: ObserverScope): void {
     this.stage = "verify";
@@ -124,8 +116,9 @@ export class SharingOpen {
 
   // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
-    if (this.#notSharing) return;
     try {
+      if (refusal && getOpenWorkspaceErrorCode(refusal.error)
+          === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound) return;
       let ownerId = this.host.ownerId ?? this.host.storage.ownerId.get();
       if (this.actorId === ownerId) return;
       let open = {
@@ -160,7 +153,6 @@ export class SharingOpen {
   // carries no code, so it is marked where it is thrown (see refuse()).
   #refusalReason(error: unknown): SharingReason {
     switch (getOpenWorkspaceErrorCode(error)) {
-      case OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound: return "not_found";
       case OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied: return "access_denied";
       case OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled: return "share_links_disabled";
     }

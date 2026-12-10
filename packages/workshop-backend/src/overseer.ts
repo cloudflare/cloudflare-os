@@ -14646,8 +14646,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
    * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects. An
-   * open by anyone but the owner is recorded as a `sharing/v1` `open`, except one refused before
-   * setup by an opener with no listing of the workspace and no share key.
+   * open of a workspace that exists, by anyone but the owner, is recorded as a `sharing/v1` `open`.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,
@@ -14664,18 +14663,17 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // This Overseer hasn't been initialized yet. A lookup miss is returned rather than thrown:
         // a throw here breaks the input gate, which resets the object without settling this
         // promise, so the open would go unrecorded and every concurrent request would fail too.
-        let lookup = await this.ctx.blockConcurrencyWhile(async () => {
+        let found = await this.ctx.blockConcurrencyWhile(async () => {
           // Verify that the owner believes it exists. The owner account must be initialized with
           // any new gadgets first before the gadget is actually opened.
           let owner = this.impl.users.get(this.impl.users.idFromString(userId));
           let meta = await owner.getWorkspace(this.ctx.id.toString());
-          if (!meta) return "unlisted";
           // A `meta.owner` means the user's DO contains a record indicating that this gadget was
           // shared to them by some other owner. This gadget may have existed in the past, and then
           // was deleted, which does not proactively clean up share recipient's references. We need
           // to treat this as missing otherwise we'll inadvertently create a new gadget with this
           // ID belonging to a different user than the original.
-          if (meta.owner) return "shared";
+          if (!meta || meta.owner) return false;
 
           // Owner says we exist, so let's initialize ourselves.
           this.impl.ownerId = userId;
@@ -14683,16 +14681,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           this.impl.storage.ownerId.put(userId);
 
           this.#initializeNewWorkspace();
-          return "initialized";
+          return true;
         });
-        if (lookup !== "initialized") {
-          // An opener with neither a listing nor a share key has no relationship to the workspace
-          // on record, so this is no attempt to reach something shared. Most often it is a deleted
-          // workspace's owner reopening it, once deletion has cleared the stored owner and their
-          // listing.
-          if (lookup === "unlisted" && !shareKey) open.notSharing();
-          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-        }
+        if (!found) throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
       }
 
       let isOwner = (userId == this.impl.ownerId);
