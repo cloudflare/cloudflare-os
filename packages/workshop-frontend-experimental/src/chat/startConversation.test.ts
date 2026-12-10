@@ -136,4 +136,23 @@ describe('startConversation', () => {
     expect(text).toBe('Compare [0] [1] [2] [3] [4]')
     expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52], ['Admin', 53]])
   })
+
+  it('does not make an agent again with nothing where it was given connections of the workspace it was added in', async () => {
+    const fake = fakeOverseer('chosen')
+    const connections = [
+      { gatekeeperId: 5, workspaceId: 'provisional', source: { agent: { name: 'Helper', modelId: 'haiku', grants: 2 } }, description: description('Helper'), vendorId: 'agent-spawner' },
+    ]
+
+    await expect(startConversation(() => fake.overseer, 'Compare', [], 'model-1', undefined, undefined, connections))
+      .rejects.toThrow('“Helper” was set up to use connections of the workspace it was added in')
+    // Nothing was made, and no chat started with an agent that can do less than was asked.
+    expect(fake.made).toEqual([])
+    expect(fake.newChat).not.toHaveBeenCalled()
+
+    // In the workspace it was added in, it goes as it is.
+    const here = fakeOverseer('provisional')
+    await startConversation(() => here.overseer, 'Compare', [], 'model-1', undefined, undefined, connections)
+    expect(here.made).toEqual([])
+    expect(here.newChat).toHaveBeenCalledTimes(1)
+  })
 })

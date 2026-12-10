@@ -15,9 +15,14 @@ export type DraftConnection = Pick<AddedConnection, 'gatekeeperId' | 'workspaceI
 
 // The id of the same connection made again in `overseer`'s workspace.
 const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSource) => {
+  // An agent given some of its workspace's connections cannot use them here, and making it with
+  // none would send the message with an agent that can do less than was asked, without a word.
+  if ('agent' in source && source.agent.grants) {
+    throw new Error(`“${source.agent.name}” was set up to use ${source.agent.grants === 1 ? 'a connection' : 'connections'} of the workspace it was added in, which this one doesn’t have. Remove it from the message and add it again here.`)
+  }
   // Typed as nullable, but never null: it throws instead.
   const gatekeeper = ('agent' in source
-    // With access to nothing: what it was given where it was first made is that workspace's, not this one's.
+    // One given nothing where it was first made is the same here.
     ? overseer.newAgentSpawnerGatekeeper({ displayName: source.agent.name, modelId: source.agent.modelId, env: {} })
     : 'modelId' in source
       ? overseer.newAiModelGatekeeper(source.modelId)

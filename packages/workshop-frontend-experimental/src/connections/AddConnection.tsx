@@ -24,7 +24,7 @@ import type { WorkspaceConnection } from './workspaceConnections'
  * (`newAgentSpawnerGatekeeper`), or as the deployment's admin connection (`newAdminGatekeeper`),
  * so that it can be made again in another workspace.
  */
-export type ConnectionSource = { accountId: number; resourceUrl: string } | { modelId: string } | { agent: { name: string; modelId: string } } | { admin: true }
+export type ConnectionSource = { accountId: number; resourceUrl: string } | { modelId: string } | { agent: { name: string; modelId: string; /** How many of its workspace's connections it was given, which no other workspace has. */ grants?: number } } | { admin: true }
 
 /** A connection just made in a workspace (`newGatekeeper`), as much of it as is shown. */
 export type AddedConnection = {
@@ -143,8 +143,8 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           gadget={gadget}
           onMade={async ({ agent, setup }) => {
             const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
-            // Made again in another workspace, it is given nothing: what it was given here is this workspace's.
-            await onAdded({ gatekeeperId, workspaceId, source: { agent: { name: setup.name, modelId: setup.modelId } }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
+            // What it was given here is this workspace's, so it cannot be made again in another as it is: that is said there, rather than making it with nothing.
+            await onAdded({ gatekeeperId, workspaceId, source: { agent: { name: setup.name, modelId: setup.modelId, grants: setup.access.length } }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
           }}
         />
       ) : chosen.key === ADMIN_KEY ? (
