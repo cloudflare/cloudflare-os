@@ -17,6 +17,8 @@ import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
 import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
 import { ChatLayout } from '@/layouts/ChatLayout'
+import { chatDraftKey } from '@/prefs/keptDrafts'
+import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
@@ -146,6 +148,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const [notice, setNotice] = useState<string>()
   const [disclosure] = useState(() => new DisclosureStore())
   const composer = useRef<ComposerHandle>(null)
+  // The viewer's own draft of the next message, kept on this device as it is written.
+  const draftKey = chatDraftKey(useApi().user.id, workspaceId, chatId)
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
@@ -443,6 +447,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     <Composer
       ref={composer}
       onSend={sendMessage}
+      draftKey={draftKey}
       commands={composerCommands}
       commandsLoading={commandsLoading}
       onCommandsWanted={wantOffers}
@@ -454,7 +459,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     />
     <ChatStatusLine usage={usage} modelId={modelId} />
     </div>
-  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
+  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, draftKey, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
 
   const hasEarlier = ready && chat.hasEarlier
   const loadingEarlier = ready && chat.loadingEarlier

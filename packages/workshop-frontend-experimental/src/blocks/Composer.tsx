@@ -5,6 +5,7 @@ import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
 import { useUnsentWork } from '@/hooks/unsentWork'
+import { readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { ComposerAddMenu, type ComposerAddActions } from './ComposerAddMenu'
@@ -12,8 +13,8 @@ import { ComposerAttachmentTray } from './ComposerAttachmentTray'
 import type { ComposerCommand } from './composerCommand'
 import { ComposerConnectionLines, type ComposerConnection } from './ComposerConnectionLines'
 import {
-  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftIsEmpty, draftOf, draftPills,
-  draftWords, menuOpenerAt, pillLabel, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
+  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
+  draftWords, keptDraftOf, menuOpenerAt, pillLabel, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
   type DraftDocument, type DraftFormat, type DraftLinkPill, type DraftPill, type DraftRegistry, type NewDraftPill,
 } from './composerDraft'
 import { ComposerDraftCopy } from './ComposerDraftCopy'
@@ -71,6 +72,13 @@ export type ComposerProps = {
    * gone, with the connections it was given.
    */
   initialDraft?: { text: string; files: readonly File[]; command?: ComposerCommand; connections?: readonly ComposerConnection[] }
+  /**
+   * Where the draft is kept on this device as it is written (`prefs/keptDrafts`), for a reload to
+   * have it back: its words and links, the skill it goes with and the format it starts with. Its
+   * files and connections are not kept. The draft opens with what was kept there, unless it is
+   * given something to start with (`initialDraft`), which is then what is kept.
+   */
+  draftKey?: string
   /**
    * The skills and commands the draft can be sent with, offered in the add menu, which a `/` or
    * an `@` typed at the start of a word opens too: one chosen is a
@@ -144,7 +152,7 @@ const formatKey = (format: DraftFormat | undefined) => format && `${format.templ
  * holds besides its words (the skill it goes with, the format it starts with, its connections) is
  * a pill each at its start, ahead of the words, which is deleted as a character is.
  */
-export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading, onCommandsWanted, format, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
+export const Composer = ({ onSend, initialDraft, draftKey, commands = [], commandsLoading, onCommandsWanted, format, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
   const editor = useRef<BillowEditorHandle<DraftRegistry>>(null)
   // The connections this draft was given, by their keys: one cut from it is had back as it was.
   const [given] = useState(() => new Map(initialDraft?.connections?.map((connection) => [connection.key, connection])))
@@ -158,7 +166,10 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     return () => `pill-${draft}-${(made += 1)}`
   })
   const asPill = (pill: NewDraftPill) => ({ type: 'item', id: newId(), ...pill }) as DraftPill
-  const [opensWith] = useState(() => draftOf({ ...initialDraft, format: format?.value }, newId))
+  const [opensWith] = useState(() =>
+    (initialDraft || draftKey === undefined ? undefined : draftFromKept(readKeptDraft(draftKey), newId, format?.value))
+      ?? draftOf({ ...initialDraft, format: format?.value }, newId))
+  const keep = (kept: DraftDocument) => draftKey !== undefined && writeKeptDraft(draftKey, keptDraftOf(kept))
   // The draft as its editor has it, which says each change.
   const [draft, setDraft] = useState(opensWith)
   const words = draftWords(draft)
@@ -195,6 +206,7 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   const pressed = useRef(false)
   useLayoutEffect(() => {
     fieldRef.current = editor.current?.getElement() ?? null
+    if (initialDraft) keep(opensWith)
     if (autoFocus) editor.current?.focus()
     // Only as it opens: where the focus is after that is the user's.
   }, [])
@@ -409,6 +421,7 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     const previous = shown.current
     shown.current = next
     setDraft(next)
+    keep(next)
     // The first thing written in it.
     if (draftIsEmpty(previous) && !draftIsEmpty(next)) onCommandsWanted?.()
     const key = about.current
@@ -440,6 +453,8 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
       const left = draftAfterSent(field.getDocument(), sent)
       if (left) field.replaceDocument(left, { history: 'reset', selection: 'end' })
     })
+    // A composer that went while its message was on its way is not there to say the draft has gone.
+    if (!editor.current) keep([])
     links?.onSent()
     clearAttachments()
   }

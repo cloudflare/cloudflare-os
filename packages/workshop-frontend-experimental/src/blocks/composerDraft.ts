@@ -1,5 +1,5 @@
 import { documentLength, type BillowDocument, type ItemDefinition, type ItemNode, type ModelRange } from '@/billow'
-import type { FormatIconName } from '@/components/FormatIcon'
+import { isFormatIconName, type FormatIconName } from '@/components/FormatIcon'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
 import { linksIn } from './draftLinks'
@@ -239,6 +239,80 @@ export const draftOf = (
     ...(command ? [{ type: 'item', id: id(), itemType: 'command', data: command } as const] : []),
     ...connections.map((data) => ({ type: 'item', id: id(), itemType: 'connection', data }) as const),
   ], text)
+
+/**
+ * What is kept of a draft between visits, as JSON: its words, with the links among them where
+ * they were written, and those of its pills that say all there is to them, which are the skill or
+ * command it goes with and the format it starts with. A connection is not kept: it was made for
+ * the page that had the draft, which is the only one that knows what it stands for.
+ */
+export type KeptDraft = (string | KeptPill)[]
+type KeptPill = { type: 'command'; data: ComposerCommand } | { type: 'format'; data: DraftFormat } | { type: 'link'; data: DraftLink }
+
+const keptPillOf = (pill: DraftPill): KeptPill | undefined => {
+  switch (pill.itemType) {
+    case 'command': return { type: 'command', data: pill.data }
+    case 'format': return { type: 'format', data: pill.data }
+    case 'link': return { type: 'link', data: pill.data }
+    case 'connection': return undefined
+  }
+}
+
+/** What to keep of a draft, or nothing for one with nothing in it that is kept. */
+export const keptDraftOf = (draft: DraftDocument): KeptDraft | undefined => {
+  const kept = draft.flatMap((node): KeptDraft => {
+    const pill = typeof node === 'string' ? node : keptPillOf(node)
+    return pill === undefined ? [] : [pill]
+  })
+  return kept.some((node) => typeof node !== 'string' || node.trim() !== '') ? kept : undefined
+}
+
+const isText = (value: unknown): value is string => typeof value === 'string'
+const textOrNone = (value: unknown): value is string | undefined => value === undefined || isText(value)
+
+// A pill as it was kept, read as anything: nothing, for what is not one a draft can hold.
+const readKeptPill = (value: unknown): KeptPill | undefined => {
+  const { type, data } = (value ?? {}) as { type?: unknown; data?: Record<string, unknown> | null }
+  if (typeof data !== 'object' || data === null) return undefined
+  if (type === 'command') {
+    const { key, name, title, description, kind, source } = data
+    if (!isText(key) || !isText(name) || !isText(title) || !isText(description) || (kind !== 'skill' && kind !== 'builtin') || !textOrNone(source)) return undefined
+    return { type, data: { key, name, title, description, kind, ...(source !== undefined && { source }) } }
+  }
+  if (type === 'format') {
+    const { noun, icon, template, description } = data
+    if (!isText(noun) || noun === '' || !isFormatIconName(icon) || (template !== undefined && template !== true) || !textOrNone(description)) return undefined
+    return { type, data: { noun, icon, ...(template && { template }), ...(description !== undefined && { description }) } }
+  }
+  // A link as one can be written in a draft, which is what its pill is given back from the clipboard as too.
+  if (type === 'link' && isText(data.url) && data.url.startsWith('https://')) return { type, data: { url: data.url } }
+  return undefined
+}
+
+/**
+ * The draft that was kept as `kept` (`keptDraftOf`), read as anything, since anything may be
+ * there: what of it a draft can hold, the format it starts with and the skill or command it goes
+ * with first, one of each, then its words with their links. Starting with `format` instead, where
+ * whoever has the composer says what it starts with. Undefined where nothing of a draft is there.
+ * `id` names each pill, as the draft's editor would.
+ */
+export const draftFromKept = (kept: unknown, id: () => string, format?: DraftFormat): DraftDocument | undefined => {
+  if (!Array.isArray(kept)) return undefined
+  const nodes = kept.flatMap((node: unknown): KeptDraft => {
+    const read = isText(node) ? node : readKeptPill(node)
+    return read === undefined ? [] : [read]
+  })
+  const pills = nodes.filter((node): node is KeptPill => !isText(node))
+  const command = pills.flatMap((pill) => (pill.type === 'command' ? [pill.data] : []))[0]
+  const starts = format ?? pills.flatMap((pill) => (pill.type === 'format' ? [pill.data] : []))[0]
+  const start = draftOf({ command, format: starts }, id)
+  const words = nodes.flatMap((node): DraftDocument => {
+    if (isText(node)) return node ? [node] : []
+    return node.type === 'link' ? [{ type: 'item', id: id(), itemType: 'link', data: node.data }] : []
+  })
+  const draft: DraftDocument = [...start, ...words]
+  return draftIsEmpty(draft) ? undefined : draft
+}
 
 /**
  * The draft's words and how far into them a place in the draft is: what a link being typed is

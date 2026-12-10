@@ -6,6 +6,7 @@ import type { Ref } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { forgetKeptDrafts, readKeptDraft } from '@/prefs/keptDrafts'
 import { Composer, type ComposerHandle, type ComposerProps } from './Composer'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
@@ -30,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   root.unmount()
   container.remove()
+  forgetKeptDrafts()
 })
 
 const render = async (props: Partial<ComposerProps> & { ref?: Ref<ComposerHandle> }) => {
@@ -186,4 +188,51 @@ it('keeps the format chosen since when what was written before is undone', async
   await expect.poll(words).toBe('')
   expect(pills()).toEqual(['Slides'])
   expect(onChange).not.toHaveBeenCalled()
+})
+
+it('opens with the draft that was kept there, to carry on from its end, and keeps nothing once it has gone', async () => {
+  await render({ draftKey: 'ada/chat/w/4', commands: [brief] })
+  await type('/')
+  await type('meeting{Enter}')
+  await expect.poll(pills).toEqual(['Meeting Brief'])
+  await type('see https://x.example/doc for Tues')
+  await expect.poll(pills).toEqual(['Meeting Brief', 'x.example'])
+  // The page goes, and comes back.
+  root.unmount()
+  root = createRoot(container)
+  const onSend = await render({ draftKey: 'ada/chat/w/4' })
+  await expect.poll(pills).toEqual(['Meeting Brief', 'x.example'])
+  await expect.poll(words).toBe('see  for Tues')
+  await type('day{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see https://x.example/doc for Tuesday', [], brief, undefined]])
+  await expect.poll(words).toBe('')
+  expect(readKeptDraft('ada/chat/w/4')).toBeUndefined()
+})
+
+it('keeps each draft apart, and what one is given to start with in place of what was kept', async () => {
+  await render({ draftKey: 'ada/chat/w/4' })
+  await type('for this chat')
+  await expect.poll(() => readKeptDraft('ada/chat/w/4')).toEqual(['for this chat'])
+  root.unmount()
+  root = createRoot(container)
+  await render({ draftKey: 'ada/chat/w/5' })
+  expect(words()).toBe('')
+  root.unmount()
+  root = createRoot(container)
+  // As a prompt link's words are: the draft from then on, so they are kept as they are.
+  await render({ draftKey: 'ada/chat/w/4', initialDraft: { text: 'from a link', files: [] } })
+  await expect.poll(words).toBe('from a link')
+  expect(readKeptDraft('ada/chat/w/4')).toEqual(['from a link'])
+})
+
+it('tells whoever has the composer of the format a draft was kept with', async () => {
+  await render({ draftKey: 'ada/new', format: { value: asDocument, onChange: () => {} } })
+  await type('about the offsite')
+  await expect.poll(() => readKeptDraft('ada/new')).toEqual([{ type: 'format', data: asDocument }, 'about the offsite'])
+  root.unmount()
+  root = createRoot(container)
+  const onChange = vi.fn<(format: DraftFormat | undefined) => void>()
+  await render({ draftKey: 'ada/new', format: { onChange } })
+  await expect.poll(pills).toEqual(['Document'])
+  await expect.poll(() => onChange.mock.calls).toEqual([[asDocument]])
 })

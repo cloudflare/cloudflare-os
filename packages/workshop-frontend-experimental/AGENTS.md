@@ -409,6 +409,19 @@ A draft is only let go of once its message has gone: `Composer`'s `onSend` resol
 did, and until then the draft and its files stay, dimmed and unsendable. One
 that did not go stays as it was, under why.
 
+A draft is kept on this device as it is written, so that a reload has it back (`Composer`'s
+`draftKey`; `prefs/keptDrafts.ts`, plain and tested): each chat's under its own key
+(`chatDraftKey`), and one for the chat still to start, wherever it starts (`newChatDraftKey`), all
+by whose they are. What is kept is what says all there is to it (`keptDraftOf` and `draftFromKept`
+in `blocks/composerDraft.ts`, read as anything may be there): the words, the links among them
+where they were written, the skill or command, which is still sent only as the workspace offers
+it, and the format, which whoever has the composer is told of as if it were chosen. Files are not
+kept, nor connections, which were made for the page that had the draft: a link one was made from
+is a link again. A draft given something to start with (`initialDraft`) is kept as that in place
+of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
+longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
+them all. A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+
 A turn the free requests ran out for (an error with the code `usage_limit`) ends on a row that
 offers Continue rather than Retry, and the way on opens by itself, once for each time they ran
 out, as the old app's did (`OutOfCredits`, drawn by `OutOfCreditsDialog`, which Continue opens

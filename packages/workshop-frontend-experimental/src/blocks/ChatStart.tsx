@@ -8,6 +8,8 @@ export type ChatStartProps = {
   onSend: ComposerProps['onSend']
   /** What the draft starts with, such as a first message that did not go. */
   initialDraft?: ComposerProps['initialDraft']
+  /** Where the draft is kept on this device as it is written, for a reload to have it back. */
+  draftKey?: ComposerProps['draftKey']
   /** The skills and commands the first message can be sent with. */
   commands?: ComposerProps['commands']
   /** The skills are still being read, which the + menu's list of them says. */
@@ -35,14 +37,14 @@ export type ChatStartProps = {
  * Somewhere to start from nothing: the mascot and a greeting over the composer, in the middle of
  * the page, and under the composer the workspace it starts in, where there is a choice of one.
  */
-export const ChatStart = ({ greeting, onSend, initialDraft, commands, commandsLoading, onCommandsWanted, format, problem, autoFocus, workspace, addActions, links, endSlot, ref }: ChatStartProps) => (
+export const ChatStart = ({ greeting, onSend, initialDraft, draftKey, commands, commandsLoading, onCommandsWanted, format, problem, autoFocus, workspace, addActions, links, endSlot, ref }: ChatStartProps) => (
   <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-3">
     <div className="flex w-full max-w-md flex-col items-center">
       {/* Small on a page that is mostly empty, so it notices a pointer from well away. */}
       <Mascot emotion="idle" color="brand" interactive reach={4} className="w-12 -mt-12" />
       <h1 className="mt-5 text-center text-lg/6 font-medium text-kumo-default">{greeting}</h1>
       <div className="mt-7 w-full">
-        <Composer ref={ref} onSend={onSend} initialDraft={initialDraft} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={format} problem={problem} autoFocus={autoFocus} addActions={addActions} links={links} endSlot={endSlot} />
+        <Composer ref={ref} onSend={onSend} initialDraft={initialDraft} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={format} problem={problem} autoFocus={autoFocus} addActions={addActions} links={links} endSlot={endSlot} />
       </div>
       {workspace && (
         <div className="mt-6 flex w-full justify-center">

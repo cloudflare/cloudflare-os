@@ -87,6 +87,11 @@ export type NewChatPaneProps = {
   ensureWorkspace?: () => Promise<void>
   /** What the composer starts with written in it, to be changed before it is sent. */
   initialText?: string
+  /**
+   * Where the draft is kept on this device as it is written (`prefs/keptDrafts`), which the
+   * composer opens with unless it is given something to start with (`initialText`).
+   */
+  draftKey?: string
   /** The conversation exists: open it. */
   onStarted: (chat: StartedChat) => Promise<unknown>
 }
@@ -97,7 +102,7 @@ export type NewChatPaneProps = {
  * is made for it as its composer is first pointed at or written in, so that its commands are
  * read by the time they are looked for, and never for a page that is only seen.
  */
-export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, initialText }: NewChatPaneProps) => {
+export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, initialText, draftKey }: NewChatPaneProps) => {
   const model = useDefaultModel()
   // Until they are read, the + menu's list of them says so.
   const { commands, loading: commandsLoading } = useChatCommands(startIn ?? '', listCommands, startIn !== undefined)
@@ -137,6 +142,13 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   // The format or the template chosen from the + menu, in place of the one the page opened with.
   // Its formats and templates are read once the composer is pointed at or written in.
   const [chosen, setChosen] = useState<StartFormat>()
+  // The page's own format is what coming to it asked for, and may only be known once the formats
+  // are read: it then takes the place of one the draft was kept with, which is had back before.
+  const [pageFormat, setPageFormat] = useState(format?.noun)
+  if (format?.noun !== pageFormat) {
+    setPageFormat(format?.noun)
+    if (format) setChosen(undefined)
+  }
   const startsWith = chosen ?? format
   const [offersWanted, setOffersWanted] = useState(false)
   const offers = useComposerOffers({ wanted: offersWanted, builds: startIn !== undefined || ensureWorkspace !== undefined, workspaceId: startIn, newWorkspace: ensureWorkspace !== undefined, onConnect: connect, onStartWith: setChosen, onDraft: (text) => composer.current?.appendToDraft(text) })
@@ -195,7 +207,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   if (greeting !== undefined && !pending) {
     return (
       <StartLayout header={header}>
-        <ChatStart ref={composer} greeting={greeting} onSend={send} initialDraft={unsent} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
+        <ChatStart ref={composer} greeting={greeting} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
         {startIn !== undefined && <AddConnection workspaceId={startIn} open={adding.open} start={adding.start} onOpenChange={changeAdding} to="this chat" onAdded={onAdded} />}
         {linkForm}
       </StartLayout>

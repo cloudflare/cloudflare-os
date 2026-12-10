@@ -8,6 +8,7 @@ import { ChatHeader } from '@/blocks/ChatHeader'
 import { NEW_CHAT_TITLE, NewChatPane } from '@/chat/NewChatPane'
 import { startConversation } from '@/chat/startConversation'
 import { startableFormats, useOutputFormats } from '@/library/useOutputFormats'
+import { newChatDraftKey } from '@/prefs/keptDrafts'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
 import { UpdateNotice } from '@/settings/admin/UpdateNotice'
@@ -124,6 +125,7 @@ function Home() {
         onValueChange: (id) => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, workspace: id, open: undefined }), replace: true }),
       } : undefined}
       initialText={draft}
+      draftKey={newChatDraftKey(user.id)}
       startIn={startIn}
       listCommands={listCommands}
       ensureWorkspace={ensureWorkspace}
