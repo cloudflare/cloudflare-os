@@ -152,6 +152,8 @@ function chatBackend() {
     throttleNextCreate: false,
     /** When each upload and message create arrived, to see how a send spaces its writes. */
     writeTimes: [] as number[],
+    /** What each of those writes was, in the order they arrived. */
+    writeKinds: [] as Array<"upload" | "create" | "edit">,
     /** Profiles in the organization's directory, matched by email or name prefix. */
     directory: [] as Array<{id: string; name: string; email: string}>,
     /** External shared contacts, which only a directory search for domain contacts returns. */
@@ -217,6 +219,7 @@ function chatBackend() {
     const uploadTo = /^\/upload\/v1\/(spaces\/[^/]+)\/attachments:upload$/.exec(url.pathname)?.[1];
     if (uploadTo && method === "POST" && url.searchParams.get("uploadType") === "multipart") {
       state.writeTimes.push(Date.now());
+      state.writeKinds.push("upload");
       joinLater();
       if (state.uploadFailure) return json({error: {status: "INVALID_ARGUMENT"}}, state.uploadFailure);
       const boundary = /boundary=(.+)$/.exec(new Headers(init.headers).get("Content-Type")!)![1];
@@ -309,6 +312,7 @@ function chatBackend() {
           ...(end < messages.length ? {nextPageToken: String(end)} : {})});
       }
       state.writeTimes.push(Date.now());
+      state.writeKinds.push("create");
       joinLater();
       if (state.throttleNextCreate) {
         state.throttleNextCreate = false;
@@ -403,6 +407,7 @@ function chatBackend() {
       }
       if (method === "PATCH") {
         state.writeTimes.push(Date.now());
+        state.writeKinds.push("edit");
         const {text} = JSON.parse(init.body as string) as {text: string};
         state.edits.push({name, text});
         Object.assign(state.messages[index], storedText(state.storeText(text)));
@@ -1267,7 +1272,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.rejectAction(2);
     // The owner writes the greeting back in Google Chat, in the form Chat stored the send's.
     Object.assign(backend.state.messages[0], {formattedText: "Hi <users/123>", text: "Hi @alice"});
-    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
     expect(backend.state.edits).toEqual([]);
   });
 
@@ -1306,7 +1311,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.rejectAction(2);
     await chat.releaseSubmission();
     using _other = (await other).message;
-    expect(await editing).toMatch(/was denied. Read the message and edit it again/);
+    expect(await editing).toMatch(/was denied, or was itself read from one that was/);
     expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2, 3]);
   });
 
@@ -1323,7 +1328,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await chat.rejectAction(2)).toEqual({restart: true});
     await chat.releaseSubmission();
     await editing;
-    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
     expect(backend.state.edits).toEqual([]);
     await chat.rejectAction(3);
   });
@@ -2680,10 +2685,9 @@ describe("Google Chat attachments", () => {
     await new Promise(resolve => setTimeout(resolve, 600));
     await chat.applyAction(3);
     await sending;
-    const [, uploaded, posted, edited] = backend.state.writeTimes;
-    expect(backend.state.writeTimes).toHaveLength(4);
+    expect(backend.state.writeKinds).toEqual(["create", "upload", "create", "edit"]);
+    const [, uploaded, posted] = backend.state.writeTimes;
     expect(posted - uploaded).toBeGreaterThanOrEqual(1000);
-    expect(edited).toBeGreaterThanOrEqual(posted);
     expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Release 41, rolled back"}]);
   });
 
@@ -2937,7 +2941,7 @@ describe("Submitting Google Chat actions", () => {
     expect(await chat.rejectAction(2)).toEqual({restart: true});
     await chat.answerHoldsAction(true);
     expect(await history(chat)).toEqual(["Working"]);
-    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
     expect(backend.state.edits).toEqual([]);
   });
 
@@ -2954,10 +2958,26 @@ describe("Submitting Google Chat actions", () => {
     await chat.rejectAction(2);
     // Approved before any session settles it, it is shown from then until the apply fails.
     const reads = backend.state.gets.length;
-    await expect(chat.applyAction(3)).rejects.toThrow(/was denied. Read the message and edit it again/);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
     expect(backend.state.gets).toHaveLength(reads);
     await chat.answerHoldsAction(true);
     expect(await history(chat)).toEqual(["Working"]);
+  });
+
+  it("rewinds edits read from a denied edit for a session already open", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    await message.edit("Final");
+    expect(await chat.rejectAction(2)).toEqual({restart: true});
+    expect((await message.getMetadata()).text).toBe("Working");
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied/);
+    await expect(chat.applyAction(4)).rejects.toThrow(/was denied/);
+    expect(backend.state.edits).toEqual([]);
   });
 
   it("asks no restart for denying a send no session was shown", async () => {

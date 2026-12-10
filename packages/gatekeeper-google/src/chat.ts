@@ -192,8 +192,9 @@ const WRITE_NOTE_GRACE_MS = 60 * 60 * 1000;
 /** That a write applied, and the form Chat stored its text in when that differs from what was written. */
 type WriteNote = { stored?: string; at: number };
 
-/** Why an edit read from a queued edit that was then denied can never apply. */
-const EDIT_SOURCE_DENIED = "The queued edit this one was read from was denied. Read the message and edit it again.";
+/** Why an edit read from a queued edit that was then denied, or failed for that, can never apply. */
+const EDIT_SOURCE_DENIED = "The queued edit this one was read from was denied, or was itself read from one that " +
+  "was. Read the message and edit it again.";
 
 /** Most attachment bytes the queued sends of one connection may hold at once. */
 const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
@@ -514,6 +515,24 @@ class ChatStore {
   /** Whether the queued write an edit was read from is still queued or was applied. */
   writeStands(actionId: number): boolean {
     return this.get(actionId) !== undefined || this.appliedWrite(actionId) !== undefined;
+  }
+
+  /**
+   * Fail the pending edits read from a write being withdrawn, and those read from them in turn,
+   * which can never apply, so that no session shows them from now on. One whose submission is still
+   * waiting for the queue's answer is left for settling (see failEditsOfDeniedWrites).
+   */
+  failEditsReadFrom(actionId: number): void {
+    const withdrawn = new Set([actionId]);
+    // In ID order, so an edit read from one failed here comes after it.
+    for (const { id, action: { payload } } of this.#journal.listPendingAcrossBranches()) {
+      if (payload.type === "updateMessage" && payload.readFrom !== undefined && withdrawn.has(payload.readFrom)) {
+        // Its message's own queued send, withdrawn, means the message was never created.
+        this.#journal.markFailed(id, payload.readFrom === pendingMessageActionId(payload.messageName)
+          ? "This message was never created." : EDIT_SOURCE_DENIED, { undispatched: true });
+        withdrawn.add(id);
+      }
+    }
   }
 
   /**
@@ -2246,6 +2265,7 @@ export class GoogleChatGatekeeperImpl
     if (rejection && !unconfirmed) {
       rejection.restart = this.#store.hasLaterInSpace(actionId, chatActionSpaceName(this.#store.resolved(action)));
     }
+    this.#store.failEditsReadFrom(actionId);
     if (action.type === "sendMessage" && this.#store.wasAttempted(actionId)) {
       this.#store.markWithdrawnAttempt(actionId);
     }
