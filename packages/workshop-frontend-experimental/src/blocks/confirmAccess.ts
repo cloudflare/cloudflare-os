@@ -26,8 +26,13 @@ export type ConfirmAccessRow = {
   ready: boolean
   /** What is wrong with the one chosen, where something is, and what puts it right. */
   issue?: ConfirmAccessIssue
-  /** Connects an account at its service, or another one. Absent for a service that sets itself up. */
+  /**
+   * Connects an account at its service, or another one, asking for what this resource needs
+   * alone. Absent for a service that sets itself up.
+   */
   connect?: ConfirmAccessAction
+  /** The same for the service's own line: asking for what everything read there needs, so that the one account will do for it all. */
+  connectService?: ConfirmAccessAction
 }
 
 /** A service, with what is read at it: the account is chosen once for them all, and again for any one of them. */
@@ -68,7 +73,7 @@ export const accessServices = (rows: readonly ConfirmAccessRow[]): ConfirmAccess
       chosen: one,
       several: one === undefined && read.some(({ chosen }) => chosen !== undefined),
       issue: one === undefined ? undefined : read.map(({ issue }) => issue).find(isAccounts),
-      connect: first.connect,
+      connect: first.connectService ?? first.connect,
     }
   })
 }

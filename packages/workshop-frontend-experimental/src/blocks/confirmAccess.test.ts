@@ -31,6 +31,14 @@ describe('accessServices', () => {
     expect(google).toMatchObject({ chosen: undefined, several: true })
   })
 
+  it('connects for the service with what asks for all it reads there, leaving each resource its own', () => {
+    const forService = { pending: false, onSelect: () => {} }
+    const [google] = accessServices([row('doc', { connectService: forService }), row('sheet', { connectService: forService })])
+    expect(google.connect).toBe(forService)
+    // A resource's own Connect asks only for what it needs.
+    expect(google.rows.map(({ connect }) => connect)).toEqual([idle, idle])
+  })
+
   it('has neither one account nor several where there is none to choose', () => {
     const [slack] = accessServices([row('channel', { service: SLACK, accounts: [], chosen: undefined, ready: false })])
     expect(slack).toMatchObject({ chosen: undefined, several: false, accounts: [] })

@@ -344,6 +344,8 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
     const automatic = vendor?.description.autoProvisionsAccount === true
     const fixing = `account ${account?.id}`
     const connecting = `connect ${serviceId}`
+    const connectingHere = `connect ${resource.key}`
+    const selfProvisions = automatic && theirs.length > 0
     return {
       key: resource.key,
       title: resource.title,
@@ -360,7 +362,16 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
         }),
         pending: pending === fixing,
       }),
-      connect: automatic && theirs.length > 0 ? undefined : {
+      // For this resource alone: another account for it is not asked for what the rest are shown with theirs for.
+      connect: selfProvisions ? undefined : {
+        pending: pending === connectingHere,
+        onSelect: () => during(connectingHere, async () => {
+          if (automatic) return api.provisionAmbientAccount(resource.vendorId)
+          const required = requiredAccess(resource, vendor)
+          openConnectWindow(await api.connectAccount(resource.vendorId, required.length > 0 ? required : undefined))
+        }),
+      },
+      connectService: selfProvisions ? undefined : {
         pending: pending === connecting,
         onSelect: () => during(connecting, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
