@@ -14392,25 +14392,30 @@ class OverseerImpl implements AgentHooks {
     // collaborators who are Viewers on a Google Doc from learning ACLs Google hides from them).
     if (!allowLiveProbe) return fill({ status: "unknown" });
 
-    try {
-      let facet = await withTimeout(
-          this.getGatekeeperFacet(gk.id), remainingMs(), "Preflight facet load timed out.") as unknown as
-          Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
-      let result = await withTimeout(
-          facet.checkRecipientsAccess(emails, subresources), remainingMs(), "Preflight check timed out.");
-      if (!result) return fill({ status: "unknown" });
-      return {
-        ...base,
-        byRecipient: Object.fromEntries(emails.map(email => [
-          email, (Object.hasOwn(result, email) ? result[email] : undefined) ?? { status: "unknown" },
-        ])),
-      };
-    } catch (err) {
+    // Isolate per-connection RPC failures (unimplemented optional method on an older gatekeeper,
+    // 5s timeout, or transient upstream/auth errors) so one connection never breaks the rest.
+    let result = await withTimeout(
+        (async () => {
+          let facet = await this.getGatekeeperFacet(gk.id) as unknown as
+              Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
+          return facet.checkRecipientsAccess(emails, subresources);
+        })(),
+        remainingMs(),
+        "Preflight check timed out.",
+    ).catch((err) => {
       this.logger.warn("preflight check failed; falling back to unknown", {
         event: "sharing.preflight.failed", gatekeeperId: gk.id, vendorId, error: err,
       });
-      return fill({ status: "unknown" });
-    }
+      return undefined;
+    });
+    if (!result) return fill({ status: "unknown" });
+
+    return {
+      ...base,
+      byRecipient: Object.fromEntries(emails.map(email => [
+        email, (Object.hasOwn(result, email) ? result[email] : undefined) ?? { status: "unknown" },
+      ])),
+    };
   }
   // Render the observer verification failures as one line per binding, naming the connection and the
   // account that was refused: `<resourceTitle> (<account label>) — <reason>`. Cold path only (we're
