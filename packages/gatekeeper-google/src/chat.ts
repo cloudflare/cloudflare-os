@@ -32,11 +32,14 @@ import {
   buildDescription, codeSpan, plainInline, sanitizeTitle, type ActionDescriptionBuilder,
 } from "@gadgets/gatekeeper-kit/action-description";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
+import {
+  ActionJournal, defineActions,
+  type ActionDefinition, type ActionPresentation, type ActionSession, type TaggedAction,
+} from "@gadgets/gatekeeper-kit/actions";
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import type {
-  ActionDescription, ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier,
-  ResourceDescription,
+  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ChatApi, ChatApiError, ChatPage, DeletedChatMessageError, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_MESSAGE_BYTES,
@@ -46,9 +49,10 @@ import {
   validateChatSpaceId, validateChatThreadId, validateChatWindow,
 } from "./chat-api";
 import {
-  ChatAction, ChatNewConversation, ChatQueuedAttachment, ChatSendMessageAction, PendingChatAction, chatActionSpaceName,
-  overlayMessage, overlayMessageList, overlayReactions, pendingMessageActionId,
-  pendingMessageInfo, pendingSpaceName, pendingSpaceRequestId, pendingThreadActionId,
+  ChatAction, ChatApproval, ChatNewConversation, ChatQueuedAttachment, ChatReactionAction, ChatSendMessageAction,
+  ChatUpdateMessageAction, PendingChatAction, chatActionSpaceName, overlayMessage, overlayMessageList,
+  overlayReactions, pendingMessageActionId, pendingMessageInfo, pendingSpaceName, pendingSpaceRequestId,
+  pendingThreadActionId,
 } from "./chat-state";
 import type {
   Cursor, ChatAttachment, ChatAttachmentInfo, ChatAttachmentInput,
@@ -128,14 +132,6 @@ const START_CONVERSATION_ACTION: ActionKind = {
 const EDIT_MESSAGE_ACTION: ActionKind = { tag: "chatEditMessage", label: "Edit Chat messages" };
 const REACTION_ACTION: ActionKind = { tag: "chatReaction", label: "Chat reactions" };
 
-/**
- * The kinds a user may opt into auto-approving. Starting a conversation is its own kind, so
- * replying where the user already talks can be trusted without trusting cold outreach.
- */
-const AUTO_APPROVABLE_ACTIONS: ActionKind[] = [
-  SEND_MESSAGE_ACTION, START_CONVERSATION_ACTION, EDIT_MESSAGE_ACTION, REACTION_ACTION,
-];
-
 /** What an applied action needs in order to be undone. */
 type ChatRevertInfo =
   | { type: "none" }
@@ -165,6 +161,16 @@ function userLabel(user: ChatUser | undefined): string {
 }
 
 // ── Storage ─────────────────────────────────────────────────────────
+//
+// Queued actions are kept in the gatekeeper kit's action journal (see CHAT_ACTIONS), which reads
+// the records this store wrote before it, under the same keys. It holds each action unread from
+// when it is stored until the approval queue has it, asks the queue about one whose submission
+// failed, and settles what an earlier activation left unconfirmed before a session reads (see
+// `ApprovalQueue.submitAction()`). What the journal does not hold is kept beside it, by action ID:
+// a send's files, attempt marks, undo records, and what a send became.
+//
+// Chat has not adopted branches: it implements applyAction(), not applyActions(), so every session
+// reads and queues through the staged view, and simulates every pending action, as before.
 
 /** A write refused before anything was sent, so it shows that nothing landed. */
 class UnsentWriteError extends Error {}
@@ -177,61 +183,75 @@ const attachmentFiles = (action: ChatAction): ActionFileReference[] =>
 const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 /**
  * How long a stored attachment no queued send names survives: one being captured has no send to
- * name it until the capture finishes.
+ * name it until the capture finishes and the send is stored.
  */
 const ATTACHMENT_GRACE_MS = 60 * 60 * 1000;
-/** Queued actions read at once when scanning the queue, each at most about 32 KB. */
-const ACTION_SCAN_PAGE = 100;
+
+/** The Chat actions the journal keeps, by the kind that describes and applies each. */
+type ChatActions = {
+  sendMessage: ChatSendMessageAction;
+  /** A send to people who have no conversation yet, which creates one. */
+  startConversation: ChatSendMessageAction;
+  updateMessage: ChatUpdateMessageAction;
+  addReaction: ChatReactionAction;
+  removeReaction: ChatReactionAction;
+};
+
+type ChatJournal = ActionJournal<TaggedAction<ChatActions>>;
+
+/**
+ * A record this store wrote before the journal: the bare action, kept only until it was decided.
+ * Among them may be a submission a restart cut off, which that store could not tell apart from
+ * one the approval queue took, so it is simulated as it was then.
+ */
+function upgradeChatRecord(raw: unknown): TaggedAction<ChatActions> | undefined {
+  if (typeof raw !== "object" || raw === null || !("type" in raw)) return undefined;
+  const action = raw as ChatAction;
+  switch (action.type) {
+    case "sendMessage":
+      return action.newConversation
+        ? { kind: "startConversation", payload: action }
+        : { kind: "sendMessage", payload: action };
+    case "updateMessage":
+      return { kind: "updateMessage", payload: action };
+    case "addReaction":
+      return { kind: "addReaction", payload: action };
+    case "removeReaction":
+      return { kind: "removeReaction", payload: action };
+    default:
+      return undefined;
+  }
+}
 
 class ChatStore {
-  #kv: DurableObjectStorage["kv"];
-  #files: ActionFileStore;
+  readonly #kv: DurableObjectStorage["kv"];
+  readonly #journal: ChatJournal;
+  readonly #files: ActionFileStore;
+  /** The session reading through this store. Applying and rejecting read through none. */
+  readonly #session?: ActionSession<ChatActions>;
 
-  constructor(storage: DurableObjectStorage) {
-    this.#kv = storage.kv;
-    this.#files = new ActionFileStore(storage, {
-      filePrefix: "chat:attachment:",
-      allocationPrefix: "chat:attachmentAllocation:",
-      maxFileBytes: MAX_CHAT_ATTACHMENT_BYTES,
-      maxTotalBytes: MAX_PENDING_ATTACHMENT_BYTES,
-    });
+  constructor(
+    kv: DurableObjectStorage["kv"], journal: ChatJournal, files: ActionFileStore,
+    session?: ActionSession<ChatActions>,
+  ) {
+    this.#kv = kv;
+    this.#journal = journal;
+    this.#files = files;
+    this.#session = session;
+  }
+
+  /** This store as `session` reads it, and queues through it. */
+  reading(session: ActionSession<ChatActions>): ChatStore {
+    return new ChatStore(this.#kv, this.#journal, this.#files, session);
   }
 
   /**
-   * Keep exact copies of a send's files until it is applied or rejected, first clearing any left
-   * behind by a send that never finished queueing. All are kept, or none.
+   * Keep exact copies of a send's files until it is applied or withdrawn, first clearing any that
+   * no queued action names. All are kept, or none.
    */
   async captureAttachments(inputs: readonly ChatAttachmentInput[]): Promise<ChatQueuedAttachment[]> {
     if (inputs.length === 0) return [];
-    // Keep only file handles and sizes: the queue can hold many large text sends.
-    const referenced = new Set<string>();
-    let keptBytes = 0;
-    const unconfirmed: Array<{ id: number; since: number; files: ActionFileReference[] }> = [];
-    const stale = Date.now() - ATTACHMENT_GRACE_MS;
-    for (const { id, action } of this.#scan()) {
-      const files = attachmentFiles(action);
-      if (files.length === 0) continue;
-      const since = this.#kv.get<number>(`chat:unsubmitted:${id}`);
-      if (since !== undefined && since <= stale) unconfirmed.push({ id, since, files });
-      for (const file of files) {
-        referenced.add(file.handle);
-        keptBytes += file.size;
-      }
-    }
-    this.#files.pruneUnreferenced(referenced, stale);
-    // A send whose submission was cut off before the approval queue took it can never be applied or
-    // rejected, but one whose reply was lost after the queue took it is still pending there, and no
-    // read can tell the two apart. So their files are kept like any other's until they would crowd
-    // out this send's, and then the oldest go first. Applying such a send afterwards says why it can't.
-    const needed = inputs.reduce((total, { content }) => total + content.byteLength, 0);
-    for (const { id, files } of unconfirmed.toSorted((left, right) => left.since - right.since)) {
-      if (keptBytes + needed <= MAX_PENDING_ATTACHMENT_BYTES) break;
-      for (const file of files) {
-        this.#files.delete(file);
-        keptBytes -= file.size;
-      }
-      this.#kv.put(`chat:filesReleased:${id}`, true);
-    }
+    this.#files.pruneUnreferenced(this.#heldFiles(), Date.now() - ATTACHMENT_GRACE_MS);
     const captured: ChatQueuedAttachment[] = [];
     try {
       for (const { filename, mimeType, content } of inputs) {
@@ -244,74 +264,74 @@ class ChatStore {
     return captured;
   }
 
+  /**
+   * Delete the files of a send whose submission failed, unless the record it left still names
+   * them: one whose answer from the approval queue never came is kept until it is settled.
+   */
+  releaseUnqueued(files: readonly ActionFileReference[]): void {
+    if (files.length === 0) return;
+    const held = this.#heldFiles();
+    for (const file of files) if (!held.has(file.handle)) this.#files.delete(file);
+  }
+
+  /** Every file an unsettled action names, one still waiting for the approval queue included. */
+  #heldFiles(): Set<string> {
+    return new Set(this.#journal.listUnsettled()
+      .flatMap(({ action }) => attachmentFiles(action.payload).map(file => file.handle)));
+  }
+
   readAttachment(file: ActionFileReference): Promise<Uint8Array> {
     return this.#files.read(file);
   }
 
-  /** Whether this send's files were let go to make room, its submission never confirmed. */
-  filesReleased(id: number): boolean {
-    return this.#kv.get(`chat:filesReleased:${id}`) !== undefined;
-  }
-
-  submit(action: ChatAction): number {
-    const id = this.#kv.get<number>("chat:nextActionId") ?? 1;
-    try {
-      this.#kv.put(`chat:action:${id}`, action);
-      // Until the approval queue takes it: one interrupted before then is known only here.
-      this.#kv.put(`chat:unsubmitted:${id}`, Date.now());
-    } catch (error) {
-      // Nothing names the files now, so they would hold the connection's quota until a sweep.
-      for (const file of attachmentFiles(action)) this.#files.delete(file);
-      throw error;
-    }
-    this.#kv.put("chat:nextActionId", id + 1);
-    return id;
-  }
-
-  /** The approval queue has this action, as its taking it or asking about it shows. */
-  markSubmitted(id: number): void {
-    this.#kv.delete(`chat:unsubmitted:${id}`);
-  }
-
-  get(id: number): ChatAction | undefined {
-    const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
-    return action && this.#resolved(action);
-  }
-
-  list(): PendingChatAction[] {
-    return [...this.#kv.list<ChatAction>({ prefix: "chat:action:" })]
-      .map(([key, action]) => ({ id: Number(key.slice("chat:action:".length)), action: this.#resolved(action) }))
-      .toSorted((left, right) => left.id - right.id);
-  }
-
-  /** Every queued action, unresolved and not in id order, read a page at a time. */
-  *#scan(): Generator<PendingChatAction> {
-    let startAfter: string | undefined;
-    for (let read = ACTION_SCAN_PAGE; read === ACTION_SCAN_PAGE;) {
-      read = 0;
-      for (const [key, action] of this.#kv.list<ChatAction>({
-        prefix: "chat:action:", limit: ACTION_SCAN_PAGE, ...(startAfter !== undefined ? { startAfter } : {}),
-      })) {
-        startAfter = key;
-        read++;
-        yield { id: Number(key.slice("chat:action:".length)), action };
-      }
-    }
+  /** Queue an action through this store's session; the journal keeps it unread until the queue has it. */
+  submit<K extends keyof ChatActions>(kind: K, action: ChatActions[K]): Promise<number> {
+    if (!this.#session) throw new Error("Google Chat actions are queued only from a session.");
+    return this.#session.submit(kind, action);
   }
 
   /**
-   * Whether an action queued after `id` affects the same conversation. Unlike `listForSpace`, it
-   * stops at the first, never holding the whole queue: rejecting a send must reach its files.
+   * A pending action, resolved. Undefined once it is applied or withdrawn, and while its
+   * submission waits for the approval queue's answer: nothing may be built on it until then.
    */
-  hasLaterInSpace(id: number, spaceName: string): boolean {
-    for (const entry of this.#scan()) {
-      if (entry.id > id && this.#inSpace(this.#resolved(entry.action), spaceName)) return true;
+  get(id: number): ChatAction | undefined {
+    const record = this.#journal.get(id);
+    if ((record?.state !== "pending" && record?.state !== "claimed") || this.#journal.wasApplied(id)) {
+      return undefined;
     }
-    return false;
+    return this.resolved(id, record.action.payload);
   }
 
-  /** An action queued under the temporary name of a conversation a send created now names it. */
-  #resolved(action: ChatAction): ChatAction {
+  /** The pending actions this store's session simulates, resolved, in the order it replays them. */
+  #pending(): PendingChatAction[] {
+    if (!this.#session) throw new Error("Only a Google Chat session reads what it simulates.");
+    return this.#session.pending().map(({ id, action }) => ({ id, action: this.resolved(id, action.payload) }));
+  }
+
+  /**
+   * The pending actions `id` was queued after, as listings show them: those an older change must
+   * not be applied behind.
+   */
+  pendingBefore(id: number): PendingChatAction[] {
+    return this.#journal.pendingBefore(id)
+      .map(({ id: earlier, action }) => this.#listed(earlier, this.resolved(earlier, action.payload)));
+  }
+
+  /** Whether an action queued after `id`, and read with it simulated, affects this conversation. */
+  hasLaterInSpace(id: number, spaceName: string): boolean {
+    return this.#journal.pendingAfter(id)
+      .some(({ id: later, action }) => this.#inSpace(this.resolved(later, action.payload), spaceName));
+  }
+
+  /**
+   * An action as it reads now: queued under the temporary name of a conversation a send created,
+   * it names that conversation, and an edit expects the text Chat stored for the change before it.
+   */
+  resolved(id: number, action: ChatAction): ChatAction {
+    if (action.type === "updateMessage") {
+      const previousText = this.#kv.get<string>(`chat:rebased:${id}`);
+      if (previousText !== undefined) action = { ...action, previousText };
+    }
     if (!("spaceName" in action) || action.spaceName === undefined) return action;
     const requestId = pendingSpaceRequestId(action.spaceName);
     const spaceName = requestId === undefined ? undefined : this.#kv.get<string>(`chat:conversation:${requestId}`);
@@ -320,20 +340,22 @@ class ChatStore {
 
   /** Pending actions affecting one conversation, which is all a space capability may simulate. */
   listForSpace(spaceName: string): PendingChatAction[] {
-    return this.list().filter(({ action }) => this.#inSpace(action, spaceName))
-      .map(entry => {
-        const { action } = entry;
-        if (action.type === "sendMessage" && action.threadName) {
-          return { ...entry, action: { ...action, threadName: this.threadName(action.threadName) } };
-        }
-        if (action.type === "updateMessage") {
-          const id = pendingMessageActionId(action.messageName);
-          const messageName = id === undefined ? action.messageName
-            : this.sentMessage(id) ?? action.messageName;
-          return { ...entry, action: { ...action, messageName } };
-        }
-        return entry;
-      });
+    return this.#pending().filter(({ action }) => this.#inSpace(action, spaceName))
+      .map(({ id, action }) => this.#listed(id, action));
+  }
+
+  /** A resolved action as listings show it, naming the thread and message its send became. */
+  #listed(id: number, action: ChatAction): PendingChatAction {
+    if (action.type === "sendMessage" && action.threadName) {
+      return { id, action: { ...action, threadName: this.threadName(action.threadName) } };
+    }
+    if (action.type === "updateMessage") {
+      const queued = pendingMessageActionId(action.messageName);
+      const messageName = queued === undefined ? action.messageName
+        : this.sentMessage(queued) ?? action.messageName;
+      return { id, action: { ...action, messageName } };
+    }
+    return { id, action };
   }
 
   /** Whether a resolved action affects this conversation; a reply to a rejected pending root doesn't. */
@@ -346,13 +368,10 @@ class ChatStore {
     return true;
   }
 
-  /** Forget an action once it is applied, rejected or refused, and the files it was to attach. */
-  remove(id: number): void {
-    const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
-    for (const file of action ? attachmentFiles(action) : []) this.#files.delete(file);
-    this.#kv.delete(`chat:action:${id}`);
-    this.#kv.delete(`chat:filesReleased:${id}`);
-    this.markSubmitted(id);
+  /** Let go of what an action kept once it is applied or withdrawn: its files, and its marks. */
+  release(id: number, action: ChatAction): void {
+    for (const file of attachmentFiles(action)) this.#files.delete(file);
+    this.#kv.delete(`chat:rebased:${id}`);
     this.clearAttempt(id);
   }
 
@@ -403,12 +422,17 @@ class ChatStore {
     return this.#kv.get(`chat:withdrawnAttempt:${id}`) !== undefined;
   }
 
-  /** Later edits queued against `from` now expect `to`, the form Chat stored it in. */
+  /**
+   * Later edits queued against `from` now expect `to`, the form Chat stored it in. That includes
+   * one whose submission still waits for the approval queue's answer, which may yet be confirmed.
+   */
   rebaseEdits(spaceName: string, messageName: string, from: string, to: string): void {
     if (from === to) return;
-    for (const { id, action } of this.listForSpace(spaceName)) {
-      if (action.type === "updateMessage" && action.messageName === messageName && action.previousText === from) {
-        this.#kv.put(`chat:action:${id}`, { ...this.get(id), previousText: to });
+    for (const { id, action: stored } of this.#journal.listUnsettled()) {
+      const { action } = this.#listed(id, this.resolved(id, stored.payload));
+      if (action.type === "updateMessage" && chatActionSpaceName(action) === spaceName &&
+          action.messageName === messageName && action.previousText === from) {
+        this.#kv.put(`chat:rebased:${id}`, to);
       }
     }
   }
@@ -544,29 +568,28 @@ function chatAccountSubresource(self: ChatUser): string {
   return chatSubresourceId({ kind: "chatUser", subject: self.id.slice("users/".length) });
 }
 
-/** Queue one action for approval, dropping the local record if the queue refuses it. */
-async function submitChatAction(
-  ctx: ChatContext,
-  action: ChatAction,
-  description: ActionDescription,
+/**
+ * Queue one action for approval. Its record stays unread until the approval queue has it; one the
+ * queue does not hold is deleted, and with it here the files it was to attach.
+ */
+async function submitChatAction<K extends keyof ChatActions>(
+  ctx: ChatContext, kind: K, action: ChatActions[K],
 ): Promise<number> {
-  const actionId = ctx.store.submit(action);
   try {
-    await ctx.queue.submitAction(actionId, description);
-    ctx.store.markSubmitted(actionId);
-    return actionId;
+    return await ctx.store.submit(kind, action);
   } catch (error) {
-    ctx.store.remove(actionId);
+    ctx.store.releaseUnqueued(attachmentFiles(action));
     throw error;
   }
 }
 
 /** Manual approval can run out of order, and an older change applied later would undo this one. */
 function requireOldestChange(
-  store: ChatStore, actionId: number, action: ChatAction, conflicts: (other: ChatAction) => boolean,
+  store: ChatStore, actionId: number, conflicts: (other: ChatAction) => boolean,
 ): void {
-  const first = store.listForSpace(chatActionSpaceName(action)).find(entry => conflicts(entry.action));
-  if (first?.id !== actionId) throw new Error("Apply the earlier queued change to this message first.");
+  if (store.pendingBefore(actionId).some(entry => conflicts(entry.action))) {
+    throw new Error("Apply the earlier queued change to this message first.");
+  }
 }
 
 /** Base class for every Chat capability: the shared context plus one approval-queue reference. */
@@ -939,17 +962,13 @@ async function queueChatMessage(
     ...(recipients ? { recipients } : {}),
     ...(files.length > 0 ? { attachments: files } : {}),
     submittedAt: Date.now(),
+    approval: {
+      title: sanitizeTitle(`Send a Google Chat message to ${recipient.name ?? spaceName}`),
+      summary: `Post a message${attachedFiles(files)} as ${userLabel(ctx.self)} in ${spaceLabel(recipient)}` +
+        `${threadName !== undefined ? `, as a reply in thread ${threadName}` : ""}.`,
+    },
   };
-  const id = await submitChatAction(ctx, action, {
-    title: sanitizeTitle(`Send a Google Chat message to ${recipient.name ?? spaceName}`),
-    ...describeMessage(buildDescription(
-      `Post a message${attachedFiles(files)} as ${userLabel(ctx.self)} in ${spaceLabel(recipient)}` +
-      `${threadName !== undefined ? `, as a reply in thread ${threadName}` : ""}.`), body, files)
-      .finish(),
-    implementsRevert: true,
-    actionKind: SEND_MESSAGE_ACTION,
-    autoApprovable: true,
-  });
+  const id = await submitChatAction(ctx, "sendMessage", action);
   // The caller's own submission echoed back: nothing here was read from Google.
   return pendingMessageInfo(id, action, ctx.self);
 }
@@ -1035,6 +1054,7 @@ async function queueDirectMessage(
 
   const requestId = crypto.randomUUID();
   const files = await ctx.store.captureAttachments(attachments);
+  const one = members.length === 1;
   const action: ChatSendMessageAction = {
     type: "sendMessage",
     spaceName: pendingSpaceName(requestId),
@@ -1045,19 +1065,13 @@ async function queueDirectMessage(
     newConversation: { members, requestId },
     ...(files.length > 0 ? { attachments: files } : {}),
     submittedAt: Date.now(),
+    approval: {
+      title: sanitizeTitle(`Start a Google Chat conversation with ${peopleNames(members)}`),
+      summary: `Create a ${one ? "direct message" : "group chat"} between ${userLabel(ctx.self)} and ` +
+        `${one ? "this person" : `these ${members.length} people`}, and post this message${attachedFiles(files)} in it.`,
+    },
   };
-  const one = members.length === 1;
-  const id = await submitChatAction(ctx, action, {
-    title: sanitizeTitle(`Start a Google Chat conversation with ${peopleNames(members)}`),
-    ...describeMessage(buildDescription(
-      `Create a ${one ? "direct message" : "group chat"} between ${userLabel(ctx.self)} and ` +
-      `${one ? "this person" : `these ${members.length} people`}, and post this message${attachedFiles(files)} in it.`)
-      .list("People", members.map(personLabel)), body, files)
-      .finish(),
-    implementsRevert: true,
-    actionKind: START_CONVERSATION_ACTION,
-    autoApprovable: true,
-  });
+  const id = await submitChatAction(ctx, "startConversation", action);
   return pendingMessageInfo(id, action, ctx.self);
 }
 
@@ -1571,19 +1585,13 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
     if (current.sender?.id !== this.ctx.self.id) {
       throw new Error("Only your own Google Chat messages can be edited.");
     }
-    await submitChatAction(this.ctx, {
+    await submitChatAction(this.ctx, "updateMessage", {
       type: "updateMessage", messageName: current.id, spaceName: current.spaceId,
       previousText: current.formattedText, text: body, submittedAt: Date.now(),
-    }, {
-      title: `Edit a Google Chat message in ${current.spaceId}`,
-      ...buildDescription(
-        `Replace the text of message ${current.id}, sent by ${userLabel(current.sender)}.`)
-        .verbatim("Current", current.formattedText)
-        .verbatim("New", body)
-        .finish(),
-      implementsRevert: true,
-      actionKind: EDIT_MESSAGE_ACTION,
-      autoApprovable: true,
+      approval: {
+        title: `Edit a Google Chat message in ${current.spaceId}`,
+        summary: `Replace the text of message ${current.id}, sent by ${userLabel(current.sender)}.`,
+      },
     });
   }
 
@@ -1620,16 +1628,13 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
     // Reading the message both runs the private-message check — reactions.create never reads the
     // parent — and names the sender in the approval description.
     const current = await this.#info();
-    await submitChatAction(this.ctx, {
+    await submitChatAction(this.ctx, "addReaction", {
       type: "addReaction", messageName: name, emoji: value, submittedAt: Date.now(),
-    }, {
-      title: sanitizeTitle(`React ${value} to a Google Chat message`),
-      description:
-        `Add the reaction ${codeSpan(value)} to message ${name}, sent by ` +
-        `${userLabel(current.sender)}, as ${userLabel(this.ctx.self)}.`,
-      implementsRevert: true,
-      actionKind: REACTION_ACTION,
-      autoApprovable: true,
+      approval: {
+        title: sanitizeTitle(`React ${value} to a Google Chat message`),
+        summary: `Add the reaction ${codeSpan(value)} to message ${name}, sent by ` +
+          `${userLabel(current.sender)}, as ${userLabel(this.ctx.self)}.`,
+      },
     });
   }
 
@@ -1638,16 +1643,13 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
     const value = validateChatEmoji(emoji);
     // Same as addReaction: the read is the private-message check.
     const current = await this.#info();
-    await submitChatAction(this.ctx, {
+    await submitChatAction(this.ctx, "removeReaction", {
       type: "removeReaction", messageName: name, emoji: value, submittedAt: Date.now(),
-    }, {
-      title: sanitizeTitle(`Remove the ${value} reaction from a Google Chat message`),
-      description:
-        `Remove ${userLabel(this.ctx.self)}'s own ${codeSpan(value)} reaction from message ` +
-        `${name}, sent by ${userLabel(current.sender)}.`,
-      implementsRevert: true,
-      actionKind: REACTION_ACTION,
-      autoApprovable: true,
+      approval: {
+        title: sanitizeTitle(`Remove the ${value} reaction from a Google Chat message`),
+        summary: `Remove ${userLabel(this.ctx.self)}'s own ${codeSpan(value)} reaction from message ` +
+          `${name}, sent by ${userLabel(current.sender)}.`,
+      },
     });
   }
 
@@ -1760,6 +1762,63 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
   }
 }
 
+// ── Queued actions ──────────────────────────────────────────────────
+
+/** What applying and withdrawing a queued action needs of the facet. */
+type ChatActionHost = {
+  /** Send an approved action to Google. */
+  apply(id: number, action: ChatAction): Promise<void>;
+  /** Let go of an action that will never apply: one rejected, or one left unconfirmed that the queue doesn't hold. */
+  withdraw(id: number, action: ChatAction): void;
+};
+
+function approvalOf(action: ChatAction): ChatApproval {
+  if (!action.approval) throw new Error("A Google Chat action is described only as it is queued.");
+  return action.approval;
+}
+
+/**
+ * One kind of Chat write. Each is simulated while it waits for approval, and none is claimed before
+ * it is sent: a retried apply looks for what an earlier attempt wrote instead (see attemptWrite).
+ */
+function chatAction<A extends ChatAction>(
+  kind: ActionKind,
+  describe: (action: A, approval: ChatApproval) => Omit<ActionPresentation, "title" | "implementsRevert">,
+): ActionDefinition<A, ChatActionHost> {
+  return {
+    kind,
+    autoApprovable: true,
+    delivery: "continue-with-simulation",
+    describe: action => {
+      const approval = approvalOf(action);
+      return { title: approval.title, ...describe(action, approval), implementsRevert: true };
+    },
+    apply: (action, host, { id }) => host.apply(id, action),
+    reject: async (action, host, { id }) => host.withdraw(id, action),
+  };
+}
+
+/** A send's approval: its first line, the people a conversation it creates is with, then its files and text. */
+function describeSend(action: ChatSendMessageAction, { summary }: ChatApproval) {
+  const builder = buildDescription(summary);
+  if (action.newConversation) builder.list("People", action.newConversation.members.map(personLabel));
+  return describeMessage(builder, action.text, action.attachments ?? []).finish();
+}
+
+/**
+ * Every Chat write, as the journal keeps it. Starting a conversation is its own kind, so replying
+ * where the user already talks can be auto-approved without trusting cold outreach. None is fenced
+ * to a connection: the binding refuses any Google account but the one it pinned (see #tokens).
+ */
+const CHAT_ACTIONS = defineActions<ChatActionHost, ChatActions>({
+  sendMessage: chatAction(SEND_MESSAGE_ACTION, describeSend),
+  startConversation: chatAction(START_CONVERSATION_ACTION, describeSend),
+  updateMessage: chatAction(EDIT_MESSAGE_ACTION, (action, { summary }) => buildDescription(summary)
+    .verbatim("Current", action.previousText).verbatim("New", action.text).finish()),
+  addReaction: chatAction(REACTION_ACTION, (_action, { summary }) => ({ description: summary })),
+  removeReaction: chatAction(REACTION_ACTION, (_action, { summary }) => ({ description: summary })),
+}, { fence: "none", vendorId: "google" });
+
 // ── Gatekeeper Durable Object ───────────────────────────────────────
 
 @validateRpc()
@@ -1772,6 +1831,22 @@ export class GoogleChatGatekeeperImpl
   /** Conversation setups in flight by who they are with: two applied at once would make two group chats. */
   #settingUp = new SingleFlight();
   #spaceWrites = new SpaceWritePacer();
+  // One journal and one bound set for the facet's life: the kit serializes submissions, applies and
+  // rejections per journal, and settles unconfirmed submissions once per activation.
+  #journal: ChatJournal = new ActionJournal(this.ctx.storage.kv, {
+    legacyKeys: { nextIdKey: "chat:nextActionId", recordPrefix: "chat:action:" },
+    upgradeRecord: upgradeChatRecord,
+  });
+  #store = new ChatStore(this.ctx.storage.kv, this.#journal, new ActionFileStore(this.ctx.storage, {
+    filePrefix: "chat:attachment:",
+    allocationPrefix: "chat:attachmentAllocation:",
+    maxFileBytes: MAX_CHAT_ATTACHMENT_BYTES,
+    maxTotalBytes: MAX_PENDING_ATTACHMENT_BYTES,
+  }));
+  #actions = CHAT_ACTIONS.bind(this.#journal, {
+    apply: (id, action) => this.#applyApproved(id, action),
+    withdraw: (id, action) => this.#withdraw(id, action),
+  });
   #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
@@ -1876,7 +1951,7 @@ export class GoogleChatGatekeeperImpl
   }
 
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return AUTO_APPROVABLE_ACTIONS;
+    return this.#actions.autoApprovableKinds();
   }
 
   async startSession(
@@ -1896,7 +1971,7 @@ export class GoogleChatGatekeeperImpl
       // What every read through this binding reports (see #context).
       subresources: boundSpace === undefined ? [chatAccountSubresource(self)] : spaceSubresources([boundSpace]),
     });
-    const ctx = this.#context(self, approvalQueue);
+    const ctx = await this.#context(self, approvalQueue);
     if (boundThread !== undefined) return new ChatThreadImpl(ctx, boundThread);
     return boundSpace === undefined
       ? new ChatSessionImpl(ctx)
@@ -1908,17 +1983,30 @@ export class GoogleChatGatekeeperImpl
       async approvalQueue => this.#context(await this.#getSelf(), approvalQueue));
   }
 
-  /** What every capability of this connection shares, over one approval queue. */
-  #context(self: ChatUser, approvalQueue: RpcStub<ApprovalQueue>): ChatContext {
+  /**
+   * What every capability of this connection shares, over one approval queue. Its first session in
+   * an activation first settles the submissions an earlier one left unconfirmed, and every session
+   * waits for that, so none reads or queues around a record the approval queue may hold.
+   */
+  async #context(self: ChatUser, approvalQueue: RpcStub<ApprovalQueue>): Promise<ChatContext> {
     const boundSpace = this.#boundSpaceName();
+    const kept = approvalQueue.dup();
+    let session: ActionSession<ChatActions>;
+    try {
+      // No branch: Chat has not adopted branches (see Storage), so a session sees every pending action.
+      session = await this.#actions.session(kept);
+    } catch (error) {
+      kept[Symbol.dispose]();
+      throw error;
+    }
     // A whole-account binding reaches what only the connected account may see (see addObserver),
     // so every read through it reports only the account, including nested capabilities and hooks.
-    const queue = new SharedApprovalQueue(approvalQueue.dup(),
+    const queue = new SharedApprovalQueue(kept,
       boundSpace === undefined ? [chatAccountSubresource(self)] : undefined);
     return {
       api: this.#api(),
       queue,
-      store: new ChatStore(this.ctx.storage),
+      store: this.#store.reading(session),
       self,
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
@@ -1956,15 +2044,26 @@ export class GoogleChatGatekeeperImpl
   }
 
   async applyAction(actionId: number): Promise<void> {
-    const store = new ChatStore(this.ctx.storage);
-    const action = store.get(actionId);
-    if (!action) throw new Error(`Unknown pending Google Chat action: ${actionId}`);
-    store.markSubmitted(actionId);
+    await this.#actions.apply(actionId);
+  }
+
+  /** Send one approved action, which the journal retires once this returns. */
+  async #applyApproved(actionId: number, queued: ChatAction): Promise<void> {
+    const store = this.#store;
+    const action = store.resolved(actionId, queued);
     await this.#exclusively(actionId, async () => {
       const revert = await this.#perform(store, actionId, action, await this.#getSelf());
       store.setRevert(actionId, revert);
-      store.remove(actionId);
+      store.release(actionId, action);
     });
+  }
+
+  /** A send denied after an attempt may still have posted, which its capability then says. */
+  #withdraw(actionId: number, action: ChatAction): void {
+    if (action.type === "sendMessage" && this.#store.wasAttempted(actionId)) {
+      this.#store.markWithdrawnAttempt(actionId);
+    }
+    this.#store.release(actionId, action);
   }
 
   async #exclusively<T>(actionId: number, run: () => Promise<T>): Promise<T> {
@@ -2020,7 +2119,7 @@ export class GoogleChatGatekeeperImpl
       throw isChatMessageGone(error) ? deletedTarget(store, actionId, error) : error;
     });
     if (action.type === "addReaction" || action.type === "removeReaction") {
-      requireOldestChange(store, actionId, action, other => "emoji" in other &&
+      requireOldestChange(store, actionId, other => "emoji" in other &&
         other.messageName === action.messageName && other.emoji === action.emoji);
     }
     switch (action.type) {
@@ -2043,10 +2142,6 @@ export class GoogleChatGatekeeperImpl
           };
         const needsThread = threadName !== undefined || action.startsThread === true;
         const post = async () => {
-          if (store.filesReleased(actionId)) {
-            throw new Error("This message's files were cleared to make room for later messages, since its " +
-              "submission for approval was never confirmed. Deny it and send it again.");
-          }
           // A send to exactly some people must reach only them, so each upload and each attempt at
           // the post checks who is in the conversation once its token is in hand, just before it
           // goes out. Google has no create that holds only while the members are unchanged, so
@@ -2130,7 +2225,7 @@ export class GoogleChatGatekeeperImpl
       case "updateMessage": {
         const target = resolveMessage({ store }, action.messageName);
         if ("queued" in target) throw new Error("Post the message before applying its edits.");
-        requireOldestChange(store, actionId, action, other =>
+        requireOldestChange(store, actionId, other =>
           other.type === "updateMessage" && other.messageName === target.committed);
         const current = await readTarget(target.committed);
         requireMessageInScope(scope, current);
@@ -2178,29 +2273,23 @@ export class GoogleChatGatekeeperImpl
   }
 
   async rejectAction(actionId: number): Promise<void | { restart?: boolean }> {
-    const store = new ChatStore(this.ctx.storage);
-    const action = store.get(actionId);
-    store.markSubmitted(actionId);
-    // No record: the overseer still lists this action as pending, but we hold nothing for it. Most
-    // often an apply ran here and removed the record, but its reply was lost before the overseer
-    // recorded it, so the write may already be in Google. Nothing here can be withdrawn or undone,
-    // and throwing would leave the overseer's record pending for good, with every discard failing
-    // the same way. So the reject succeeds as a no-op, as the kit's journal does, and the overseer
-    // marks the action rejected.
-    if (!action) return;
     if (this.#inFlight.has(actionId)) {
       throw new Error("This Google Chat action is being applied and can no longer be rejected.");
     }
     // Later actions in the same conversation were written against a simulation that included
-    // this one, so the gadget has to start again.
-    const restart = store.hasLaterInSpace(actionId, chatActionSpaceName(action));
-    if (action.type === "sendMessage" && store.wasAttempted(actionId)) store.markWithdrawnAttempt(actionId);
-    store.remove(actionId);
+    // this one, so the gadget has to start again. One still waiting for the approval queue's
+    // answer was simulated to nobody.
+    const action = this.#store.get(actionId);
+    const restart = action !== undefined && this.#store.hasLaterInSpace(actionId, chatActionSpaceName(action));
+    // The journal withdraws it, releasing its files (see #withdraw). One it holds no record of, such
+    // as one it deleted when the approval queue said it did not hold it, is rejected as a no-op; one
+    // it remembers applying is refused, and applying it again reports it applied.
+    await this.#actions.reject(actionId);
     return restart ? { restart } : undefined;
   }
 
   async revertAction(actionId: number): Promise<RevertResult> {
-    const store = new ChatStore(this.ctx.storage);
+    const store = this.#store;
     const info = store.getRevert(actionId);
     if (!info) {
       return {

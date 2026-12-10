@@ -165,6 +165,8 @@ class TestApprovalQueue extends RpcTarget {
   #releasePausedSubmission?: () => void;
 
   #failTitle?: string;
+  /** What holdsAction() answers, or "fail" to have it throw. */
+  #holds: boolean | "fail" = false;
   #activeObservers = new Set<string>();
   /** How often a stub of this queue, with every copy made of it, has been let go. */
   #disposals = 0;
@@ -287,8 +289,14 @@ class TestApprovalQueue extends RpcTarget {
     return { branch: null };
   }
 
+  /** Have holdsAction() answer this from now on, or throw for "fail". */
+  answerHoldsAction(answer: boolean | "fail"): void {
+    this.#holds = answer;
+  }
+
   async holdsAction(): Promise<boolean> {
-    return false;
+    if (this.#holds === "fail") throw new Error("The test queue could not answer.");
+    return this.#holds;
   }
 
   // No test here fetches through the session's caller's policy.
@@ -636,6 +644,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     queue.releasePausedActionSubmission();
   }
 
+  answerHoldsAction(queueId: string, answer: boolean | "fail"): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.answerHoldsAction(answer);
+  }
+
   async applyStorage(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
       operations: StorageOperation[],
@@ -782,10 +796,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return (this.#chat(facetName, id, props) as unknown as TestChat).testStorageKeys(prefix);
   }
 
-  /**
-   * Date every attached file the facet keeps, and every send it has not seen the approval queue
-   * take, this much earlier, as if that much time had passed.
-   */
+  /** Date every attached file the facet keeps this much earlier, as if that much time had passed. */
   async chatAgeAttachments(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
   ): Promise<void> {
@@ -1740,7 +1751,6 @@ testChatPrototype.testAgeAttachments = function(ms) {
   for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
     if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
   }
-  for (const [key, at] of ctx.storage.kv.list<number>({ prefix: "chat:unsubmitted:" })) ctx.storage.kv.put(key, at - ms);
 };
 
 testChatPrototype.runChatTestOperation = async function(

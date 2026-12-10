@@ -18,7 +18,14 @@ import type {
 } from "./chat-types";
 import { chatTimeInWindow } from "./chat-api";
 
-type ChatActionBase = { submittedAt: number };
+/**
+ * An approval's title and first line, written when the action is queued from what was read for it
+ * then, such as who is in the conversation. Applying the action never reads it. Absent from actions
+ * queued before it was kept, whose approvals were written already.
+ */
+export type ChatApproval = { title: string; summary: string };
+
+type ChatActionBase = { submittedAt: number; approval?: ChatApproval };
 
 export type ChatSendMessageAction = ChatActionBase & {
   type: "sendMessage";
