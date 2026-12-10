@@ -433,7 +433,8 @@ draft as it was then, what was at the spot included, and the page that shows the
 where it was left, offers it afresh, as it is by then. A draft given something to start with (`initialDraft`) is kept as that in place
 of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
-them all. A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
+same prefix). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
 
 A draft's files go up as they are added to it, not as its message is sent, as a file can be
 100 MB (`chat/DraftUploads.ts`, plain and tested, held for the draft's page by `useDraftUploads`
@@ -836,8 +837,11 @@ suggested to start with). The connections are read once the form shows (`Templat
 `setBlueprintAnnotation()`), before the template is made. A template whose last change stopped
 part-way is `unfinished` (the workspace's `dirty`, which the owner's account does not say, so
 `useMadeTemplates` reads `listBlueprints()` for the owner too, `withUnfinished`): the dialog and
-the gadget's settings say so, with Try again (`retryBlueprintPublish()`) in place of releasing,
-and a creation that stops part-way goes to it, under why, rather than offering a second. And a banner of the organization's
+the gadget's settings say so, with Publish again (`retryBlueprintPublish()`, `unfinishedWords`) in
+place of releasing. The workspace marks a delete that stopped part-way the same way, and sending
+that again would publish what was being deleted, so the button says what it does, and a delete
+that stopped here is `unfinished: 'delete'` (`useTemplateOwner`), finished by deleting it again.
+A creation that stops part-way goes to it, under why, rather than offering a second. And a banner of the organization's
 own over everything else (`PromoCarousel`, in the workspace colours, moving on by itself while it
 is not pointed at or focused, and not with reduced motion): a tab each (`?tab=`) for its front (Discover: the latest created two
 to a line, then some of each kind they make, each a `Shelf` with the way to the rest), for all of
@@ -1625,8 +1629,8 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   (`unpublishedChanges.bindings`: a binding renamed, rebound or given a new note, sent with
   `updateBindings`, no new version; `releaseWords` names both), else Updates with Up to date, and Delete template,
   which asks "Delete template?" without the name, as the name would read as the gadget. One whose
-  last change stopped part-way has a row before them that says so, with Try again
-  (`retryBlueprintPublish()`, see The Library page).
+  last change stopped part-way has a row before them that says so, with Publish again, or Finish
+  deleting where deleting it is what stopped (see The Library page).
   `useTemplateOwner` does them, one at a time. Export is the More menu's
   (`ExportItems`) in a menu of its own.
 - Connections and Agents: what it is bound to (`GadgetSettings`, plain and tested,
