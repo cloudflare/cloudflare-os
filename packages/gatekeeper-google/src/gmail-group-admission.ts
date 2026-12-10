@@ -83,6 +83,43 @@ export function admittedGroupMessages(
   return thread.filter((_, index) => standings[index] === "own" || (carried && standings[index] === "reply"));
 }
 
+/**
+ * Whether `message` reached the owner through the group: sent from the group's bounce address,
+ * signed by its domain over the `List-ID` that names it. Unlike {@link groupStanding}, it tells
+ * the group that delivered a message from another it merely names.
+ */
+export function deliveredByGroup(group: GmailGroupIdentity, message: GmailMessageFull): boolean {
+  try {
+    const headers = message.payload?.headers ?? [];
+    const results = gmailAuthenticationResults(headers);
+    return results !== undefined && deliveredThroughGroup(group.address, headers, results);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The group addresses a message could be the group's for: the group whose bounce address it came
+ * from, and every address it names as a recipient. Cloud Identity tells which are groups, and
+ * {@link groupStanding} which it is the group's for.
+ */
+export function candidateGroupAddresses(message: GmailMessageFull): string[] {
+  let info;
+  try {
+    info = parseGmailMessageMetadata(message);
+  } catch {
+    // Headers that don't parse name no group.
+    return [];
+  }
+  const bounce = /^(.+)\+bnc[a-z0-9]+@(.+)$/i.exec(angleAddress(topmost(message.payload?.headers ?? [], "Return-Path")) ?? "");
+  const addresses = [
+    ...(bounce ? [`${bounce[1]}@${bounce[2]}`] : []),
+    ...[...info.to, ...info.cc, ...((message.labelIds ?? []).includes("SENT") ? info.bcc : [])]
+      .map(recipient => recipient.address),
+  ];
+  return [...new Set(addresses.map(address => address.toLowerCase()))];
+}
+
 function standing(group: GmailGroupIdentity, message: GmailMessageFull): GroupStanding {
   const labels = message.labelIds ?? [];
   if (labels.some(label => UNADMITTED_LABELS.includes(label))) return "none";

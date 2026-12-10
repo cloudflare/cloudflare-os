@@ -1479,7 +1479,7 @@ describe("Google Group check", () => {
   }
 
   const ui = () => new GoogleGroupConfiguratorUI(async () => token("access-token"), async () => true);
-  const check = (outsideSenders = false) => ui().checkGroup(GROUP, outsideSenders);
+  const check = (outsideSenders = false) => ui().checkGroup(GROUP, { mail: true, outsideSenders });
   const authenticated: Array<[string, string]> = [
     ["Authentication-Results", "mx.google.com; dmarc=pass (p=REJECT) header.from=example.com"],
     ["From", "Bea <bea@example.com>"], ["To", GROUP], ["Subject", "Venue"],
@@ -1570,5 +1570,14 @@ describe("Google Group check", () => {
   it("says so when the account isn't in the group directly", async () => {
     mockGroup({ mail: [authenticated], membership: "none" });
     await expect(check()).resolves.toEqual({ mail: "ready", membership: "none" });
+  });
+
+  // A connection without mail needs no Gmail access, so nothing is asked of Gmail.
+  it("checks only the account's membership for a connection that leaves mail out", async () => {
+    mockGroup({ mail: [forged], membership: "member" });
+    await expect(ui().checkGroup(GROUP, { mail: false, outsideSenders: false }))
+      .resolves.toEqual({ membership: "member" });
+    let urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input instanceof Request ? input.url : input));
+    expect(urls.some(url => url.includes("/gmail/"))).toBe(false);
   });
 });

@@ -216,6 +216,20 @@ describe("Google Chat verifyObserverAccess", () => {
     expect(await chat.verify(observers, [SPACE, MEMBERS])).toEqual({allowedObserverIds: ["member"]});
   });
 
+  // A space can hold a Google Group as one of its members, and Chat lets each of the group's members
+  // open the space. The check asks Chat, with the observer's own account, whether they can open it,
+  // never whether they are on its member list, where only the group is: so they are let in.
+  it("allows a conversation or thread to someone in the space only through a Google Group it includes", async () => {
+    const backend = googleBackend();
+    for (const binding of [{spaceId: "AAAA"}, {spaceId: "AAAA", threadId: "T1"}]) {
+      const chat = chatHarness(backend, binding);
+      // users/500 isn't on AAAA's member list (users/200 is), but Chat opens the space for them.
+      const observers = [{id: "through-group", userObjectId: await chat.observer("group-member-token", "500")}];
+      expect(await chat.verify(observers, [SPACE]), JSON.stringify(binding))
+        .toEqual({allowedObserverIds: ["through-group"]});
+    }
+  });
+
   it("allows the connected account only to observers whose account is that same Google account", async () => {
     const chat = chatHarness(googleBackend());
     const observers = [

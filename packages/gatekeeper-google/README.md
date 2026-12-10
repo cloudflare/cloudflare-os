@@ -53,7 +53,7 @@ You'll need to enable the Google APIs that you want to use. Currently supported:
 20. Go back to the Library, search for "BigQuery API"
 21. Click on **BigQuery API** in the results
 22. Click **Enable**
-23. To offer **Google Group** connections (mail addressed to a group, shareable with its members), enable **Cloud Identity API**. Without it, that card reports the API is off, and everything else works.
+23. To offer **Google Group** and **Google Groups Account** connections, enable **Cloud Identity API**. Without it, those cards report the API is off, and everything else works. Google also documents Groups for Business as a prerequisite for its Groups API.
 24. For Chat, enable **Google Chat API**, plus **People API** so direct messages and group chats can be named when Chat omits a participant's name, and so a whole-account Chat connection can search the organization's directory and confirm that everyone in a conversation it starts belongs to the organization.
 25. On the Google Chat API's **Configuration** tab, set an app name, avatar URL, and description, turn off **Interactive features**, and click **Save**. Reads work without this, but Google refuses every Chat send, edit, and reaction until a Chat app is configured.
 
@@ -89,7 +89,7 @@ Across all resource types, the gatekeeper can request:
 - `drive.readonly` for the shared-drives grant (`https://drive.google.com/drive/shared-drives`), which lets the Drive picker list the shared drives the account belongs to, since Drive's `drives.list` accepts no narrower scope. Only the picker's **Allow access** button asks for it, by incremental consent, the first time an account without `drive.readonly` opens Shared drives; once asked for, it is recorded, so a reconnect asks for it again. It is private to the gatekeeper as the Office import grant is. An account whose scopes already include `drive.readonly`, as a Drive resource type's or the Office import grant's do, holds it without being asked, but has not recorded it, so a reconnect does not ask for it and it lapses with those scopes.
 - `drive.file` for the created-files grant (`https://drive.google.com/drive/created-files`), which lets the gatekeeper put what a creation makes where its approver chose: move a new Doc, spreadsheet or presentation out of My Drive into a folder, or make a new Drive folder. `drive.file` reaches only files this OAuth client created or the user opened or shared with it. Only the creation dialog's **Allow access** button asks for it, by incremental consent, the first time an approver picks a folder (or approves a new folder), and only of an account without the Drive writes grant, whose `drive` covers it; a file kept in My Drive needs no Drive call and asks for nothing. Saving a file to Drive (see [Saving files](#saving-files)) uploads it under this grant too, and asks for it in every folder. It is private to the gatekeeper as the Office import grant is.
 - `drive` for the Drive writes grant (`https://drive.google.com/drive/writes`), which lets a Drive binding with read and write access change files (see [Drive comments](#drive-comments), [Moving and sharing](#moving-and-sharing), [Copies](#copies), [Uploads](#uploads) and [Editing Docs, Sheets and Slides](#editing-docs-sheets-and-slides)): edits, comment writes, sharing, moves, renames, copies and uploads need full `drive`, and `drive.file` does not reach a file picked in Drive. Every consent that asks for a Drive resource type (Google Drive, Drive Folder or Drive File) asks for it too, so a Drive account can make read and write connections without a second consent, and **Read only** in the connect dialog is how one connection is kept from changing anything. An account that declined it on Google's consent screen, or was connected without it, gets it from the Drive connect dialog's **Allow changes** action, by incremental consent; an account with no Drive resource type is never asked. Once a consent asking for it has completed, the grant is among the account's recorded grants whether or not Google granted `drive`, so every later consent for the account asks for `drive` again: a reconnect, **Allow editing**, **Allow access**, **Convert**, or granting another Google resource type. A deployment that keeps Google Drive read-only asks for it at no consent (see [Keeping Drive read-only](#keeping-drive-read-only)). One grant covers every Drive write on the account. It is private to the gatekeeper as the Office import grant is, so Workshop does not list it among an account's grants and the admin page cannot turn it off separately from the Drive resource types; a deployment turns Drive writes off with `GOOGLE_DRIVE_ACCESS` (see [Keeping Drive read-only](#keeping-drive-read-only)). The token it yields can read and write every Drive file the account can, and every Google binding of the account uses that token, so a binding's scope, its access level and the grant itself are enforced in the gatekeeper's code, when a write is queued and again when it is approved. The Drive writes a binding's session can queue are comments and replies, permission changes (`permissions.create`, `permissions.update`, `permissions.delete`), a move (`files.update` of a file's parents), a rename (`files.update` of a file's name), a copy (`files.copy`, under an ID reserved with `files.generateIds` where Drive takes one, or for an exported copy `files.export` uploaded as a new file under such an ID), an upload (a resumable `files.create`, or a resumable `files.update` of a file's content after `revisions.update` keeps its current revision), and the edits of a Doc, Sheet or Slides presentation it reaches (each editor's `batchUpdate`), and no other. The grant counts only while the scopes Google last returned for the account include `drive`: a consent that comes back without it withdraws the grant, and the account keeps its read and write bindings, which go on reading while it still holds a Drive read scope and whose writes are refused until **Allow changes** succeeds again; a write queued before that stays pending when it is approved, and is posted by an approval made after. Disconnecting the Google account revokes its token and forgets its recorded grants, this one included; what the app may do is shown, and can be removed, on the Google Account's own page of third-party access. Because the gatekeeper takes `drive` to cover `drive.readonly`, `drive.file` and `spreadsheets`, an account that holds it also satisfies those scopes: the Office import, shared-drives and created-files grants count as held whether or not the account recorded them, so none of their buttons asks it again, though a reconnect asks again only for those it recorded, and a Sheets grant whose `spreadsheets` scope was declined or retracted, so a spreadsheet then binds as its editable type with no **Allow editing** step, while a Docs or Slides grant still needs its own scope. A verified OAuth app must add `drive` to its consent screen, where Google words it as "See, edit, create, and delete all your Google Drive files"; it is a restricted scope.
-- `cloud-identity.groups.readonly` for the Google Group resource, its only scope. The owner's account uses it to list their groups and look the chosen one up; each member's own account uses it, on every open of a shared gadget, to show its own membership. A member is asked for nothing else, never for Gmail. Google classifies this as a sensitive scope, so a verified OAuth app must add it to its verification.
+- `cloud-identity.groups.readonly` for the Google Group and Google Groups Account resources, their only scope. The owner's account uses it to read groups, their details and direct members, the groups someone belongs to, and to search the organization's groups; each member's own account uses it, on every open of a shared gadget, to show its own membership or that it can see the group or its members. A member is asked for nothing else, never for Gmail. A `cloud-identity.groups` grant covers it, but nothing here asks for a scope that can change a group. Google classifies this as a sensitive scope, so a verified OAuth app must add it to its verification.
 - `gmail.readonly` for the group mail grant (`https://groups.google.com/mail`), which the owner's Google Group connections read their mail with. Private as the Office import grant is: only the Google Group dialog's **Allow access** button asks for it, by incremental consent, and an owner holding the Gmail Mailbox grant, whose scopes read mail too, is never asked.
 - `spreadsheets` to read metadata, bounded cell ranges and their formatting from directly selected spreadsheets, edit their values, sheets, rows, columns and formatting with approval, and create spreadsheets. The switch from `spreadsheets.readonly` retracted every existing Sheets grant, including one derived from `drive.readonly`: owners re-consent the next time they connect a spreadsheet, and collaborators observing an existing Sheets binding are asked to grant read-write `spreadsheets` the next time they open its workspace. A `spreadsheets` grant covers the Drive resources' `spreadsheets.readonly`.
 - `spreadsheets.readonly` to read native Sheets opened from account-wide, folder, or exact-file Drive bindings.
@@ -358,14 +358,54 @@ refused rather than sent from another address. An address with Gmail's "Treat as
 unchecked belongs to someone else, such as a manager whose mail is delegated; it can be sent
 from, and the approval says it is another person's address rather than one of the mailbox's own.
 
-## Sharing Gmail with a Google Group
+## Google Groups
 
-A **Google Group** connection reads only the mail addressed to that group, live from the owner's
-own Gmail mailbox, and is read only (`GmailGroupSession` in `src/types.d.ts`). If the owner shares
-a gadget or workspace using it, the group's members can open it, and nobody else can. It is its own
-resource type rather than a Gmail view, so a member is asked only to show their membership, never
-for Gmail access, and an admin can switch it off alone. `plans/gmail-group-sharing.md` is the
-design record.
+Two resource types read Google Groups, both read-only, as the connected account, through Cloud
+Identity's Groups API:
+
+- **Google Group** (`https://groups.google.com/a/<domain>/g/<name>`, `GoogleGroupSession` in
+  `src/google-group-types.d.ts`) is one group the owner belongs to, shareable with its direct
+  members. It reads the group's details and direct members, and the mail sent to it, from the
+  owner's own mailbox, unless its URL ends in `?mail=off`. Only the canonical lowercase URL binds:
+  another spelling of the same group is refused, not normalized, so the URL a user approves is the
+  grant.
+- **Google Groups Account** (`https://groups.google.com/`, `GoogleGroupsSession` in
+  `src/groups-types.d.ts`) searches the organization's groups, lists the groups someone directly
+  belongs to, and opens any group the account can see. It cannot be shared: every read through it
+  reports the connected account, since Google decides per group and per person who can see a group
+  and its members. Search needs the organization's customer ID, which a non-administrator can't
+  look up, so it is taken from the owner of one of the account's own groups in its own email
+  domain, once per Google account.
+
+Both are served by `GoogleGroupGatekeeperImpl`. Google Group connections made before it existed
+keep the class they were made with, `GmailGatekeeperImpl`, which hands them to the same code
+(`src/google-group.ts`) over the same storage, so they read the group's details and members too.
+
+Each part of a Google Group connection is shared on what governs it (see
+[docs/observers.md](../../docs/observers.md) §10):
+
+| Read | Reports | A collaborator may see it when their own account… |
+|---|---|---|
+| The group's details | `groups/group/<groupId>` | can see the group |
+| Its direct members | `groups/members/<groupId>` | can list its members |
+| Its mail | `gmail/group/<groupId>` | is a direct member |
+
+Each account's answer is reused for up to 15 minutes. A missing Google Groups grant, a disabled
+API and outages fail the check rather than deny. A member is asked for Cloud Identity alone; the
+owner reads the mail with a private read-only Gmail grant, which the dialog's Allow access button
+asks for and an owner holding the Gmail Mailbox resource already holds. The action log says that a
+member lookup ran, never whom it was for.
+
+Not yet confirmed against a live Workspace: that Cloud Identity answers `groups.search` with
+`view=FULL` for a non-administrator.
+
+### A group's mail
+
+A Google Group connection reads only the mail addressed to that group, live from the owner's
+own Gmail mailbox. If the owner shares a gadget or workspace using it, the group's members can open
+it, and nobody else can. It is its own resource type rather than a Gmail view, so a member is asked
+only to show their membership, never for Gmail access, and an admin can switch it off alone.
+`plans/gmail-group-sharing.md` is the design record.
 
 - **Only the group's mail.** A message is shown when Google's headers prove it came through the
   group, when the owner sent it to the group, or when it names the group as a recipient and DMARC
@@ -374,12 +414,10 @@ design record.
   so nobody outside can start a conversation members see unless the group delivers it. Nothing
   else in a conversation is shown or described: no side replies, labels or unread state, and
   the snippet and count are those of the shown messages.
-- **Only members.** Every read reports the group as a subresource (`gmail/group/<groupId>`, see
-  [docs/observers.md](../../docs/observers.md) §10), and the Workshop asks Cloud Identity, with each
-  collaborator's own Google account, whether that account is a direct member, refusing otherwise
-  or when the check fails. A member sees all of the group's mail the owner has, including mail
-  from before they joined. An account's answer is reused for up to 15 minutes, so someone removed
-  from the group can still open the gadget for that long. Membership is checked when a gadget is
+- **Only members.** Every mail read reports the group as `gmail/group/<groupId>`, and the Workshop
+  asks Cloud Identity, with each collaborator's own Google account, whether that account is a
+  direct member, refusing otherwise or when the check fails. A member sees all of the group's mail
+  the owner has, including mail from before they joined. Membership is checked when a gadget is
   opened, not while it is open: someone removed keeps a session they already have, new group mail
   included, until they reopen it.
 - **Searches test only what a message says.** `label:`, `is:`, `in:`, `category:`, `deliveredto:`,
@@ -424,6 +462,39 @@ Things to know:
 - Members' reads spend the owner's Gmail quota.
 - Switching off the Gmail Mailbox resource doesn't stop Google Group connections, which read mail
   with their own read-only grant; switch off Google Group as well.
+
+## Sharing one email
+
+A **Gmail Message** connection (`https://mail.google.com/mail/#all/<message ID>`,
+`GmailSharedMessage` in `src/types.d.ts`) is one email the owner picks in its connect dialog; the
+agent never searches the mailbox for it. It reads that email and its attachments, and nothing else:
+not the rest of its conversation, and none of the owner's own state on it (labels, whether it was
+read, their Bcc). It is served by `SharedItemGatekeeperImpl` and needs the owner's mail grant, as a
+Google Group connection's mail does. Drafts and mail in spam or the bin can't be picked: a draft gets
+a new ID whenever it changes.
+
+The dialog shows the owner the Google Groups the email is the group's mail for, as the Google Group
+connection's admission rule decides: delivered through the group, sent to it by the owner, or naming
+it and authenticated as from the group's own domain. Mail that only says `To: group@` is not the
+group's, and an email delivered through one group is that group's alone, whatever other groups it
+names. Each address is asked of Cloud Identity, up to the first 100 an email names; one after those,
+or one Cloud Identity can't take (such as `sales&ops@example.com`, or a domain outside ASCII), is
+no group. The connection's URL names those groups (`?groups=<id>,<id>`), so connecting it approves
+sharing with them.
+
+The first time it is opened, the connection works the groups out again and keeps those the owner
+approved: one the email is no longer the mail of, or whose address another group has taken since,
+is left out. Nobody else it was sent to counts: `To` and `Cc` say whom its sender addressed, not
+who received this copy, and an address can pass to someone else.
+
+Every read reports `item/gmailMessage/<message ID>`, which the connection checks against what it
+kept: a collaborator may see the email when their own Google account is the owner's, or a direct
+member of one of its groups (`gmail/group/<groupId>`). An email shared with no group stays private to
+the owner. The connection's description says nothing of whom it is shared with, since a group may be
+one the owner Bcc'd; the connect dialog showed the owner.
+
+Switching off the Gmail Mailbox resource doesn't stop Gmail Message connections, which read with the
+owner's mail grant as a Google Group connection does; switch off Gmail Message as well.
 
 ## Google Chat and Gmail new-message hooks (optional)
 

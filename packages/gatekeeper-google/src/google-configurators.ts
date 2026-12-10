@@ -6,8 +6,8 @@ import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery
 import { GoogleCalendarApi } from "./calendar-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
-import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
-import { CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup } from "./cloud-identity-api";
+import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken, parseGmailMessageMetadata } from "./google-api";
+import { CloudIdentityApi, CloudIdentityApiError, GROUP_NAME_PREFIX, type CloudIdentityGroup } from "./cloud-identity-api";
 import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
 } from "./gmail-group-admission";
@@ -23,8 +23,14 @@ import type {
 import type { CalendarConfiguratorRpc } from "./configurator/calendar-configurator-types";
 import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-types";
 import type {
-  GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorGroupCheck, GoogleGroupConfiguratorRpc,
+  GmailMessageConfiguratorAudience, GmailMessageConfiguratorRpc,
+} from "./configurator/gmail-message-configurator-types";
+import { audienceHeaders, messageGroups, unshareableReason } from "./gmail-message-audience";
+import type {
+  GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorCheckOptions, GoogleGroupConfiguratorGroupCheck,
+  GoogleGroupConfiguratorRpc,
 } from "./configurator/google-group-configurator-types";
+import type { GroupsAccountConfiguratorRpc } from "./configurator/groups-account-configurator-types";
 import type { ConfiguratorOption } from "./configurator/configurator-option";
 import {
   editorKind, OFFICE_KINDS, OfficeConversion, type OfficeConversionResult, type OfficeFileInspection,
@@ -188,6 +194,61 @@ function chatSpaceOption(space: ChatSpaceInfo, title = space.name): Configurator
 @validateRpc()
 export class GmailConfiguratorUI extends RpcTarget implements GmailConfiguratorRpc {}
 
+/** How many emails a shared-email search offers. */
+const GMAIL_MESSAGE_PICKER_RESULTS = 20;
+const GMAIL_MESSAGE_SEARCH_MAX_LENGTH = 500;
+const GMAIL_MESSAGE_ID_RE = /^[0-9a-f]{1,32}$/;
+
+// RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
+@validateRpc()
+export class GmailMessageConfiguratorUI extends RpcTarget implements GmailMessageConfiguratorRpc {
+  #holds: (grant: string) => Promise<boolean>;
+
+  constructor(getToken: () => Promise<GoogleAccessToken>, holds: (grant: string) => Promise<boolean>) {
+    super();
+    googleTokenGetters.set(this, getToken);
+    this.#holds = holds;
+  }
+
+  async canReadMail(): Promise<boolean> {
+    // The Gmail Mailbox grant's scopes read mail too.
+    return await this.#holds(GROUP_MAIL_GRANT) || await this.#holds(GMAIL_RESOURCE.urlPattern);
+  }
+
+  async findMessages(query: string): Promise<ConfiguratorOption[]> {
+    let search = query.trim();
+    if (search.length > GMAIL_MESSAGE_SEARCH_MAX_LENGTH) throw new Error("That search is too long.");
+    let gmail = new GmailApi("", googleTokenProvider(this));
+    let found;
+    try {
+      found = await gmail.listMessages(GMAIL_MESSAGE_PICKER_RESULTS, search || undefined);
+    } catch (error) {
+      throw new Error("Couldn't search your mail.", { cause: error });
+    }
+    let headers = await Promise.all(found.messages.map(message =>
+      gmail.getMessageHeaders(message.id, ["From", "Subject", "Date"])));
+    return headers.filter(message => unshareableReason(message) === undefined).map(message => {
+      let info = parseGmailMessageMetadata(message);
+      let date = new Date(Number(message.internalDate));
+      return {
+        value: message.id,
+        title: info.subject || "(no subject)",
+        subtitle: info.from.name ? `${info.from.name} <${info.from.address}>` : info.from.address,
+        ...(Number.isNaN(date.valueOf()) ? {} : { meta: date.toISOString().slice(0, 10) }),
+      };
+    });
+  }
+
+  async checkMessage(messageId: string): Promise<GmailMessageConfiguratorAudience> {
+    if (!GMAIL_MESSAGE_ID_RE.test(messageId)) throw new Error("Not a Gmail message ID.");
+    let message = await audienceHeaders(new GmailApi("", googleTokenProvider(this)), messageId);
+    let refusal = unshareableReason(message);
+    if (refusal) return { refusal };
+    let groups = await messageGroups(new CloudIdentityApi(googleTokenProvider(this)), message);
+    return { groups: groups.map(group => ({ id: group.name.slice(GROUP_NAME_PREFIX.length), address: group.address })) };
+  }
+}
+
 /** How much of a group's newest mail a check reads, to tell a group Google vouches for from one it doesn't. */
 const GMAIL_GROUP_CHECK_MESSAGES = 5;
 
@@ -238,15 +299,17 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 
   async checkGroup(
-      address: string, outsideSenders: boolean): Promise<GoogleGroupConfiguratorGroupCheck | GoogleGroupConfiguratorAlias> {
+      address: string, options: GoogleGroupConfiguratorCheckOptions,
+  ): Promise<GoogleGroupConfiguratorGroupCheck | GoogleGroupConfiguratorAlias> {
     let identity = new CloudIdentityApi(googleTokenProvider(this));
     let group = await identity.lookupGroup(address);
     // A binding is to a group's main address, which is what it is pinned and matched by.
     if (group.address !== address) return { aliasOf: group.address };
     let [mail, membership] = await Promise.all([
-      this.#checkGroupMail({ ...group, outsideSenders }), this.#membership(identity, group),
+      options.mail ? this.#checkGroupMail({ ...group, outsideSenders: options.outsideSenders }) : undefined,
+      this.#membership(identity, group),
     ]);
-    return { mail, membership };
+    return { ...(mail ? { mail } : {}), membership };
   }
 
   async #checkGroupMail(group: GmailGroupIdentity): Promise<GoogleGroupConfiguratorGroupCheck["mail"]> {
@@ -557,6 +620,10 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class ChatAccountConfiguratorUI extends RpcTarget implements ChatAccountConfiguratorRpc {}
+
+// RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
+@validateRpc()
+export class GroupsAccountConfiguratorUI extends RpcTarget implements GroupsAccountConfiguratorRpc {}
 
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()

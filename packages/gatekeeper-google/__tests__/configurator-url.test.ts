@@ -29,14 +29,16 @@ import calendarConfigurator from "../src/configurator/calendar-configurator-ui";
 import type { CalendarConfiguratorRpc } from "../src/configurator/calendar-configurator-types";
 import gmailConfigurator from "../src/configurator/gmail-configurator-ui";
 import googleGroupConfigurator from "../src/configurator/google-group-configurator-ui";
+import groupsAccountConfigurator from "../src/configurator/groups-account-configurator-ui";
+import gmailMessageConfigurator from "../src/configurator/gmail-message-configurator-ui";
 import chatAccountConfigurator from "../src/configurator/chat-account-configurator-ui";
 import chatSpaceConfigurator from "../src/configurator/chat-space-configurator-ui";
 import chatThreadConfigurator from "../src/configurator/chat-thread-configurator-ui";
 import {
-  BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
+  BIGQUERY_RESOURCE, GMAIL_MESSAGE_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
   GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
-  groupResourceUrl, parseResourceUrl,
+  GOOGLE_GROUPS_RESOURCE, gmailMessageResourceUrl, groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
 
 // The configurators never call `ui` from these two methods; it is present only to satisfy the
@@ -132,16 +134,25 @@ describe("Google Group configurator URLs", () => {
 
   it("mints and reads back a group that takes outside mail as the server does", () => {
     const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", senders: "anyone" });
-    expect(url).toBe(groupResourceUrl("team@example.com", true));
+    expect(url).toBe(groupResourceUrl("team@example.com", { outsideSenders: true }));
     expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", outsideSenders: true });
     expect(groupValues(url)).toEqual({ group: "team@example.com", senders: "anyone" });
   });
 
-  it("reads a pasted Google Groups page case-insensitively, as the server does", () => {
+  it("mints and reads back a connection that leaves mail out, dropping who sends to it", () => {
+    const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", mail: "off", senders: "anyone" });
+    expect(url).toBe(groupResourceUrl("team@example.com", { mail: false }));
+    expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", mail: false });
+    expect(groupValues(url)).toEqual({ group: "team@example.com", mail: "off" });
+  });
+
+  // The dialog only prefills from a pasted page, and then mints the one spelling the server binds.
+  it("prefills from a pasted Google Groups page in any case, and mints the canonical URL", () => {
     const pasted = "https://groups.google.com/a/Example.com/g/Team/";
 
     expect(groupValues(pasted)).toEqual({ group: "team@example.com" });
-    expect(parseResourceUrl(pasted)).toEqual({ kind: "group", groupAddress: "team@example.com" });
+    expect(() => parseResourceUrl(pasted)).toThrow("A Google Group resource URL is");
+    expect(groupUrl("team@example.com")).toBe("https://groups.google.com/a/example.com/g/team");
   });
 
   it("refuses a group address the server would refuse", () => {
@@ -152,6 +163,55 @@ describe("Google Group configurator URLs", () => {
 
   it("prefills nothing from a Google Groups URL that isn't one group's page", () => {
     expect(groupValues("https://groups.google.com/g/team")).toEqual({});
+  });
+});
+
+describe("Google Groups account configurator URL", () => {
+  it("mints the bare host, which the server reads as every group the account can see", () => {
+    const url = configurableUrl(groupsAccountConfigurator, {});
+    expect(url).toBe(GOOGLE_GROUPS_RESOURCE.urlPattern);
+    expect(parseResourceUrl(url)).toEqual({ kind: "groupsAccount" });
+  });
+});
+
+describe("Shared email configurator URLs", () => {
+  const messageValues = (resourceUrl: string) => gmailMessageConfigurator.initialValuesFromResourceUrl!({
+    resourceUrl, resourceUrlPattern: GMAIL_MESSAGE_RESOURCE.urlPattern, ui: noUi,
+  });
+
+  /** The dialog's URL once it has checked `message` and found it the mail of `groups`. */
+  async function checkedUrl(message: string, groups: { id: string; address: string }[]): Promise<string> {
+    const ui = { canReadMail: async () => true, findMessages: async () => [], checkMessage: async () => ({ groups }) };
+    const context = { values: { message }, setValues() {}, ui, ensureResources: async () => true };
+    for (let pass = 0; pass < 2; pass++) {
+      gmailMessageConfigurator.render(context as never);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return configurableUrl(gmailMessageConfigurator, { message });
+  }
+
+  it("mints the server's own URL for the chosen email, which reads back to it", async () => {
+    const url = await checkedUrl("18c2f0a1b2c3d4e5", []);
+    expect(url).toBe(gmailMessageResourceUrl("18c2f0a1b2c3d4e5"));
+    expect(parseResourceUrl(url)).toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5", groups: [] });
+    expect(messageValues(url)).toEqual({ message: "18c2f0a1b2c3d4e5" });
+  });
+
+  // Connecting it approves sharing with the groups the dialog showed, which the URL names.
+  it("names the groups the dialog showed, as the server spells them", async () => {
+    const url = await checkedUrl("18c2f0a1b2c3d4e6",
+      [{ id: "0team", address: "team@example.com" }, { id: "0abc", address: "abc@example.com" }]);
+    expect(url).toBe(gmailMessageResourceUrl("18c2f0a1b2c3d4e6", ["groups/0team", "groups/0abc"]));
+    expect(parseResourceUrl(url)).toMatchObject({ groups: ["groups/0abc", "groups/0team"] });
+    // Prefilled from such a URL, the dialog works the groups out again for the owner to see.
+    expect(messageValues(url)).toEqual({ message: "18c2f0a1b2c3d4e6" });
+  });
+
+  it("refuses what isn't one email the server would accept", () => {
+    for (const message of ["", "18C2F0A1", "../x", "18c2f0a1 18c2f0a2"]) {
+      expect(() => configurableUrl(gmailMessageConfigurator, { message }), message).toThrow("Choose an email.");
+    }
+    expect(messageValues("https://mail.google.com/mail/u/0/#all/18c2f0a1")).toEqual({});
   });
 });
 

@@ -35,6 +35,10 @@ import slidesDeclared from "../src/slides-types.d.ts?raw";
 import slidesShipped from "../src/slides-types.txt?raw";
 import gmailDeclared from "../src/types.d.ts?raw";
 import gmailShipped from "../src/types.txt?raw";
+import groupsDeclared from "../src/groups-types.d.ts?raw";
+import groupsShipped from "../src/groups-types.txt?raw";
+import googleGroupDeclared from "../src/google-group-types.d.ts?raw";
+import googleGroupShipped from "../src/google-group-types.txt?raw";
 
 // Every agent-facing type surface has one authoritative `.d.ts`. Wrangler consumes the symlinked
 // `.txt` path as a Text module and getTypeScriptTypes() returns it verbatim as the contract the model
@@ -58,6 +62,8 @@ describe("agent-facing TypeScript type modules", () => {
     ["drive-types", driveShipped, driveDeclared],
     ["chat-types", chatShipped, chatDeclared],
     ["comment-types", commentShipped, commentDeclared],
+    ["groups-types", groupsShipped, groupsDeclared],
+    ["google-group-types", googleGroupShipped, googleGroupDeclared],
   ])("keeps %s.txt identical to its .d.ts", (name, shipped, declared) => {
     expect(shipped, `${name}.txt drifted from ${name}.d.ts; restore the .txt symlink to the .d.ts`)
       .toBe(declared);
@@ -67,7 +73,7 @@ describe("agent-facing TypeScript type modules", () => {
     "types", "docs-read-types", "docs-types", "sheets-read-types", "sheets-types",
     "slides-read-types", "slides-types", "calendar-types", "bigquery-types", "drive-read-types",
     "drive-types", "chat-types", "comment-types", "sheets-rendering-types", "slides-rendering-types",
-    "docs-rendering-types",
+    "docs-rendering-types", "groups-types", "google-group-types",
   ])("ships %s.txt as a symlink to its authoritative declaration", name => {
     expect(readlinkSync(new URL(`../src/${name}.txt`, import.meta.url))).toBe(`${name}.d.ts`);
   });

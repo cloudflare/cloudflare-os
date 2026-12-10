@@ -50,13 +50,17 @@ function loadMailAccess({ ui, setValues }: Context): void {
   track(ui.canReadMail(), entry => { mailAccess = entry; }, () => mailAccess, () => setValues({}));
 }
 
-const outside = (values: Values) => values.senders === "anyone";
-const checkKey = (address: string, values: Values) => `${address} ${outside(values) ? "anyone" : ""}`;
+/** Whether the connection includes the group's mail, as a new one does. */
+const withMail = (values: Values) => values.mail !== "off";
+const outside = (values: Values) => withMail(values) && values.senders === "anyone";
+const checkKey = (address: string, values: Values) =>
+  `${address} ${withMail(values) ? "mail" : ""} ${outside(values) ? "anyone" : ""}`;
 
 function checkOf({ ui, values, setValues }: Context, address: string): Load<GroupCheck | Alias> {
   const key = checkKey(address, values);
   if (!checks.has(key)) {
-    track(ui.checkGroup(address, outside(values)), entry => { checks.set(key, entry); }, () => checks.get(key), () => setValues({}));
+    const options = { mail: withMail(values), outsideSenders: outside(values) };
+    track(ui.checkGroup(address, options), entry => { checks.set(key, entry); }, () => checks.get(key), () => setValues({}));
   }
   return checks.get(key)!;
 }
@@ -65,7 +69,8 @@ function checkOf({ ui, values, setValues }: Context, address: string): Load<Grou
  * Asks for the Gmail grant, which the connected account keeps for every connection made with it,
  * so an account that already holds it is never asked. Called from a click, so the browser lets
  * Workshop open Google's consent window; then watches for the grant to land, so nobody has to come
- * back and press anything.
+ * back and press anything. A host can answer as soon as the window opens, before anything is
+ * granted, so the grant itself is what's waited for.
  */
 async function allowMail({ ensureResources, ui, setValues }: Context): Promise<void> {
   const asked = ensureResources([GMAIL_GRANT]);
@@ -73,13 +78,12 @@ async function allowMail({ ensureResources, ui, setValues }: Context): Promise<v
   asking = { waiting: true };
   setValues({});
   try {
-    let held = await asked;
+    await asked;
     const deadline = Date.now() + ACCESS_WAIT_MS;
-    while (!held) {
+    while (!await ui.canReadMail().catch(() => false)) {
+      if (ask !== asks) return;
       if (Date.now() >= deadline) throw new Error("Access wasn't confirmed. Try again.");
       await sleep(ACCESS_POLL_MS);
-      if (ask !== asks) return;
-      held = await ui.canReadMail().catch(() => false);
     }
     if (ask !== asks) return;
     mailAccess = { state: "ready", value: true };
@@ -166,12 +170,15 @@ function groupNotices(context: Context, address: string) {
 
 const validGroup = (values: Values) => GROUP_ADDRESS.test(values.group ?? "") ? values.group! : undefined;
 
+/** Whether the account can read what the connection includes: the group's mail needs Gmail access. */
+const canRead = (values: Values) => !withMail(values) || (mailAccess?.state === "ready" && mailAccess.value);
+
 export default {
   initial: {},
 
   isReady({ values }) {
     const group = validGroup(values);
-    if (!group || mailAccess?.state !== "ready" || !mailAccess.value) return false;
+    if (!group || !canRead(values)) return false;
     // Only once the group has been found and the account's own membership answered.
     const check = checks.get(checkKey(group, values));
     return check?.state === "ready" && !("aliasOf" in check.value) && check.value.membership !== "none";
@@ -184,9 +191,11 @@ export default {
     const url = new URL(resourceUrl);
     const match = /^\/a\/([^/]+)\/g\/([^/]+)\/?$/.exec(url.pathname);
     if (!match) return {};
+    const query = url.searchParams;
     return {
       group: `${decodeURIComponent(match[2])}@${decodeURIComponent(match[1])}`.toLowerCase(),
-      ...(url.search === "?senders=anyone" ? { senders: "anyone" } : {}),
+      ...(query.get("mail") === "off" ? { mail: "off" } : {}),
+      ...(query.get("senders") === "anyone" ? { senders: "anyone" } : {}),
     };
   },
 
@@ -194,18 +203,19 @@ export default {
     const address = validGroup(values);
     if (!address) throw new Error("Choose a group.");
     const at = address.lastIndexOf("@");
+    const terms = [...(outside(values) ? ["senders=anyone"] : []), ...(withMail(values) ? [] : ["mail=off"])];
     return `https://groups.google.com/a/${encodeURIComponent(address.slice(at + 1))}/g/${encodeURIComponent(address.slice(0, at))}` +
-      (outside(values) ? "?senders=anyone" : "");
+      (terms.length > 0 ? `?${terms.join("&")}` : "");
   },
 
   render(context) {
     const { values, setValues, ui } = context;
-    if (mailAccess === undefined) loadMailAccess(context);
+    if (withMail(values) && mailAccess === undefined) loadMailAccess(context);
     const group = validGroup(values);
     return <Section>
       <Field
         label="Group"
-        description="Choose a group you're in. Only mail sent to that group can be read, and nothing can be sent or changed."
+        description="Choose a group you're in. The connection reads its details and members, and its mail if you include it. Nothing can be sent or changed."
       >
         <Autocomplete
           name="group"
@@ -215,7 +225,23 @@ export default {
           onChange={chosen => setValues({ group: chosen })}
         />
       </Field>
-      <Field label="Who emails this group?">
+      <Field label="What to include" description="The group's members see the same, once you share a gadget with them.">
+        <RadioCards
+          value={withMail(values) ? "mail" : "off"}
+          options={[
+            {
+              value: "mail", title: "Details, members and mail",
+              description: "Also reads the mail sent to the group, from your Gmail inbox.",
+            },
+            {
+              value: "off", title: "Details and members only",
+              description: "Leaves the group's mail out, so no Gmail access is needed.",
+            },
+          ]}
+          onChange={next => setValues({ mail: next === "off" ? "off" : null })}
+        />
+      </Field>
+      {withMail(values) && <Field label="Who emails this group?">
         <RadioCards
           value={outside(values) ? "anyone" : "organization"}
           options={[
@@ -230,9 +256,9 @@ export default {
           ]}
           onChange={next => setValues({ senders: next === "anyone" ? "anyone" : null })}
         />
-      </Field>
-      {mailNotice(context)}
-      {group && mailAccess?.state === "ready" && mailAccess.value ? groupNotices(context, group) : null}
+      </Field>}
+      {withMail(values) && mailNotice(context)}
+      {group && canRead(values) ? groupNotices(context, group) : null}
     </Section>;
   },
 } satisfies ConfiguratorUISpec<Rpc, Values>;

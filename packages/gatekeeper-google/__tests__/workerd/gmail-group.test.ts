@@ -1,20 +1,26 @@
 // A Google Group binding, inside the gatekeeper worker: the owner's mailbox and Cloud Identity are
 // the fetch mock below, and members open it through a real GoogleVerifier with their own token.
+// Every scenario runs against both classes that serve one: the Gmail class, which connections made
+// before Google Group connections had their own class keep, and GoogleGroupGatekeeperImpl.
 
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {ActionKind, Cursor, ResourceDescription} from "@gadgets/workshop-shared/gatekeeper";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
+import type {GoogleGroupGatekeeperImplProps} from "../../src/groups";
+import type {GoogleGroupSession} from "../../src/google-group-types";
+import type {GoogleGroupMember} from "../../src/groups-types";
 import type {
-  GmailAttachment, GmailGroupMessage, GmailGroupMessageInfo, GmailGroupSession, GmailGroupThread, GmailGroupThreadEntry,
+  GmailAttachment, GmailGroupMessage, GmailGroupMessageInfo, GmailGroupThread, GmailGroupThreadEntry,
   GmailGroupThreadInfo,
 } from "../../src/types";
 
 type TestHooks = {
+  serveAsGoogleGroup(facetName: string, props: GoogleGroupGatekeeperImplProps): Promise<void>;
   startSession(facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string): Promise<void>;
   openGmailSession(facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string):
-    Promise<GmailGroupSession & Disposable>;
+    Promise<GoogleGroupSession & Disposable>;
   gmailVerifyObserverAccess(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
       observers: Array<{id: string; userObjectId: string}>, subresources: string[],
@@ -31,14 +37,22 @@ type TestHooks = {
 
 const testEnv = env as unknown as {
   GmailGatekeeperImpl: DurableObjectNamespace;
+  GoogleGroupGatekeeperImpl: DurableObjectNamespace;
   UserAccount: DurableObjectNamespace;
   TestHooks: DurableObjectNamespace;
 };
 
+/** The two classes a Google Group connection can be served by. */
+const CLASSES = ["GmailGatekeeperImpl", "GoogleGroupGatekeeperImpl"] as const;
+type ServingClass = typeof CLASSES[number];
+
 const GROUP = "team@example.com";
 const GROUP_NAME = "groups/0abc123";
-/** What every read of the group reports, and a member's own account is checked against. */
+/** What every mail read of the group reports, and a member's own account is checked against. */
 const GROUP_SUBRESOURCE = "gmail/group/0abc123";
+/** What a read of the group's details reports, and of its members. */
+const DETAILS_SUBRESOURCE = "groups/group/0abc123";
+const MEMBERS_SUBRESOURCE = "groups/members/0abc123";
 const OWNER = "owner@example.com";
 const MEMBER = "member@example.com";
 const BOUNCE = "team+bncabc123@example.com";
@@ -118,20 +132,30 @@ type Backend = {
   threads: Map<string, Message[]>;
   /** Status Cloud Identity's membership lookups answer with, when not 200. */
   membershipFailure?: number;
+  /** Whose token the group won't show its member list to. */
+  membersHiddenFrom?: "owner" | "observer";
+  /** Whose token the group itself is hidden from. */
+  groupHiddenFrom?: "owner" | "observer";
+  /** Whether the owner's token may look a member up, as the group's details' `findMember` does. */
+  ownerLookups?: boolean;
   /** Which tokens lack the scope Cloud Identity needs. */
   scopeInsufficient?: "owner" | "observer";
   /** Whether Google has verified the observer's address. */
   observerVerified: boolean;
+  /** The address Google verified for the observer's account. */
+  observerEmail: string;
   /** Every Gmail search, as sent. */
   queries: string[];
   /** How many times an attachment's bytes were fetched. */
   attachmentReads: number;
 };
 
-function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> = {}) {
+function makeHarness(
+    serving: ServingClass, binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> = {},
+    options: {mail?: false} = {}) {
   const backend: Backend = {
     members: new Set(), groupAddress: GROUP, groupCreated: "2020-01-01T00:00:00Z", groupAliases: [], identityRequests: 0, accountRequests: 0,
-    extra: [], threads: new Map(), observerVerified: true, queries: [], attachmentReads: 0,
+    extra: [], threads: new Map(), observerVerified: true, observerEmail: MEMBER, queries: [], attachmentReads: 0,
   };
   const mailbox = () => [...MAILBOX, ...backend.extra];
   const base64Url = (text: string) => btoa(text).replaceAll("+", "-").replaceAll("/", "_");
@@ -158,7 +182,7 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
       backend.accountRequests++;
       return json(token.endsWith("observer-token")
-        ? {sub: "member-subject", email: MEMBER, email_verified: backend.observerVerified}
+        ? {sub: "member-subject", email: backend.observerEmail, email_verified: backend.observerVerified}
         : {sub: "owner-subject", email: OWNER, email_verified: true});
     }
     if (url.hostname === "cloudidentity.googleapis.com") {
@@ -175,6 +199,7 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
       }
       if (path === GROUP_NAME) {
         if (backend.groupDeleted) return json({error: {code: 404}}, 404);
+        if (backend.groupHiddenFrom === who) return json({error: {code: 403}}, 403);
         return json({
           name: GROUP_NAME, groupKey: {id: backend.groupAddress}, displayName: "Team",
           additionalGroupKeys: backend.groupAliases.map(alias => ({id: alias})),
@@ -183,12 +208,30 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
         });
       }
       if (backend.membershipFailure) return json({error: {code: backend.membershipFailure}}, backend.membershipFailure);
+      if (path.startsWith(`${GROUP_NAME}/memberships`) && backend.membersHiddenFrom === who) {
+        return json({error: {code: 403}}, 403);
+      }
+      // The group's member list, as its details' reads list it, one member to a membership.
+      const members = [...backend.members];
+      if (path === `${GROUP_NAME}/memberships`) {
+        const size = Number(url.searchParams.get("pageSize"));
+        return json({memberships: members.slice(0, size).map(member => ({
+          name: `${GROUP_NAME}/memberships/m${members.indexOf(member)}`,
+          preferredMemberKey: {id: member}, type: "USER", roles: [{name: "MEMBER"}],
+        }))});
+      }
+      const membership = new RegExp(`^${GROUP_NAME}/memberships/m(\\d+)$`).exec(path);
+      if (membership && members[Number(membership[1])]) {
+        return json({preferredMemberKey: {id: members[Number(membership[1])]}, type: "USER", roles: [{name: "MEMBER"}]});
+      }
       if (path === `${GROUP_NAME}/memberships:lookup`) {
-        // A member's own account asks after itself.
-        if (who !== "observer") throw new Error("A membership was looked up with the owner's token.");
+        // A member's own account asks after itself; the owner asks only through the group's details.
+        if (who !== "observer" && !backend.ownerLookups) throw new Error("A membership was looked up with the owner's token.");
         const member = url.searchParams.get("memberKey.id")!;
         return backend.members.has(member)
-          ? json({name: `${GROUP_NAME}/memberships/${btoa(member).replaceAll("=", "")}`})
+          ? json({name: who === "observer"
+            ? `${GROUP_NAME}/memberships/${btoa(member).replaceAll("=", "")}`
+            : `${GROUP_NAME}/memberships/m${members.indexOf(member)}`})
           : json({error: {code: 404}}, 404);
       }
     }
@@ -231,10 +274,14 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
 
   const name = `gmail-group-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GmailGatekeeperImpl.idFromName(name).toString();
+  const id = testEnv[serving].idFromName(name).toString();
   const facetName = `gmail-${name}`;
-  const props: GmailGatekeeperImplProps = {
-    userObjectId: testEnv.UserAccount.idFromName(name).toString(), groupAddress: GROUP, ...binding,
+  const userObjectId = testEnv.UserAccount.idFromName(name).toString();
+  const props: GmailGatekeeperImplProps = {userObjectId, groupAddress: GROUP, ...binding};
+  // What GoogleGroupGatekeeperImpl's getGatekeeperClassFor() mints for the same URL.
+  const groupProps: GoogleGroupGatekeeperImplProps = {
+    userObjectId, groupAddress: GROUP,
+    ...(binding.groupOutsideSenders ? {outsideSenders: true} : {}), ...(options.mail === false ? {mail: false} : {}),
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
@@ -247,6 +294,8 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
     runInDurableObject(hook, callback as never) as Promise<T>;
   const ready = seed(testEnv.UserAccount.idFromName(name), "access-token")
     .then(() => seed(observerId, "observer-token"))
+    .then(() => serving === "GoogleGroupGatekeeperImpl"
+      ? run(instance => instance.serveAsGoogleGroup(facetName, groupProps)) : undefined)
     .then(() => run(instance => instance.startSession(facetName, id, props, queueId)));
   return {
     backend,
@@ -285,7 +334,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Gmail group binding", () => {
+describe.each(CLASSES)("Google Group mail, served by %s", serving => {
+  const harness = (...args: Parameters<typeof makeHarness> extends [unknown, ...infer Rest] ? Rest : never) =>
+    makeHarness(serving, ...args);
   it("shows only the group's messages, and describes threads by them alone", async () => {
     const gmail = harness();
     using session = await gmail.session();
@@ -488,8 +539,10 @@ describe("Gmail group binding", () => {
   it("describes a read-only binding", async () => {
     const gmail = harness();
     expect(await gmail.describe()).toMatchObject({
-      url: "https://groups.google.com/a/example.com/g/team", title: `Google Group: ${GROUP}`, tsType: "GmailGroupSession",
-      hookTsType: "GmailGroupMessageHook", suggestedBindingName: "GMAIL_GROUP",
+      url: "https://groups.google.com/a/example.com/g/team", title: `Google Group: ${GROUP}`, tsType: "GoogleGroupSession",
+      hookTsType: "GmailGroupMessageHook",
+      // A connection the Gmail class serves keeps the name its bindings were given.
+      suggestedBindingName: serving === "GmailGatekeeperImpl" ? "GMAIL_GROUP" : "GOOGLE_GROUP",
     });
     expect(await gmail.autoApprovable()).toEqual([]);
   });
@@ -537,7 +590,9 @@ describe("Gmail group binding", () => {
   });
 });
 
-describe("Gmail group members", () => {
+describe.each(CLASSES)("Google Group members, served by %s", serving => {
+  const harness = (...args: Parameters<typeof makeHarness> extends [unknown, ...infer Rest] ? Rest : never) =>
+    makeHarness(serving, ...args);
   it("reports the group on every read, and admits a direct member to it", async () => {
     const gmail = harness();
     gmail.backend.members.add(MEMBER);
@@ -567,9 +622,14 @@ describe("Gmail group members", () => {
   it("checks nothing but its own group: not the owner's mailbox, nor another product's resource", async () => {
     const gmail = harness();
     gmail.backend.members.add(MEMBER);
-    await expect(gmail.admits(["gmail/user/owner-subject"])).rejects.toThrow(/Not a subresource this Gmail binding reports/);
+    await expect(gmail.admits(["gmail/user/owner-subject"])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
+    await expect(gmail.admits(["groups/user/owner-subject"])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
     await expect(gmail.admits([GROUP_SUBRESOURCE, "chat/space/AAAA"])).rejects.toThrow();
     await expect(gmail.admits(["gmail/group/..%2F0abc123"])).rejects.toThrow();
+    // Another group's, which a member of this one may well be in too.
+    for (const other of ["gmail/group/0other", "groups/group/0other", "groups/members/0other"]) {
+      await expect(gmail.admits([other])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
+    }
   });
 
   it("fails the check for an observer whose address Google hasn't verified", async () => {
@@ -591,5 +651,96 @@ describe("Gmail group members", () => {
     gmail.backend.members.add(MEMBER);
     gmail.backend.membershipFailure = 503;
     await expect(gmail.admits()).rejects.toThrow(/Cloud Identity memberships.lookup failed/);
+  });
+});
+
+async function drainMembers(cursor: Cursor<GoogleGroupMember>): Promise<GoogleGroupMember[]> {
+  const members: GoogleGroupMember[] = [];
+  try {
+    for (let page = await cursor.next(); page !== null; page = await cursor.next()) members.push(...page);
+  } finally {
+    (cursor as Cursor<GoogleGroupMember> & Disposable)[Symbol.dispose]();
+  }
+  return members;
+}
+
+describe.each(CLASSES)("Google Group details and members, served by %s", serving => {
+  const harness = (...args: Parameters<typeof makeHarness> extends [unknown, ...infer Rest] ? Rest : never) =>
+    makeHarness(serving, ...args);
+
+  it("reads the group's details and direct members, each reported as its own permission class", async () => {
+    const group = harness();
+    group.backend.members.add(OWNER).add(MEMBER);
+    group.backend.ownerLookups = true;
+    using session = await group.session();
+    expect(await session.getInfo()).toMatchObject({id: GROUP_NAME, email: GROUP, name: "Team"});
+    expect((await drainMembers(await session.listMembers())).map(member => member.email)).toEqual([OWNER, MEMBER]);
+    expect(await session.findMember(MEMBER)).toMatchObject({email: MEMBER, role: "member"});
+    expect(await session.findMember("stranger@example.com")).toBeNull();
+    const observations = await group.observations() as Array<{title: string; subresources?: string[]}>;
+    expect(observations.map(({title, subresources}) => [title, subresources])).toEqual([
+      ["Read a Google Group", [DETAILS_SUBRESOURCE]],
+      ["List Google Group members", [MEMBERS_SUBRESOURCE]],
+      ["Look up a Google Group member", [MEMBERS_SUBRESOURCE]],
+      ["Look up a Google Group member", [MEMBERS_SUBRESOURCE]],
+    ]);
+  });
+
+  it("admits to the details whoever can see the group, and to the members only whoever can list them", async () => {
+    const group = harness();
+    group.backend.membersHiddenFrom = "observer";
+    expect(await group.admits([DETAILS_SUBRESOURCE])).toBe(true);
+    expect(await group.admits([MEMBERS_SUBRESOURCE])).toBe(false);
+    expect(await group.admits([DETAILS_SUBRESOURCE, MEMBERS_SUBRESOURCE])).toBe(false);
+  });
+
+  it("refuses the details to someone the group is hidden from", async () => {
+    const group = harness();
+    group.backend.groupHiddenFrom = "observer";
+    expect(await group.admits([DETAILS_SUBRESOURCE])).toBe(false);
+  });
+
+  // Neither says anything about the observer's access, so neither may read as a refusal.
+  it("fails the check when the observer's account lacks the scope, or Cloud Identity is down", async () => {
+    const unscoped = harness();
+    unscoped.backend.scopeInsufficient = "observer";
+    await expect(unscoped.admits([DETAILS_SUBRESOURCE])).rejects.toThrow(/hasn't let this app see its groups/);
+    const down = harness();
+    down.backend.membershipFailure = 503;
+    await expect(down.admits([MEMBERS_SUBRESOURCE])).rejects.toThrow(/Cloud Identity memberships.list failed/);
+  });
+});
+
+describe("A Google Group connection without its mail", () => {
+  const harness = (binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> = {}) =>
+    makeHarness("GoogleGroupGatekeeperImpl", binding, {mail: false});
+
+  it("reads the group's details, and refuses every mail read without asking Gmail", async () => {
+    const group = harness();
+    using session = await group.session();
+    expect(await session.getInfo()).toMatchObject({email: GROUP});
+    for (const read of [() => session.listThreads(), () => session.getGroupAddress(), () => session.getMessage("a1")]) {
+      await expect(Promise.resolve(read())).rejects.toThrow("leaves out the group's mail");
+    }
+    expect(group.backend.queries).toEqual([]);
+  });
+
+  it("describes itself with neither mail nor a hook", async () => {
+    expect(await harness().describe()).toEqual({
+      url: "https://groups.google.com/a/example.com/g/team?mail=off", title: `Google Group: ${GROUP}`,
+      snippet: `The details and members of ${GROUP}, readable by the group's members`,
+      suggestedBindingName: "GOOGLE_GROUP", tsType: "GoogleGroupSession",
+    });
+  });
+
+  it("answers no hook stub", async () => {
+    await expect(harness().screen("a1")).rejects.toThrow("leaves out the group's mail");
+  });
+
+  it("vouches for no mail read, which it never reports", async () => {
+    const group = harness();
+    group.backend.members.add(MEMBER);
+    await expect(group.admits([GROUP_SUBRESOURCE])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
+    expect(await group.admits([DETAILS_SUBRESOURCE])).toBe(true);
   });
 });

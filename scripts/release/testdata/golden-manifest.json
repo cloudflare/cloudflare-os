@@ -504,6 +504,18 @@
             "GoogleSlidesGatekeeperImpl"
           ],
           "tag": "v8"
+        },
+        {
+          "new_sqlite_classes": [
+            "GoogleGroupGatekeeperImpl"
+          ],
+          "tag": "v9"
+        },
+        {
+          "new_sqlite_classes": [
+            "SharedItemGatekeeperImpl"
+          ],
+          "tag": "v10"
         }
       ],
       "modules": [

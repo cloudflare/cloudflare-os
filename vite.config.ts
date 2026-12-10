@@ -267,7 +267,7 @@ export default defineConfig({
         // declarations into the same agent bundle, so they do resolve for the agent. The
         // rendering declarations are sent to an agent that already holds that bundle.
         files: [
-          'packages/gatekeeper-google/src/{docs,drive,drive-read,sheets,slides}-types.d.ts',
+          'packages/gatekeeper-google/src/{docs,drive,drive-read,sheets,slides,google-group}-types.d.ts',
           'packages/gatekeeper-google/src/{sheets,slides}-rendering-types.d.ts',
         ],
         rules: {
@@ -277,6 +277,7 @@ export default defineConfig({
               allow: [
                 './comment-types', './docs-read-types', './docs-types', './drive-read-types',
                 './sheets-read-types', './sheets-types', './slides-read-types', './slides-types',
+                './types', './groups-types',
               ],
             },
           ],
