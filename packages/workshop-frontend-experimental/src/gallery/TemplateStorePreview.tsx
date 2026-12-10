@@ -108,7 +108,7 @@ const preparePicture = (file: File) => later<Blob>(() => {
   return file
 })
 
-/** `CreateTemplateDialog` in each way it opens: a first template, one with templates already, still checking, and couldn’t check. */
+/** `CreateTemplateDialog` in each way it opens: a first template, one with templates already, still checking, and couldn’t check, which has Try again and makes none until it could. */
 const CreateTemplatePreview = () => {
   const { report, say } = useReport()
   const [open, setOpen] = useState<string>()
@@ -127,6 +127,7 @@ const CreateTemplatePreview = () => {
           onOpenChange={(next) => setOpen(next ? key : undefined)}
           title="Counter"
           existing={existing}
+          onCheckAgain={() => say('checked again')}
           prepareScreenshot={preparePicture}
           readConnections={() => later(() => {
             if (key === 'failed') throw new Error('The workspace could not be reached.')

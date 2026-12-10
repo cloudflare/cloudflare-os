@@ -51,6 +51,7 @@ export const CreateTemplate = ({ gadget, open, onOpenChange, onReleased }: Creat
       onOpenChange={onOpenChange}
       title={gadget.title}
       existing={existing}
+      onCheckAgain={refresh}
       prepareScreenshot={templateScreenshot}
       readConnections={() => templateStore.connections(gadget)}
       onCreate={async ({ title, description, screenshot, notes }) => {

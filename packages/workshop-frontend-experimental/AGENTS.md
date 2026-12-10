@@ -868,7 +868,11 @@ place or does away with it, and the picture of a creation that stopped waits for
 of its gadget that the workspace then lists as stopped, or for none where nothing was made. The workspace marks a delete that stopped part-way the same way, and sending
 that again would publish what was being deleted, so the button says what it does, and a delete
 that stopped here is `unfinished: 'delete'` (`useTemplateOwner`), finished by deleting it again.
-A creation that stops part-way goes to it, under why, rather than offering a second. And a banner of the organization's
+A creation that stops part-way goes to it, under why, rather than offering a second. Only the
+workspace knows of one that stopped before it reached the account, so that a gadget has none is
+only said once its workspace has answered the last asking (`madeStateOf`; `useMadeTemplates` asks
+afresh at each look and after each change): until then the dialog is still checking, and where
+the check failed it has Try again and makes none. And a banner of the organization's
 own over everything else (`PromoCarousel`, in the workspace colours, moving on by itself while it
 is not pointed at or focused, and not with reduced motion): a tab each (`?tab=`) for its front (Discover: the latest created two
 to a line, then some of each kind they make, each a `Shelf` with the way to the rest), for all of

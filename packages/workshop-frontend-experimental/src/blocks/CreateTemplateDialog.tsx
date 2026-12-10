@@ -55,6 +55,11 @@ export type CreateTemplateDialogProps = {
   /** The templates made from its workspace already, while they are read, or why they could not be. */
   existing: { status: 'loading' } | { status: 'ready'; templates: MadeTemplate[] } | { status: 'failed'; message: string }
   /**
+   * Reads them again, where they could not be. Until they are read, it is not known that there
+   * is none, and one that stopped part-way would be made a second time: so none is made.
+   */
+  onCheckAgain?: () => void
+  /**
    * Creates a new template from it, with a picture where one was chosen and what it is to say of
    * its connections where that was changed (`notes`, by the name of each), rejecting with why it
    * could not; gives the template's id.
@@ -96,7 +101,7 @@ const Header = ({ title, description }: { title: string; description: string }) 
 )
 
 // What the dialog holds while it is open, which starts over each time it is opened.
-const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepareScreenshot, readConnections, onRelease, onRetry, onViewTemplate, renderTemplate, templateHref, onDone }: Omit<CreateTemplateDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onCreate, prepareScreenshot, readConnections, onRelease, onRetry, onViewTemplate, renderTemplate, templateHref, onDone }: Omit<CreateTemplateDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const templates = existing.status === 'ready' ? existing.templates : []
   // Until the user goes elsewhere, a gadget with templates already starts at them.
   const [chosen, setChosen] = useState<Step>()
@@ -127,6 +132,8 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
   }
   const create = (event: FormEvent) => {
     event.preventDefault()
+    // Only once it is known that none was made from it already, however the form was sent.
+    if (existing.status !== 'ready') return
     void run('new', 'create the template', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim(), screenshot: picture.picture ?? undefined, notes: connections.changed }) }))
   }
   const release = (id: string, changes: TemplateChanges) => void run(id, 'update the template', async () => {
@@ -216,7 +223,7 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
     <form onSubmit={create} className="flex min-h-0 flex-col">
       <Header title={`Create template from “${gadgetTitle}”`} description="Anyone you share it with can make their own copy from it, connected to their own accounts. It’s made from what’s been kept, not what’s waiting in a chat." />
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1">
-        {existing.status === 'failed' && <Banner title="Couldn’t check for templates already made from it" description={existing.message} />}
+        {existing.status === 'failed' && <Banner title="Couldn’t check for templates already made from it" description={existing.message} action={onCheckAgain && { label: 'Try again', onSelect: onCheckAgain }} />}
         <TextField label="Title" autoFocus placeholder={gadgetTitle} value={title} onValueChange={setTitle} />
         <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the template’s page" value={description} onValueChange={setDescription} />
         {prepareScreenshot && <TemplateScreenshotField {...picture.field} disabled={pending !== undefined} />}
@@ -226,8 +233,8 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
         {problem && <Banner title={problem} />}
         <div className="flex justify-end gap-2">
           <Dialog.Close render={(props) => <Button {...props} disabled={pending !== undefined}>Cancel</Button>} />
-          {/* Not while a picture is being made ready, which it would go without. */}
-          <Button type="submit" variant="primary" disabled={pending !== undefined || picture.preparing}>{pending === 'new' ? 'Creating…' : 'Create'}</Button>
+          {/* Not while a picture is being made ready, which it would go without, nor until it is known that none was made from it already. */}
+          <Button type="submit" variant="primary" disabled={pending !== undefined || picture.preparing || existing.status !== 'ready'}>{pending === 'new' ? 'Creating…' : 'Create'}</Button>
         </div>
       </footer>
     </form>
