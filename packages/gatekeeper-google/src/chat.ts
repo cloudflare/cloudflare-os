@@ -180,7 +180,7 @@ const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
  * name it until the capture finishes.
  */
 const ATTACHMENT_GRACE_MS = 60 * 60 * 1000;
-/** Queued actions read at once when looking for the files they hold, each at most about 32 KB. */
+/** Queued actions read at once when scanning the queue, each at most about 32 KB. */
 const ACTION_SCAN_PAGE = 100;
 
 class ChatStore {
@@ -203,28 +203,19 @@ class ChatStore {
    */
   async captureAttachments(inputs: readonly ChatAttachmentInput[]): Promise<ChatQueuedAttachment[]> {
     if (inputs.length === 0) return [];
-    // A page at a time, keeping only file handles and sizes: the queue can hold many large text sends.
+    // Keep only file handles and sizes: the queue can hold many large text sends.
     const referenced = new Set<string>();
     let keptBytes = 0;
     const unconfirmed: Array<{ id: number; since: number; files: ActionFileReference[] }> = [];
     const stale = Date.now() - ATTACHMENT_GRACE_MS;
-    let startAfter: string | undefined;
-    for (let read = ACTION_SCAN_PAGE; read === ACTION_SCAN_PAGE;) {
-      read = 0;
-      for (const [key, action] of this.#kv.list<ChatAction>({
-        prefix: "chat:action:", limit: ACTION_SCAN_PAGE, ...(startAfter !== undefined ? { startAfter } : {}),
-      })) {
-        startAfter = key;
-        read++;
-        const files = attachmentFiles(action);
-        if (files.length === 0) continue;
-        const id = Number(key.slice("chat:action:".length));
-        const since = this.#kv.get<number>(`chat:unsubmitted:${id}`);
-        if (since !== undefined && since <= stale) unconfirmed.push({ id, since, files });
-        for (const file of files) {
-          referenced.add(file.handle);
-          keptBytes += file.size;
-        }
+    for (const { id, action } of this.#scan()) {
+      const files = attachmentFiles(action);
+      if (files.length === 0) continue;
+      const since = this.#kv.get<number>(`chat:unsubmitted:${id}`);
+      if (since !== undefined && since <= stale) unconfirmed.push({ id, since, files });
+      for (const file of files) {
+        referenced.add(file.handle);
+        keptBytes += file.size;
       }
     }
     this.#files.pruneUnreferenced(referenced, stale);
@@ -293,6 +284,32 @@ class ChatStore {
       .toSorted((left, right) => left.id - right.id);
   }
 
+  /** Every queued action, unresolved and not in id order, read a page at a time. */
+  *#scan(): Generator<PendingChatAction> {
+    let startAfter: string | undefined;
+    for (let read = ACTION_SCAN_PAGE; read === ACTION_SCAN_PAGE;) {
+      read = 0;
+      for (const [key, action] of this.#kv.list<ChatAction>({
+        prefix: "chat:action:", limit: ACTION_SCAN_PAGE, ...(startAfter !== undefined ? { startAfter } : {}),
+      })) {
+        startAfter = key;
+        read++;
+        yield { id: Number(key.slice("chat:action:".length)), action };
+      }
+    }
+  }
+
+  /**
+   * Whether an action queued after `id` affects the same conversation. Unlike `listForSpace`, it
+   * stops at the first, never holding the whole queue: rejecting a send must reach its files.
+   */
+  hasLaterInSpace(id: number, spaceName: string): boolean {
+    for (const entry of this.#scan()) {
+      if (entry.id > id && this.#inSpace(this.#resolved(entry.action), spaceName)) return true;
+    }
+    return false;
+  }
+
   /** An action queued under the temporary name of a conversation a send created now names it. */
   #resolved(action: ChatAction): ChatAction {
     if (!("spaceName" in action) || action.spaceName === undefined) return action;
@@ -303,14 +320,7 @@ class ChatStore {
 
   /** Pending actions affecting one conversation, which is all a space capability may simulate. */
   listForSpace(spaceName: string): PendingChatAction[] {
-    return this.list().filter(({ action }) => {
-      if (chatActionSpaceName(action) !== spaceName) return false;
-      if (action.type === "sendMessage" && action.threadName) {
-        const root = pendingThreadActionId(this.threadName(action.threadName));
-        if (root !== undefined && this.get(root)?.type !== "sendMessage") return false;
-      }
-      return true;
-    })
+    return this.list().filter(({ action }) => this.#inSpace(action, spaceName))
       .map(entry => {
         const { action } = entry;
         if (action.type === "sendMessage" && action.threadName) {
@@ -324,6 +334,16 @@ class ChatStore {
         }
         return entry;
       });
+  }
+
+  /** Whether a resolved action affects this conversation; a reply to a rejected pending root doesn't. */
+  #inSpace(action: ChatAction, spaceName: string): boolean {
+    if (chatActionSpaceName(action) !== spaceName) return false;
+    if (action.type === "sendMessage" && action.threadName) {
+      const root = pendingThreadActionId(this.threadName(action.threadName));
+      if (root !== undefined && this.get(root)?.type !== "sendMessage") return false;
+    }
+    return true;
   }
 
   /** Forget an action once it is applied, rejected or refused, and the files it was to attach. */
@@ -2173,7 +2193,7 @@ export class GoogleChatGatekeeperImpl
     }
     // Later actions in the same conversation were written against a simulation that included
     // this one, so the gadget has to start again.
-    const restart = store.listForSpace(chatActionSpaceName(action)).some(entry => entry.id > actionId);
+    const restart = store.hasLaterInSpace(actionId, chatActionSpaceName(action));
     if (action.type === "sendMessage" && store.wasAttempted(actionId)) store.markWithdrawnAttempt(actionId);
     store.remove(actionId);
     return restart ? { restart } : undefined;

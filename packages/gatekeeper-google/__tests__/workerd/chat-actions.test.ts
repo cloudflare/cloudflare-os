@@ -1049,6 +1049,18 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await chat.rejectAction(1)).toEqual({restart: true});
   });
 
+  it("asks for a restart when the only later action in the conversation is past the first page read", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "account");
+    using account = await chat.account();
+    using here = (await account.getSpace(SPACE_NAME)).space;
+    using there = (await account.getSpace("spaces/BBBB")).space;
+    // Action 99 sorts last among 101 queued actions, past the first page the check reads.
+    for (let n = 1; n <= 101; n++) {
+      using _queued = (await (n === 1 || n === 99 ? here : there).post(`Note ${n}`)).message;
+    }
+    expect(await chat.rejectAction(1)).toEqual({restart: true});
+  });
+
   it("refuses an edit whose prerequisite post was rejected", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
