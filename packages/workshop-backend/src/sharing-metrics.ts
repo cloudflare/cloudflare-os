@@ -41,7 +41,7 @@ type ConnectionFailure = {
 /**
  * One open in progress, by user `actorId` (a hex User DO id): of a workspace, a gadget or a
  * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
- * verification scoping(), scoped() and verifiedPass()); track() records it when it ends, unless
+ * verification scoped() and verifiedPass()); track() records it when it ends, unless
  * `actorId` turns out to be the workspace's owner, with a `connection.failed` point for each
  * connection that failed one of its passes: `refused` if it still failed when the open was
  * refused, `repaired` if not.
@@ -91,16 +91,11 @@ export class SharingOpen {
         : "access_denied";
   }
 
-  /** Observer verification is selecting what to verify. */
-  scoping(): void {
-    this.stage = "scope";
-  }
-
   /** Observer verification will verify `scope`. */
   scoped(scope: ObserverScope): void {
     this.stage = "verify";
     this.#connectionsInScope =
-        scope.gatekeepers.filter(gk => gk.creationSpec?.type !== "ambient").length;
+        scope.gatekeepers.filter(gk => gk.creationSpec.type !== "ambient").length;
   }
 
   /**
@@ -151,7 +146,8 @@ export class SharingOpen {
     }
   }
 
-  // Why the open was refused with `error`: its code says, or else how far it got.
+  // Why the open was refused with `error`: its code says. A refusal over failed verification
+  // carries no code, so it is marked where it is thrown (see refuse()).
   #refusalReason(error: unknown): SharingReason {
     switch (getOpenWorkspaceErrorCode(error)) {
       case OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound: return "not_found";
@@ -166,9 +162,6 @@ export class SharingOpen {
     if (getSnapshotSharingErrorCode(error) === SNAPSHOT_SHARING_ERROR_CODES.disabled) {
       return "snapshots_disabled";
     }
-    // Selecting what to verify fails only for a legacy connection (see #inScopeGatekeepers). A
-    // refusal over failed verification is marked where it is thrown (see refuse()).
-    if (this.stage === "scope") return "legacy_connection";
     return "error";
   }
 }
@@ -176,14 +169,13 @@ export class SharingOpen {
 /**
  * How a `sharing/v1` point names a connection: its vendor, and its resource type (the stable
  * vendor-scoped id, e.g. `drive-folder`), `ambient` for an auto-provided singleton, or `legacy`
- * for a record naming none.
+ * for a connection created before resource types had stable ids.
  */
 function connectionFields(record: GatekeeperRecord)
     : {vendorId: string | undefined, resourceType: string} {
   let spec = record.creationSpec;
   return {
     vendorId: connectionVendorId(record),
-    resourceType: spec?.type === "gatekeeper" ? spec.resourceTypeId ?? "legacy"
-        : spec?.type ?? "legacy",
+    resourceType: spec.type === "gatekeeper" ? spec.resourceTypeId ?? "legacy" : spec.type,
   };
 }

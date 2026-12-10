@@ -13709,7 +13709,6 @@ class OverseerImpl implements AgentHooks {
     // 1. Select in-scope gatekeepers and the requirements recorded through them (see
     //    #observerScope). If none require an account, there is nothing to verify and no observer
     //    record is needed (built-in gatekeepers never name observers in excludeObservers).
-    open?.scoping();
     let scope = this.#observerScope(grant);
     open?.scoped(scope);
     if (scope.gatekeepers.length === 0) return;
