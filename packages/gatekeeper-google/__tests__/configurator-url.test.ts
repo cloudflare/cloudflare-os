@@ -35,8 +35,8 @@ import chatThreadConfigurator from "../src/configurator/chat-thread-configurator
 import {
   BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
   GOOGLE_CHAT_THREAD_RESOURCE,
-  GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
-  groupResourceUrl, parseResourceUrl,
+  GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_FORM_RESOURCE,
+  GOOGLE_GROUP_RESOURCE, groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
 
 // The configurators never call `ui` from these two methods; it is present only to satisfy the
@@ -415,6 +415,23 @@ describe("Drive configurator URLs", () => {
   it("never puts the parameter on an editable type's URL", () => {
     expect(configurableUrl(driveConfigurator, { target: "doc:D1", checked: "doc:D1", access: "write" }))
       .toBe("https://docs.google.com/document/d/D1/edit");
+  });
+
+  // The module copies the form type's pattern, which only a Workshop that names it accepts.
+  it("mints a form's editor link, of the form type, and reads it back", async () => {
+    let accepted = [GOOGLE_FORM_RESOURCE.urlPattern];
+    let url = driveConfigurator.resourceUrl({
+      values: { target: "form:FORM_1", access: "write" }, ui: noUi, acceptedResourceUrlPatterns: accepted,
+    });
+    expect(url).toBe("https://docs.google.com/forms/d/FORM_1/edit");
+    expect(new URLPattern(GOOGLE_FORM_RESOURCE.urlPattern).test(url)).toBe(true);
+    expect(parseResourceUrl(url)).toEqual({ kind: "form", formId: "FORM_1" });
+    expect(driveConfigurator.isReady({ values: { target: "form:FORM_1" }, acceptedResourceUrlPatterns: accepted }))
+      .toBe(true);
+    await expect(driveConfigurator.initialValuesFromResourceUrl({
+      resourceUrl: url, resourceUrlPattern: GOOGLE_FORM_RESOURCE.urlPattern, ui: noUi,
+      acceptedResourceUrlPatterns: accepted,
+    })).resolves.toEqual({ target: "form:FORM_1" });
   });
 
   // The picker offers the whole account, folders and files, but the Workshop may ask for only one of

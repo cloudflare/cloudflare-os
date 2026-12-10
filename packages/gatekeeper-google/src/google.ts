@@ -20,6 +20,8 @@ import type { GoogleDocEditSession, GoogleDocReadSession } from "./docs-types";
 import { GoogleDocsApi } from "./docs-api";
 import { GoogleSheetsApi } from "./sheets-api";
 import { GoogleSlidesApi } from "./slides-api";
+import { GoogleFormsApi } from "./forms-api";
+import { getGoogleFormsTypesCode, type GoogleFormsGatekeeperImplProps } from "./forms";
 import { GoogleApiError } from "./google-response";
 import {
   boundProps, createFileOnce, creationAction, isSimulated, newFileTitle, UNCREATED_FILE_ID,
@@ -100,7 +102,7 @@ import {
 } from "./drive-file-read";
 import { driveObserverTracker, type DriveObservation } from "./drive-observers";
 import {
-  DOCS_SUBRESOURCE_NAMESPACE, DRIVE_SUBRESOURCE_NAMESPACE, parseFileSubresource,
+  DOCS_SUBRESOURCE_NAMESPACE, DRIVE_SUBRESOURCE_NAMESPACE, FORMS_SUBRESOURCE_NAMESPACE, parseFileSubresource,
   requireFileSubresources, SHEETS_SUBRESOURCE_NAMESPACE, SLIDES_SUBRESOURCE_NAMESPACE,
   type DriveUnit, type FileSubresource, type NativeFileSubresource,
 } from "./file-subresources";
@@ -261,6 +263,7 @@ export { ChatHookController, ChatHookDriver } from "./chat-hooks";
 export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
 export { GoogleSlidesGatekeeperImpl } from "./slides";
+export { GoogleFormsGatekeeperImpl } from "./forms";
 import { handlePubSubPush, type PushHooksEnv } from "./pubsub-push";
 
 // Vendor id = GATEKEEPER_<NAME> binding suffix (lowercased).
@@ -500,11 +503,11 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars, post to Chat, and analyze data",
       description:
           "Connect your Google account to give Cloudflare OS access to Gmail, Google Docs, Google " +
-          "Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, and BigQuery. Build " +
-          "agents that triage email, draft and edit documents, spreadsheets and presentations, " +
-          "search Drive and read its Docs, Sheets, Slides, PDFs and other files, find focus time, " +
-          "schedule meetings, follow and post to Chat conversations, or run analytics queries on " +
-          "your data.",
+          "Sheets, Google Slides, Google Forms, Google Drive, Google Calendar, Google Chat, and " +
+          "BigQuery. Build agents that triage email, draft and edit documents, spreadsheets and " +
+          "presentations, read form responses, search Drive and read its Docs, Sheets, Slides, " +
+          "PDFs and other files, find focus time, schedule meetings, follow and post to Chat " +
+          "conversations, or run analytics queries on your data.",
       providesAuth: true,
     };
   }
@@ -563,7 +566,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   async getTypeScriptTypes(): Promise<string> {
     return [
       stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX), getGoogleDocTypesCode(),
-      getGoogleSheetsTypesCode(), getGoogleSlidesTypesCode(), CALENDAR_TYPES_CODE,
+      getGoogleSheetsTypesCode(), getGoogleSlidesTypesCode(), getGoogleFormsTypesCode(), CALENDAR_TYPES_CODE,
       BIGQUERY_TYPES_CODE, getDriveReadAgentTypesCode(), getDriveAgentTypesCode(), CHAT_TYPES_CODE,
     ].join("\n");
   }
@@ -603,8 +606,8 @@ type AccountSubresource =
  * (see parseCalendarSubresource), a BigQuery dataset, a Gmail mailbox's owner or a Google Group
  * whose mail a Gmail binding shares (see parseGmailSubresource), a Google Chat
  * conversation, its member list or account (see parseChatSubresource), or a Drive file, its content
- * or a folder, or a native Docs, Sheets or Slides file (see parseFileSubresource). Throws for any
- * other ID.
+ * or a folder, or a native Docs, Sheets, Slides or Forms file (see parseFileSubresource). Throws for
+ * any other ID.
  */
 function parseAccountSubresource(subresource: string): AccountSubresource {
   switch (parseSubresourceId(subresource).namespace) {
@@ -620,6 +623,7 @@ function parseAccountSubresource(subresource: string): AccountSubresource {
     case DOCS_SUBRESOURCE_NAMESPACE:
     case SHEETS_SUBRESOURCE_NAMESPACE:
     case SLIDES_SUBRESOURCE_NAMESPACE:
+    case FORMS_SUBRESOURCE_NAMESPACE:
       return parseFileSubresource(subresource);
     default:
       throw new Error("Not a Google subresource.");
@@ -1195,6 +1199,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         };
         return {class: this.ctx.exports.GoogleSlidesGatekeeperImpl({props}), resource};
       }
+      case "form": {
+        let props: GoogleFormsGatekeeperImplProps = { userObjectId, formId: target.formId };
+        return {class: this.ctx.exports.GoogleFormsGatekeeperImpl({props}), resource};
+      }
       case "calendar": {
         let props: GoogleCalendarGatekeeperImplProps = {
           userObjectId, calendarId: target.calendarId, availabilityMode: target.availabilityMode,
@@ -1310,8 +1318,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       };
     }
 
-    // One picker for the whole account and every type grouped with it: a folder, a file, or a Docs,
-    // Sheets or Slides file.
+    // One picker for the whole account and every type grouped with it: a folder, a file, a Docs,
+    // Sheets or Slides file, or a Google Form.
     let groupedWith = SUPPORTED_RESOURCES
       .find(resource => resource.urlPattern === resourceUrlPattern)?.groupedWith;
     if (resourceUrlPattern === GOOGLE_DRIVE_RESOURCE.urlPattern ||
@@ -1422,6 +1430,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 //     checkSubresourceAccess checks by opening it in that API, as hasDocAccess,
 //     hasSpreadsheetAccess and hasPresentationAccess do without reusing answers for addObserver,
 //     which still checks the bound file for reads made before they reported it.
+//   - Google Form — strategy B (ACL check, single unit), kernel-checked: every read, of the
+//     questions or the responses, reports the form as `forms/form/<formId>`, which
+//     checkSubresourceAccess checks by opening the form and listing its responses in the Forms
+//     API. Its gatekeeper was written to report subresources, so addObserver checks nothing.
 //   - Google Drive — strategy C by file, kernel-checked: reads report each file whose metadata they
 //     return as `drive/file/<fileId>`, each file whose PDF text or bytes they return as
 //     `drive/content/<fileId>`, each folder they list as `drive/folder/<folderId>`, and each native
@@ -1557,8 +1569,9 @@ async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName
 
 /**
  * Whether the account behind `getToken` can open a native file in the API that reads it (Docs,
- * Sheets or Slides): false when Google refuses it without giving a reason (403) or doesn't hold it
- * for the account (404), and a throw for any other failure. Google gives a reason for the refusals
+ * Sheets, Slides or Forms; for a form, both the form and its responses, which only its editors can
+ * read): false when Google refuses it without giving a reason (403) or doesn't hold it for the
+ * account (404), and a throw for any other failure. Google gives a reason for the refusals
  * that say nothing about the account's access, such as a missing scope or a disabled API, so a
  * refusal whose reasons couldn't be read throws; a 401 that survives a fresh token means the
  * credentials, not the file.
@@ -1571,6 +1584,12 @@ async function hasNativeFileAccess(
       case "document": await new GoogleDocsApi(getToken).getDocumentMetadata(fileId); break;
       case "spreadsheet": await new GoogleSheetsApi(getToken).getSpreadsheet(fileId); break;
       case "presentation": await new GoogleSlidesApi(getToken).getPresentationTitle(fileId); break;
+      case "form": {
+        let forms = new GoogleFormsApi(getToken);
+        await forms.getFormTitle(fileId);
+        await forms.checkResponsesReadable(fileId);
+        break;
+      }
     }
     return true;
   } catch (error) {

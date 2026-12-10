@@ -368,8 +368,11 @@ describe("Google resource configurators", () => {
       ["a Google Doc's file sharing link", "https://drive.google.com/file/d/F9/view", "doc:F9"],
       ["a Google Doc's link", "https://docs.google.com/document/d/F9/edit?usp=sharing", "doc:F9"],
       ["a Google Sheet from the address bar", "https://docs.google.com/spreadsheets/u/0/d/F8/edit#gid=0", "sheets:F8"],
+      ["a Google Form's editors' link", "https://docs.google.com/forms/d/F6/edit", "form:F6"],
+      ["a Google Form's file sharing link", "https://drive.google.com/file/d/F6/view", "form:F6"],
     ])("finds the node %s names, instead of searching for it by name", async (_, link, id) => {
       const calls = stubDrive({
+        "/files/F6": { id: "F6", name: "Survey", mimeType: "application/vnd.google-apps.form" },
         "/files/D2": { id: "D2", name: "Specs", mimeType: FOLDER, capabilities: { canListChildren: true } },
         "/files/F7": { id: "F7", name: "Q3.pdf", mimeType: "application/pdf" },
         "/files/F8": { id: "F8", name: "Q3", mimeType: "application/vnd.google-apps.spreadsheet" },
@@ -381,6 +384,21 @@ describe("Google resource configurators", () => {
 
       expect(nodes.map(node => node.id)).toEqual([id]);
       expect(calls.map(url => url.pathname)).not.toContain("/drive/v3/files");
+    });
+
+    // Its ID is the published form's own, which cannot be connected; searched for, it finds nothing.
+    it.each([
+      "https://docs.google.com/forms/d/e/1FAIpQLSd-abc/viewform?usp=sf_link",
+      "https://docs.google.com/forms/u/1/d/e/1FAIpQLSd-abc/viewform",
+      "https://forms.gle/AbC123",
+    ])("says which link to paste for a respondents' link, %s, asking Drive nothing", async link => {
+      const calls = stubDrive({});
+      await expect(picker().listDriveNodes("drive", link, null)).resolves.toEqual({
+        nodes: [],
+        notice: "That is the link respondents fill the form in at, which can't be connected. Paste " +
+          "the link the form's editors open it at, which ends in /edit, or search for the form by name.",
+      });
+      expect(calls).toEqual([]);
     });
 
     it("finds nothing for a Docs link to a file of another kind", async () => {
@@ -400,6 +418,7 @@ describe("Google resource configurators", () => {
       await expect(picker().getDriveNode("file:F9")).resolves.toMatchObject({ id: "file:F9", kind: "file" });
       await expect(picker().getDriveNode("doc:F9")).resolves.toMatchObject({ id: "doc:F9", kind: "file" });
       await expect(picker().getDriveNode("sheets:F9")).resolves.toBeNull();
+      await expect(picker().getDriveNode("form:F9")).resolves.toBeNull();
     });
 
     it("finds nothing for a link to a node this account cannot see", async () => {

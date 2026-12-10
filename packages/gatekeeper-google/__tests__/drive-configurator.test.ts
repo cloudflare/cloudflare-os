@@ -9,7 +9,7 @@ import type {
 } from "../src/configurator/drive-configurator-types";
 import {
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE,
-  GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
+  GOOGLE_FORM_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
 } from "../src/resources";
 import { nodes, text } from "./configurator-tree";
 
@@ -254,6 +254,7 @@ describe("the Drive picker's access choice", () => {
   const DOC = GOOGLE_DOC_RESOURCE.urlPattern;
   const SHEETS = GOOGLE_SHEETS_RESOURCE.urlPattern;
   const SLIDES = GOOGLE_SLIDES_RESOURCE.urlPattern;
+  const FORM = GOOGLE_FORM_RESOURCE.urlPattern;
 
   // Read and write first, and chosen by default.
   const OPTIONS = [
@@ -811,7 +812,11 @@ describe("the Drive picker's access choice", () => {
     expect(lacking.notices()).toEqual(info(WAITING));
 
     // An older Workshop, the whole card, and a blueprint's folder binding.
-    for (const accepted of [undefined, [ACCOUNT, FOLDER, FILE, DOC, SHEETS, SLIDES], [FOLDER]]) {
+    // An account from before Forms lacks only the form type, which no consent here grants.
+    for (const accepted of [
+      undefined, [ACCOUNT, FOLDER, FILE, DOC, SHEETS, SLIDES, FORM], [ACCOUNT, FOLDER, FILE, DOC, SHEETS, SLIDES],
+      [FOLDER],
+    ]) {
       const frame = await open(accepted);
       await chooseWrite(frame);
       expect(frame.notices(), String(accepted)).toEqual(info(WRITE_PROMPT));

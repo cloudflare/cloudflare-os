@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
 import {
   BIGQUERY_RESOURCE, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE,
-  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
+  GOOGLE_DRIVE_RESOURCE, GOOGLE_FORM_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
   GROUP_MAIL_GRANT, IDENTITY_SCOPES,
   LEGACY_GRANTED_RESOURCE_URL_PATTERNS, OFFICE_IMPORT_GRANT, RESOURCE_BY_KIND, RESOURCE_SCOPES,
   SCOPE_DERIVED_RESOURCE_URL_PATTERNS, SHARED_DRIVES_GRANT, SUPPORTED_RESOURCES, creatableKind,
@@ -38,6 +39,7 @@ describe("resource declarations", () => {
       "https://docs.google.com/document/d/:docId/*",
       "https://docs.google.com/spreadsheets/d/:spreadsheetId/*",
       "https://docs.google.com/presentation/d/:presentationId/*",
+      "https://docs.google.com/forms/d/:formId([A-Za-z0-9_\\-]{2,})/*",
       "https://calendar.google.com/calendar/:calendarId/*",
       "https://drive.google.com/drive/my-drive",
       "https://drive.google.com/drive/folders/:folderId",
@@ -561,8 +563,8 @@ describe("parseResourceUrl", () => {
       expect(() => parseResourceUrl(url)).toThrow(/Unsupported Google/);
     });
 
-    it("rejects a docs.google.com path that is not a doc, sheet or presentation", () => {
-      expect(() => parseResourceUrl("https://docs.google.com/forms/d/abc/edit"))
+    it("rejects a docs.google.com path that is not a doc, sheet, presentation or form", () => {
+      expect(() => parseResourceUrl("https://docs.google.com/drawings/d/abc/edit"))
         .toThrow(/Unsupported Google Docs resource URL/);
     });
 
@@ -585,9 +587,9 @@ describe("parseResourceUrl", () => {
 
       it("omits the fragment, which for Gmail is a search query", () => {
         let message = messageFor(
-          "https://docs.google.com/forms/d/abc/edit#search/acquisition+target");
+          "https://docs.google.com/drawings/d/abc/edit#search/acquisition+target");
         expect(message).not.toContain("acquisition");
-        expect(message).toContain("docs.google.com/forms/d/abc/edit");
+        expect(message).toContain("docs.google.com/drawings/d/abc/edit");
       });
 
       it("omits query parameters", () => {
@@ -596,7 +598,7 @@ describe("parseResourceUrl", () => {
       });
 
       it("omits credentials embedded in the authority", () => {
-        let message = messageFor("https://user:hunter2@docs.google.com/forms/d/abc");
+        let message = messageFor("https://user:hunter2@docs.google.com/drawings/d/abc");
         expect(message).not.toContain("hunter2");
         expect(message).not.toContain("user");
       });
@@ -682,8 +684,79 @@ describe("parseResourceUrl", () => {
       ["document", "https://docs.google.com/document/d/"],
       ["spreadsheet", "https://docs.google.com/spreadsheets/d/"],
       ["presentation", "https://docs.google.com/presentation/d/"],
+      ["form", "https://docs.google.com/forms/d/"],
     ])("rejects a %s URL with no ID", (_name, url) => {
       expect(() => parseResourceUrl(url)).toThrow(/no .* ID found/);
+    });
+  });
+
+  describe("forms", () => {
+    it("extracts a form ID from its editors' link", () => {
+      expect(parseResourceUrl("https://docs.google.com/forms/d/FORM_12-3/edit#responses"))
+        .toEqual({ kind: "form", formId: "FORM_12-3" });
+      expect(RESOURCE_BY_KIND.form).toBe(GOOGLE_FORM_RESOURCE);
+    });
+
+    // The respondents' link names the published form by an ID the Forms API does not take.
+    it.each([
+      "https://docs.google.com/forms/d/e/1FAIpQLSd-abc/viewform",
+      // Cut off after the `e`.
+      "https://docs.google.com/forms/d/e/",
+      "https://docs.google.com/forms/d/e",
+    ])("refuses the respondents' link %s, saying which link to use", link => {
+      expect(() => parseResourceUrl(link))
+        .toThrow("That is the link respondents fill the form in at. Connect the form by the link " +
+          "its editors open it at, https://docs.google.com/forms/d/<formId>/edit.");
+    });
+
+    // The ID goes into the Forms API's request paths.
+    it.each(["a%2Fb", "a%20b", "a.b"])("refuses a form ID outside Drive's alphabet: %s", id => {
+      expect(() => parseResourceUrl(`https://docs.google.com/forms/d/${id}/edit`))
+        .toThrow("Invalid Google Forms URL: no form ID found");
+    });
+
+    // The Workshop takes an agent's request for a URL its pattern matches, so a respondents' link
+    // must not match the form type's, or the request would open a picker it cannot fill.
+    it("matches its editors' link, and not the respondents' link", () => {
+      let pattern = GOOGLE_FORM_RESOURCE.urlPattern;
+      expect(matchesResourceUrlPattern(pattern, "https://docs.google.com/forms/d/1FAIpQLSd-x_9/edit")).toBe(true);
+      for (let link of [
+        "https://docs.google.com/forms/d/e/1FAIpQLSd-x_9/viewform", "https://docs.google.com/forms/d/e/",
+      ]) {
+        expect(matchesResourceUrlPattern(pattern, link), link).toBe(false);
+      }
+    });
+
+    it("is read-only, on the Drive card, and creates nothing", () => {
+      expect(GOOGLE_FORM_RESOURCE).toMatchObject({ id: "form", groupedWith: "drive", grantable: true });
+      expect(GOOGLE_FORM_RESOURCE.creatable).toBeUndefined();
+    });
+
+    // Only what reading needs: Google asks apps for no more than they use now.
+    it("asks for read-only form and response scopes, and the picker's metadata", () => {
+      expect(resourceUrlPatternsToOAuthScopes([GOOGLE_FORM_RESOURCE.urlPattern])).toEqual([
+        ...IDENTITY_SCOPES,
+        "https://www.googleapis.com/auth/forms.body.readonly",
+        "https://www.googleapis.com/auth/forms.responses.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly",
+      ]);
+    });
+
+    // The Forms API reads a form's responses under full `drive`, but never under `drive.readonly`.
+    it("is covered by full drive, but not by drive.readonly", () => {
+      let form = [GOOGLE_FORM_RESOURCE.urlPattern];
+      expect(resourcesCoveredByScopes(form, ["https://www.googleapis.com/auth/drive"])).toEqual(form);
+      expect(resourcesCoveredByScopes(form, ["https://www.googleapis.com/auth/drive.readonly"]))
+        .toEqual([]);
+      expect(resourcesCoveredByScopes(form, [
+        "https://www.googleapis.com/auth/forms.body",
+        "https://www.googleapis.com/auth/forms.responses.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly",
+      ])).toEqual(form);
+      expect(resourcesCoveredByScopes(form, [
+        "https://www.googleapis.com/auth/forms.body.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly",
+      ])).toEqual([]);
     });
   });
 

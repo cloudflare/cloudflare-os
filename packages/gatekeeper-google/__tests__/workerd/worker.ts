@@ -16,6 +16,8 @@ import type { GoogleSheetsGatekeeperImplProps } from "../../src/sheets";
 import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
 import type { GoogleSlidesGatekeeperImplProps } from "../../src/slides";
 import type { GooglePresentationSession } from "../../src/slides-types";
+import { GoogleFormsGatekeeperImpl, type GoogleFormsGatekeeperImplProps } from "../../src/forms";
+import type { GoogleFormSession } from "../../src/forms-types";
 import type {
   ActionKind, BranchView, HookController, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -43,15 +45,16 @@ export { GmailHookController } from "../../src/gmail-hooks";
 export { PdfRenderer } from "@gadgets/pdf-renderer";
 export {
   BigQueryGatekeeperImpl, GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleChatGatekeeperImpl,
-  GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl, GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl,
-  GoogleVerifier,
+  GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl, GoogleFormsGatekeeperImpl, GoogleSheetsGatekeeperImpl,
+  GoogleSlidesGatekeeperImpl, GoogleVerifier,
 };
 
-/** A Google Drive, Docs, Sheets or Slides binding: which gatekeeper, and its props. */
+/** A Google Drive, Docs, Sheets, Slides or Forms binding: which gatekeeper, and its props. */
 export type WorkspaceBinding =
   | { kind: "doc"; props: GoogleDocGatekeeperImplProps }
   | { kind: "sheets"; props: GoogleSheetsGatekeeperImplProps }
   | { kind: "slides"; props: GoogleSlidesGatekeeperImplProps }
+  | { kind: "form"; props: GoogleFormsGatekeeperImplProps }
   | { kind: "drive"; props: GoogleDriveGatekeeperImplProps };
 
 const UNREACHABLE = "The test hook driver can't be reached.";
@@ -923,7 +926,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     await bigQuery.applyTestStorage(operations);
   }
 
-  // ── Google Drive, Docs, Sheets and Slides ───────────────────────────
+  // ── Google Drive, Docs, Sheets, Slides and Forms ────────────────────
 
   #googleFile<T extends Rpc.DurableObjectBranded>(
       className: string, facetName: string, id: string, props: object,
@@ -943,6 +946,9 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       case "slides":
         return this.#googleFile<GoogleSlidesGatekeeperImpl>(
           "GoogleSlidesGatekeeperImpl", facetName, id, binding.props);
+      case "form":
+        return this.#googleFile<GoogleFormsGatekeeperImpl>(
+          "GoogleFormsGatekeeperImpl", facetName, id, binding.props);
       case "drive":
         return this.#googleFile<GoogleDriveGatekeeperImpl>(
           "GoogleDriveGatekeeperImpl", facetName, id, binding.props);
@@ -971,6 +977,30 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     using queueStub = new RpcStub(this.#sharedQueue(queueId));
     return await this.#googleFile<GoogleSlidesGatekeeperImpl>("GoogleSlidesGatekeeperImpl", facetName, id, props)
       .startSession(queueStub);
+  }
+
+  async openFormSession(
+      facetName: string, id: string, props: GoogleFormsGatekeeperImplProps, queueId: string,
+  ): Promise<GoogleFormSession> {
+    using queueStub = new RpcStub(this.#sharedQueue(queueId));
+    return await this.#googleFile<GoogleFormsGatekeeperImpl>("GoogleFormsGatekeeperImpl", facetName, id, props)
+      .startSession(queueStub);
+  }
+
+  /** The form binding's description, as the Overseer stores and forwards it. */
+  async formDescribe(
+      facetName: string, id: string, props: GoogleFormsGatekeeperImplProps,
+  ): Promise<ResourceDescription> {
+    return await this.#googleFile<GoogleFormsGatekeeperImpl>("GoogleFormsGatekeeperImpl", facetName, id, props)
+      .describe();
+  }
+
+  /** The form binding's historical subresources, which the Overseer would import. */
+  async formHistoricalSubresources(
+      facetName: string, id: string, props: GoogleFormsGatekeeperImplProps,
+  ): Promise<string[]> {
+    return await this.#googleFile<GoogleFormsGatekeeperImpl>("GoogleFormsGatekeeperImpl", facetName, id, props)
+      .getHistoricalSubresources();
   }
 
   async openDriveSession(

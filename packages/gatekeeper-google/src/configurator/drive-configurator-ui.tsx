@@ -31,6 +31,13 @@ const EDITORS: Record<OfficeKind, { pattern: string; path: string; title: string
   },
 };
 
+/**
+ * A Google Form's type, which a form binds as. A form is never an Office upload, so unlike an
+ * editor's file it binds as it is, with no check or conversion.
+ */
+const FORM_PATTERN = "https://docs.google.com/forms/d/:formId([A-Za-z0-9_\\-]{2,})/*";
+const FORM_MIME_TYPE = "application/vnd.google-apps.form";
+
 /** Must equal `OFFICE_IMPORT_GRANT` in resources.ts. */
 const OFFICE_IMPORT_GRANT = "https://docs.google.com/import";
 const ACCESS_POLL_MS = 2_000;
@@ -48,23 +55,27 @@ const editorOf = (id: string): OfficeKind | undefined => {
   return prefix && Object.hasOwn(EDITORS, prefix) ? prefix as OfficeKind : undefined;
 };
 
+const isForm = (id: string) => id.startsWith("form:");
+
 const allows = (accepted: readonly string[] | undefined, pattern: string) =>
   accepted === undefined || accepted.includes(pattern);
 
 /**
  * The type a node binds among those the Workshop accepts (an older Workshop does not say, and takes
  * any), or undefined for a grouping or a type it does not take. A Docs, Sheets or Slides file binds
- * its editable type, or, where only Drive files are taken, binds as a Drive file.
+ * its editable type, and a form as a Google Form, or, where only Drive files are taken, either binds
+ * as a Drive file.
  */
 const patternOf = (id: string, accepted: readonly string[] | undefined): string | undefined => {
   const editor = editorOf(id);
   const pattern = editor ? EDITORS[editor].pattern
+    : isForm(id) ? FORM_PATTERN
     : id === ROOT_ID ? ACCOUNT_PATTERN
     : id.startsWith("folder:") ? FOLDER_PATTERN
     : id.startsWith("file:") ? FILE_PATTERN
     : undefined;
   if (pattern !== undefined && allows(accepted, pattern)) return pattern;
-  return editor && allows(accepted, FILE_PATTERN) ? FILE_PATTERN : undefined;
+  return (editor || isForm(id)) && allows(accepted, FILE_PATTERN) ? FILE_PATTERN : undefined;
 };
 
 /** The editor kind `id` connects as, when it binds an editable type: one an Office file must be converted for. */
@@ -108,14 +119,22 @@ async function askOffer(ui: DriveConfiguratorRpc, rerender?: () => void): Promis
 const writing = ({ target, access }: DriveConfiguratorValues, accepted: readonly string[] | undefined) =>
   offer.known === true && access === "write" && bindsDrive(target, accepted);
 
+/** Whether the Workshop shows the whole Google Drive card, not a blueprint binding of its own type alone. */
+const onDriveCard = (accepted: readonly string[] | undefined): accepted is readonly string[] =>
+  accepted !== undefined && allows(accepted, ACCOUNT_PATTERN) && allows(accepted, FOLDER_PATTERN);
+
 /**
  * The editable types the Google Drive card offers that the account has not granted. None for a
  * blueprint's binding, which takes its own type alone, rather than all of Drive and folders too.
  */
 const ungrantedEditors = (accepted: readonly string[] | undefined): string[] =>
-  accepted && allows(accepted, ACCOUNT_PATTERN) && allows(accepted, FOLDER_PATTERN)
+  onDriveCard(accepted)
     ? Object.values(EDITORS).map(({ pattern }) => pattern).filter(pattern => !accepted.includes(pattern))
     : [];
+
+/** Whether the Google Drive card offers the form type, which the account has not granted. */
+const formUngranted = (accepted: readonly string[] | undefined): boolean =>
+  onDriveCard(accepted) && !accepted.includes(FORM_PATTERN);
 
 const icon = (d: string, fill = "currentColor") => <svg viewBox="0 0 24 24" fill={fill}><path d={d} /></svg>;
 
@@ -158,6 +177,7 @@ const ICONS = {
   doc: tile("#008EFA", <path stroke-width="2" stroke-linecap="round" d="M8 12h8M8 15.8h4" />),
   sheet: tile("#00AC5E", <path d="M5.25 9.2h12.4M9.2 5.25v12.4" />),
   slides: tile("#FFC335", <rect x="5.75" y="8" width="12.5" height="8" />),
+  form: tile("#7248B9", <path stroke-width="1.5" stroke-linecap="round" d="M7.5 8.5h.5m3 0h5.5M7.5 12h.5m3 0h5.5M7.5 15.5h.5m3 0h5.5" />),
   markdown: tile("#4285F4", <path fill="#fff" stroke="none" d="M6.1 9.2H12v6.2h-1.4v-4.5H9.75v2.8h-1.4v-2.8H7.5v4.5H6.1zm9 0h1.4v2.5h2.25l-2.95 3.4-2.95-3.4h2.25z" />),
   code: tile("#B3251E", <path stroke-width="1.3" d="M9 7.85 5 11.85l4 4m6-8 4 4-4 4" />),
   csv: tile("#00AF57", <text fill="#fff" stroke="none" x="12" y="15.1" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="8.7" textLength="14.6" lengthAdjust="spacingAndGlyphs">CSV</text>),
@@ -179,6 +199,7 @@ const FILE_ICONS: Record<string, keyof typeof ICONS> = {
   "application/vnd.google-apps.document": "doc",
   "application/vnd.google-apps.spreadsheet": "sheet",
   "application/vnd.google-apps.presentation": "slides",
+  [FORM_MIME_TYPE]: "form",
   "application/pdf": "pdf",
   "application/json": "code",
   "application/javascript": "code",
@@ -470,6 +491,7 @@ async function choose(context: Context, target: string | null) {
   const { setValues, ui, acceptedResourceUrlPatterns } = context;
   // A failed request's error belongs to the file it was made from; busy and unavailable do not.
   if (editAccess.error) editAccess = {};
+  if (formAccess.error) formAccess = {};
   if (target === null || !editing(target, acceptedResourceUrlPatterns)) {
     begin({ step: "idle" });
     setValues({ target, checked: null });
@@ -593,15 +615,52 @@ function asDriveFile(
     : "Connects as a Drive file, whose content can be read but not edited: editing it takes Read and write access.";
 }
 
+const FORM_AS_DRIVE_FILE = "Connects as a Drive file, so its questions and responses can't be read.";
+
 /**
- * Says a Docs, Sheets or Slides file the Workshop takes only as a Drive file connects as a Drive
- * file, and on the Google Drive card offers to ask for the editable types the account lacks.
+ * Asking for the form type from a form's notice, kept as {@link editAccess} is for the editable
+ * types, but apart from it: what one grant came to says nothing of the other.
+ */
+let formAccess: typeof editAccess = {};
+
+/** Asks from the click, so the browser lets Workshop open Google's consent pop-up. */
+const allowForms = async ({ ensureResources, setValues }: Context) => {
+  const asked = ensureResources([FORM_PATTERN]);
+  formAccess = { busy: true };
+  setValues({});
+  formAccess = await asked.then(
+    held => held ? { unavailable: true } : {},
+    (error: unknown) => ({ error: errorMessage(error, "Access wasn't allowed.") }));
+  setValues({});
+};
+
+/**
+ * Says a form the Workshop takes only as a Drive file connects as one, which cannot read it, and on
+ * the Google Drive card offers to ask for the form type when the account lacks it.
+ */
+function formFileNotice(context: Context) {
+  if (formAccess.unavailable || !formUngranted(context.acceptedResourceUrlPatterns)) {
+    return <Notice>{FORM_AS_DRIVE_FILE}</Notice>;
+  }
+  const action = { label: "Allow access", disabled: formAccess.busy, onClick: () => void allowForms(context) };
+  return formAccess.error
+    ? <Notice tone="error" action={action}>{formAccess.error}</Notice>
+    : <Notice action={action}>
+      {`${FORM_AS_DRIVE_FILE} To read them, allow access to Google Forms and choose it again.`}
+    </Notice>;
+}
+
+/**
+ * Says a Docs, Sheets or Slides file, or a form, the Workshop takes only as a Drive file connects as
+ * a Drive file, and on the Google Drive card offers to ask for the file types the account lacks.
  */
 function driveFileNotice(context: Context) {
   const { values, acceptedResourceUrlPatterns: accepted } = context;
   const { target } = values;
-  const editor = editorOf(target ?? "");
-  if (!editor || patternOf(target!, accepted) !== FILE_PATTERN) return null;
+  if (!target || patternOf(target, accepted) !== FILE_PATTERN) return null;
+  if (isForm(target)) return formFileNotice(context);
+  const editor = editorOf(target);
+  if (!editor) return null;
   const ungranted = ungrantedEditors(accepted);
   const notice = asDriveFile(editor, target!, values, accepted);
   if (editAccess.unavailable) {
@@ -815,6 +874,14 @@ export default {
     // An editor's URL, read as `parseDocsUrl` does, but only with an ID in Drive's alphabet, which
     // `inspectFile` requires.
     const [, path, d, id] = pathname.split("/");
+    if (path === "forms") {
+      // A respondents' link, `/forms/d/e/<id>/viewform`, names the form by an ID of its own, which
+      // `parseDocsUrl` refuses.
+      if (d !== "d" || id === undefined || id === "e" || !/^[A-Za-z0-9_-]{1,256}$/.test(id)) return {};
+      const target = `form:${id}`;
+      // Bound as a Drive file on a card without the form type, so its access is read as a Drive link's.
+      return patternOf(target, acceptedResourceUrlPatterns) === FORM_PATTERN ? { target } : seed(target);
+    }
     const kind = (Object.keys(EDITORS) as OfficeKind[]).find(kind => EDITORS[kind].path === path);
     if (!kind || d !== "d" || id === undefined || !/^[A-Za-z0-9_-]{1,256}$/.test(id)) return {};
     const target = `${kind}:${id}`;
@@ -838,6 +905,7 @@ export default {
     const id = encodeURIComponent(fileIdOf(target));
     const editor = editing(target, accepted);
     if (editor) return `https://docs.google.com/${EDITORS[editor].path}/d/${id}/edit`;
+    if (pattern === FORM_PATTERN) return `https://docs.google.com/forms/d/${id}/edit`;
     const url = pattern.replace(/:\w+Id\b/, () => id);
     return writing(values, accepted) ? `${url}?access=write` : url;
   },
@@ -867,7 +935,10 @@ export default {
             }
             return page.needsGrant
               ? { items: [], unavailable: "Listing shared drives needs one more permission from Google. Allow it below, then select Retry." }
-              : { items: page.nodes.map(node => toItem(node, accepted)), nextCursor: page.nextCursor };
+              : {
+                items: page.nodes.map(node => toItem(node, accepted)), nextCursor: page.nextCursor,
+                ...(page.notice ? { notice: page.notice } : {}),
+              };
           }}
           loadItem={async id => {
             const copy = convertedNode(id);

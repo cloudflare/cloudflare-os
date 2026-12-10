@@ -297,7 +297,8 @@ function slidesBundle(): string {
 function vendorBundle(): string {
   return [
     stripTypeModulePrefix(source("types.txt"), GMAIL_TYPES_MODULE_PREFIX), docBundle(),
-    sheetsBundle(), slidesBundle(), source("calendar-types.txt"), source("bigquery-types.txt"),
+    sheetsBundle(), slidesBundle(), source("forms-types.txt"), source("calendar-types.txt"),
+    source("bigquery-types.txt"),
     stripTypeModulePrefix(source("drive-read-types.txt"), DRIVE_READ_TYPES_MODULE_PREFIX),
     stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX),
     source("chat-types.txt"),
@@ -343,6 +344,34 @@ message.addAttachment(file);
 
   it("compiles the exact Google Slides agent declaration bundle without module dependencies", () => {
     expect(compileAgentTypes(slidesBundle())).toEqual([]);
+  });
+
+  it("compiles the Google Form agent declarations without module dependencies, read-only", () => {
+    expect(compileAgentTypes(source("forms-types.txt") + `
+declare const form: GoogleFormSession;
+async function read() {
+  const { items, isQuiz } = await form.getForm();
+  for (const item of items) {
+    if (item.kind === "question" && item.question.type === "choice") item.question.options[0]?.goTo;
+    if (item.kind === "grid") item.rows[0]?.questionId;
+  }
+  const cursor = await form.listResponses({ submittedAfter: "2026-12-01T00:00:00Z" });
+  for (let page = await cursor.next(); page; page = await cursor.next()) {
+    for (const { answers } of page) answers[0]?.question;
+  }
+  const one: FormResponse = await form.getResponse("r1");
+  return [isQuiz, one];
+}
+// @ts-expect-error A form binding changes nothing.
+form.updateInfo({ title: "New" });
+`)).toEqual([]);
+  });
+
+  it("declares the Google Form types once in the flat vendor bundle", () => {
+    const names = topLevelNames(vendorBundle());
+    for (const name of topLevelNames(source("forms-types.txt")).filter(name => name !== "Cursor")) {
+      expect(names.filter(candidate => candidate === name)).toEqual([name]);
+    }
   });
 
   it("compiles the exact Google Sheets agent declaration bundle without module dependencies", () => {

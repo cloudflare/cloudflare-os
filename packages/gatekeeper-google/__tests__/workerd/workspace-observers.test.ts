@@ -26,11 +26,13 @@ const OWNER_TOKEN = "owner-token";
 const DOC_MIME = "application/vnd.google-apps.document";
 const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
 const SLIDES_MIME = "application/vnd.google-apps.presentation";
+const FORM_MIME = "application/vnd.google-apps.form";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 const DOC = "doc-1";
 const SHEET = "sheet-1";
 const DECK = "deck-1";
+const FORM = "form-1";
 /** A folder its viewers can see but not list. */
 const LOCKED = "locked-folder";
 /** A folder its viewers can list. */
@@ -81,6 +83,16 @@ type WorkspaceBackendState = {
    * partway, as one cut off by the read timeout would.
    */
   stalled: Set<string>;
+  /** Observer tokens the Forms API lets open a form, but not list its responses. */
+  noResponses: Set<string>;
+  /** Every request made of the Forms API. */
+  formRequests: URL[];
+  /** How many reads of the form itself still fail with 500 before one is answered. */
+  formReadFailures: number;
+  /** What a read of one response answers instead of the response, when set. */
+  responseOverride?: unknown;
+  /** The page size whose first page of responses comes back larger than the gatekeeper reads. */
+  oversizedPageSize?: string;
   /** Each file lookup an observer token made, as `<token> <host> <fileId>`. */
   lookups: string[];
 };
@@ -145,6 +157,7 @@ const FILES: Record<string, FileNode> = {
   [DOC]: {id: DOC, name: "Plan", mimeType: DOC_MIME, trashed: false},
   [SHEET]: {id: SHEET, name: "Forecast", mimeType: SHEET_MIME, trashed: false},
   [DECK]: {id: DECK, name: "Review", mimeType: SLIDES_MIME, trashed: false},
+  [FORM]: {id: FORM, name: "Survey", mimeType: FORM_MIME, trashed: false},
   [LOCKED]: {
     id: LOCKED, name: "Locked", mimeType: FOLDER_MIME, trashed: false, parents: ["owner-root"],
     capabilities: {canListChildren: false, canAddChildren: true},
@@ -175,7 +188,8 @@ const FILES: Record<string, FileNode> = {
 function workspaceBackend(): WorkspaceBackend {
   const state: WorkspaceBackendState = {
     access: new Map(), viewers: new Set(), cannotShare: new Set(), failing: new Set(),
-    refusals: new Map(), stalled: new Set(), lookups: [],
+    refusals: new Map(), stalled: new Set(), noResponses: new Set(), formRequests: [], formReadFailures: 0,
+    lookups: [],
   };
   const visible = (token: string, id: string): FileNode | undefined => {
     const node = token === OWNER_TOKEN || state.access.get(token)?.includes(id) ? FILES[id] : undefined;
@@ -204,6 +218,7 @@ function workspaceBackend(): WorkspaceBackend {
     }
     if (url.pathname === "/drive/v3/about") return json({user: OWNER});
     if (url.pathname === "/drive/v3/files/generateIds") return json({ids: ["copy-1"]});
+    if (url.hostname === "forms.googleapis.com") return formsResponse(state, visible, token, url);
     const id = decodeURIComponent(url.pathname.split("/").at(-1)!);
     if (observer) state.lookups.push(`${token} ${url.hostname} ${id}`);
     if (state.failing.has(token)) return json({error: {code: 500, message: "Backend error"}}, 500);
@@ -244,6 +259,52 @@ function workspaceBackend(): WorkspaceBackend {
     return json({error: {code: 404, message: "Not found"}}, 404);
   };
   return {state, fetch: fetchImpl};
+}
+
+/** A form's two responses, which the Forms API lists one to a page. */
+const FORM_RESPONSES = [
+  {responseId: "r1", createTime: "2026-12-01T10:00:00Z", answers: {q1: {questionId: "q1", textAnswers: {answers: [{value: "Sam"}]}}}},
+  {responseId: "r2", createTime: "2026-12-02T10:00:00Z", answers: {q1: {questionId: "q1", textAnswers: {answers: [{value: "Ana"}]}}}},
+];
+
+/**
+ * The Forms API: a form, its responses one to a page, and one response, for the tokens `visible`
+ * lets open the file, refusing a token in `noResponses` its responses with 403, and every other
+ * token everything with 403.
+ */
+function formsResponse(
+    state: WorkspaceBackendState, visible: (token: string, id: string) => FileNode | undefined,
+    token: string, url: URL,
+): Response {
+  state.formRequests.push(url);
+  const [, , , id, responses, responseId] = url.pathname.split("/").map(decodeURIComponent);
+  if (token !== OWNER_TOKEN) state.lookups.push(`${token} forms ${[id, responses].filter(Boolean).join(" ")}`);
+  if (state.failing.has(token)) return json({error: {code: 500, message: "Backend error"}}, 500);
+  const node = visible(token, id);
+  const denied = json({error: {code: 403, message: "The caller does not have permission"}}, 403);
+  if (!node) return denied;
+  if (!responses) {
+    if (state.formReadFailures > 0) {
+      state.formReadFailures--;
+      return json({error: {code: 500, message: "Backend error"}}, 500);
+    }
+    return json({
+      formId: id, info: {title: node.name},
+      items: [{itemId: "i1", title: "Name", questionItem: {question: {questionId: "q1", textQuestion: {}}}}],
+    });
+  }
+  if (state.noResponses.has(token)) return denied;
+  if (responseId) {
+    if (state.responseOverride !== undefined) return json(state.responseOverride);
+    const response = FORM_RESPONSES.find(candidate => candidate.responseId === responseId);
+    return response ? json(response) : json({error: {code: 404, message: "Not found"}}, 404);
+  }
+  if (url.searchParams.get("fields") === "nextPageToken") return json({nextPageToken: "p2"});
+  const second = url.searchParams.get("pageToken") === "p2";
+  if (!second && url.searchParams.get("pageSize") === state.oversizedPageSize) {
+    return json({responses: [FORM_RESPONSES[0]], nextPageToken: "p2", padding: "x".repeat(17 * 1024 * 1024)});
+  }
+  return json(second ? {responses: [FORM_RESPONSES[1]]} : {responses: [FORM_RESPONSES[0]], nextPageToken: "p2"});
 }
 
 type Ownerless<P> = P extends {userObjectId: string} ? Omit<P, "userObjectId"> : P;
@@ -288,6 +349,9 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
     docSession: async () => hook.openDocSession(facetName, id, await propsOf("doc"), queueId),
     sheetsSession: async () => hook.openSheetsSession(facetName, id, await propsOf("sheets"), queueId),
     slidesSession: async () => hook.openSlidesSession(facetName, id, await propsOf("slides"), queueId),
+    formSession: async () => hook.openFormSession(facetName, id, await propsOf("form"), queueId),
+    formHistory: async () => hook.formHistoricalSubresources(facetName, id, await propsOf("form")),
+    formDescribe: async () => hook.formDescribe(facetName, id, await propsOf("form")),
     driveSession: async () => hook.openDriveSession(facetName, id, await propsOf("drive"), queueId),
     /**
      * An observer's account, which Google lets open `files`, holding a Drive grant only with
@@ -762,5 +826,164 @@ describe("a Drive resource URL's access level", () => {
     }
     expect(await mintedProps(`${url}?access=write`, {GOOGLE_DRIVE_ACCESS: " Write "}))
       .toStrictEqual({userObjectId: "account-id", scope, access: "write"});
+  });
+});
+
+describe("a Google Form binding's observations and observers", () => {
+  const SUBRESOURCE = `forms/form/${FORM}`;
+
+  it("reports the form on every read: the form, each page of responses, and one response", async () => {
+    const form = workspaceHarness(workspaceBackend(), "form", {formId: FORM});
+    using session = await form.formSession();
+    expect(await session.getForm()).toMatchObject({formId: FORM, title: "Survey", items: [{itemId: "i1"}]});
+    using cursor = await session.listResponses();
+    const pages = [];
+    for (let page = await cursor.next(); page !== null; page = await cursor.next()) {
+      pages.push(page.map(response => response.responseId));
+    }
+    expect(pages).toEqual([["r1"], ["r2"]]);
+    expect(await session.getResponse("r2")).toMatchObject({
+      responseId: "r2", answers: [{questionId: "q1", question: "Name", values: ["Ana"]}],
+    });
+    const observations = await form.observations();
+    expect(observations.map(({title, subresources}) => [title, subresources])).toEqual([
+      ["Read Google Form", [SUBRESOURCE]],
+      ["Read Google Form responses", [SUBRESOURCE]],
+      ["Read Google Form responses", [SUBRESOURCE]],
+      ["Read a Google Form response", [SUBRESOURCE]],
+    ]);
+    // The workspace keeps these after the connection goes, when nothing checks the form's title.
+    expect(JSON.stringify(observations)).not.toContain("Survey");
+  });
+
+  // A run of long answers must not stop a listing at one page for good.
+  it("asks again with fewer responses for a page too large to read", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    backend.state.oversizedPageSize = "100";
+    using session = await form.formSession();
+    using cursor = await session.listResponses();
+    const ids = [];
+    for (let page = await cursor.next(); page !== null; page = await cursor.next()) {
+      ids.push(...page.map(response => response.responseId));
+    }
+    expect(ids).toEqual(["r1", "r2"]);
+    expect(backend.state.formRequests.filter(url => url.pathname.endsWith("/responses"))
+      .map(url => [url.searchParams.get("pageSize"), url.searchParams.get("pageToken")]))
+      .toEqual([["100", null], ["20", null], ["100", "p2"]]);
+  });
+
+  // A response's own lastSubmittedAt, passed back as the cutoff, keeps all nine of Google's
+  // fractional digits: rounded down to milliseconds, every poll would return that response again.
+  it("asks for responses submitted after a moment in RFC 3339 UTC, and refuses one it can't read", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    using session = await form.formSession();
+    for (const submittedAfter of [
+      "2026-12-01T12:00:00+02:00", "2026-12-02T10:00:00.045123456Z", "2026-12-01T12:00:00.5+02:00",
+      "2026-12-01",
+    ]) {
+      using cursor = await session.listResponses({submittedAfter});
+      await cursor.next();
+    }
+    let listed = backend.state.formRequests.filter(url => url.pathname.endsWith("/responses"));
+    expect([...new Set(listed.map(url => url.searchParams.get("filter")))]).toEqual([
+      "timestamp > 2026-12-01T10:00:00Z", "timestamp > 2026-12-02T10:00:00.045123456Z",
+      "timestamp > 2026-12-01T10:00:00.5Z", "timestamp > 2026-12-01T00:00:00Z",
+    ]);
+    // A day the calendar lacks is refused, not read as the day it would roll over to.
+    for (const submittedAfter of [
+      "last week", "2026-02-30T00:00:00Z", "2026-02-30", "2026-12-01T24:00:00Z", "2026-12-01T10:00:00+24:00",
+    ]) {
+      await expect(Promise.resolve(session.listResponses({submittedAfter})), submittedAfter).rejects.toThrow(
+        '"submittedAfter" must be an ISO 8601 timestamp, such as "2026-12-01T00:00:00Z".');
+    }
+  });
+
+  it("refuses a malformed response ID unasked, and says an unknown one has no response", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    using session = await form.formSession();
+    await expect(Promise.resolve(session.getResponse("../r1"))).rejects.toThrow('No response with ID "../r1" to this form.');
+    expect(backend.state.formRequests).toEqual([]);
+    await expect(Promise.resolve(session.getResponse("missing"))).rejects.toThrow('No response with ID "missing" to this form.');
+    expect(await form.observations()).toEqual([]);
+  });
+
+  // A cursor reads the form once, to label every page; a failed read must not fail the pages after.
+  it("reads the form again for the next page when the read for the first failed", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    using session = await form.formSession();
+    using cursor = await session.listResponses();
+    // More than the request's own retries, so the page fails.
+    backend.state.formReadFailures = 3;
+    await expect(Promise.resolve(cursor.next())).rejects.toThrow(/http=500/);
+    expect((await cursor.next())?.map(response => response.answers[0]?.question)).toEqual(["Name"]);
+  });
+
+  it("refuses an answer that is not the response it asked for", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    backend.state.responseOverride = {responseId: "r1"};
+    using session = await form.formSession();
+    await expect(Promise.resolve(session.getResponse("r2")))
+      .rejects.toThrow("Google Forms returned a different response");
+    expect(await form.observations()).toEqual([]);
+  });
+
+  it("allows only the observers whose own account can open the form and list its responses", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    backend.state.noResponses.add("respondent-token");
+    const observers = [
+      {id: "editor", userObjectId: await form.observer("editor-token", [FORM])},
+      {id: "respondent", userObjectId: await form.observer("respondent-token", [FORM])},
+      {id: "outsider", userObjectId: await form.observer("outsider-token", [])},
+    ];
+    expect(await form.verify(observers, [SUBRESOURCE])).toEqual({allowedObserverIds: ["editor"]});
+    expect(backend.state.lookups).toEqual(expect.arrayContaining([
+      `editor-token forms ${FORM}`, `editor-token forms ${FORM} responses`,
+      `respondent-token forms ${FORM} responses`,
+    ]));
+    // The responses check reads no response.
+    expect(backend.state.formRequests.filter(url => url.pathname.endsWith("/responses"))
+      .map(url => url.searchParams.get("fields"))).toEqual(["nextPageToken", "nextPageToken"]);
+  });
+
+  it("throws for an observer whose check Google fails, rather than denying them", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    const userObjectId = await form.observer("failing-token", [FORM]);
+    backend.state.failing.add("failing-token");
+    await expect(form.verify([{id: "failing", userObjectId}], [SUBRESOURCE])).rejects.toThrow();
+  });
+
+  it.each(["docs/document/x", `drive/file/${FORM}`, `slides/presentation/${FORM}`, `forms/form/${FORM}/item/i1`])(
+    "refuses the ID %s, which its reads never report", async subresource => {
+      const form = workspaceHarness(workspaceBackend(), "form", {formId: FORM});
+      const userObjectId = await form.observer("editor-token", [FORM]);
+      await expect(form.verify([{id: "editor", userObjectId}], [subresource])).rejects.toThrow();
+    });
+
+  // The Workshop shows a description to collaborators no read has been checked for.
+  it("describes the form without its title, which only a checked read discloses", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    const description = await form.formDescribe();
+    expect(description).toMatchObject({
+      url: `https://docs.google.com/forms/d/${FORM}/edit`, title: "Google Form", tsType: "GoogleFormSession",
+    });
+    expect(JSON.stringify(description)).not.toContain("Survey");
+    // It still opens the form, so a connection its account cannot read fails at once.
+    expect(backend.state.formRequests.map(url => url.pathname)).toEqual([`/v1/forms/${FORM}`]);
+  });
+
+  it("admits at addObserver without asking Google, and has no history to export", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    await form.addObserver("outsider", await form.observer("outsider-token", []));
+    expect(backend.state.lookups).toEqual([]);
+    expect(await form.formHistory()).toEqual([]);
   });
 });

@@ -21,6 +21,8 @@ import driveReadDeclared from "../src/drive-read-types.d.ts?raw";
 import driveReadShipped from "../src/drive-read-types.txt?raw";
 import driveDeclared from "../src/drive-types.d.ts?raw";
 import driveShipped from "../src/drive-types.txt?raw";
+import formsDeclared from "../src/forms-types.d.ts?raw";
+import formsShipped from "../src/forms-types.txt?raw";
 import sheetsReadDeclared from "../src/sheets-read-types.d.ts?raw";
 import sheetsReadShipped from "../src/sheets-read-types.txt?raw";
 import sheetsRenderingDeclared from "../src/sheets-rendering-types.d.ts?raw";
@@ -52,6 +54,7 @@ describe("agent-facing TypeScript type modules", () => {
     ["slides-read-types", slidesReadShipped, slidesReadDeclared],
     ["slides-types", slidesShipped, slidesDeclared],
     ["slides-rendering-types", slidesRenderingShipped, slidesRenderingDeclared],
+    ["forms-types", formsShipped, formsDeclared],
     ["calendar-types", calendarShipped, calendarDeclared],
     ["bigquery-types", bigqueryShipped, bigqueryDeclared],
     ["drive-read-types", driveReadShipped, driveReadDeclared],
@@ -67,7 +70,7 @@ describe("agent-facing TypeScript type modules", () => {
     "types", "docs-read-types", "docs-types", "sheets-read-types", "sheets-types",
     "slides-read-types", "slides-types", "calendar-types", "bigquery-types", "drive-read-types",
     "drive-types", "chat-types", "comment-types", "sheets-rendering-types", "slides-rendering-types",
-    "docs-rendering-types",
+    "docs-rendering-types", "forms-types",
   ])("ships %s.txt as a symlink to its authoritative declaration", name => {
     expect(readlinkSync(new URL(`../src/${name}.txt`, import.meta.url))).toBe(`${name}.d.ts`);
   });

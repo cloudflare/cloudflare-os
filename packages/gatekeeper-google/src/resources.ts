@@ -55,7 +55,7 @@ export const GOOGLE_GROUP_RESOURCE: SupportedResource = {
   grantable: true,
 };
 
-/** The whole-Drive type's pattern, which names the card Docs, Sheets and Slides appear on too. */
+/** The whole-Drive type's pattern, which names the card Docs, Sheets, Slides and Forms appear on too. */
 const DRIVE_CARD = "https://drive.google.com/drive/my-drive";
 
 /**
@@ -128,6 +128,26 @@ export const GOOGLE_SLIDES_RESOURCE: SupportedResource = {
   creationConfigurator: true,
   creationConfigurationDescription: CREATION_FOLDER,
   savableFrom: ["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  groupedWith: "drive",
+};
+
+/**
+ * A single Google Form, read-only: its questions and its responses, under read-only scopes. Google
+ * asks for no more than an app uses now, so editing forms will add `forms.body`, and every existing
+ * grant will then need its account to consent again.
+ */
+export const GOOGLE_FORM_RESOURCE: SupportedResource = {
+  id: "form",
+  // A form ID is a Drive file ID, never one letter, so the respondents' link, `/forms/d/e/<id>/…`,
+  // doesn't match: an agent's request for one is refused before it reaches the user.
+  urlPattern: "https://docs.google.com/forms/d/:formId([A-Za-z0-9_\\-]{2,})/*",
+  title: "Google Form",
+  icon: fileIcon("#7248b9", "M8 11h1.5v1.5H8zm3 0h5v1.5h-5zm-3 3h1.5v1.5H8zm3 0h5v1.5h-5zm-3 3h1.5v1.5H8zm3 0h5v1.5h-5z"),
+  description:
+      "Read a form you choose, its questions and settings, and the responses submitted to it. " +
+      "Request it by the link its editors open it at, https://docs.google.com/forms/d/<formId>/edit, " +
+      "not the link respondents fill it in at.",
+  grantable: true,
   groupedWith: "drive",
 };
 
@@ -363,6 +383,15 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
     scopes: [
       "https://www.googleapis.com/auth/presentations",
       // Read-only Drive file metadata, so the Drive picker can browse to the presentation.
+      "https://www.googleapis.com/auth/drive.metadata.readonly",
+    ],
+  },
+  {
+    resource: GOOGLE_FORM_RESOURCE,
+    scopes: [
+      "https://www.googleapis.com/auth/forms.body.readonly",
+      "https://www.googleapis.com/auth/forms.responses.readonly",
+      // Read-only Drive file metadata, so the Drive picker can browse to the form.
       "https://www.googleapis.com/auth/drive.metadata.readonly",
     ],
   },
@@ -608,6 +637,12 @@ const SCOPE_COVERED_BY: Record<string, readonly string[]> = {
     "https://www.googleapis.com/auth/presentations", DRIVE_READONLY_SCOPE, DRIVE_READWRITE_SCOPE,
   ],
   "https://www.googleapis.com/auth/spreadsheets": [DRIVE_READWRITE_SCOPE],
+  // The Forms API reads a form under `drive.readonly` or `drive`, but its responses only under
+  // full `drive`.
+  "https://www.googleapis.com/auth/forms.body.readonly": [
+    "https://www.googleapis.com/auth/forms.body", DRIVE_READONLY_SCOPE, DRIVE_READWRITE_SCOPE,
+  ],
+  "https://www.googleapis.com/auth/forms.responses.readonly": [DRIVE_READWRITE_SCOPE],
   [DRIVE_READONLY_SCOPE]: [DRIVE_READWRITE_SCOPE],
   [DRIVE_FILE_SCOPE]: [DRIVE_READWRITE_SCOPE],
   "https://www.googleapis.com/auth/calendar.events.freebusy": [
@@ -743,6 +778,7 @@ export type ResourceTarget =
   | { kind: "doc"; documentId: string }
   | { kind: "sheets"; spreadsheetId: string }
   | { kind: "slides"; presentationId: string }
+  | { kind: "form"; formId: string }
   | { kind: "calendar"; calendarId: string; availabilityMode: CalendarAvailabilityMode }
   | {
       kind: "bigquery"; projectId: string; datasetId?: string; tableId?: string;
@@ -764,6 +800,7 @@ export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource>
   doc: GOOGLE_DOC_RESOURCE,
   sheets: GOOGLE_SHEETS_RESOURCE,
   slides: GOOGLE_SLIDES_RESOURCE,
+  form: GOOGLE_FORM_RESOURCE,
   calendar: GOOGLE_CALENDAR_RESOURCE,
   bigquery: BIGQUERY_RESOURCE,
   driveAccount: GOOGLE_DRIVE_RESOURCE,
@@ -949,7 +986,28 @@ function parseDocsUrl(parsed: URL): ResourceTarget {
     if (!id) throw new Error("Invalid Google Slides URL: no presentation ID found");
     return { kind: "slides", presentationId: id };
   }
+  if (parsed.pathname.startsWith("/forms/d/")) return { kind: "form", formId: formIdOf(parsed) };
   throw new Error(`Unsupported Google Docs resource URL: ${describeUrl(parsed)}`);
+}
+
+/** What a Drive file ID, and so a form's, is made of. */
+const FORM_ID = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * The form a Google Forms editor URL, `/forms/d/<formId>/...`, names. A respondent's link,
+ * `/forms/d/e/<id>/viewform`, names the published form by an ID of its own, which the Forms API
+ * does not take, so it is refused with what to use instead.
+ */
+function formIdOf(parsed: URL): string {
+  let id = parsed.pathname.split("/")[3];
+  // No Drive ID is a single letter, so `e` is a respondents' link even cut off after it.
+  if (id === "e") {
+    throw new Error(
+      "That is the link respondents fill the form in at. Connect the form by the link its editors " +
+      "open it at, https://docs.google.com/forms/d/<formId>/edit.");
+  }
+  if (!id || !FORM_ID.test(id)) throw new Error("Invalid Google Forms URL: no form ID found");
+  return id;
 }
 
 function parseCalendarUrl(parsed: URL): ResourceTarget {
