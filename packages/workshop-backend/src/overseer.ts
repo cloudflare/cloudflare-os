@@ -14394,20 +14394,19 @@ class OverseerImpl implements AgentHooks {
 
     // Isolate per-connection RPC failures (unimplemented optional method on an older gatekeeper,
     // 5s timeout, or transient upstream/auth errors) so one connection never breaks the rest.
-    let result = await withTimeout(
-        (async () => {
-          let facet = await this.getGatekeeperFacet(gk.id) as unknown as
-              Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
-          return facet.checkRecipientsAccess(emails, subresources);
-        })(),
-        remainingMs(),
-        "Preflight check timed out.",
-    ).catch((err) => {
+    let result: Record<string, PreflightResult>;
+    try {
+      let facet = await withTimeout(
+          this.getGatekeeperFacet(gk.id), remainingMs(), "Preflight check timed out.") as unknown as
+          Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
+      result = await withTimeout(
+          facet.checkRecipientsAccess(emails, subresources), remainingMs(), "Preflight check timed out.");
+    } catch (err) {
       this.logger.warn("preflight check failed; falling back to unknown", {
         event: "sharing.preflight.failed", gatekeeperId: gk.id, vendorId, error: err,
       });
-      return undefined;
-    });
+      return fill({ status: "unknown" });
+    }
     if (!result) return fill({ status: "unknown" });
 
     return {
