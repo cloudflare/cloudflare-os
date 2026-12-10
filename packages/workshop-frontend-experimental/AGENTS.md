@@ -1014,7 +1014,11 @@ is made anew for whatever is given it.
 
 Besides the services' kinds, a model and an agent (see Agents), `AddConnection` offers the
 deployment's built-in admin connection (`AdminConnectionDialog`, `newAdminGatekeeper()`), which
-says before it is added that only deployment admins can open the workspace while it has it. It
+says before it is added that only deployment admins can open the workspace while it has it. A new
+chat that starts in another workspace than the one its connections were added in makes each again
+there, but not this one, nor an agent that was given connections (`startConversation`'s
+`cannotFollow`): the message stops, before anything is made there, and says to add it again in
+that workspace, where what adding it does is said. It
 is offered as the old app offered it (`useOffersAdminConnection`, over `mayOfferAdminConnection`,
 plain and tested): to a deployment admin (`amIAdmin()`), in a workspace of their own (the
 workspace list's `owner`), while the deployment has it on (`ServerConfig.adminConnectionEnabled`,
