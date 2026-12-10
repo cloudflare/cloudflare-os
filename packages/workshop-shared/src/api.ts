@@ -24,7 +24,7 @@
 // Gadget a stub pointing to the Gadget's server-side Durable Object interface.
 
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
-import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, AvatarImage, GatekeeperUiFrame, GatekeeperUserSelection, ObservationDescription, ResourceDescription, ResourceConfiguratorFrame, SupportedResource, VendorDescription, HookDescription } from "./gatekeeper.js";
+import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, AvatarImage, ConnectionShareability, GatekeeperUiFrame, GatekeeperUserSelection, ObservationDescription, PreflightResult, ResourceDescription, ResourceConfiguratorFrame, SupportedResource, VendorDescription, HookDescription } from "./gatekeeper.js";
 import type { BytesRef, CodeChange } from "./code-change.js";
 import type { GitOid } from "./gatekeeper.js";
 import type { UiFeatureFlags } from "./feature-flags.js";
@@ -6466,6 +6466,14 @@ export interface Overseer extends RpcTarget {
    * anyone; one that covers the caller's earlier grants to them replaces those. Returns the
    * collaborator's info, or null if the username doesn't correspond to an existing account.
    */
+  /**
+   * Advisory preflight check before sharing `grant` with `recipientEmails`. Reports each in-scope
+   * connection's static shareability and, for `"verifiable"` connections, owner-credential check
+   * results. Hint only — never used for access control (runtime observer verification remains
+   * authoritative).
+   */
+  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
+
   addCollaborator(username: string, grant: CollaboratorGrant,
                   note?: string): Promise<CollaboratorInfo | null>;
 
@@ -9496,6 +9504,28 @@ export type PermissionEdge = {
 });
 
 /** Information about a single collaborator, returned by list/add operations. */
+/** Per-recipient advisory status for one connection in `Overseer.preflightShare()`. */
+export type PreflightConnectionStatus =
+  | { status: "private"; reason?: string }
+  | { status: "unverifiable"; reason?: string }
+  | PreflightResult;
+
+/** Advisory preflight report for one in-scope connection. */
+export type PreflightConnectionReport = {
+  gatekeeperId: WorkpieceId;
+  vendorId: string;
+  resourceType?: string;
+  title: string;
+  shareability: ConnectionShareability;
+  /** Keyed by lowercased recipient email. */
+  byRecipient: Record<string, PreflightConnectionStatus>;
+};
+
+/** Result of `Overseer.preflightShare()`. */
+export type PreflightShareResult = {
+  connections: PreflightConnectionReport[];
+};
+
 export type CollaboratorInfo = {
   profile: AiChatAuthorInfo;
   addedBy: PermissionEdge[];

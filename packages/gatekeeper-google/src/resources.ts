@@ -34,6 +34,7 @@ export const GMAIL_RESOURCE: SupportedResource = {
   title: "Gmail Mailbox",
   description: "Read email and, after approval, send or manage messages, drafts, and labels.",
   grantable: true,
+  shareability: "private",
 };
 
 /**
@@ -53,6 +54,7 @@ export const GOOGLE_GROUP_RESOURCE: SupportedResource = {
       "Read mail addressed to one Google Group you're in, from your own inbox. Can be shared with " +
       "the group's members, who see only that mail.",
   grantable: true,
+  shareability: "verifiable",
 };
 
 /** The whole-Drive type's pattern, which names the card Docs, Sheets and Slides appear on too. */
@@ -91,6 +93,7 @@ export const GOOGLE_DOC_RESOURCE: SupportedResource = {
   creationConfigurationDescription: CREATION_FOLDER,
   savableFrom: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
   groupedWith: "drive",
+  shareability: "verifiable",
 };
 
 /**
@@ -111,6 +114,7 @@ export const GOOGLE_SHEETS_RESOURCE: SupportedResource = {
   creationConfigurationDescription: CREATION_FOLDER,
   savableFrom: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   groupedWith: "drive",
+  shareability: "verifiable",
 };
 
 /** A single Google Slides presentation. */
@@ -129,6 +133,7 @@ export const GOOGLE_SLIDES_RESOURCE: SupportedResource = {
   creationConfigurationDescription: CREATION_FOLDER,
   savableFrom: ["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
   groupedWith: "drive",
+  shareability: "verifiable",
 };
 
 /** A single Google Calendar. */
@@ -161,6 +166,7 @@ export const GOOGLE_CHAT_RESOURCE: SupportedResource = {
       "or group chats with them. Covers direct messages as well as spaces, so it cannot be " +
       "shared with collaborators — connect a single conversation for that.",
   grantable: true,
+  shareability: "private",
 };
 
 /**
@@ -222,6 +228,7 @@ export const GOOGLE_DRIVE_RESOURCE: SupportedResource = {
       "with your approval, but none of them moved or shared. A connection request asks for read " +
       "and write by adding ?access=write to the URL.",
   grantable: true,
+  shareability: "verifiable",
 };
 
 /**
@@ -248,6 +255,7 @@ export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
   creationConfigurator: true,
   creationConfigurationDescription: CREATION_FOLDER,
   groupedWith: "drive",
+  shareability: "verifiable",
 };
 
 /**
@@ -267,6 +275,7 @@ export const GOOGLE_DRIVE_FILE_RESOURCE: SupportedResource = {
       "the URL.",
   grantable: true,
   groupedWith: "drive",
+  shareability: "verifiable",
 };
 
 /**

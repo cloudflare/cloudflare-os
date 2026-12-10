@@ -342,6 +342,22 @@ export type ResourceDescription = {
 }
 
 /**
+ * Advisory preflight classification for a resource type. Hints to the Workshop UI whether a
+ * connection can be shared and whether preflight checks are available — never used for access
+ * control (runtime observer verification remains the source of truth).
+ */
+export type ConnectionShareability =
+  | "private"       // Owner-only (e.g. personal Gmail, personal Chat); never shareable with others.
+  | "verifiable"    // Implements Gatekeeper.checkRecipientsAccess() using owner/directory credentials.
+  | "unverifiable"; // Shareable, but cannot be preflight-checked ahead of time (default).
+
+/** Advisory per-recipient outcome from Gatekeeper.checkRecipientsAccess(). */
+export type PreflightResult =
+  | { status: "allowed" }
+  | { status: "denied"; reason?: string; shareUrl?: string }
+  | { status: "unknown"; reason?: string };
+
+/**
  * Describes a kind of resource that a vendor can provide access to (e.g. "Jira Issue", "Gmail
  * Mailbox") rather than a specific instance.
  */
@@ -365,6 +381,13 @@ export type SupportedResource = {
 
   /** Optional icon for display in Workshop UI. */
   icon?: AvatarImage;
+
+  /**
+   * Advisory preflight hint for sharing UX (defaults to "unverifiable"). Callers gate
+   * `Gatekeeper.checkRecipientsAccess()` on `"verifiable"` rather than probing optional RPC
+   * methods, and use `"private"` to warn at connect/share time without a network call.
+   */
+  shareability?: ConnectionShareability;
 
   /**
    * If true, this resource type is independently grantable. The user can enable or disable it at
@@ -1330,6 +1353,21 @@ export interface Gatekeeper<Session> extends DurableObject {
     observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],
     subresources: string[],
   ): Promise<{allowedObserverIds: string[]}>;
+
+  /**
+   * Advisory preflight hint for the sharer before sharing a workspace or gadget: estimates whether
+   * each recipient can access this connection (and optional recorded `subresources`) using only
+   * the owner's credentials or a central directory — never another user's User DO or credentials.
+   *
+   * Not used for access control: runtime observer verification (`verifyObserverAccess` /
+   * `addObserver`) remains authoritative. Return `{ status: "unknown" }` on permission errors
+   * (e.g. Viewer 403), missing scopes, or upstream failures so unverifiable resources never
+   * falsely block sharing.
+   */
+  checkRecipientsAccess?(
+    recipientEmails: readonly string[],
+    subresources?: readonly string[],
+  ): Promise<Record<string, PreflightResult>>;
 
   /** Returns the provider for describe().hasSlashCommands, if supported. */
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;

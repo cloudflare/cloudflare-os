@@ -4,6 +4,8 @@
  */
 
 import { DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
+import type { PreflightResult } from "@gadgets/workshop-shared/gatekeeper";
+import { checkDriveFilesPreflight } from "./preflight";
 import { validateRpc } from "capnweb-validate";
 import {
   GatekeeperUserVerifier, Gatekeeper, ResourceDescription, ApprovalQueue, ActionKind, GitCache,
@@ -775,6 +777,19 @@ export class GoogleDocGatekeeperImpl
   ): Promise<{ allowedObserverIds: string[] }> {
     requireFileSubresources(subresources, ["document"]);
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  /** Advisory owner-credential preflight hint for this Google Doc. */
+  async checkRecipientsAccess(
+    recipientEmails: readonly string[],
+  ): Promise<Record<string, PreflightResult>> {
+    if (isSimulated(this.ctx.props)) {
+      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
+    }
+    let docId = this.#bound.documentId;
+    let token = await this.#getAccessToken();
+    return checkDriveFilesPreflight(
+      token, [docId], recipientEmails, `https://docs.google.com/document/d/${docId}/edit`);
   }
 }
 

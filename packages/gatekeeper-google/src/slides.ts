@@ -2,9 +2,11 @@ import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import type {
-  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, GitCache, ResourceDescription,
+  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, GitCache, PreflightResult,
+  ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
+import { checkDriveFilesPreflight } from "./preflight";
 import { AccessTokenCache, type AccessTokenRequest } from "./auth-retry";
 import {
   boundProps, createFileOnce, isSimulated, UNCREATED_FILE_ID, type SimulatedFileProps,
@@ -255,6 +257,19 @@ export class GoogleSlidesGatekeeperImpl
   ): Promise<{ allowedObserverIds: string[] }> {
     requireFileSubresources(subresources, ["presentation"]);
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  /** Advisory owner-credential preflight hint for this Google Slides presentation. */
+  async checkRecipientsAccess(
+    recipientEmails: readonly string[],
+  ): Promise<Record<string, PreflightResult>> {
+    let id = this.#presentationId;
+    if (!id || id === UNCREATED_FILE_ID) {
+      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
+    }
+    let token = await this.#tokens.get();
+    return checkDriveFilesPreflight(
+      token, [id], recipientEmails, `https://docs.google.com/presentation/d/${id}/edit`);
   }
 }
 
