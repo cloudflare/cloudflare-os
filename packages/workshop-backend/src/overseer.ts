@@ -51,7 +51,7 @@ import {
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
   GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, assertOverlayRoomAt,
-  commitIdentityForAuthor, isTreePath,
+  commitIdentityForAuthor, isTreePath, overlayDirectories,
   type WholeTextReadOptions,
 } from "./git-cache";
 import {
@@ -5255,16 +5255,18 @@ class OverseerImpl implements AgentHooks {
     // set a gitlink at a path -- so the same-path refusal runs again here, against the content
     // before the batch. The batch's paths must then have room (see assertOverlayRoomAt) in its
     // result, not the content before it: a rename into the path whose files the batch removes
-    // passes, two of its writes that overlap are refused, and a remove needs no room.
+    // passes, two of its writes that overlap are refused, and a remove needs no room. The
+    // result's directories are listed once, so a large batch is checked in linear time.
     let applied = applyCodeChange(validationContent, transformed);
     for (let [key, entries] of Object.entries(transformed)) {
       let id = Number(key);
       if (!worktreeBases.has(id)) continue;
       let before = validationContent.get(id);
       let after = applied.get(id) ?? new Map<string, FileContent>();
+      let directories = overlayDirectories(after);
       for (let [path] of entries) {
         assertNotGitlink(path, before?.get(path));
-        if (after.has(path)) assertOverlayRoomAt(path, after);
+        if (after.has(path)) assertOverlayRoomAt(path, after, directories);
       }
     }
 

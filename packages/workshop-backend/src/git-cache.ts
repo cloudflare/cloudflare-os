@@ -2238,19 +2238,37 @@ export function assertNotGitlink(path: string, value: FileContent | undefined)
  * path lies beneath something that is not a directory, content beneath it makes it a directory,
  * and a gitlink at it is refused as one in a base tree is. Synchronous, so a write that awaits
  * after its checks calls it again just before appending its change, refusing what a concurrent
- * call put in the way meanwhile. Scans the overlay's paths, which the chat touched.
+ * call put in the way meanwhile. Scans the overlay's paths, which the chat touched, unless the
+ * caller checking many paths against one overlay passes its `directories` (see
+ * overlayDirectories).
  */
-export function assertOverlayRoomAt(path: string, overlay: ReadonlyMap<string, FileContent>): void {
+export function assertOverlayRoomAt(path: string, overlay: ReadonlyMap<string, FileContent>,
+                                    directories?: ReadonlySet<string>): void {
   assertNotGitlink(path, overlay.get(path));
   let segments = path.split("/");
   for (let depth = 1; depth < segments.length; depth++) {
     let ancestor = segments.slice(0, depth).join("/");
     if (overlay.has(ancestor)) throw new Error(`${path}: ${ancestor} is not a directory`);
   }
+  if (directories !== undefined) {
+    if (directories.has(path)) throw new Error(`${path} is a directory`);
+    return;
+  }
   let prefix = `${path}/`;
   for (let overlayPath of overlay.keys()) {
     if (overlayPath.startsWith(prefix)) throw new Error(`${path} is a directory`);
   }
+}
+
+/** The directories `overlay`'s paths lie beneath, for assertOverlayRoomAt. */
+export function overlayDirectories(overlay: ReadonlyMap<string, FileContent>): Set<string> {
+  let directories = new Set<string>();
+  for (let path of overlay.keys()) {
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      directories.add(path.slice(0, slash));
+    }
+  }
+  return directories;
 }
 
 // The commit-tree rules of the worktree write checks (see
