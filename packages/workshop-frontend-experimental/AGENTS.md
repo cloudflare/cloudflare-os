@@ -458,7 +458,9 @@ twice; a composer without `uploads` leaves its files to whoever sends the messag
 blob is only in the workspace it was uploaded into: on the home page the workspace is made for
 the first file where there is none (`ensureWorkspace`), as for the first connection, and choosing
 another starts every file over there. Nothing is sent over a lost connection: the files wait, and
-start again once it is back.
+start again once it is back. The composer under a first message that is still going from the
+greeting's is another one and is not given the draft's uploads, as it is not given its links: a
+file given to it is not the draft's, which comes back without it if the message does not go.
 
 A draft can be dictated where the browser recognises speech on the device, and only there, as
 what is said is not to leave it (`localRecognition`: a recognizer that knows `processLocally`):

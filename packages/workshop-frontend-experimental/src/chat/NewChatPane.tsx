@@ -245,8 +245,10 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   return (
     // The message being sent has its format in it, so the composer under it starts with none,
     // and with nothing in view, which that message says.
-    // Its links are the greeting's composer's, where that is what was sent from.
-    <ChatLayout header={sendingHeader} composer={<>{storage}<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={uploads?.composer} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} /></>}>
+    // Its links are the greeting's composer's, where that is what was sent from, and so are the
+    // uploads: a file given to this one while the greeting's message goes is not the draft's, which
+    // comes back without it if the message does not go, and would hold a place among its files unseen.
+    <ChatLayout header={sendingHeader} composer={<>{storage}<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={greeting === undefined ? uploads?.composer : undefined} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} /></>}>
       {/* In the conversation's own list, so it is where the conversation this becomes will be. */}
       <MessageList messages={[]}>
         {pending && <UserMessage {...shownOf(pending)} />}

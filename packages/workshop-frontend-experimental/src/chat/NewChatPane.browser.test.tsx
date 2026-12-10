@@ -16,6 +16,7 @@ import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
 import { createMockApi, MOCK_WORKSPACE_ID } from './mock/mockApi'
 import { SCENARIOS } from './mock/scenarios'
 import { NewChatPane, type NewChatPaneProps } from './NewChatPane'
+import { TOO_MANY_FILES } from './uploadAttachments'
 import '@/styles.css'
 
 let container: HTMLDivElement
@@ -111,4 +112,28 @@ it('makes the workspace for a file added before the chat exists, uploads it ther
   expect(text).toBe('see this')
   expect(files).toEqual([{ oid: expect.stringMatching(/^blob-/), mimeType: 'text/plain', name: 'notes.txt' }])
   expect(ensured).toHaveBeenCalledOnce()
+})
+
+const file = (name: string) => new File([name], `${name}.txt`, { type: 'text/plain' })
+
+it('keeps a file given under a first message that is still going out of the draft, so one that does not go has room for another', async () => {
+  let fail!: (error: Error) => void
+  const start = vi.fn<Start>(() => new Promise((_, reject) => { fail = reject }))
+  render({ start })
+  await expect.poll(field, SOON).not.toBeNull()
+  const input = () => container.querySelector<HTMLInputElement>('input[type="file"]')!
+  // One short of all a message carries.
+  await userEvent.upload(input(), ['a', 'b', 'c', 'd'].map(file))
+  await expect.poll(() => sendButton()?.disabled, SOON).toBe(false)
+  field()!.focus()
+  await userEvent.keyboard('see these{Enter}')
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  // The composer under the message that is going is another one, which the draft does not come back from.
+  await userEvent.upload(input(), file('e'))
+  fail(new Error('Could not start.'))
+  await expect.poll(() => container.textContent, SOON).toContain('Could not start.')
+  // The draft is back with the four it had: the fifth is its last, not one too many.
+  await userEvent.upload(input(), file('f'))
+  await expect.poll(() => sendButton()?.disabled, SOON).toBe(false)
+  expect(container.textContent).not.toContain(TOO_MANY_FILES)
 })
