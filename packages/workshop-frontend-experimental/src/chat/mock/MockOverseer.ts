@@ -181,6 +181,7 @@ export class MockOverseer {
   #owner: Scenario['owner']
   #restricted: boolean
   #storageBytes: number | undefined
+  #compactionSummary: string
   #templateUpdate: boolean
   #agents: NonNullable<Scenario['agents']>
   #handles = new Set<Handle>()
@@ -206,6 +207,7 @@ export class MockOverseer {
     this.#owner = scenario.owner
     this.#restricted = scenario.restricted === true
     this.#storageBytes = scenario.storageBytes
+    this.#compactionSummary = scenario.compactionSummary ?? 'What was said so far, summed up.'
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
@@ -693,7 +695,14 @@ export class MockOverseer {
       const messages = limit === undefined ? older : older.slice(-limit)
       return { messages, nextBeforeSequence: messages.length < older.length ? messages[0].sequence : undefined }
     }
-    if (chatId !== CHAT_ID || limit === undefined) return { messages: chatId === CHAT_ID ? older : [] }
+    if (chatId !== CHAT_ID) return { messages: [] }
+    if (limit === undefined) {
+      // Without a limit a page is bounded below by the compaction before it, and says its summary.
+      const { compactedTo } = this.#metadata
+      const cut = compactedTo !== undefined && (beforeSequence === undefined || compactedTo < beforeSequence) ? compactedTo : undefined
+      if (cut === undefined) return { messages: older }
+      return { messages: older.filter(({ sequence }) => sequence >= cut), compacted: { to: cut, summary: this.#compactionSummary } }
+    }
     const messages = older.slice(-limit)
     return { messages, nextBeforeSequence: messages.length < older.length ? messages[0].sequence : undefined }
   }

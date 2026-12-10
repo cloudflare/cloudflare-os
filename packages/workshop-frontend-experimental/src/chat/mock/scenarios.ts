@@ -709,7 +709,16 @@ const steerSlash: Scenario = {
   title: 'Release notes',
   description:
     'A slash command, a switch of model, a message sent while the agent works (dimmed until it is read), and a ' +
-    'compaction. Send a message while it streams to queue one yourself.',
+    'compaction, whose divider opens to the summary the agent is left with. Send a message while it streams to ' +
+    'queue one yourself.',
+  compactionSummary:
+    '## What was asked\n\n' +
+    'Release notes for the dashboard, from the changes merged since Monday, grouped by area and written for customers.\n\n' +
+    '## Where it stands\n\n' +
+    '- Three changes merged: the tickets chart now covers **twelve weeks**, and CSV exports of large boards no longer time out.\n' +
+    '- The first draft was grouped under **Charts** and **Exports**.\n\n' +
+    '## Still to do\n\n' +
+    'Keep the notes under 100 words.',
   history: history([
     slashCommand({ name: 'release-notes', args: 'for the dashboard, since Monday', commandPosition: 0, expandsTo: 'Draft release notes from the merged changes since Monday.' }),
     agent({ author: FAST_AGENT, text: 'Three changes merged since Monday. Do you want them grouped by area?' }),

@@ -173,7 +173,23 @@ export type NoticeItem = Row & {
  * did something to the chat's changes (saved edits, accepted them, discarded them). Which model
  * wrote a message is in its details, so another taking over is not marked.
  */
-export type DividerItem = Row & { kind: 'divider'; marks: 'compaction' | 'changes' | 'merge' | 'revert'; label: string }
+export type DividerItem = Row & {
+  kind: 'divider'
+  marks: 'compaction' | 'changes' | 'merge' | 'revert'
+  label: string
+  /**
+   * On a compaction, where it cut: the first sequence the agent still reads in full, which is
+   * what the summary it left the agent with is read by.
+   */
+  compactedTo?: number
+  /**
+   * On a compaction, how many of the messages the conversation shows are between where it cut and
+   * where it is announced, which the agent still has in full: none for one that ran on its own,
+   * announced at the cut; those before the command for one asked for with `/compact`, announced
+   * under it. Absent where the cut is further back than has been loaded.
+   */
+  kept?: number
+}
 export type ErrorItem = Row & {
   kind: 'error'
   text: string
@@ -615,8 +631,14 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   const compactRequest = compactedTo === undefined ? undefined : messages.find((message) =>
     message.sequence >= compactedTo && message.type === 'slashCommand' &&
     message.request.id.builtin === true && message.request.id.commandId === 'compact')?.sequence
-  const compacted = (id: number) => {
-    items.push(emit<DividerItem>(`divider:${compactedTo}`, [id], () => ({ kind: 'divider', id, marks: 'compaction', label: 'Context compacted' })))
+  // Announced under its request, a compaction left what was said between the cut and there in
+  // full: the messages shown from the cut on, less the command itself, where the cut is loaded.
+  const compacted = (id: number, underRequest = false) => {
+    const kept = !underRequest ? 0
+      : compactedTo !== undefined && messages[0].sequence <= compactedTo
+        ? items.filter((item) => (item.kind === 'user' || item.kind === 'assistant') && item.id >= compactedTo && item.id !== id).length
+        : undefined
+    items.push(emit<DividerItem>(`divider:${compactedTo}`, [id, kept], () => ({ kind: 'divider', id, marks: 'compaction', label: 'Context compacted', compactedTo, kept })))
   }
   const notice = (message: AiChatMessage, kind: NoticeItem['notice'], text: string, detail?: string) => {
     items.push(emit<NoticeItem>(`notice:${message.sequence}`, [message, text], () => ({
@@ -653,7 +675,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (generated) index++
         const item = emit<UserItem>(`user:${id}`, [message, generated, viewerId], () => commandItem(message, generated, viewerId))
         if (item.parts.length) items.push(item)
-        if (id === compactRequest) compacted(id)
+        if (id === compactRequest) compacted(id, true)
         break
       }
 

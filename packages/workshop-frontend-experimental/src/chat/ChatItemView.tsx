@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
+import { CompactionSummary } from '@/blocks/CompactionSummary'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
 import { WebFetchRequestCard } from '@/blocks/WebFetchRequestCard'
 import { ErrorMessage } from '@/blocks/ErrorMessage'
@@ -49,6 +50,17 @@ export type ChatItemHandlers = {
   onDenyWebFetch: (requestId: string) => ActionResult
   /** Sends what a view in an answer suggested, as the viewer's message; resolves to whether it went. */
   onSendSuggestion?: (message: string) => Promise<boolean>
+  /**
+   * What a compaction left the agent to work from, as Markdown, by where it cut
+   * (`DividerItem.compactedTo`): read as its divider is opened. Left out, the divider only marks
+   * the place.
+   */
+  compactionSummary?: (compactedTo: number) => Promise<string>
+  /**
+   * Whether the connection to the backend is down, which asking says to the user: what a row
+   * would have to read to open is then left shut.
+   */
+  blocked?: () => boolean
   onRetry: () => ActionResult
   onContinue: () => ActionResult
 }
@@ -218,8 +230,23 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
     }
     case 'notice':
       return <SystemRow icon={NOTICE_ICONS[item.notice]} detail={item.detail}>{item.text}</SystemRow>
-    case 'divider':
-      return <FeedDivider>{item.label}</FeedDivider>
+    case 'divider': {
+      const { compactedTo } = item
+      const readSummary = handlers.compactionSummary
+      if (compactedTo === undefined || !readSummary) return <FeedDivider>{item.label}</FeedDivider>
+      return (
+        <FeedDivider
+          details={{
+            open: isOpen,
+            // Opened while the connection is down, it would only fail to read: it stays shut, and the app says why.
+            onToggle: () => (isOpen || !handlers.blocked?.()) && toggle(),
+            content: <CompactionSummary load={() => readSummary(compactedTo)} kept={item.kept} />,
+          }}
+        >
+          {item.label}
+        </FeedDivider>
+      )
+    }
     case 'error':
       return (
         <ErrorMessage

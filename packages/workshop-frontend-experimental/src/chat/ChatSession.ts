@@ -828,6 +828,32 @@ export class ChatSession {
     return files
   }
 
+  // The summaries read so far, by where their compaction cut: a compaction's does not change.
+  #summaries = new Map<number, Promise<string>>()
+
+  /**
+   * What a compaction left the agent to work from in place of the messages before `compactedTo`
+   * (`DividerItem.compactedTo`), as Markdown. The workspace gives it with a page of the history
+   * read as compactions bound it (`AiChatHistoryPage.compacted`, without a `limit`): the page
+   * before `compactedTo + 1` is the one message at the cut, so little else comes with it. Read
+   * once for each compaction, and again after a failure, which rejects with why.
+   */
+  compactionSummary = (compactedTo: number): Promise<string> => {
+    const known = this.#summaries.get(compactedTo)
+    if (known) return known
+    const overseer = this.#overseer
+    if (!overseer || this.options.connection?.down) return Promise.reject(new Error('The workspace can’t be reached right now.'))
+    const reading = Promise.resolve(overseer.getChatHistory(this.chatId, compactedTo + 1)).then(({ compacted }) => {
+      if (compacted?.to !== compactedTo) throw new Error('That summary is no longer kept.')
+      return compacted.summary
+    })
+    this.#summaries.set(compactedTo, reading)
+    reading.catch(() => {
+      if (this.#summaries.get(compactedTo) === reading) this.#summaries.delete(compactedTo)
+    })
+    return reading
+  }
+
   /**
    * Fetches one older page. Concurrent calls are ignored; failures are retryable, and the code,
    * should it have stopped short of where its changes were last kept for one, reads on.

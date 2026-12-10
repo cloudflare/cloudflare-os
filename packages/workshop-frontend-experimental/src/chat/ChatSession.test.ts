@@ -52,6 +52,8 @@ const actionMessage = (sequence: number, actionLog: ActionLogEntry): AiChatMessa
   ({ chatId: 0, sequence, timestamp: new Date(0), author: agentAuthor, type: 'action', actionId: actionLog.id, actionLog })
 
 const page = (...messages: AiChatMessage[]): AiChatHistoryPage => ({ messages })
+/** The page compaction bounds at `to`: the one message at the cut, and the summary of what is before it. */
+const compactedAt = (to: number, summary: string): AiChatHistoryPage => ({ messages: [userMessage(to, 'recent')], compacted: { to, summary } })
 
 /** A workspace's Overseer, plus what a test needs to act as the server: the subscriber it was given. */
 const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number, AiChatHistoryPage> = {}) => {
@@ -1911,6 +1913,44 @@ describe('ChatSession', () => {
       await expect(files.loadImage('worktree://out/gone.png', signal)).rejects.toThrow('isn’t available')
       await expect(files.loadImage('worktree://out/other.png', signal)).rejects.toThrow('isn’t available')
       expect(fake.readBlob.mock.calls.map(([oid]) => oid)).toEqual(['blob-a'])
+    })
+  })
+
+  describe('a compaction’s summary', () => {
+    it('is read once, with the one message at the cut, as the page compaction bounds there carries it', async () => {
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), compactedTo: 6 }]), { 0: page(userMessage(6, 'recent')) })
+      const session = await started(fake)
+      fake.getChatHistory.mockResolvedValueOnce(compactedAt(6, '## Goal\n\nShip the dashboard.'))
+
+      expect(await session.compactionSummary(6)).toBe('## Goal\n\nShip the dashboard.')
+      // Before the message after the cut, and with no limit, which is what has the workspace say the summary.
+      expect(fake.getChatHistory).toHaveBeenLastCalledWith(0, 7)
+      expect(await session.compactionSummary(6)).toBe('## Goal\n\nShip the dashboard.')
+      expect(fake.getChatHistory).toHaveBeenCalledTimes(2)
+    })
+
+    it('says why it could not be read, and is read again when asked again', async () => {
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), compactedTo: 6 }]), { 0: page(userMessage(6, 'recent')) })
+      const session = await started(fake)
+
+      fake.getChatHistory.mockRejectedValueOnce(new Error('temporarily unavailable'))
+      await expect(session.compactionSummary(6)).rejects.toThrow('temporarily unavailable')
+      // The page of another compaction, as when that one is no longer the chat's.
+      fake.getChatHistory.mockResolvedValueOnce(compactedAt(2, 'An older summary.'))
+      await expect(session.compactionSummary(6)).rejects.toThrow('no longer kept')
+      fake.getChatHistory.mockResolvedValueOnce(compactedAt(6, 'The summary.'))
+      expect(await session.compactionSummary(6)).toBe('The summary.')
+    })
+
+    it('is not asked for over a connection that is down', async () => {
+      const connection = down()
+      connection.down = false
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), compactedTo: 6 }]), { 0: page(userMessage(6, 'recent')) })
+      const session = await started(fake, 0, { connection })
+      connection.down = true
+
+      await expect(session.compactionSummary(6)).rejects.toThrow('can’t be reached')
+      expect(fake.getChatHistory).toHaveBeenCalledOnce()
     })
   })
 })

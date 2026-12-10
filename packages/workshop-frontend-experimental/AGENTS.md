@@ -359,6 +359,17 @@ to the changes, and a compaction. A compaction asked for with `/compact` is anno
 command; one that ran on its own, at the cut. Another model taking over is not one: each message's
 details say which model wrote it.
 
+A compaction's line opens to the summary the agent now works from (`FeedDivider`'s `details`,
+`CompactionSummary`; what is open is the row's key in `DisclosureStore`), under what it stands in
+for and how much of what is above it the agent still has in full (`DividerItem.kept`,
+`blocks/compactionNote.ts`). It is read as the line opens and kept for the visit
+(`ChatSession.compactionSummary`): the workspace says a summary only with a page of history read
+as compactions bound it (`getChatHistory` with no `limit`), so the page asked for is the one
+before the message after the cut, which holds that one message. One that could not be read says
+why, with Try again; opened while the connection is down, the line stays shut
+(`ChatItemHandlers.blocked`). Only the chat's latest compaction is marked, as that is the one its
+metadata names (`compactedTo`). The `steer-slash` scenario ends on one.
+
 Nothing in the conversation jumps. A row that arrives while the chat is open opens to its height
 as the bubble or card in it grows in (`Arrival.css`; the message list marks the row), and a row of
 the live output that leaves closes (`LiveRows`). Give a new block that can arrive the `arrives`

@@ -548,6 +548,21 @@ describe('toChatFeed', () => {
       expect(kinds(toChatFeed(messages))).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
     })
 
+    it('says where a compaction cut, for its summary to be read by, and how much it left in full', () => {
+      const messages = history([user('old'), agent({ text: 'old answer' }), user('recent'), agent({ text: 'recent answer' }), compactCommand()])
+      // One that ran on its own is announced at the cut: everything above it is summed up.
+      expect(only(toChatFeed(messages.slice(0, 4), { compactedTo: 2 }), 'divider')).toMatchObject([{ compactedTo: 2, kept: 0 }])
+      // One asked for is announced under the command: what was said from the cut to there was kept.
+      expect(only(toChatFeed(messages, { compactedTo: 2 }), 'divider')).toMatchObject([{ compactedTo: 2, kept: 2 }])
+      expect(only(toChatFeed(messages, { compactedTo: 4 }), 'divider')).toMatchObject([{ compactedTo: 4, kept: 0 }])
+      // With the cut further back than is loaded, how much was kept cannot be counted.
+      const tail = toChatFeed(messages.slice(3), { compactedTo: 2 })
+      expect(only(tail, 'divider')).toMatchObject([{ compactedTo: 2 }])
+      expect(only(tail, 'divider')[0].kept).toBeUndefined()
+      // What people did to the changes has no summary.
+      expect(only(feed(user('go'), agent({ text: 'done' }), revert(1)), 'divider')[0].compactedTo).toBeUndefined()
+    })
+
     it('keeps a gadget use with the agent’s other steps, once per run', () => {
       const result = feed(user('check the board'), useGadget(), useGadget(), agent({ toolCalls: [read('a.ts')] }), useGadget(), agent({ text: 'Done' }))
       expect(kinds(result)).toEqual(['user', 'assistant'])

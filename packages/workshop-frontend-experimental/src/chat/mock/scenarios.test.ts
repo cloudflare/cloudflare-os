@@ -285,6 +285,15 @@ describe('scenarios', () => {
     expect(of(rows(), 'user')[0].parts[0]).toEqual({ type: 'command', name: 'release-notes' })
   })
 
+  it('steer-slash: the compaction is asked its summary by where it cut, and says how much it left in full', async () => {
+    const { session, rows } = await watch(scenario('steer-slash'), () => [])
+
+    const [divider] = of(rows(), 'divider')
+    // Cut at the last reply, which is all there is between the cut and the command.
+    expect(divider).toMatchObject({ marks: 'compaction', compactedTo: 6, kept: 1 })
+    expect(await session.compactionSummary(divider.compactedTo!)).toContain('Keep the notes under 100 words.')
+  })
+
   it('long-history: opens on the latest page and pages back to the start', async () => {
     const { session, ready } = await open(scenario('long-history'))
     expect(ready().hasEarlier).toBe(true)

@@ -333,6 +333,11 @@ export type Scenario = {
   files?: Record<string, Uint8Array | (() => Promise<Uint8Array>)>
   /** The worktrees the chat's agent has made, by the id its `createWorktree` call recorded. */
   worktrees?: Record<number, MockWorktree>
+  /**
+   * What the agent is left to work from once the script compacts the chat (a `metadata` step with
+   * `compactedTo`), as Markdown: the compaction's divider opens to it.
+   */
+  compactionSummary?: string
   /** What the workspace says to the first messages sent, which it refuses, in order. */
   refusals?: string[]
   /** How long a message takes to be sent, in milliseconds, so that one on its way can be seen. */
