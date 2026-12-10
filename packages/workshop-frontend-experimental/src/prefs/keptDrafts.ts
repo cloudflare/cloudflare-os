@@ -40,6 +40,9 @@ const remove = (storageKey: string) => {
   }
 }
 
+// Signing out has begun on this page (`endKeptDrafts`), and no one has signed in on it since.
+let signingOut = false
+
 // Whether it was kept: not where there is no storage, or no room in it.
 const put = (storageKey: string, value: Kept) => {
   try {
@@ -73,9 +76,11 @@ export const keptDraftRevision = (key: string): number | undefined => kept(PREFI
 /**
  * Whether what is under `key` is this page's to write over without having read it: a draft this
  * page kept itself, or none. Not one kept by another page since, as in another tab, which would
- * lose what was written there.
+ * lose what was written there. Nor anything once signing out has begun here (`endKeptDrafts`):
+ * what is put back in a draft then, with no one writing it, is not kept again.
  */
 export const keptDraftIsOwn = (key: string): boolean => {
+  if (signingOut) return false
   const there = kept(PREFIX + key).read()
   return there === undefined || there.by === PAGE
 }
@@ -115,20 +120,19 @@ export const forgetKeptDraftIf = (key: string, revision: number | undefined) => 
 /** Forgets every draft kept on this device, whoever wrote it. */
 export const forgetKeptDrafts = () => storageKeys().forEach(remove)
 
-// Forgets the drafts this page kept itself, and no other's.
-const forgetOwnKeptDrafts = () => {
-  for (const storageKey of storageKeys()) if (kept(storageKey).read()?.by === PAGE) remove(storageKey)
-}
-
 /**
- * Forgets every draft kept on this device, for signing out, and as the page goes, those it has
- * kept since: it is still up for a moment, and a composer on it, as one given back a message
- * that did not go, may keep a draft meanwhile, which would otherwise outlast the sign-out. A page
- * that stays after all, as when the browser asks before leaving and is told to stay, goes on
- * keeping what is written in it, until it does go. Only its own go with it: by then another tab
- * may be signed in again, with drafts of its own.
+ * Forgets every draft kept on this device, for signing out, and from then on takes none for this
+ * page's own to write over (`keptDraftIsOwn`): the page is still up for a moment, and a composer
+ * on it given back a message that did not go would otherwise keep it again, to outlast the
+ * sign-out. What is written in a draft is still kept as it is written, so a page that stays
+ * after all, as when the browser asks before leaving and is told to stay, loses nothing by it.
  */
 export const endKeptDrafts = () => {
+  signingOut = true
   forgetKeptDrafts()
-  if (typeof window !== 'undefined') window.addEventListener('pagehide', forgetOwnKeptDrafts)
+}
+
+/** Someone has signed in on this page, after signing out had begun on it: its drafts are theirs to have back, as on any page. */
+export const resumeKeptDrafts = () => {
+  signingOut = false
 }
