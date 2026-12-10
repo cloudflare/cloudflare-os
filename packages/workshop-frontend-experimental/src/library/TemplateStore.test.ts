@@ -250,6 +250,22 @@ describe('TemplateStore creating', () => {
     expect(disposed).toEqual(['gadget 7', 'workspace ws'])
   })
 
+  it('keeps no note of a connection that is bound to something else than its writer saw', async () => {
+    const { api, calls } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    // SHEET reaches connection 1 in the workspace; the form was opened when it reached 8.
+    await expect(store.create(COUNTER, { notes: [['SHEET', { title: 'Budget sheet', description: '', suggestValue: true }, 8]] }))
+      .rejects.toThrow('“SHEET” is connected to something else')
+    await expect(store.update('ws', 'tpl-1', { title: 'Tally', description: '', notes: { workpieceId: 7, annotations: [['SHEET', { title: 'Budget sheet', description: '', suggestValue: true }, 8]] } }))
+      .rejects.toThrow('“SHEET” is connected to something else')
+    // Nothing was kept, made or released.
+    expect(calls).toEqual([])
+    // As its writer saw it, it is kept.
+    await store.create(COUNTER, { notes: [['SHEET', { title: 'Budget sheet', description: '', suggestValue: true }, 1]] })
+    expect(calls).toEqual(['note SHEET: Budget sheet /  / true', 'create'])
+  })
+
   it('keeps what a new template is to say of its connections before it is made, and makes none if that is refused', async () => {
     const { api, calls, disposed } = fakeApi()
     const store = new TemplateStore()

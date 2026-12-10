@@ -6,6 +6,12 @@ export type ConnectionNote = {
   description: string
   /** Whether what its creator has there is offered to start with. */
   suggest: boolean
+  /**
+   * The connection the note was written about, by its id in the workspace, on a note to be kept:
+   * a name bound to something else since is not what its writer saw, and suggesting it would
+   * offer what they did not choose to.
+   */
+  target?: number
 }
 
 /** One of a gadget's connections that a template made from it asks whoever uses it for. */
@@ -16,6 +22,8 @@ export type TemplateConnection = {
   kind: 'service' | 'model' | 'agent'
   /** What it reaches now, as its workspace calls it, which is what suggesting it offers. */
   resource: string
+  /** The connection it reaches now, by its id in the workspace, which a note kept of it is about. */
+  target?: number
   /** The service it is of, as the deployment names it, where it is one the deployment has. */
   service?: { name: string; logoUrl?: string; color?: string }
   /** What the template says of it now. */
@@ -28,12 +36,12 @@ export type TemplateConnection = {
  * never changed is not kept as it stands, as its name then goes on following what it reaches.
  */
 export const changedNotes = (connections: readonly TemplateConnection[], edited: Readonly<Record<string, ConnectionNote>>): Record<string, ConnectionNote> =>
-  Object.fromEntries(connections.flatMap(({ name, note }) => {
+  Object.fromEntries(connections.flatMap(({ name, note, target }) => {
     const next = edited[name]
     if (!next) return []
     const trimmed = { title: next.title.trim(), description: next.description.trim(), suggest: next.suggest }
     const same = trimmed.title === note.title.trim() && trimmed.description === note.description.trim() && trimmed.suggest === note.suggest
-    return same ? [] : [[name, trimmed]]
+    return same ? [] : [[name, target === undefined ? trimmed : { ...trimmed, target }]]
   }))
 
 /** What offering a connection's own to start with is called, by what it reaches. */

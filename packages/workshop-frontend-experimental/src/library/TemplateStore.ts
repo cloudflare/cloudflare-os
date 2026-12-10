@@ -1,8 +1,8 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
-import type { AuthenticatedApi, BlueprintGadgetSummary, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintScreenshotUpload, BlueprintUnpublishedChanges, BlueprintUserSummary, GatekeeperVendorInfo, OutputSummary, OwnBlueprintsSubscriber } from '@gadgets/workshop-shared/api'
+import type { AuthenticatedApi, BlueprintBindingAnnotation, BlueprintGadgetSummary, GadgetBindingInfo, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintScreenshotUpload, BlueprintUnpublishedChanges, BlueprintUserSummary, GatekeeperVendorInfo, OutputSummary, OwnBlueprintsSubscriber } from '@gadgets/workshop-shared/api'
 import type { TemplateConnection } from '@/blocks/connectionNotes'
 import { keepSubscribed } from '@/rpc/keepSubscribed'
-import { inTemplates, templateConnectionsOf, type TemplateAnnotations } from './templateConnections'
+import { inTemplates, staleNote, templateConnectionsOf, type TemplateAnnotations } from './templateConnections'
 import { templatesOf, type Template } from './templates'
 
 /** The templates, as far as they have been read. */
@@ -193,7 +193,7 @@ export class TemplateStore {
     const overseer = this.#connected().openWorkspace(app.workspaceId)
     const gadget = overseer.getGadget(app.workpieceId)
     try {
-      if (notes.length > 0) await Promise.all(notes.map(([name, annotation]) => gadget.setBlueprintAnnotation(name, annotation)))
+      await this.#keepNotes(gadget, notes)
       const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined, screenshot)
       return id
     } finally {
@@ -289,7 +289,7 @@ export class TemplateStore {
       if (noted) {
         const gadget = overseer.getGadget(notes.workpieceId)
         try {
-          await Promise.all(notes.annotations.map(([name, annotation]) => gadget.setBlueprintAnnotation(name, annotation)))
+          await this.#keepNotes(gadget, notes.annotations)
         } finally {
           gadget[Symbol.dispose]()
         }
@@ -336,6 +336,17 @@ export class TemplateStore {
   removeOrphan = async (templateId: string): Promise<void> => {
     await this.#connected().deleteOrphanedBlueprint(templateId)
     await this.reload()
+  }
+
+  // Keeps what a template is to say of its gadget's connections, each only where its name is
+  // still bound to what its note was written about (`staleNote`), read just before.
+  async #keepNotes(gadget: { listBindings(): PromiseLike<GadgetBindingInfo[]>; setBlueprintAnnotation(name: string, annotation: BlueprintBindingAnnotation): PromiseLike<unknown> }, notes: TemplateAnnotations) {
+    if (notes.length === 0) return
+    if (notes.some(([, , target]) => target !== undefined)) {
+      const stale = staleNote(notes, await gadget.listBindings())
+      if (stale) throw new Error(stale)
+    }
+    await Promise.all(notes.map(([name, annotation]) => gadget.setBlueprintAnnotation(name, annotation)))
   }
 
   #connected() {

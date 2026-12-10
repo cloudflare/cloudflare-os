@@ -848,7 +848,11 @@ compresses it, as the old app did) and what the template says of each connection
 suggested to start with). The connections are read once the form shows (`TemplateStore.connections()`:
 `listBindings()` less what a template leaves out, `inTemplates`, each with its
 `getBlueprintAnnotation()`), and only what was changed is kept (`changedNotes`,
-`setBlueprintAnnotation()`), before the template is made. A template whose last change stopped
+`setBlueprintAnnotation()`), before the template is made. A note is kept under its connection's
+name, which may be bound to something else by then, so each goes with the connection the form
+showed (`target`) and the bindings are read again just before: one that has changed keeps nothing
+and says to open the form again (`staleNote`), as suggesting it would offer what its writer never
+chose to. A template whose last change stopped
 part-way is `unfinished` (the workspace's `dirty`, which the owner's account does not say, so
 `useMadeTemplates` reads `listBlueprints()` for the owner too, `withUnfinished`): the dialog and
 the gadget's settings say so, with Publish again (`retryBlueprintPublish()`, `unfinishedWords`) in
