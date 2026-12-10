@@ -4,6 +4,7 @@ import {
   GatekeeperUser, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription,
   ApprovalQueue, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions,
   AccountDescription, SupportedResource, ResourceConfiguratorFrame, ActionKind, Cursor,
+  type PreflightResult,
   GatekeeperUserVerifier, ObservationDescription,
   stripTrailingSlashes, workerVersionTag, type ConnectHandoff,
   requestedResourceUrlPatterns, resourceTypeUrlPattern, getGrantedResourceTypeIds,
@@ -131,6 +132,7 @@ const CONVERSATION_RESOURCE: SupportedResource = {
   title: "Slack Conversation",
   description: "Read a single channel, direct message, or group DM.",
   grantable: true,
+  shareability: "verifiable",
 };
 
 const THREAD_RESOURCE: SupportedResource = {
@@ -139,6 +141,7 @@ const THREAD_RESOURCE: SupportedResource = {
   title: "Slack Thread",
   description: "Read a single message thread and its replies.",
   grantable: true,
+  shareability: "verifiable",
 };
 
 const CONVERSATION_READ_SCOPES = [
@@ -1326,6 +1329,13 @@ export class SlackConversationGatekeeperImpl
     return verifySlackObserverAccess(observers, subresources);
   }
 
+  /** Advisory owner-credential preflight hint for this Slack conversation. */
+  async checkRecipientsAccess(
+      recipientEmails: readonly string[]): Promise<Record<string, PreflightResult>> {
+    let { token } = await this.#account().getAccessToken();
+    return checkSlackConversationPreflight(token, this.ctx.props.conversationId, recipientEmails);
+  }
+
   /** Legacy reads did not record whether this conversation's data was ever observed. */
   async getHistoricalSubresources(): Promise<string[]> {
     if (this.ctx.props.reportsSubresources) return [];
@@ -1417,6 +1427,13 @@ export class SlackThreadGatekeeperImpl extends DurableObject<Env, SlackThreadGat
     return verifySlackObserverAccess(observers, subresources);
   }
 
+  /** Advisory owner-credential preflight hint for this Slack thread's conversation. */
+  async checkRecipientsAccess(
+      recipientEmails: readonly string[]): Promise<Record<string, PreflightResult>> {
+    let { token } = await this.#account().getAccessToken();
+    return checkSlackConversationPreflight(token, this.ctx.props.conversationId, recipientEmails);
+  }
+
   /** Legacy reads did not record whether this thread's data was ever observed. */
   async getHistoricalSubresources(): Promise<string[]> {
     if (this.ctx.props.reportsSubresources) return [];
@@ -1426,6 +1443,67 @@ export class SlackThreadGatekeeperImpl extends DurableObject<Env, SlackThreadGat
   applyAction(): Promise<void> { return unreachableAction(); }
   rejectAction(): Promise<void> { return unreachableAction(); }
   revertAction(): Promise<void> { return unreachableAction(); }
+}
+
+// ── Advisory preflight ──────────────────────────────────────────────
+
+async function checkSlackConversationPreflight(
+  token: string,
+  channelId: string,
+  recipientEmails: readonly string[],
+): Promise<Record<string, PreflightResult>> {
+  let emails = recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean);
+  let allUnknown = (): Record<string, PreflightResult> =>
+    Object.fromEntries(emails.map(e => [e, { status: "unknown" as const }]));
+  if (emails.length === 0) return {};
+
+  let slackGet = async (method: string, params: Record<string, string>) => {
+    let url = new URL(`https://slack.com/api/${method}`);
+    for (let [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    let resp = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+    if (!resp.ok) return null;
+    return await resp.json() as Record<string, unknown>;
+  };
+
+  let info = await slackGet("conversations.info", { channel: channelId });
+  let ch = info?.ok ? (info.channel as Record<string, unknown> | undefined) : undefined;
+  if (!ch) return allUnknown();
+  if (!ch.is_private && !ch.is_im && !ch.is_mpim) {
+    return Object.fromEntries(emails.map(e => [e, { status: "allowed" as const }]));
+  }
+
+  let memberIds = new Set<string>();
+  let cursor = "";
+  let truncated = false;
+  for (let page = 0; page < 5; page++) {
+    let params: Record<string, string> = { channel: channelId, limit: "200" };
+    if (cursor) params.cursor = cursor;
+    let res = await slackGet("conversations.members", params);
+    if (!res?.ok || !Array.isArray(res.members)) return allUnknown();
+    for (let id of res.members) if (typeof id === "string") memberIds.add(id);
+    let next = (res.response_metadata as { next_cursor?: string } | undefined)?.next_cursor ?? "";
+    if (!next) break;
+    cursor = next;
+    if (page === 4) truncated = true;
+  }
+
+  let entries = await Promise.all(emails.map(async (email): Promise<[string, PreflightResult]> => {
+    let lookup = await slackGet("users.lookupByEmail", { email });
+    if (!lookup) return [email, { status: "unknown" }];
+    if (!lookup.ok) {
+      if (lookup.error === "users_not_found") {
+        return [email, { status: "denied", reason: "User not found in this Slack workspace." }];
+      }
+      return [email, { status: "unknown" }];
+    }
+    let userId = (lookup.user as { id?: string } | undefined)?.id;
+    if (!userId) return [email, { status: "unknown" }];
+    if (memberIds.has(userId)) return [email, { status: "allowed" }];
+    return [email, truncated
+      ? { status: "unknown" }
+      : { status: "denied", reason: "Not a member of this private Slack conversation." }];
+  }));
+  return Object.fromEntries(entries);
 }
 
 // ── Session stubs ───────────────────────────────────────────────────
