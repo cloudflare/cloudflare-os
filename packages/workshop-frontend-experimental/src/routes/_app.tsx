@@ -245,8 +245,12 @@ const AppFrame = () => {
 
   // Its own page, as everyone sees it: a file names the chat it was sent in, which its bytes are
   // fetched through, and an output names none, as a chat's changes are only beside that chat.
+  // A gadget names the spot it is shown at, so that whoever follows the link sees what was looked at.
   const linkTo = (inWorkspace: string, item: AsideItem, fromChat: number | undefined) =>
-    absolute(router.buildLocation({ ...pageOf(inWorkspace, item), search: { chat: item.kind === 'file' ? fromChat : undefined } }).href)
+    absolute(router.buildLocation({
+      ...pageOf(inWorkspace, item),
+      search: { chat: item.kind === 'file' ? fromChat : undefined, at: item.kind === 'output' && item.output.type === 'gadget' ? spot.anchor : undefined },
+    }).href)
 
   // A gadget's own settings, which the way back from comes back to. Only for whoever may build in
   // its workspace, which they are about; the server checks again.
