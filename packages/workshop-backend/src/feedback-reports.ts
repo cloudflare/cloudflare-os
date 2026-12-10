@@ -671,15 +671,15 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   // --- The grant given with a report ---
 
   /**
-   * Throws `notFound` unless report `reportId` can be linked to a grant `ownerId` is about to
+   * Throws `notFound` unless report `reportId` can be linked to a grant `reporterId` is about to
    * give: the report is theirs; for scope "workspace" it names `link.workspaceId`; for scope
    * "account" it names no workspace or one its reporter owns, so that a report never shows a
    * grant that does not cover its workspace; and the grant it holds, if any, is `link.grantId`
    * or has ended. Reads only: called before the grant is stored, so that a grant is never given
    * for a report that cannot show it.
    */
-  checkGrantLink(ownerId: string, reportId: string, link: GrantLink): void {
-    this.#linkableReport(auditOwnerId(ownerId), reportId, link);
+  checkGrantLink(reporterId: string, reportId: string, link: GrantLink): void {
+    this.#linkableReport(auditOwnerId(reporterId), reportId, link);
   }
 
   /**
@@ -688,8 +688,9 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
    *
    * With `reportId` it links that report to the grant under the rule of checkGrantLink(), checked
    * again here in the same synchronous step as the link, inserting the grant's row when there is
-   * none. A report's ended grant is replaced, a live one is not; in the same step the replaced
-   * grant's row is deleted unless another report still names it.
+   * none. The report is `reporterId`'s: whoever gave the grant, who is `ownerId` unless a
+   * collaborator gave a workspace's. A report's ended grant is replaced, a live one is not; in the
+   * same step the replaced grant's row is deleted unless another report still names it.
    *
    * Without `reportId` it only updates: the row of a grant some report names takes the new end,
    * and a grant no report names is not stored at all. It never inserts.
@@ -699,7 +700,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
    * changes nothing the second time.
    */
   noteGrant(ownerId: string, grant: FeedbackReportGrant & { workspaceId?: string },
-      reportId?: string): void {
+      reportId?: string, reporterId: string = ownerId): void {
     let owner = auditOwnerId(ownerId);
     let sql = this.ctx.storage.sql;
     let expiresAt = grant.expiresAt.getTime();
@@ -710,7 +711,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       return;
     }
     this.ctx.storage.transactionSync(() => {
-      let report = this.#linkableReport(owner, reportId,
+      let report = this.#linkableReport(auditOwnerId(reporterId), reportId,
           { scope: grant.scope, workspaceId: grant.workspaceId, grantId: grant.id });
       // A row under this id that another owner's grant made is not this grant's.
       let stored = sql.exec<{ owner_id: string }>(
@@ -727,9 +728,9 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     });
   }
 
-  // The report `reportId` when the rule of checkGrantLink() lets `owner` (as auditOwnerId() gives
-  // it) link it; throws `notFound` otherwise.
-  #linkableReport(owner: string, reportId: string, link: GrantLink)
+  // The report `reportId` when the rule of checkGrantLink() lets `reporter` (as auditOwnerId()
+  // gives it) link it; throws `notFound` otherwise.
+  #linkableReport(reporter: string, reportId: string, link: GrantLink)
       : { seq: number; grant_id: string | null } {
     type Row = {
       seq: number; workspace_id: string | null; owns_workspace: number; grant_id: string | null;
@@ -738,7 +739,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     let [report] = this.ctx.storage.sql.exec<Row>(
       `SELECT r.seq, r.workspace_id, r.owns_workspace, r.grant_id, g.expires_at, g.ended_at
        FROM reports r LEFT JOIN grants g ON g.id = r.grant_id
-       WHERE r.id = ? AND r.reporter_id = ?`, reportId, owner).toArray();
+       WHERE r.id = ? AND r.reporter_id = ?`, reportId, reporter).toArray();
     if (report === undefined) throw notFound();
     let covered = link.scope === "workspace"
         ? link.workspaceId !== undefined && report.workspace_id === link.workspaceId

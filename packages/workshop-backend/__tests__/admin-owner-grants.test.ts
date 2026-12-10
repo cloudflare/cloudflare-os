@@ -1,4 +1,5 @@
-// The grant a workspace's owner gives deployment admins to read its content
+// The grant a workspace's owner, or a collaborator who can edit it, gives deployment admins to
+// read its content
 // (Overseer.getAdminGrant(), grantAdminAccess() and revokeAdminAccess()): who may call them, what
 // each stores and returns, that the workspace keeps one such grant and renews it in place, that
 // nothing is written to the admin audit log or anywhere else in the workspace, that they never
@@ -255,7 +256,32 @@ afterEach(() => {
 });
 
 describe("who may call the grant methods", () => {
-  it("refuses a collaborator who builds, with the owner-only error", () => withWorkspace(async ws => {
+  it("lets a collaborator who builds give, renew and end the grant, named as who did",
+      () => withWorkspace(async ws => {
+    let bob = { id: BOB.id, name: BOB.name };
+    let grant = await asCollaborator(ws, "build", client => client.grantAdminAccess());
+    expect(grant).toMatchObject({ source: "owner", scope: "workspace", grantedBy: bob });
+    expect(ownGrant(ws)).toStrictEqual(grant);
+
+    // A renewal names whoever renewed, under the same id.
+    let renewed = await asOwner(ws, client => client.grantAdminAccess());
+    expect(renewed).toStrictEqual({
+      ...grant, grantedBy: { id: OWNER.id, name: OWNER.name }, expiresAt: expect.any(Date),
+    });
+    expect(await asCollaborator(ws, "build", client => client.grantAdminAccess()))
+        .toStrictEqual({ ...renewed, grantedBy: bob, expiresAt: expect.any(Date) });
+
+    await asCollaborator(ws, "build", async client => {
+      await client.revokeAdminAccess();
+      expect(await client.getAdminGrant()).toStrictEqual(ownGrant(ws));
+    });
+    expect(ownGrant(ws)).toMatchObject({ id: grant.id, revokedBy: bob });
+    expect(ws.impl.liveAdminGrants()).toStrictEqual([]);
+  }));
+
+  it("refuses a collaborator who builds where only the owner adds people, with the owner-only error",
+      () => withWorkspace(async ws => {
+    ws.impl.storage.ownerInvitesOnly.put(true);
     let live = putOwn(ws, grantOf());
     await asCollaborator(ws, "build", async client => {
       for (let call of grantCalls(client)) {
@@ -263,6 +289,9 @@ describe("who may call the grant methods", () => {
       }
     });
     expect(ownGrant(ws)).toStrictEqual(live);
+    // The owner is not held to it.
+    await asOwner(ws, client => client.revokeAdminAccess());
+    expect(ownGrant(ws)).toMatchObject({ id: live.id, revokedBy: { id: OWNER.id } });
   }));
 
   it("refuses a collaborator who only uses a gadget, with the use-only error",
@@ -841,15 +870,46 @@ describe("a grant given with a feedback report", () => {
     expect(ownGrant(ws)).toBeNull();
   }));
 
-  it("is refused a collaborator, who can file a report but not give a grant",
+  it("is given by a collaborator who builds with a report of their own, which shows it to its end",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let bobs = await store.file(BOB);
+    let owners = await store.file();
+    await asCollaborator(ws, "build", async client => {
+      let grant = await client.grantAdminAccess({ reportId: bobs });
+      expect(grant).toMatchObject({
+        source: "owner", scope: "workspace", reportId: bobs,
+        grantedBy: { id: BOB.id, name: BOB.name },
+      });
+      expect(await store.shown(bobs, BOB))
+          .toStrictEqual({ id: grant.id, scope: "workspace", expiresAt: grant.expiresAt });
+      // A report is linked by its own reporter alone.
+      expect(await reportRefusalOf(client.grantAdminAccess({ reportId: owners })))
+          .toBe(FEEDBACK_REPORT_ERROR_CODES.notFound);
+      expect(await store.shown(owners)).toBeUndefined();
+      expect(ownGrant(ws)).toStrictEqual(grant);
+    });
+
+    // The owner reads who gave it and ends it, which the collaborator's report then shows.
+    await asOwner(ws, async client => {
+      expect(await client.getAdminGrant()).toMatchObject({ grantedBy: { id: BOB.id } });
+      await client.revokeAdminAccess();
+    });
+    let ended = ownGrant(ws)!;
+    expect(ended.revokedBy).toStrictEqual({ id: OWNER.id, name: OWNER.name });
+    expect(await store.shown(bobs, BOB)).toMatchObject({ endedAt: ended.revokedAt });
+  }));
+
+  it("is refused a collaborator who only uses a gadget, and one who builds where only the owner adds people",
       () => withWorkspace(async ws => {
     let store = reportStore(ws);
     let reportId = await store.file(BOB);
-    await asCollaborator(ws, "build", async client => {
-      await expect(client.grantAdminAccess({ reportId })).rejects.toThrow(OWNER_ONLY);
-    });
     await asCollaborator(ws, "use", async client => {
       await expect(client.grantAdminAccess({ reportId })).rejects.toThrow(USE_ONLY);
+    });
+    ws.impl.storage.ownerInvitesOnly.put(true);
+    await asCollaborator(ws, "build", async client => {
+      await expect(client.grantAdminAccess({ reportId })).rejects.toThrow(OWNER_ONLY);
     });
     expect(store.calls).toStrictEqual([]);
     expect(ownGrant(ws)).toBeNull();

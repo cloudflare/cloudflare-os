@@ -2764,33 +2764,36 @@ export type AdminGrantLevel = typeof ADMIN_GRANT_LEVELS[number];
 
 /**
  * One grant: what makes a workspace's content readable by deployment admins, for
- * ADMIN_GRANT_LIFETIME_SECONDS. It comes from the workspace's owner (source "owner": for one
- * workspace, stored in that workspace, or for all of the owner's workspaces, stored once in their
- * account) or from a second admin who approved another admin's request (source "admins": for one
+ * ADMIN_GRANT_LIFETIME_SECONDS. It comes from the workspace's side (source "owner": for one
+ * workspace, given by its owner or by a collaborator who can edit it and stored in that
+ * workspace, or for all of an owner's workspaces, given by them and stored once in their account)
+ * or from a second admin who approved another admin's request (source "admins": for one
  * workspace; see AdminApi.requestContentAccess()).
  *
  * A grant is live while its level is "content", it is not revoked and it has not expired. A
- * workspace holds at most one owner's grant, renewed in place, beside the admins', and a content
- * call needs any live one. A grant never widens the deployment's access level: while the level
- * in force is below "content" a live grant reads nothing.
+ * workspace holds at most one grant from its own side, renewed in place, beside the admins', and
+ * a content call needs any live one. A grant never widens the deployment's access level: while
+ * the level in force is below "content" a live grant reads nothing.
  *
- * An owner's grant is the owner's own record: giving, renewing and ending one writes nothing to
- * the admin audit log, which records what admins do (a call made under a grant carries the
- * grant's id there). An ended grant is kept for at least as long as the admin audit log keeps its
- * records, unless the owner's next grant replaces it first, and deleted when its workspace or
- * account next handles grants after that; every grant of a workspace is deleted with it.
+ * A grant from the workspace's side is that side's own record: giving, renewing and ending one
+ * writes nothing to the admin audit log, which records what admins do (a call made under a grant
+ * carries the grant's id there). An ended grant is kept for at least as long as the admin audit
+ * log keeps its records, unless the next grant from that side replaces it first, and deleted
+ * when its workspace or account next handles grants after that; every grant of a workspace is
+ * deleted with it.
  */
 export type AdminAccessGrant = {
   /** Random and opaque. On the audit record of every call made under the grant. */
   id: string;
   /** What it lets admins read. */
   level: AdminGrantLevel;
-  /** Who gave it: the workspace's owner, or a second admin's approval. */
+  /** Where it comes from: the workspace's side ("owner": its owner, or a collaborator who can
+   * edit it; `grantedBy` says who), or a second admin's approval. */
   source: "owner" | "admins";
   /** What it covers: the one workspace it is stored in, or ("account", source "owner" only) every
    * workspace its giver owns, those made after it was given included. */
   scope: "workspace" | "account";
-  /** The owner, or the approving admin. */
+  /** For "owner": who gave it or last renewed it. For "admins": the approving admin. */
   grantedBy: NamedUser;
   /** For "admins": the admin who asked, by canonical user id. Never the approver. */
   requestedBy?: string;
@@ -2807,7 +2810,8 @@ export type AdminAccessGrant = {
   expiresAt: Date;
   /** When it was ended early. Set once, never cleared. */
   revokedAt?: Date;
-  /** Who ended it early: the owner, or an admin. Set with `revokedAt`. */
+  /** Who ended it early: the owner, a collaborator who can edit the workspace, or an admin. Set
+   * with `revokedAt`. */
   revokedBy?: NamedUser;
 };
 
@@ -3141,7 +3145,7 @@ export type FeedbackReportAuthor = {
 
 /** The grant given with a feedback report, as the report shows it: the link is made by the server
  * when the reporter gives the grant naming the report, after the grant is stored, and updated as
- * they renew or end it. It is a copy, the last the grant's workspace or account reported: the
+ * it is renewed or ended. It is a copy, the last the grant's workspace or account reported: the
  * workspace decides whether a grant is live when an admin asks for content. A report shows one
  * grant: once it has ended, the reporter can give another with the same report, which replaces
  * it. */
@@ -3154,7 +3158,7 @@ export type FeedbackReportGrant = {
   scope: AdminAccessGrant["scope"];
   /** When it ends unless ended sooner. */
   expiresAt: Date;
-  /** When the reporter ended it early. */
+  /** When it was ended early. */
   endedAt?: Date;
 };
 
@@ -4651,8 +4655,9 @@ export type ServerConfig = {
   webPushPublicKey?: string;
 
   /**
-   * Present while a workspace's owner can give deployment admins a grant to read its content
-   * (see Overseer.grantAdminAccess()): the deployment's admin access level in force is "content".
+   * Present while a workspace's owner, or a collaborator who can edit it, can give deployment
+   * admins a grant to read its content (see Overseer.grantAdminAccess()): the deployment's admin
+   * access level in force is "content".
    * It says nothing else about the admin configuration. The server decides: a grant asked for
    * while this is absent is refused.
    */
@@ -6009,20 +6014,22 @@ export interface Overseer extends RpcTarget {
   deleteSelf(): Promise<void>;
 
   /**
-   * The grant the owner gave deployment admins to read this workspace's content (see
+   * The grant given from this workspace's side for deployment admins to read its content (see
    * AdminAccessGrant): the live one, or the last one while it is still kept. Null when there is
    * none. One record, as the account-wide grant is (see AuthenticatedApi.getAccountAdminGrant()),
-   * which is not it. Only the workspace's owner may. A grant a second admin's approval gave is
-   * never returned.
+   * which is not it. Whoever may give it may read it (see grantAdminAccess()). A grant a second
+   * admin's approval gave is never returned.
    */
   getAdminGrant(): Promise<AdminAccessGrant | null>;
 
   /**
    * Let deployment admins read this workspace's content for ADMIN_GRANT_LIFETIME_SECONDS: gives
-   * the owner's grant and returns it, or moves the live one's end to that long from now, any
-   * number of times. Only the workspace's owner may. Admins read content only through a view
-   * they open for it, and every call they make under the grant is recorded with the grant's id
-   * in the deployment's admin audit log.
+   * the workspace's grant and returns it, or moves the live one's end to that long from now, any
+   * number of times; either way `grantedBy` names the caller. Its owner may, and so may a
+   * collaborator able to edit it, unless only the owner adds people to it
+   * (WorkspaceMetadata.ownerInvitesOnly). Admins read content only through a view they open for
+   * it, and every call they make under the grant is recorded with the grant's id in the
+   * deployment's admin audit log.
    *
    * `reportId` names a feedback report the caller filed about this workspace
    * (AuthenticatedApi.submitFeedbackReport()): the server links the two, so the report shows the
@@ -6037,9 +6044,10 @@ export interface Overseer extends RpcTarget {
   grantAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant>;
 
   /**
-   * End the owner's grant now: the next content call finds it ended. Only the workspace's owner
-   * may. Works whatever the deployment's level. With no live one it stores nothing, and tells the
-   * feedback reports the last one was given with of its end again.
+   * End the workspace's grant now, whoever gave it: the next content call finds it ended. Whoever
+   * may give it may end it (see grantAdminAccess()). Works whatever the deployment's level. With
+   * no live one it stores nothing, and tells the feedback reports the last one was given with of
+   * its end again.
    */
   revokeAdminAccess(): Promise<void>;
 

@@ -16157,22 +16157,29 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
-  // --- The owner's grant for admin content reads ---
+  // --- The workspace's grant for admin content reads ---
   //
-  // One record (storage.ownerAdminGrant), the owner's alone, as the account-wide grant is in
-  // their account. None of the three methods reads or writes a grant a second admin's approval
-  // gave, changes the workspace's metadata, raises an event, adds to the action log or writes an
-  // admin audit record: an owner's grant is the owner's own record.
+  // One record (storage.ownerAdminGrant), given from the workspace's side: by its owner, or by a
+  // collaborator who can edit it. None of the three methods reads or writes a grant a second
+  // admin's approval gave, changes the workspace's metadata, raises an event, adds to the action
+  // log or writes an admin audit record: the grant is the workspace's own record.
   //
   // A grant given with a feedback report is shown by that report, from a copy the feedback report
   // store keeps: the workspace tells the store of the grant once it is stored, and of each change
   // to it afterwards. The workspace's record is the authority; the copy is a display.
 
-  // Refuses anyone but the owner, then reads the deployment's policy.
-  async #ownerGrantPolicy(): Promise<AdminAccessPolicy> {
-    if (!this.isOwner) {
+  // This session is the owner's or a collaborator's who can edit the workspace: one who can only
+  // use it is refused all three methods by UseOverseerInterface. A collaborator is refused here
+  // where only the owner adds people to the workspace: who lets people in lets admins in.
+  #requireGrantGiver(): void {
+    if (!this.isOwner && this.impl.storage.ownerInvitesOnly.get()) {
       throw new Error("Only the workspace owner can give admins access to it.");
     }
+  }
+
+  // Refuses whoever may not give the grant, then reads the deployment's policy.
+  async #ownerGrantPolicy(): Promise<AdminAccessPolicy> {
+    this.#requireGrantGiver();
     return adminAccessPolicy(await readAdminConfig(this.impl.env), this.impl.env);
   }
 
@@ -16187,11 +16194,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   // What the feedback report store is told of `grant` (FeedbackReportsDurableObject.noteGrant()):
-  // with `reportId`, to link that report to it; without, to update the copy reports already show.
+  // with `reportId`, to link that report, which the caller filed, to it; without, to update the
+  // copy reports already show.
   async #noteReportGrant(grant: AdminAccessGrant, reportId?: string): Promise<void> {
     let { id, scope, expiresAt, revokedAt: endedAt } = grant;
     await this.impl.feedbackReports.getByName("").noteGrant(await this.impl.getOwnerProfileId(),
-        { id, scope, expiresAt, endedAt, workspaceId: this.impl.ctx.id.toString() }, reportId);
+        { id, scope, expiresAt, endedAt, workspaceId: this.impl.ctx.id.toString() }, reportId,
+        this.clientProfileId);
   }
 
   // Tells the reports `grant` was given with, if any, what the grant says now. The change is
@@ -16212,13 +16221,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // the reports it was given with of its end once more first, since the workspace keeps one
   // record and nothing could send that end afterwards.
   //
-  // `reportId` links a feedback report of the owner's to the grant, which keeps the last report it
-  // was given with, under the rules of UserDurableObject.grantAccountAdminAccess(): the store is
-  // asked before anything is stored, the link is made once the grant is stored, and a failed
+  // `reportId` links a feedback report of the caller's to the grant, which keeps the last report
+  // it was given with, under the rules of UserDurableObject.grantAccountAdminAccess(): the store
+  // is asked before anything is stored, the link is made once the grant is stored, and a failed
   // link ends a grant this call gave and leaves one it renewed renewed.
   async grantAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant> {
     let policy = await this.#ownerGrantPolicy();
-    let owner = await this.#getClientProfile();
+    let giver = await this.#getClientProfile();
     let reportId = options?.reportId;
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
     if (policy.access !== "content") {
@@ -16230,17 +16239,23 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (reportId !== undefined) {
       let live = this.impl.storage.ownerAdminGrant.get();
       await this.impl.feedbackReports.getByName("").checkGrantLink(
-          await this.impl.getOwnerProfileId(), reportId,
+          this.clientProfileId, reportId,
           { scope: "workspace", workspaceId, grantId: live && isAdminGrantLive(live) ? live.id : undefined });
     }
-    // Nothing is awaited from here until the grant is put: the workspace is still its owner's.
+    // Nothing is awaited from here until the grant is put: the workspace is still its owner's,
+    // and the caller may still give its grant.
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
+    this.#requireGrantGiver();
     let stored = this.impl.storage.ownerAdminGrant.get();
-    // The live grant with its later end, still naming the report it named before.
+    // The live grant with its later end and the caller as who gave it, still naming the report
+    // it named before.
     let renewed = stored && isAdminGrantLive(stored)
-        ? {...stored, expiresAt: new Date(Date.now() + ADMIN_GRANT_LIFETIME_SECONDS * 1000)}
+        ? {
+          ...stored, grantedBy: namedUser(giver),
+          expiresAt: new Date(Date.now() + ADMIN_GRANT_LIFETIME_SECONDS * 1000),
+        }
         : undefined;
-    let grant = renewed ?? newAdminGrant({source: "owner", scope: "workspace", grantedBy: owner});
+    let grant = renewed ?? newAdminGrant({source: "owner", scope: "workspace", grantedBy: giver});
     if (reportId !== undefined) grant = {...grant, reportId};
     this.impl.storage.ownerAdminGrant.put(grant);
     if (reportId === undefined) {
@@ -16255,7 +16270,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       let kept = this.impl.ownerId ? this.impl.storage.ownerAdminGrant.get() : null;
       if (kept?.id === grant.id && isAdminGrantLive(kept)) {
         if (!renewed) {
-          kept = {...kept, revokedAt: new Date(), revokedBy: namedUser(owner)};
+          kept = {...kept, revokedAt: new Date(), revokedBy: namedUser(giver)};
         } else if (kept.reportId === reportId && renewed.reportId !== undefined) {
           kept = {...renewed, expiresAt: kept.expiresAt};
         }
@@ -16267,19 +16282,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return grant;
   }
 
-  // Reads no admin configuration: an owner's revoke depends on nothing that could fail it. With
-  // no live grant it stores nothing, and sends the end of the last one to the reports it was
-  // given with again: a report whose copy missed the end is put right by ending the grant again.
+  // Reads no admin configuration: a revoke depends on nothing that could fail it. With no live
+  // grant it stores nothing, and sends the end of the last one to the reports it was given with
+  // again: a report whose copy missed the end is put right by ending the grant again.
   async revokeAdminAccess(): Promise<void> {
-    if (!this.isOwner) {
-      throw new Error("Only the workspace owner can give admins access to it.");
-    }
-    let owner = await this.#getClientProfile();
+    let caller = await this.#getClientProfile();
+    // Asked once nothing more is awaited before the grant is put, as grantAdminAccess() asks.
+    this.#requireGrantGiver();
     if (!this.impl.ownerId) return;
     let grant = this.impl.storage.ownerAdminGrant.get();
     if (!grant) return;
     if (isAdminGrantLive(grant)) {
-      grant = {...grant, revokedAt: new Date(), revokedBy: namedUser(owner)};
+      grant = {...grant, revokedAt: new Date(), revokedBy: namedUser(caller)};
       this.impl.storage.ownerAdminGrant.put(grant);
     }
     await this.#syncReportGrant(grant);

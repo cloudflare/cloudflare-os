@@ -841,6 +841,29 @@ describe("the grant given with a feedback report", () => {
     expect((await run(reports => reports.get(bensHome.id))).grant).toBeUndefined();
   });
 
+  it("links a workspace's grant to the report of the collaborator who gave it", async () => {
+    let { run, sql } = store();
+    let bens = await run(reports => reports.submit(
+        BEN, input({ context: { workspaceId: "w1" } }), false));
+    let grant = workspaceGrant();
+    // The grant is the workspace's, whose owner is Ada; the report is its giver's.
+    expect(await refusal(() => run(reports => reports.noteGrant("ada", grant, bens.id))))
+        .toBe(NOT_FOUND);
+    await run(reports => {
+      reports.checkGrantLink("ben", bens.id, { scope: "workspace", workspaceId: "w1" });
+      reports.noteGrant("ada", grant, bens.id, "ben");
+    });
+    expect((await run(reports => reports.getOwn("ben", bens.id))).grant)
+        .toStrictEqual(shown(grant));
+    expect(await sql("SELECT id, owner_id FROM grants"))
+        .toStrictEqual([{ id: grant.id, owner_id: "ada" }]);
+
+    // Its end reaches the report as the workspace's owner's does.
+    let ended = { ...grant, endedAt: new Date() };
+    await run(reports => reports.noteGrant("ada", ended));
+    expect((await run(reports => reports.get(bens.id))).grant).toStrictEqual(shown(ended));
+  });
+
   it("links an account-wide grant only to a report whose workspace it covers", async () => {
     let { run } = store();
     let collaborates = await run(reports => reports.submit(

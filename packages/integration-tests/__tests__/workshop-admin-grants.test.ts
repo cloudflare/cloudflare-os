@@ -350,8 +350,8 @@ class NotificationRecorder extends RpcTarget implements NotificationSubscriber {
   }
 }
 
-it("lets only a workspace's owner give, renew, read and end its grant, none of it in the audit log",
-    async () => {
+it("lets a workspace's owner, and a collaborator who can edit it, give, renew, read and end its " +
+    "grant, none of it in the audit log", async () => {
   using stack = new DisposableStack();
   const { ws, id, ownerName } = await newWorkspace(stack, "grantowner");
   const member = await newUser(stack, "grantmember");
@@ -384,13 +384,16 @@ it("lets only a workspace's owner give, renew, read and end its grant, none of i
     }
     expect(await ws.getAdminGrant()).toEqual(latest);
 
-    // A collaborator does everything else in the workspace, and none of this.
-    const refused = "Only the workspace owner can give admins access to it.";
-    await expect(shared.grantAdminAccess()).rejects.toThrow(refused);
-    await expect(shared.revokeAdminAccess()).rejects.toThrow(refused);
-    await expect(shared.getAdminGrant()).rejects.toThrow(refused);
-    expect(await ws.getAdminGrant()).toEqual(latest);
-    return latest;
+    // A collaborator who can edit the workspace reads the same grant, and a renewal names them.
+    expect(await shared.getAdminGrant()).toEqual(latest);
+    await sleep(2);
+    const theirs = await shared.grantAdminAccess();
+    expect(theirs).toEqual({
+      ...latest, grantedBy: { id: member.name, name: member.name }, expiresAt: expect.any(Date),
+    });
+    expect(theirs.expiresAt.getTime()).toBeGreaterThan(latest.expiresAt.getTime());
+    expect(await ws.getAdminGrant()).toEqual(theirs);
+    return theirs;
   });
   // Where an admin learns of it: among the live grants of the workspace they inspect.
   expect(await listed()).toEqual([renewed]);
