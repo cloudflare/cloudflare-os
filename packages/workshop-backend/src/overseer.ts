@@ -4992,8 +4992,9 @@ class OverseerImpl implements AgentHooks {
         // and `remove`s, the same check the agent's writeFile tool makes: a path the current
         // content doesn't hold still has its base entry live, and writing over -- or deleting --
         // a symlink, gitlink, or directory is rejected with the descriptive error. Edits need no
-        // separate check (their base seeding above throws it). Ingestion-only: recorded rows are
-        // never re-checked, so folds stay deterministic.
+        // separate check (their base seeding above throws it). Room in the content is left to
+        // the tail, which checks it against the batch's result. Ingestion-only: recorded rows
+        // are never re-checked, so folds stay deterministic.
         //
         // The exception is a base gitlink the chat deleted, whose path is free. The content
         // holds nothing at a deleted path, so only the chat's change stream tells it from an
@@ -5031,7 +5032,7 @@ class OverseerImpl implements AgentHooks {
             assertNotGitlink(path, held);
             if (held !== undefined) continue;
             await this.gitCache.assertWorktreePathWritable(
-                base, path, files, () => removedByChat(id, path));
+                base, path, undefined, () => removedByChat(id, path));
           }
         }
       }
@@ -5242,16 +5243,24 @@ class OverseerImpl implements AgentHooks {
     if (seeded === null) return "retry";
     validationContent = seeded;
 
-    // Content validation, against exactly what the change will apply to. What the prefetch's
-    // path checks saw may have moved meanwhile -- an agent step can have set a gitlink at a
-    // path, or at a directory the change writes beneath -- so their synchronous half runs
-    // again here (see assertOverlayRoomAt), refusing a change no commit could hold.
-    for (let [key, entries] of Object.entries(transformed)) {
-      if (!worktreeBases.has(Number(key))) continue;
-      let files = validationContent.get(Number(key)) ?? new Map<string, FileContent>();
-      for (let [path] of entries) assertOverlayRoomAt(path, files);
-    }
+    // Content validation, against exactly what the change will apply to.
     validateCodeChangeContent(transformed, validationContent);
+    // What the prefetch's base checks saw may have moved meanwhile -- an agent step can have
+    // set a gitlink at a path -- so the same-path refusal runs again here, against the content
+    // before the batch. The batch's paths must then have room (see assertOverlayRoomAt) in its
+    // result, not the content before it: a rename into the path whose files the batch removes
+    // passes, two of its writes that overlap are refused, and a remove needs no room.
+    let applied = applyCodeChange(validationContent, transformed);
+    for (let [key, entries] of Object.entries(transformed)) {
+      let id = Number(key);
+      if (!worktreeBases.has(id)) continue;
+      let before = validationContent.get(id);
+      let after = applied.get(id) ?? new Map<string, FileContent>();
+      for (let [path] of entries) {
+        assertNotGitlink(path, before?.get(path));
+        if (after.has(path)) assertOverlayRoomAt(path, after);
+      }
+    }
 
     // Materialize the pending window first when this row must not join it:
     //  - Attribution: the newest live rows belong to a different author who has gone idle, and
@@ -5276,9 +5285,7 @@ class OverseerImpl implements AgentHooks {
       codeBase = this.chatCodeBase(meta);
     }
 
-    let row = this.#appendChatChangeRow(
-        chatId, meta, author, transformed, newPins,
-        applyCodeChange(validationContent, transformed),
+    let row = this.#appendChatChangeRow(chatId, meta, author, transformed, newPins, applied,
         {clientId: submission.clientId, seq: submission.seq});
     return {generation: row.generation, revision: row.revision};
   }

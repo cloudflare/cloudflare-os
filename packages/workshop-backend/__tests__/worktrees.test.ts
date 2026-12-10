@@ -511,6 +511,25 @@ describe("worktrees in the chat change stream", () => {
         .toEqual([link, link, false]);
   }));
 
+  it("checks a client batch's room against its own result", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "x.txt": "x\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["notes/draft.txt", { set: "d\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    // A rename into the path the batch empties, and back beneath it.
+    await submit(impl, 1, "cli-2",
+        { [id]: [["notes/draft.txt", { remove: true }], ["notes", { set: "d\n" }]] });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes": "d\n" });
+    await submit(impl, 1, "cli-3",
+        { [id]: [["notes", { remove: true }], ["notes/a.md", { set: "d\n" }]] });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes/a.md": "d\n" });
+    // Two writes that overlap within one batch, which no tree can hold.
+    await expect(submit(impl, 1, "cli-4",
+        { [id]: [["a", { set: "a\n" }], ["a/b", { set: "b\n" }]] })).rejects.toThrow("a is a directory");
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes/a.md": "d\n" });
+  }));
+
   it("drops a queued client edit to a file an agent step made a gitlink, keeping its other edits",
       () => withImpl(async impl => {
     addChat(impl, 1);
