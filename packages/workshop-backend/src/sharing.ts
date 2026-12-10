@@ -303,7 +303,8 @@ export class SharingManager {
    * A key whose link is revoked behaves like an unknown key (it cannot be redeemed), as does one
    * whose link grants only gadgets that can no longer be shared. A link to several gadgets grants
    * those of them that still can be. Returns why a key granted nothing (see UnredeemedShareKey),
-   * or undefined once its grants are held.
+   * or undefined once its edges are held. Held edges are not effective access: they confer
+   * nothing while the link's creator lacks "build" access (see computeEffectiveAccess()).
    *
    * If the workspace has `ownerInvitesOnly` set, a valid key adds nothing: a collaborator the
    * owner added directly is left as they are (so reopening an old link doesn't fail), and anyone
