@@ -809,6 +809,45 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await chat.storageKeys("chat:action:1")).toEqual([]);
   });
 
+  it("builds the next edit on an earlier one the queue turns out to hold", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("A")).message;
+    await chat.applyAction(1);
+    // The edit to B reaches the Workshop, but its reply and the question after it both fail.
+    await chat.failSubmissionOf(2);
+    await chat.pauseHoldsAction();
+    const editing = Promise.resolve(message.edit("B")).then(() => "edited", (error: Error) => error.message);
+    await chat.holdsActionPaused();
+    await chat.failHoldsAction();
+    expect(await editing).toMatch(/submitAction\(\) call failed/);
+    await chat.holdActions([2]);
+    // Settled before it reads, the next edit replaces B, not A.
+    await message.edit("C");
+    await chat.applyAction(2);
+    await chat.applyAction(3);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["B", "C"]);
+  });
+
+  it("frees an abandoned send's files before a new send reserves its own", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using _queued = (await space.post("Queued", {attachments: twenty("a")})).message;
+    // A second send never reaches the queue, and asking about it fails too.
+    await chat.failSubmissionOf(2);
+    await chat.pauseHoldsAction();
+    const abandoning = Promise.resolve(space.post("Abandoned", {attachments: twenty("b")}))
+      .then(() => "sent", (error: Error) => error.message);
+    await chat.holdsActionPaused();
+    await chat.failHoldsAction();
+    expect(await abandoning).toMatch(/submitAction\(\) call failed/);
+    // 20 MiB queued, 20 MiB abandoned and 20 MiB more would pass 50 MiB, unless the abandoned send goes first.
+    using _next = (await space.post("Next", {attachments: twenty("c")})).message;
+    expect(await chat.storageKeys("chat:action:2")).toEqual([]);
+  });
+
   it("applies queued reactions in submission order and undoes them", async () => {
     const backend = chatBackend();
     backend.state.messages.push(threadMessage("root", "A", "2024-01-01T00:00:00Z"));
@@ -1557,6 +1596,10 @@ const messageName = (id: string) => `${SPACE_NAME}/messages/${id}`;
 /** The files the gatekeeper keeps, by their allocation records. */
 const allocations = async (chat: ReturnType<typeof chatHarness>) =>
   (await chat.storageKeys("chat:attachmentAllocation:")).filter(key => !key.endsWith("totalBytes"));
+
+/** Two 10 MiB files to attach, 20 MiB in all, named after `name`. */
+const twenty = (name: string) => [name, `${name}-2`].map(filename =>
+  ({filename, mimeType: "application/pdf", content: new ArrayBuffer(10 * 1024 * 1024)}));
 
 /** A two-byte file to attach, named as given. */
 const tinyPng = (filename: string) => ({filename, mimeType: "image/png", content: new Uint8Array([1, 2]).buffer});

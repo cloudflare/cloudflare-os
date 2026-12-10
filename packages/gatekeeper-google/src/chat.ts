@@ -226,11 +226,6 @@ class ChatStore {
     return this.#files.read(file);
   }
 
-  /** Delete the files an action that was never stored would have attached. */
-  releaseFiles(action: ChatAction): void {
-    for (const file of attachmentFiles(action)) this.#files.delete(file);
-  }
-
 
   submit(action: ChatAction): number {
     const id = this.#kv.get<number>("chat:nextActionId") ?? 1;
@@ -485,7 +480,11 @@ type ChatContext = {
   self: ChatUser;
   /** Actions this instance is submitting: unconfirmed, but only their own submission settles them. */
   submitting: Set<number>;
-  /** Settle actions left unconfirmed, through this session's queue (see `#settle`). */
+  /**
+   * Settle actions left unconfirmed, through this session's queue (see `#settle`). Every write calls
+   * it before it reads or reserves anything: a later change to the same message would otherwise be
+   * built on, or wait on, an action whose fate is unknown.
+   */
   settle(): Promise<void>;
   /** Set for a single-conversation binding: the only space any capability may reach. */
   readonly boundSpace?: string;
@@ -567,14 +566,6 @@ async function submitChatAction(
   action: ChatAction,
   description: ActionDescription,
 ): Promise<number> {
-  // An action left unconfirmed by an earlier write is settled first, through this session's live
-  // queue: a later change to the same message would otherwise wait on it for good.
-  try {
-    await ctx.settle();
-  } catch (error) {
-    ctx.store.releaseFiles(action);
-    throw error;
-  }
   const actionId = ctx.store.submit(action);
   ctx.submitting.add(actionId);
   try {
@@ -1308,6 +1299,7 @@ class ChatSessionImpl extends ChatRpcTarget implements ChatSession {
 
   async sendDirectMessage(people: string[], text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
+    await this.ctx.settle();
     return postedEntry(this.ctx, await queueDirectMessage(this.ctx, people, text, attachments));
   }
 }
@@ -1464,6 +1456,7 @@ class ChatSpaceImpl extends ChatRpcTarget implements ChatSpace {
 
   async post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
+    await this.ctx.settle();
     return postedEntry(this.ctx, await queueChatMessage(this.ctx, this.#spaceName, text, { attachments }));
   }
 
@@ -1517,6 +1510,7 @@ class ChatThreadImpl extends ChatRpcTarget implements ChatThread {
 
   async post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
+    await this.ctx.settle();
     const thread = resolveThread(this.ctx, this.#name);
     return postedEntry(this.ctx,
       await queueChatMessage(this.ctx, thread.spaceName, text, { threadName: this.#name, attachments }));
@@ -1591,6 +1585,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
 
   async reply(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
+    await this.ctx.settle();
     const info = await this.#read();
     requireKnownThread(this.ctx, this.#name);
     if (info.threadId === undefined) {
@@ -1603,6 +1598,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
 
   async edit(text: string): Promise<void> {
     const body = validateMessageText(text);
+    await this.ctx.settle();
     const current = await this.#read();
     if (current.sender?.id !== this.ctx.self.id) {
       throw new Error("Only your own Google Chat messages can be edited.");
@@ -1651,6 +1647,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
   }
 
   async addReaction(emoji: string): Promise<void> {
+    await this.ctx.settle();
     const name = this.#committed("reacted to");
     const value = validateChatEmoji(emoji);
     // Reading the message both runs the private-message check — reactions.create never reads the
@@ -1670,6 +1667,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
   }
 
   async removeReaction(emoji: string): Promise<void> {
+    await this.ctx.settle();
     const name = this.#committed("reacted to");
     const value = validateChatEmoji(emoji);
     // Same as addReaction: the read is the private-message check.
