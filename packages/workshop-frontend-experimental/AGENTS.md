@@ -437,6 +437,9 @@ of what was there. Each is under a key of its own in `localStorage`, twenty at m
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
 same prefix). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+A change that leaves what is kept as it was keeps nothing again (`Composer`'s `lastKept`): what
+the viewer is looking at comes and goes in the draft without a word being written, and writing
+the same out again would be in place of what another tab has kept of the chat since.
 A composer that went while its message was on its way forgets the draft once the message has gone
 only if what is kept is still its own keeping, the one it opened with or last made
 (`keptDraftRevision`, `forgetKeptDraftIf`): one kept under the same key since, as in another tab,

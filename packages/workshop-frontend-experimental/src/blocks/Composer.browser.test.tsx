@@ -230,6 +230,23 @@ it('keeps each draft apart, and what one is given to start with in place of what
   expect(readKeptDraft('ada/chat/w/4')).toEqual(['from a link'])
 })
 
+it('keeps nothing again for a change that leaves what is kept as it was, which another tab may have kept over since', async () => {
+  const onSend = await render({ draftKey: 'ada/chat/w/4' })
+  await type('first thoughts')
+  await expect.poll(() => readKeptDraft('ada/chat/w/4')).toEqual(['first thoughts'])
+  // Another tab keeps a newer draft of the same chat.
+  localStorage.setItem('workshop-app:draft:ada/chat/w/4', JSON.stringify({ at: Date.now() + 1, by: 'another-tab', draft: ['second thoughts'] }))
+  // What the viewer is looking at comes and changes, which is no part of what is kept.
+  root.render(<Composer onSend={onSend} draftKey="ada/chat/w/4" viewing={budget} />)
+  await expect.poll(pills).toEqual(['Budget'])
+  root.render(<Composer onSend={onSend} draftKey="ada/chat/w/4" viewing={cell} />)
+  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  expect(readKeptDraft('ada/chat/w/4')).toEqual(['second thoughts'])
+  // Written in again, the draft is this tab's to keep.
+  await type('!')
+  await expect.poll(() => readKeptDraft('ada/chat/w/4')).toEqual(['first thoughts!'])
+})
+
 it('tells whoever has the composer of the format a draft was kept with', async () => {
   await render({ draftKey: 'ada/new', format: { value: asDocument, onChange: () => {} } })
   await type('about the offsite')
