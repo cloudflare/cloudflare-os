@@ -6,6 +6,7 @@ import { OPEN_WORKSPACE_ERROR_CODES, getOpenWorkspaceErrorCode } from "@gadgets/
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { UserDurableObject } from "../src/user.js";
 import { makeUserStorage } from "../src/storage-schema/user-storage.js";
+import { SharingOpen } from "../src/sharing-metrics.js";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -33,7 +34,7 @@ async function openError(stub: DurableObjectStub<OverseerDurableObject>, userId:
 // A workspace that does not exist shares nothing, so no open of it is a `sharing/v1` point,
 // whoever opens it and however: an Overseer opened before it is set up (never, or no longer once a
 // deleted workspace's storage is gone) asks the opener's User DO whether the workspace is theirs,
-// and one being deleted refuses every open.
+// and one being deleted refuses every open, and records no gadget open on a session it still has.
 describe("opening a workspace that does not exist", () => {
   it("refuses an opener its account does not list, and leaves the object running", async () => {
     let stub = env.TEST_OVERSEER.getByName("open-missing-workspace");
@@ -80,7 +81,7 @@ describe("opening a workspace that does not exist", () => {
   it("refuses any opener of a workspace being deleted", async () => {
     let stub = env.TEST_OVERSEER.getByName("open-deleting-workspace");
     // As beginDeletion() leaves it: the stored owner, someone other than the opener, stays until
-    // the storage is deleted, so the owner check alone would let the refusal through.
+    // the storage is deleted, so an owner check falling back to it would let the refusal through.
     await runInDurableObject(stub, (instance: OverseerDurableObject) => {
       instance["impl"].storage.ownerId.put(env.TEST_USER.newUniqueId().toString());
       instance["impl"].storage.deleting.put(true);
@@ -91,5 +92,34 @@ describe("opening a workspace that does not exist", () => {
         await openError(stub, env.TEST_USER.newUniqueId().toString(), "some-share-key")))
         .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     expect(recorded).toEqual([]);
+  });
+
+  it("records no gadget refused on a session opened before deletion began", async () => {
+    let stub = env.TEST_OVERSEER.getByName("gadget-open-deleting-workspace");
+    let collaboratorId = env.TEST_USER.newUniqueId().toString();
+    let points = await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      let ownerId = env.TEST_USER.newUniqueId().toString();
+      impl.ownerId = ownerId;
+      impl.storage.ownerId.put(ownerId);
+      // As UseOverseerInterface.isViewOnly() refuses a gadget.
+      let refusedGadgetOpen = async () => {
+        recorded.length = 0;
+        let open = new SharingOpen(impl, collaboratorId, "gadget", {gadgetId: 1});
+        await open.track(async () => {
+          open.refuse("no_gadget_access");
+          throw new Error("No such gadget: 1");
+        }).catch(() => {});
+        return [...recorded];
+      };
+      let before = await refusedGadgetOpen();
+      impl.beginDeletion(new Set());
+      return {before, during: await refusedGadgetOpen()};
+    });
+
+    expect(points.before).toMatchObject([
+      {eventType: "open", actorId: collaboratorId, grant: "gadget", reason: "no_gadget_access"},
+    ]);
+    expect(points.during).toEqual([]);
   });
 });
