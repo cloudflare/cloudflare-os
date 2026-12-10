@@ -69,8 +69,11 @@ type CalendarBackend = {
   queries: Array<{token: string; calendarIds: string[]}>;
   /** The calendars each token looked up its role on. */
   lookups: Array<{token: string; calendarId: string}>;
-  /** Tokens Google refuses with a 401, as it does one revoked before its recorded expiry. */
-  refused?: string[];
+  /**
+   * The status Google refuses each token with: 401 for one revoked before its recorded expiry, 403
+   * for one missing a scope the account has since been granted.
+   */
+  refused?: Record<string, 401 | 403>;
 };
 
 /** Seeds an account holding `token`, once: later calls reuse whatever it holds by then. */
@@ -110,7 +113,8 @@ function calendarHarness(
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const token = new Headers(init.headers).get("Authorization")?.replace(/^Bearer /, "") ?? "";
-    if (backend.refused?.includes(token)) return json({error: {code: 401}}, 401);
+    const refusal = backend.refused?.[token];
+    if (refusal) return json({error: {code: refusal}}, refusal);
     if (url.pathname === "/calendar/v3/freeBusy" && init.method === "POST") {
       // Shaped by the gatekeeper's own freeBusy(), the only caller of this endpoint.
       const request: {items: {id: string}[]} = JSON.parse(String(init.body));
@@ -536,14 +540,14 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups.map(({token}) => token)).toEqual(["other", "other"]);
   });
 
-  it("reuses a listing's answers when a refused bearer was retried with the account's current one", async () => {
+  it.each([401, 403] as const)("reuses a listing's answers when a bearer refused with a %i was retried with the account's current one", async status => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
     calendar.backend.roles.rotated = "owner";
     using session = await calendar.session();
     // The gatekeeper keeps this bearer, which Google then refuses once the account holds another.
     await session.getCalendar();
-    calendar.backend.refused = ["owner"];
+    calendar.backend.refused = {owner: status};
     await runInDurableObject(testEnv.UserAccount.get(testEnv.UserAccount.idFromName(calendar.ownerAccount)),
       (_instance: unknown, state: DurableObjectState) => {
         state.storage.kv.put("accessToken", {token: "rotated", expires: new Date(Date.now() + 3_600_000)});

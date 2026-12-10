@@ -2378,15 +2378,16 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     validateCalendarTimeWindow(opts.timeMin, opts.timeMax, 366);
     // How many requests each bearer made that Google didn't refuse it for, so its answers are
     // recorded only for the credentials that gave them. A retry after a 401 names the bearer
-    // refused, which answered nothing for that request.
+    // refused, and one after a 403 follows the last bearer handed out, as pages are fetched one at
+    // a time: either answered nothing for that request.
     let served = new Map<string, number>();
+    let last: string | undefined;
     let api = new GoogleCalendarApi(async request => {
-      if (request?.staleToken !== undefined) {
-        served.set(request.staleToken, (served.get(request.staleToken) ?? 1) - 1);
-      }
-      let token = await this.#getToken(request);
-      served.set(token, (served.get(token) ?? 0) + 1);
-      return token;
+      let refused = request?.staleToken ?? (request?.reloadStored ? last : undefined);
+      if (refused !== undefined) served.set(refused, (served.get(refused) ?? 1) - 1);
+      last = await this.#getToken(request);
+      served.set(last, (served.get(last) ?? 0) + 1);
+      return last;
     });
     let {events: listed, sharing} = await api.listEvents(this.#calendarId, opts);
     let events = applyPendingCalendarActions(listed, this.#pendingActions.list(), opts);
