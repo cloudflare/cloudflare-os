@@ -1,6 +1,7 @@
 import { isRecord, stored } from './stored'
 
 // Each draft is under a key of its own, so that keeping one as it is written reads no other.
+// The old app forgets them by this prefix as it signs out (its `forgetNextUiDrafts`), which must say the same.
 const PREFIX = 'workshop-app:draft:'
 
 /** The most drafts kept at once: one more, and the one kept longest ago goes. */
