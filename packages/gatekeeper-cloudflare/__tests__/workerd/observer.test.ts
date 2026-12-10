@@ -19,12 +19,15 @@ const hooks = env.TEST_HOOKS.getByName("hooks");
 afterEach(() => vi.unstubAllGlobals());
 
 describe("observer checks with connected credentials", () => {
+  const upgradedScopes = ["workers-observability.read", "workers-scripts.metadata_read"];
+
   it.each([
     { name: "account binding, account-wide observer", props: ACCOUNT_PROPS, queries: 200, scopes: ["workers-observability.read"] },
-    { name: "Worker binding, account-wide observer", props: WORKER_PROPS, queries: 200, scopes: ["workers-scripts.metadata_read"] },
-    { name: "account binding, Worker-only observer", props: ACCOUNT_PROPS, queries: 403, scopes: ["workers-scripts.metadata_read"] },
-    { name: "Worker binding, Worker-only observer", props: WORKER_PROPS, queries: 403, scopes: ["workers-scripts.metadata_read"] },
-    { name: "Worker binding, billing-only observer", props: WORKER_PROPS, queries: 403, scopes: [] },
+    { name: "Worker binding, account-wide observer", props: WORKER_PROPS, queries: 200, scopes: upgradedScopes },
+    { name: "account binding, Worker-only observer", props: ACCOUNT_PROPS, queries: 403, scopes: upgradedScopes },
+    { name: "Worker binding, Worker-only observer", props: WORKER_PROPS, queries: 403, scopes: upgradedScopes },
+    { name: "Worker binding, billing-only observer", props: WORKER_PROPS, queries: undefined, scopes: [] },
+    { name: "Worker binding, metadata-only observer", props: WORKER_PROPS, queries: undefined, scopes: ["workers-scripts.metadata_read"] },
   ])("$name", async ({ name, props, queries, scopes }) => {
     const observer = env.USER_ACCOUNT.getByName(name);
     await runInDurableObject(observer, async (_account, { storage }) => {
@@ -45,7 +48,7 @@ describe("observer checks with connected credentials", () => {
     expect(await hooks.checkConnectedObserver(name, props, observer.id.toString(), [ACCOUNT_SUBRESOURCE]))
       .toEqual({ allowedObserverIds: allowed ? ["observer"] : [], admitted: allowed });
     expect(paths).toEqual(allowed ? ["queries", "keys", "queries", "keys"]
-      : scopes.length ? ["queries", "queries"] : []);
+      : queries === 403 ? ["queries", "queries"] : []);
   });
 });
 

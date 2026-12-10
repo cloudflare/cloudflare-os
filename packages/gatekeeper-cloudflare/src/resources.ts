@@ -106,7 +106,9 @@ export function observabilityScopesForResources(resourceUrlPatterns?: string[]):
 }
 
 export function grantedObservabilityResourcePatterns(scopes: string[]): string[] {
-  if (scopes.includes(WORKERS_METADATA_READ_SCOPE)) return [...RESOURCE_PATTERNS];
+  if (!scopes.includes(OBSERVABILITY_SCOPE)) return [];
   // Legacy grants still cover account observability; Worker bindings need fresh consent.
-  return scopes.includes(OBSERVABILITY_SCOPE) ? [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern] : [];
+  return scopes.includes(WORKERS_METADATA_READ_SCOPE)
+    ? [...RESOURCE_PATTERNS]
+    : [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern];
 }

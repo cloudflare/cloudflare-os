@@ -81,12 +81,22 @@ describe("UserAccount.checkTelemetryAccess", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: START });
     const asked = cloudflare((_token, _accountId, endpoint) => endpoint === "queries" ? queries : keys);
     await inAccount(async (account, { storage }) => {
-      storage.kv.put("grantedScopes", [...BILLING_SCOPES, "workers-scripts.metadata_read"]);
+      storage.kv.put("grantedScopes", [...TELEMETRY_SCOPES, "workers-scripts.metadata_read"]);
       expect(await account.checkTelemetryAccess([ACCOUNT_ID])).toEqual([allowed]);
     });
     expect(asked).toEqual(queries !== 200
       ? [`access-1 ${ACCOUNT_ID} queries`]
       : [`access-1 ${ACCOUNT_ID} queries`, `access-1 ${ACCOUNT_ID} keys`]);
+  });
+
+  it("denies a metadata-only grant without probing Cloudflare", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START });
+    const asked = cloudflare(() => 200);
+    await inAccount(async (account, { storage }) => {
+      storage.kv.put("grantedScopes", [...BILLING_SCOPES, "workers-scripts.metadata_read"]);
+      expect(await account.checkTelemetryAccess([ACCOUNT_ID])).toEqual([false]);
+    });
+    expect(asked).toEqual([]);
   });
 
   it.each([

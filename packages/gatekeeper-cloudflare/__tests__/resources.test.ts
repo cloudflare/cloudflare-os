@@ -104,11 +104,8 @@ describe("Cloudflare observability OAuth scopes", () => {
       .toThrow("Unsupported Cloudflare resource type");
   });
 
-  it.each([
-    { scopes: ["workers-scripts.metadata_read"] },
-    { scopes: ["workers-observability.read", "workers-scripts.metadata_read"] },
-  ])("grants both resource types with $scopes", ({ scopes }) => {
-    expect(grantedObservabilityResourcePatterns(scopes))
+  it("grants both resource types with both scopes", () => {
+    expect(grantedObservabilityResourcePatterns(["workers-observability.read", "workers-scripts.metadata_read"]))
       .toEqual([
         ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern,
         WORKER_OBSERVABILITY_RESOURCE.urlPattern,
@@ -123,5 +120,6 @@ describe("Cloudflare observability OAuth scopes", () => {
   it("grants neither resource type without an observability scope", () => {
     expect(grantedObservabilityResourcePatterns([])).toEqual([]);
     expect(grantedObservabilityResourcePatterns(BILLING_SCOPES)).toEqual([]);
+    expect(grantedObservabilityResourcePatterns(["workers-scripts.metadata_read"])).toEqual([]);
   });
 });
