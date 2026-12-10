@@ -5,7 +5,7 @@ import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
 import { useUnsentWork } from '@/hooks/unsentWork'
-import { readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
+import { forgetKeptDraftIf, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { ComposerAddMenu, type ComposerAddActions } from './ComposerAddMenu'
@@ -535,7 +535,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
       if (left) field.replaceDocument(left, { history: 'reset', selection: 'end' })
     })
     // A composer that went while its message was on its way is not there to say the draft has gone.
-    if (!editor.current) keep([])
+    // Only what was sent: a draft written under the same key since, as in another tab, is not this one's to forget.
+    if (!editor.current && draftKey !== undefined) forgetKeptDraftIf(draftKey, keptDraftOf(sent))
     links?.onSent()
     clearAttachments()
   }

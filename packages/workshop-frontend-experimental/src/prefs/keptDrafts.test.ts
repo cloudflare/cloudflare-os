@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chatDraftKey, forgetKeptDrafts, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
+import { chatDraftKey, forgetKeptDraftIf, forgetKeptDrafts, MAX_KEPT_DRAFT_LENGTH, MAX_KEPT_DRAFTS, newChatDraftKey, readKeptDraft, writeKeptDraft } from './keptDrafts'
 
 let store: Map<string, string>
 
@@ -66,6 +66,16 @@ describe('kept drafts', () => {
     for (let index = 0; index < MAX_KEPT_DRAFTS - 1; index++) writeKeptDraft(`grace/chat/w/${index}`, ['kept'], index + 1)
     expect(store.has('workshop-app:draft:ada/new')).toBe(false)
     expect(store.size).toBe(MAX_KEPT_DRAFTS)
+  })
+
+  it('forgets a draft only while it is still the one that was kept', () => {
+    writeKeptDraft('ada/new', ['the first message'])
+    // Another tab has written a newer one under the same key since.
+    writeKeptDraft('ada/new', ['a second thought'])
+    forgetKeptDraftIf('ada/new', ['the first message'])
+    expect(readKeptDraft('ada/new')).toEqual(['a second thought'])
+    forgetKeptDraftIf('ada/new', ['a second thought'])
+    expect(readKeptDraft('ada/new')).toBeUndefined()
   })
 
   it('forgets every draft, and nothing else that is kept', () => {

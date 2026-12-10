@@ -63,5 +63,14 @@ export const writeKeptDraft = (key: string, draft: unknown, now = Date.now()) =>
   for (const { storageKey } of oldestFirst.slice(0, keys.length - MAX_KEPT_DRAFTS)) remove(storageKey)
 }
 
+/**
+ * Forgets the draft kept under `key` if it is still `draft`, as it was given to `writeKeptDraft`:
+ * for whoever kept it and is no longer there to write over it, as a composer that went while its
+ * message was on its way is not. One written under the key since, as from another tab, stays.
+ */
+export const forgetKeptDraftIf = (key: string, draft: unknown) => {
+  if (JSON.stringify(readKeptDraft(key)) === JSON.stringify(draft)) remove(PREFIX + key)
+}
+
 /** Forgets every draft kept on this device, whoever wrote it. */
 export const forgetKeptDrafts = () => storageKeys().forEach(remove)

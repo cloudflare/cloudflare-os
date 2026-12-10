@@ -438,6 +438,9 @@ of what was there. Each is under a key of its own in `localStorage`, twenty at m
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
 same prefix). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+A composer that went while its message was on its way forgets the draft once the message has gone
+only if it is still the one that was sent (`forgetKeptDraftIf`): one written under the same key
+since, as in another tab, stays.
 
 A draft's files go up as they are added to it, not as its message is sent, as a file can be
 100 MB (`chat/DraftUploads.ts`, plain and tested, held for the draft's page by `useDraftUploads`
