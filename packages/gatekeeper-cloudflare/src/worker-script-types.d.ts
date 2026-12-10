@@ -78,9 +78,13 @@ export interface WorkerScriptContent {
 export interface WorkerSubdomainStatus {
   /** Whether the Worker is reachable on the account's `workers.dev` subdomain. */
   enabled: boolean;
-  /** Whether per-version preview URLs are enabled on `workers.dev`. */
-  previewsEnabled: boolean;
-  /** Public `workers.dev` URL for this Worker when the account owns a `workers.dev` subdomain. */
+  /**
+   * Whether per-version preview URLs are enabled on `workers.dev`.
+   * Follows `enabled` when Cloudflare omits `previews_enabled`, or `null` when
+   * the API cannot establish subdomain state (e.g. a 0-version Worker whose
+   * subdomain endpoint returns 404 and has no established Worker subdomain state).
+   */
+  previewsEnabled: boolean | null;
   url?: string;
   /** Host suffix for version preview URLs (`https://<prefix>-<previewUrlSuffix>`) when available. */
   previewUrlSuffix?: string;
@@ -136,8 +140,8 @@ export interface WorkerVersionSummary {
 export interface WorkerVersionDetail extends WorkerVersionSummary {
   /** Hashed script content ETag, when reported. */
   etag?: string;
-  /** Exported default handler names (for example, `["fetch"]`). */
-  handlers: string[];
+  /** Exported default handler names (for example, `["fetch"]`), when reported by Cloudflare. */
+  handlers?: string[];
   /** Compatibility date recorded on this version, when set. */
   compatibilityDate?: string;
   /** Compatibility flags recorded on this version. */
@@ -154,7 +158,7 @@ export interface WorkerVersionDetail extends WorkerVersionSummary {
 export interface WorkerDeploymentVersionSplit {
   /** Worker version UUID. */
   versionId: string;
-  /** Percentage of production traffic routed to this version (`> 0` and `<= 100`, e.g. `0.01`-`100`). */
+  /** Percentage of production traffic routed to this version (`>= 0` and `<= 100`, e.g. `0` for smoke-test entries or `0.01 - 100`). */
   percentage: number;
 }
 
@@ -405,19 +409,25 @@ export interface CloudflareWorkerScriptSession {
   rollbackDeployment(input: RollbackWorkerInput): Promise<WorkerRollbackResult>;
   /**
    * Adds or updates a secret binding on the bound Worker script.
-   * The secret value is never logged, persisted, or echoed back in responses.
-   *
-   * Cloudflare requires the current deployment to be at 100% on a single version;
-   * this call will fail while a staged/gradual deployment split is active (finalize
-   * or roll back the split first).
+   * The secret value is never logged, echoed in responses, or stored in the
+   * action log; while pending execution it is held temporarily in Durable
+   * Object storage outside the log and deleted once applied, cancelled, or
+   * terminally failed.
+   * Cloudflare requires a single 100% deployment of the latest version (error
+   * code 10215); this call will fail while no deployment exists, while a
+   * staged/gradual deployment split is active, or while an undeployed newer
+   * Worker version exists.
    */
   putSecret(input: PutWorkerSecretInput): Promise<WorkerSecretChangeResult>;
+
   /**
-   * Deletes a secret binding from the bound Worker script (irreversible).
-   *
-   * Cloudflare requires the current deployment to be at 100% on a single version;
-   * this call will fail while a staged/gradual deployment split is active (finalize
-   * or roll back the split first).
+   * Deletes a secret binding from the bound Worker script.
+   * Cloudflare requires a single 100% deployment of the latest version (error
+   * code 10215); this call will fail while no deployment exists, while a
+   * staged/gradual deployment split is active, or while an undeployed newer
+   * Worker version exists.
    */
   deleteSecret(name: string): Promise<WorkerSecretChangeResult>;
+  /** Permanently deletes the bound Worker script (irreversible). */
+  deleteScript(): Promise<DeleteWorkerScriptResult>;
 }

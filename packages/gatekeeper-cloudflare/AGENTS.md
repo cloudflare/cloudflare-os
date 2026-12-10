@@ -1,64 +1,44 @@
-# Cloudflare gatekeeper
+# Cloudflare Gatekeeper
 
-Cloudflare OAuth, serving three unrelated purposes from one connected account — sign-in
-(`AUTH_GATEKEEPERS`), AI Gateway billing, and **Workers Observability** read-only telemetry
-resources. Two resource granularities (whole account, or one Worker) both map to the single
-indivisible `workers-observability.read` scope, so the capability boundary is the *binding*, not the
-grant.
+ Authenticates users via **Cloudflare Dashboard OAuth** (`src/oauth.ts`, single `UserAccount` Durable Object, `PreviewOAuth` relay support via `OAUTH_ALLOW_PREVIEW_REDIRECTS` / `OAUTH_REDIRECT_URI`, and pinned Cloudflare user identity via `GET /user` on connect and reconnect) with incremental scope elevation (`ensureResources`):
+ - Sign-in (`AUTH_GATEKEEPERS`) and AI Gateway BYOK billing (`offline_access`, `aig.read`, `aig.run`, `user-details.read`, `account-settings.read`).
+- **Workers Observability** (`CloudflareObservabilityGatekeeper`, 2 resources: `account-observability`, `worker-observability`): requests `workers-observability.read` and `workers-scripts.metadata_read` (which carries `com.cloudflare.edge.worker.script.analytics.read` for per-Worker IAM without script source access; legacy `workers-observability.read`-only grants still cover account observability while Worker bindings prompt via `ensureResources`, and `reconnect()` upgrades legacy grants without widening billing-only connections; overlay models resource-scoped `oauthAnyOf` and error code `10104`).
+- **Workers Deploy & Creation** (`CloudflareWorkerScriptGatekeeper`, `src/gatekeepers/worker-script-gatekeeper.ts`, creatable resource `worker-script`): Existing Worker operations use `workers-scripts.metadata_read` + `workers-scripts.edit` ("Workers Editor"); creating (`createWorker`, which sets `observability: { enabled: true }` by default) or deleting a Worker requires `workers-scripts.admin` ("Workers Admin"), requested incrementally via the private `WORKER_ADMIN_GRANT` (`ensureResources` in both creation and existing-Worker configurators) so regular Worker connections stay least-privilege.
 
-- Layering: `observability-api.ts` is the only place that talks HTTP; `observability-parse.ts`
-  validates every response (no blind casts); `observability-session.ts` is the agent-facing session,
-  where every read funnels through one `#observe` so no path returns data unaudited;
-  `observability-discovery.ts` derives field names/values from a sampled events query.
-- Scopes fail closed to `BILLING_SCOPES`, and an omitted `resourceUrlPatterns` ("all resource types")
-  is distinct from `[]` ("none"): a billing-only connection must not silently acquire telemetry
-  access, and recording a wider grant than was made would make `ensureResources` short-circuit into a
-  binding that 403s with no way to re-prompt.
-- Three provider behaviours return wrong-but-plausible data with no error, so none is trusted (all
-  verified against a live account):
-  - `telemetry/keys`/`values` **ignore** the `filters` they accept, so a constrained discovery call is
-    answered from a filtered `telemetry/query` sample or it would disclose the whole account;
-  - an unknown filter key matches nothing, which bites because a log's own fields are returned nested
-    under `source` but indexed under their *bare* name (`{event: "x"}` → `source.event`, queried as
-    `event`, hence `observabilityFieldKey` accepting the `source.` alias wherever a caller names a
-    field);
+## Build-Time OpenAPI & Metadata Pipelines (`@cloudflare/forge@0.4.0`)
+
+- **Type-only OpenAPI HTTP client (`@gadgets/gatekeeper-kit/http`)**:
+  - `openapi-operations.jsonl` lists the 21 allowlisted JSON REST operations (identity/account verification, Workers Observability telemetry, Workers Deploy settings/versions/deployments/secrets/subdomain/creation/deletion/0-version upload). `pnpm --filter @gadgets/cloudflare-gatekeeper run generate:openapi -- <path-to-cloudflare-openapi.json>` generates `src/openapi/index.d.ts` after applying `overlays/openapi.overlay.json`.
+  - `src/cloudflare-client.ts` wraps `createOpenAPIClient<Api>` with per-resource `scopeTo`, a default `mode: "read"` runtime guard (blocking accidental `POST`/`PUT`/`PATCH`/`DELETE` unless `mode: "write"` is explicitly opted into), `suppressNotFoundWarn` for expected 0-version probes, a 30s upstream timeout (`AbortSignal.any` + `AbortSignal.timeout`) + `redirect: "manual"`, `readTextCapped`, envelope unwrapping (preserving `{ result, result_info }` for `RESULT_WRAPPED_ROUTE_PATTERNS`, compile-time drift-checked in `__tests__/cloudflare-client.test.ts`), and structured error classification without leaking raw upstream text.
+  - `cfApiFetch` (`src/platform-api.ts`) is kept strictly for multipart `POST /accounts/{account_id}/workers/scripts/{script_name}/versions` (`FormData`) and `cfApiFetchRawBytes` is kept strictly for `GET /accounts/{account_id}/workers/scripts/{script_name}` (multipart/JS script download).
+- **Runtime safety catalog, lifecycle engine & Forge-compiled configurator UIs (`overlays/cf-gatekeeper.policy.json`)**:
+  - Declarative source of truth for the 3 capability slices, 22 operations, 11 compiled action policies (`worker.version.upload`, `worker.version.upload_config`, `worker.resource.version.create`, `worker.deployment.deploy`, `worker.deployment.rollback`, `worker.subdomain.update`, `worker.secret.put`, `worker.secret.delete`, `worker.script.create`, `worker.script.delete`, `worker.resource.delete`; the Observability slices are read-only and compile none), dynamic escalation hooks (`worker-version-upload`), write-only redaction hints, declarative resource lifecycle specs, and all 4 configurator UIs.
+  - `pnpm --filter @gadgets/cloudflare-gatekeeper run compile:metadata -- <path-to-cloudflare-openapi.json>` validates lifecycle/configurator specs at compile time via `scripts/forge-compiler.ts` and `scripts/configurator-compiler.ts`, emitting `src/metadata/generated/cf-catalog.ts` plus all 4 self-contained ASCII-only `src/configurator/*.tsx` pickers.
+  - `src/metadata/` (`overlay-policy.ts`, `upstream-errors.ts`, `remediation.ts`, `evaluators.ts`), `src/resource-lifecycle.ts`, `src/confinement.ts`, `src/transport-policy.ts`, `src/state-diff-core.ts`, and `src/state-diff.ts` hold the `x-gatekeeper` overlay policy catalog, resource lifecycle helpers, defense-in-depth resource scoping, multipart/secret/outcome transport helpers, Cloudflare Worker snapshot/diff rules, and numeric error codes.
+- **Actions & observer verification (`src/worker-script-actions.ts`, `src/gatekeepers/worker-script-gatekeeper.ts`)**:
+  - Built on `@gadgets/gatekeeper-kit/actions` (`ActionJournal`, `defineActions`), `ActionFileStore` (staged upload blobs with deterministic release), `SerialTaskQueue`, and `@gadgets/gatekeeper-kit/simulation` (`createSimulationView` + `replaySimulation`).
+  - `AuthorityFence` pins approvals to the connected Cloudflare user identity; in-Worker mutations (`uploadVersion`, `uploadVersionConfig`, `deployVersion`, `rollbackDeployment`, `setSubdomain`, `putSecret`, `deleteSecret`) use `continue-with-simulation` (while `createWorker` and `deleteScript` use `await-decision`) and all session read APIs (`getScriptContent`, `getSettings`, `getSubdomain`, `listVersions`, `getVersion`, `listDeployments`, `listSecrets`) fold pending simulation patches so single-turn Code Mode scripts can stage, inspect, and chain `uploadVersion` (`prov:ver:*`) -> `deployVersion` -> `setSubdomain` in one turn.
+  - `uploadVersion` auto-carries all OpenAPI-intersected writable version settings (`stateMapping.fullReplace` compiled by `scripts/forge-compiler.ts` into `cf-catalog.ts`, zero hand-maintained field lists), diffs `settings` overrides and non-round-trippable live fields via `src/state-diff-core.ts` (`extractLiveFullReplaceSettings` / `projectAndDiffFullReplaceSettings`), accepts explicit non-secret `WorkerBindingInput[]` (22 variants; secret types rejected toward `putSecret`), falls back to `POST /accounts/{account_id}/workers/workers/{worker_id}/versions` (`content_base64`) for 0-version Workers, and `getScriptContent({ versionId })` inspects any historical or provisional staged version via `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`.
+  - 3-outcome mutation classifiers (`runCloudflareMutation` for `claimBeforeApply: true` POSTs; `runCloudflareIdempotentMutation` for `claimBeforeApply: false` PUT/DELETEs).
+  - `CloudflareVerifier.canAccessSubresources` delegates to `UserAccount.checkSubresourceAccess` (`$subresourceAccess` `KvTtlCache`: 15m allow / 15s deny, invalidated on reconnect/expiry); `probeCloudflareSubresourceAccess` returns `false` on 403/404 or dead refresh credentials and throws on live post-refresh 401 or 5xx/transport errors.
+- Ships a self-contained `.d.ts` (`src/worker-script-types.d.ts` symlinked as `src/worker-script-types.txt`, zero `any`/`unknown`/`never`, zero approval-workflow leakage, `capnweb-validate` clean) and Forge-compiled `@gadgets/configurator-ui` pickers (`src/configurator/*.tsx`, generated HTML in `src/generated/`).
+## Workers Observability (Preserved Existing Surface)
+
+Both Workers Observability resource granularities (whole account, or one Worker) request `workers-observability.read` and `workers-scripts.metadata_read` (`com.cloudflare.edge.worker.script.analytics.read` for per-Worker IAM without script source access). The `UserAccount` DO's `getGatekeeperClassFor` and `CloudflareObservabilityGatekeeper` enforce the narrower boundary. `observability-parse.ts` parses responses; `observability-discovery.ts` derives field names/values from a sampled events query; `observability-api.ts` is the agent-facing session. Every read funnels through one `#observe` so no path returns data unaudited.
+
+A billing-only connection must not silently acquire telemetry access, and recording a wider grant than was made would make `ensureResources` short-circuit into a binding that 403s with no way to re-prompt. Hence scopes fail closed to `BILLING_SCOPES`, an omitted `resourceUrlPatterns` ("all resource types") is distinct from `[]` ("none"), legacy `workers-observability.read`-only grants still cover account observability, and `ensureResources` prompts for fresh consent when a legacy user selects Worker observability.
+- Three provider behaviours return wrong-but-plausible data with no error, so none is trusted (all verified against a live account):
+  - `telemetry/keys`/`values` **ignore** the `filters` they accept, so a constrained discovery call is answered from a filtered `telemetry/query` sample or it would disclose the whole account;
+  - an unknown filter key matches nothing, which bites because a log's own fields are returned nested under `source` but indexed under their *bare* name (`{event: "x"}` -> `source.event`, queried as `event`, hence `observabilityFieldKey` accepting the `source.` alias wherever a caller names a field);
   - `/accounts` pages at 20 by default, so it must be walked to the end.
-- Worker-scoped bindings prepend an immutable `$metadata.service` filter *and* re-filter the
-  response, since a filter the provider silently ignored would leak another Worker's telemetry. A
-  dropped event proves the filter was not applied, so the provider's own `count` is then withheld
-  rather than reported (it would count the whole account) and the drop is logged at `error`;
-  `statistics` is kept, since it describes what the query cost rather than how much matched.
-  Pagination cursors come from the provider's raw events rather than the surviving ones, so a
-  fully-foreign page can't stall pagination and hide the caller's own older data.
-- Trace *summaries* are account-only (their shape describes the whole cross-service trace); a Worker
-  binding can still fetch its own events for a known trace id.
-- `calculate()` is the one read with no second line of defence — an aggregate can't be un-mixed — so
-  it rests solely on the injected filter; that is accepted and documented on the method, with the
-  group-by fix left as a follow-up.
-- A provider error message can quote a caller-supplied filter value back, so only its numeric `codes`
-  are logged — filter *values* stay out of the audit trail (`summarizeFilter`), and the message
-  travels to the caller who caused it.
-- Observers: every read, through either binding, reports one subresource, `account/<accountId>`.
-  `verifyObserverAccess` allows an observer only if their own connection's account-wide telemetry
-  probe succeeds there; any other ID fails the whole call. Nothing checks an individual Worker, so a
-  Worker binding's collaborators need the account's telemetry. The kernel asks on every read, so the
-  observer's `UserAccount` caches each answer (`checkTelemetryAccess`: allowed 15 minutes, denied 15
-  seconds), invalidated by every credential install in `#writeGrant` and bypassed when no usable
-  token or no `workers-observability.read` remains (scopes are read after the token, since a refresh
-  can narrow them); a check a reconnect overtakes throws, and failures are never cached.
-  `addObserver` keeps its earlier, uncached checks (`hasObservabilityAccess`) for reads made before
-  they reported a subresource.
+- Worker-scoped bindings prepend an immutable `$metadata.service` filter *and* re-filter the response, since a filter the provider silently ignored would leak another Worker's telemetry. A dropped event proves the filter was not applied, so the provider's own `count` is then withheld rather than reported (it would count the whole account) and the drop is logged at `error`; `statistics` is kept, since it describes what the query cost rather than how much matched. Pagination cursors come from the provider's raw events rather than the surviving ones, so a fully-foreign page can't stall pagination and hide the caller's own older data.
+- Trace *summaries* are account-only (their shape describes the whole cross-service trace); a Worker binding can still fetch its own events for a known trace id.
+- `calculate` is the one read with no second line of upstream event defense -- an aggregate can't be un-mixed -- so when `groupBys` includes a Worker service field (`$metadata.service` / `$workers.scriptName`), `CloudflareObservabilityApi.calculate()` runs `#scopeCalculations()` post-response group scoping to strip any foreign-Worker groups from `aggregates` and `series` and emit `logger.error` (`observability.scope_filter.ignored`).
+- A provider error message can quote a caller-supplied filter value back, so only its numeric `codes` are logged -- filter *values* stay out of the audit trail (`summarizeFilter`), and the message travels to the caller who caused it.
+- Observers: every read, through either binding, reports one subresource, `account/<accountId>`. Both `addObserver` (live, uncached via `CloudflareVerifier.hasObservabilityAccess`) and `verifyObserverAccess` (cached via `UserAccount.checkTelemetryAccess`: allowed 15m, denied 15s, keyed by canonical `account/<accountId>`) verify account-wide telemetry access via `GET /accounts/<accountId>/workers/observability/queries?perPage=5` (account-level permission gate, validating an array `result`) followed by `POST /accounts/<accountId>/workers/observability/telemetry/keys` with `limit: 1` (live telemetry probe). Any other subresource ID fails the whole call. Indeterminate errors (5xx, 429, transport, timeout) throw and are never cached; scopes are read after token refresh; a check overtaken by a reconnect throws. Worker-only collaborator sharing remains deferred until Cloudflare exposes a public, read-only per-Worker telemetry authorization endpoint.
 
 ## Tests and configurators
 
-- Tests are two vitest projects: `vitest.config.ts` (Node, pure logic) and `vitest.worker.config.ts`
-  (workerd, for `RpcTarget`/`RpcStub`/Durable Objects). The workerd suite reaches the gatekeeper
-  through a `TestHooks` Durable Object because a `DurableObjectClass` carrying `ctx.props` is only
-  reachable via `ctx.facets` — the way the overseer instantiates it.
-- `src/configurator/*.tsx` duplicate the resource-URL grammar from `resources.ts` and **must**:
-  `build-gatekeeper-configurator.ts` transpiles each per-file, stripping only
-  `@gadgets/configurator-ui` and type-only imports, so they cannot import runtime helpers.
-  `__tests__/configurator-url.test.ts` keeps the copies in step, and `configurator-fields.test.ts`
-  drives `render` against a mocked runtime — the runtime's `clearFields` only drops an
-  autocomplete's typed query, so a dependent field must *also* be nulled through `setValues` or the
-  stale value silently survives into the resource URL.
+- `packages/gatekeeper-cloudflare/src/configurator/*.tsx` are **Forge-compiled** from `overlays/cf-gatekeeper.policy.json` via `scripts/configurator-compiler.ts` (`compile:metadata`) because `gadgets-build-configurator` transpiles each picker per-file and strips only `@gadgets/configurator-ui` and type-only imports (no runtime helper imports allowed). Do not hand-edit generated `.tsx` files; edit the policy spec and rerun `compile:metadata`. `__tests__/configurator-url.test.ts` keeps all 4 compiled pickers in strict lockstep with `src/resource-lifecycle.ts` and `src/resources.ts`, and `__tests__/configurator-fields.test.ts` drives `render` against a mocked runtime -- including `clearFields` + `setValues` dependent-field clearing and incremental `WORKER_ADMIN_GRANT` flows.
+- `__tests__/workerd/production-platform.test.ts` (workerd) and `__tests__/action-table.test.ts` / `__tests__/cloudflare-client.test.ts` / `__tests__/confinement.test.ts` / `__tests__/forge-metadata.test.ts` / `__tests__/lifecycle.test.ts` / `__tests__/platform-api.test.ts` / `__tests__/state-diff.test.ts` / `__tests__/state-diff-core.test.ts` / `__tests__/transport-policy.test.ts` (Node) cover the action policy table, 3-outcome error classification, `ActionFileStore` lifecycle, typed OpenAPI client (including compile-time `RESULT_WRAPPED_ROUTE_PATTERNS` drift guard), defense-in-depth resource scoping, Forge compiler, `worker-version-upload` dynamic evaluator, policy escalation, declarative lifecycle & configurator compiler, Worker state diffing & snapshot folding, `blobTransport` / `writeOnlyRedaction` / `executionOutcome` transport policy helpers, upstream error classification, observer verification, and `CloudflareWorkerScriptGatekeeper`.
+- `__tests__/worker.ts` mocks Cloudflare's API at `globalThis.fetch` and drives `CloudflareObservabilityGatekeeper` and `CloudflareWorkerScriptGatekeeper` through real `DurableObject`s (`vitest.worker.config.ts`). The workerd suite reaches the gatekeeper through a `TestHooks` Durable Object because a `DurableObjectClass`'s `ctx.props` is only reachable via `ctx.facets` -- the way the overseer instantiates it.

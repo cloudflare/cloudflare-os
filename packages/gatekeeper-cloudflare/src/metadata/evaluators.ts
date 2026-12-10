@@ -50,7 +50,9 @@ const NON_RUNTIME_UPLOAD_CONTROL_KEYS = new Set<string>([
   "liveRuntimeKnown",
   "runtimeChangedKeys",
   "clearedRuntimeKeys",
+  "effectiveRuntimeSettings",
   "removedInheritedBindingCount",
+  "changedInheritedBindingCount",
   "previewsEnabledKnown",
   "previewsEnabled",
   "unmodeledDroppedKeys",
@@ -150,17 +152,34 @@ export const CLOUDFLARE_DYNAMIC_EVALUATORS: Readonly<Record<string, DynamicRiskE
         } else {
           reasons.push("may drop inherited Worker bindings (keepBindings: false)");
         }
+      } else if (Array.isArray(payload.bindings) && payload.bindings.length > 0) {
+        touchesBindings = true;
+        reasons.push(`declares ${payload.bindings.length} explicit binding change(s)`);
       } else if (payload.keepBindings !== true) {
         touchesBindings = true;
-        reasons.push("omits verified keepBindings: true");
-      }
-      if (Array.isArray(payload.bindings)) {
-        if (payload.bindings.length > 0) {
+        reasons.push(
+          Array.isArray(payload.bindings)
+            ? "declares explicit empty bindings array without keepBindings: true"
+            : "omits verified keepBindings: true",
+        );
+      } else if (liveRuntimeKnown) {
+        if (
+          typeof payload.removedInheritedBindingCount === "number" &&
+          payload.removedInheritedBindingCount > 0
+        ) {
           touchesBindings = true;
-          reasons.push(`declares ${payload.bindings.length} explicit binding change(s)`);
-        } else if (payload.keepBindings !== true && payload.keepBindings !== false) {
+          reasons.push(
+            `inherits removal of ${payload.removedInheritedBindingCount} live Worker binding(s)`,
+          );
+        }
+        if (
+          typeof payload.changedInheritedBindingCount === "number" &&
+          payload.changedInheritedBindingCount > 0
+        ) {
           touchesBindings = true;
-          reasons.push("declares explicit empty bindings array without keepBindings: true");
+          reasons.push(
+            `inherits ${payload.changedInheritedBindingCount} live Worker binding change(s)`,
+          );
         }
       }
       if (payload.env !== undefined) {
@@ -289,10 +308,6 @@ export const CLOUDFLARE_DYNAMIC_EVALUATORS: Readonly<Record<string, DynamicRiskE
         unrecognizedChangedCount += 1;
       }
     };
-      for (const key of Object.keys(payload).toSorted()) {
-        if (NON_RUNTIME_UPLOAD_CONTROL_KEYS.has(key)) continue;
-        recordRuntimeSetting(key, payload[key]);
-      }
       if (
         typeof payload.settings === "object" &&
         payload.settings !== null &&
@@ -303,26 +318,91 @@ export const CLOUDFLARE_DYNAMIC_EVALUATORS: Readonly<Record<string, DynamicRiskE
           recordRuntimeSetting(key, settingsRecord[key]);
         }
       }
-    if (unrecognizedChangedCount > 0) {
-      reasons.push(`changes ${unrecognizedChangedCount} unrecognized runtime setting(s)`);
-    }
-    if (unrecognizedClearedCount > 0) {
-      reasons.push(`clears ${unrecognizedClearedCount} unrecognized runtime setting(s)`);
-    }
-    if (Array.isArray(payload.unmodeledDroppedKeys) && payload.unmodeledDroppedKeys.length > 0) {
-      const dropped = payload.unmodeledDroppedKeys.filter(
-        (k): k is string => typeof k === "string" && k.length > 0,
-      );
-      if (dropped.length > 0) {
-        const knownDropped = dropped.filter((k) => KNOWN_RUNTIME_SETTING_KEYS.has(k));
-        const unknownDroppedCount = dropped.length - knownDropped.length;
-        const parts: string[] = [...knownDropped];
-        if (unknownDroppedCount > 0) {
-          parts.push(`${unknownDroppedCount} unrecognized setting(s)`);
-        }
-        reasons.push(`drops non-round-trippable live setting(s) (${parts.join(", ")})`);
+      for (const key of Object.keys(payload).toSorted()) {
+        if (NON_RUNTIME_UPLOAD_CONTROL_KEYS.has(key)) continue;
+        recordRuntimeSetting(key, payload[key]);
       }
-    }
+      if (liveRuntimeKnown && (runtimeChangedSet || clearedRuntimeSet)) {
+        const effectiveSettings =
+          typeof payload.effectiveRuntimeSettings === "object" &&
+          payload.effectiveRuntimeSettings !== null &&
+          !Array.isArray(payload.effectiveRuntimeSettings)
+            ? (payload.effectiveRuntimeSettings as Record<string, unknown>)
+            : undefined;
+        const remainingRuntimeKeys = new Set<string>([
+          ...(runtimeChangedSet ?? []),
+          ...(clearedRuntimeSet ?? []),
+        ]);
+        for (const key of [...remainingRuntimeKeys].toSorted()) {
+          if (evaluatedSettingsKeys.has(key)) continue;
+          const val = effectiveSettings?.[key];
+          const cleared = isRuntimeKeyCleared(key, val === null || val === undefined);
+          evaluatedSettingsKeys.add(key);
+          if (key === "compatibility_date") {
+            reasons.push(
+              cleared
+                ? "clears compatibility_date"
+                : typeof val === "string" && COMPATIBILITY_DATE_FORMAT.test(val.trim())
+                  ? `inherits compatibility_date (${val.trim()})`
+                  : "inherits compatibility_date change",
+            );
+          } else if (key === "compatibility_flags") {
+            reasons.push(
+              cleared
+                ? "clears compatibility_flags"
+                : Array.isArray(val) && val.length > 0
+                  ? `inherits compatibility_flags (${val.length} flag(s))`
+                  : "inherits compatibility_flags change",
+            );
+          } else if (key === "usage_model") {
+            changesUsageModel = true;
+            reasons.push(
+              cleared
+                ? "clears usage_model"
+                : typeof val === "string" && KNOWN_USAGE_MODELS.has(val.trim())
+                  ? `inherits usage_model (${val.trim()})`
+                  : "inherits usage_model change",
+            );
+          } else {
+            if (
+              key === "cache_options" &&
+              typeof val === "object" &&
+              val !== null &&
+              !Array.isArray(val) &&
+              (val as Record<string, unknown>).enabled === true
+            ) {
+              provisionsCacheZone = true;
+            }
+            if (KNOWN_RUNTIME_SETTING_KEYS.has(key)) {
+              reasons.push(cleared ? `clears ${key}` : `inherits ${key} change`);
+            } else if (cleared) {
+              unrecognizedClearedCount += 1;
+            } else {
+              unrecognizedChangedCount += 1;
+            }
+          }
+        }
+      }
+      if (unrecognizedChangedCount > 0) {
+        reasons.push(`changes ${unrecognizedChangedCount} unrecognized runtime setting(s)`);
+      }
+      if (unrecognizedClearedCount > 0) {
+        reasons.push(`clears ${unrecognizedClearedCount} unrecognized runtime setting(s)`);
+      }
+      if (Array.isArray(payload.unmodeledDroppedKeys) && payload.unmodeledDroppedKeys.length > 0) {
+        const dropped = payload.unmodeledDroppedKeys.filter(
+          (k): k is string => typeof k === "string" && k.length > 0,
+        );
+        if (dropped.length > 0) {
+          const knownDropped = dropped.filter((k) => KNOWN_RUNTIME_SETTING_KEYS.has(k));
+          const unknownDroppedCount = dropped.length - knownDropped.length;
+          const parts: string[] = [...knownDropped];
+          if (unknownDroppedCount > 0) {
+            parts.push(`${unknownDroppedCount} unrecognized setting(s)`);
+          }
+          reasons.push(`drops non-round-trippable live setting(s) (${parts.join(", ")})`);
+        }
+      }
 
     if (reasons.length === 0) {
       return {};

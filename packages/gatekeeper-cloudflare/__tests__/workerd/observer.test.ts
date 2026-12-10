@@ -252,8 +252,8 @@ describe("observer checks with connected credentials", () => {
     });
   });
 
-  it("rejects WORKER_ADMIN_GRANT in ensureResources when only Observability resources are supported", async () => {
-    const account = env.USER_ACCOUNT.getByName("reject-worker-admin-grant");
+  it("rejects unknown resource types in ensureResources", async () => {
+    const account = env.USER_ACCOUNT.getByName("reject-unknown-resource-grant");
     await runInDurableObject(account, async (_account, { storage }) => {
       storage.kv.put("refreshToken", "refresh-obs");
       storage.kv.put("grantedScopes", [
@@ -262,20 +262,27 @@ describe("observer checks with connected credentials", () => {
         "workers-scripts.metadata_read",
       ]);
     });
-    const message = await hooks.ensureResourcesError(account.id.toString(), [WORKER_ADMIN_GRANT]);
+    const message = await hooks.ensureResourcesError(account.id.toString(), [
+      "unsupported-cloudflare-resource",
+    ]);
     expect(message).toMatch(/Unknown resource type/);
   });
 
-  it("rejects unsupported legacy resourceUrlPatterns in connectAccount while allowing supported observability patterns", async () => {
-    const scriptErr = await hooks.connectAccountError("reject-legacy-script", {
-      resourceUrlPatterns: [WORKER_SCRIPT_RESOURCE.urlPattern],
+  it("rejects unsupported/private resourceUrlPatterns in connectAccount while allowing supported Cloudflare patterns", async () => {
+    const unknownErr = await hooks.connectAccountError("reject-unknown-resource", {
+      resourceUrlPatterns: ["unsupported-cloudflare-resource"],
     });
-    expect(scriptErr).toMatch(/Unknown resource type/);
+    expect(unknownErr).toMatch(/Unknown resource type/);
 
-    const adminErr = await hooks.connectAccountError("reject-legacy-admin", {
+    const adminErr = await hooks.connectAccountError("reject-private-admin", {
       resourceUrlPatterns: [WORKER_ADMIN_GRANT],
     });
     expect(adminErr).toMatch(/Unknown resource type/);
+
+    const scriptErr = await hooks.connectAccountError("allow-worker-script", {
+      resourceUrlPatterns: [WORKER_SCRIPT_RESOURCE.urlPattern],
+    });
+    expect(scriptErr).toBeNull();
 
     const obsErr = await hooks.connectAccountError("allow-legacy-obs", {
       resourceUrlPatterns: [WORKER_OBSERVABILITY_RESOURCE.urlPattern],

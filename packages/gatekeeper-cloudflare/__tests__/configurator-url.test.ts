@@ -6,16 +6,22 @@
 // honest: it runs each configurator's real `resourceUrl` and requires the result to round-trip through
 // the server-side parser. A drift on either side -- a changed path segment, a lost `encodeURIComponent`
 // -- shows up here rather than as a resource the backend rejects after the user has filled the form.
-
 import { describe, expect, it } from "vitest";
 import accountConfigurator from "../src/configurator/cloudflare-account-configurator-ui.js";
 import workerConfigurator from "../src/configurator/cloudflare-worker-configurator-ui.js";
+import workerScriptConfigurator from "../src/configurator/cloudflare-worker-script-configurator-ui.js";
+import workerCreationConfigurator from "../src/configurator/cloudflare-worker-creation-configurator-ui.js";
 import {
+  WORKER_ADMIN_GRANT,
   accountObservabilityUrl,
+  isPrivateCloudflareGrant,
+  parseCloudflareResourceUrl,
   parseObservabilityResourceUrl,
+  parseWorkerCreationConfiguration,
+  workerAccountUrl,
   workerObservabilityUrl,
+  workerScriptUrl,
 } from "../src/resources.js";
-
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
 // The configurators never call `ui` from `resourceUrl`; it is present only to satisfy the context type.
@@ -65,5 +71,131 @@ describe("configurator resource URLs", () => {
     expect(workerConfigurator.isReady!({
       values: { accountId: ACCOUNT_ID, workerName: "api-worker" },
     })).toBe(true);
+  });
+});
+describe("worker-script configurator URL", () => {
+  it("round-trips the worker-script configurator URL through parseCloudflareResourceUrl", () => {
+    const url = workerScriptConfigurator.resourceUrl({
+      values: { accountId: ACCOUNT_ID, scriptName: "api-worker" },
+      ui: noUi,
+    });
+    expect(url).toBe(workerScriptUrl(ACCOUNT_ID, "api-worker"));
+    expect(parseCloudflareResourceUrl(url as string)).toEqual({
+      kind: "worker-script",
+      accountId: ACCOUNT_ID,
+      scriptName: "api-worker",
+    });
+  });
+
+  it("gates readiness until accountId and scriptName are chosen", () => {
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: null, scriptName: null } })).toBe(false);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: null } })).toBe(false);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge" } })).toBe(true);
+  });
+});
+
+describe("configurator initialValuesFromResourceUrl", () => {
+  const ctx = (resourceUrl: string, resourceUrlPattern = "") => ({
+    resourceUrl,
+    resourceUrlPattern,
+    ui: noUi,
+  });
+
+  it("prefills accountId from a valid account observability URL and ignores malformed inputs", () => {
+    const url = accountObservabilityUrl(ACCOUNT_ID.toUpperCase());
+    expect(accountConfigurator.initialValuesFromResourceUrl(ctx(url))).toEqual({
+      accountId: ACCOUNT_ID,
+    });
+    expect(
+      accountConfigurator.initialValuesFromResourceUrl(
+        ctx("https://evil.example/0123456789abcdef0123456789abcdef/workers-and-pages/observability"),
+      ),
+    ).toEqual({});
+    expect(accountConfigurator.initialValuesFromResourceUrl(ctx("not-a-url"))).toEqual({});
+    expect(accountConfigurator.initialValuesFromResourceUrl(ctx(workerScriptUrl(ACCOUNT_ID, "edge")))).toEqual({});
+  });
+
+  it("prefills accountId and decoded workerName from a valid worker observability URL", () => {
+    const workerName = "my worker/production?x=1";
+    const url = workerObservabilityUrl(ACCOUNT_ID.toUpperCase(), workerName);
+    expect(workerConfigurator.initialValuesFromResourceUrl(ctx(url))).toEqual({
+      accountId: ACCOUNT_ID,
+      workerName,
+    });
+    expect(workerConfigurator.initialValuesFromResourceUrl(ctx(accountObservabilityUrl(ACCOUNT_ID)))).toEqual({});
+    expect(
+      workerConfigurator.initialValuesFromResourceUrl(
+        ctx("https://dash.cloudflare.com/not-hex/workers/services/view/edge/production/observability"),
+      ),
+    ).toEqual({});
+  });
+
+  it("prefills accountId and decoded scriptName from a valid worker-script URL", () => {
+    const url = workerScriptUrl(ACCOUNT_ID.toUpperCase(), "billing-worker");
+    expect(workerScriptConfigurator.initialValuesFromResourceUrl(ctx(url))).toEqual({
+      accountId: ACCOUNT_ID,
+      scriptName: "billing-worker",
+    });
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(ctx(workerObservabilityUrl(ACCOUNT_ID, "billing-worker"))),
+    ).toEqual({});
+    expect(workerScriptConfigurator.initialValuesFromResourceUrl(ctx(workerObservabilityUrl(ACCOUNT_ID, "billing-worker")))).toEqual({});
+  });
+});
+
+describe("worker-creation configurator URL", () => {
+  const ctx = (resourceUrl: string) => ({ resourceUrl, resourceUrlPattern: "", ui: noUi });
+
+  it("round-trips through parseWorkerCreationConfiguration and matches workerAccountUrl", () => {
+    const url = workerCreationConfigurator.resourceUrl!({
+      values: { accountId: ACCOUNT_ID, adminAccess: "granted", grantError: null },
+      ui: noUi,
+    });
+    expect(url).toBe(workerAccountUrl(ACCOUNT_ID));
+    expect(parseWorkerCreationConfiguration(url as string)).toEqual({ accountId: ACCOUNT_ID });
+    expect(isPrivateCloudflareGrant(WORKER_ADMIN_GRANT)).toBe(true);
+  });
+
+  it("gates readiness until an accountId is selected and Workers Admin is granted", () => {
+    expect(
+      workerCreationConfigurator.isReady!({
+        values: { accountId: null, adminAccess: "granted", grantError: null },
+      }),
+    ).toBe(false);
+    expect(
+      workerCreationConfigurator.isReady!({
+        values: { accountId: ACCOUNT_ID, adminAccess: "checking", grantError: null },
+      }),
+    ).toBe(false);
+    expect(
+      workerCreationConfigurator.isReady!({
+        values: { accountId: ACCOUNT_ID, adminAccess: "missing", grantError: null },
+      }),
+    ).toBe(false);
+    expect(
+      workerCreationConfigurator.isReady!({
+        values: { accountId: ACCOUNT_ID, adminAccess: "granted", grantError: null },
+      }),
+    ).toBe(true);
+  });
+  it("prefills accountId from canonical creation, observability, and Worker URLs and rejects foreign hosts", () => {
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(workerAccountUrl(ACCOUNT_ID.toUpperCase()))),
+    ).toEqual({ accountId: ACCOUNT_ID });
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(`https://dash.cloudflare.com/${ACCOUNT_ID}`)),
+    ).toEqual({ accountId: ACCOUNT_ID });
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(accountObservabilityUrl(ACCOUNT_ID))),
+    ).toEqual({ accountId: ACCOUNT_ID });
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(workerScriptUrl(ACCOUNT_ID, "edge-api"))),
+    ).toEqual({ accountId: ACCOUNT_ID });
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(`https://evil.example/${ACCOUNT_ID}/workers-and-pages`)),
+    ).toEqual({});
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx("not-a-url")),
+    ).toEqual({});
   });
 });

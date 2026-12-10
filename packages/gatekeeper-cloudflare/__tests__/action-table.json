@@ -1,0 +1,11 @@
+[
+  {"name":"deleteScript","tag":"worker.script.delete","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"deleteSecret","tag":"worker.secret.delete","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"deployVersion","tag":"worker.deployment.deploy","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"putSecret","tag":"worker.secret.put","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"rollbackDeployment","tag":"worker.deployment.rollback","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"setSubdomain","tag":"worker.subdomain.update","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"uploadVersion","tag":"worker.version.upload","autoApprovable":true,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"uploadVersionAwaitDecision","tag":"worker.version.upload_config","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"uploadVersionConfig","tag":"worker.version.upload_config","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"}
+]

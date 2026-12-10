@@ -15,7 +15,7 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "2845f67a97d08e84dbc91f3180507df43eae7d7bbfb221beaddc6f5f90e6633f",
+  "overlaySha256": "f1551065f974889a116bd7df02eec2ec8b8a6ab4a719ef51de374330c93521ed",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -352,7 +352,7 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
           "summary": "Cloudflare rejected the Worker deployment request because one or more target version IDs or deployment parameters are invalid (code 10210).",
           "steps": [
             "Call listVersions to verify every target versionId exists for this Worker script and is deployable.",
-            "Confirm version split percentages are each greater than 0 and sum to 100, then retry deployVersion or rollbackDeployment."
+            "Confirm version split percentages are each between 0 and 100 (inclusive) and sum to 100, then retry deployVersion or rollbackDeployment."
           ],
           "dashboardPath": "/{account_id}/workers-and-pages"
         },
