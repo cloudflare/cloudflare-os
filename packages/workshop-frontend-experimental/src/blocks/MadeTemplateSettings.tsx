@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, ConfirmMenu, SettingRow, SettingsGroup } from '@gadgets/ui'
-import { releaseWords, type MadeTemplate } from './CreateTemplateDialog'
+import { releaseWords, UNFINISHED_WORDS, type MadeTemplate } from './CreateTemplateDialog'
 import { EditTemplateDialog } from './EditTemplateDialog'
 
 export type MadeTemplateSettingsProps = {
@@ -15,6 +15,8 @@ export type MadeTemplateSettingsProps = {
   onEdit: (fields: { title: string; description: string }) => Promise<void>
   /** Releases what its gadget has changed since, `template.changes`. Only offered where there is any. */
   onRelease: () => void
+  /** Sends its last change again, where that stopped part-way (`template.unfinished`). Left out, it is not said. */
+  onRetry?: () => void
   onDelete: () => void
 }
 
@@ -23,9 +25,10 @@ export type MadeTemplateSettingsProps = {
  * editing its title and what it is for, releasing an update (its code as the next version, or
  * only what it is connected to where only that changed), which says it is up to date where there
  * is nothing to release, and deleting it, which asks first; and across from its title, the way to
- * its page.
+ * its page. One whose last change stopped part-way has a row before the rest that says so, with
+ * the way to send it again.
  */
-export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, onEdit, onRelease, onDelete }: MadeTemplateSettingsProps) => {
+export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, onEdit, onRelease, onRetry, onDelete }: MadeTemplateSettingsProps) => {
   const [editing, setEditing] = useState(false)
   const changes = template.changes
   return (
@@ -35,6 +38,14 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
         description={`${template.title || 'Untitled template'} · Version ${template.version}`}
         action={onOpen && <Button onClick={onOpen}>View template</Button>}
       >
+        {template.unfinished && onRetry && (
+          <SettingRow
+            title={UNFINISHED_WORDS.status}
+            description="It may not show everywhere it is listed yet, or show there as it was. Trying again sends the same change, not what the app has changed since."
+          >
+            <Button variant="primary" disabled={busy} onClick={onRetry}>{UNFINISHED_WORDS.action}</Button>
+          </SettingRow>
+        )}
         <SettingRow title="Edit details" description="Change its title and what it is for. Its code stays as it is.">
           <Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button>
         </SettingRow>

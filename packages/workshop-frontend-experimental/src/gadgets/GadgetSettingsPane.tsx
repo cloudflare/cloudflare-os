@@ -77,7 +77,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
     made.refresh()
     if (id === blueprintId) refreshBlueprint()
   }
-  const owner = useTemplateOwner(workspaceId, { onChange: templateChanged })
+  const owner = useTemplateOwner(workspaceId, { onChange: templateChanged, onFailed: made.refresh })
   const router = useRouter()
   // Only whoever builds in its workspace gets here, who may save it to their accounts too.
   const exports = useGadgetExports(gadget && { workspaceId, workpieceId, type: 'gadget', chatId }, title ?? '', { saves: true })
@@ -118,7 +118,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           refreshBlueprint()
           setUpdating(true)
         } } : undefined}
-        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: owner.edit, onRelease: owner.release, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
+        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: owner.edit, onRelease: owner.release, onRetry: owner.retry, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
         exports={exports.menu}
         status={exports.status}
         workspace={workspace && { id: workspaceId, title: workspace.title, label: workspaceLabel(workspace.title), look }}

@@ -16,6 +16,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const updated: [string, { updateCode?: boolean; title?: string; description?: string }][] = []
   const deleted: string[] = []
   const orphansDeleted: string[] = []
+  const retried: string[] = []
   const listeners: OwnBlueprintsSubscriber[] = []
   let reads = 0
   const api = {
@@ -54,10 +55,13 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       deleteBlueprint: async (id: string) => {
         deleted.push(id)
       },
+      retryBlueprintPublish: async (id: string) => {
+        retried.push(id)
+      },
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, created, updated, deleted, orphansDeleted, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, created, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -186,6 +190,18 @@ describe('TemplateStore creating', () => {
     store.connect(api, 'ada')
     await store.update('ws', 'tpl-1', { title: 'Tally', description: 'Counts things' })
     expect(updated).toEqual([['tpl-1', { title: 'Tally', description: 'Counts things' }]])
+    expect(reads()).toBe(2)
+    expect(disposed).toEqual(['workspace ws'])
+  })
+
+  it('sends a template’s last change again from its workspace, then reads the featured again', async () => {
+    const { api, retried, updated, disposed, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.retry('ws', 'tpl-1')
+    expect(retried).toEqual(['tpl-1'])
+    // Nothing new is released.
+    expect(updated).toEqual([])
     expect(reads()).toBe(2)
     expect(disposed).toEqual(['workspace ws'])
   })

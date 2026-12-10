@@ -133,6 +133,7 @@ const TEMPLATES: Record<string, { label: string; made: MadeTemplate[] | undefine
   connections: { label: 'Template with connection changes', made: [{ id: 'tpl-tip', title: 'Tip jar', description: 'Counts tips for the team lunch.', version: 3, changes: { bindings: true } }] },
   current: { label: 'Template up to date', made: [{ id: 'tpl-tip', title: 'Tip jar', description: 'Counts tips for the team lunch.', version: 3 }] },
   several: { label: 'Several templates', made: [{ id: 'tpl-tip', title: 'Tip jar', description: 'Counts tips for the team lunch.', version: 3, changes: { code: true } }, { id: 'tpl-lunch', title: 'Team lunch tracker', description: '', version: 1, changes: { bindings: true } }] },
+  unfinished: { label: 'Template stopped part-way', made: [{ id: 'tpl-tip', title: 'Tip jar', description: 'Counts tips for the team lunch.', version: 3, changes: { code: true }, unfinished: true }] },
   unread: { label: 'Templates not read', made: undefined },
 }
 
@@ -215,6 +216,7 @@ export const GadgetSettingsPreview = () => {
                   say(`edited ${id}: ${fields.title}`)
                 },
                 onRelease: (id) => say(`released an update to ${id}`),
+                onRetry: (id) => say(`sent the last change of ${id} again`),
                 onDelete: (id) => say(`deleted ${id}`),
               }}
               exports={{

@@ -224,6 +224,21 @@ export class TemplateStore {
   }
 
   /**
+   * Sends a template's last change again where it stopped part-way (`Overseer.retryBlueprintPublish()`,
+   * for one the workspace lists as `dirty`): what was being released then, not what its gadget
+   * has changed since. Then reads the featured and the saved again, as a release does.
+   */
+  retry = async (workspaceId: string, templateId: string): Promise<void> => {
+    const overseer = this.#connected().openWorkspace(workspaceId)
+    try {
+      await overseer.retryBlueprintPublish(templateId)
+    } finally {
+      overseer[Symbol.dispose]()
+    }
+    await this.reload()
+  }
+
+  /**
    * Changes a template's title and what it is for (`Overseer.updateBlueprint()`), then reads the
    * featured and the saved again, as a release does. Its code and version stay as they are.
    */

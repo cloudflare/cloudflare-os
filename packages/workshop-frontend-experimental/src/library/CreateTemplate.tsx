@@ -28,7 +28,7 @@ export const CreateTemplate = ({ gadget, open, onOpenChange, onReleased }: Creat
   const connection = useConnectionNotice()
   const { workspaceId } = gadget
 
-  const { state: existing } = useMadeTemplates(workspaceId, gadget.workpieceId, !open)
+  const { state: existing, refresh } = useMadeTemplates(workspaceId, gadget.workpieceId, !open)
 
   const href = (templateId: string) => router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href
   const view = (templateId: string) => {
@@ -51,11 +51,28 @@ export const CreateTemplate = ({ gadget, open, onOpenChange, onReleased }: Creat
       existing={existing}
       onCreate={async ({ title, description }) => {
         blocked()
-        return templateStore.create(gadget, { title, description })
+        try {
+          return await templateStore.create(gadget, { title, description })
+        } catch (error) {
+          // It may have been made and stopped part-way, which the workspace then lists, to be finished rather than made again.
+          refresh()
+          throw error
+        }
       }}
       onRelease={async (id, changes) => {
         blocked()
-        await templateStore.release(workspaceId, id, changes)
+        try {
+          await templateStore.release(workspaceId, id, changes)
+        } catch (error) {
+          refresh()
+          throw error
+        }
+        onReleased?.(id)
+      }}
+      onRetry={async (id) => {
+        blocked()
+        await templateStore.retry(workspaceId, id)
+        refresh()
         onReleased?.(id)
       }}
       onViewTemplate={view}

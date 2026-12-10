@@ -19,7 +19,12 @@ export type MadeTemplate = {
   version: number
   /** What the gadget has changed since the template's last version, which can be released to it. Left out, nothing. */
   changes?: TemplateChanges
+  /** Its last change stopped part-way, so it may not show everywhere it is listed, until it is sent again. */
+  unfinished?: true
 }
+
+/** What is said of a template whose last change stopped part-way, and of sending it again. */
+export const UNFINISHED_WORDS = { action: 'Try again', pending: 'Trying…', status: 'Its last change stopped part-way' }
 
 /** What releasing `changes` is called: a new version for code, the connections alone otherwise. */
 export const releaseWords = (changes: TemplateChanges) => changes.code
@@ -37,6 +42,8 @@ export type CreateTemplateDialogProps = {
   onCreate: (template: { title: string; description: string }) => Promise<string>
   /** Releases `changes`, what it has since the template's last version, to a template already made, rejecting with why it could not. */
   onRelease: (id: string, changes: TemplateChanges) => Promise<void>
+  /** Sends the last change of one that is `unfinished` again, rejecting with why it could not. Left out, such a template only says so. */
+  onRetry?: (id: string) => Promise<void>
   /** Goes to a template's page. */
   onViewTemplate: (id: string) => void
   /** The template just made or released to, as the Templates page lists it, for the dialog to show in place of a tick. Left out, there is the tick. */
@@ -62,7 +69,7 @@ const Header = ({ title, description }: { title: string; description: string }) 
 )
 
 // What the dialog holds while it is open, which starts over each time it is opened.
-const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, onRelease, onViewTemplate, renderTemplate, templateHref, onDone }: Omit<CreateTemplateDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, onRelease, onRetry, onViewTemplate, renderTemplate, templateHref, onDone }: Omit<CreateTemplateDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const templates = existing.status === 'ready' ? existing.templates : []
   // Until the user goes elsewhere, a gadget with templates already starts at them.
   const [chosen, setChosen] = useState<Step>()
@@ -73,27 +80,32 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, onRelea
   const [pending, setPending] = useState<string>()
   const [problem, setProblem] = useState<string>()
 
-  const run = async (what: string, act: () => Promise<Step>) => {
+  // Given no step to go on to, it stays where it is, which says what became of it.
+  const run = async (what: string, attempt: string, act: () => Promise<Step | undefined>) => {
     if (pending) return
     setProblem(undefined)
     setPending(what)
     try {
       const next = await act()
-      setChosen(next)
-      if (next.at === 'done') onDone()
+      if (next) setChosen(next)
+      if (next?.at === 'done') onDone()
     } catch (error) {
-      setProblem(`Couldn’t ${what === 'new' ? 'create the template' : 'update the template'}: ${messageOf(error)}`)
+      setProblem(`Couldn’t ${attempt}: ${messageOf(error)}`)
     } finally {
       setPending(undefined)
     }
   }
   const create = (event: FormEvent) => {
     event.preventDefault()
-    void run('new', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim() }) }))
+    void run('new', 'create the template', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim() }) }))
   }
-  const release = (id: string, changes: TemplateChanges) => void run(id, async () => {
+  const release = (id: string, changes: TemplateChanges) => void run(id, 'update the template', async () => {
     await onRelease(id, changes)
     return { at: 'done', id, released: changes }
+  })
+  const retry = (id: string) => void run(id, 'finish the template’s last change', async () => {
+    await onRetry?.(id)
+    return undefined
   })
 
   // Until it is known whether it has templates already, which is where it starts if it has.
@@ -137,16 +149,21 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, onRelea
         <Header title="Your template" description="This workspace has a template already. Release what has been kept since as its next version." />
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1">
           <ListGroup label="Made from this workspace">
-            {templates.map(({ id, title: templateTitle, version, changes }) => (
+            {templates.map(({ id, title: templateTitle, version, changes, unfinished }) => (
               <div key={id} className="flex items-center gap-3 rounded-2xl p-3 text-base">
                 <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line"><Layout01Icon className="size-5" /></span>
                 <span className="flex min-w-0 flex-1 flex-col leading-snug">
                   <LinkButton href={templateHref?.(id)} onClick={() => onViewTemplate(id)} className="max-w-full truncate text-left font-medium text-kumo-default underline-offset-2 hover:underline">
                     {templateTitle}
                   </LinkButton>
-                  <span className="truncate text-kumo-subtle">{`${versionWords(version)} · ${changes ? releaseWords(changes).status : 'Up to date'}`}</span>
+                  <span className="truncate text-kumo-subtle">{`${versionWords(version)} · ${unfinished ? UNFINISHED_WORDS.status : changes ? releaseWords(changes).status : 'Up to date'}`}</span>
                 </span>
-                {changes && (
+                {/* What stopped part-way is finished first: what the gadget has changed since is released after. */}
+                {unfinished && onRetry ? (
+                  <Button variant="primary" disabled={pending !== undefined} onClick={() => retry(id)} className="shrink-0">
+                    {pending === id ? UNFINISHED_WORDS.pending : UNFINISHED_WORDS.action}
+                  </Button>
+                ) : changes && !unfinished && (
                   <Button variant="primary" disabled={pending !== undefined} onClick={() => release(id, changes)} className="shrink-0">
                     {pending === id ? releaseWords(changes).pending : releaseWords(changes).action}
                   </Button>
@@ -188,7 +205,9 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, onRelea
  * Creating a template from a gadget, over the page: a title, the gadget's own to start with, and
  * what it is for. There is one template to an app, so a workspace that has one starts at it
  * instead, with the way to release what has been kept since as its next version, and no way to
- * make another. Once made or released it says so, with the way to the template's page.
+ * make another. Once made or released it says so, with the way to the template's page. One whose
+ * last change stopped part-way says so, with the way to send it again; creating one that stops
+ * part-way goes to it, under why.
  */
 export const CreateTemplateDialog = ({ open, onOpenChange, ...props }: CreateTemplateDialogProps) => {
   // Once it has made or released something, which is a card and a few words, it is as narrow as they are.

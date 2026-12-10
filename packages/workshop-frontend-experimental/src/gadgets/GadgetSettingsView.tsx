@@ -67,6 +67,8 @@ export type GadgetSettingsViewProps = {
     onEdit: (id: string, fields: { title: string; description: string }) => Promise<void>
     /** Releases what its gadget has changed since, as the template lists it. */
     onRelease: (id: string, changes: TemplateChanges) => void
+    /** Sends a template's last change again, where that stopped part-way. */
+    onRetry?: (id: string) => void
     onDelete: (id: string) => void
     /** The one being released to or deleted, and why the last of those did not go through. */
     busy?: string
@@ -319,6 +321,7 @@ export const GadgetSettingsView = ({
                       onOpen={() => template.onOpen(each.id)}
                       onEdit={(fields) => template.onEdit(each.id, fields)}
                       onRelease={() => each.changes && template.onRelease(each.id, each.changes)}
+                      onRetry={template.onRetry && (() => template.onRetry?.(each.id))}
                       onDelete={() => template.onDelete(each.id)}
                     />
                   ))}

@@ -10,10 +10,11 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * its gadget has changed since (its code as the next version, or only its connections), and
  * deleting it. Each runs one at a time and not over a lost connection; one that fails says why in
  * `problem`. A successful mutation calls `onChange` with its id, and a deletion also calls
- * `onRemoved`. Given no workspace, as for one whose workspace is gone or one that was uploaded,
- * it can only be deleted, from the viewer's account (`removeOrphan`).
+ * `onRemoved`. One that fails calls `onFailed`, as it may have left the template part-way through
+ * the change, which `retry` then sends again. Given no workspace, as for one whose workspace is
+ * gone or one that was uploaded, it can only be deleted, from the viewer's account (`removeOrphan`).
  */
-export const useTemplateOwner = (workspaceId: string | undefined, { onChange, onRemoved }: { onChange?: (id: string) => void; onRemoved?: () => void } = {}) => {
+export const useTemplateOwner = (workspaceId: string | undefined, { onChange, onRemoved, onFailed }: { onChange?: (id: string) => void; onRemoved?: () => void; onFailed?: (id: string) => void } = {}) => {
   const connection = useConnectionNotice()
   // The template being worked on, and why the last could not be.
   const [busy, setBusy] = useState<string>()
@@ -32,6 +33,7 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
       (error: unknown) => {
         setBusy(undefined)
         setProblem(`Couldn’t ${what}: ${messageOf(error)}`)
+        onFailed?.(id)
       },
     )
   }
@@ -42,11 +44,20 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
     release: (id: string, changes: BlueprintUnpublishedChanges) => {
       if (workspaceId !== undefined) run(id, 'update the template', () => templateStore.release(workspaceId, id, changes))
     },
+    /** Sends its last change again, where that stopped part-way. */
+    retry: (id: string) => {
+      if (workspaceId !== undefined) run(id, 'finish the template’s last change', () => templateStore.retry(workspaceId, id))
+    },
     /** Keeps a new title and what it is for; rejects with why it could not, for the dialog that asked to say. */
     edit: async (id: string, fields: { title: string; description: string }) => {
       if (workspaceId === undefined) throw new Error('Its workspace is gone.')
       if (connection?.blocked()) throw new Error('The Workshop is reconnecting.')
-      await templateStore.update(workspaceId, id, fields)
+      try {
+        await templateStore.update(workspaceId, id, fields)
+      } catch (error) {
+        onFailed?.(id)
+        throw error
+      }
       onChange?.(id)
     },
     remove: (id: string) => {

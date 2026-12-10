@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { CreateTemplateDialog, type CreateTemplateDialogProps } from '@/blocks/CreateTemplateDialog'
 import { UseTemplateDialog, type UseTemplateNeed } from '@/blocks/UseTemplateDialog'
 import { Button, useListView } from '@gadgets/ui'
@@ -77,6 +77,10 @@ const EXISTING: Record<string, { label: string; existing: CreateTemplateDialogPr
     label: 'Has templates',
     existing: { status: 'ready', templates: [{ id: 'tpl-counter', title: 'Counter', description: 'Counts things.', version: 3, changes: { code: true } }, { id: 'tpl-tally', title: 'Tally for teams', description: '', version: 1, changes: { bindings: true } }] },
   },
+  unfinished: {
+    label: 'Stopped part-way',
+    existing: { status: 'ready', templates: [{ id: 'tpl-counter', title: 'Counter', description: 'Counts things.', version: 3, changes: { code: true }, unfinished: true }] },
+  },
   checking: { label: 'Still checking', existing: { status: 'loading' } },
   failed: { label: 'Couldn’t check', existing: { status: 'failed', message: 'The workspace could not be reached.' } },
 }
@@ -94,8 +98,10 @@ const later = <T,>(value: () => T) => new Promise<T>((resolve, reject) => setTim
 const CreateTemplatePreview = () => {
   const { report, say } = useReport()
   const [open, setOpen] = useState<string>()
+  // How many times the last change was sent again: the first is refused.
+  const retries = useRef(0)
   return (
-    <Section title="CreateTemplateDialog (a gadget’s More menu › Create template…: a first template is a title, its own to start with, and what it is for; one with a template already starts at it, which releases the gadget’s changes as its next version where it has any, and has no way to make another; once made it says so, with the template as a card, and the way to its page; one called Taken is refused)">
+    <Section title="CreateTemplateDialog (a gadget’s More menu › Create template…: a first template is a title, its own to start with, and what it is for; one with a template already starts at it, which releases the gadget’s changes as its next version where it has any, and has no way to make another; once made it says so, with the template as a card, and the way to its page; one called Taken is refused; one whose last change stopped part-way says so, with Try again in place of releasing, which fails the first time)">
       <div className="flex flex-wrap gap-2">
         {Object.entries(EXISTING).map(([key, { label }]) => <Button key={key} onClick={() => setOpen(key)}>{label}</Button>)}
       </div>
@@ -113,6 +119,11 @@ const CreateTemplatePreview = () => {
             return 'tpl-new'
           })}
           onRelease={(id) => later(() => say(`released the update to ${id}`))}
+          onRetry={(id) => later(() => {
+            retries.current++
+            if (retries.current === 1) throw new Error('The template store could not be reached.')
+            say(`sent the last change of ${id} again`)
+          })}
           onViewTemplate={(id) => {
             say(`went to ${id}`)
             setOpen(undefined)
