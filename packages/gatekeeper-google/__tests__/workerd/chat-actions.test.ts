@@ -738,6 +738,25 @@ describe("Google Chat gatekeeper behaviors", () => {
     ]});
   });
 
+  it("waits for an earlier reaction change still awaiting its submission's reply", async () => {
+    const backend = chatBackend();
+    backend.state.messages.push(threadMessage("root", "A", "2024-01-01T00:00:00Z"));
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.getMessage(messageName("root"))).message;
+    await chat.pauseNextSubmission();
+    const adding = message.addReaction("👍");
+    await chat.submissionPaused();
+    const removing = message.removeReaction("👍");
+    // The Workshop may already hold the add, so the removal must not go first.
+    await expect(chat.applyAction(2)).rejects.toThrow(/earlier queued change/);
+    await chat.releaseSubmission();
+    await Promise.all([adding, removing]);
+    await chat.applyAction(1);
+    await chat.applyAction(2);
+    expect(backend.state.reactionWrites.map(write => write.method)).toEqual(["POST", "DELETE"]);
+  });
+
   it("applies queued reactions in submission order and undoes them", async () => {
     const backend = chatBackend();
     backend.state.messages.push(threadMessage("root", "A", "2024-01-01T00:00:00Z"));

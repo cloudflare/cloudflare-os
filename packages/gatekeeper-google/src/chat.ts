@@ -577,7 +577,10 @@ async function submitChatAction(
 function requireOldestChange(
   store: ChatStore, actionId: number, action: ChatAction, conflicts: (other: ChatAction) => boolean,
 ): void {
-  const first = store.listForSpace(chatActionSpaceName(action)).find(entry => conflicts(entry.action));
+  // An unconfirmed earlier change counts too: the Workshop may hold one whose submission's reply is
+  // still outstanding, and applying it after this one would undo this one.
+  const first = store.listForSpace(chatActionSpaceName(action), { unconfirmed: true })
+    .find(entry => conflicts(entry.action));
   if (first?.id !== actionId) throw new Error("Apply the earlier queued change to this message first.");
 }
 
