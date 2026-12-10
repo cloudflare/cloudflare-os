@@ -8,7 +8,7 @@ import { TemplatePageView } from './TemplatePageView'
 import { templateHold, templateNeeds, templateType, type Template } from './templates'
 import { templateScreenshot } from './templateScreenshot'
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
-import { useSharedTemplate, useTemplates } from './useTemplates'
+import { templateStore, useSharedTemplate, useTemplates } from './useTemplates'
 import { useTemplateDownload } from './useTemplateDownload'
 import { useTemplateFeaturing } from './useTemplateFeaturing'
 import { useTemplateOwner } from './useTemplateOwner'
@@ -50,6 +50,8 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   // that is there; one whose workspace is gone, or that they uploaded, only deleted, from their account.
   const hold = listed && templateHold(listed)
   const madeIn = hold?.kind === 'workspace' ? hold.workspaceId : undefined
+  // The gadget it was made from, whose connections it says something of. One made before that was recorded names none.
+  const madeFrom = listed?.source?.type === 'workspace' ? listed.source.gadgetId : undefined
   // Deleted, there is nothing here to show: back to the templates.
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
 
@@ -79,8 +81,9 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
         }}
         connected={connected}
         owner={hold && {
-          onEdit: madeIn ? (edits) => owner.edit(templateId, edits) : undefined,
+          onEdit: madeIn ? (edits) => owner.edit(templateId, edits, madeFrom) : undefined,
           prepareScreenshot: templateScreenshot,
+          readConnections: madeIn && madeFrom !== undefined ? () => templateStore.connections({ workspaceId: madeIn, workpieceId: madeFrom }) : undefined,
           onDelete: () => (madeIn ? owner.remove(templateId) : owner.removeOrphan(templateId)),
           busy: owner.busy !== undefined,
           problem: owner.problem,

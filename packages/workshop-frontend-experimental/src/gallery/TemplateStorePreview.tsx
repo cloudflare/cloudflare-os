@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import type { TemplateConnection } from '@/blocks/connectionNotes'
 import { CreateTemplateDialog, type CreateTemplateDialogProps } from '@/blocks/CreateTemplateDialog'
 import { UseTemplateDialog, type UseTemplateNeed } from '@/blocks/UseTemplateDialog'
 import { Button, useListView } from '@gadgets/ui'
@@ -94,6 +95,13 @@ const later = <T,>(value: () => T) => new Promise<T>((resolve, reject) => setTim
   }
 }, 700))
 
+// What a gadget is connected to, as a template made from it would ask for: a service's resource its creator has said something of, a model and an agent.
+const CONNECTIONS: TemplateConnection[] = [
+  { name: 'SHEET', kind: 'service', resource: 'Q3 budget (Katherine’s copy)', service: { name: 'Google Drive' }, note: { title: 'Budget sheet', description: 'The sheet it reads the plan from', suggest: false } },
+  { name: 'LLM', kind: 'model', resource: 'Claude Sonnet', note: { title: 'Claude Sonnet', description: '', suggest: true } },
+  { name: 'HELPER', kind: 'agent', resource: 'Forecaster', note: { title: 'Forecaster', description: '', suggest: false } },
+]
+
 // A picture is the image as it is, after a moment; anything that is not an image is refused.
 const preparePicture = (file: File) => later<Blob>(() => {
   if (!file.type.startsWith('image/')) throw new Error('Choose an image file.')
@@ -106,8 +114,10 @@ const CreateTemplatePreview = () => {
   const [open, setOpen] = useState<string>()
   // How many times the last change was sent again: the first is refused.
   const retries = useRef(0)
+  // How many times its connections were read: the first could not be.
+  const connectionReads = useRef(0)
   return (
-    <Section title="CreateTemplateDialog (a gadget’s More menu › Create template…: a first template is a title, its own to start with, what it is for, and a picture of it where one is wanted (`TemplateScreenshotField`: a sketch until an image is chosen, then the image, with Change and Remove; a file that is not an image is refused); one with a template already starts at it, which releases the gadget’s changes as its next version where it has any, and has no way to make another; once made it says so, with the template as a card, and the way to its page; one called Taken is refused; one whose last change stopped part-way says so, with Try again in place of releasing, which fails the first time)">
+    <Section title="CreateTemplateDialog (a gadget’s More menu › Create template…: a first template is a title, its own to start with, what it is for, and a picture of it where one is wanted (`TemplateScreenshotField`: a sketch until an image is chosen, then the image, with Change and Remove; a file that is not an image is refused), and what it says of each of the gadget’s connections to whoever uses it (`TemplateConnectionFields`: a name, a note and whether its creator’s own is suggested, read as the dialog opens, which fails the first time); one with a template already starts at it, which releases the gadget’s changes as its next version where it has any, and has no way to make another; once made it says so, with the template as a card, and the way to its page; one called Taken is refused; one whose last change stopped part-way says so, with Try again in place of releasing, which fails the first time)">
       <div className="flex flex-wrap gap-2">
         {Object.entries(EXISTING).map(([key, { label }]) => <Button key={key} onClick={() => setOpen(key)}>{label}</Button>)}
       </div>
@@ -120,9 +130,15 @@ const CreateTemplatePreview = () => {
           title="Counter"
           existing={existing}
           prepareScreenshot={preparePicture}
-          onCreate={({ title, screenshot }) => later(() => {
+          readConnections={() => later(() => {
+            connectionReads.current++
+            if (connectionReads.current === 1) throw new Error('The workspace could not be reached.')
+            return CONNECTIONS
+          })}
+          onCreate={({ title, screenshot, notes = {} }) => later(() => {
             if (title === 'Taken') throw new Error('A template by that name is being made already.')
-            say(`created “${title}”${screenshot ? ' with a picture' : ''}`)
+            const noted = Object.keys(notes)
+            say(`created “${title}”${screenshot ? ' with a picture' : ''}${noted.length > 0 ? `, with notes for ${noted.join(', ')}` : ''}`)
             return 'tpl-new'
           })}
           onRelease={(id) => later(() => say(`released the update to ${id}`))}
@@ -182,7 +198,7 @@ const TemplateStorePages = () => {
   const open = templates.find(({ id }) => id === openId)
 
   return (
-    <Section title="TemplateStoreView, TemplatePageView, TemplateListing, ConnectionNeeds, FactStrip, Shelf (the templates, as a store lists what it has. Discover is its front: the latest created two to a line, then some of each kind, each with the way to the rest. All lists every one in the order chosen, and a tab each those of a kind; a search or a filter lists what it leaves in place of the front. The templates while they are read, and where they could not be. A template’s own page has what it makes on a tile beside its title and the way to use it, what there is to know of it at a glance, a picture of what it makes, sketched until its creator gives one, what it is for, the services it has to be connected to, each with whether it is and the way to connect it, the facts at length, and others of its kind; one that is the viewer’s own, the Budget tracker here, has an Edit button, for its title, what it is for and its picture, and a Delete button, which asks first, beside its star; one whose workspace is gone, Inbox triage here, says so and has only Delete. Upload, beside Create template, takes a template in from a .gadget file, saying so while it does and why where it is refused (a file named bad…); a template’s more menu, after its star, saves it as one, and for a deployment admin (As an admin) features it for everyone or stops, but for one that cannot be featured, the Budget tracker here)">
+    <Section title="TemplateStoreView, TemplatePageView, TemplateListing, ConnectionNeeds, FactStrip, Shelf (the templates, as a store lists what it has. Discover is its front: the latest created two to a line, then some of each kind, each with the way to the rest. All lists every one in the order chosen, and a tab each those of a kind; a search or a filter lists what it leaves in place of the front. The templates while they are read, and where they could not be. A template’s own page has what it makes on a tile beside its title and the way to use it, what there is to know of it at a glance, a picture of what it makes, sketched until its creator gives one, what it is for, the services it has to be connected to, each with whether it is and the way to connect it, the facts at length, and others of its kind; one that is the viewer’s own, the Budget tracker here, has an Edit button, for its title, what it is for, its picture and what it says of its connections, and a Delete button, which asks first, beside its star; one whose workspace is gone, Inbox triage here, says so and has only Delete. Upload, beside Create template, takes a template in from a .gadget file, saying so while it does and why where it is refused (a file named bad…); a template’s more menu, after its star, saves it as one, and for a deployment admin (As an admin) features it for everyone or stops, but for one that cannot be featured, the Budget tracker here)">
       <div className="flex w-full flex-col gap-3">
         {/* Wider than the gallery's column, as a page is. */}
         <div data-preview="templates" className="relative left-1/2 flex h-[64rem] w-[min(60rem,100vw-4rem)] shrink-0 -translate-x-1/2 rounded-3xl bg-kumo-base ring-1 ring-kumo-line">
@@ -223,8 +239,9 @@ const TemplateStorePages = () => {
                   // As if the Budget tracker were the viewer's own, and Inbox triage one of theirs whose workspace is gone.
                   owner={open?.id === 'budget-tracker'
                     ? {
-                        onEdit: async ({ title, screenshot }) => say(`edited ${open.metadata.title}: ${title}${screenshot ? ', with a new picture' : screenshot === null ? ', without its picture' : ''}`),
+                        onEdit: async ({ title, screenshot, notes = {} }) => say(`edited ${open.metadata.title}: ${title}${screenshot ? ', with a new picture' : screenshot === null ? ', without its picture' : ''}${Object.keys(notes).length > 0 ? `, with notes for ${Object.keys(notes).join(', ')}` : ''}`),
                         prepareScreenshot: preparePicture,
+                        readConnections: () => later(() => CONNECTIONS),
                         onDelete: () => say(`deleted ${open.metadata.title}`),
                       }
                     : open?.id === 'inbox-triage'

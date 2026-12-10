@@ -4,6 +4,7 @@ import { TemplateCard } from '@/blocks/TemplateCard'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import type { TemplateSource } from './TemplateStore'
 import { withStar } from './libraryStars'
+import { annotationsOf } from './templateConnections'
 import { screenshotUpload, templateScreenshot } from './templateScreenshot'
 import { templateCreator, templateServices, templateType } from './templates'
 import { useMadeTemplates } from './useMadeTemplates'
@@ -51,10 +52,11 @@ export const CreateTemplate = ({ gadget, open, onOpenChange, onReleased }: Creat
       title={gadget.title}
       existing={existing}
       prepareScreenshot={templateScreenshot}
-      onCreate={async ({ title, description, screenshot }) => {
+      readConnections={() => templateStore.connections(gadget)}
+      onCreate={async ({ title, description, screenshot, notes }) => {
         blocked()
         try {
-          return await templateStore.create(gadget, { title, description, screenshot: screenshot && await screenshotUpload(screenshot) })
+          return await templateStore.create(gadget, { title, description, screenshot: screenshot && await screenshotUpload(screenshot), notes: annotationsOf(notes) })
         } catch (error) {
           // It may have been made and stopped part-way, which the workspace then lists, to be finished rather than made again.
           refresh()

@@ -251,6 +251,8 @@ export class MockOverseer {
             applyBlueprint: (blueprintId: string) => this.#proposeUpdate(id, blueprintId, handle),
             setTitle: (title: string) => this.#renameGadget(id, title, handle),
             remove: () => this.#removeGadget(id, handle),
+            // Nothing has been said of its connections for a template, which it has none of.
+            getBlueprintAnnotation: async () => null,
             // The agents it starts, and the connection its asks go through.
             listBindings: async () => {
               if (handle.broken) throw handle.broken

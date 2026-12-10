@@ -7,6 +7,7 @@ import { ConnectionNeeds } from '@/blocks/ConnectionNeeds'
 import { EditTemplateDialog, type TemplateEdits } from '@/blocks/EditTemplateDialog'
 import { TemplateMoreMenu, type TemplateMoreMenuProps } from '@/blocks/TemplateMoreMenu'
 import { TemplatePreview } from '@/blocks/TemplatePreview'
+import type { ReadConnections } from '@/blocks/TemplateConnectionFields'
 import type { PreparePicture } from '@/blocks/TemplateScreenshotField'
 import { Button, ConfirmMenu, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
 import { ClampedText } from '@/components/ClampedText'
@@ -35,13 +36,23 @@ export type TemplatePageViewProps = {
   /** Connects a service that is known not to be. */
   onConnect?: (need: TemplateNeed) => void
   /**
-   * What the viewer can do about it, where it is theirs: change its title, what it is for and
-   * its picture (`onEdit`, only while the workspace it was made in is there; `prepareScreenshot`
-   * makes the picture of an image chosen), and delete it, from buttons beside its star. `busy` is
-   * one of those under way, and `problem` why the last did not go through. `orphaned` is one
-   * whose workspace is gone, which the page says, as it can then only be deleted.
+   * What the viewer can do about it, where it is theirs: change its title, what it is for, its
+   * picture and what it says of its connections (`onEdit`, only while the workspace it was made in
+   * is there; `prepareScreenshot` makes the picture of an image chosen, and `readConnections`
+   * reads those of the gadget it was made from, where that is known), and delete it, from buttons
+   * beside its star. `busy` is one of those under way, and `problem` why the last did not go
+   * through. `orphaned` is one whose workspace is gone, which the page says, as it can then only
+   * be deleted.
    */
-  owner?: { onEdit?: (edits: TemplateEdits) => Promise<void>; prepareScreenshot?: PreparePicture; onDelete: () => void; busy?: boolean; problem?: string; orphaned?: boolean }
+  owner?: {
+    onEdit?: (edits: TemplateEdits) => Promise<void>
+    prepareScreenshot?: PreparePicture
+    readConnections?: ReadConnections
+    onDelete: () => void
+    busy?: boolean
+    problem?: string
+    orphaned?: boolean
+  }
   /** What else can be done with it, from a more menu after its star (`TemplateMoreMenu`): saving it as a file, and featuring it, for a deployment admin. */
   more?: Omit<TemplateMoreMenuProps, 'title'>
   /** Why the last thing asked of it from that menu was not done. */
@@ -221,6 +232,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           template={{ title, description, screenshotUrl: template.screenshotUrl }}
           onSave={owner.onEdit}
           prepareScreenshot={owner.prepareScreenshot}
+          readConnections={owner.readConnections}
         />
       )}
     </PageLayout>

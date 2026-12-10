@@ -1,7 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Cancel01Icon, CheckmarkCircle02Icon, Layout01Icon } from '@/components/icons'
 import { Banner, Button, Dialog, LinkButton, ListGroup, TextField } from '@gadgets/ui'
+import type { ConnectionNote } from './connectionNotes'
 import { CopyLinkButton } from './CopyLinkButton'
+import { TemplateConnectionFields, useConnectionNotes, type ReadConnections } from './TemplateConnectionFields'
 import { TemplateScreenshotField, useTemplatePicture, type PreparePicture } from './TemplateScreenshotField'
 
 /**
@@ -41,8 +43,14 @@ export type CreateTemplateDialogProps = {
   title: string
   /** The templates made from its workspace already, while they are read, or why they could not be. */
   existing: { status: 'loading' } | { status: 'ready'; templates: MadeTemplate[] } | { status: 'failed'; message: string }
-  /** Creates a new template from it, with a picture where one was chosen, rejecting with why it could not; gives the template's id. */
-  onCreate: (template: { title: string; description: string; screenshot?: Blob }) => Promise<string>
+  /**
+   * Creates a new template from it, with a picture where one was chosen and what it is to say of
+   * its connections where that was changed (`notes`, by the name of each), rejecting with why it
+   * could not; gives the template's id.
+   */
+  onCreate: (template: { title: string; description: string; screenshot?: Blob; notes?: Record<string, ConnectionNote> }) => Promise<string>
+  /** Reads the gadget's connections a template carries, for what a new one says of each. Left out, a new template is asked nothing of them. */
+  readConnections?: ReadConnections
   /** Makes the picture an image chosen from the device is kept as. Left out, a new template is asked for no picture. */
   prepareScreenshot?: PreparePicture
   /** Releases `changes`, what it has since the template's last version, to a template already made, rejecting with why it could not. */
@@ -77,7 +85,7 @@ const Header = ({ title, description }: { title: string; description: string }) 
 )
 
 // What the dialog holds while it is open, which starts over each time it is opened.
-const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepareScreenshot, onRelease, onRetry, onViewTemplate, renderTemplate, templateHref, onDone }: Omit<CreateTemplateDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepareScreenshot, readConnections, onRelease, onRetry, onViewTemplate, renderTemplate, templateHref, onDone }: Omit<CreateTemplateDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const templates = existing.status === 'ready' ? existing.templates : []
   // Until the user goes elsewhere, a gadget with templates already starts at them.
   const [chosen, setChosen] = useState<Step>()
@@ -85,6 +93,8 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
   const [title, setTitle] = useState(gadgetTitle)
   const [description, setDescription] = useState('')
   const picture = useTemplatePicture(prepareScreenshot ?? noPicture)
+  // Read only once it is a new template that is asked for, which a gadget that has one already is not.
+  const connections = useConnectionNotes(existing.status !== 'loading' && step.at === 'form' ? readConnections : undefined)
   // What is being done (`new`, or the id of the template released to), and why the last could not be.
   const [pending, setPending] = useState<string>()
   const [problem, setProblem] = useState<string>()
@@ -106,7 +116,7 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
   }
   const create = (event: FormEvent) => {
     event.preventDefault()
-    void run('new', 'create the template', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim(), screenshot: picture.picture ?? undefined }) }))
+    void run('new', 'create the template', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim(), screenshot: picture.picture ?? undefined, notes: connections.changed }) }))
   }
   const release = (id: string, changes: TemplateChanges) => void run(id, 'update the template', async () => {
     await onRelease(id, changes)
@@ -199,6 +209,7 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
         <TextField label="Title" autoFocus placeholder={gadgetTitle} value={title} onValueChange={setTitle} />
         <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the template’s page" value={description} onValueChange={setDescription} />
         {prepareScreenshot && <TemplateScreenshotField {...picture.field} disabled={pending !== undefined} />}
+        {readConnections && <TemplateConnectionFields {...connections.field} disabled={pending !== undefined} />}
       </div>
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
@@ -214,7 +225,8 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCreate, prepare
 
 /**
  * Creating a template from a gadget, over the page: a title, the gadget's own to start with,
- * what it is for, and a picture of it, where one is wanted. There is one template to an app, so a workspace that has one starts at it
+ * what it is for, a picture of it, where one is wanted, and what it says of each of the gadget's
+ * connections to whoever uses it (`TemplateConnectionFields`). There is one template to an app, so a workspace that has one starts at it
  * instead, with the way to release what has been kept since as its next version, and no way to
  * make another. Once made or released it says so, with the way to the template's page. One whose
  * last change stopped part-way says so, with the way to send it again; creating one that stops

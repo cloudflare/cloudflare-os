@@ -14,6 +14,8 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const disposed: string[] = []
   const created: [string | undefined, string | undefined][] = []
   const pictures: unknown[] = []
+  // What was asked of a gadget's connections and of its templates, in the order it was.
+  const calls: string[] = []
   const updated: [string, { updateCode?: boolean; title?: string; description?: string; screenshot?: unknown }][] = []
   const deleted: string[] = []
   const orphansDeleted: string[] = []
@@ -46,13 +48,25 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
         createBlueprint: async (title?: string, description?: string, screenshot?: unknown) => {
           created.push([title, description])
           pictures.push(screenshot)
+          calls.push('create')
           return { id: 'tpl-1' }
+        },
+        listBindings: async () => [
+          { name: 'SHEET', target: 1, resourceTitle: 'Q3 budget', vendorId: 'google', kind: 'gatekeeper' as const },
+          { name: 'SKILLS', target: 2, resourceTitle: 'Skills', kind: 'ambient' as const },
+          { name: 'LLM', target: 3, resourceTitle: 'Claude Sonnet', kind: 'aiModel' as const },
+        ],
+        getBlueprintAnnotation: async (name: string) => (name === 'SHEET' ? { title: 'Budget sheet', description: 'The sheet it reads', suggestValue: true } : null),
+        setBlueprintAnnotation: async (name: string, annotation: { title: string; description: string; suggestValue?: boolean }) => {
+          if (annotation.title === 'Refused') throw new Error('That name is taken.')
+          calls.push(`note ${name}: ${annotation.title} / ${annotation.description} / ${annotation.suggestValue}`)
         },
         [Symbol.dispose]: () => disposed.push(`gadget ${workpieceId}`),
       }),
       listBlueprints: async () => [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }],
       updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string; screenshot?: unknown }) => {
         updated.push([id, options])
+        calls.push('update')
       },
       deleteBlueprint: async (id: string) => {
         deleted.push(id)
@@ -63,7 +77,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, created, pictures, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, created, pictures, calls, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -222,6 +236,41 @@ describe('TemplateStore creating', () => {
       ['tpl-1', { title: 'Tally', description: '', screenshot }],
       ['tpl-1', { title: 'Tally', description: '', screenshot: null }],
     ])
+  })
+
+  it('lists the connections a template carries, with what it says of each now', async () => {
+    const { api, disposed } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    expect((await store.connections(COUNTER)).map(({ name, kind, note }) => [name, kind, note])).toEqual([
+      ['SHEET', 'service', { title: 'Budget sheet', description: 'The sheet it reads', suggest: true }],
+      // What every gadget is given by itself is left out; what nothing was said of is named after what it reaches.
+      ['LLM', 'model', { title: 'Claude Sonnet', description: '', suggest: false }],
+    ])
+    expect(disposed).toEqual(['gadget 7', 'workspace ws'])
+  })
+
+  it('keeps what a new template is to say of its connections before it is made, and makes none if that is refused', async () => {
+    const { api, calls, disposed } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.create(COUNTER, { notes: [['SHEET', { title: 'Budget sheet', description: 'The plan', suggestValue: false }]] })
+    expect(calls).toEqual(['note SHEET: Budget sheet / The plan / false', 'create'])
+    await expect(store.create(COUNTER, { notes: [['SHEET', { title: 'Refused', description: '', suggestValue: false }]] })).rejects.toThrow('That name is taken.')
+    expect(calls).toHaveLength(2)
+    expect(disposed).toEqual(['gadget 7', 'workspace ws', 'gadget 7', 'workspace ws'])
+  })
+
+  it('keeps what a template is to say of its connections, then takes them with its title in one change', async () => {
+    const { api, calls, updated, disposed } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', notes: { workpieceId: 7, annotations: [['LLM', { title: 'Writer', description: '', suggestValue: true }]] } })
+    // With none changed, its connections are left as the template has them.
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', notes: { workpieceId: 7, annotations: [] } })
+    expect(calls).toEqual(['note LLM: Writer /  / true', 'update', 'update'])
+    expect(updated).toEqual([['tpl-1', { title: 'Tally', description: '', updateBindings: true }], ['tpl-1', { title: 'Tally', description: '' }]])
+    expect(disposed).toEqual(['gadget 7', 'workspace ws', 'workspace ws'])
   })
 
   it('deletes a template from its workspace', async () => {

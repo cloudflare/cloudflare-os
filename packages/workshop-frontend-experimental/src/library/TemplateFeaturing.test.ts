@@ -57,7 +57,7 @@ describe('TemplateFeaturing', () => {
   })
 
   it('makes one change at a time, and says nothing once stopped', async () => {
-    let release = () => {}
+    let release: (() => void) | undefined
     const changes: boolean[] = []
     const admin: FeaturingAdmin = {
       isBlueprintFeatured: async () => false,
@@ -72,7 +72,7 @@ describe('TemplateFeaturing', () => {
     await featuring.set(false)
     expect(changes).toEqual([true])
     featuring.stop()
-    release()
+    release?.()
     await first
     // As it was when it was stopped.
     expect(featuring.getSnapshot()).toEqual({ featured: true, busy: true })

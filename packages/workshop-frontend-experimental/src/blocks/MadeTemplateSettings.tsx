@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button, ConfirmMenu, SettingRow, SettingsGroup } from '@gadgets/ui'
 import { releaseWords, UNFINISHED_WORDS, type MadeTemplate } from './CreateTemplateDialog'
 import { EditTemplateDialog, type TemplateEdits } from './EditTemplateDialog'
+import type { ReadConnections } from './TemplateConnectionFields'
 import type { PreparePicture } from './TemplateScreenshotField'
 
 export type MadeTemplateSettingsProps = {
@@ -16,6 +17,8 @@ export type MadeTemplateSettingsProps = {
   onEdit: (edits: TemplateEdits) => Promise<void>
   /** Makes the picture an image chosen from the device is kept as. Left out, editing it changes no picture. */
   prepareScreenshot?: PreparePicture
+  /** Reads its gadget's connections, for what it says of each. Left out, editing it changes none of that. */
+  readConnections?: ReadConnections
   /** Releases what its gadget has changed since, `template.changes`. Only offered where there is any. */
   onRelease: () => void
   /** Sends its last change again, where that stopped part-way (`template.unfinished`). Left out, it is not said. */
@@ -31,7 +34,7 @@ export type MadeTemplateSettingsProps = {
  * its page. One whose last change stopped part-way has a row before the rest that says so, with
  * the way to send it again.
  */
-export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, onEdit, prepareScreenshot, onRelease, onRetry, onDelete }: MadeTemplateSettingsProps) => {
+export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, onEdit, prepareScreenshot, readConnections, onRelease, onRetry, onDelete }: MadeTemplateSettingsProps) => {
   const [editing, setEditing] = useState(false)
   const changes = template.changes
   return (
@@ -49,7 +52,7 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
             <Button variant="primary" disabled={busy} onClick={onRetry}>{UNFINISHED_WORDS.action}</Button>
           </SettingRow>
         )}
-        <SettingRow title="Edit details" description={prepareScreenshot ? 'Change its title, what it is for and its picture. Its code stays as it is.' : 'Change its title and what it is for. Its code stays as it is.'}>
+        <SettingRow title="Edit details" description={prepareScreenshot ? 'Change its title, what it is for, its picture and what it says of its connections. Its code stays as it is.' : 'Change its title and what it is for. Its code stays as it is.'}>
           <Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button>
         </SettingRow>
         <SettingRow
@@ -83,6 +86,7 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
         template={{ title: template.title, description: template.description, screenshotUrl: template.screenshotUrl }}
         onSave={onEdit}
         prepareScreenshot={prepareScreenshot}
+        readConnections={readConnections}
       />
     </>
   )

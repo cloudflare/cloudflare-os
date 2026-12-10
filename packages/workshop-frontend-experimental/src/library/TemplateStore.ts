@@ -1,6 +1,8 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
 import type { AuthenticatedApi, BlueprintGadgetSummary, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintScreenshotUpload, BlueprintUnpublishedChanges, BlueprintUserSummary, GatekeeperVendorInfo, OutputSummary, OwnBlueprintsSubscriber } from '@gadgets/workshop-shared/api'
+import type { TemplateConnection } from '@/blocks/connectionNotes'
 import { keepSubscribed } from '@/rpc/keepSubscribed'
+import { inTemplates, templateConnectionsOf, type TemplateAnnotations } from './templateConnections'
 import { templatesOf, type Template } from './templates'
 
 /** The templates, as far as they have been read. */
@@ -179,15 +181,45 @@ export class TemplateStore {
   /**
    * Creates a new template from one of the user's apps, under `title` (its own unless another is
    * given) and with what it is for and a picture of it, where they are given, from what it has
-   * committed (`GadgetClient.createBlueprint()`). Gives its id.
+   * committed (`GadgetClient.createBlueprint()`). What it is to say of its connections (`notes`)
+   * is kept first (`setBlueprintAnnotation()`), as the template is made of what is kept, and
+   * nothing is made if that fails. Gives its id.
    */
-  create = async (app: TemplateSource, { title, description, screenshot }: { title?: string; description?: string; screenshot?: BlueprintScreenshotUpload } = {}): Promise<string> => {
+  create = async (
+    app: TemplateSource,
+    { title, description, screenshot, notes = [] }: { title?: string; description?: string; screenshot?: BlueprintScreenshotUpload; notes?: TemplateAnnotations } = {},
+  ): Promise<string> => {
     // Disposed by hand: `using` is not lowered for every browser this runs in. Pipelined, so it is one round trip.
     const overseer = this.#connected().openWorkspace(app.workspaceId)
     const gadget = overseer.getGadget(app.workpieceId)
     try {
+      if (notes.length > 0) await Promise.all(notes.map(([name, annotation]) => gadget.setBlueprintAnnotation(name, annotation)))
       const { id } = await gadget.createBlueprint(title?.trim() || app.title, description?.trim() || undefined, screenshot)
       return id
+    } finally {
+      gadget[Symbol.dispose]()
+      overseer[Symbol.dispose]()
+    }
+  }
+
+  /**
+   * A gadget's connections that a template made from it asks whoever uses it for
+   * (`GadgetClient.listBindings()`, with no chat: only what it has kept), each with what the
+   * template says of it now (`getBlueprintAnnotation()`) and its service as the deployment names it.
+   */
+  connections = async ({ workspaceId, workpieceId }: Pick<TemplateSource, 'workspaceId' | 'workpieceId'>): Promise<TemplateConnection[]> => {
+    const api = this.#connected()
+    const overseer = api.openWorkspace(workspaceId)
+    const gadget = overseer.getGadget(workpieceId)
+    try {
+      const [bindings, vendors] = await Promise.all([
+        gadget.listBindings(),
+        // Without them, a connection is drawn with the first letter of its name.
+        this.#read?.vendors ?? api.listGatekeeperVendors().catch(() => []),
+      ])
+      const carried = bindings.filter(inTemplates)
+      const annotations = await Promise.all(carried.map(({ name }) => gadget.getBlueprintAnnotation(name)))
+      return templateConnectionsOf(carried, annotations, vendors)
     } finally {
       gadget[Symbol.dispose]()
       overseer[Symbol.dispose]()
@@ -241,12 +273,28 @@ export class TemplateStore {
   /**
    * Changes a template's title and what it is for, and its picture where one is given, or `null`
    * to take it away (`Overseer.updateBlueprint()`), then reads the featured and the saved again,
-   * as a release does. Its code and version stay as they are.
+   * as a release does. Its code and version stay as they are. Given what it is to say of its
+   * gadget's connections (`notes`), that is kept first (`setBlueprintAnnotation()`), and the
+   * template then takes its connections as they are now with the rest (`updateBindings`), in one
+   * change.
    */
-  update = async (workspaceId: string, templateId: string, { title, description, screenshot }: { title: string; description: string; screenshot?: BlueprintScreenshotUpload | null }): Promise<void> => {
+  update = async (
+    workspaceId: string,
+    templateId: string,
+    { title, description, screenshot, notes }: { title: string; description: string; screenshot?: BlueprintScreenshotUpload | null; notes?: { workpieceId: number; annotations: TemplateAnnotations } },
+  ): Promise<void> => {
     const overseer = this.#connected().openWorkspace(workspaceId)
     try {
-      await overseer.updateBlueprint(templateId, { title, description, ...(screenshot !== undefined ? { screenshot } : {}) })
+      const noted = notes !== undefined && notes.annotations.length > 0
+      if (noted) {
+        const gadget = overseer.getGadget(notes.workpieceId)
+        try {
+          await Promise.all(notes.annotations.map(([name, annotation]) => gadget.setBlueprintAnnotation(name, annotation)))
+        } finally {
+          gadget[Symbol.dispose]()
+        }
+      }
+      await overseer.updateBlueprint(templateId, { title, description, ...(screenshot !== undefined ? { screenshot } : {}), ...(noted ? { updateBindings: true } : {}) })
     } finally {
       overseer[Symbol.dispose]()
     }

@@ -8,6 +8,7 @@ import { CreateTemplate } from '@/library/CreateTemplate'
 import { templateScreenshot } from '@/library/templateScreenshot'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { useTemplateOwner } from '@/library/useTemplateOwner'
+import { templateStore } from '@/library/useTemplates'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
@@ -119,7 +120,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           refreshBlueprint()
           setUpdating(true)
         } } : undefined}
-        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: owner.edit, prepareScreenshot: templateScreenshot, onRelease: owner.release, onRetry: owner.retry, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
+        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: (id, edits) => owner.edit(id, edits, workpieceId), prepareScreenshot: templateScreenshot, readConnections: () => templateStore.connections({ workspaceId, workpieceId }), onRelease: owner.release, onRetry: owner.retry, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
         exports={exports.menu}
         status={exports.status}
         workspace={workspace && { id: workspaceId, title: workspace.title, label: workspaceLabel(workspace.title), look }}

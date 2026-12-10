@@ -9,6 +9,7 @@ import { ExportItems, type ExportItemsProps } from '@/blocks/ExportItems'
 import { Button, ConfirmMenu, DropdownMenu, EditableTitle, EmptyState, HeaderBubble, ListGroup, PageLayout, type SaveOutcome, SettingRow, SettingsCard, Tabs } from '@gadgets/ui'
 import type { TemplateEdits } from '@/blocks/EditTemplateDialog'
 import { MadeTemplateSettings } from '@/blocks/MadeTemplateSettings'
+import type { ReadConnections } from '@/blocks/TemplateConnectionFields'
 import type { PreparePicture } from '@/blocks/TemplateScreenshotField'
 import { ModelBindingDialog, type ModelChoice } from '@/blocks/ModelBindingDialog'
 import { PaneNotice } from '@/blocks/PaneNotice'
@@ -69,6 +70,8 @@ export type GadgetSettingsViewProps = {
     onEdit: (id: string, edits: TemplateEdits) => Promise<void>
     /** Makes the picture an image chosen from the device is kept as, for editing a template's. */
     prepareScreenshot?: PreparePicture
+    /** Reads the gadget's connections a template carries, for editing what one says of each. */
+    readConnections?: ReadConnections
     /** Releases what its gadget has changed since, as the template lists it. */
     onRelease: (id: string, changes: TemplateChanges) => void
     /** Sends a template's last change again, where that stopped part-way. */
@@ -325,6 +328,7 @@ export const GadgetSettingsView = ({
                       onOpen={() => template.onOpen(each.id)}
                       onEdit={(edits) => template.onEdit(each.id, edits)}
                       prepareScreenshot={template.prepareScreenshot}
+                      readConnections={template.readConnections}
                       onRelease={() => each.changes && template.onRelease(each.id, each.changes)}
                       onRetry={template.onRetry && (() => template.onRetry?.(each.id))}
                       onDelete={() => template.onDelete(each.id)}

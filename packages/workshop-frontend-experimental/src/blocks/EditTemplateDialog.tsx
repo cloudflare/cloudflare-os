@@ -1,15 +1,18 @@
 import { useState, type FormEvent } from 'react'
 import { Cancel01Icon } from '@/components/icons'
 import { Banner, Button, Dialog, TextField } from '@gadgets/ui'
+import type { ConnectionNote } from './connectionNotes'
+import { TemplateConnectionFields, useConnectionNotes, type ReadConnections } from './TemplateConnectionFields'
 import { TemplateScreenshotField, useTemplatePicture, type PreparePicture } from './TemplateScreenshotField'
 
 type Fields = { title: string; description: string }
 
 /**
- * What saving keeps of a template: its title and what it is for, and what was done to its
- * picture: a new one, `null` where the one it had was taken away, or nothing where it is as it was.
+ * What saving keeps of a template: its title and what it is for; what was done to its picture: a
+ * new one, `null` where the one it had was taken away, or nothing where it is as it was; and what
+ * it says of its gadget's connections, where that was changed (`notes`, by the name of each).
  */
-export type TemplateEdits = Fields & { screenshot?: Blob | null }
+export type TemplateEdits = Fields & { screenshot?: Blob | null; notes?: Record<string, ConnectionNote> }
 
 export type EditTemplateDialogProps = {
   open: boolean
@@ -20,6 +23,8 @@ export type EditTemplateDialogProps = {
   onSave: (edits: TemplateEdits) => Promise<void>
   /** Makes the picture an image chosen from the device is kept as. Left out, its picture is not changed here. */
   prepareScreenshot?: PreparePicture
+  /** Reads its gadget's connections, for what it says of each. Left out, that is not changed here. */
+  readConnections?: ReadConnections
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -28,10 +33,11 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const noPicture: PreparePicture = () => Promise.reject(new Error('Its picture is not changed here.'))
 
 // What the dialog holds while it is open, which starts over each time it is opened.
-const EditTemplateContent = ({ template, onSave, prepareScreenshot, onOpenChange }: Omit<EditTemplateDialogProps, 'open'>) => {
+const EditTemplateContent = ({ template, onSave, prepareScreenshot, readConnections, onOpenChange }: Omit<EditTemplateDialogProps, 'open'>) => {
   const [title, setTitle] = useState(template.title)
   const [description, setDescription] = useState(template.description)
   const picture = useTemplatePicture(prepareScreenshot ?? noPicture)
+  const connections = useConnectionNotes(readConnections)
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
 
@@ -41,7 +47,12 @@ const EditTemplateContent = ({ template, onSave, prepareScreenshot, onOpenChange
     setProblem(undefined)
     setPending(true)
     try {
-      await onSave({ title: title.trim(), description: description.trim(), ...(picture.picture !== undefined ? { screenshot: picture.picture } : {}) })
+      await onSave({
+        title: title.trim(),
+        description: description.trim(),
+        ...(picture.picture !== undefined ? { screenshot: picture.picture } : {}),
+        ...(Object.keys(connections.changed).length > 0 ? { notes: connections.changed } : {}),
+      })
       onOpenChange(false)
     } catch (error) {
       setProblem(`Couldn’t save it: ${messageOf(error)}`)
@@ -62,6 +73,7 @@ const EditTemplateContent = ({ template, onSave, prepareScreenshot, onOpenChange
         <TextField label="Title" autoFocus value={title} onValueChange={setTitle} />
         <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the template’s page" value={description} onValueChange={setDescription} />
         {prepareScreenshot && <TemplateScreenshotField {...picture.field} current={template.screenshotUrl} disabled={pending} />}
+        {readConnections && <TemplateConnectionFields {...connections.field} disabled={pending} />}
       </div>
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
@@ -75,7 +87,11 @@ const EditTemplateContent = ({ template, onSave, prepareScreenshot, onOpenChange
   )
 }
 
-/** Changing what a template made by the viewer is called, what it is for and its picture, over the page. */
+/**
+ * Changing what a template made by the viewer is called, what it is for, its picture, and what it
+ * says of its gadget's connections, over the page. Saving a change to the last takes the
+ * gadget's connections as they are now into the template, as Update connections does.
+ */
 export const EditTemplateDialog = ({ open, onOpenChange, ...props }: EditTemplateDialogProps) => (
   <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
     <EditTemplateContent {...props} onOpenChange={onOpenChange} />
