@@ -601,9 +601,10 @@ const PreflightSummary = ({
                 <li key={idx} className="flex items-center justify-between gap-2 text-kumo-default">
                   <span className="flex min-w-0 items-center gap-2">
                     <ServiceLogo
-                      logo={vendor?.description.logo}
                       name={vendor?.description.displayName ?? item.vendorId}
-                      size="sm"
+                      src={vendor?.description.logo?.url}
+                      color={vendor?.description.color}
+                      small
                     />
                     <span className="truncate">{item.title}</span>
                     {item.kind === 'private' && (
