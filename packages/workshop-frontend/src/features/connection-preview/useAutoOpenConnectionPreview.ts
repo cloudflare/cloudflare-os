@@ -12,6 +12,9 @@ import { useNewActionEntries } from './useNewActionEntries'
  * was lost, is delivered on the return and does. A preview that was dismissed stays closed.
  * A read by the preview itself is no work on its connection, and neither is another chat's
  * (`chatId` is the one open, or null): its preview would show that chat's changes, not this one's.
+ * Nor is a read by a gadget's code or a hook, which nobody at the workspace asked for: a gadget
+ * that reads its connections on a schedule would take the pane from whoever is using it. A change
+ * either queues still opens its preview, since it waits on a person.
  * Connections and log entries are numbered within a workspace, so another workspace starts afresh.
  * `onDiscarded` hears of a draft that will not be created, whose connection is gone with it.
  *
@@ -53,8 +56,9 @@ export const useAutoOpenConnectionPreview = (
     if (entries.has(entry.id)) return
     entries.add(entry.id)
     const queued = entry.type === 'action' && entry.state === 'pending'
-    // Only the first read opens it, and none of the preview's own, which are no work on its connection.
-    if (!queued && (entry.type !== 'observation' || entry.gadgetId === gatekeeperId || started.has(key))) return
+    // Only the first read opens it, and none of the preview's own, a gadget's code's or a hook's.
+    const unasked = entry.from === 'gadget' || entry.from === 'hook' || entry.gadgetId === gatekeeperId
+    if (!queued && (entry.type !== 'observation' || unasked || started.has(key))) return
     started.add(key)
 
     void offersPreview(overseer, preview).then(offered => {
