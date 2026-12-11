@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type * as Jose from "jose";
 import { accessRateLimitKey, verifyCfAccessJwt } from "../src/access.js";
 
 const joseMocks = vi.hoisted(() => ({
-  createRemoteJWKSet: vi.fn(() => vi.fn()),
+  createRemoteJWKSet: vi.fn((_url: URL): unknown => vi.fn()),
   jwtVerify: vi.fn().mockResolvedValue({ payload: { sub: "user-1" } }),
 }));
 
@@ -62,6 +63,57 @@ describe("verifyCfAccessJwt", () => {
     await expect(verifyCfAccessJwt(request, accessEnv, verifier)).resolves.toEqual({
       sub: "user-1", email: "person@example.com",
     });
+  });
+});
+
+describe("verifyCfAccessJwt audience", () => {
+  // A fresh issuer, so the JWK set cached by the tests above is not reused.
+  const issuer = "https://migrating-team.cloudflareaccess.com";
+  const env = { CF_ACCESS_AUD: "new-audience", CF_ACCESS_ISS: issuer };
+  const withPrevious = { ...env, CF_ACCESS_AUD_PREVIOUS: "old-audience" };
+  let mint: (aud: string) => Promise<Request>;
+
+  beforeAll(async () => {
+    const jose = await vi.importActual<typeof Jose>("jose");
+    const { publicKey, privateKey } = await jose.generateKeyPair("ES256");
+    const jwks = jose.createLocalJWKSet({ keys: [await jose.exportJWK(publicKey)] });
+    joseMocks.createRemoteJWKSet.mockReturnValueOnce(jwks);
+    joseMocks.jwtVerify.mockImplementation(jose.jwtVerify);
+    mint = async (aud) => new Request("https://workshop.example/api", {
+      headers: {
+        "cf-access-jwt-assertion": await new jose.SignJWT({ sub: "user-1" })
+          .setProtectedHeader({ alg: "ES256" })
+          .setIssuer(issuer)
+          .setAudience(aud)
+          .setExpirationTime("5m")
+          .sign(privateKey),
+      },
+    });
+  });
+
+  afterAll(() => {
+    joseMocks.jwtVerify.mockResolvedValue({ payload: { sub: "user-1" } });
+  });
+
+  it("accepts a token for CF_ACCESS_AUD", async () => {
+    await expect(verifyCfAccessJwt(await mint("new-audience"), env))
+      .resolves.toMatchObject({ sub: "user-1" });
+    await expect(verifyCfAccessJwt(await mint("new-audience"), withPrevious))
+      .resolves.toMatchObject({ sub: "user-1" });
+  });
+
+  it("accepts a token for CF_ACCESS_AUD_PREVIOUS only while it is set", async () => {
+    const previous = await mint("old-audience");
+    await expect(verifyCfAccessJwt(previous.clone(), env)).resolves.toBeNull();
+    await expect(verifyCfAccessJwt(previous.clone(), withPrevious))
+      .resolves.toMatchObject({ sub: "user-1" });
+    const { CF_ACCESS_AUD: _, ...previousAlone } = withPrevious;
+    await expect(verifyCfAccessJwt(previous, previousAlone)).resolves.toBeNull();
+  });
+
+  it("rejects an unrelated audience even while CF_ACCESS_AUD_PREVIOUS is set", async () => {
+    await expect(verifyCfAccessJwt(await mint("other-audience"), withPrevious))
+      .resolves.toBeNull();
   });
 });
 
