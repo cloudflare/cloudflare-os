@@ -105,7 +105,9 @@ The check works as follows:
     connections with the spawner creator's authority), plus every connection through which any
     of those gadgets recorded requirements (§10). See `#gadgetReach`. Opening the workspace shell
     verifies nothing, since it shows nothing a gadget read. Failing to verify
-    for one gadget never affects another the collaborator holds.
+    for one gadget never affects another the collaborator holds. A `build` collaborator who opens
+    one gadget with `openGadget()` (a gadget link; docs/sharing.md, "Gadget links") gets a `use`
+    session, verified the same way, for that gadget alone.
 - **Account selection.** A collaborator must have their own connected account for each vendor the
   Gadget depends on. For ordinary bindings, they choose which account to use (e.g. work or personal
   Google). If an account cannot be selected automatically, the configuration modal prompts them to

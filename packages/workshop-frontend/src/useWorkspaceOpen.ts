@@ -68,6 +68,8 @@ export function observerOpenFailureMessage(caught: unknown, subject: 'workspace'
 
 type Options = {
   id: string | undefined
+  // Open only the gadget with this link id (see AuthenticatedApi.openGadget()).
+  gadgetUrlId?: string
   authenticatedApi: RpcStub<AuthenticatedApi>
   onMetadata: (metadata: WorkspaceMetadata) => void
   onShareKeyConsumed: () => void
@@ -76,6 +78,7 @@ type Options = {
 
 export function useWorkspaceOpen({
   id,
+  gadgetUrlId,
   authenticatedApi,
   onMetadata,
   onShareKeyConsumed,
@@ -167,9 +170,12 @@ export function useWorkspaceOpen({
         const shareKey = hash.startsWith('#share=') ? hash.slice('#share='.length) : undefined
         if (shareKey) callbacksRef.current.onShareKeyConsumed()
 
-        configureObservers = createObserverConfigCallback(abort.signal, 'workspace')
-
-        overseerStub = authenticatedApi.openWorkspace(id, shareKey, configureObservers)
+        if (gadgetUrlId === undefined) {
+          configureObservers = createObserverConfigCallback(abort.signal, 'workspace')
+          overseerStub = authenticatedApi.openWorkspace(id, shareKey, configureObservers)
+        } else {
+          overseerStub = authenticatedApi.openGadget(id, gadgetUrlId, shareKey)
+        }
         linkActionLog(overseerStub, id)
         setOverseer({ stub: overseerStub })
 
@@ -234,7 +240,7 @@ export function useWorkspaceOpen({
       abort.abort()
       disposeAttempt()
     }
-  }, [id, authenticatedApi, reloadNonce, createObserverConfigCallback])
+  }, [id, gadgetUrlId, authenticatedApi, reloadNonce, createObserverConfigCallback])
 
   return {
     overseer,

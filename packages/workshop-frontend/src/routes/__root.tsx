@@ -49,8 +49,8 @@ function RootComponent() {
   // detail) feel native — sidebar and all — instead of floating on a bare page.
   const standalone = isSignup || isHandoff || (isBlueprint && !isAuthenticated)
 
-  // The workspace editor renders fullscreen (no app chrome). /gadget/ is the legacy URL, kept
-  // here so the chrome doesn't flash in during the redirect to /workspace/.
+  // The workspace editor renders fullscreen (no app chrome), as does a link to one gadget
+  // (/gadget/), which opens in it.
   const isWorkspaceEditor = pathname.startsWith('/workspace/') || pathname.startsWith('/gadget/')
 
   const handleLoginSuccess = () => {

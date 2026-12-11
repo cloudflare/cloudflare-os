@@ -42,7 +42,7 @@ globalThis.ResizeObserver ??= class {
 
 const PROPOSAL_CHAT_ID = 7
 
-const GADGET: GadgetSummary = { id: 1, type: 'gadget', title: 'Itinerary', commitId: 'head' }
+const GADGET: GadgetSummary = { id: 1, urlId: 'url-1', type: 'gadget', title: 'Itinerary', commitId: 'head' }
 
 const mocks = vi.hoisted(() => {
   const disposable = { [Symbol.dispose]() {} }
@@ -599,7 +599,7 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
 describe("GadgetEditor, showing a spawned agent's chat over the working chat", () => {
   const WORKING_CHAT = 2
   const AGENT_CHAT = 5
-  const DRAFT: GadgetSummary = { id: 3, type: 'gadget', title: 'Draft', chatId: WORKING_CHAT }
+  const DRAFT: GadgetSummary = { id: 3, urlId: 'url-3', type: 'gadget', title: 'Draft', chatId: WORKING_CHAT }
   const AGENT_WORKTREE: WorkpieceSummary = {
     id: 6, type: 'worktree', title: 'Notes', chatId: AGENT_CHAT,
     pinBase: 'c', headCommit: 'c', baseCommit: 'c',
@@ -725,7 +725,7 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
 // A use-only collaborator is verified as each gadget opens, so the view gets a gadget's stub only
 // once its admission resolves, and never one disposed when an earlier admission was abandoned.
 describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
-  const BUDGET: GadgetSummary = { id: 2, type: 'gadget', title: 'Budget', commitId: 'head' }
+  const BUDGET: GadgetSummary = { id: 2, urlId: 'url-2', type: 'gadget', title: 'Budget', commitId: 'head' }
   type Client = { gadgetId: WorkpieceId; disposed: boolean }
   const workspace = mocks.workspace
   const original = { overseer: workspace.overseer, metadata: workspace.metadata }
@@ -928,7 +928,7 @@ describe('GadgetEditor, deleting a gadget', () => {
         ...original.stub,
         subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
           for (const [index, title] of titles.entries()) {
-            await subscriber.entry({ id: index + 1, type: 'gadget', title, commitId: 'head' })
+            await subscriber.entry({ id: index + 1, urlId: `url-${index + 1}`, type: 'gadget', title, commitId: 'head' })
           }
           await subscriber.ready()
           return disposable
