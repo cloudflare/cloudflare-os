@@ -205,6 +205,11 @@ describe("GatekeeperUserImpl.getResourceGrants", () => {
       grantedResourceUrlPatterns: [],
       grantedResourceTypeIds: [],
     });
+    await user.revoke();
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

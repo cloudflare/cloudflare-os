@@ -14,10 +14,11 @@ import {
 } from "../../src/google-configurators";
 import type { GoogleAccessToken } from "../../src/google-api";
 import { FOLDER_MIME_TYPE as FOLDER, SHORTCUT_MIME_TYPE as SHORTCUT } from "../../src/drive-api";
+import { getGrantedResourceTypeIds } from "@gadgets/workshop-shared/gatekeeper";
 import {
   CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
-  OFFICE_IMPORT_GRANT, SUPPORTED_RESOURCES,
+  LEGACY_GRANTED_RESOURCE_URL_PATTERNS, OFFICE_IMPORT_GRANT, SUPPORTED_RESOURCES,
   SHARED_DRIVES_GRANT, resourceUrlPatternsToOAuthScopes,
 } from "../../src/resources";
 
@@ -1174,17 +1175,56 @@ describe("the Office import grant", () => {
     expect(description.grantedResourceUrlPatterns).toEqual([GOOGLE_SHEETS_RESOURCE.urlPattern]);
   });
 
-  it("computes granted resources via getResourceGrants without calling fetch", async () => {
+  it("computes granted resources via getResourceGrants without calling fetch even when accessToken is expired", async () => {
     const fetchSpy = vi.fn(() => {
       throw new Error("getResourceGrants must not call fetch");
     });
     vi.stubGlobal("fetch", fetchSpy);
-    const { user } = await storedAccount([GOOGLE_SHEETS_RESOURCE.urlPattern, OFFICE_IMPORT_GRANT]);
+    const { account, user } = await storedAccount([GOOGLE_SHEETS_RESOURCE.urlPattern, OFFICE_IMPORT_GRANT]);
+    await runInDurableObject(account, (_instance: unknown, state: DurableObjectState) => {
+      state.storage.kv.delete("accessToken");
+    });
     expect(await user.getResourceGrants()).toEqual({
       grantedResourceUrlPatterns: [GOOGLE_SHEETS_RESOURCE.urlPattern],
       grantedResourceTypeIds: [GOOGLE_SHEETS_RESOURCE.id],
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns empty grants without credentials or after revoke while preserving legacy connected grants", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 200 })));
+    const account = testEnv.UserAccount.get(testEnv.UserAccount.newUniqueId());
+    const user = new GatekeeperUserImpl({
+      props: { userObjectId: account.id.toString() },
+      exports: { UserAccount: testEnv.UserAccount },
+    } as never, {} as never);
+
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(await account.getRequestableResourceUrlPatterns()).toEqual([]);
+
+    // Pre-scope-tracking account: refreshToken exists, grant keys are absent.
+    await runInDurableObject(account, (_instance: unknown, state: DurableObjectState) => {
+      state.storage.kv.put("refreshToken", "refresh-token");
+    });
+    const legacyPatterns = [...LEGACY_GRANTED_RESOURCE_URL_PATTERNS];
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: legacyPatterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns: legacyPatterns },
+        SUPPORTED_RESOURCES,
+      ),
+    });
+    expect(await account.getRequestableResourceUrlPatterns()).toEqual(legacyPatterns);
+
+    await user.revoke();
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(await account.getRequestableResourceUrlPatterns()).toEqual([]);
   });
 });
 

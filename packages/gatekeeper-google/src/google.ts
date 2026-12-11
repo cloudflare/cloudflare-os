@@ -739,6 +739,7 @@ export class UserAccount extends DurableObject<Env> {
    * whether ensureResources() needs to expand.
    */
   async getGrantedResourceUrlPatterns(): Promise<string[]> {
+    if (!this.ctx.storage.kv.get<string>("refreshToken")) return [];
     return grantedResourceUrlPatterns(this.#recordedGrant());
   }
 
@@ -748,6 +749,7 @@ export class UserAccount extends DurableObject<Env> {
    * consent screen can ever repair it.
    */
   async getRequestableResourceUrlPatterns(): Promise<string[]> {
+    if (!this.ctx.storage.kv.get<string>("refreshToken")) return [];
     return recordedResourceUrlPatterns(this.#recordedGrant());
   }
 

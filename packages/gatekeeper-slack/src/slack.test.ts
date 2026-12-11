@@ -54,7 +54,11 @@ function context(initialProps: Record<string, unknown>) {
     SlackConversationGatekeeperImpl: vi.fn(({ props }) => props),
     SlackThreadGatekeeperImpl: vi.fn(({ props }) => props),
   };
-  return { props: initialProps, storage: { kv }, exports };
+  return {
+    props: initialProps,
+    storage: { kv, deleteAll: () => kv.values.clear(), deleteAlarm: () => {} },
+    exports,
+  };
 }
 
 beforeEach(() => {
@@ -169,6 +173,7 @@ describe("Slack resource binding identity", () => {
   it("preserves legacy narrow grants for new consent without claiming they can already be read", async () => {
     let ctx = context({});
     let account = new UserAccount(ctx as never, {} as never);
+    ctx.storage.kv.put("accessToken", token);
     ctx.storage.kv.put("grantedScopes",
         ["users:read", "channels:history", "groups:history", "im:history", "mpim:history"]);
     expect(await account.getGrantedResourceUrlPatterns()).toEqual([]);
@@ -183,6 +188,37 @@ describe("Slack resource binding identity", () => {
       "https://app.slack.com/client/:teamId/:conversationId",
       "https://*.slack.com/archives/:conversationId/:messageId",
     ]);
+  });
+
+  it("returns empty grants without credentials or after revoke while preserving legacy connected grants", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true })));
+    let ctx = context({ userObjectId: "account" });
+    let account = new UserAccount(ctx as never, {} as never);
+    ctx.exports.UserAccount.get = () => account as never;
+    let user = new SlackUserImpl(ctx as never, {} as never);
+    let supported = await user.getSupportedResources();
+
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(await account.getResourceUrlPatternsForReconnect()).toEqual([]);
+
+    // Pre-scope-tracking account: credentials exist, `grantedScopes` key is absent.
+    ctx.storage.kv.put("accessToken", token);
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: supported.map(r => r.urlPattern),
+      grantedResourceTypeIds: supported.flatMap(r => r.id ? [r.id] : []),
+    });
+    expect(await account.getResourceUrlPatternsForReconnect())
+        .toEqual(supported.map(r => r.urlPattern));
+
+    await user.revoke();
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(await account.getResourceUrlPatternsForReconnect()).toEqual([]);
   });
 });
 

@@ -468,6 +468,7 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   async getGrantedResourceUrlPatterns(): Promise<string[]> {
+    if (!this.ctx.storage.kv.get<SlackAccessToken>("accessToken")) return [];
     let granted = this.ctx.storage.kv.get<string[]>("grantedScopes");
     if (granted === undefined) return SUPPORTED_RESOURCES.map(resource => resource.urlPattern);
     return grantedResourcesFromScopes(granted);
@@ -475,6 +476,7 @@ export class UserAccount extends DurableObject<Env> {
 
   /** Preserve legacy narrow grants when requesting new consent for metadata scopes. */
   async getResourceUrlPatternsForReconnect(): Promise<string[]> {
+    if (!this.ctx.storage.kv.get<SlackAccessToken>("accessToken")) return [];
     let granted = this.ctx.storage.kv.get<string[]>("grantedScopes");
     return granted === undefined ? SUPPORTED_RESOURCES.map(resource => resource.urlPattern)
         : grantedResourcesFromScopes(granted, true);

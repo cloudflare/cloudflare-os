@@ -111,6 +111,12 @@ describe("first connect", () => {
         refresh_token: pair.refresh_token,
       });
     });
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [SHAREPOINT_RESOURCE.urlPattern],
+      grantedResourceTypeIds: [SHAREPOINT_RESOURCE.id],
+    });
+    expect(graph.requests).toEqual([]);
+
     expect(unwrap(await hooks().user(id, "describe"))).toEqual({
       displayName: "Phillip",
       uniqueName: PHILLIP.upn,
@@ -118,6 +124,12 @@ describe("first connect", () => {
       grantedResourceUrlPatterns: [],
       grantedResourceTypeIds: [],
     });
+    const requestsAfterDescribe = graph.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(graph.requests.length).toBe(requestsAfterDescribe);
   });
 
   it("connects a user with no SharePoint license, without a host", async () => {
@@ -515,6 +527,10 @@ describe("disconnecting", () => {
     await hooks().installCallback(id, generateNonce(), scopesFor({} as Env, [SHAREPOINT_RESOURCE.urlPattern]));
     unwrap(await hooks().user(id, "revoke"));
     expect(await storageKeys(id)).toEqual([]);
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
     expect(graph.requests).toEqual([]);
     expect(failure(await hooks().user(id, "describe"))).toBe(RECONNECT);
   });
