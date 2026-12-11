@@ -147,43 +147,58 @@ const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH"
 const cellText = (cell: Element) => textOf(cell).replace(CELL_BREAKS, " ");
 
 /**
- * The text `node` shows, as plain lines: a `<br>` and the end of a line or block break the line,
- * and the editor's zero-width spaces are dropped. A table reads as TSV, a row a line and its cells
- * a tab apart, each cell's own breaks and tabs turned to spaces; a cell alone keeps its lines.
+ * The text `node` shows, as plain lines: a `<br>` and the start/end of a line or block break the
+ * line, and the editor's zero-width spaces are dropped. A table reads as TSV, a row a line and its
+ * cells a tab apart, each cell's own breaks and tabs turned to spaces; a cell alone keeps its lines.
  */
-export function textOf(node: Node): string {
-  let out = "";
+export function textOf(node: Node, { skipLists = false }: { skipLists?: boolean } = {}): string {
+  // Track the trailing newline separately: calling `endsWith` on `out` flattens V8's ConsString on
+  // every row/item and turns large tables into O(n^2) copies.
+  let out = "", endsNl = false;
+  const push = (raw: string) => {
+    const s = raw.includes("\u200B") ? raw.replace(/\u200B/g, "") : raw;
+    if (!s) return;
+    out += s;
+    endsNl = s.charCodeAt(s.length - 1) === 10;
+  };
+  const breakLine = () => { if (out && !endsNl) push("\n"); };
   // `inTable`: n's parent is table structure, whose whitespace is indentation.
   const walk = (n: Node, inTable: boolean) => {
     if (n.nodeType === Node.TEXT_NODE) {
       const data = (n as Text).data;
-      if (data.trim() || !inTable) out += data;
+      if (data.trim() || !inTable) push(data);
       return;
     }
     if (n.nodeType !== Node.ELEMENT_NODE && n.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
     const el = n as Element, tag = el.tagName ?? "";
-    if (tag === "BR") { out += "\n"; return; }
+    if (skipLists && n !== node && isList(el)) return;
+    if (tag === "BR") { push("\n"); return; }
     const cells = tag === "TR" ? Array.from(el.children).filter(isCell) : [];
     if (cells.length) {
-      if (out && !out.endsWith("\n")) out += "\n";
-      out += cells.map(cellText).join("\t") + "\n";
+      breakLine();
+      for (let i = 0; i < cells.length; i++) {
+        if (i) push("\t");
+        push(cellText(cells[i]!));
+      }
+      push("\n");
       return;
     }
     // Cells selected out of one row, with no row around them.
     if (n !== node && isCell(el)) {
-      out += cellText(el) + (isCell(el.nextElementSibling) ? "\t" : "");
+      push(cellText(el) + (isCell(el.nextElementSibling) ? "\t" : ""));
       return;
     }
+    const isLine = LINE.test(tag);
+    if (isLine) breakLine();
     const childrenInTable = TABLE_STRUCT.test(tag) || isTableFragment(n);
     for (const child of n.childNodes) walk(child, childrenInTable);
-    if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
+    if (isLine) breakLine();
   };
   walk(node, false);
-  const text = out.replace(/\u200B/g, "");
   // Trailing breaks trimmed by a scan: `/\n+$/` retries from each break of a long run inside.
-  let end = text.length;
-  while (end && text.charCodeAt(end - 1) === 10) end--;
-  return text.slice(0, end);
+  let end = out.length;
+  while (end && out.charCodeAt(end - 1) === 10) end--;
+  return out.slice(0, end);
 }
 
 /** The last non-empty H1–H3 before `block`, which the block falls under: its text, or "". */
@@ -239,7 +254,7 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
     return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${col + 1}`), context: selected || textOf(cell) };
   }
   if (item) {
-    const path = itemPath(block, item) ?? [], text = textOf(item);
+    const path = itemPath(block, item) ?? [], text = textOf(item, { skipLists: true });
     // A list nested in a to-do list is one too, as the editor shows it.
     const todo = !!item.closest("ul.checklist");
     const mark = todo ? (item.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";

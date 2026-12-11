@@ -138,6 +138,15 @@ describe("descriptions", () => {
     expect(describeTarget({ block: t, item: child! })).toEqual({ anchor: "block/t#item0-0", label: "Plan › “Child”", context: "[x] Child" });
     expect(describeTarget({ block: t, item: empty! })).toEqual({ anchor: "block/t#item0-1", label: "Plan › To-do 1.2", context: "[ ] " });
     expect(describeTarget({ block: o, item: deep })).toEqual({ anchor: "block/o#item1-1-0", label: "Plan › “deep”", context: "deep" });
+    // A parent item's label and checked context stay on its own text, separate from subtasks,
+    // while the whole list separates parent and child on their own lines.
+    const parent = t.querySelector<HTMLLIElement>(":scope > li")!;
+    expect(describeTarget({ block: t, item: parent })).toEqual({ anchor: "block/t#item0", label: "Plan › “Parent”", context: "[ ] Parent" });
+    expect(textOf(t)).toBe("Parent\nChild");
+    const checkedParent = editorWith('<ul class="checklist" data-block-id="cp"><li data-checked="true">Ship it<ul class="checklist"><li>Notify support</li></ul></li></ul>');
+    const cp = at(checkedParent, "cp"), ship = cp.querySelector<HTMLLIElement>(":scope > li")!;
+    expect(describeTarget({ block: cp, item: ship })).toEqual({ anchor: "block/cp#item0", label: "“Ship it”", context: "[x] Ship it" });
+    expect(textOf(cp)).toBe("Ship it\nNotify support");
     for (const [block, item] of [[t, child!], [t, empty!], [o, deep]] as const) {
       expect(resolveAnchor(nested, parseAnchor(describeTarget({ block, item })!.anchor)!)).toEqual({ block, item });
     }
@@ -156,6 +165,9 @@ describe("descriptions", () => {
     const spot = describeTarget({ block: w, item })!;
     expect(spot).toEqual({ anchor: "block/w#item0-0", label: "“Wrapped”", context: "[x] Wrapped" });
     expect(resolveAnchor(wrapped, parseAnchor(spot.anchor)!)).toEqual({ block: w, item });
+    const wrappedParent = w.querySelector<HTMLLIElement>(":scope > li")!;
+    expect(describeTarget({ block: w, item: wrappedParent })).toEqual({ anchor: "block/w#item0", label: "“Parent”", context: "[ ] Parent" });
+    expect(textOf(w)).toBe("Parent\nWrapped\nNext");
   });
 
   it("describes an image by its alt text and width, never its data", () => {
@@ -275,6 +287,22 @@ describe("descriptions", () => {
     const code = editorWith('<pre data-block-id="c"></pre>');
     at(code, "c").textContent = `start${"\n".repeat(50_000)}end\n\n`;
     expect(textOf(at(code, "c"))).toBe(`start${"\n".repeat(50_000)}end`);
+  });
+
+  // Large and sparse tables stay linear (no per-row ConsString flattening) while preserving
+  // internal blank rows ahead of later content through normalization.
+  it("reads large and sparse tables linearly without dropping internal blank rows", () => {
+    const rows = Array.from({ length: 5000 }, (_, i) => `<tr><td>Row ${i}</td><td>${"x".repeat(40)}</td></tr>`).join("");
+    const table = at(editorWith(`<table data-block-id="big"><tbody>${rows}</tbody></table>`), "big");
+    const normalized = normalizeFocus(describeTarget({ block: table }))!;
+    expect(normalized.context!.length).toBe(2000);
+    expect(normalized.context!.startsWith("Row 0\t")).toBe(true);
+    expect(normalized.context!.endsWith("…")).toBe(true);
+    expect(textOf(table).endsWith(`Row 4999\t${"x".repeat(40)}`)).toBe(true);
+
+    const sparse = at(editorWith(`<table data-block-id="sp"><tbody><tr><td>Header</td></tr>${"<tr><td><br></td></tr>".repeat(2000)}<tr><td>Total</td></tr></tbody></table>`), "sp");
+    const sparseNorm = normalizeFocus(describeTarget({ block: sparse }))!;
+    expect(sparseNorm.context).toBe(`Header${"\n".repeat(1993)}…`);
   });
 });
 
