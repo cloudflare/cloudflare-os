@@ -26,6 +26,16 @@ const token = (value: string): GoogleAccessToken => ({
   expires: new Date(Date.now() + 3600_000),
 });
 
+/**
+ * What a one-event listing of a colleague's calendar answers, as `role` sees it: only the fields its
+ * (flat) partial-response mask asks for, as Google returns, so a mask leaving out `accessRole` fails.
+ */
+const colleagueListing = (url: URL, role: string) => {
+  let shown = { summary: "Colleague", accessRole: role };
+  let fields = url.searchParams.get("fields")?.split(",");
+  return Response.json(fields ? Object.fromEntries(Object.entries(shown).filter(([key]) => fields.includes(key))) : shown);
+};
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -592,9 +602,7 @@ describe("Google resource configurators", () => {
       let calendarId = listed && decodeURIComponent(listed[1]);
       if (calendarId?.endsWith("@example.co")) return new Response("rate limit", { status: 403 });
       let role = calendarId && roles[calendarId];
-      return role
-        ? Response.json({ summary: "Colleague", accessRole: role })
-        : new Response("Not Found", { status: 404 });
+      return role ? colleagueListing(url, role) : new Response("Not Found", { status: 404 });
     }));
     let ui = new CalendarConfiguratorUI(getToken);
     let team = { value: "team@example.com", title: "Team", subtitle: "team@example.com", meta: "owner" };
@@ -638,7 +646,7 @@ describe("Google resource configurators", () => {
       let url = new URL(input instanceof Request ? input.url : input);
       let listed = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
       let role = listed && roles[decodeURIComponent(listed[1])];
-      return role ? Response.json({ summary: "Colleague", accessRole: role }) : new Response("Not Found", { status: 404 });
+      return role ? colleagueListing(url, role) : new Response("Not Found", { status: 404 });
     }));
     const account = { getAccessToken: async () => token("access-token") };
     const ctx = {

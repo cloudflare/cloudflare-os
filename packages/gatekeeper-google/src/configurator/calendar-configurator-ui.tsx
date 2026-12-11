@@ -24,14 +24,17 @@ export default {
     const parsed = new URL(resourceUrl);
     const availabilityMode = parsed.searchParams.get("availability") === "allVisible"
       ? "allVisible" : "thisCalendar";
-    // A requested URL asks for changes unless it says otherwise, as the gatekeeper reads it.
-    const access = parsed.searchParams.get("access") === "read" ? "read" : "write";
+    // A requested URL asks for changes unless it says otherwise, as the gatekeeper reads it. One the
+    // gatekeeper would refuse leaves the choice to the user.
+    const given = parsed.searchParams.getAll("access");
+    const access = given.length === 0 ? "write"
+      : given.length === 1 && (given[0] === "read" || given[0] === "write") ? given[0] : undefined;
     // A failed lookup leaves the calendar for the user to choose, without dropping the modes, as
     // does one the account can't change on a request for changes, which would all fail.
     const calendarId = await usableCalendarId(
-      decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), access, ui,
+      decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), access ?? "write", ui,
     ).catch(() => undefined);
-    return { ...(calendarId ? { calendarId } : {}), availabilityMode, access };
+    return { ...(calendarId ? { calendarId } : {}), availabilityMode, ...(access ? { access } : {}) };
   },
 
   resourceUrl({ values }) {

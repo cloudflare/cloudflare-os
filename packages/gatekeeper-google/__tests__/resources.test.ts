@@ -704,6 +704,13 @@ describe("parseResourceUrl", () => {
         .toMatchObject({ readOnly: false });
     });
 
+    // A guess either way could give a connection the wrong access.
+    it.each(["?access=READ", "?access=readonly", "?access=", "?access=write&access=read", "?access=read&access=read"])(
+      "refuses an access it can't read for certain (%s)", query => {
+        expect(() => parseResourceUrl(`https://calendar.google.com/calendar/c1${query}`))
+          .toThrow('A Google Calendar URL\'s access must be "read" or "write", given at most once.');
+      });
+
     it("opts into allVisible only on the exact query value", () => {
       expect(parseResourceUrl("https://calendar.google.com/calendar/c1?availability=allVisible"))
         .toMatchObject({ availabilityMode: "allVisible" });

@@ -206,6 +206,21 @@ describe("Calendar configurator URLs", () => {
       .resolves.toMatchObject({ readOnly: true });
   });
 
+  it("leaves the access to the user when a request's can't be read for certain", async () => {
+    const ui = {
+      canReadCalendar: vi.fn(async () => true),
+      canWriteCalendar: vi.fn(async () => true),
+    } as unknown as CalendarConfiguratorRpc;
+    for (const query of ["access=readonly", "access=write&access=read"]) {
+      const values = await calendarConfigurator.initialValuesFromResourceUrl!({
+        resourceUrl: `https://calendar.google.com/calendar/c1/?${query}`,
+        resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern, ui,
+      });
+      expect(values).toEqual({ calendarId: "c1", availabilityMode: "thisCalendar" });
+      expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    }
+  });
+
   // A published template opens the form blank, and may change events or only read them.
   it("waits on a blank form for the user to choose its access", () => {
     const ui = {} as CalendarConfiguratorRpc;

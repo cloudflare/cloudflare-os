@@ -76,8 +76,8 @@ type CalendarBackend = {
   refused?: Record<string, 401 | 403>;
   /** The most events a listing page holds; unset, a listing is one page. */
   pageSize?: number;
-  /** Called as each listing page is served. */
-  onListPage?: () => void;
+  /** Awaited as each listing page is served, which holds the events it was asked for by then. */
+  onListPage?: () => void | Promise<void>;
   /** Awaited as each event lookup is served, before its answer. */
   onEventLookup?: () => Promise<void>;
 };
@@ -161,7 +161,7 @@ function calendarHarness(
         : [];
       const start = Number(url.searchParams.get("pageToken") ?? 0);
       const end = backend.pageSize === undefined ? items.length : start + backend.pageSize;
-      backend.onListPage?.();
+      await backend.onListPage?.();
       return json({
         summary: "Team", accessRole: role, items: items.slice(start, end).map(event => seen(event, role)),
         ...(end < items.length ? {nextPageToken: String(end)} : {}),
@@ -211,6 +211,11 @@ function calendarHarness(
       await ready;
       const {submissions} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return submissions;
+    },
+    /** How often every stub of the queue, the gatekeeper's copies included, has been let go. */
+    letGo: async () => {
+      await ready;
+      return (await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId))).disposals;
     },
     /** Holds the next observation titled `title` in authorization until released. */
     pauseObservation: async (title: string) => {
@@ -302,6 +307,18 @@ describe("Google Calendar read-only connections", () => {
     await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar", access: "write"});
     await session.updateEvent("standup", {title: "Renamed"});
     await expect(calendar.submissions()).resolves.toHaveLength(1);
+  });
+
+  // Holding the queue keeps the session's holder present in the workspace, and so in the audience
+  // every read of the calendar must satisfy.
+  it.each([["reader", {readOnly: true}], ["session", {}]] as const)(
+    "lets go of the approval queue with the %s", async (_kind, marker) => {
+    const calendar = calendarHarness("thisCalendar", marker);
+    {
+      using session = await calendar.session();
+      await session.getCapabilities();
+    }
+    await vi.waitFor(async () => expect(await calendar.letGo()).toBe(1));
   });
 });
 
@@ -639,16 +656,57 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups).toEqual([]);
   });
 
-  it("keeps a fresh denial over a listing that showed the event shared, as the listing may predate it", async () => {
+  it("keeps a denial learned while a listing ran over what it showed, though the denial is stale by then", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
     using session = await calendar.session();
     const standup = calendar.backend.events[0];
+    // Fake time reaches the account, but the gatekeeper's facet may keep real time, so each answer is
+    // learned well apart from when the listing begins by either clock.
+    vi.useFakeTimers({toFake: ["Date"]});
+    const start = Date.now();
+    // The listing waits once it has its page, which shows the event shared. Both sides poll, as the
+    // gatekeeper serves the page in another object's context.
+    const page = {fetched: false, released: false};
+    calendar.backend.onListPage = async () => {
+      calendar.backend.onListPage = undefined;
+      page.fetched = true;
+      while (!page.released) await new Promise(resolve => setTimeout(resolve, 1));
+    };
+    const listed = session.listEvents({timeMin, timeMax});
+    await vi.waitFor(() => expect(page.fetched).toBe(true));
+
+    // Made private and checked while it waits, then held longer than a denial is reused for.
+    calendar.backend.events[0] = {...standup, visibility: "private"};
+    vi.setSystemTime(start + 1_000);
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, STANDUP_EVENT]))
+      .resolves.toEqual({allowedObserverIds: []});
+    vi.setSystemTime(start + 1_000 + 15_000);
+    page.released = true;
+    await listed;
+    const [listing] = await calendar.observations();
+    expect(listing.subresources).toContain(STANDUP_EVENT);
+
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, STANDUP_EVENT]))
+      .resolves.toEqual({allowedObserverIds: []});
+  });
+
+  it("keeps a fresh denial over a listing, whatever the gatekeeper's clock says of when it began", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    using session = await calendar.session();
+    const standup = calendar.backend.events[0];
+    // As above, the denial is recorded well before the listing begins by either clock, as it would
+    // seem to be by a gatekeeper's clock running ahead of the account's.
+    vi.useFakeTimers({toFake: ["Date"]});
+    const start = Date.now();
+    vi.setSystemTime(start - 1_000);
     calendar.backend.events[0] = {...standup, visibility: "private"};
     await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, STANDUP_EVENT]))
       .resolves.toEqual({allowedObserverIds: []});
     // Shown shared again, as by a listing fetched before the event was made private.
     calendar.backend.events[0] = standup;
+    vi.setSystemTime(start);
 
     await session.listEvents({timeMin, timeMax});
 
@@ -893,6 +951,21 @@ describe("Google Calendar verifyObserverAccess", () => {
 
     const error = await Promise.resolve(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]))
       .catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/temporarily_unavailable/);
+    expect((error as Error).message).not.toContain("SECRET_OAUTH_BODY_TEXT");
+  });
+
+  it("throws only Google's code when a collaborator's own token can't be refreshed to admit them", async () => {
+    const calendar = calendarHarness("thisCalendar", {reportsSubresources: true});
+    calendar.backend.roles.reader = "reader";
+    await runInDurableObject(testEnv.UserAccount.get(testEnv.UserAccount.idFromName(`${calendar.ownerAccount}-reader`)),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.kv.put("refreshToken", "reader-refresh");
+        state.storage.kv.put("accessToken", {token: "reader", expires: new Date(Date.now() - 1)});
+      });
+
+    const error = await Promise.resolve(calendar.addObserver("reader", "reader")).catch((caught: Error) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/temporarily_unavailable/);
     expect((error as Error).message).not.toContain("SECRET_OAUTH_BODY_TEXT");

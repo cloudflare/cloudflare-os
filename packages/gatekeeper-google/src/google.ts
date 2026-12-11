@@ -693,9 +693,9 @@ export class UserAccount extends DurableObject<Env> {
   // another Google account. Bypassed while the account holds no credentials.
   #access = new KvTtlCache(this.ctx.storage.kv, () => this.#credentialsId(), { name: "access" });
 
-  // This account's answers about events, each with whether readers see the event in full and when it
-  // was learned, for the credentials that learned them: what Google answered when asked, and what a
-  // listing showed (see recordSharedEvents). Held in memory alone, the oldest dropped past
+  // This account's answers about events, each with whether readers see the event in full and when
+  // what it shows was asked, for the credentials that learned them: what Google answered when asked,
+  // and what a listing showed (see recordSharedEvents). Held in memory alone, the oldest dropped past
   // MAX_EVENT_ANSWERS, since every listing would otherwise store a row per event for good.
   #eventAnswers: {credentialsId: string; answers: Map<string, {shared: boolean; at: number}>} | undefined;
   // Lookups of an event under way, each keyed by the credentials asking and the event's ID, so
@@ -1146,27 +1146,28 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * Records that this account was just shown each event as shared with every reader, by a listing
-   * fetched with `token` alone, so verifying that listing can rely on it for as long as an allowed
-   * answer is reused. Recorded only if `token` is still this account's current one: a gatekeeper
-   * can hold a bearer from credentials since replaced, perhaps another account's. Each counts from
-   * when it is recorded, so it outlives what Google showed by however long the listing took to
-   * fetch. Takes event IDs only, since any other answer recorded true would admit observers it never
-   * checked.
+   * Records that this account was shown each event as shared with every reader, by a listing begun
+   * at `startedAt` and fetched with `token` alone, so verifying that listing can rely on it for as
+   * long as an allowed answer is reused. Recorded only if `token` is still this account's current
+   * one: a gatekeeper can hold a bearer from credentials since replaced, perhaps another account's.
+   * Each counts from when the listing began, no later than now as the gatekeeper's clock may run
+   * ahead of this one, so it never outlives what Google showed. Takes event IDs only, since any
+   * other answer recorded true would admit observers it never checked.
    */
-  async recordSharedEvents(subresources: string[], token: string): Promise<void> {
+  async recordSharedEvents(subresources: string[], token: string, startedAt: number): Promise<void> {
     if (subresources.some(subresource => parseAccountSubresource(subresource).kind !== "event")) {
       throw new Error("Only Calendar event subresources can be recorded as shared.");
     }
     if (this.ctx.storage.kv.get<GoogleAccessToken>("accessToken")?.token !== token) return;
-    this.#rememberEventAnswers(subresources, true, Date.now(), this.#credentialsId(), true);
+    this.#rememberEventAnswers(subresources, true, Math.min(startedAt, Date.now()), this.#credentialsId(), true);
   }
 
   /**
-   * Remembers answers about events learned at `at` under `credentialsId`, unless credentials have
-   * since changed. One `fromListing`, which shows an event shared, replaces any answer but a fresh
-   * denial or one a lookup under way will give: the listing was fetched before it is recorded, so
-   * either may be newer.
+   * Remembers answers about events asked at `at` under `credentialsId`, unless credentials have
+   * since changed. One `fromListing`, which shows an event shared, replaces neither a denial nor one
+   * a lookup under way will give: either may be newer than what the listing showed, and no clock
+   * can tell, as a lookup may answer long after it asked and the listing's start is the
+   * gatekeeper's to say. A denial no longer reused is asked about again instead.
    */
   #rememberEventAnswers(
     subresources: string[], shared: boolean, at: number, credentialsId: string | undefined, fromListing: boolean,
@@ -1176,11 +1177,10 @@ export class UserAccount extends DurableObject<Env> {
       this.#eventAnswers = {credentialsId, answers: new Map()};
     }
     let {answers} = this.#eventAnswers;
-    let now = Date.now();
     for (let subresource of subresources) {
       let known = answers.get(subresource);
       let answer = {shared, at};
-      if (fromListing && (known && !known.shared && now - known.at < subresourceAccessTtl(false) ||
+      if (fromListing && (known?.shared === false ||
           this.#eventLookups.pending(`${credentialsId} ${subresource}`))) {
         if (!known) continue;
         // Kept over the listing's, but moved like it, since verifying the listing will want it.
@@ -1927,10 +1927,16 @@ export type { GoogleVerifierApi } from "./google-verifier-types";
 @validateRpc()
 export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
     implements GoogleVerifierApi {
+  // What the verifier throws reaches whoever is being admitted and the logs, so a failed refresh of
+  // this account's credentials reports Google's error code, never its prose.
   async #getToken(opts?: AccessTokenRequest): Promise<string> {
     let account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return (await account.getAccessToken(opts)).token;
+    try {
+      return (await account.getAccessToken(opts)).token;
+    } catch (error) {
+      throw sanitizeTokenRefreshError(error);
+    }
   }
 
   async hasDocAccess(documentId: string): Promise<boolean> {
@@ -2387,7 +2393,7 @@ export class GoogleCalendarGatekeeperImpl
       this.ctx.props.availabilityMode,
       approvalQueue.dup(),
       pendingActions,
-      (subresources, token) => account.recordSharedEvents(subresources, token),
+      (subresources, token, startedAt) => account.recordSharedEvents(subresources, token, startedAt),
     );
     return this.ctx.props.readOnly ? new GoogleCalendarReaderImpl(session) : session;
   }
@@ -2624,7 +2630,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   #availabilityMode: CalendarAvailabilityMode;
   #approvalQueue: RpcStub<ApprovalQueue>;
   #pendingActions: PendingActionStore<GoogleCalendarAction>;
-  #recordSharedEvents: (subresources: string[], token: string) => Promise<void>;
+  #recordSharedEvents: (subresources: string[], token: string, startedAt: number) => Promise<void>;
 
   constructor(
     getToken: AccessTokenProvider,
@@ -2632,7 +2638,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     availabilityMode: CalendarAvailabilityMode,
     approvalQueue: RpcStub<ApprovalQueue>,
     pendingActions: PendingActionStore<GoogleCalendarAction>,
-    recordSharedEvents: (subresources: string[], token: string) => Promise<void>,
+    recordSharedEvents: (subresources: string[], token: string, startedAt: number) => Promise<void>,
   ) {
     super();
     this.#getToken = getToken;
@@ -2642,6 +2648,12 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     this.#approvalQueue = approvalQueue;
     this.#pendingActions = pendingActions;
     this.#recordSharedEvents = recordSharedEvents;
+  }
+
+  // The queue is a duplicate the gatekeeper was handed, and holding it keeps the session's holder
+  // counted as present in the workspace.
+  [Symbol.dispose](): void {
+    this.#approvalQueue[Symbol.dispose]();
   }
 
   // Every read authorizes through here, which makes `subresources` required: each read must name
@@ -2680,6 +2692,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
       served.set(last, (served.get(last) ?? 0) + 1);
       return last;
     });
+    let startedAt = Date.now();
     let {events: listed, sharing} = await api.listEvents(this.#calendarId, opts);
     let events = applyPendingCalendarActions(listed, this.#pendingActions.list(), opts);
     // Even an empty window reveals something about the calendar, so every listing reports it. What
@@ -2692,7 +2705,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     let bearers = [...served].filter(([, requests]) => requests > 0);
     if (shared.length > 0 && bearers.length === 1) {
       try {
-        await this.#recordSharedEvents(shared, bearers[0][0]);
+        await this.#recordSharedEvents(shared, bearers[0][0], startedAt);
       } catch (error) {
         logger.warn("could not record a Calendar listing's shared events", {
           event: "google.calendar.shared_events.record_failed",
@@ -2879,6 +2892,10 @@ class GoogleCalendarReaderImpl extends RpcTarget implements GoogleCalendarReader
   constructor(session: GoogleCalendarSessionImpl) {
     super();
     this.#session = session;
+  }
+
+  [Symbol.dispose](): void {
+    this.#session[Symbol.dispose]();
   }
 
   async getCapabilities(): Promise<GoogleCalendarCapabilities> {

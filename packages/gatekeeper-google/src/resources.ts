@@ -1016,8 +1016,13 @@ function parseCalendarUrl(parsed: URL): ResourceTarget {
   let availabilityMode: CalendarAvailabilityMode =
       parsed.searchParams.get("availability") === "allVisible" ? "allVisible" : "thisCalendar";
   // A connection changes events where the account can edit them unless the URL keeps it to reading,
-  // as every Calendar URL did before connections could be read-only.
-  let readOnly = parsed.searchParams.get("access") === "read";
+  // as every Calendar URL did before connections could be read-only. Any other access is refused,
+  // as either guess could give the wrong one.
+  let access = parsed.searchParams.getAll("access");
+  if (access.length > 1 || access.length === 1 && access[0] !== "read" && access[0] !== "write") {
+    throw new Error('A Google Calendar URL\'s access must be "read" or "write", given at most once.');
+  }
+  let readOnly = access[0] === "read";
   return { kind: "calendar", calendarId, availabilityMode, readOnly };
 }
 
