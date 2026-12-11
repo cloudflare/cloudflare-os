@@ -6,7 +6,7 @@ that misbehaves or at what a user's account holds, and know afterwards who looke
 changed which setting. What they see of a workspace or of an account is its metadata. A
 workspace's content (chats, files, attachments) is read only where the deployment's environment
 allows it and only under a grant: a record, lasting 72 hours, given by the workspace's owner or by
-a second admin's approval (see [Grants](#grants)). Where the environment allows it, they can also
+a super admin's approval (see [Grants](#grants)). Where the environment allows it, they can also
 change a workspace (see [Writes](#writes)). Users reach the admins through feedback reports, which have a document of their
 own ([feedback-reports.md](feedback-reports.md)). This document is the design record for that
 surface. The API itself is documented on `AdminApi`, `AdminWorkspaceView` and `AdminUserView` in
@@ -34,7 +34,7 @@ surface. The API itself is documented on `AdminApi`, `AdminWorkspaceView` and `A
 | What each view method's answer can hold (`ADMIN_METHOD_ANSWERS`), why a call may return no content (`adminContentRefusal`), a user as a grant names them (`namedUser`) | `packages/workshop-backend/src/admin-access.ts` |
 | The owner's grant methods, the grant a content call runs under (`contentGrant`), ending an approval's grant (`endAdminGrant`) | `packages/workshop-backend/src/overseer.ts` |
 | The account-wide grant | `packages/workshop-backend/src/user.ts` |
-| Who counts as one admin where two are required (`sameDeploymentAdmin`) | `packages/workshop-backend/src/auth/config.ts` |
+| Who is a super admin, able to approve a content access request (`isSuperAdmin`) | `packages/workshop-backend/src/auth/config.ts` |
 | Requests to read a workspace's content without its owner (`AdminSettings`, `AdminApiImpl`) | `packages/workshop-backend/src/admin-settings.ts` |
 | The grant an approval gives (`grantAdminContent`) | `packages/workshop-backend/src/overseer.ts` |
 | The Audit tab's Pending filter, and Approve and Deny on a pending request's record | `packages/workshop-frontend/src/features/admin-audit/` |
@@ -59,7 +59,7 @@ content access, grant and feedback report methods, which check on every call (se
 - **User inspection**: `inspectUser(userId, reason, { lifetimeSeconds })`, which returns an
   `AdminUserView` of the metadata of the user's account, on the same terms: the same reason and
   lifetime, under the deployment's one level.
-- **Grants**: `endWorkspaceGrant(workspaceId, grantId, reason)` ends a grant a second admin
+- **Grants**: `endWorkspaceGrant(workspaceId, grantId, reason)` ends a grant a super admin
   approved (see [Grants](#grants)). It answers whatever the level and while writes are off.
 - **The audit log**: `listAdminAudit()` and `getAdminAuditStats()`.
 - **Feedback reports**: the listing, a report with its thread, an entry, the status, a claim and a
@@ -561,7 +561,7 @@ Object ends the view; inspect again.
 
 A grant is one record that makes a workspace's content readable by the deployment's admins for 72
 hours (`ADMIN_GRANT_LIFETIME_SECONDS`). It comes from the workspace's owner, for that workspace or
-for all of their workspaces, or from a second admin who approves another admin's request (see
+for all of their workspaces, or from a super admin who approves an admin's request (see
 [Asking for content without the owner](#asking-for-content-without-the-owner)). No level shows
 content without one.
 
@@ -573,7 +573,7 @@ An `AdminAccessGrant` holds:
 | --- | --- |
 | `id` | Random and opaque. It is on the audit record of every call made under the grant. |
 | `level` | What it lets admins read: `"content"`. A field, so that another level needs no migration. |
-| `source` | `"owner"`, or `"admins"` for a second admin's approval. |
+| `source` | `"owner"`, or `"admins"` for a super admin's approval. |
 | `scope` | `"workspace"`: the one workspace it is stored in. `"account"` (an owner's only): every workspace its giver owns. |
 | `grantedBy` | For `"owner"`: who gave or last renewed it, the owner or a collaborator who can edit the workspace. For `"admins"`: the approving admin. |
 | `requestedBy`, `requestId`, `reason` | For `"admins"`: the admin who asked, the content access request it was approved through, and why, as the requester gave it. |
@@ -660,8 +660,9 @@ member-facing path, no listing and no metadata call ever asks.
 
 ### Asking for content without the owner
 
-Any admin can ask to read a workspace's content without its owner's grant, and an admin other than
-the one who asked approves or denies the request. It is not a write: `ADMIN_WORKSPACE_WRITES`
+Any admin can ask to read a workspace's content without its owner's grant. A super admin (one the
+backend's `SUPER_ADMINS` variable names, see below) approves the request,
+and any admin may deny it. A super admin's own request is approved at once. It is not a write: `ADMIN_WORKSPACE_WRITES`
 does not bound it. The level does: below `"content"` a request, an approval and the grant it gives
 are refused `contentOff`.
 
@@ -671,11 +672,16 @@ are refused `contentOff`.
   id's form (`workspaceNotFound`), the level in force by the authoritative config (`contentOff`:
   a request is never made at a level the KV mirror alone still shows), and that the directory
   lists the workspace (`workspaceUnlisted`): whoever approves must see whose workspace it opens.
-  It never reaches the workspace: the title and the owner it carries are the directory's, as
-  for an open refused before it reaches a workspace. `AdminSettings` then refuses a second
-  request while one for the workspace is pending (`requestPending`) and one more than
+  Making the request never reaches the workspace: the title and the owner it carries are the
+  directory's, as for an open refused before it reaches a workspace. `AdminSettings` then refuses a second
+  request while one for the workspace is pending, or approved without the workspace's answer yet,
+  so that no second approval runs beside it (`requestPending`), and one more than
   `MAX_PENDING_CONTENT_REQUESTS` (1000) pending across the deployment (`tooManyRequests`), records
-  the request, and only once its record exists stores it. It stays pending for a day
+  the request, and only once its record exists stores it. A super admin's request then goes
+  through the approval below at once, which reaches the workspace and records the approval before
+  any grant is given; the call resolves as the approval does (`"failed"` where the workspace
+  refuses), or with the request as stored when the claim is refused (still
+  pending if the level fell in between, say). Anyone else's stays pending for a day
   (`ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS`), and ends sooner when its requester stops being an
   admin.
 - **The list.** `listContentAccessRequests()` returns every admin's requests, the pending ones
@@ -685,20 +691,22 @@ are refused `contentOff`.
   **Pending requests only**, offered while the level in force is Content, lists those records, and
   checking it clears the Exposed filter and a Kind or Action no request record has, as choosing
   one of those clears it; a
-  pending request's record carries a Pending badge, and its details offer Approve and Deny on
-  another admin's request, or Withdraw alone on the signed-in admin's own. Below Content, where an
-  approval is refused, only Deny is offered, so a request left from before the level was lowered
+  pending request's record carries a Pending badge, and its details offer Approve to a super
+  admin, on any request, their own included, beside Deny on another admin's request or Withdraw on
+  their own. An admin who is not a super admin is told the request waits for one (the panel reads
+  `getSettings().superAdmin`). Below Content, where an approval is refused, Approve is not offered, so a request left from before the level was lowered
   can be cleared. If the requests cannot be listed while the page holds some, the tab says so and
   offers Retry. Each decision loads the log again, so its record shows and the request loses its
   badge. The Workshop does not make requests: an admin makes one through the
   API or `cf-os api`.
 - **The approval.** `approveContentAccess(requestId)`. `AdminSettings` claims the pending request
-  for the caller, refusing its requester (`secondAdminRequired`, which leaves it pending), a
-  request that is no longer pending (`requestNotPending`) and a level below `"content"`. The claim
-  is the request's one way out of `"pending"`. `AdminApiImpl` then asks the workspace for the
-  grant (`grantAdminContent()`), which checks again, in its own environment, that the two are
-  admins and not one admin, that the request gave it no grant already (`requestNotPending`), the
-  level, and that it still has the owner the request named (`workspaceChanged`: a deleted
+  for the caller, refusing a caller who is not a super admin (`superAdminRequired`, which leaves it
+  pending), a request that is no longer pending (`requestNotPending`) and a level below
+  `"content"`. The claim is the request's one way out of `"pending"`. `AdminApiImpl` then asks the
+  workspace for the grant (`grantAdminContent()`), which checks again, in its own environment, that
+  the requester is an admin and the approver a super admin, that the request gave it no grant already (`requestNotPending`), the
+  level (by the KV mirror, or by `AdminSettings` where the mirror has not caught up with a level
+  just raised to Content), and that it still has the owner the request named (`workspaceChanged`: a deleted
   workspace's id can be initialised again for someone else). It appends the approval's record,
   naming the grant, and only then stores the grant: source `"admins"`, on that workspace, for 72
   hours, never renewed. The workspace's answer is stored with the request: the grant's id, or the
@@ -711,19 +719,24 @@ are refused `contentOff`.
   failing approvals whose answer never arrived and forgetting a request a day after it was
   resolved.
 
-**Who counts as the requester.** Admin names match the `ADMINS` list regardless of the case of
-ASCII letters, while an account is named by its email as the identity provider spelled it, so two
-accounts that differ only by case are one entry of the list and one admin, and the approval
-compares names the way the list does (`sameDeploymentAdmin()`), never with `===`.
+**Who is a super admin.** `SUPER_ADMINS` is a backend variable beside `ADMINS`, in the same form (a JSON array of user ids,
+or a string that parses as one) and matched the same way, regardless of the case of ASCII
+letters. A super admin must also be in `ADMINS`: `isSuperAdmin()` asks both, and it is the only
+code that reads the variable. It is an environment variable, not an admin setting, so that a
+compromised admin session cannot promote itself. Unset or empty, it names no one. A value that is
+not a list names no one either, and is logged as an error, once per isolate and never the value:
+unlike a malformed `ADMINS`, it does not stop the deployment's admins from working.
 
-**What it proves, and what it does not.** It proves that two admin accounts took part: one asked,
-and another approved. It does not prove two people: one person who holds two admins' sessions can
-ask with one and approve with the other. Against that stands the record: the request's and the
-approval's records name both accounts and their sessions.
+**What it proves, and what it does not.** An approval proves that a super admin approved the
+request, or asked for it. It is not a second person's check: a super admin's own request is
+approved at once. Against that stands the record: the request's and the approval's records name
+the accounts and their sessions, and the reason. A record carries no role, and one written before
+super admins existed is of an approval by any admin other than the requester, so the approver's
+standing is read from `SUPER_ADMINS` as it was then, not from the record.
 
-**A deployment with one admin cannot approve new requests**: nobody can approve its admin's
-request, so new access comes only from the owner's grant. Removing an admin from `ADMINS` does not
-end a grant an approval already gave, whether the removed admin asked for it or approved it: the
+**A deployment without super admins cannot approve requests**: new access comes only from owners'
+grants, which is what a deployment gets unless it sets `SUPER_ADMINS`. Removing an admin from
+`ADMINS` or `SUPER_ADMINS` does not end a grant an approval already gave, whether the removed admin asked for it or approved it: the
 grant is checked by its level, expiry and revocation, not by who took part, so it stays live until
 it expires or an admin ends it.
 
@@ -786,7 +799,7 @@ nobody a request, its approval or the grant it gives:
   when. It does not say what: a scheduled task, a hook, a collaborator and an admin's metadata
   inspection wake it the same way.
 
-What stands in for the owner's knowledge is a second admin's approval, the reason, and the audit
+What stands in for the owner's knowledge is a super admin's approval, the reason, and the audit
 records of the request, the approval and every read made under the grant.
 
 ### An owner's grant is the owner's own record
@@ -1067,7 +1080,8 @@ for while it is absent is refused.
 Three backend variables bound what admins may choose. They are environment variables for the
 reason authentication config is (`auth/config.ts`): a compromised admin session must not be able
 to widen them. A fourth, `ADMIN_WORKSPACE_WRITES`, is a switch with no admin setting under it, and
-an environment variable for the same reason.
+an environment variable for the same reason, as is `SUPER_ADMINS`, beside `ADMINS`, which names who
+may approve a content access request.
 
 | Variable | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -1075,6 +1089,7 @@ an environment variable for the same reason.
 | `ADMIN_AUDIT_RETENTION_MIN_DAYS` | a positive whole number of days, at most 3650 (`MAX_ADMIN_AUDIT_RETENTION_DAYS`); a larger value counts as 3650 | 90 (unset, blank or invalid; an invalid value is logged) | The fewest days the audit log keeps a record, whatever admins choose. |
 | `FEEDBACK_REPORT_RETENTION_MIN_DAYS` | a positive whole number of days, at most 3650 (`MAX_FEEDBACK_REPORT_RETENTION_DAYS`); a larger value counts as 3650 | 90 (unset, blank or invalid; an invalid value is logged) | The fewest days a [feedback report](feedback-reports.md#retention) is kept, whatever admins choose. |
 | `ADMIN_WORKSPACE_WRITES` | `on`, `off` (any case, trimmed) | `off` (unset or blank) | Whether admins may make [writes](#writes) to workspaces. Any other value is off, logged as an error, so `true`, `1` or a typo of `on` never enables them. |
+| `SUPER_ADMINS` | a JSON array of user ids, as `ADMINS` takes, or a string that parses as one | none (unset or empty) | The [super admins](#asking-for-content-without-the-owner), who approve a request to read a workspace's content without its owner. A name not also in `ADMINS` counts for nothing. A value that is not a list names no one, logged as an error. |
 
 The admins' choice is kept in `AdminConfig` as they set it, and `adminAccessPolicy()` holds it within
 the bounds wherever it is enforced: `inspectWorkspace()`, `inspectUser()`, every view call, the
@@ -1095,27 +1110,30 @@ write: the level does (see [Asking for content without the owner](#asking-for-co
 
 ### Setting the bounds
 
-All four are variables of the backend Worker (`workshop-backend`):
+All five are variables of the backend Worker (`workshop-backend`):
 
 - **Locally** (`pnpm run-local`, `pnpm dev-server`): set them in the shell or in the root
   `.dev.vars`; `scripts/run-dev-server.ts` passes all four through to the backend. The cap is
   `content` there unless the shell or `.dev.vars` sets it (the shell wins when both do), as in a
   preview, and writes stay off unless the shell or `.dev.vars` sets `ADMIN_WORKSPACE_WRITES` to
-  `on`. A local instance has one admin, `admin`, and an
-  approval of content access needs two: `ADMINS` in the shell (comma-separated usernames)
-  replaces that list, so `ADMINS=admin,grace pnpm dev-server` gives a second admin. That is for
-  local development only; no deployment path reads the shell's `ADMINS`.
+  `on`. A local instance has one admin, `admin`, who is also its super admin: `ADMINS` and
+  `SUPER_ADMINS` in the shell (comma-separated usernames) replace those lists, so
+  `ADMINS=admin,grace pnpm dev-server` gives an admin who is not a super admin, whose content
+  access request waits for `admin` to approve it, and `SUPER_ADMINS=` (set, naming nobody) leaves
+  none, so that every approval is refused. That is for local development only; no
+  deployment path reads the shell's `ADMINS` or `SUPER_ADMINS`.
 - **Your own `wrangler deploy` or workerd config**: the backend Worker's `vars`.
 - **Deploy tools that write the backend's variables themselves** (the online deploy flow and the
   deployment starter's `cf-os deploy`, both linked from the [README](../README.md#get-started)):
   they replace the Worker's variables on every deploy, so a value set in the Cloudflare dashboard
   lasts only until the next deploy, and until such a tool carries these variables its
   deployments run with the defaults. Any redeploy that writes its own variables must carry all
-  four.
+  five.
 - **Pull request previews** (`scripts/preview/staging-config.ts`): `ADMIN_WORKSPACE_WRITES` is `on`
   and `ADMIN_WORKSPACE_ACCESS_MAX` is `content` in each preview, so that writes, grants and content
   reads can be tried there, and both keep their defaults in the shared baseline the previews branch
-  from. The two retention floors keep their defaults.
+  from. The two retention floors keep their defaults, and `SUPER_ADMINS` is unset, so an approval
+  there is refused.
 
 **The feedback reports' floor** works as the audit log's does. `FEEDBACK_REPORT_RETENTION_MIN_DAYS`
 is the fewest days a report is kept from its filing, whatever admins choose;
@@ -1189,7 +1207,7 @@ settings across deploys, while a variable only bounds what an admin session can 
   | --- | --- | --- | --- |
   | `requestContentAccess` | An admin asked to read the workspace's content. | The requester | By `AdminSettings`, before the request is stored, with the directory's owner and title. |
   | `denyContentAccess` | An admin denied it, or its requester withdrew it. | The denier | By `AdminSettings`, before the denial is stored. |
-  | `approveContentAccess` | A second admin approved it (`grantId`: the grant it gives). | The approver | By the workspace, with its own owner and title, before the grant is stored. |
+  | `approveContentAccess` | A super admin approved it (`grantId`: the grant it gives); before super admins, any admin but the requester. | The approver | By the workspace, with its own owner and title, before the grant is stored. |
   | `endWorkspaceGrant` | An admin ended the grant before its time (`grantId`, `endReason`; `reason` stays the requester's). | The admin who ended it | By the workspace, before the grant is ended. |
 
   A request that runs out, and a grant that runs out, record nothing: no admin did anything.
@@ -1344,8 +1362,9 @@ An owner's grant calls append nothing to the log, and neither do the feedback re
 | A write whose workspace is deleted while its record is appended (`workspaceNotFound`) | Already recorded | The record stands for the attempt, and the workspace runs nothing. |
 | A write that fails once recorded (its operation throws) | Already recorded | The record precedes the write; the failure is the caller's error. |
 | A content access request refused before it is stored (`notAdmin`, a rejected reason, `contentOff`, `workspaceNotFound`, `workspaceUnlisted`, `requestPending`, `tooManyRequests`) | No | Nothing was stored, and no workspace was reached. |
-| An approval refused when it is claimed (`notAdmin`, `secondAdminRequired`, `requestNotFound`, `requestNotPending`, `contentOff`), and a denial of a request that is no longer pending | No | Nothing was claimed or granted. A requester's own approval leaves the request pending for another admin. |
-| An approval the workspace refuses (`notAdmin`, `secondAdminRequired`, `requestNotPending`, `contentOff`, `workspaceChanged`, `workspaceNotFound`) | No | No grant was given; the request is stored as `"failed"` with the refusal. |
+| An approval refused when it is claimed (`notAdmin`, `superAdminRequired`, `requestNotFound`, `requestNotPending`, `contentOff`), and a denial of a request that is no longer pending | No | Nothing was claimed or granted. An approval by an admin who is not a super admin leaves the request pending for one. |
+| An approval the workspace refuses before its record is appended (`notAdmin`, `superAdminRequired`, `requestNotPending`, `contentOff`, `workspaceChanged`, `workspaceNotFound`) | No | No grant was given; the request is stored as `"failed"` with the refusal. |
+| An approval whose workspace is deleted while its record is appended (`workspaceNotFound`) | Already recorded | The record stands for the attempt and names a grant that was never stored; the request is stored as `"failed"`. |
 | An `endWorkspaceGrant()` refused `notAdmin`, `workspaceNotFound` or `notFound` (an id naming no live grant with source `"admins"`) | No. One refused `notFound` only after its record was appended, because another admin ended the grant meanwhile, leaves that record | No grant changed. A record left behind is of the attempt. |
 | An owner's grant call, refused or not (`grantAdminAccess()` and its siblings, the account-wide grant) | No | An owner's grant is the owner's own record: the log records what admins do. |
 | A feedback report method, refused or not | No | A report's thread is its own record (see [feedback-reports.md](feedback-reports.md#what-is-recorded-where)). |
@@ -1477,7 +1496,7 @@ Expected refusals carry a code from `ADMIN_ACCESS_ERROR_CODES` (read with
 | `ADMIN_WORKSPACE_CONTENT_OFF` | The level in force is below `"content"`: an open asking for content, a content read on a view opened for it, an owner's grant or renewal, the account-wide grant, and a content access request, its approval or its grant. |
 | `ADMIN_WORKSPACE_WRITES_OFF` | `ADMIN_WORKSPACE_WRITES` is not `on`: a write, refused by `AdminApiImpl` or by its workspace. |
 | `ADMIN_CONTENT_NOT_REQUESTED` | A content read on a view opened for metadata. Inspect again, asking for content. |
-| `ADMIN_GRANT_REQUIRED` | A content read with no live grant for the workspace: its owner can give one, or a second admin can approve a request for one. |
+| `ADMIN_GRANT_REQUIRED` | A content read with no live grant for the workspace: its owner can give one, or a super admin can approve a request for one. |
 
 The admins' grant methods refuse with a code from `ADMIN_GRANT_ERROR_CODES` (read with
 `getAdminGrantErrorCode()`):
@@ -1491,7 +1510,7 @@ The admins' grant methods refuse with a code from `ADMIN_GRANT_ERROR_CODES` (rea
 | `ADMIN_GRANT_TOO_MANY_REQUESTS` | `MAX_PENDING_CONTENT_REQUESTS` (1000) requests are pending across the deployment. |
 | `ADMIN_GRANT_WORKSPACE_UNLISTED` | A request for a workspace the directory does not list: whoever approves must see its owner. |
 | `ADMIN_GRANT_WORKSPACE_CHANGED` | An approval reached a workspace whose owner is not the one the request named, so no grant was given. |
-| `ADMIN_GRANT_SECOND_ADMIN_REQUIRED` | The admin who made a request tried to approve it, or the workspace was handed such an approval: another admin must approve it. |
+| `ADMIN_GRANT_SUPER_ADMIN_REQUIRED` | An admin who is not a super admin tried to approve a request, or the workspace was handed such an approval: a super admin must approve it. |
 
 The feedback report methods refuse with a code from `FEEDBACK_REPORT_ERROR_CODES`, listed in
 [feedback-reports.md](feedback-reports.md#error-codes); the admins' also refuse with
@@ -1641,23 +1660,27 @@ Grants and content reads add these, in the same directory:
   feedback reports' floor.
 - `admin-content-requests.test.ts`: the store of content access requests. A request and a denial
   recorded before they are stored; one pending request per workspace and the deployment-wide cap;
-  the claim of an approval, once, refused to the requester (two casings of one admin included)
-  and below `"content"`; the settling of the workspace's answer; and the sweep that expires,
+  the claim of an approval, once, by a super admin, their own request included, refused to any
+  other admin, the requester included, while there are no super admins, and below `"content"`; the settling of the workspace's answer; and the sweep that expires,
   fails and forgets requests, recording nothing.
 - `admin-write-apply.test.ts` also covers `grantAdminContent()`: the grant stored after its
-  record, with no action log entry, event or notification; the requester, an admin no longer one,
+  record, with no action log entry, event or notification, for a super admin approving their own
+  request too, and a super admin's name matched whatever its case; an approver who is not a super
+  admin, an admin no longer one,
   another owner, a request given twice and a level below `"content"` refused before any record;
   and `endAdminGrant()`, its record before the effect, and an owner's grant refused.
 - `admin-api-impl.test.ts` also covers an open for content, refused and recorded below
   `"content"`; the content access methods: a request refused below `"content"` or for a workspace
   the directory does not list, nothing stored, the directory's title and owner stored, an
-  approval that claims, has the workspace give the grant and settles it; `endWorkspaceGrant()`;
+  approval that claims, has the workspace give the grant and settles it, a super admin's own
+  request approved at once through that path and anyone else's left pending; `endWorkspaceGrant()`;
   and `listAdminAudit({ pending })` forwarding only the pending requests' ids, and asking the log
   nothing when none is pending.
 - `admin-audit.test.ts` also covers grant records in the listing, and `requestIds` finding only
   those requests' `requestContentAccess` records, with the other filters and a cursor.
-- `deployment-admins.test.ts`: how a name matches the `ADMINS` list, and `sameDeploymentAdmin()`:
-  names that differ only by the case of ASCII letters are one admin.
+- `deployment-admins.test.ts`: how a name matches the `ADMINS` list, and `isSuperAdmin()`: a name
+  `SUPER_ADMINS` lists only if `ADMINS` lists it too, regardless of case, and no one while the
+  variable is unset, empty or not a list, which is logged.
 - `git-cache.test.ts` also covers `readLocalFileAtCommit()`: text, a stream for a large file or
   one that is not text, a symlink and a submodule, and never a pull.
 
@@ -1699,12 +1722,16 @@ Integration suites, in `packages/integration-tests/__tests__/`:
   mixed method answering as metadata without a grant and with content under one; the
   account-wide grant, never copied into a workspace, and reads under it stopping within a
   minute of its revocation; a chat
-  page with no inline image and the image's bytes as a stream; a grant given by a second admin's
+  page with no inline image and the image's bytes as a stream; a grant given by a super admin's
   approval of another admin's request, which only an admin ends; a request denied, withdrawn and
   refused below level content; an approved and a denied request listed by `pending` only while
   they wait; an owner shown nothing of an approval's grant; and, after a
   redeploy removes an admin, the grants approvals gave still read under, whichever part the
   removed admin took, and no new request approved, which leaves the owner's grant.
+- `workshop-admin-super-admins.test.ts`: super admins end to end. A super admin's own request
+  approved at once, read under, and recorded as a request and an approval; another admin's
+  request left pending, refused to every admin who is not a super admin and approved by one; and
+  every request refused below level content.
 - `workshop-admin-writes.test.ts`: writes end to end. A write refused to a non-admin, whose
   capabilities run none; a write recorded once, before the effect, with nothing entered in the
   workspace's action log; a stopped turn that reads as any stop; a failed write's record kept;
@@ -1729,8 +1756,8 @@ Frontend suites, in `packages/workshop-frontend/src/`:
   each cap.
 - `features/admin-audit/AdminAuditPanel.test.tsx` and `auditFilter.test.ts`: the Pending filter in
   the URL and the query, offered only at Content or while set, the badge on pending requests'
-  records alone, Approve and Deny on another admin's request, Withdraw alone on one's own and Deny
-  alone below Content, a refusal's and a failed approval's message, the log loading again with the
+  records alone, Approve for a super admin alone, on any request, Deny on another admin's
+  request, Withdraw on one's own, Deny alone below Content, a refusal's and a failed approval's message, the log loading again with the
   decided row kept and focused, an open request's row kept by its request, the log shown before the
   requests are listed, which waits for the page, a failed listing said with Retry when the page
   holds requests and not otherwise, Retry keeping focus while it lists them again, and the count of

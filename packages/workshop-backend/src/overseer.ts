@@ -97,7 +97,8 @@ import {
   adminContentRefusal, adminWorkspaceWritesEnabled, assertAdminViewLive, auditOwnerId,
   blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent, chatStateHoldsContent,
   commitHoldsContent, creationHoldsContent, cutAdminAuditText, fileHoldsContent,
-  hookHoldsContent, feedbackReportsEnabled, namedUser, redactAdminAuditArgs,
+  hookHoldsContent, feedbackReportsEnabled, maxAdminWorkspaceAccess, namedUser,
+  redactAdminAuditArgs,
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent,
   withholdChatContent, withholdChatStateContent, withholdCommitContent, withholdCreationContent,
   withholdHookContent, workpieceHoldsContent,
@@ -112,7 +113,7 @@ import {
   newestAdminGrantFirst,
 } from "./admin-grants";
 import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
-import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
+import { isDeploymentAdmin, isSuperAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
@@ -15036,10 +15037,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *     and again once the level, the owner and the approver have been read;
    *   - a blank or over-long reason and a `via` that is not "api" or "cli" (TypeError);
    *   - an approver or a requester who is no longer a deployment admin (`notAdmin`), and an approver
-   *     who is the requester (`secondAdminRequired`, see sameDeploymentAdmin()): AdminSettings
-   *     refused that already, and what was handed over is checked again;
+   *     who is not a super admin (`superAdminRequired`, see isSuperAdmin()): AdminSettings refused
+   *     that already, and what was handed over is checked again against this workspace's own
+   *     environment;
    *   - a request that already gave this workspace its grant (`requestNotPending`), and a level in
-   *     force below "content" (`contentOff`);
+   *     force below "content" (`contentOff`), as AdminSettings holds it when the KV mirror is lower;
    *   - a call whose `workspaceOwner` is not this workspace's owner (`workspaceChanged`): the
    *     approver confirmed a grant on that owner's workspace, and a deleted workspace's id can be
    *     initialised again for someone else. Not `workspaceNotFound`, on which the caller drops the
@@ -15067,16 +15069,22 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!isDeploymentAdmin(impl.env, call.admin) || !isDeploymentAdmin(impl.env, call.requestedBy)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
     }
-    if (sameDeploymentAdmin(call.admin, call.requestedBy)) {
-      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+    if (!isSuperAdmin(impl.env, call.admin)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
     }
     if (grantedByRequest(impl, call.requestId)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
     }
 
     // Resolved before the record, so that nothing but its append is awaited between the record
-    // and the grant.
+    // and the grant. The KV mirror can lag a level just raised, so where it alone is below
+    // "content" the level is read from AdminSettings, which claimed the request at it; the cap is
+    // still this environment's.
     let policy = adminAccessPolicy(await readAdminConfig(impl.env), impl.env);
+    if (policy.access !== "content" && maxAdminWorkspaceAccess(impl.env) === "content") {
+      policy = adminAccessPolicy(
+          await this.ctx.exports.AdminSettings.getByName("").committedAdminConfig(), impl.env);
+    }
     let ownerId = await impl.getOwnerProfileId();
     let admin = await adminProfile(impl, call.admin);
     if (!impl.ownerId) {

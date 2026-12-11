@@ -1,7 +1,7 @@
 // An admin write as its workspace runs it (OverseerDurableObject.applyAdminWrite()): what it
 // refuses before writing or recording anything, that the record comes before the effect, which
 // operation each action runs and with what, and that the workspace keeps no note of it. Then a
-// grant to read the workspace's content that a second admin approved
+// grant to read the workspace's content that a super admin approved
 // (OverseerDurableObject.grantAdminContent()), which enters nothing in the action log, and its
 // ending by an admin (OverseerDurableObject.endAdminGrant()).
 //
@@ -23,6 +23,7 @@ import {
 } from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { AdminAuditDurableObject } from "../src/admin-audit.js";
+import type { AdminSettings } from "../src/admin-settings.js";
 import type { AdminWriteCall } from "../src/admin-writes.js";
 import { namedUser, type AdminContentGrantCall, type AdminGrantActor } from "../src/admin-access.js";
 import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
@@ -34,12 +35,14 @@ declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
     TEST_ADMIN_AUDIT: DurableObjectNamespace<AdminAuditDurableObject>;
+    TEST_ADMIN_SETTINGS: DurableObjectNamespace<AdminSettings>;
   }
 }
 
 // The pool's ADMINS.
 const ADMIN = "deployment-admin@example.test";
 // A second admin, whom the tests' environment adds: the requester of a content access request.
+// ADMIN is the environment's one super admin.
 const REQUESTER = "requester-admin@example.test";
 const ADMIN_PROFILE: AiChatAuthorInfo = { type: "user", id: ADMIN, name: "Ada Admin" };
 const OWNER: AiChatAuthorInfo = { type: "user", id: "owner@example.test", name: "Owner" };
@@ -103,6 +106,7 @@ function setEnv(ws: Workspace, vars: Record<string, unknown> = {}): void {
   ws.impl.env = {
     ...env,
     ADMINS: [ADMIN, REQUESTER],
+    SUPER_ADMINS: [ADMIN],
     ADMIN_WORKSPACE_WRITES: "on",
     BLUEPRINTS: { get: async (key: string) => key === ADMIN_CONFIG_KEY ? config : null },
     ...vars,
@@ -481,7 +485,7 @@ describe("what the workspace keeps of a write", () => {
   }));
 });
 
-// --- A grant to read the workspace's content, approved by a second admin ---
+// --- A grant to read the workspace's content, approved by a super admin ---
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REQUESTER_PROFILE: AiChatAuthorInfo = { type: "user", id: REQUESTER, name: "Rex Requester" };
@@ -680,11 +684,21 @@ describe("grantAdminContent", () => {
     expect(stored(ws)).toStrictEqual(before);
   }));
 
-  it("refuses an approver who is the requester, before any record",
-      () => withContentWorkspace(async ws => {
+  it("is given to a super admin who made the request", () => withContentWorkspace(async ws => {
+    await ws.instance.grantAdminContent(contentGrantOf({ requestedBy: ADMIN }));
+    expect(storedGrants(ws)).toMatchObject([{ requestedBy: ADMIN, grantedBy: { id: ADMIN } }]);
+  }));
+
+  it.each([
+    ["the requester", { admin: REQUESTER }],
+    ["while this workspace's environment names no super admin", { SUPER_ADMINS: undefined }],
+  ] as const)("refuses an approver who is not a super admin, %s, before any record",
+      (_name, overrides) => withContentWorkspace(async ws => {
+    let { admin, ...vars } = overrides as { admin?: string };
+    setContentLevel(ws, vars);
     let before = stored(ws);
-    expect(await codeOf(ws.instance.grantAdminContent(contentGrantOf({ requestedBy: ADMIN }))))
-        .toBe(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+    expect(await codeOf(ws.instance.grantAdminContent(contentGrantOf(admin ? { admin } : {}))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
     expect(stored(ws)).toStrictEqual(before);
     expect(await workspaceRecords(ws)).toStrictEqual([]);
   }));
@@ -730,21 +744,20 @@ describe("grantAdminContent", () => {
     expect(storedGrants(ws)).toHaveLength(1);
   }));
 
-  it("takes two accounts that one entry of ADMINS matches for one admin",
+  it("takes a super admin's account whatever the case of its name",
       () => withContentWorkspace(async ws => {
-    setContentLevel(ws, { ADMINS: ["alice@example.com", "grace@example.com"] });
-    let before = stored(ws);
+    setContentLevel(ws, {
+      ADMINS: ["alice@example.com", "grace@example.com"], SUPER_ADMINS: ["grace@example.com"],
+    });
     let request = { requestedBy: "alice@example.com" };
 
     expect(await codeOf(ws.instance.grantAdminContent(
         contentGrantOf({ ...request, admin: "Alice@Example.com" }))))
-        .toBe(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
-    expect(stored(ws)).toStrictEqual(before);
-    expect(await workspaceRecords(ws)).toStrictEqual([]);
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
 
-    await ws.instance.grantAdminContent(contentGrantOf({ ...request, admin: "grace@example.com" }));
+    await ws.instance.grantAdminContent(contentGrantOf({ ...request, admin: "Grace@Example.com" }));
     expect(storedGrants(ws)).toMatchObject(
-        [{ requestedBy: "alice@example.com", grantedBy: { id: "grace@example.com" } }]);
+        [{ requestedBy: "alice@example.com", grantedBy: { id: "Grace@Example.com" } }]);
   }));
 
   it.each([
@@ -764,6 +777,35 @@ describe("grantAdminContent", () => {
 
     expect(stored(ws)).toStrictEqual(before);
     expect(await deploymentRecords(ws)).toStrictEqual([]);
+  }));
+
+  it.each([
+    ["is given at AdminSettings' level", "content", true],
+    ["still refuses by this environment's cap", "metadata", false],
+  ] as const)("%s while the KV mirror lags it", (_name, cap, given) =>
+      withContentWorkspace(async ws => {
+    setContentLevel(ws, {
+      ADMIN_WORKSPACE_ACCESS_MAX: cap,
+      BLUEPRINTS: { get: async () => JSON.stringify({ adminWorkspaceAccess: "metadata" }) },
+    });
+    // The deployment's AdminSettings, which the workspace reaches through ctx.exports.
+    let settings = (run: (stored: any) => unknown) => runInDurableObject(
+        env.TEST_ADMIN_SETTINGS.getByName(""),
+        (admin: AdminSettings) => run((admin as unknown as { storage: any }).storage.adminConfig));
+    let previous = await settings(stored => stored.get());
+    await settings(stored => stored.put({ ...previous, adminWorkspaceAccess: "content" }));
+    try {
+      let granted = ws.instance.grantAdminContent(contentGrantOf());
+      if (given) {
+        await granted;
+        expect(storedGrants(ws)).toHaveLength(1);
+      } else {
+        expect(await codeOf(granted)).toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
+        expect(await deploymentRecords(ws)).toStrictEqual([]);
+      }
+    } finally {
+      await settings(stored => stored.put(previous));
+    }
   }));
 
   it("writes no record for a workspace deleted while the level is read",

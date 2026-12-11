@@ -935,7 +935,7 @@ const adminAccessErrors = codedErrorFamily<AdminAccessErrorCode>({
       "This admin view was not opened for content. Inspect the workspace again, asking for " +
           "content.",
   [ADMIN_ACCESS_ERROR_CODES.grantRequired]:
-      "No grant lets admins read this workspace's content. Its owner can give one, or a second " +
+      "No grant lets admins read this workspace's content. Its owner can give one, or a super " +
           "admin can approve a request for one.",
   [ADMIN_ACCESS_ERROR_CODES.writesOff]:
       "Admin writes to workspaces are turned off on this deployment. Only its " +
@@ -963,7 +963,7 @@ export const ADMIN_GRANT_ERROR_CODES = {
   tooManyRequests: "ADMIN_GRANT_TOO_MANY_REQUESTS",
   workspaceUnlisted: "ADMIN_GRANT_WORKSPACE_UNLISTED",
   workspaceChanged: "ADMIN_GRANT_WORKSPACE_CHANGED",
-  secondAdminRequired: "ADMIN_GRANT_SECOND_ADMIN_REQUIRED",
+  superAdminRequired: "ADMIN_GRANT_SUPER_ADMIN_REQUIRED",
 } as const;
 
 /** An expected refusal code from ADMIN_GRANT_ERROR_CODES. */
@@ -976,8 +976,8 @@ const adminGrantErrors = codedErrorFamily<AdminGrantErrorCode>({
   [ADMIN_GRANT_ERROR_CODES.requestNotPending]:
       "This content access request is no longer pending: it was approved, denied or has expired.",
   [ADMIN_GRANT_ERROR_CODES.requestPending]:
-      "A request to read this workspace's content is already pending. Another admin can approve " +
-      "or deny it.",
+      "A request to read this workspace's content is already pending, or its approval is still " +
+      "under way. A super admin can approve a pending request, and any admin can deny it.",
   [ADMIN_GRANT_ERROR_CODES.tooManyRequests]:
       "Too many content access requests are pending. Deny some, or wait for them to expire.",
   [ADMIN_GRANT_ERROR_CODES.workspaceUnlisted]:
@@ -987,8 +987,8 @@ const adminGrantErrors = codedErrorFamily<AdminGrantErrorCode>({
   [ADMIN_GRANT_ERROR_CODES.workspaceChanged]:
       "This workspace no longer belongs to the owner the request named, so no grant was given. " +
       "Request it again.",
-  [ADMIN_GRANT_ERROR_CODES.secondAdminRequired]:
-      "This request must be approved by an admin other than the one who made it.",
+  [ADMIN_GRANT_ERROR_CODES.superAdminRequired]:
+      "Only a super admin can approve a content access request.",
 });
 
 /** Creates an expected grant refusal with a machine-readable code. */
@@ -2059,6 +2059,9 @@ export type AdminSettingsView = {
      * or not a positive whole number. */
     min: number;
   };
+  /** Whether the caller is a super admin: named in the deployment's SUPER_ADMINS environment
+   * variable, so able to approve a content access request (AdminApi.approveContentAccess()). */
+  superAdmin: boolean;
   /** Site name shown next to the top-bar logo ("" falls back to DEFAULT_SITE_NAME). */
   siteName: string;
   /** Custom deployment logo, or undefined to use the default Cloudflare OS mark. */
@@ -2798,8 +2801,8 @@ export type AdminGrantLevel = typeof ADMIN_GRANT_LEVELS[number];
  * ADMIN_GRANT_LIFETIME_SECONDS. It comes from the workspace's side (source "owner": for one
  * workspace, given by its owner or by a collaborator who can edit it and stored in that
  * workspace, or for all of an owner's workspaces, given by them and stored once in their account)
- * or from a second admin who approved another admin's request (source "admins": for one
- * workspace; see AdminApi.requestContentAccess()).
+ * or from a super admin who approved an admin's request (source "admins": for one workspace;
+ * see AdminApi.requestContentAccess()).
  *
  * A grant is live while its level is "content", it is not revoked and it has not expired. A
  * workspace holds at most one grant from its own side, renewed in place, beside the admins', and
@@ -2819,14 +2822,16 @@ export type AdminAccessGrant = {
   /** What it lets admins read. */
   level: AdminGrantLevel;
   /** Where it comes from: the workspace's side ("owner": its owner, or a collaborator who can
-   * edit it; `grantedBy` says who), or a second admin's approval. */
+   * edit it; `grantedBy` says who), or a super admin's approval. */
   source: "owner" | "admins";
   /** What it covers: the one workspace it is stored in, or ("account", source "owner" only) every
    * workspace its giver owns, those made after it was given included. */
   scope: "workspace" | "account";
   /** For "owner": who gave it or last renewed it. For "admins": the approving admin. */
   grantedBy: NamedUser;
-  /** For "admins": the admin who asked, by canonical user id. Never the approver. */
+  /** For "admins": the admin who asked, by canonical user id. The approver too where it is
+   * `grantedBy`'s id, as when a super admin's own request approves itself at once (see
+   * AdminApi.requestContentAccess()); another super admin may approve one left pending. */
   requestedBy?: string;
   /** For "admins": the request it was approved through (AdminContentRequest.id). */
   requestId?: string;
@@ -2899,9 +2904,8 @@ export const MAX_PENDING_CONTENT_REQUESTS = 1000;
 
 /**
  * Where a request to read a workspace's content stands:
- *   - "pending":  waiting for an admin other than its requester to approve it, or for any admin to
- *                 deny it;
- *   - "approved": a second admin approved it, and the workspace was asked for the grant, which
+ *   - "pending":  waiting for a super admin to approve it, or for any admin to deny it;
+ *   - "approved": a super admin approved it, and the workspace was asked for the grant, which
  *                 `grantId` names once the workspace has given it;
  *   - "failed":   it was approved, and the workspace gave no grant (`error`), or its answer never
  *                 arrived;
@@ -3878,8 +3882,8 @@ export interface AdminApi {
 
   // --- Content access without the owner ---
   //
-  // A request to read a workspace's content without its owner's grant, approved by a second
-  // admin. Not a write: ADMIN_WORKSPACE_WRITES does not bound it, the level in force does, and
+  // A request to read a workspace's content without its owner's grant, approved by a super admin
+  // (one SUPER_ADMINS names). Not a write: ADMIN_WORKSPACE_WRITES does not bound it, the level in force does, and
   // below "content" every method but listContentAccessRequests(), getContentAccessRequest(),
   // denyContentAccess() and endWorkspaceGrant() is refused `contentOff`
   // (ADMIN_ACCESS_ERROR_CODES), so that what is pending can still be seen and ended. Each method
@@ -3890,16 +3894,21 @@ export interface AdminApi {
 
   /**
    * Ask for a grant to read a workspace's content, for `reason` (required, as for
-   * inspectWorkspace()). Nothing in the workspace is read or changed: its title and owner are the
-   * deployment directory's. The request is recorded (an AdminGrantRecord) before it is stored, so
-   * a request whose record cannot be written is refused. It stays pending for
-   * ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, until an admin other than its requester approves it
-   * (approveContentAccess()) or any admin denies it.
+   * inspectWorkspace()). Making the request reads and changes nothing in the workspace: its title
+   * and owner are the deployment directory's. The request is recorded (an AdminGrantRecord) before
+   * it is stored, so a request whose record cannot be written is refused.
+   *
+   * A super admin's request is approved at once, as approveContentAccess() approves one: the
+   * workspace then stores a grant that lets every deployment admin read its content, ending the
+   * live one an earlier approval gave. It resolves as that approval does, or as the request is
+   * stored when the approval is refused (pending if the level fell meanwhile, say). Anyone else's
+   * request stays pending for ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS,
+   * until a super admin approves it or any admin denies it.
    *
    * Refused `contentOff` while the level in force is below "content", `workspaceNotFound` for a
    * malformed id, and (ADMIN_GRANT_ERROR_CODES) `workspaceUnlisted` for a workspace the directory
    * does not list (see listWorkspaces()), `requestPending` while a request for the same workspace
-   * is pending, and `tooManyRequests` while MAX_PENDING_CONTENT_REQUESTS are pending.
+   * is pending or its approval awaits the workspace's answer, and `tooManyRequests` while MAX_PENDING_CONTENT_REQUESTS are pending.
    */
   requestContentAccess(workspaceId: string, reason: string): Promise<AdminContentRequest>;
 
@@ -3914,14 +3923,14 @@ export interface AdminApi {
   getContentAccessRequest(requestId: string): Promise<AdminContentRequest>;
 
   /**
-   * Approve a pending request that a different admin made, and have the workspace store the grant
-   * it asks for: source "admins", for ADMIN_GRANT_LIFETIME_SECONDS. It replaces the live grant of
+   * Approve a pending request, the caller's own included, as a super admin, and have the
+   * workspace store the grant it asks for: source "admins", for ADMIN_GRANT_LIFETIME_SECONDS. It replaces the live grant of
    * that source there, if any, which the approval's record names (AdminGrantRecord.replacedGrantId)
    * and which ends as ended by the caller. Refused (ADMIN_GRANT_ERROR_CODES)
-   * `secondAdminRequired` for the request's own requester, which leaves it pending,
+   * `superAdminRequired` for a caller who is not a super admin, which leaves it pending,
    * `requestNotFound` and `requestNotPending`, and `contentOff` below "content". Once claimed,
    * the request is "approved" and leaves "pending" for good. The workspace then checks again that
-   * the requester and the caller are admins and not one admin, the level, and that it still has
+   * the requester is an admin and the caller a super admin, the level, and that it still has
    * the owner the request named (`workspaceChanged`), records the approval (an AdminGrantRecord
    * naming the grant) and only then stores the grant. Resolves the request as it then stands:
    * "approved" with its `grantId`, or "failed" with the workspace's refusal. Nothing is entered in

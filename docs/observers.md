@@ -143,7 +143,7 @@ and fields of actions, observations and hooks, and blueprint ids (see
 call). Titles, names, notes and blueprint descriptions stay visible, and can echo content.
 
 Under a live grant the view returns that content. A grant lasts 72 hours and comes from the
-workspace's owner or from a second admin's approval of another admin's request (see
+workspace's owner or from a super admin's approval of an admin's request (see
 [Grants](admin-access.md#grants)). It is used only through a view opened for content, while the
 deployment's level in force is `content`, and each call made under it is recorded with the
 grant's id.
@@ -174,7 +174,7 @@ The compensating controls are:
   and the operator must raise the cap to `content` before any content can be read;
 - content is read only under a grant: it lasts 72 hours, the workspace's owner can end the one
   they gave (a workspace's own at once, the one for all their workspaces within a minute), and
-  where the owner did not give it, a second admin approved another admin's request;
+  where the owner did not give it, a super admin approved a request for it;
 - a view reads content only when it was opened for content, so looking at metadata never reads a
   chat because a grant happened to be live;
 - every inspection takes a reason, recorded with every call made through the view;
@@ -198,14 +198,15 @@ workspace. Their compensating controls are their own:
 - `ADMIN_WORKSPACE_WRITES`, off by default and out of an admin session's reach;
 - the record written before the effect, in the deployment-wide audit log.
 
-A grant a second admin approves (`AdminApi.requestContentAccess()` and `approveContentAccess()`,
+A grant a super admin approves (`AdminApi.requestContentAccess()` and `approveContentAccess()`,
 given by `OverseerDurableObject.grantAdminContent()`) changes nothing in the workspace and gives
 admins access to its content for 72 hours, without its owner. It is silent in the workspace: no
 activity entry, no event, no notification, and nothing a member can call shows that the grant
 exists. What stands in for the owner's knowledge there:
 
 - the cap at `content`, out of an admin session's reach;
-- a second admin's approval: the admin who asked cannot approve their own request;
+- a super admin's approval: only an admin the deployment's `SUPER_ADMINS` names, out of an admin
+  session's reach, approves a request;
 - the reason the request carries;
 - the audit records of the request, the approval and every read made under the grant, and of an
   admin ending it.

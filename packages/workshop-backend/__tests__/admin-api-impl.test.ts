@@ -29,7 +29,7 @@ type Call = { target: string; method: string; args: unknown[] };
 type Handler = (...args: any[]) => unknown;
 
 /**
- * An AdminApiImpl over fake namespaces, with ADMINS listing ADMIN, feedback reports on (FEEDBACK_REPORTS)
+ * An AdminApiImpl over fake namespaces, with ADMINS and SUPER_ADMINS listing ADMIN, feedback reports on (FEEDBACK_REPORTS)
  * and `vars` over them. `calls`
  * lists every namespace and stub call made after the capability was minted, in order; a stub
  * method answers from `handlers[target][method]`, else with undefined. The AdminSettings stub
@@ -79,8 +79,9 @@ function deployment(options: {
       },
     },
   } } as unknown as ExecutionContext;
-  const deploymentEnv =
-      { ADMINS: [ADMIN], FEEDBACK_REPORTS: "on", ...options.vars } as unknown as Cloudflare.Env;
+  const deploymentEnv = {
+    ADMINS: [ADMIN], SUPER_ADMINS: [ADMIN], FEEDBACK_REPORTS: "on", ...options.vars,
+  } as unknown as Cloudflare.Env;
   const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
     const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId,
         via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE } : { via });
@@ -817,6 +818,17 @@ describe("AdminApiImpl.writeWorkspace", () => {
   });
 });
 
+describe("AdminApiImpl.getSettings", () => {
+  it("says whether the caller is a super admin, by its own environment", async () => {
+    const { mint } = deployment({
+      vars: { ADMINS: [ADMIN, "grace@example.test"], SUPER_ADMINS: ["Admin@Example.test"] },
+      handlers: { admin: { getSettings: () => ({ signupsEnabled: true }) } },
+    });
+    expect(await mint().getSettings()).toStrictEqual({ signupsEnabled: true, superAdmin: true });
+    expect((await mint("grace@example.test").getSettings()).superAdmin).toBe(false);
+  });
+});
+
 describe("AdminApiImpl content access requests", () => {
   const CONTENT = {
     config: { adminWorkspaceAccess: "content" as const },
@@ -919,7 +931,7 @@ describe("AdminApiImpl content access requests", () => {
     const longTitle = "t".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH + 40);
     const longOwner = `${"o".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH)}@example.test`;
     const { mint, calls, callsTo } = deployment({
-      ...CONTENT,
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] },
       handlers: { directory: { workspaceListing: () => ({ title: longTitle, ownerId: longOwner }) } },
     });
     const id = workspaceId();
@@ -951,11 +963,133 @@ describe("AdminApiImpl content access requests", () => {
 
   it("is not a write: it asks nothing of ADMIN_WORKSPACE_WRITES", async () => {
     const { mint, callsTo } = deployment({
-      ...CONTENT, vars: { ...CONTENT.vars, ADMIN_WORKSPACE_WRITES: "off" },
+      ...CONTENT, vars: { ...CONTENT.vars, ADMIN_WORKSPACE_WRITES: "off", SUPER_ADMINS: [] },
       handlers: { directory: { workspaceListing: () => LISTING } },
     });
     await mint().requestContentAccess(workspaceId(), REASON);
     expect(callsTo("admin", "requestContentAccess")).toHaveLength(1);
+  });
+
+  it("approves a super admin's own request at once, through the path an approval takes",
+      async () => {
+    let made!: AdminContentRequest;
+    const { mint, calls, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          requestContentAccess: (request: AdminContentRequest) => { made = request; },
+          claimContentAccess: () => ({ ...made, state: "approved", resolvedBy: ADMIN }),
+          settleContentAccess: (_id: string, result: { grantId: string }) =>
+            ({ ...made, state: "approved", resolvedBy: ADMIN, grantId: result.grantId }),
+        },
+        overseer: { grantAdminContent: () => ({ grantId: GRANT_ID }) },
+      },
+    });
+    const settled = await mint(ADMIN, "api").requestContentAccess(workspaceId(), REASON);
+
+    expect(named(calls)).toEqual([
+      "overseers.idFromString", "admin.committedAdminConfig",
+      "directorys.getByName", "directory.workspaceListing", "admin.requestContentAccess",
+      "admin.claimContentAccess", "overseers.idFromString", "overseers.get",
+      "overseer.grantAdminContent", "admins.getByName", "admin.settleContentAccess",
+    ]);
+    expect(callsTo("admin", "claimContentAccess")[0].args[0]).toBe(made.id);
+    expect(callsTo("overseer", "grantAdminContent")[0].args)
+        .toMatchObject([{ requestId: made.id, requestedBy: ADMIN, admin: ADMIN }]);
+    expect(settled).toMatchObject({ id: made.id, state: "approved", grantId: GRANT_ID });
+  });
+
+  it.each<[string, Error, AdminContentRequest["state"]]>([
+    ["the level fell", createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff), "pending"],
+    ["another admin denied it", createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending), "denied"],
+  ])("returns a super admin's request as stored when its approval is refused because %s",
+      async (_case, refusal, state) => {
+    let made!: AdminContentRequest;
+    const { mint, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          requestContentAccess: (request: AdminContentRequest) => { made = request; },
+          claimContentAccess: () => { throw refusal; },
+          getContentAccessRequest: () => ({ ...made, state }),
+        },
+      },
+    });
+    const request = await mint().requestContentAccess(workspaceId(), REASON);
+    expect(request).toStrictEqual({ ...made, state });
+    expect(callsTo("admin", "getContentAccessRequest")[0].args).toEqual([made.id]);
+    expect(callsTo("overseer", "grantAdminContent")).toEqual([]);
+  });
+
+  it("passes on a notAdmin refusal of a super admin's own approval, returning no request", async () => {
+    const { mint, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          // The caller left ADMINS after the request was stored, as AdminSettings sees it.
+          claimContentAccess: () => { throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin); },
+        },
+      },
+    });
+    expect(getAdminAccessErrorCode(await rejection(mint().requestContentAccess(workspaceId(), REASON))))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    expect(callsTo("admin", "getContentAccessRequest")).toEqual([]);
+  });
+
+  it("keeps a super admin's request and its approval under waitUntil from the start, so a client " +
+      "that hangs up once it is stored still has it approved", async () => {
+    let made!: AdminContentRequest;
+    let store!: () => void;
+    const { mint, callsTo, waitUntil } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          requestContentAccess: (request: AdminContentRequest) => {
+            made = request;
+            return new Promise<void>(resolve => { store = resolve; });
+          },
+          claimContentAccess: () => ({ ...made, state: "approved", resolvedBy: ADMIN }),
+          settleContentAccess: (_id: string, result: { grantId: string }) =>
+            ({ ...made, state: "approved", resolvedBy: ADMIN, grantId: result.grantId }),
+        },
+        overseer: { grantAdminContent: () => ({ grantId: GRANT_ID }) },
+      },
+    });
+    const requested = mint().requestContentAccess(workspaceId(), REASON);
+    await vi.waitFor(() => expect(callsTo("admin", "requestContentAccess")).toHaveLength(1));
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    store();
+    // What waitUntil() holds runs on to the approval whether or not the caller awaits it.
+    await waitUntil.mock.calls[0][0];
+    expect(callsTo("admin", "settleContentAccess")).toHaveLength(1);
+    expect(await requested).toMatchObject({ state: "approved", grantId: GRANT_ID });
+  });
+
+  it("refuses an approval by an admin who is not a super admin before touching anything",
+      async () => {
+    const { mint, calls } = deployment({ ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] } });
+    expect(getAdminGrantErrorCode(await rejection(mint().approveContentAccess(REQUEST_ID))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    expect(calls).toEqual([]);
+  });
+
+  it("leaves the request of an admin who is not a super admin pending", async () => {
+    const { mint, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] },
+      handlers: { directory: { workspaceListing: () => LISTING } },
+    });
+    expect(await mint().requestContentAccess(workspaceId(), REASON))
+        .toMatchObject({ state: "pending" });
+    expect(callsTo("admin", "claimContentAccess")).toEqual([]);
   });
 
   it("claims, has the workspace give the grant and settles it, in that order", async () => {
@@ -1052,7 +1186,7 @@ describe("AdminApiImpl content access requests", () => {
   });
 
   it.each([
-    ADMIN_GRANT_ERROR_CODES.secondAdminRequired, ADMIN_GRANT_ERROR_CODES.requestNotPending,
+    ADMIN_GRANT_ERROR_CODES.superAdminRequired, ADMIN_GRANT_ERROR_CODES.requestNotPending,
     ADMIN_GRANT_ERROR_CODES.requestNotFound,
   ])("never reaches the workspace when the claim is refused %s", async code => {
     const { mint, calls, waitUntil } = approvalDeployment(claimed(), {
