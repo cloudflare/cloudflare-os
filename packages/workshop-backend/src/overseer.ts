@@ -14353,7 +14353,7 @@ class OverseerImpl implements AgentHooks {
         .catch((err) => {
           this.logger.warn("preflight failed to list gatekeeper vendors; falling back to unverifiable", {
             event: "sharing.preflight.vendors_failed",
-            errorName: err instanceof Error ? err.name : typeof err,
+            error: err instanceof Error ? err.name : typeof err,
           });
           return [];
         });
@@ -14417,7 +14417,7 @@ class OverseerImpl implements AgentHooks {
         event: "sharing.preflight.failed",
         gatekeeperId: gk.id,
         vendorId,
-        errorName: err instanceof Error ? err.name : typeof err,
+        error: err instanceof Error ? err.name : typeof err,
       });
       return fill({ status: "unknown" });
     }
