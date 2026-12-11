@@ -13998,6 +13998,10 @@ class OverseerImpl implements AgentHooks {
     let accountChoices: {[gatekeeperId: number]: number | null} = Object.fromEntries(
         Object.entries(record.accountChoices).map(([id, choice]) => [id, choice.accountId]));
 
+    // The stub to reach the collaborator's User DO through: the caller's, until a reset breaks it
+    // and a lookup retries on a fresh one, which every later call, this pass or the next, uses.
+    let user = clientUser;
+
     // Failures from the previous pass, keyed by gatekeeper id: an already-configured binding whose
     // chosen account was disconnected, or which refused it.
     let passFailures = new Map<number, ObserverBindingFailure>();
@@ -14052,7 +14056,7 @@ class OverseerImpl implements AgentHooks {
         });
         if (ambientNeeds.length > 0) {
           let accountsByVendor = new Map<string, number>();
-          for (let account of await clientUser.listProvidedAccounts()) {
+          for (let account of await user.listProvidedAccounts()) {
             if (account.description.singleton && !accountsByVendor.has(account.vendorId)) {
               accountsByVendor.set(account.vendorId, account.accountId);
             }
@@ -14142,14 +14146,14 @@ class OverseerImpl implements AgentHooks {
           // getVerifier() throws for an account of another vendor, or if the user's DO fails. It
           // only reads, so a call a deploy cut off (the User DO reset with it in flight, "This
           // script has been upgraded") is made once more; a reset leaves a stub broken, so the
-          // second attempt mints a fresh one.
+          // second attempt mints a fresh one, and keeps it for the calls after.
           let cause: VerificationFailureCause = "account_invalid";
           try {
             let attempts = 0;
             let verifier = source === "kernel"
-                ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
+                ? await this.observerLedger.verifierFor(gk, user, profileId, null)
                 : await retryOnDoReset(() =>
-                    (attempts++ === 0 ? clientUser : this.users.get(clientUser.id))
+                    (attempts++ === 0 ? user : (user = this.users.get(clientUser.id)))
                         .getVerifier(accountId!, vendorId!), log);
             if (!verifier) {
               cause = "account_gone";
@@ -14250,7 +14254,7 @@ class OverseerImpl implements AgentHooks {
           let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
               `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
           if (failures.size > 0) {
-            lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
+            lines.push(await this.#describeObserverFailures(user, inScope, failures));
           }
           open?.refuse("verify_failed");
           throw new Error(
@@ -14286,7 +14290,7 @@ class OverseerImpl implements AgentHooks {
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" +
-              await this.#describeObserverFailures(clientUser, inScope, failures));
+              await this.#describeObserverFailures(user, inScope, failures));
         }
 
         // All in-scope bindings verified successfully.

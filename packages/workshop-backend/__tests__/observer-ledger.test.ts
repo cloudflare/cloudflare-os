@@ -2229,6 +2229,47 @@ describe("additive admission", () => {
     expect(calls).toEqual([{ method: "addObserver", gatekeeperId: CONN, observerIds: ["obs-c"] }]);
   }));
 
+  it("keeps the fresh User DO stub for the next pass, its retry unspent", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    fakeFacets(impl);
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    // A reset breaks the first stub to reach her User DO. A read recorded during the lookup that
+    // recovers makes the pass run again, and a second reset breaks the first live stub that pass
+    // reaches; a stub minted after both works.
+    let mint = world.clientUser;
+    let broken = new Set<object>();
+    let resetPending = true;
+    let resolved = 0;
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          if (broken.has(stub)) throw lostConnection();
+          if (resetPending) {
+            resetPending = false;
+            broken.add(stub);
+            throw lostConnection();
+          }
+          if (++resolved === 1) {
+            addRows(impl, WORKSPACE, CONN, ["a"]);
+            resetPending = true;
+          }
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    expect(resolved).toBe(2);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+  }));
+
   it("asks a fresh facet again for an access check a lost connection cut off", () =>
       withWorld(async world => {
     let { impl } = world;

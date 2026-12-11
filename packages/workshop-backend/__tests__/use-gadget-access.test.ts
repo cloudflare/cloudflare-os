@@ -434,19 +434,21 @@ describe("recording a shared open", () => {
   });
 
   // A User DO reset during admission leaves the stub admission went through broken (admission
-  // itself retried on a fresh one); the open is still recorded, and the listing caught up.
+  // itself retried on a fresh one); the open is still recorded, in the collaborator's User DO, and
+  // the listing caught up.
   it("records the open when admission broke the collaborator's User DO stub", async () => {
     let access: CollaboratorAccess = { role: "use", gadgetIds: [] };
     let broken = new Set<unknown>();
-    let record = vi.fn(async (..._args: unknown[]) => {});
+    // The User DO of each stub that recorded the open.
+    let recordedIn: string[] = [];
     let resync = vi.fn();
-    let user = () => {
+    let user = (id: string) => {
       let stub = {
-        id: VIEWER_USER,
+        id,
         whoami: async () => ({ type: "user", id: OWNER, name: "Owner" }),
-        recordSharedWorkspaceOpen: async (...args: unknown[]) => {
+        recordSharedWorkspaceOpen: async () => {
           if (broken.has(stub)) throw new Error("This script has been upgraded.");
-          await record(...args);
+          recordedIn.push(id);
         },
       };
       return stub;
@@ -461,6 +463,6 @@ describe("recording a shared open", () => {
     } }) as unknown as Disposable;
 
     await vi.waitFor(() => expect(resync).toHaveBeenCalledOnce());
-    expect(record).toHaveBeenCalledOnce();
+    expect(recordedIn).toEqual([VIEWER_USER]);
   });
 });
