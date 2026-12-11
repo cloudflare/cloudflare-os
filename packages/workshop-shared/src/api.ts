@@ -1302,6 +1302,24 @@ export interface AuthenticatedApi extends RpcTarget {
       configureObservers?: RpcStub<ObserverConfigCallback>): Promise<RpcStub<Overseer>>;
 
   /**
+   * Open one gadget of workspace `id` by itself, as a link to it does. `gadgetUrlId` names the
+   * gadget as links do (GadgetSummary.urlId), not by its WorkpieceId.
+   *
+   * For every collaborator, "build" ones included, this is a "use" session (see
+   * WorkspaceMetadata.role) whose Overseer lists and opens only that gadget, and only if their
+   * access includes it: live through Overseer.getGadget(), which verifies the collaborator as an
+   * observer of what it reaches, or, for one who may only view it, as its snapshot (see
+   * Overseer.getGadgetSnapshot()). Opening verifies nothing, so connections only the rest of the
+   * workspace reaches never keep a collaborator who was also given the workspace out of a gadget
+   * shared with them. A `gadgetUrlId` naming no gadget here opens such a session too, listing
+   * and opening nothing, exactly as for a gadget their access doesn't include. The owner, whom
+   * nothing verifies, gets the full Overseer, as from openWorkspace().
+   *
+   * `shareKey`, pipelining and failures are as for openWorkspace().
+   */
+  openGadget(id: string, gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>>;
+
+  /**
    * Create a new workspace. It will start out titled "Untitled Workspace".
    *
    * Note: A workspace is considered "provisional" until it has some sort of activity, such as a
@@ -2295,7 +2313,7 @@ export type AdminUserPage = {
 
 /** One workspace of this deployment, as AdminApi.listWorkspaces() lists it. */
 export type AdminWorkspaceRecord = {
-  /** The workspace id, as AdminApi.inspectWorkspace() and AuthenticatedApi.openGadget() take it. */
+  /** The workspace id, as AdminApi.inspectWorkspace() and AuthenticatedApi.openWorkspace() take it. */
   id: string;
   /** The workspace title, as the workspace last reported it: its first MAX_DIRECTORY_TEXT_LENGTH
    * characters when longer. */
@@ -5564,9 +5582,10 @@ export type WorkspaceMetadata = {
   owner?: AiChatAuthorInfo;
 
   /**
-   * The viewing user's effective role for this workspace. The owner is always "build". Used by the
-   * frontend to decide whether to render the full editor ("build") or the UI-only shell ("use").
-   * Absent implies "build" for backwards compatibility.
+   * The role of this session: the viewing user's effective role for this workspace, except that a
+   * collaborator's session from AuthenticatedApi.openGadget() is "use". The owner
+   * is always "build". Used by the frontend to decide whether to render the full editor ("build")
+   * or the UI-only shell ("use"). Absent implies "build" for backwards compatibility.
    */
   role?: CollaboratorRole;
 
@@ -6390,11 +6409,12 @@ export interface Overseer extends RpcTarget {
    * Get the gadget with the given workpiece ID. To allow for pipelining, this throws an
    * exception if there is no such gadget.
    *
-   * A collaborator without "build" access is verified as an observer of this one gadget here,
-   * rather than when opening the workspace, so `configureObservers` is invoked as described for
-   * AuthenticatedApi.openWorkspace(). Failing to verify for one gadget leaves the others that
-   * collaborator holds untouched. Ignored for everyone else, whom opening the workspace verified.
-   * Throws, revealing nothing more, for a gadget the caller may only view (see isViewOnly()).
+   * In a "use" session (see WorkspaceMetadata.role), the collaborator is verified as an observer
+   * of this one gadget here, rather than when opening the workspace, so `configureObservers` is
+   * invoked as described for AuthenticatedApi.openWorkspace(). Failing to verify for one gadget
+   * leaves the others that collaborator holds untouched. Ignored in a "build" session, which
+   * opening the workspace verified. Throws, revealing nothing more, for a gadget the caller may
+   * only view (see isViewOnly()).
    */
   getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>>;
@@ -9211,6 +9231,12 @@ export type WorkpieceSummary = GadgetSummary | WorktreeSummary;
 /** The WorkpieceSummary of a gadget: an app built from code, with a committed mainline head. */
 export type GadgetSummary = {
   id: WorkpieceId;
+  /**
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 32 random hex digits,
+   * fixed for its life, so a link reveals nothing of how many gadgets the workspace holds. Not a
+   * credential: whoever opens a link still needs a grant of the gadget.
+   */
+  urlId: string;
   type: "gadget";
 
   /** Display title: the gadget's user-renamable title. */

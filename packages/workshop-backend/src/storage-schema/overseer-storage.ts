@@ -227,6 +227,13 @@ export type BindingRecord = {
 export type GadgetRecord = {
   type: "gadget";
   id: WorkpieceId;
+  /**
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 128 random bits as 32 hex
+   * digits (see newGadgetUrlId()), so that a link says nothing of how many gadgets the workspace
+   * has or in what order they were made. Not a credential: opening the gadget still takes a grant
+   * of it. Fixed for the gadget's life.
+   */
+  urlId: string;
   title: string;
   created: Date;
 
@@ -389,6 +396,13 @@ export type WorktreeRecord = {
  * lack the discriminant on disk and are stamped `type: "gadget"` by migrateToWorkpieceTypes.
  */
 export type WorkpieceRecord = GadgetRecord | WorktreeRecord;
+
+/** A new gadget's GadgetRecord.urlId: 128 random bits, as hex. */
+export function newGadgetUrlId(): string {
+  let bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return bytes.toHex();
+}
 
 // =======================================================================================
 // Git object store
@@ -1554,6 +1568,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       //       ActionRecord.heldForReview.
       //  12 = every connection has a creationSpec (see migrateToCreationSpecs() in
       //       overseer-migrations.ts).
+      //  13 = every gadget has a GadgetRecord.urlId (see migrateToGadgetUrlIds() in
+      //       overseer-migrations.ts).
       version: 0,
 
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
@@ -1772,6 +1788,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
           // bindingName, so two chats can each have a worktree named REPO without conflict.
           byBindingName(record: WorkpieceRecord) {
             return record.bindingName ?? null;
+          },
+          // Finds the gadget a link names (see GadgetRecord.urlId). Worktrees have no link, and
+          // gadgets stored before version 13 none until its migration gives them one.
+          byUrlId(record: WorkpieceRecord) {
+            return record.type === "gadget" ? record.urlId ?? null : null;
           }
         }
       }),

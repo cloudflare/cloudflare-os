@@ -20,9 +20,10 @@ export function positionalArgs(command: ApiCommand): ApiArg[] {
  * (ApiCapabilityProperty.byArgument), is reached with that argument's value in its placeholder's
  * place (`get-gatekeeper-app context ui`). The line is the shortest from the root (or `public`),
  * preferring hops that get or open an existing capability (`open-workspace`) over ones that create
- * one (`new-workspace`), and a command's own result over a capability held in a property of one
- * (`start-gatekeeper-login <vendorId> attempt`), which takes a segment more. The root's is empty;
- * the public node's is `public`. Nodes are in the order reached.
+ * one (`new-workspace`), then hops taking fewer positionals (`open-workspace <id>` over
+ * `open-gadget <id> <gadgetId>`), and a command's own result over a capability held in a property
+ * of one (`start-gatekeeper-login <vendorId> attempt`), which takes a segment more. The root's is
+ * empty; the public node's is `public`. Nodes are in the order reached.
  */
 export function nodePrefixes(table: ApiTable): Map<string, string[]> {
   const prefixes = new Map<string, string[]>([[table.root, []], [table.public, [PUBLIC_SEGMENT]]]);
@@ -35,8 +36,8 @@ export function nodePrefixes(table: ApiTable): Map<string, string[]> {
   for (let i = 0; i < queue.length; i++) {
     const node = queue[i]!;
     const prefix = prefixes.get(node)!;
-    const hops = Object.entries(table.nodes[node]!.commands)
-      .toSorted(([a], [b]) => hopRank(a) - hopRank(b) || compare(a, b));
+    const hops = Object.entries(table.nodes[node]!.commands).toSorted(([a, x], [b, y]) =>
+      hopRank(a) - hopRank(b) || positionalArgs(x).length - positionalArgs(y).length || compare(a, b));
     /** The hop's command and its positionals, those `fixed` holds, by argument index, as its values. */
     const hop = (name: string, command: ApiCommand, fixed: Record<number, string> = {}) =>
       [...prefix, name, ...positionalArgs(command).map((arg) => fixed[arg.index] ?? `<${arg.name}>`)];

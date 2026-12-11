@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createGatekeeperError, createOpenWorkspaceError, GATEKEEPER_ERROR_CODES, OPEN_WORKSPACE_ERROR_CODES, type AgentSpawnerInfo, type GatekeeperCreationSpec, type WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { agentEnvProblem, bindingNameProblem, boundConnections, buildAgentEnvRows, describeBinding, freeBindingName, GadgetSettings, groupBindings, InvalidBindingName, type GadgetSummary, type SettingsGadget, type SettingsOverseer } from './GadgetSettings'
 
-const summary = (title: string, id = 7): GadgetSummary => ({ id, type: 'gadget', title })
+const summary = (title: string, id = 7): GadgetSummary => ({ id, urlId: `url-${id}`, type: 'gadget', title })
 
 const SPAWNERS: AgentSpawnerInfo[] = [{
   id: 4,

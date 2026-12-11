@@ -246,7 +246,7 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
       // A collaborator who may use it is told of the gadgets shared with them, before they are verified for one.
       subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => {
         if (!asks) return refusal(failure)
-        subscriber.entry({ id: NO_ACCESS_GADGET_ID, type: 'gadget', title: GADGET_TITLE, commitId: 'kept' })
+        subscriber.entry({ id: NO_ACCESS_GADGET_ID, urlId: 'no-access', type: 'gadget', title: GADGET_TITLE, commitId: 'kept' })
         subscriber.ready()
         return lease()
       },

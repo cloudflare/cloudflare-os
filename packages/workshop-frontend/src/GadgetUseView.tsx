@@ -53,6 +53,8 @@ type Props = {
   // Use-role subscriptions receive gadgets only (worktrees, like pending gadgets, are withheld).
   gadgets: GadgetSummary[]
   onSelectGadget: (id: WorkpieceId) => void
+  // What to show when no gadget is selected because none is listed.
+  emptyMessage: string
   metadata: WorkspaceMetadata
   authenticatedApi: RpcStub<AuthenticatedApi>
   currentUserId: string | null
@@ -69,6 +71,7 @@ export default function GadgetUseView({
   gadgetFocus,
   gadgets,
   gadgetOpenFailure,
+  emptyMessage,
   onRetryGadget,
   onSelectGadget,
   metadata,
@@ -192,7 +195,7 @@ export default function GadgetUseView({
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center">
             <p className="text-sm text-kumo-subtle">
-              {selectedGadgetId === null ? 'This workspace has no gadgets yet.' : 'Loading gadget…'}
+              {selectedGadgetId === null ? emptyMessage : 'Loading gadget…'}
             </p>
           </div>
         )}

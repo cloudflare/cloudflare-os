@@ -15,8 +15,9 @@ import type {
   AgentSpawnerConfig, CollaboratorRole, CommitIdentity, GadgetUpstream, WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import {
-  chatKeyPrefix, STAGING_KEY, type AgentSpawnerBindingProps, type BindingRecord,
-  type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig, type OverseerStorage,
+  chatKeyPrefix, newGadgetUrlId, STAGING_KEY, type AgentSpawnerBindingProps,
+  type BindingRecord, type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig,
+  type OverseerStorage,
 } from "./overseer-storage";
 import { migrateCodeLogToGit } from "./overseer-git-migration";
 import { retryOnDoReset } from "../do-retry";
@@ -29,7 +30,7 @@ import type { UserDurableObject } from "../user";
  * new workspace is born at (so it has nothing to migrate). The migrations themselves name
  * their versions literally, since each one's source and target are fixed for good.
  */
-export const OVERSEER_STORAGE_VERSION = 12;
+export const OVERSEER_STORAGE_VERSION = 13;
 
 /**
  * The most chat messages that migrateToBlueprintUpstreams() reads, over all of a workspace's
@@ -139,6 +140,7 @@ export function migrateToMultiGadget(host: OverseerMigrationHost): void {
       host.storage.gadgets.put({
         type: "gadget",
         id,
+        urlId: newGadgetUrlId(),
         title: host.storage.title.get(),
         created: new Date(),
         bindingName: "GADGET",
@@ -584,4 +586,25 @@ export function migrateToCreationSpecs(host: OverseerMigrationHost): void {
     });
   }
   host.storage.version.put(12);
+}
+
+/**
+ * Version 12 -> 13: gives every gadget the id links to it name (GadgetRecord.urlId), in one
+ * transaction with the stamp. One the version-0 migration made has it already.
+ */
+export function migrateToGadgetUrlIds(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 12) return;
+  let {storage} = host;
+  host.ctx.storage.transactionSync(() => {
+    for (let record of Array.from(storage.gadgets.list())) {
+      // Absent at runtime on records stored before version 13, whatever the type says.
+      if (record.type === "gadget" && record.urlId === undefined) {
+        storage.gadgets.put({...record, urlId: newGadgetUrlId()});
+      }
+    }
+    storage.version.put(13);
+  });
+  host.logger.info("gave every gadget a link id", {
+    event: "storage.migration.gadget-url-ids.completed",
+  });
 }

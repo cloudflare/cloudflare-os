@@ -14,7 +14,7 @@ const unusedSession: VerifierSession = {
 };
 
 function gadget(id: number, title: string): WorkpieceSummary {
-  return { id, type: "gadget", title };
+  return { id, urlId: `url-${id}`, type: "gadget", title };
 }
 
 function collect(
