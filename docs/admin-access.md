@@ -914,8 +914,8 @@ for any admin.
 
 **What it queues.** `writeWorkspace()` takes `AdminApi`'s parameters and resolves to nothing: it
 queues an action on the connection's facet (`admin-gatekeeper-actions.ts`, the kit's
-`defineActions` over an `ActionJournal` in the facet's storage) and reads nothing, so it marks
-nothing restricted. Before anything is queued the session checks the workspace id's form and the
+`defineActions` over an `ActionJournal` in the facet's storage) and reads nothing. Before anything
+is queued the session checks the workspace id's form and the
 arguments as the Admin API would (`adminWriteArgs()`, `validateAdminAccessReason()`), refuses a
 write to the connection's own workspace, and requires the owner to be an admin and the connection
 on. The write may not be approved by a rule (`autoApprovable: false`: write-gatekeeper rule 4);
@@ -943,16 +943,18 @@ claim takes no report over. What they write carries `via: "gatekeeper"` and the 
 person enables it, with an `AdminReportHookController` of its own. The feedback report store then
 queues an event for it (ids and labels only) with each report filed and each write to one, and
 delivers it from its alarm through the controller, which calls nothing while the owner is no
-admin, the connection is off or feedback reports are, and otherwise once the firing has observed the event as
-restricted data. An event whose report retention has deleted since is finished undelivered. The Workshop fires the connection's hooks under `ADMIN_CONNECTION_ID`
+admin, the connection is off or feedback reports are, and otherwise once the firing has observed
+the event. An event whose report retention has deleted since is finished undelivered. The Workshop
+fires the connection's hooks under `ADMIN_CONNECTION_ID`
 (`connectionOrAdminVendorId()`), so turning the connection off stops them.
 
 The write's record carries `via: "gatekeeper"`, the agent's workspace (`agent`) and the agent's
 reason, which the person who approved the card read.
 
-**Who sees what it read.** Its reads set the restricted-data latch and report one subresource,
-`global`, so the workspace's actions wait for a person and its web fetches are restricted. A
-collaborator is verified as themselves rather than through an account: the ledger hands the
+**Who sees what it read.** Its reads and events report one subresource, `global`, and are recorded
+in the workspace's Activity. They do not mark the workspace as holding restricted data: who can see
+them is bounded by the ledger instead, which admits only deployment admins.
+A collaborator is verified as themselves rather than through an account: the ledger hands the
 connection a `KernelObserverVerifier` with their profile id, and it allows them while they are a
 deployment admin (see [observers](observers.md)). Its `addObserver()` refuses anyone else at every
 admission, before the connection has read anything too, so no one else is admitted to what reaches

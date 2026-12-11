@@ -1194,7 +1194,7 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   id, account and watermark, the choice was not denied meanwhile, and they are still "build",
   advances the watermark to the batch's end; a record changed meanwhile ends the check
   unrecorded, and the handoff judges the record as it now stands.
-  The admin connection's hook deliveries (a watcher of feedback reports) report `global` and the
+  The admin connection's hook deliveries (a watcher of feedback reports) report `global`, with no
   restricted-data flag, as its reads do, and the Workshop fires them under `ADMIN_CONNECTION_ID`.
   A connection whose verifier the Workshop mints (the admin connection) is also checked locally at
   every handoff, watermark current or not: it admits deployment admins only, so one no longer an
