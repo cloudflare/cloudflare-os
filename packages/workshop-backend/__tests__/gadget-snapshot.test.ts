@@ -134,7 +134,7 @@ function openViewer(impl: Impl): Promise<Overseer> {
         authorizeGadget: (...args: Parameters<Impl["authorizeGadget"]>) => impl.authorizeGadget(...args),
         createGadgetSnapshot: (id: number) => impl.createGadgetSnapshot(id),
         requireSnapshotSharing: () => impl.requireSnapshotSharing(),
-        deleteGadgetSnapshot: (facetName: string) => impl.deleteGadgetSnapshot(facetName),
+        deleteGadgetSnapshots: (facetNames: string[]) => impl.deleteGadgetSnapshots(facetNames),
         requireGadgetSnapshot: (...args: Parameters<Impl["requireGadgetSnapshot"]>) =>
             impl.requireGadgetSnapshot(...args),
         getSnapshotFacet: (...args: Parameters<Impl["getSnapshotFacet"]>) =>
@@ -156,6 +156,12 @@ function openOwner(impl: Impl): Promise<Overseer> {
 
 function snapshotNames(impl: Impl): string[] {
   return Array.from(impl.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+}
+
+// Recorded snapshot `facetName` of GADGET_ID, as a session holds it.
+function recorded(impl: Impl, facetName: string) {
+  return { facetName, gadgetId: GADGET_ID, commitId: impl.getGadgetHead(GADGET_ID)!,
+           refreshedAt: new Date() };
 }
 
 // Await a facet call's rejection with a single handler: expect(...).rejects forks the underlying
@@ -373,6 +379,43 @@ describe("gadget snapshots", () => {
         refreshedAt: new Date(),
       });
       expect(await copy.read("note")).toBeNull();
+    });
+  });
+
+  // An actor over its storage limit refuses every commit in the Overseer's database, a record's
+  // delete included, while deleting a facet frees its storage without one. Local workerd doesn't
+  // enforce that limit, so a record delete that throws stands in for it.
+  it("free their storage even when their records can't be deleted", async () => {
+    let stub = workspace();
+    let facetNames: string[] = [];
+    await withImpl(stub, async impl => {
+      await seedGadget(impl, GADGET_ID);
+      using gadget = await impl.getGadgetFacet(GADGET_ID);
+      await gadget.write("note", "original");
+      facetNames = [impl.createGadgetSnapshot(GADGET_ID).facetName,
+                    impl.createGadgetSnapshot(GADGET_ID).facetName];
+      for (let facetName of facetNames) {
+        using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+        expect(await copy.read("note")).toBe("original");
+      }
+
+      impl.storage.gadgetSnapshots.delete = () => {
+        throw new Error("Exceeded the maximum database size.");
+      };
+      expect(() => impl.deleteGadgetSnapshots(facetNames))
+          .toThrow("Exceeded the maximum database size.");
+      expect(snapshotNames(impl)).toEqual(facetNames.toSorted());
+      for (let facetName of facetNames) {
+        using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+        expect(await copy.read("note")).toBeNull();
+      }
+    });
+    await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
+        .rejects.toThrow("Injected reset");
+
+    // The next instance deletes the records left behind.
+    await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
+      expect(snapshotNames(impl)).toEqual([]);
     });
   });
 });
