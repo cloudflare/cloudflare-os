@@ -1435,6 +1435,40 @@ describe("staging while a \"use\" collaborator uses the gadget", () => {
     });
   });
 
+  it("stops at what a rule covered once the rule is removed while an earlier one applies",
+      async () => {
+    const parked = Promise.withResolvers<void>();
+    const applying = Promise.withResolvers<void>();
+    const applied: number[] = [];
+    const {visit} = await workspace({
+      async applyAction(action: number) {
+        if (action === 2) {
+          applying.resolve();
+          await parked.promise;
+        }
+        applied.push(action);
+      },
+      async rejectAction() {},
+    });
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: CAROL});
+      await impl.submitAction(GK, 2, description(true), GADGET);
+      await impl.submitAction(GK, 3, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      // Denying the held write lets one drain take both that the rule covered.
+      await impl.rejectPendingAction(record(impl, 1), USER);
+      const drain = impl.drainAutoApprovals(GK);
+      await applying.promise;
+      impl.storage.autoApproveTags.delete(`${GK}:edit`);
+      parked.resolve();
+      await drain;
+      expect(applied).toEqual([2]);
+      expect(states(impl, 2, 3)).toEqual(["approved", "pending"]);
+    });
+  });
+
   it.each([
     ["an action its author did not judge auto-approvable", true, false, false],
     ["an action no rule covers", false, true, false],
