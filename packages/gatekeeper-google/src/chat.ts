@@ -1679,8 +1679,8 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
   }
 
   /**
-   * `#info()`, with the queued write whose text it shows: the last queued edit of the message, or
-   * else the send that queued it. Absent when the text is Google's.
+   * `#info()`, with the queued write whose text it shows: the last queued edit of the message that
+   * changed its text, or else the send that queued it. Absent when the text is Google's.
    */
   async #current(): Promise<{ info: ChatMessageInfo; shownWrite?: number }> {
     const target = resolveMessage(this.ctx, this.#name);
@@ -1688,8 +1688,15 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
       : await this.ctx.api.getMessage(target.committed);
     requireMessageInScope(this.ctx, info);
     const pending = this.#pending();
-    const lastEdit = pending.findLast(({ action }) => action.type === "updateMessage" && action.messageName === info.id);
-    const shownWrite = lastEdit?.id ?? ("queued" in target ? target.queued : undefined);
+    let shownWrite = "queued" in target ? target.queued : undefined;
+    let shownText = info.formattedText;
+    // An edit to the text the message already shows supplies nothing a later edit is read from.
+    for (const { id, action } of pending) {
+      if (action.type === "updateMessage" && action.messageName === info.id && action.text !== shownText) {
+        shownWrite = id;
+        shownText = action.text;
+      }
+    }
     return { info: overlayMessage(info, pending), ...(shownWrite !== undefined ? { shownWrite } : {}) };
   }
 

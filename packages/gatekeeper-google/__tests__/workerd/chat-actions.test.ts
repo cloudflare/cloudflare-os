@@ -2980,6 +2980,20 @@ describe("Submitting Google Chat actions", () => {
     expect(backend.state.edits).toEqual([]);
   });
 
+  it("keeps an edit approvable when an edit before it that changed nothing is denied", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Ready")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    await chat.rejectAction(2);
+    expect((await message.getMetadata()).text).toBe("Done");
+    await chat.applyAction(3);
+    expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Done"}]);
+  });
+
   it("asks no restart for denying a send no session was shown", async () => {
     const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
     using space = await chat.session();
