@@ -564,7 +564,13 @@ const PreflightSummary = ({
     if (priv) {
       blocked.push({ title: conn.title, vendorId: conn.vendorId, kind: 'private', reason: priv.reason })
     } else if (denied && denied.status === 'denied') {
-      blocked.push({ title: conn.title, vendorId: conn.vendorId, kind: 'denied', shareUrl: denied.shareUrl, reason: denied.reason })
+      blocked.push({
+        title: conn.title,
+        vendorId: conn.vendorId,
+        kind: 'denied',
+        shareUrl: webUrl(denied.shareUrl),
+        reason: denied.reason,
+      })
     } else if (statuses.some((s) => s.status === 'unverifiable' || s.status === 'unknown')) {
       unverifiable.push(conn.title)
     }

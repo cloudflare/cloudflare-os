@@ -19,6 +19,7 @@ import {
   PreflightShareResult,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
+import { safeExternalUrl } from './utils/safeExternalUrl'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
 import { ComposerChip } from './components/ComposerChip'
@@ -1536,10 +1537,11 @@ export default function ShareModal({
               const privEntries = entries.filter(([, s]) => s.status === 'private')
               const deniedEntries = entries.filter(([, s]) => s.status === 'denied')
               if (privEntries.length > 0) {
+                const first = privEntries[0][1]
                 blocked.push({
                   title: conn.title,
                   kind: 'private',
-                  reason: privEntries[0][1].reason,
+                  reason: first.status === 'private' ? first.reason : undefined,
                   affected: privEntries.map(([email]) => email),
                 })
               } else if (deniedEntries.length > 0) {
@@ -1547,8 +1549,8 @@ export default function ShareModal({
                 blocked.push({
                   title: conn.title,
                   kind: 'denied',
-                  shareUrl: first.status === 'denied' ? first.shareUrl : undefined,
-                  reason: first.reason,
+                  shareUrl: first.status === 'denied' ? safeExternalUrl(first.shareUrl) : undefined,
+                  reason: first.status === 'denied' ? first.reason : undefined,
                   affected: deniedEntries.map(([email]) => email),
                 })
               } else if (entries.some(([, s]) => s.status === 'unverifiable' || s.status === 'unknown')) {
