@@ -96,8 +96,16 @@ describe("OverseerImpl.preflightShare", () => {
       ]);
 
       // Static private & unverifiable connections must not invoke gatekeeper RPCs.
-      expect(called.map(c => c.id).sort()).toEqual([3, 4]);
+      expect(called.map(c => c.id).toSorted()).toEqual([3, 4]);
       expect(called.find(c => c.id === 3)?.emails).toEqual(["alice@cloudflare.com", "pjones@cloudflare.com"]);
+
+      // Non-creator caller must not run live probes (degrades verifiable connections to unknown).
+      called.length = 0;
+      let nonCreatorRes = await impl.preflightShare(["alice@cloudflare.com"], "workspace", "other-user-do-id");
+      expect(called).toEqual([]);
+      let nonCreatorById = new Map(nonCreatorRes.connections.map(c => [c.gatekeeperId, c]));
+      expect(nonCreatorById.get(1)?.byRecipient["alice@cloudflare.com"]).toEqual({ status: "private" });
+      expect(nonCreatorById.get(3)?.byRecipient["alice@cloudflare.com"]).toEqual({ status: "unknown" });
 
       let byId = new Map(res.connections.map(c => [c.gatekeeperId, c]));
       expect(byId.get(1)?.byRecipient["pjones@cloudflare.com"]).toEqual({ status: "private" });
