@@ -590,6 +590,28 @@ describe("Chat identities", () => {
       .toMatchObject({title: `Send a Google Chat message to ${SPACE_NAME}`});
   });
 
+  it("refuses card options and blank text outside a Chat bot connection, queueing nothing", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    const refused = "Card options (heading, fields, notice, links, details) are only available on a Chat bot connection.";
+    for (const options of [
+      {notice: "Updated"},
+      {links: [{label: "Open", url: "https://example.com/"}]},
+      {heading: {title: "Standup"}},
+      {fields: [{label: "When", value: "Tue"}]},
+      {details: {text: "More"}},
+      // An empty list is still a card option that this connection cannot send.
+      {fields: []},
+      {links: []},
+    ]) {
+      await expect(Promise.resolve(space.post("hi", options))).rejects.toThrow(refused);
+    }
+    // A heading makes no blank text sendable here, as it does on a Chat bot connection.
+    await expect(Promise.resolve(space.post(" ", {heading: {title: "Standup"}})))
+      .rejects.toThrow("A message needs some text.");
+    expect((await chat.readQueue()).submissions).toEqual([]);
+  });
+
   it("admits an observer only when their own account can open the conversation", async () => {
     const backend = directMessage();
     const chat = chatHarness(backend);

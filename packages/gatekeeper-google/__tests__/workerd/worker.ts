@@ -30,8 +30,8 @@ import type {
 } from "../../src/types";
 import type { GoogleCalendarSession } from "../../src/calendar-types";
 import type {
-  ChatListMessagesOptions, ChatMessageInfo, ChatNewMessageEntry, ChatSession, ChatSpace, ChatSubscribeOptions,
-  ChatThread,
+  ChatListMessagesOptions, ChatMessageInfo, ChatNewMessageEntry, ChatPostOptions, ChatSession, ChatSpace,
+  ChatSubscribeOptions, ChatThread,
 } from "../../src/chat-types";
 import type { ChatMessageRaw } from "../../src/chat-api";
 import { ChatHookDriver as GoogleChatHookDriver, type ChatHookParams } from "../../src/chat-hooks";
@@ -377,6 +377,8 @@ class HookBindingQueue extends TestApprovalQueue {
 
 type HookState = {
   received: ChatMessageInfo[]; reply?: string; post?: string; failures: number; admissionFailures?: number;
+  /** Passed with `reply` and `post`. */
+  options?: ChatPostOptions;
 };
 
 /** A gadget's message hook: records each entry, optionally failing first, replying or posting. */
@@ -392,8 +394,8 @@ class RecordingHook extends RpcTarget {
         throw new Error("The test hook failed.");
       }
       this.state.received.push(entry.info);
-      if (this.state.reply !== undefined) await entry.message.reply(this.state.reply);
-      if (this.state.post !== undefined) await entry.conversation.post(this.state.post);
+      if (this.state.reply !== undefined) await entry.message.reply(this.state.reply, this.state.options);
+      if (this.state.post !== undefined) await entry.conversation.post(this.state.post, this.state.options);
     } finally {
       disposeRpc(entry.message);
       disposeRpc(entry.conversation);
@@ -1971,7 +1973,12 @@ testChatPrototype.runChatTestOperation = async function(
   try {
     switch (operation) {
       case "space.post": {
-        const {info, message} = await space.post(first as string);
+        const {info, message} = await space.post(first as string, args[1] as ChatPostOptions | undefined);
+        disposeRpc(message);
+        return info;
+      }
+      case "space.getMessage": {
+        const {info, message} = await space.getMessage(first as string);
         disposeRpc(message);
         return info;
       }

@@ -1,0 +1,448 @@
+import { describe, expect, it } from "vitest";
+import {
+  botReplyCard, botStatusCard, connectSpaceCard, escapeCardHtml, gadgetHelpCard, gadgetPickerCard,
+  gadgetPickerResolvedCard, parseWorkshopUrl, requireCardFits, validatePostOptions,
+} from "../src/chat-app-cards";
+import { chatCardsFromRaw } from "../src/chat-cards";
+import { pendingMessageInfo } from "../src/chat-state";
+
+const schedule = { materialIcon: { name: "schedule" } };
+const material = (name: string) => ({ materialIcon: { name } });
+
+describe("botReplyCard", () => {
+  it("heads the reply with the gadget and its owner, with no icon, then its Markdown, notice and links", () => {
+    expect(botReplyCard({
+      displayName: "Ping Bot", ownerName: "Ada", text: "**done**", notice: "As of 10:00",
+      links: [{ label: "Open", url: "https://example.com/" }],
+    })).toEqual({
+      cardsV2: [{ cardId: "bot-reply", card: {
+        header: { title: "Ping Bot", subtitle: "Ada's gadget" },
+        sections: [{ widgets: [
+          { textParagraph: { text: "**done**", textSyntax: "MARKDOWN" } },
+          { chipList: { chips: [{ label: "As of 10:00", icon: schedule, disabled: true }] } },
+          { buttonList: { buttons: [{
+            text: "Open", icon: { materialIcon: { name: "open_in_new" } }, type: "OUTLINED",
+            onClick: { openLink: { url: "https://example.com/" } },
+          }] } },
+        ] }],
+      } }],
+      fallbackText: "Ping Bot: **done**",
+    });
+  });
+
+  it("leaves out the subtitle without an owner's name, and cuts a long fallback", () => {
+    const { cardsV2, fallbackText } = botReplyCard({ displayName: "Ping Bot", text: "x".repeat(500) });
+    expect(cardsV2[0].card.header).toEqual({ title: "Ping Bot" });
+    expect([...fallbackText]).toHaveLength(200);
+    expect(fallbackText.endsWith("...")).toBe(true);
+  });
+
+  it("puts a heading first: its title bold and escaped as HTML, its subtitle a plain label, its icon", () => {
+    const { cardsV2 } = botReplyCard({ displayName: "Ping Bot", text: "hi", heading: {
+      title: "<Deploy> & 'go'", subtitle: "Q3 <plan> & co", icon: "calendar",
+    } });
+    expect(cardsV2[0].card.sections).toEqual([{ widgets: [
+      { decoratedText: {
+        startIcon: { materialIcon: { name: "calendar_today" } },
+        text: "<b>&lt;Deploy&gt; &amp; &#39;go&#39;</b>",
+        bottomLabel: "Q3 <plan> & co",
+        wrapText: true,
+      } },
+      { textParagraph: { text: "hi", textSyntax: "MARKDOWN" } },
+    ] }]);
+  });
+
+  it("shows a heading without a subtitle or icon as its title alone", () => {
+    expect(botReplyCard({ displayName: "Ping Bot", text: "hi", heading: { title: "Standup" } })
+      .cardsV2[0].card.sections[0].widgets[0]).toEqual({ decoratedText: { text: "<b>Standup</b>", wrapText: true } });
+  });
+
+  it("shows each field after the text: its label plain, its value escaped as HTML with line breaks kept", () => {
+    const { cardsV2 } = botReplyCard({ displayName: "Ping Bot", text: "hi", fields: [
+      { label: "Owner <b>", value: "Ada <x>\nand Bob & co", icon: "person" },
+      { label: "When", value: "Tue 10:00" },
+    ] });
+    expect(cardsV2[0].card.sections[0].widgets).toEqual([
+      { textParagraph: { text: "hi", textSyntax: "MARKDOWN" } },
+      { decoratedText: {
+        startIcon: { materialIcon: { name: "person" } }, topLabel: "Owner <b>",
+        text: "Ada &lt;x&gt;<br>and Bob &amp; co", wrapText: true,
+      } },
+      { decoratedText: { topLabel: "When", text: "Tue 10:00", wrapText: true } },
+    ]);
+  });
+
+  it("leaves out a blank text, its fallback summing up the heading, else the first field", () => {
+    const headed = botReplyCard({ displayName: "Ping Bot", text: " \n", heading: { title: "Standup", subtitle: "Room 4" } });
+    expect(headed.cardsV2[0].card.sections[0].widgets.map(Object.keys)).toEqual([["decoratedText"]]);
+    expect(headed.fallbackText).toBe("Ping Bot: Standup - Room 4");
+    expect(botReplyCard({ displayName: "Ping Bot", text: "", heading: { title: "Standup" } }).fallbackText)
+      .toBe("Ping Bot: Standup");
+    const fielded = botReplyCard({ displayName: "Ping Bot", text: "", fields: [
+      { label: "When", value: "Tue 10:00" }, { label: "Where", value: "Room 4" },
+    ] });
+    expect(fielded.cardsV2[0].card.sections[0].widgets.map(Object.keys)).toEqual([["decoratedText"], ["decoratedText"]]);
+    expect(fielded.fallbackText).toBe("Ping Bot: When: Tue 10:00");
+  });
+
+  it("styles links: outlined with an open icon by default, filled in blue, borderless, each icon as asked", () => {
+    const url = "https://example.com/";
+    const { cardsV2 } = botReplyCard({ displayName: "Ping Bot", text: "hi", links: [
+      { label: "Default", url },
+      { label: "Event", url, icon: "calendar" },
+      { label: "Bare", url, icon: null },
+      { label: "Filled", url, style: "filled" },
+      { label: "Filled done", url, style: "filled", icon: "check" },
+      { label: "Quiet", url, style: "borderless" },
+    ] });
+    expect(cardsV2[0].card.sections[0].widgets[1]).toEqual({ buttonList: { buttons: [
+      { text: "Default", icon: material("open_in_new"), type: "OUTLINED", onClick: { openLink: { url } } },
+      { text: "Event", icon: material("calendar_today"), type: "OUTLINED", onClick: { openLink: { url } } },
+      { text: "Bare", type: "OUTLINED", onClick: { openLink: { url } } },
+      { text: "Filled", type: "FILLED", color: { red: 0.043, green: 0.341, blue: 0.816 }, onClick: { openLink: { url } } },
+      { text: "Filled done", icon: material("check_circle"), type: "FILLED",
+        color: { red: 0.043, green: 0.341, blue: 0.816 }, onClick: { openLink: { url } } },
+      { text: "Quiet", type: "BORDERLESS", onClick: { openLink: { url } } },
+    ] } });
+  });
+
+  it("puts details in a second section, collapsed, under an escaped header, their Markdown kept exactly", () => {
+    const text = "    SELECT 1\n      FROM t";
+    expect(botReplyCard({ displayName: "Ping Bot", text: "hi", details: { text } }).cardsV2[0].card.sections[1]).toEqual({
+      header: "Details", collapsible: true, uncollapsibleWidgetsCount: 0,
+      widgets: [{ textParagraph: { text, textSyntax: "MARKDOWN" } }],
+    });
+    expect(botReplyCard({ displayName: "Ping Bot", text: "hi", details: { title: "Logs & <more>", text: "x" } })
+      .cardsV2[0].card.sections[1].header).toBe("Logs &amp; &lt;more&gt;");
+  });
+
+  it("orders a full reply: heading, text, fields, notice, links, then details", () => {
+    const { cardsV2 } = botReplyCard({
+      displayName: "Ping Bot", text: "hi", heading: { title: "T" }, fields: [{ label: "L", value: "V" }],
+      notice: "N", links: [{ label: "Open", url: "https://example.com/" }], details: { text: "D" },
+    });
+    expect(cardsV2[0].card.sections.map(section => section.widgets.map(Object.keys).flat())).toEqual([
+      ["decoratedText", "textParagraph", "decoratedText", "chipList", "buttonList"],
+      ["textParagraph"],
+    ]);
+  });
+});
+
+describe("botStatusCard", () => {
+  it("escapes its text as HTML, with the waiting chip when asked", () => {
+    expect(botStatusCard({ displayName: "Ping Bot", text: "<b> & 'x'", waitingChip: true })).toEqual({
+      cardsV2: [{ cardId: "bot-status", card: {
+        header: { title: "Ping Bot" },
+        sections: [{ widgets: [
+          { textParagraph: { text: "&lt;b&gt; &amp; &#39;x&#39;" } },
+          { chipList: { chips: [{ label: "Waiting for approval", icon: schedule, disabled: true }] } },
+        ] }],
+      } }],
+      // Its text is changed in place, which its fallback can't be, so that names no stage.
+      fallbackText: "Ping Bot: Open Google Chat for question status",
+    });
+  });
+
+  it("has no header without a gadget's name", () => {
+    expect(botStatusCard({ text: "Thinking..." })).toEqual({
+      cardsV2: [{ cardId: "bot-status", card: { sections: [{ widgets: [{ textParagraph: { text: "Thinking..." } }] }] } }],
+      fallbackText: "Open Google Chat for question status",
+    });
+  });
+});
+
+describe("connectSpaceCard", () => {
+  const notConnected = "No gadget is connected to this conversation yet. To connect one, open a gadget's " +
+    "Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
+
+  it("says how to connect a gadget, with no button without a Workshop address", () => {
+    expect(connectSpaceCard({ context: "notConnected" })).toEqual({
+      cardsV2: [{ cardId: "connect-space", card: { sections: [{ widgets: [{ decoratedText: {
+        startIcon: { materialIcon: { name: "link" } }, text: "<b>Connect this space</b>",
+        bottomLabel: notConnected, wrapText: true,
+      } }] }] } }],
+      fallbackText: notConnected,
+    });
+  });
+
+  it("greets, with a button to the Workshop when its address is known", () => {
+    const { cardsV2, fallbackText } = connectSpaceCard({ context: "greet", workshopUrl: "https://w.example/" });
+    expect(fallbackText).toBe(`Hi, I'm Cloudflare OS. ${notConnected}`);
+    expect(cardsV2[0].card.sections[0].widgets[1]).toEqual({ buttonList: { buttons: [{
+      text: "Connect a gadget", type: "FILLED", color: { red: 0.043, green: 0.341, blue: 0.816 },
+      onClick: { openLink: { url: "https://w.example/" } },
+    }] } });
+  });
+});
+
+describe("gadgetPickerCard", () => {
+  it("offers a button per gadget, each calling the endpoint with the pick and its connection", () => {
+    expect(gadgetPickerCard({
+      pickId: "p1", actionUrl: "https://gk.example/chat/events",
+      candidates: [{ connectionId: "c1", displayName: "Ping Bot" }, { connectionId: "c2", displayName: "Echo Two" }],
+    })).toEqual({
+      cardsV2: [{ cardId: "gadget-picker", card: { sections: [{ widgets: [
+        { textParagraph: { text: "Which gadget is this for?" } },
+        { buttonList: { buttons: ["c1", "c2"].map((connectionId, i) => ({
+          text: ["Ping Bot", "Echo Two"][i], type: "OUTLINED",
+          onClick: { action: { function: "https://gk.example/chat/events", parameters: [
+            { key: "action", value: "pickBot" }, { key: "pickId", value: "p1" },
+            { key: "connectionId", value: connectionId },
+          ] } },
+        })) } },
+      ] }] } }],
+      fallbackText: "Which gadget is this for? Ping Bot, Echo Two",
+    });
+  });
+
+  it("replaces its buttons with what became of the pick", () => {
+    expect(gadgetPickerResolvedCard("Sent to **Ping Bot**.")).toEqual({
+      cardsV2: [{ cardId: "gadget-picker", card: { sections: [{ widgets: [
+        { textParagraph: { text: "Sent to **Ping Bot**.", textSyntax: "MARKDOWN" } },
+      ] }] } }],
+    });
+  });
+});
+
+describe("gadgetHelpCard", () => {
+  it("lists each gadget by the slug that addresses it", () => {
+    expect(gadgetHelpCard([{ connectionId: "c1", slug: "ping-bot", displayName: "Ping Bot" }])).toEqual({
+      cardsV2: [{ cardId: "gadget-help", card: {
+        header: { title: "Gadgets in this conversation" },
+        sections: [{ widgets: [
+          { textParagraph: { text: "- `ping-bot:` Ping Bot", textSyntax: "MARKDOWN" } },
+          { textParagraph: { text: "Mention me and start your message with one of these." } },
+        ] }],
+      } }],
+      fallbackText: "Gadgets in this conversation:\n`ping-bot:` Ping Bot\nMention me and start your message with one of these.",
+    });
+  });
+});
+
+describe("gadgetHelpCard with more gadgets than fit in one message", () => {
+  it("lists as many as fit, then how many more there are, with a short fallback", () => {
+    const many = Array.from({ length: 400 }, (_, i) => {
+      const displayName = `Gadget ${String(i).padStart(3, "0")} ${"x".repeat(29)}`;
+      return { connectionId: `c${i}`, slug: displayName.toLowerCase().replaceAll(" ", "-"), displayName };
+    });
+    const card = gadgetHelpCard(many, "Which gadget is this for?");
+
+    expect(() => requireCardFits(card)).not.toThrow();
+    expect([...card.fallbackText].length).toBeLessThanOrEqual(200);
+    const [list] = card.cardsV2[0].card.sections[0].widgets;
+    if (!("textParagraph" in list)) throw new Error("Expected the list first.");
+    const lines = list.textParagraph.text.split("\n");
+    const shown = lines.length - 1;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(400);
+    expect(lines.slice(0, shown)).toEqual(many.slice(0, shown).map(g => `- \`${g.slug}:\` ${g.displayName}`));
+    expect(lines.at(-1)).toBe(`...and ${400 - shown} more.`);
+    // As many as fit: the same card with one more line would not.
+    const oneMore = [...many.slice(0, shown + 1).map(g => `- \`${g.slug}:\` ${g.displayName}`),
+      `...and ${400 - shown - 1} more.`].join("\n");
+    const json = JSON.stringify(card);
+    const withOneMore = json.replace(JSON.stringify(list.textParagraph.text).slice(1, -1), JSON.stringify(oneMore).slice(1, -1));
+    expect(withOneMore.length).toBeGreaterThan(32_000);
+  });
+});
+
+describe("validatePostOptions", () => {
+  it("trims a notice and links, normalizes URLs and drops an empty list", () => {
+    expect(validatePostOptions(undefined)).toEqual({});
+    expect(validatePostOptions({ links: [], fields: [] })).toEqual({});
+    expect(validatePostOptions({ notice: "  As of 10:00 ", links: [{ label: " Open ", url: " https://Example.com " }] }))
+      .toEqual({ notice: "As of 10:00", links: [{ label: "Open", url: "https://example.com/" }] });
+  });
+
+  it("trims a heading and fields, makes a field's line breaks \\n, and keeps details' text exactly", () => {
+    expect(validatePostOptions({
+      heading: { title: " Standup ", subtitle: " Room 4 ", icon: "clock" },
+      fields: [{ label: " When ", value: ` Tue\r\n10:00\rsharp ${"x".repeat(480)} `, icon: "calendar" }],
+      links: [{ label: "Bare", url: "https://example.com", icon: null, style: "borderless" }],
+      details: { title: " Logs ", text: "    indented\n  code  " },
+    })).toEqual({
+      heading: { title: "Standup", subtitle: "Room 4", icon: "clock" },
+      fields: [{ label: "When", value: `Tue\n10:00\nsharp ${"x".repeat(480)}`, icon: "calendar" }],
+      links: [{ label: "Bare", url: "https://example.com/", icon: null, style: "borderless" }],
+      details: { title: "Logs", text: "    indented\n  code  " },
+    });
+  });
+
+  const iconError = "An icon must be one of open, calendar, doc, mail, link, code, issue, alert, check, clock, person, search.";
+  const valueError = "A field's value must be 1 to 500 characters, with no control characters but line breaks.";
+  it.each<[string, unknown, string]>([
+    ["an empty notice", { notice: "  " }, "A notice must be 1 to 120 characters on one line."],
+    ["a long notice", { notice: "x".repeat(121) }, "A notice must be 1 to 120 characters on one line."],
+    ["a notice of two lines", { notice: "a\nb" }, "A notice must be 1 to 120 characters on one line."],
+    ["a notice split by a line separator", { notice: "a\u2028b" }, "A notice must be 1 to 120 characters on one line."],
+    ["a notice split by a paragraph separator", { notice: "a\u2029b" },
+      "A notice must be 1 to 120 characters on one line."],
+    ["links that are not a list", { links: "https://example.com" }, "links must be a list."],
+    ["six links", { links: Array.from({ length: 6 }, () => ({ label: "a", url: "https://example.com" })) },
+      "A message can have at most 5 links."],
+    ["an empty label", { links: [{ label: "", url: "https://example.com" }] },
+      "A link's label must be 1 to 60 characters on one line."],
+    ["a label with a control character", { links: [{ label: "a\u0007", url: "https://example.com" }] },
+      "A link's label must be 1 to 60 characters on one line."],
+    ["a label split by a line separator", { links: [{ label: "a\u2028b", url: "https://example.com" }] },
+      "A link's label must be 1 to 60 characters on one line."],
+    ["a label split by a paragraph separator", { links: [{ label: "a\u2029b", url: "https://example.com" }] },
+      "A link's label must be 1 to 60 characters on one line."],
+    ["an http link", { links: [{ label: "a", url: "http://example.com" }] },
+      "A link must be an https URL of at most 2048 characters."],
+    ["a javascript: link", { links: [{ label: "a", url: "javascript:alert(1)" }] },
+      "A link must be an https URL of at most 2048 characters."],
+    ["a data: link", { links: [{ label: "a", url: "data:text/html,hi" }] },
+      "A link must be an https URL of at most 2048 characters."],
+    ["a long link", { links: [{ label: "a", url: `https://example.com/${"x".repeat(2048)}` }] },
+      "A link must be an https URL of at most 2048 characters."],
+    ["a link longer than that once percent-encoded",
+      { links: [{ label: "a", url: `https://example.com/${"\u00e9".repeat(400)}` }] },
+      "A link must be an https URL of at most 2048 characters."],
+    ...["constructor", "toString", "__proto__", "hasOwnProperty", "open_in_new", "Open"].flatMap((name): [string, unknown, string][] => [
+      [`a heading icon named ${name}`, { heading: { title: "a", icon: name } }, iconError],
+      [`a field icon named ${name}`, { fields: [{ label: "a", value: "b", icon: name }] }, iconError],
+      [`a link icon named ${name}`, { links: [{ label: "a", url: "https://example.com", icon: name }] }, iconError],
+    ]),
+    ["a link style Chat doesn't have", { links: [{ label: "a", url: "https://example.com", style: "primary" }] },
+      "A link's style must be \"outlined\", \"filled\" or \"borderless\"."],
+    ["a heading that is not an object", { heading: "Standup" }, "heading must be an object."],
+    ["a heading with no title", { heading: { title: " " } }, "A heading's title must be 1 to 120 characters on one line."],
+    ["a long heading title", { heading: { title: "x".repeat(121) } },
+      "A heading's title must be 1 to 120 characters on one line."],
+    ["a heading title of two lines", { heading: { title: "a\nb" } },
+      "A heading's title must be 1 to 120 characters on one line."],
+    ["an empty heading subtitle", { heading: { title: "a", subtitle: "" } },
+      "A heading's subtitle must be 1 to 160 characters on one line."],
+    ["a long heading subtitle", { heading: { title: "a", subtitle: "x".repeat(161) } },
+      "A heading's subtitle must be 1 to 160 characters on one line."],
+    ["a heading subtitle split by a paragraph separator", { heading: { title: "a", subtitle: "a\u2029b" } },
+      "A heading's subtitle must be 1 to 160 characters on one line."],
+    ["fields that are not a list", { fields: { label: "a", value: "b" } }, "fields must be a list."],
+    ["eleven fields", { fields: Array.from({ length: 11 }, () => ({ label: "a", value: "b" })) },
+      "A message can have at most 10 fields."],
+    ["a field that is not an object", { fields: ["a: b"] }, "A field must be an object."],
+    ["an empty field label", { fields: [{ label: "", value: "b" }] },
+      "A field's label must be 1 to 60 characters on one line."],
+    ["a long field label", { fields: [{ label: "x".repeat(61), value: "b" }] },
+      "A field's label must be 1 to 60 characters on one line."],
+    ["a field label of two lines", { fields: [{ label: "a\nb", value: "b" }] },
+      "A field's label must be 1 to 60 characters on one line."],
+    ["a field label split by a line separator", { fields: [{ label: "a\u2028b", value: "b" }] },
+      "A field's label must be 1 to 60 characters on one line."],
+    ...([
+      ["an empty field value", " \n "],
+      ["a field value that is not text", 5],
+      ["a long field value", "x".repeat(501)],
+      ["a field value with a control character", "a\u0007b"],
+      ["a field value with a tab", "a\tb"],
+      ["a field value split by a line separator", "a\u2028b"],
+      ["a field value split by a paragraph separator", "a\u2029b"],
+    ] as [string, unknown][]).map(([what, value]): [string, unknown, string] =>
+      [what, { fields: [{ label: "a", value }] }, valueError]),
+    ["details that are not an object", { details: "x" }, "details must be an object."],
+    ["details with blank text", { details: { text: " \n " } }, "Details need some text."],
+    ["details with no text", { details: { title: "Logs" } }, "Details need some text."],
+    ["an empty details title", { details: { title: "", text: "x" } },
+      "A details title must be 1 to 80 characters on one line."],
+    ["a long details title", { details: { title: "x".repeat(81), text: "x" } },
+      "A details title must be 1 to 80 characters on one line."],
+    ["a details title of two lines", { details: { title: "a\nb", text: "x" } },
+      "A details title must be 1 to 80 characters on one line."],
+  ])("refuses %s", (_case, options, error) => {
+    expect(() => validatePostOptions(options as never)).toThrow(error);
+  });
+});
+
+describe("requireCardFits", () => {
+  it("refuses a card over Chat's 32,000-byte limit", () => {
+    expect(() => requireCardFits(botReplyCard({ displayName: "Ping Bot", text: "x".repeat(31_000) }))).not.toThrow();
+    expect(() => requireCardFits(botReplyCard({ displayName: "Ping Bot", text: "x".repeat(32_000) })))
+      .toThrow("A Chat message must be at most 32000 bytes.");
+  });
+
+  it("counts the whole card, fields as escaped and details too, against that limit", () => {
+    // Each within its own limits; together, with every "<" sent as "&lt;", over Chat's.
+    const options = validatePostOptions({
+      heading: { title: "Report" },
+      fields: Array.from({ length: 10 }, (_, index) => ({ label: `F${index}`, value: "<".repeat(500) })),
+      details: { text: "x".repeat(12_000) },
+    });
+    expect(() => requireCardFits(botReplyCard({ displayName: "Ping Bot", text: "", ...options, details: { text: "x" } })))
+      .not.toThrow();
+    expect(() => requireCardFits(botReplyCard({ displayName: "Ping Bot", text: "", ...options })))
+      .toThrow("A Chat message must be at most 32000 bytes.");
+  });
+});
+
+describe("parseWorkshopUrl", () => {
+  it("takes https only, since Chat opens an http link as https", () => {
+    expect(parseWorkshopUrl("https://w.example")).toBe("https://w.example/");
+    expect(parseWorkshopUrl("https://localhost:3000")).toBe("https://localhost:3000/");
+    expect(parseWorkshopUrl("http://localhost:3000")).toBeUndefined();
+    expect(parseWorkshopUrl("http://127.0.0.1:3000")).toBeUndefined();
+    expect(parseWorkshopUrl("http://w.example")).toBeUndefined();
+    expect(parseWorkshopUrl("javascript:alert(1)")).toBeUndefined();
+    expect(parseWorkshopUrl(" ")).toBeUndefined();
+    expect(parseWorkshopUrl(undefined)).toBeUndefined();
+  });
+});
+
+describe("escapeCardHtml", () => {
+  it("escapes every character HTML gives meaning", () => {
+    expect(escapeCardHtml(`<a href="x">&'</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;");
+  });
+});
+
+describe("a Chat bot reply waiting for approval", () => {
+  it("reads as its card will once posted: text, notice, links", () => {
+    const card = { displayName: "Ping Bot", ownerName: "Ada", notice: "As of 10:00",
+      links: [{ label: "Open", url: "https://example.com/" }] };
+    const pending = pendingMessageInfo(1, {
+      type: "sendMessage", submittedAt: 0, spaceName: "spaces/AAAA", text: "**done**", requestId: "r", card,
+    }, { id: "users/app", name: "Cloudflare OS", type: "app" });
+
+    expect(pending.cards).toEqual(chatCardsFromRaw(botReplyCard({ ...card, text: "**done**" })));
+    expect(pending.cards).toEqual([{
+      title: "Ping Bot", subtitle: "Ada's gadget", text: "**done**\nAs of 10:00",
+      links: [{ label: "Open", url: "https://example.com/" }],
+    }]);
+  });
+});
+
+describe("a Chat bot reply with every card option, waiting for approval", () => {
+  it("reads exactly as its card will once posted, blank text and all", () => {
+    const card = {
+      displayName: "Ping Bot", ownerName: "Ada",
+      heading: { title: "Q3 <planning>", subtitle: "Tue 10:00", icon: "calendar" as const },
+      fields: [{ label: "Where", value: "Room 4\nFloor 2", icon: "person" as const }],
+      notice: "As of 10:00",
+      links: [{ label: "Open event", url: "https://example.com/e", icon: "calendar" as const, style: "filled" as const }],
+      details: { title: "Agenda", text: "    SELECT 1\n    FROM t" },
+    };
+    const pending = pendingMessageInfo(1, {
+      type: "sendMessage", submittedAt: 0, spaceName: "spaces/AAAA", text: " ", requestId: "r", card,
+    }, { id: "users/app", name: "Cloudflare OS", type: "app" });
+
+    expect(pending.text).toBe("");
+    expect(pending.cards).toEqual(chatCardsFromRaw(botReplyCard({ ...card, text: " " })));
+    expect(pending.cards).toEqual([{
+      title: "Ping Bot", subtitle: "Ada's gadget",
+      text: [
+        "<b>Q3 &lt;planning&gt;</b>", "Tue 10:00", "Where", "Room 4<br>Floor 2", "As of 10:00", "Agenda",
+        "    SELECT 1\n    FROM t",
+      ].join("\n"),
+      links: [{ label: "Open event", url: "https://example.com/e" }],
+    }]);
+  });
+});
+
+describe("reading a card's paragraphs", () => {
+  it("keeps a Markdown paragraph as written, indentation and all, and trims an HTML one", () => {
+    expect(chatCardsFromRaw({ cardsV2: [{ card: { sections: [{ widgets: [
+      { textParagraph: { text: "    code\n", textSyntax: "MARKDOWN" } },
+      { textParagraph: { text: " \n ", textSyntax: "MARKDOWN" } },
+      { textParagraph: { text: "  <b>html</b>  " } },
+    ] }] } }] })).toEqual([{ text: "    code\n\n<b>html</b>", links: [] }]);
+  });
+});
