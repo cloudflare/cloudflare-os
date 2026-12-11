@@ -2203,15 +2203,29 @@ describe("additive admission", () => {
     fakeFacets(impl, { calls });
     world.roles.set("carol", "build");
     impl.storage.observers.put(chosen);
-    // Her stub is broken for good, as a reset leaves it; impl.users mints a working one.
-    let broken = {
-      ...world.clientUser("carol"), id: "carol",
-      getVerifier: async () => { throw lostConnection(); },
+    // The first getVerifier() fails whichever stub makes it, and that stub is broken for good, as
+    // a reset leaves it; stubs minted after it work.
+    let mint = world.clientUser;
+    let broken: object | undefined;
+    let resolved: unknown[][] = [];
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          resolved.push(args);
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
     };
+    world.clientUser = user;
 
-    await impl.ensureObserver("carol", broken, "workspace");
+    await impl.ensureObserver("carol", user(), "workspace");
 
-    // Registered with the verifier the fresh stub minted.
+    // A second stub resolved her chosen account, and she registered with its verifier.
+    expect(resolved).toEqual([[20, "vendor"]]);
     expect(calls).toEqual([{ method: "addObserver", gatekeeperId: CONN, observerIds: ["obs-c"] }]);
   }));
 
