@@ -314,11 +314,14 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           modelId: spawner.config.modelId,
           modelName: spawner.modelName,
           envRows,
+          webAccess: spawner.config.webAccess !== false,
           onSave: async (config, nextBindingName) => {
             const current = latestSessionRef.current
             const configChanged =
               config.displayName !== spawner.config.displayName ||
               config.modelId !== spawner.config.modelId ||
+              (config.webAccess !== undefined &&
+                config.webAccess !== (spawner.config.webAccess !== false)) ||
               !sameSpawnerEnv(config.env, initialEnv)
             const nameChanged = nextBindingName !== currentBindingName
             if (!configChanged && !nameChanged) return
