@@ -2215,25 +2215,34 @@ describe("additive admission", () => {
     expect(calls).toEqual([{ method: "addObserver", gatekeeperId: CONN, observerIds: ["obs-c"] }]);
   }));
 
-  it("asks again for an access check a lost connection cut off", () => withWorld(async world => {
+  it("asks a fresh facet again for an access check a lost connection cut off", () =>
+      withWorld(async world => {
     let { impl } = world;
     seedConnection(impl);
     addRows(impl, WORKSPACE, CONN, ["a"]);
     let calls: FacetCall[] = [];
-    let lost = true;
-    fakeFacets(impl, { calls, verify: (observers, ids) => {
-      if (lost) {
-        lost = false;
-        throw lostConnection();
-      }
-      return verifyEachObserver(observers, ids);
-    } });
+    fakeFacets(impl, { calls });
+    // The first facet asked is broken for good, as a reset leaves it; facets minted after it work.
+    let mint = impl.getGatekeeperFacet;
+    let broken: object | undefined;
+    impl.getGatekeeperFacet = async (id: number) => {
+      let facet = await mint(id);
+      let stub = {
+        ...facet,
+        verifyObserverAccess: (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          return facet.verifyObserverAccess(...args);
+        },
+      };
+      return stub;
+    };
     world.roles.set("carol", "build");
     impl.storage.observers.put(chosen);
 
     await impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
 
-    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN, CONN]);
+    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
     expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
   }));
 });

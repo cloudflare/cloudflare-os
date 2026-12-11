@@ -61,13 +61,20 @@ function seedGatekeepers(impl: ObserverImpl, ids: number[] = [1, 2]): void {
 
 // Facets for every seeded connection, each registering observers through `hooks`.
 function setObserverFacets(impl: ObserverImpl, hooks: {
-  addObserver?(id: number, observerId: string): Promise<void>;
+  addObserver?(id: number, observerId: string, facet: object): Promise<void>;
   removeObserver?(id: number, observerId: string): Promise<void>;
 } = {}): void {
-  const getFacet = async (id: number) => ({
-    addObserver: async (observerId: string) => { await hooks.addObserver?.(id, observerId); },
-    removeObserver: async (observerId: string) => { await hooks.removeObserver?.(id, observerId); },
-  });
+  const getFacet = async (id: number) => {
+    const facet = {
+      addObserver: async (observerId: string) => {
+        await hooks.addObserver?.(id, observerId, facet);
+      },
+      removeObserver: async (observerId: string) => {
+        await hooks.removeObserver?.(id, observerId);
+      },
+    };
+    return facet;
+  };
   // These direct-DO tests exercise only the observer methods admission calls, not the full RPC
   // facet.
   impl.getGatekeeperFacet = getFacet as unknown as ObserverImpl["getGatekeeperFacet"];
@@ -317,9 +324,9 @@ describe("a binding that fails verification", () => {
 });
 
 // Admit "alice" to the workspace as an open would, returning the `sharing/v1` points it recorded
-// for what `addObserver` made of it.
+// for what `addObserver` made of it, called with the connection and the facet it went through.
 async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
-                            addObserver?: (id: number) => Promise<void>)
+                            addObserver?: (id: number, facet: object) => Promise<void>)
     : Promise<SharingMetricInput[]> {
   let stub = env.TEST_OVERSEER.getByName(name);
   return await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
@@ -330,7 +337,9 @@ async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
     seed(impl);
     impl.storage.observers.put(
         { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10, 2: 20 } });
-    setObserverFacets(impl, { addObserver });
+    setObserverFacets(impl, {
+      addObserver: addObserver && ((id, _observerId, facet) => addObserver(id, facet)),
+    });
     recorded.length = 0;
     let open = new SharingOpen(impl, "alice-user", "workspace");
     await open.track(() =>
@@ -366,15 +375,20 @@ describe("an open's recorded verification failures", () => {
     ]);
   });
 
-  it("retries a lost connection to the facet once, writing no failure for it", async () => {
+  it("retries a lost connection on a fresh facet, writing no failure for it", async () => {
     let info = vi.spyOn(console, "info").mockImplementation(() => {});
     let calls = 0;
+    let broken: object | undefined;
     let points: SharingMetricInput[];
     let events: Record<string, unknown>[];
     try {
       points = await recordedOpen("observer-metrics-connection-lost",
-          impl => seedGatekeepers(impl), async id => {
-            if (id === 1 && calls++ === 0) {
+          impl => seedGatekeepers(impl), async (id, facet) => {
+            if (id !== 1) return;
+            calls++;
+            // The first facet is broken for good, as a reset leaves it; facets minted after it work.
+            broken ??= facet;
+            if (broken === facet) {
               throw Object.assign(new Error("Network connection lost."), { retryable: true });
             }
           });
