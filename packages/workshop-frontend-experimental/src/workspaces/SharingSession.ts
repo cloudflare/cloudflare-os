@@ -4,6 +4,7 @@ import type {
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   Overseer,
+  PreflightShareResult,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
@@ -23,7 +24,7 @@ type Calls =
   | 'changeDefaultShareLink'
 
 /** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
-export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
+export type SharingOverseer = Pick<Overseer, Calls> & Partial<Pick<Overseer, 'preflightShare'>> & Disposable & {
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
 }
@@ -224,6 +225,14 @@ export class SharingSession {
     const person = await this.#require().addCollaborator(username, grantOf(target, access))
     if (person) await this.#reloadPeople()
     return person
+  }
+
+  /** Advisory preflight check before sharing with `recipientEmails` (never access control). */
+  async preflightShare(recipientEmails: string[], access: GadgetAccess = 'use'): Promise<PreflightShareResult> {
+    const overseer = this.#require()
+    if (typeof overseer.preflightShare !== 'function') return { connections: [] }
+    const target: ShareTarget = this.source.sharing?.target ?? { kind: 'workspace' }
+    return overseer.preflightShare(recipientEmails, grantOf(target, access))
   }
 
   /**

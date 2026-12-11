@@ -16,8 +16,10 @@ import {
   CollaboratorGrant,
   ObserverBindingNeed,
   PermissionEdge,
+  PreflightShareResult,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
+import { safeExternalUrl } from './utils/safeExternalUrl'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
 import { ComposerChip } from './components/ComposerChip'
@@ -752,22 +754,53 @@ export default function ShareModal({
     }
   }
 
+  // Advisory preflight hint for staged recipients (never used for access control).
+  const [preflight, setPreflight] = useState<PreflightShareResult | null>(null)
+  const [preflightLoading, setPreflightLoading] = useState(false)
+  const [preflightTick, setPreflightTick] = useState(0)
+
+  useEffect(() => {
+    if (!open || staged.length === 0 || inviteAccess === 'view' || typeof overseer.preflightShare !== 'function') {
+      setPreflight(null)
+      setPreflightLoading(false)
+      return
+    }
+    let cancelled = false
+    setPreflightLoading(true)
+    const emails = staged.map(r => r.id)
+    void Promise.resolve(overseer.preflightShare(emails, grantFor(gadgetId, inviteAccess)))
+      .then(result => {
+        if (!cancelled) {
+          setPreflight(result)
+          setPreflightLoading(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPreflight(null)
+          setPreflightLoading(false)
+        }
+      })
+    return () => { cancelled = true }
+  }, [open, overseer, staged, gadgetId, inviteAccess, requirements, preflightTick])
+
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
   // over the one connection) and the membership list is refetched once. Failures are not toasted:
   // the person's chip stays in the composer carrying the reason, so it can be fixed and resent.
   // The composer stays live meanwhile: more people can be staged (they wait for the next batch)
   // but none removed, since a call already issued cannot be cancelled.
-  const handleInvite = async (extra: StagedRecipient | null = null) => {
+  const handleInvite = async (extra: StagedRecipient | null = null, accessOverride?: GadgetAccess) => {
+    const effectiveAccess = accessOverride ?? inviteAccess
     const recipients = extra ? withRecipient(staged, extra) : staged
-    if (recipients.length === 0 || addingRef.current || inviteAccessForbidden) return
+    if (recipients.length === 0 || addingRef.current || (effectiveAccess === 'view' && !snapshotSharingEnabled)) return
     if (extra) stageRecipient(extra)
 
     addingRef.current = true
     setAdding(true)
     try {
       const settled = await Promise.allSettled(
-        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, inviteAccess), undefined)))
+        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, effectiveAccess), undefined)))
       const added: AiChatAuthorInfo[] = []
       // Given the snapshot but already holding the full gadget, which a share never narrows.
       const keptFull: string[] = []
@@ -784,7 +817,7 @@ export default function ShareModal({
           failed.push({ ...recipient, error: 'No account found for that username or email.' })
         } else {
           added.push(outcome.value.profile)
-          if (gadgetId !== undefined && inviteAccess === 'view' &&
+          if (gadgetId !== undefined && effectiveAccess === 'view' &&
               !holdsOnlyView(outcome.value.access, gadgetId)) {
             keptFull.push(outcome.value.profile.name)
           }
@@ -1497,6 +1530,132 @@ export default function ShareModal({
 
           </div>
           )}
+
+          {canInvite && staged.length > 0 && inviteAccess !== 'view' && preflightLoading && !preflight && (
+            <p className="mt-2 px-1 text-[12px] text-kumo-subtle">Checking access to connected resources…</p>
+          )}
+          {canInvite && staged.length > 0 && inviteAccess !== 'view' && preflight && preflight.connections.length > 0 && (() => {
+            const blocked: Array<{ title: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string; affected: string[] }> = []
+            const unverifiable: string[] = []
+            for (const conn of preflight.connections) {
+              const entries = Object.entries(conn.byRecipient)
+              const privEntries = entries.filter(([, s]) => s.status === 'private')
+              const deniedEntries = entries.filter(([, s]) => s.status === 'denied')
+              if (privEntries.length > 0) {
+                const first = privEntries[0][1]
+                blocked.push({
+                  title: conn.title,
+                  kind: 'private',
+                  reason: first.status === 'private' ? first.reason : undefined,
+                  affected: privEntries.map(([email]) => email),
+                })
+              } else if (deniedEntries.length > 0) {
+                const first = deniedEntries[0][1]
+                blocked.push({
+                  title: conn.title,
+                  kind: 'denied',
+                  shareUrl: first.status === 'denied' ? safeExternalUrl(first.shareUrl) : undefined,
+                  reason: first.status === 'denied' ? first.reason : undefined,
+                  affected: deniedEntries.map(([email]) => email),
+                })
+              }
+              if (privEntries.length === 0 && entries.some(([, s]) => s.status === 'unverifiable' || s.status === 'unknown')) {
+                unverifiable.push(conn.title)
+              }
+            }
+            return (
+              <div className="mt-2.5 flex flex-col gap-2">
+                {blocked.length > 0 && (
+                  <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3 py-2.5 text-[12px]">
+                    <div className="font-medium text-kumo-danger">
+                      {blocked.length === 1
+                        ? '1 connected resource may block access'
+                        : `${blocked.length} connected resources may block access`}
+                    </div>
+                    <ul className="mt-1.5 flex flex-col gap-1">
+                      {blocked.map((item, idx) => (
+                        <li key={idx} className="flex items-center justify-between gap-2 text-kumo-default">
+                          <span className="truncate">
+                            {item.title}
+                            {staged.length > 1 && item.kind === 'denied' && (
+                              <span className="ml-1 text-kumo-subtle">({item.affected.join(', ')})</span>
+                            )}
+                            {item.kind === 'private' && (
+                              <span className="ml-1.5 rounded-full bg-kumo-danger/15 px-1.5 py-0.5 text-[10.5px] font-medium text-kumo-danger">
+                                Private
+                              </span>
+                            )}
+                          </span>
+                          {item.shareUrl ? (
+                            <a
+                              href={item.shareUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="shrink-0 font-medium text-kumo-info hover:underline"
+                            >
+                              Share ↗
+                            </a>
+                          ) : item.kind === 'denied' && item.reason ? (
+                            <span className="shrink-0 text-[11.5px] text-kumo-subtle">{item.reason}</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-kumo-danger/15 pt-2">
+                      {gadgetId !== undefined && snapshotSharingEnabled && (
+                        <WorkshopButton
+                          tone="primary"
+                          size="sm"
+                          disabled={adding}
+                          onClick={() => void handleInvite(null, 'view')}
+                        >
+                          Share view only
+                        </WorkshopButton>
+                      )}
+                      <WorkshopButton
+                        tone="secondary"
+                        size="sm"
+                        disabled={adding}
+                        onClick={() => void handleInvite()}
+                      >
+                        Share anyway
+                      </WorkshopButton>
+                      <button
+                        type="button"
+                        disabled={preflightLoading || adding}
+                        onClick={() => setPreflightTick(n => n + 1)}
+                        className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
+                      >
+                        {preflightLoading ? 'Checking…' : 'Check again'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {unverifiable.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-kumo-line bg-kumo-tint/60 px-3 py-2 text-[12px] text-kumo-subtle">
+                    <span className="truncate">
+                      {unverifiable.length === 1
+                        ? `Couldn't verify access to ${unverifiable[0]} automatically`
+                        : `Couldn't verify access to ${unverifiable.length} connections automatically`}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 cursor-pointer font-medium text-kumo-info hover:underline"
+                      onClick={() => openSubpage('resources')}
+                    >
+                      Review ›
+                    </button>
+                  </div>
+                )}
+                {blocked.length === 0 && unverifiable.length === 0 && (
+                  <div className="rounded-xl border border-kumo-line bg-kumo-tint/40 px-3 py-2 text-[12px] text-kumo-subtle">
+                    ✓ Verified access to {preflight.connections.length}{' '}
+                    {preflight.connections.length === 1 ? 'connected resource' : 'connected resources'}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
 
           <section aria-labelledby="people-heading" className="mt-3">
             <h3 id="people-heading" className="sr-only">People with access</h3>

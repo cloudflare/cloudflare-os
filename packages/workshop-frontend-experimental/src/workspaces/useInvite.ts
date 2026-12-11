@@ -22,9 +22,9 @@ export const useInvite = ({ session, access, refusal, admitted }: {
   /** What a gadget is shared for with whoever is invited: its use, unless said. */
   access?: GadgetAccess
   /** Why inviting them would change nothing, if it would not. */
-  refusal: (userId: string) => string | undefined
+  refusal: (userId: string, access?: GadgetAccess) => string | undefined
   /** What to say of someone let in. */
-  admitted: (person: CollaboratorInfo) => string
+  admitted: (person: CollaboratorInfo, access?: GadgetAccess) => string
 }) => {
   const connection = useConnectionNotice()
   const [value, setValue] = useState('')
@@ -38,17 +38,18 @@ export const useInvite = ({ session, access, refusal, admitted }: {
     return () => clearTimeout(timer)
   }, [landed])
 
-  const invite = async (userId: string) => {
+  const invite = async (userId: string, accessOverride?: GadgetAccess) => {
     if (pending || connection?.blocked()) return
-    const refused = refusal(userId)
+    const effectiveAccess = accessOverride ?? access
+    const refused = refusal(userId, effectiveAccess)
     if (refused) return setFeedback({ tone: 'info', message: refused })
     setPending(true)
     setFeedback(undefined)
     try {
-      const person = await session.invite(userId, access)
+      const person = await session.invite(userId, effectiveAccess)
       if (!person) return setFeedback({ tone: 'error', message: 'There’s no account with that username or email.' })
       setValue('')
-      setFeedback({ tone: 'success', message: admitted(person) })
+      setFeedback({ tone: 'success', message: admitted(person, effectiveAccess) })
       setLanded(person.profile.id)
     } catch (error) {
       setFeedback({ tone: 'error', message: messageOf(error) })
@@ -67,6 +68,6 @@ export const useInvite = ({ session, access, refusal, admitted }: {
     pending,
     feedback,
     landed,
-    invite: (userId: string) => void invite(userId),
+    invite: (userId: string, accessOverride?: GadgetAccess) => void invite(userId, accessOverride),
   }
 }
