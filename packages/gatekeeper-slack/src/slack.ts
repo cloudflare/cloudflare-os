@@ -784,10 +784,12 @@ export class SlackUserImpl extends WorkerEntrypoint<Env, SlackUserImplProps>
 
   async describe(): Promise<AccountDescription> {
     let account = this.#account();
-    let [userId, installation, grants] = await Promise.all([
-      account.getUserId(), account.getInstallation(), this.getResourceGrants(),
+    let [userId, installation] = await Promise.all([
+      account.getUserId(), account.getInstallation(),
     ]);
+    // `getAccountDescription` calls `getAccessToken()`, which can refresh and update `grantedScopes`.
     let description = await this.#api().getAccountDescription(userId, installation);
+    let grants = await this.getResourceGrants();
     return { ...description, ...grants };
   }
 

@@ -523,12 +523,12 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 
   async describe(): Promise<AccountDescription> {
     const account = this.#account();
-    // Both reads start before either is awaited, and settle together so a failure in one cannot
-    // abandon the other as an unhandled rejection.
-    const [token, grants] = await Promise.all([
-      account.getAccessToken().catch(() => null), this.getResourceGrants(),
+    const token = await account.getAccessToken().catch(() => null);
+    // Read grants after `getAccessToken()`, since a token refresh can narrow `grantedScopes`.
+    const [identity, grants] = await Promise.all([
+      token ? fetchIdentity(token) : null,
+      this.getResourceGrants(),
     ]);
-    const identity = token ? await fetchIdentity(token) : null;
     return {
       displayName: identity?.displayName,
       uniqueName: identity?.email,

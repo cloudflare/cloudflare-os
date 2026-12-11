@@ -205,6 +205,21 @@ describe("identity", () => {
     });
     expect(x.requests.length).toBe(requestsBefore);
   });
+
+  it("reports post-refresh grants from describe when getIdentity refreshes narrowed scopes", async () => {
+    const x = new FakeX().install();
+    const id = await seedAccount(x, ALICE, { expiresInMs: 0, identity: { fetchedAt: 0 } });
+    x.on("POST", /^\/2\/oauth2\/token$/, () => {
+      const pair = x.grant(ALICE.id);
+      return json({ ...pair, scope: scopesFor([RESOURCES.profile.urlPattern]).join(" ") });
+    });
+    expect(unwrap(await hooks().user(id, "describe"))).toMatchObject({
+      displayName: "Alice",
+      uniqueName: "@alice",
+      grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
+    });
+  });
 });
 
 describe("disconnecting", () => {

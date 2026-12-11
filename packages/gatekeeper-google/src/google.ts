@@ -1404,10 +1404,11 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   async describe(): Promise<AccountDescription> {
     let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     let obj = this.ctx.exports.UserAccount.get(id);
-    let [token, grants] = await Promise.all([
-      obj.getAccessToken(), this.getResourceGrants(),
+    let token = await obj.getAccessToken();
+    let [description, grants] = await Promise.all([
+      getGoogleAccountDescription(token.token),
+      this.getResourceGrants(),
     ]);
-    let description = await getGoogleAccountDescription(token.token);
     return { ...description, ...grants };
   }
 

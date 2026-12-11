@@ -98,6 +98,28 @@ describe("first connect", () => {
     expect(graph.requests.length).toBe(requestsBefore);
   });
 
+  it("reports post-refresh grants from describe when getIdentity refreshes narrowed scopes", async () => {
+    const graph = new FakeGraph().install();
+    const id = await seedAccount(graph, PHILLIP, { expiresInMs: 0, identity: { fetchedAt: 0 } });
+    graph.on("POST", /\/oauth2\/v2\.0\/token$/, () => {
+      const pair = graph.grant(PHILLIP);
+      return json({
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "openid profile offline_access User.Read",
+        access_token: pair.access_token,
+        refresh_token: pair.refresh_token,
+      });
+    });
+    expect(unwrap(await hooks().user(id, "describe"))).toEqual({
+      displayName: "Phillip",
+      uniqueName: PHILLIP.upn,
+      avatar: { url: "" },
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+  });
+
   it("connects a user with no SharePoint license, without a host", async () => {
     const graph = new FakeGraph().install();
     graph.on("GET", /^\/v1\.0\/sites\/root/, () => json({ error: { code: "accessDenied", message: "No license." } }, { status: 403 }));

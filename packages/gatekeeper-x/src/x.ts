@@ -626,9 +626,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async describe(): Promise<AccountDescription> {
-    const [identity, grants] = await Promise.all([
-      this.#account().getIdentity(), this.getResourceGrants(),
-    ]);
+    const identity = await this.#account().getIdentity();
+    const grants = await this.getResourceGrants();
     return {
       displayName: identity.name,
       uniqueName: `@${identity.username}`,
