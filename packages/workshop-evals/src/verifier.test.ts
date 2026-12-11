@@ -10,6 +10,8 @@ const unusedSession: VerifierSession = {
   openGadget: async () => { throw new Error("openGadget is not used by this test"); },
   readBlobText: async () => { throw new Error("readBlobText is not used by this test"); },
   listActions: async () => ({ entries: [] }),
+  listChats: async () => [],
+  getChatHistory: async () => [],
   connectionDrops: 0,
 };
 
@@ -153,6 +155,33 @@ describe("EvalVerifier", () => {
     expect(await collect(async verifier => {
       await verifier.check("renders", async () => { throw new Error("The view never loaded"); });
     })).toEqual([{ id: "renders", pass: false, evidence: "Error: The view never loaded" }]);
+  });
+
+  it("exposes workspace chats and individual chat histories", async () => {
+    const childChat = {
+      id: 2,
+      title: "Scout lane",
+      started: new Date("2026-11-25T10:00:00Z"),
+      lastActive: new Date("2026-11-25T10:00:05Z"),
+      mode: "auto" as const,
+    };
+    const childHistory = [{
+      chatId: 2,
+      sequence: 1,
+      timestamp: new Date("2026-11-25T10:00:02Z"),
+      author: { type: "agent" as const, id: "agent", name: "agent" },
+      type: "message" as const,
+      message: "Found root cause.",
+    }];
+    const session: VerifierSession = {
+      ...unusedSession,
+      listChats: async () => [childChat],
+      getChatHistory: async id => (id === 2 ? childHistory : []),
+    };
+    const verifier = new EvalVerifier(session, []);
+    expect(await verifier.chats()).toEqual([childChat]);
+    expect(await verifier.chatHistory(2)).toEqual(childHistory);
+    expect(await verifier.chatHistory(99)).toEqual([]);
   });
 });
 

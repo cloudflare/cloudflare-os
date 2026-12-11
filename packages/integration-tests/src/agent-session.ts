@@ -5,7 +5,7 @@ import type {
   CapsuleSpecifier, ChatMessageOptions, ChatMode, GadgetClient, Overseer, PublicApi, WorkpieceId,
   WorkpieceSummary, WorkpiecesSubscriber,
 } from "@gadgets/workshop-shared/api";
-import type { CodeChange } from "@gadgets/workshop-shared/code-change";
+import { diffFiles, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import type { GatekeeperUiFrame } from "@gadgets/workshop-shared/gatekeeper";
 import {
   type ConnectedAccount, connect, listConnectedAccounts, logIn, nextUsernames, signUp, stubFor,
@@ -119,6 +119,12 @@ export interface WorkshopAgentSession extends AsyncDisposable {
   /** Deny a web fetch request; the turn it paused stays ended. */
   denyWebFetchRequest(requestId: string): Promise<void>;
   listActions(options?: ActionListOptions): Promise<ActionHistoryPage>;
+  listChats(): Promise<AiChatMetadata[]>;
+  getChatHistory(chatId: number): Promise<AiChatMessage[]>;
+  /** Create a committed Gadget on mainline with initial files (without leaving an extra chat). */
+  seedGadget(
+      title: string, files: Readonly<Record<string, string>>,
+      bindingName?: string): Promise<WorkpieceId>;
   connectedAccount(vendorId: string): ConnectedAccount;
   /** Connect `resourceUrl` in the workspace through the `vendorId` account, as pasting its link does. */
   connect(vendorId: string, resourceUrl: string): Promise<Connection>;
@@ -717,6 +723,53 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
   async listActions(options?: ActionListOptions): Promise<ActionHistoryPage> {
     await this.#ready();
     return this.#workspace.listActions(options);
+  }
+
+  async listChats(): Promise<AiChatMetadata[]> {
+    await this.#ready();
+    return this.#workspace.listChats();
+  }
+
+  async getChatHistory(chatId: number): Promise<AiChatMessage[]> {
+    await this.#ready();
+    return loadAllChatHistory(before => this.#workspace.getChatHistory(chatId, before));
+  }
+
+  async seedGadget(
+      title: string, files: Readonly<Record<string, string>>,
+      bindingName?: string): Promise<WorkpieceId> {
+    await this.#ready();
+    using gadget = await this.#workspace.createGadget(title, undefined, bindingName);
+    const gadgetId = await gadget.getId();
+    const workpieces = await this.#loadWorkpieces();
+    const summary = workpieces.find(
+        workpiece => workpiece.type === "gadget" && workpiece.id === gadgetId);
+    if (summary?.type !== "gadget" || summary.commitId === undefined) {
+      throw new Error(`Seeded gadget ${JSON.stringify(title)} (${gadgetId}) has no initial commit`);
+    }
+    const entries = Object.entries(files);
+    if (entries.length === 0) return gadgetId;
+    const seedChatId = await this.#workspace.newChat(`Seed ${title}`, null, "review");
+    try {
+      await this.#workspace.submitCodeChange(seedChatId, {
+        generation: 0,
+        revision: 0,
+        clientId: "eval-seed",
+        seq: 1,
+        pins: [{ gadgetId, baseCommit: summary.commitId }],
+        change: diffFiles(
+            new Map([[gadgetId, new Map()]]),
+            new Map([[gadgetId, new Map(entries)]])),
+      });
+      const merged = await this.#workspace.mergeChanges(seedChatId);
+      if (merged.outcome !== "merged") {
+        throw new Error(
+            `Failed to merge seeded gadget ${JSON.stringify(title)}: ${merged.outcome}`);
+      }
+    } finally {
+      await this.#workspace.deleteChat(seedChatId);
+    }
+    return gadgetId;
   }
 
   connectedAccount(vendorId: string): ConnectedAccount {

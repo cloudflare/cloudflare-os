@@ -73,6 +73,11 @@ export function createWorkshopHarness(
 
         for (const turn of task.turns) {
           if (turn.skills !== undefined) await addSkills(opened.session, turn.skills);
+          if (turn.gadgets !== undefined) {
+            for (const gadget of turn.gadgets) {
+              await opened.session.seedGadget(gadget.title, gadget.files, gadget.bindingName);
+            }
+          }
           const message = things && await messageOptions(opened.session, turn, things);
           const turnStartedAt = Date.now();
           const previousSequence = history.at(-1)?.sequence ?? -1;
