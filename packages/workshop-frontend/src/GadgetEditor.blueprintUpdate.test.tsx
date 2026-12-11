@@ -53,6 +53,8 @@ const mocks = vi.hoisted(() => {
     }) => void>(),
     search: {} as Record<string, unknown>,
     workspaceId: 'workspace',
+    // The link id of a /gadget/<workspace>-<urlId> address, on one.
+    urlId: undefined as string | undefined,
     // The editor's handler for its gadget UI's host.openAgentChat(), as last rendered.
     onOpenAgentChat: null as null | ((chatToken: string, signal: AbortSignal) => Promise<void>),
     // Reports the workspace's chats to the editor, as the chat pane does when its list changes.
@@ -129,7 +131,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ id: mocks.workspaceId }),
+  useParams: () => ({ id: mocks.workspaceId, urlId: mocks.urlId }),
   useNavigate: () => mocks.navigate,
   useSearch: () => mocks.search,
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
@@ -796,6 +798,18 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     workspace.overseer = original.overseer
     workspace.metadata = original.metadata
     workspace.observerConfig = null
+    mocks.urlId = undefined
+  })
+
+  it("leaves the editor's saved pane alone when following a link to one gadget", async () => {
+    const key = 'gadgets:workshop:workspaceVisibility:workspace'
+    localStorage.setItem(key, JSON.stringify({ mode: 'app', appId: GADGET.id }))
+    mocks.search = {}
+    mocks.urlId = BUDGET.urlId
+    await openEditor('desktop')
+    await act(async () => admissions.at(-1)!.resolve())
+    expect(shownClient()).toMatchObject({ gadgetId: BUDGET.id })
+    expect(localStorage.getItem(key)).toBe(JSON.stringify({ mode: 'app', appId: GADGET.id }))
   })
 
   it('shows nothing while a gadget it left is admitted again', async () => {

@@ -850,9 +850,10 @@ export default function GadgetEditor() {
 
   // Lazily normalize legacy "open" preferences once the accepted app list is known. Draft apps
   // remain session-only until accepted; at that point this effect persists them automatically.
-  // A worktree is never persisted: it is chat-scoped and has no app.
+  // A worktree is never persisted: it is chat-scoped and has no app. A link to one gadget shows
+  // it alone, never the editor, so leaves the editor's saved pane as it was.
   useEffect(() => {
-    if (!id || !workpiecesReady || workspaceView?.mode !== 'app') return
+    if (!id || linkedUrlId !== null || !workpiecesReady || workspaceView?.mode !== 'app') return
 
     if (workspaceView.appId !== undefined) {
       const chosen = workpieces.get(workspaceView.appId)
@@ -875,7 +876,7 @@ export default function GadgetEditor() {
       setWorkspaceView(normalized)
       persistWorkspaceView(id, normalized)
     }
-  }, [id, workpiecesReady, workspaceView, workpieces, allGadgets, metadata?.defaultGadgetId])
+  }, [id, linkedUrlId, workpiecesReady, workspaceView, workpieces, allGadgets, metadata?.defaultGadgetId])
 
   // The stub for the selected gadget arrives via an effect; during a switch it briefly lags the
   // selection, in which case gadget-dependent views render their empty states for a frame.
@@ -1074,15 +1075,16 @@ export default function GadgetEditor() {
   // stored view is what decides whether the pane shows an app at all.
   //
   // Honoured once per workpiece so it doesn't reopen the pane when the user closes it while the
-  // parameter is still in the URL.
+  // parameter is still in the URL. A link to one gadget selects it without opening the editor's
+  // pane, which it doesn't show.
   const openedWorkpieceParamRef = useRef<WorkpieceId | null>(null)
   useEffect(() => {
-    if (!workpiecesReady || urlWorkpieceId === null) return
+    if (linkedUrlId !== null || !workpiecesReady || urlWorkpieceId === null) return
     if (openedWorkpieceParamRef.current === urlWorkpieceId) return
     if (!visibleWorkpieces.some(g => g.id === urlWorkpieceId)) return
     openedWorkpieceParamRef.current = urlWorkpieceId
     setWorkspaceVisibility('open', urlWorkpieceId)
-  }, [workpiecesReady, urlWorkpieceId, visibleWorkpieces, setWorkspaceVisibility])
+  }, [linkedUrlId, workpiecesReady, urlWorkpieceId, visibleWorkpieces, setWorkspaceVisibility])
 
   // ── focus ─────────────────────────────────────────────────────────────────────
   const focusUrl = useFocusUrl({
