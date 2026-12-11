@@ -5889,7 +5889,8 @@ export interface Overseer extends RpcTarget {
    * Those normally apply as soon as they are submitted; they wait for this while the workspace has
    * read restricted data, behind one that waits for a user's review, and behind one that failed
    * to apply. One waits for review when a gadget submitted it while a "use" collaborator had the
-   * gadget open, or within a minute after: the Workshop cannot tell whose request a gadget is
+   * gadget open, or within a minute after, unless a rule covers it (see
+   * setAutoApprovedActionKind()): the Workshop cannot tell whose request a gadget is
    * serving, and only a "build" user may act through its connections. So does one pending from
    * before staged actions applied at once. The first that fails to apply stops it with a "failed"
    * outcome, leaving that action pending with its ActionLogEntry.applyError and those after it on
@@ -5944,9 +5945,11 @@ export interface Overseer extends RpcTarget {
    * ActionDescription.actionKind) on the gatekeeper identified by `gatekeeperId`.
    *
    * A chat in Review applies by itself the actions that rules cover (see ChatMode), on behalf of
-   * the user who stored the rule. A rule applies nothing already pending until such a chat's agent
-   * next finishes a turn, and nothing once the workspace has read restricted data
-   * (`WorkspaceMetadata.containsRestrictedData`).
+   * the user who stored the rule. So does staging a gadget's action that a rule covers when it is
+   * submitted, which a "use" collaborator's use of the gadget would otherwise hold for review (see
+   * acceptStagedActions()), unless the rule is removed before it applies. A rule applies nothing
+   * already pending until such a chat's agent next finishes a turn, and nothing once the
+   * workspace has read restricted data (`WorkspaceMetadata.containsRestrictedData`).
    */
   setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind): Promise<void>;
 
