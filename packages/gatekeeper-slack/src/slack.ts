@@ -1332,8 +1332,7 @@ export class SlackConversationGatekeeperImpl
   /** Advisory owner-credential preflight hint for this Slack conversation. */
   async checkRecipientsAccess(
       recipientEmails: readonly string[]): Promise<Record<string, PreflightResult>> {
-    let { token } = await this.#account().getAccessToken();
-    return checkSlackConversationPreflight(token, this.ctx.props.conversationId, recipientEmails);
+    return checkSlackConversationPreflight(this.#api(), this.ctx.props.conversationId, recipientEmails);
   }
 
   /** Legacy reads did not record whether this conversation's data was ever observed. */
@@ -1430,8 +1429,7 @@ export class SlackThreadGatekeeperImpl extends DurableObject<Env, SlackThreadGat
   /** Advisory owner-credential preflight hint for this Slack thread's conversation. */
   async checkRecipientsAccess(
       recipientEmails: readonly string[]): Promise<Record<string, PreflightResult>> {
-    let { token } = await this.#account().getAccessToken();
-    return checkSlackConversationPreflight(token, this.ctx.props.conversationId, recipientEmails);
+    return checkSlackConversationPreflight(this.#api(), this.ctx.props.conversationId, recipientEmails);
   }
 
   /** Legacy reads did not record whether this thread's data was ever observed. */
@@ -1447,63 +1445,84 @@ export class SlackThreadGatekeeperImpl extends DurableObject<Env, SlackThreadGat
 
 // ── Advisory preflight ──────────────────────────────────────────────
 
-async function checkSlackConversationPreflight(
-  token: string,
+const MAX_PREFLIGHT_RECIPIENTS = 20;
+const PREFLIGHT_LOOKUP_CONCURRENCY = 5;
+const MAX_MEMBER_PAGES = 5;
+
+export type SlackPreflightApi = Pick<
+  SlackApi,
+  "getConversationInfo" | "listConversationMembers" | "authedUserId" | "lookupUserIdByEmail"
+>;
+
+export async function checkSlackConversationPreflight(
+  api: SlackPreflightApi,
   channelId: string,
   recipientEmails: readonly string[],
 ): Promise<Record<string, PreflightResult>> {
-  let emails = recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean);
-  let allUnknown = (): Record<string, PreflightResult> =>
-    Object.fromEntries(emails.map(e => [e, { status: "unknown" as const }]));
+  let seen = new Set<string>();
+  let emails: string[] = [];
+  for (let raw of recipientEmails) {
+    let email = raw.trim().toLowerCase();
+    // Filter out non-email strings (also excludes prototype keys like "__proto__").
+    if (email && email.includes("@") && !seen.has(email)) {
+      seen.add(email);
+      emails.push(email);
+      if (emails.length >= MAX_PREFLIGHT_RECIPIENTS) break;
+    }
+  }
   if (emails.length === 0) return {};
 
-  let slackGet = async (method: string, params: Record<string, string>) => {
-    let url = new URL(`https://slack.com/api/${method}`);
-    for (let [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    let resp = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
-    if (!resp.ok) return null;
-    return await resp.json() as Record<string, unknown>;
-  };
-
-  let info = await slackGet("conversations.info", { channel: channelId });
-  let ch = info?.ok ? (info.channel as Record<string, unknown> | undefined) : undefined;
-  if (!ch) return allUnknown();
-  if (!ch.is_private && !ch.is_im && !ch.is_mpim) {
+  let info = await api.getConversationInfo(channelId);
+  if (info.kind === "public_channel") {
+    // Advisory hint: assumes recipients belong to this Slack workspace; runtime observer
+    // verification remains authoritative and catches external guests.
     return Object.fromEntries(emails.map(e => [e, { status: "allowed" as const }]));
   }
 
   let memberIds = new Set<string>();
-  let cursor = "";
   let truncated = false;
-  for (let page = 0; page < 5; page++) {
-    let params: Record<string, string> = { channel: channelId, limit: "200" };
-    if (cursor) params.cursor = cursor;
-    let res = await slackGet("conversations.members", params);
-    if (!res?.ok || !Array.isArray(res.members)) return allUnknown();
-    for (let id of res.members) if (typeof id === "string") memberIds.add(id);
-    let next = (res.response_metadata as { next_cursor?: string } | undefined)?.next_cursor ?? "";
-    if (!next) break;
-    cursor = next;
-    if (page === 4) truncated = true;
+  if (info.kind === "im") {
+    // Slack's `conversations.members` does not support 1:1 DMs; participants are owner + peer.
+    let selfId = await api.authedUserId();
+    memberIds.add(selfId);
+    if (info.peer?.id) {
+      memberIds.add(info.peer.id);
+    } else {
+      truncated = true;
+    }
+  } else {
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_MEMBER_PAGES; page++) {
+      let res = await api.listConversationMembers(channelId, cursor, 200);
+      for (let id of res.items) memberIds.add(id);
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+      if (page === MAX_MEMBER_PAGES - 1) truncated = true;
+    }
   }
 
-  let entries = await Promise.all(emails.map(async (email): Promise<[string, PreflightResult]> => {
-    let lookup = await slackGet("users.lookupByEmail", { email });
-    if (!lookup) return [email, { status: "unknown" }];
-    if (!lookup.ok) {
-      if (lookup.error === "users_not_found") {
-        return [email, { status: "denied", reason: "User not found in this Slack workspace." }];
+  let verdicts = new Map<string, PreflightResult>();
+  for (let i = 0; i < emails.length; i += PREFLIGHT_LOOKUP_CONCURRENCY) {
+    let batch = emails.slice(i, i + PREFLIGHT_LOOKUP_CONCURRENCY);
+    await Promise.all(batch.map(async (email) => {
+      let lookup = await api.lookupUserIdByEmail(email);
+      if (lookup === "unknown") {
+        verdicts.set(email, { status: "unknown" });
+      } else if (lookup === "not_found") {
+        verdicts.set(email, { status: "denied", reason: "User not found in this Slack workspace." });
+      } else if (memberIds.has(lookup.userId)) {
+        verdicts.set(email, { status: "allowed" });
+      } else {
+        verdicts.set(
+          email,
+          truncated
+            ? { status: "unknown" }
+            : { status: "denied", reason: "Not a member of this private Slack conversation." },
+        );
       }
-      return [email, { status: "unknown" }];
-    }
-    let userId = (lookup.user as { id?: string } | undefined)?.id;
-    if (!userId) return [email, { status: "unknown" }];
-    if (memberIds.has(userId)) return [email, { status: "allowed" }];
-    return [email, truncated
-      ? { status: "unknown" }
-      : { status: "denied", reason: "Not a member of this private Slack conversation." }];
-  }));
-  return Object.fromEntries(entries);
+    }));
+  }
+  return Object.fromEntries(verdicts);
 }
 
 // ── Session stubs ───────────────────────────────────────────────────
