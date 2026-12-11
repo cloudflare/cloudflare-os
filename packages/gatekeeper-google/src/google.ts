@@ -1158,8 +1158,9 @@ export class UserAccount extends DurableObject<Env> {
 
   /**
    * Remembers answers about events learned at `at` under `credentialsId`, unless credentials have
-   * since changed. One `fromListing` replaces only an answer no longer fresh, and none a lookup
-   * under way will give: the listing was fetched before it is recorded, so either may be newer.
+   * since changed. One `fromListing`, which shows an event shared, replaces any answer but a fresh
+   * denial or one a lookup under way will give: the listing was fetched before it is recorded, so
+   * either may be newer.
    */
   #rememberEventAnswers(
     subresources: string[], shared: boolean, at: number, credentialsId: string | undefined, fromListing: boolean,
@@ -1173,7 +1174,7 @@ export class UserAccount extends DurableObject<Env> {
     for (let subresource of subresources) {
       let known = answers.get(subresource);
       let answer = {shared, at};
-      if (fromListing && (known && now - known.at < subresourceAccessTtl(known.shared) ||
+      if (fromListing && (known && !known.shared && now - known.at < subresourceAccessTtl(false) ||
           this.#eventLookups.pending(`${credentialsId} ${subresource}`))) {
         if (!known) continue;
         // Kept over the listing's, but moved like it, since verifying the listing will want it.

@@ -598,6 +598,23 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups).toEqual([]);
   });
 
+  it("renews an allowed answer from a listing that shows the event still shared", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    using session = await calendar.session();
+    vi.useFakeTimers({toFake: ["Date"]});
+    const start = Date.now();
+    await session.listEvents({timeMin, timeMax});
+    vi.setSystemTime(start + 15 * 60_000 - 1);
+    await session.listEvents({timeMin, timeMax});
+    const [, listing] = await calendar.observations();
+
+    vi.setSystemTime(start + 15 * 60_000);
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
   it("keeps a fresh denial over a listing that showed the event shared, as the listing may predate it", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
