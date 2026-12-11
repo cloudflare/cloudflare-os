@@ -6892,7 +6892,8 @@ export interface Overseer extends RpcTarget {
    * in a workspace that has read restricted data (`WorkspaceMetadata.containsRestrictedData`).
    */
   newChat(initialMessage: string | SlashCommandRequest, modelId: string | null, mode: ChatMode,
-          options?: ChatMessageOptions): Promise<number>;
+          options?: ChatMessageOptions | CapsuleSpecifier[],
+          attachments?: ChatAttachmentHandle[], formats?: MessageFormatRef[]): Promise<number>;
 
   /**
    * Send a message to the chat from this client. Sending a message causes the LLM to start
@@ -6910,7 +6911,8 @@ export interface Overseer extends RpcTarget {
    * turn; `waitForAgent()` waits for it to end.
    */
   sendChatMessage(chatId: number, message: string | SlashCommandRequest, modelId: string | null,
-                  options?: ChatMessageOptions): Promise<void>;
+                  options?: ChatMessageOptions | CapsuleSpecifier[],
+                  attachments?: ChatAttachmentHandle[], formats?: MessageFormatRef[]): Promise<void>;
 
   /**
    * Store raw bytes, such as a file to attach, as an immutable Git blob and return its OID. The OID
