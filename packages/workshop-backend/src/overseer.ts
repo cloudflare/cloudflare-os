@@ -43,7 +43,7 @@ import {
   type GadgetRecord, type GatekeeperCaller, type PendingUserUpdate,
   type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
-  type WorkpieceRecord, type WorktreeRecord,
+  type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
 import {
@@ -7405,18 +7405,26 @@ class OverseerImpl implements AgentHooks {
     }));
   }
 
-  // The rule `record` may be applied under: the one a user enabled for its kind of action on its
-  // connection (see setAutoApprovedActionKind), while its chat's mode is Review and the workspace
-  // holds no restricted data, which suspends rules.
+  // The rule `record` may be applied under while its chat's mode is Review (see #ruleFor).
   #reviewRule(record: ActionRecord & {type: "action"}): AutoApproveTagRecord | undefined {
     let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
     let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
-    let tag = record.description.actionKind?.tag;
-    if (!meta || tag === undefined || this.chatMode(meta) !== "review" ||
+    if (!meta || this.chatMode(meta) !== "review") return undefined;
+    return this.#ruleFor(record.gatekeeperId, record.description);
+  }
+
+  // The rule a user enabled for `description`'s kind of action on connection `gatekeeperId` (see
+  // setAutoApprovedActionKind), for an action its author judged auto-approvable, unless the
+  // workspace holds restricted data, which suspends rules.
+  #ruleFor(gatekeeperId: number,
+           description: Pick<StoredActionDescription, "actionKind" | "autoApprovable">)
+      : AutoApproveTagRecord | undefined {
+    let tag = description.actionKind?.tag;
+    if (tag === undefined || description.autoApprovable !== true ||
         this.storage.containsRestrictedData.get()) {
       return undefined;
     }
-    return this.storage.autoApproveTags.get(`${record.gatekeeperId}:${tag}`);
+    return this.storage.autoApproveTags.get(`${gatekeeperId}:${tag}`);
   }
 
   // Whether `record` may be applied without a person: a chat's action that its author judged
@@ -7920,7 +7928,7 @@ class OverseerImpl implements AgentHooks {
   // (ActionRecord.heldForReview), until a user decides it, and
   // behind one that failed to apply, which the next apply on the connection retries (see
   // #applyStaged). One a user accepted on the connection's resource while it was unsaved applies
-  // as approved by them (ActionRecord.accepted).
+  // as approved by them (ActionRecord.accepted), and one a rule covers (#ruleFor) as its enabler.
   //
   // On a connection whose resource is unsaved, each is accepted instead, and staging holds it,
   // with what was accepted already, until the save (see applyActionList).
@@ -7936,12 +7944,18 @@ class OverseerImpl implements AgentHooks {
             this.#deciding.has(record.id))) {
       return items;
     }
+    // Whether staging holds `record` (ActionRecord.heldForReview): not once it is accepted.
+    let held = (record: ActionRecord & {type: "action"}) => !record.accepted &&
+        (record.heldForReview === true || (record.heldForReview === "unlessRule" &&
+            !this.#ruleFor(gatekeeperId, record.description)));
     for (let record of this.#branchList(gatekeeperId, null, true)) {
-      if (this.#deciding.has(record.id) || record.heldForReview) break;
+      if (this.#deciding.has(record.id) || held(record)) break;
       if (this.#awaitsSave(record)) continue;
       items.push({
-        record, resolvedBy: record.accepted?.by ?? this.#owner,
-        autoApproved: record.accepted?.autoApproved ?? true, eligible: () => !restricted(),
+        record, resolvedBy: record.accepted?.by ??
+            this.#ruleFor(gatekeeperId, record.description)?.enabledBy ?? this.#owner,
+        autoApproved: record.accepted?.autoApproved ?? true,
+        eligible: () => !restricted() && !held(record),
       });
     }
     return items;
@@ -9190,10 +9204,12 @@ class OverseerImpl implements AgentHooks {
       type: "action",
       description,
       // A mainline gadget's action would apply at once as the owner (see #stagedRun), which a
-      // "use" collaborator using the gadget is not, so it waits for a user who may apply it.
+      // "use" collaborator using the gadget is not, so it waits for a user who may apply it,
+      // unless a rule covers it, for as long as one does.
       ...(caller.from === "gadget" && branchOf(caller) === null &&
           this.#usedByCollaborator(caller.gadgetId ?? this.defaultGadgetId)
-          ? {heldForReview: true as const} : {}),
+          ? {heldForReview: this.#ruleFor(gatekeeperId, description) ? "unlessRule" : true} as const
+          : {}),
     };
 
     // The marking walk stamps the verified push closure "pending push" -- the read grant that
@@ -16712,7 +16728,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   // Stores an auto-approval rule for `actionKind` on the given gatekeeper, with the kind's display
-  // label. It covers actions in chats in Review (see #reviewRule).
+  // label. It covers actions in chats in Review (see #reviewRule), and a shared gadget's staged
+  // ones (see submitAction).
   async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind)
       : Promise<void> {
     let gatekeeper = this.impl.storage.gatekeepers.get(gatekeeperId);

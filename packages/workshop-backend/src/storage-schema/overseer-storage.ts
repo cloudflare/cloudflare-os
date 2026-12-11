@@ -599,9 +599,11 @@ export type ActionRecord = {
    * gadget submitted while a "use" collaborator was using it, or had just been (see
    * OverseerImpl.submitAction), and, by the version 11 migration, each one pending from before
    * staging applied actions at once. Staging holds it, and what follows it on its connection,
-   * until a user decides it (see OverseerImpl.#stagedRun). Meaningless once it is decided.
+   * until a user decides it (see OverseerImpl.#stagedRun), or, with "unlessRule", which marks one
+   * a rule covered when it was submitted, only while no rule covers it. Meaningless once it is
+   * decided or accepted (ActionRecord.accepted).
    */
-  heldForReview?: true;
+  heldForReview?: true | "unlessRule";
 
   /**
    * Set when a user accepted the action on a connection whose resource was unsaved, its creation

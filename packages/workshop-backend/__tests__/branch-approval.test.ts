@@ -33,6 +33,7 @@ type Impl = OverseerDurableObject["impl"];
 const GK = 7;
 const SPEC = {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"} as const;
 const USER = {type: "user" as const, id: "approver", name: "Approver"};
+const CAROL = {type: "user" as const, id: "carol", name: "Carol"};
 const AUTHOR = {name: "Approver", email: "approver@example.com"};
 const STAGED: GatekeeperCaller = {from: "user"};
 const CHAT_A: GatekeeperCaller = {from: "user", chatId: 1};
@@ -422,6 +423,47 @@ describe("an unsaved resource", () => {
       await impl.submitAction(GK, 2, description(false), AGENT_A);
       await impl.autoAcceptBranch(1, userId);
       expect(accepted(impl, 2)).toBeUndefined();
+    });
+  });
+
+  it("keeps a gadget's write a rule covered accepted once the rule is removed", async () => {
+    const GADGET: GatekeeperCaller = {from: "gadget", gadgetId: 9};
+    const SENDS = {tag: "send", label: "Sends"};
+    const {visit} = await workspace(creatable(legacyGatekeeper()).facet);
+    await visit(async impl => {
+      impl.joinSession({kind: "use", profileId: "bob"}, 9);
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: OTHER});
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: SENDS, enabledBy: OTHER});
+      await impl.submitAction(GK, "create", description(), AGENT_A);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(accepted(impl, 1)).toMatchObject({by: OTHER, autoApproved: true});
+      impl.storage.autoApproveTags.delete(`${GK}:edit`);
+      await impl.submitAction(GK, 2, {...description(true), actionKind: SENDS}, GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(accepted(impl, 2)).toMatchObject({by: OTHER, autoApproved: true});
+    });
+  });
+
+  it("retries a gadget's write a rule covered, once a save failed, after the rule is removed",
+      async () => {
+    const GADGET: GatekeeperCaller = {from: "gadget", gadgetId: 9};
+    const gatekeeper = creatable(legacyGatekeeper());
+    const {visit} = await workspace(gatekeeper.facet);
+    await visit(async impl => {
+      impl.joinSession({kind: "use", profileId: "bob"}, 9);
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: OTHER});
+      await impl.submitAction(GK, "create", description(), AGENT_A);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      impl.storage.autoApproveTags.delete(`${GK}:edit`);
+      gatekeeper.next.refuse = 1;
+      await expect(impl.applyPendingAction(creation(impl), SAVER, SAVE)).rejects.toThrow();
+      delete gatekeeper.next.refuse;
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([1]);
+      expect(record(impl, 1)).toMatchObject(
+          {state: "approved", resolvedBy: OTHER, autoApproved: true});
     });
   });
 
@@ -1390,6 +1432,118 @@ describe("staging while a \"use\" collaborator uses the gadget", () => {
       use(impl);
       await impl.submitAction(GK, 3, description(), {...GADGET, chatId: 1});
       expect(record(impl, 3).heldForReview).toBeUndefined();
+    });
+  });
+
+  it("applies at once what a rule covers, for who enabled it", async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit} = await workspace(gatekeeper.facet);
+    await visit(async impl => {
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: CAROL});
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([1]);
+      expect(record(impl, 1)).toMatchObject({resolvedBy: CAROL, autoApproved: true});
+    });
+  });
+
+  it("holds what a rule covered once the rule is removed, until one covers it again", async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    using overseer = await client();
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+    });
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      await impl.submitAction(GK, 2, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(states(impl, 1, 2)).toEqual(["pending", "pending"]);
+    });
+    await overseer.removeAutoApprovedActionKind(GK, "edit");
+    await visit(async impl => {
+      await impl.rejectPendingAction(record(impl, 1), USER);
+      await impl.drainAutoApprovals(GK);
+      expect(states(impl, 2)).toEqual(["pending"]);
+      expect(gatekeeper.applied).toEqual([]);
+    });
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([2]);
+    });
+  });
+
+  it("stops at what a rule covered once the rule is removed while an earlier one applies",
+      async () => {
+    const parked = Promise.withResolvers<void>();
+    const applying = Promise.withResolvers<void>();
+    const applied: number[] = [];
+    const {visit} = await workspace({
+      async applyAction(action: number) {
+        if (action === 2) {
+          applying.resolve();
+          await parked.promise;
+        }
+        applied.push(action);
+      },
+      async rejectAction() {},
+    });
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: CAROL});
+      await impl.submitAction(GK, 2, description(true), GADGET);
+      await impl.submitAction(GK, 3, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      // Denying the held write lets one drain take both that the rule covered.
+      await impl.rejectPendingAction(record(impl, 1), USER);
+      const drain = impl.drainAutoApprovals(GK);
+      await applying.promise;
+      impl.storage.autoApproveTags.delete(`${GK}:edit`);
+      parked.resolve();
+      await drain;
+      expect(applied).toEqual([2]);
+      expect(states(impl, 2, 3)).toEqual(["approved", "pending"]);
+    });
+  });
+
+  it.each([
+    ["an action its author did not judge auto-approvable", true, false, false],
+    ["an action no rule covers", false, true, false],
+    ["restricted data in the workspace", true, true, true],
+  ])("holds %s", async (_name, rule, autoApprovable, restricted) => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    using overseer = await client();
+    if (rule) await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      if (restricted) holdStaging(impl);
+      use(impl);
+      await impl.submitAction(GK, 1, description(autoApprovable), GADGET);
+      impl.storage.containsRestrictedData.put(false);
+      await impl.drainAutoApprovals(GK);
+      expect(record(impl, 1).heldForReview).toBe(true);
+      expect(states(impl, 1)).toEqual(["pending"]);
+      expect(gatekeeper.applied).toEqual([]);
+    });
+  });
+
+  it("keeps holding what it held before a rule was enabled", async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit, client} = await workspace(gatekeeper.facet);
+    await visit(async impl => {
+      use(impl);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+    });
+    using overseer = await client();
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      await impl.drainAutoApprovals(GK);
+      expect(states(impl, 1)).toEqual(["pending"]);
+      expect(gatekeeper.applied).toEqual([]);
     });
   });
 });

@@ -230,13 +230,17 @@ Three of these give less than their names promise:
   listed paths can be empty while there is a change to accept. The one entry it lists with no base
   is a gadget the chat created that is not accepted yet (a worktree is pinned at its first
   modification, so it always has one).
-- **`listAutoApprovals()` lists rules that decide nothing.** They are the per-kind opt-ins members
-  turned on before chats had modes; they stay stored and listed, and nothing consults them. A
-  chat's actions apply without its user when the chat is in Auto mode and its author marked every
-  pending one `autoApprovable`, and never once the workspace has read restricted data. An action
-  made outside any chat applies at once unless it is held for review. A view shows why an action
-  still waited: `describe()` reports `containsRestrictedData`, and `listActions()` keeps each
-  action's `autoApprovable` verdict and kind, with `autoApproved` on one applied automatically.
+- **`listAutoApprovals()` lists the rules stored now, not why a past action applied or waited.**
+  Each covers one kind of action on one connection and applies, for whoever turned it on, an action
+  of that kind its author marked `autoApprovable`: in a chat in Review (see `ChatMode` and
+  `setAutoApprovedActionKind()` for when), and from a gadget that a `use` collaborator's use would
+  otherwise hold for review, where it decides when the action is submitted (a write held before the
+  rule was turned on stays held). A chat's actions also apply without its user when the chat is in
+  Auto mode and its author marked every pending one `autoApprovable`. Nothing applies without a user
+  once the workspace has read restricted data. Any other action made outside any chat applies at
+  once unless it is held for review. A view shows why an action still waited: `describe()` reports
+  `containsRestrictedData`, and `listActions()` keeps each action's `autoApprovable` verdict and
+  kind, with `autoApproved` on one applied automatically.
 
 An admin read never reaches a connection, and reads only what the workspace stores:
 
@@ -1255,7 +1259,7 @@ place, and the rest (messages, an attachment's bytes, files) comes from
 | `listObservers()` | The collaborators holding an observer record, with their account choices | Nothing |
 | `listObserverRequirements()` | The connections a grant's recipient would have to pass | Nothing |
 | `listShareLinks()` | Each link's id, note, creator, role, gadget or gadgets, and whether it is its creator's default link | Nothing: the listing holds no key that redeems a link |
-| `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on (the rules no longer decide anything) | Nothing |
+| `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on | Nothing |
 | `listBlueprints()` | Each published blueprint's title, description, version and code date | Each `id`, and `screenshotUrl`, which holds the id |
 | `getDiagnostics()` | Counts, the chats with an agent turn recorded, the storage's version and size, times and who is present | Nothing |
 
