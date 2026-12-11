@@ -9,6 +9,13 @@ export type GoogleCalendarCapabilities = {
    * account. Only busy time blocks are returned, never event details from other calendars.
    */
   availabilityMode: CalendarAvailabilityMode;
+  /**
+   * `read` on a connection the user kept to reading, a `GoogleCalendarReader` with no way to create
+   * or change events; code that may be given either kind of connection checks this before it calls
+   * a write method. `write` on a `GoogleCalendarSession`, whose changes still need the connected
+   * account's role to allow them (see `getCalendar().accessRole`).
+   */
+  access: "read" | "write";
 };
 
 /** Metadata about the Google Calendar this session is scoped to. */

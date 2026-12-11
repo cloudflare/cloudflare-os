@@ -284,7 +284,7 @@ describe("Google Calendar read-only connections", () => {
     });
     await expect(Promise.resolve(session.createEvent(draft))).rejects.toThrow(/createEvent/);
     await expect(Promise.resolve(session.updateEvent("standup", {title: "Renamed"}))).rejects.toThrow(/updateEvent/);
-    await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar"});
+    await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar", access: "read"});
     expect((await session.listEvents({timeMin, timeMax})).map(event => event.title)).toEqual(["Standup", "Retro"]);
     await expect(calendar.autoApprovable()).resolves.toEqual([]);
     await expect(calendar.submissions()).resolves.toEqual([]);
@@ -295,6 +295,7 @@ describe("Google Calendar read-only connections", () => {
     using session = await calendar.session();
 
     await expect(calendar.describe()).resolves.toMatchObject({tsType: "GoogleCalendarSession"});
+    await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar", access: "write"});
     await session.updateEvent("standup", {title: "Renamed"});
     await expect(calendar.submissions()).resolves.toHaveLength(1);
   });

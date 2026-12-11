@@ -2651,7 +2651,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   }
 
   async getCapabilities(): Promise<GoogleCalendarCapabilities> {
-    return {availabilityMode: this.#availabilityMode};
+    return {availabilityMode: this.#availabilityMode, access: "write"};
   }
 
   async getCalendar(): Promise<GoogleCalendarInfo> {
@@ -2880,8 +2880,8 @@ class GoogleCalendarReaderImpl extends RpcTarget implements GoogleCalendarReader
     this.#session = session;
   }
 
-  getCapabilities(): Promise<GoogleCalendarCapabilities> {
-    return this.#session.getCapabilities();
+  async getCapabilities(): Promise<GoogleCalendarCapabilities> {
+    return {...await this.#session.getCapabilities(), access: "read"};
   }
 
   getCalendar(): Promise<GoogleCalendarInfo> {
