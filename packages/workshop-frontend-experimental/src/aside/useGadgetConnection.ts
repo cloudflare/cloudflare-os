@@ -6,6 +6,7 @@ import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import type { AsideOutput } from './asideItems'
 import { capturedLogs, CapturedLogs } from '@/chat/capturedLogs'
 import { findAgentChat } from './agentChat'
+import { overseerFor } from './gadgetLink'
 import { GadgetConnection, type GadgetSnapshot } from './GadgetConnection'
 
 const NOTHING: GadgetSnapshot = { ui: { status: 'loading' }, people: [] }
@@ -30,13 +31,14 @@ export type GadgetConnectionHandlers = {
  * to it again, keeping the page shown until the new one is loaded. The handlers are those it was
  * first given for the gadget, so they must not need to change. Its page may show the chat of a
  * run it started, for whoever builds in its workspace, while it is `shown` both when it asks and
- * once the run is found.
+ * once the run is found. An output come to by its link alone (`urlId`) is opened through that
+ * link (`openGadget`), never its whole workspace.
  */
 export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape, onPointerAt, shown, onOpenAgentChat }: GadgetConnectionHandlers) => {
   const { api, user } = useApi()
   const notice = useConnectionNotice()
   const waiting = useAccessWaiting()
-  // The API the connection opens the workspace with, read when it connects.
+  // The API the connection opens the workspace, or the gadget's link, with, read when it connects.
   const latestApi = useRef(api)
   // Whether the viewer builds in each workspace, as its owner (listed with no role) or anyone it
   // was shared with to build, read when it connects: whoever does is never view only, and is not
@@ -51,12 +53,12 @@ export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape,
     const workspace = listed.status === 'ready' ? listed.workspaces.find(({ id }) => id === workspaceId) : undefined
     return workspace !== undefined && workspace.role !== 'use'
   }
-  const key = output?.type === 'gadget' ? `${output.workspaceId}/${output.workpieceId}` : undefined
+  const key = output?.type === 'gadget' ? `${output.workspaceId}/${output.workpieceId}/${output.urlId ?? ''}` : undefined
   const [current, setCurrent] = useState<{ key?: string; connection?: GadgetConnection }>({})
   if (current.key !== key) {
     // Creating one is free; it connects only when started, in the effect below.
     const connection = output && key
-      ? new GadgetConnection(() => latestApi.current.openWorkspace(output.workspaceId), output.workpieceId, {
+      ? new GadgetConnection(() => overseerFor(latestApi.current, output), output.workpieceId, {
           chatId: output.chatId,
           viewerId: user.id,
           onEscape,
@@ -69,15 +71,17 @@ export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape,
           // While the user is asked to confirm their access to it, which its loading waits on.
           waitsOnViewer: () => waiting(output.workspaceId, output.workpieceId),
           // Someone it was shared with, or anyone whose workspace is not listed yet, as after
-          // following a link to it, may hold it to view only.
-          mayBeViewOnly: () => !builds(output.workspaceId),
+          // following a link to it, may hold it to view only, as may anyone opening it by its
+          // link alone, which is a session to use it whatever they hold of the workspace.
+          mayBeViewOnly: () => output.urlId !== undefined || !builds(output.workspaceId),
           // Its page goes on asking after it has gone, or while it is hidden: only a page still
-          // connected, of a gadget still in sight, takes the viewer away.
-          onOpenAgentChat: onOpenAgentChat && (async (chatToken, signal) => {
+          // connected, of a gadget still in sight, takes the viewer away. Opened by its link
+          // alone, its runs' chats are the workspace's, which is not opened.
+          onOpenAgentChat: onOpenAgentChat && output.urlId === undefined ? (async (chatToken, signal) => {
             if (!builds(output.workspaceId) || shown?.() === false) return
             const chatId = await findAgentChat(latestApi.current.openWorkspace(output.workspaceId), chatToken)
             if (!signal.aborted && shown?.() !== false) onOpenAgentChat({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, chatId })
-          }),
+          }) : undefined,
         })
       : undefined
     setCurrent({ key, connection })

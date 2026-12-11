@@ -10,7 +10,7 @@ import type {
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
-import { parseItemPageId } from '@/aside/asideItems'
+import { parseGadgetLinkId, parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
 export type ShareStanding = {
@@ -112,17 +112,16 @@ const SHARE = 'share='
 
 /**
  * The page a link to `target` lets people in to, given `page`, the one it is shared from. A
- * gadget's is its workspace opened on it as the old Workshop names that
- * (`/workspace/<id>?w=<gadget>`), which this app takes to the same (`legacyTarget`), so that the
- * link works for whoever is served either. Its own page here (`/app/`, `/library/`) is unknown to
+ * gadget's is the gadget alone (`/gadget/<workspace>-<urlId>`), named by its link id
+ * (`GadgetSummary.urlId`), the same page in this app and the old one, so that the link works for
+ * whoever is served either, and opens that gadget alone whatever else of its workspace they are
+ * given later; unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to
  * the old one.
  */
-export const sharedPage = (page: string, workspaceId: string, target: ShareTarget) => {
-  if (target.kind !== 'gadget') return page
-  const url = new URL(`/workspace/${encodeURIComponent(workspaceId)}`, page)
-  url.searchParams.set('w', String(target.gadgetId))
-  return url.href
-}
+export const sharedPage = (page: string, workspaceId: string, target: ShareTarget, urlId: string | undefined) =>
+  target.kind !== 'gadget' ? page
+    : urlId === undefined ? undefined
+    : new URL(`/gadget/${encodeURIComponent(workspaceId)}-${urlId}`, page).href
 
 /**
  * An address that lets whoever opens it in: `page`, with the link's key in its fragment, which a
@@ -141,8 +140,8 @@ export const shareKeyOf = (hash: string) => {
 }
 
 /**
- * The workspace a page's path is in: a workspace's own pages, and an item's (`/app/`, `/library/`),
- * which name it first.
+ * The workspace a page's path is in: a workspace's own pages, an item's (`/app/`, `/library/`) and
+ * a link's (`/gadget/`), which name it first.
  */
 export const workspaceOfPath = (pathname: string) => {
   const [first, second] = pathname.split('/').filter(Boolean)
@@ -150,7 +149,14 @@ export const workspaceOfPath = (pathname: string) => {
   const id = decodeURIComponent(second)
   if (first === 'workspace') return id
   if (first === 'app' || first === 'library') return parseItemPageId(id)?.workspaceId
+  if (first === 'gadget') return parseGadgetLinkId(id)?.workspaceId
   return undefined
+}
+
+/** The gadget a link page (`/gadget/<workspaceId>-<urlId>`) opens alone, where the path is one. */
+export const gadgetLinkOfPath = (pathname: string) => {
+  const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
+  return page ? parseGadgetLinkId(decodeURIComponent(page[1])) : undefined
 }
 
 /** What taking someone's access away would do, from the server's preview of it. */

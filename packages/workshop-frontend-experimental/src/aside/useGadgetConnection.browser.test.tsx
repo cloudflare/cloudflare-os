@@ -10,11 +10,12 @@ import type { GadgetConnectionOptions } from './GadgetConnection'
 import { useGadgetConnection, type GadgetConnectionHandlers } from './useGadgetConnection'
 
 // What the hook gave the connection, in place of one that connects.
-const made = vi.hoisted(() => ({ options: undefined as GadgetConnectionOptions | undefined }))
+const made = vi.hoisted(() => ({ options: undefined as GadgetConnectionOptions | undefined, open: undefined as (() => unknown) | undefined }))
 vi.mock('./GadgetConnection', () => ({
   GadgetConnection: class {
-    constructor(_open: unknown, _id: number, options: GadgetConnectionOptions) {
+    constructor(open: () => unknown, _id: number, options: GadgetConnectionOptions) {
       made.options = options
+      made.open = open
     }
     start() {}
     stop() {}
@@ -84,5 +85,30 @@ describe('a page asking to show one of its runs', () => {
     gone.abort()
     await (await mount('build', { onEscape: () => {}, shown: () => true, onOpenAgentChat }))('tok-a', gone.signal)
     expect(onOpenAgentChat).not.toHaveBeenCalled()
+  })
+})
+
+const LinkedProbe = () => {
+  useGadgetConnection({ workspaceId: 'w1', workpieceId: 7, type: 'gadget', urlId: '0123456789abcdef0123456789abcdef' }, { onEscape: () => {}, onOpenAgentChat: () => {} })
+  return null
+}
+
+describe('a gadget come to by its link alone', () => {
+  it('opens through its link, never its workspace, as one its viewer may hold only to view, with no runs to go to', async () => {
+    const openWorkspace = vi.fn<() => never>()
+    const openGadget = vi.fn<(id: string, urlId: string) => string>(() => 'session')
+    const session = { api: { openWorkspace, openGadget }, user: { type: 'user', id: 'u1', name: 'U' }, userChanged: () => {}, reconnecting: false } as unknown as ApiSession
+    // Someone who builds in the workspace, whom the link gives the gadget alone all the same.
+    const workspaces = { state: { status: 'ready', workspaces: [{ id: 'w1', role: 'build' }] } } as unknown as WorkspacesContextValue
+    await act(async () => root.render(
+      <ApiContext value={session}>
+        <WorkspacesContext value={workspaces}><LinkedProbe /></WorkspacesContext>
+      </ApiContext>,
+    ))
+    expect(made.open!()).toBe('session')
+    expect(openGadget).toHaveBeenCalledWith('w1', '0123456789abcdef0123456789abcdef')
+    expect(openWorkspace).not.toHaveBeenCalled()
+    expect(made.options!.mayBeViewOnly!()).toBe(true)
+    expect(made.options!.onOpenAgentChat).toBeUndefined()
   })
 })
