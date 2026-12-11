@@ -94,7 +94,7 @@ export { FetchLoopback };
 export { KernelObserverVerifier } from "./observer-ledger";
 
 // Re-export the built-in admin connection's facet.
-export { AdminGatekeeper } from "./admin-gatekeeper";
+export { AdminGatekeeper, AdminReportHookController } from "./admin-gatekeeper";
 
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
@@ -847,7 +847,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     let adminUserId = this.#userId.name!;
     // @ts-expect-error Cap'n Web RPC stubs and native RPC targets are compatible but the type
     //     system doesn't know this.
-    return new AdminApiImpl(this.ctx, this.env, adminUserId, this.via);
+    return new AdminApiImpl(this.ctx, this.env, adminUserId, {via: this.via});
   }
 }
 

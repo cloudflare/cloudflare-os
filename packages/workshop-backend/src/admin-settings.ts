@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -21,7 +21,7 @@ import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
 import type { FeedbackReportsDurableObject } from './feedback-reports.js';
-import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser } from './admin-access.js';
+import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser, type AdminCaller, adminAgentOf } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -1545,7 +1545,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     // The admin connection is no vendor's, but is turned off here as one is (see
     // adminConnectionEnabled()). It has no resource types to toggle.
     vendors.push({
-      vendorId: ADMIN_CONNECTION_ID, displayName: "Deployment admin (read-only Admin API)",
+      vendorId: ADMIN_CONNECTION_ID, displayName: "Deployment admin (Admin API)",
       autoProvisions: false, enabled: adminConnectionEnabled(config), resources: [],
     });
     return vendors;
@@ -1577,20 +1577,26 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   private overseers: DurableObjectNamespace<OverseerDurableObject>;
   private users: DurableObjectNamespace<UserDurableObject>;
   private feedbackReports: DurableObjectNamespace<FeedbackReportsDurableObject>;
+  private via: AdminVia;
+  #agent: { agent?: AdminAgentOrigin };
   #sessionId = crypto.randomUUID();
 
   /**
-   * `adminUserId` is the requesting admin's canonical id and `via` the label derived from their
-   * client's User-Agent (AdminVia). The capability's audit `sessionId` is minted here, so there is
-   * one per AuthenticatedApi.getAdminApi() call. Reaches the AdminSettings, UserDirectory,
-   * AdminAudit, Overseer, User and FeedbackReports namespaces through `ctx.exports`, and reads
-   * ADMINS and the admin access bounds from `env`. `ctx` is kept for its waitUntil(), under which
-   * an approved content access request is granted and settled even if its client hangs up (see
+   * `adminUserId` is the requesting admin's canonical id and `caller` where their calls come from:
+   * a client, by the label derived from its User-Agent, or the admin connection (AdminCaller). The
+   * capability's audit `sessionId` is minted here, so there is one per
+   * AuthenticatedApi.getAdminApi() call. Reaches the AdminSettings, UserDirectory, AdminAudit,
+   * Overseer, User and FeedbackReports namespaces through `ctx.exports`, and reads ADMINS and the
+   * admin access bounds from `env`. A write made through the admin connection also names its
+   * agent (AdminAgentOrigin). `ctx` is kept for its waitUntil(), under which an approved content
+   * access request is granted and settled even if its client hangs up (see
    * approveContentAccess()).
    */
   constructor(private ctx: Pick<ExecutionContext, "exports" | "waitUntil">, private env: Cloudflare.Env,
-              private adminUserId: string, private via: AdminVia) {
+              private adminUserId: string, caller: AdminCaller) {
     super();
+    this.via = caller.via;
+    this.#agent = adminAgentOf(caller);
     this.admin = ctx.exports.AdminSettings.getByName("");
     this.directories = ctx.exports.UserDirectoryDurableObject;
     this.audits = ctx.exports.AdminAuditDurableObject;
@@ -1839,6 +1845,15 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   async inspectWorkspace(workspaceId: string, reason: string,
       options: AdminWorkspaceInspectOptions = {}): Promise<RpcStub<AdminWorkspaceView>> {
     let requested = options.access ?? "metadata";
+    // The workspace trusts the terms it is opened with, so an id no report has stops here.
+    let { forFeedbackReport } = options;
+    if (forFeedbackReport !== undefined &&
+        (forFeedbackReport.length === 0 || forFeedbackReport.length > 128)) {
+      throw new TypeError("An admin view's feedback report must be an id of at most 128 characters.");
+    }
+    if (forFeedbackReport !== undefined && !feedbackReportsEnabled(this.env)) {
+      throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    }
     let { target: id, reason: trimmedReason, access, expiresAt } =
         await this.#openTerms(reason, options, () => {
           try {
@@ -1873,7 +1888,10 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
-    return this.#openForAdmin(id, trimmedReason, { via: this.via, access: requested, expiresAt });
+    return this.#openForAdmin(id, trimmedReason, {
+      via: this.via, access: requested, expiresAt,
+      ...(forFeedbackReport !== undefined && { forFeedbackReport }),
+    });
   }
 
   // Mint the view. A workspace that turns out not to exist leaves the directory (see
@@ -2003,6 +2021,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     try {
       await this.overseers.get(id).applyAdminWrite({
         action, args, reason, admin: this.adminUserId, sessionId: this.#sessionId, via: this.via,
+        ...this.#agent,
       });
     } catch (error) {
       await this.#dropIfMissing(id, error);
@@ -2159,6 +2178,13 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
         ? { ...profile, name: "Deployment admin" } : profile;
   }
 
+  // What a write to a feedback report passes after its other arguments: the workspace that holds
+  // the admin connection, for one made through it, and nothing for a person's, which reaches the
+  // store as it did before the connection could write.
+  #agentArg(): [AdminAgentOrigin] | [] {
+    return this.#agent.agent ? [this.#agent.agent] : [];
+  }
+
   async whoami(): Promise<NamedUser> {
     this.#requireAdmin();
     return namedUser(await this.#profile());
@@ -2191,24 +2217,24 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       visibility: FeedbackReportEntry["visibility"]): Promise<FeedbackReportEntry> {
     this.#requireAdmin();
     return await this.#reports().addEntry(
-        await this.#profile(), this.via, reportId, text, visibility);
+        await this.#profile(), this.via, reportId, text, visibility, ...this.#agentArg());
   }
 
   async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
     this.#requireAdmin();
     await this.#reports().setStatus(
-        await this.#profile(), this.via, reportId, status);
+        await this.#profile(), this.via, reportId, status, ...this.#agentArg());
   }
 
   async claimFeedbackReport(reportId: string, options: FeedbackReportClaimOptions = {}): Promise<void> {
     this.#requireAdmin();
     await this.#reports().claim(
-        await this.#profile(), this.via, reportId, options.takeOverFrom);
+        await this.#profile(), this.via, reportId, options.takeOverFrom, ...this.#agentArg());
   }
 
   async releaseFeedbackReport(reportId: string): Promise<void> {
     this.#requireAdmin();
-    await this.#reports().release(await this.#profile(), this.via, reportId);
+    await this.#reports().release(await this.#profile(), this.via, reportId, ...this.#agentArg());
   }
 
   async setFeedbackReportLinks(reportId: string, links: string[]): Promise<void> {

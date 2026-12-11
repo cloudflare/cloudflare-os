@@ -238,7 +238,9 @@ describe("refusals that write and record nothing", () => {
 
   it.each([
     ["a blank reason", {}, { reason: "   " }],
-    ["a via that is neither api nor cli", {}, { via: "browser" }],
+    ["a via that is no AdminVia", {}, { via: "browser" }],
+    ["no agent through the admin connection", {}, { via: "gatekeeper" }],
+    ["an agent through any other via", {}, { agent: { workspaceId: "agent-workspace" } }],
     ["arguments the action does not take", { gadgetId: 3 }, {}],
     ["a missing argument", { chatId: undefined }, {}],
   ])("rejects a call with %s", (_name, args, overrides) => withWorkspace(async ws => {
@@ -425,6 +427,17 @@ describe("the record of a write", () => {
       method: "stopAgent", args: { chatId: CHAT_ID }, reason: REASON,
     }]);
     expect(records[0].at.getTime()).toBeGreaterThanOrEqual(before);
+  }));
+
+  it("says a write made through the admin connection was, and names its agent",
+      () => withWorkspace(async ws => {
+    await ws.instance.applyAdminWrite(callOf("stopAgent", { chatId: CHAT_ID },
+        { via: "gatekeeper", agent: { workspaceId: "agent-workspace" } }));
+
+    expect(await deploymentRecords(ws)).toEqual([expect.objectContaining({
+      kind: "write", via: "gatekeeper", method: "stopAgent", args: { chatId: CHAT_ID },
+      reason: REASON, agent: { workspaceId: "agent-workspace" },
+    })]);
   }));
 
   it("cuts a long title before the record leaves the workspace", () => withWorkspace(async ws => {

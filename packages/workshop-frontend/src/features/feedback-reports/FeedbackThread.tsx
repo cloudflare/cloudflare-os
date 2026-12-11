@@ -4,7 +4,7 @@ import { Badge } from '@cloudflare/kumo'
 import type { FeedbackReport, FeedbackReportEntry } from '@gadgets/workshop-shared/api'
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { FeedbackImages } from './FeedbackImages'
-import { ADMIN_FEEDBACK_STATUS_NAMES, ASSIGNMENT_LINES, FEEDBACK_STATUS_NAMES } from './feedbackLabels'
+import { ADMIN_FEEDBACK_STATUS_NAMES, ASSIGNMENT_LINES, entryAuthorLabel, FEEDBACK_STATUS_NAMES } from './feedbackLabels'
 
 const When = ({ at }: { at: Date }) => (
   <time dateTime={at.toISOString()} className="text-xs text-kumo-subtle">{formatFullTimestamp(at)}</time>
@@ -12,12 +12,20 @@ const When = ({ at }: { at: Date }) => (
 
 // One entry of the thread. Its author is shown by name alone and the row is keyed by the entry's
 // id: an admin's entry carries no author id where the reporter reads it. An entry is an admin's
-// when it says how their call reached the deployment. An entry with no text is a quiet line: a
-// change of assignee, which the admins alone read, or a change of status. One that is neither is
-// of a kind this client does not know, and is not shown as an empty note.
+// when it says how their call reached the deployment; one made through the admin connection is
+// named as the agent's, and the workspace it came from is shown to the admins alone. An entry with
+// no text is a quiet line: a change of assignee, which the admins alone read, or a change of
+// status. One that is neither is of a kind this client does not know, and is not shown as an empty
+// note.
 const Entry = ({ entry, forAdmins }: { entry: FeedbackReportEntry; forAdmins: boolean }) => {
   const statusNames = forAdmins ? ADMIN_FEEDBACK_STATUS_NAMES : FEEDBACK_STATUS_NAMES
   const viaCli = forAdmins && entry.via === 'cli' && <span className="text-xs text-kumo-subtle">via the CLI</span>
+  const author = entryAuthorLabel(entry)
+  const origin = forAdmins && entry.agent !== undefined && (
+    <span className="text-xs text-kumo-subtle">
+      from workspace <span className="break-all font-mono">{entry.agent.workspaceId}</span>
+    </span>
+  )
   if (entry.text === '') {
     const did = entry.assignment !== undefined
       ? forAdmins && ASSIGNMENT_LINES[entry.assignment]
@@ -25,11 +33,12 @@ const Entry = ({ entry, forAdmins }: { entry: FeedbackReportEntry; forAdmins: bo
     if (!did) return null
     return (
       <li className="flex flex-wrap items-baseline gap-x-2 px-1 text-xs text-kumo-subtle">
-        <span>{entry.author.name} {did}</span>
+        <span>{author}{entry.via === 'gatekeeper' ? ',' : ''} {did}</span>
         {forAdmins && entry.assignment === undefined && entry.visibility === 'admins' && (
           <span>(not shown to the reporter)</span>
         )}
         {viaCli}
+        {origin}
         <When at={entry.at} />
       </li>
     )
@@ -43,10 +52,11 @@ const Entry = ({ entry, forAdmins }: { entry: FeedbackReportEntry; forAdmins: bo
       ].join(' ')}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="text-sm font-medium text-kumo-default">{entry.author.name}</span>
+        <span className="text-sm font-medium text-kumo-default">{author}</span>
         {entry.via !== undefined && <Badge variant="outline">Admin</Badge>}
         {adminsOnly && <Badge variant="secondary">Admins only</Badge>}
         {viaCli}
+        {origin}
         <When at={entry.at} />
       </div>
       <p className="mt-1 whitespace-pre-wrap break-words text-sm text-kumo-default">{entry.text}</p>
@@ -60,11 +70,13 @@ const Entry = ({ entry, forAdmins }: { entry: FeedbackReportEntry; forAdmins: bo
 /**
  * One feedback report as a conversation: what its reporter wrote, where they were, the images they
  * sent, and the thread's entries, oldest first. A written entry shows its author, time and text;
- * a bare change of status is one quiet line naming who made it. Every text is rendered as plain
+ * a bare change of status is one quiet line naming who made it. One an agent wrote through the
+ * admin connection names its author as "Agent, for" that admin. Every text is rendered as plain
  * text. What the reader writes with is passed as children and sits beneath the thread.
  *
  * Read by the admins, an entry for admins alone is marked "Admins only" and set apart from those
- * the reporter reads, an admin's entry made through the CLI says so, a status is named as the
+ * the reporter reads, an admin's entry made through the CLI says so, an agent's says which
+ * workspace it came from, a status is named as the
  * admins read it, and the workspace is not linked: it is the reporter's to open, not theirs. The
  * admins' thread holds two kinds of line the reporter's never receives: a change of assignee,
  * one quiet line naming who took, took over or released the report, and a change of status that

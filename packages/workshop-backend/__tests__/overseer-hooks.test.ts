@@ -12,6 +12,7 @@ function makeOverseer(
     hook: { enabled: boolean; vendorId?: string; callback?: object } | null =
         { enabled: true, vendorId: "email" },
     legacyVendorId?: string,
+    creationSpec?: object,
 ): OverseerDurableObject {
   let overseer = Object.create(OverseerDurableObject.prototype) as OverseerDurableObject;
   Object.assign(overseer, {
@@ -25,7 +26,7 @@ function makeOverseer(
       storage: {
         boundHooks: { get: () => hook && ({ ...hook, gatekeeperId: 1 }) },
         gatekeepers: {
-          get: () => legacyVendorId && {
+          get: () => creationSpec ? { creationSpec } : legacyVendorId && {
             creationSpec: {
               type: "gatekeeper",
               vendorId: legacyVendorId,
@@ -102,6 +103,18 @@ describe("OverseerDurableObject.startHook", () => {
         async () => serializeAdminConfig(config), { enabled: true }, "email");
 
     await expect(overseer.startHook(1)).rejects.toThrow("Gatekeeper is disabled.");
+  });
+
+  it("fires the admin connection's hooks under its id, the one the deployment turns it off by",
+      async () => {
+    let deliver = vi.fn(async () => "delivered");
+    let admin = (config: object) => makeOverseer(async () => serializeAdminConfig(config),
+        { enabled: true, callback: { deliver } }, undefined, { type: "admin" });
+    let { callback } = await admin(DEFAULT_ADMIN_CONFIG).startHook(1);
+    await expect((callback as any).deliver()).resolves.toBe("delivered");
+
+    let off = { ...DEFAULT_ADMIN_CONFIG, disabledGatekeepers: ["deployment-admin"] };
+    await expect(admin(off).startHook(1)).rejects.toThrow("Gatekeeper is disabled.");
   });
 
   it("rejects delivery when admin-config KV access fails", async () => {

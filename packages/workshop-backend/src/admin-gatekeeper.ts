@@ -1,24 +1,32 @@
-// The built-in admin connection: this deployment's Admin API, read-only, for the agents and gadgets
-// of a workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place
-// it is added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner,
-// labelled "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two
-// views, each observed as restricted data under its own description. Nothing else of the Admin API
-// is reachable: the setters and writes are never wrapped.
+// The built-in admin connection: this deployment's Admin API for the agents and gadgets of a
+// workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place it is
+// added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner, labelled
+// "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two views,
+// each observed as restricted data under its own description. AdminBinding's write, and its
+// writes to a feedback report, are queued as actions (admin-gatekeeper-actions.ts), made on such an
+// AdminApiImpl only once they are approved. Nothing else of the Admin API is reachable: the
+// setters, the other writes, content requests and the decisions on them are never wrapped.
 //
 // Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
 // hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
 // see what the binding read.
 
-import { DurableObject, RpcStub as NativeRpcStub } from "cloudflare:workers";
+import {
+  DurableObject, RpcStub as NativeRpcStub, type RpcTarget as NativeRpcTarget, WorkerEntrypoint,
+} from "cloudflare:workers";
 import { RpcTarget, type RpcStub } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
+import {
+  ActionJournal, type ActionRejection, type TaggedAction,
+} from "@gadgets/gatekeeper-kit/actions";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
-  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
+  ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
+  createFeedbackReportError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
-  type AdminChatState, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
+  type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
   type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
   type AdminUserModels, type AdminUserPage, type AdminUserQuery, type AdminUserSessions,
@@ -27,15 +35,27 @@ import {
   type AdminWorkspaceInspectOptions, type AdminWorkspaceView, type AiChatHistoryPage,
   type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
   type CollaboratorGrant,
-  type CommitInfo, type ObserverBindingNeed, type ShareLinkInfo, type TreeNode, type WorkpieceId,
+  type AdminWriteAction, type AdminWriteArgs, type CommitInfo, type ObserverBindingNeed,
+  type ShareLinkInfo, type TreeNode, type WorkpieceId, FEEDBACK_REPORT_STATUSES,
+  type AdminFeedbackReport, type AdminFeedbackReportPage, type AdminFeedbackReportQuery,
+  type FeedbackReportEntry, type FeedbackReportEvent, type FeedbackReportStatus, type FeedbackReportWatcher,
+  type NamedUser,
 } from "@gadgets/workshop-shared/api";
 import type {
-  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
+  ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GatekeeperUserVerifier,
+  HookController, HookDescription, HookInitiator, HookTargetMetadata, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { adminViewLifetimeMs, validateAdminAccessReason } from "./admin-access.js";
+import {
+  adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, validateAdminAccessReason,
+} from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
+import {
+  ADMIN_ACTIONS, type ActionAdminApi, type AdminActionSession, type AdminActions,
+} from "./admin-gatekeeper-actions.js";
 import { AdminApiImpl } from "./admin-settings.js";
+import { adminWriteArgs } from "./admin-writes.js";
 import { isDeploymentAdmin } from "./auth/config.js";
+import { writtenText } from "./feedback-reports.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
 import type { KernelObserverVerifier } from "./observer-ledger.js";
 
@@ -59,19 +79,47 @@ async function requireConnectionOn(env: Cloudflare.Env): Promise<void> {
   if (!adminConnectionEnabled(await readAdminConfig(env))) throw new Error(ADMIN_CONNECTION_OFF);
 }
 
+// Refuses `off` while the deployment takes no feedback reports.
+function requireFeedbackReportsOn(env: Cloudflare.Env): void {
+  if (!feedbackReportsEnabled(env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+}
+
+/** The Admin API's reads, which a session wraps: AdminBinding less its queued calls and its
+ * watcher. */
+export type AdminReadApi = Omit<AdminBinding, "writeWorkspace" | "addFeedbackReportEntry" |
+    "setFeedbackReportStatus" | "claimFeedbackReport" | "releaseFeedbackReport" | "watchFeedbackReports">;
+
 /**
  * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
- * Overseer calls it, and the sessions it opens validate every call an agent makes.
+ * Overseer calls it, and the sessions it opens validate every call an agent makes. Its storage
+ * holds the journal of the actions its sessions queue.
  */
 export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeeperProps>
     implements Gatekeeper<AdminBinding> {
+  readonly #journal = new ActionJournal<TaggedAction<AdminActions>>(
+      this.ctx.storage.kv, {namespace: "admin"});
+  readonly #actions = ADMIN_ACTIONS.bind(this.#journal, {openAdminApi: () => this.#openAdminApi()});
+
+  // The Admin API an approved action is made on: as the owner, through this connection, while
+  // the owner is a deployment admin and the deployment has the connection on.
+  async #openAdminApi(): Promise<ActionAdminApi> {
+    let {userId, workspaceId} = this.ctx.props;
+    if (!isDeploymentAdmin(this.env, userId)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    await requireConnectionOn(this.env);
+    return new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId});
+  }
+
   async describe(): Promise<ResourceDescription> {
     return {
       url: "http://deployment-admin.local/",
       title: TITLE,
-      snippet: "This deployment's Admin API, read-only, as the workspace's owner.",
+      snippet: "This deployment's Admin API as the workspace's owner: its reads, and the writes " +
+          "a person approves.",
       suggestedBindingName: "ADMIN",
       tsType: "AdminBinding",
+      hookTsType: "FeedbackReportWatcher",
     };
   }
 
@@ -80,19 +128,32 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return ADMIN_BINDING_TYPES;
   }
 
+  /** The kinds a rule may approve: a note, a status and an assignment of a feedback report, and
+   * none while the deployment takes no feedback reports, which refuses all three before asking. */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return [];
+    return feedbackReportsEnabled(this.env) ? this.#actions.autoApprovableKinds() : [];
   }
 
   /**
-   * Opens the reads, as the owner, observed through `queue`. Refused while the deployment has the
-   * connection turned off, so the ones workspaces already hold read nothing.
+   * Opens the reads, as the owner, observed through `queue`, and the queued calls, submitted under
+   * `branch`. Refused while the deployment has the connection turned off, so the ones workspaces
+   * already hold read nothing.
    */
-  async startSession(queue: NativeRpcStub<ApprovalQueue>): Promise<AdminBinding> {
+  async startSession(queue: NativeRpcStub<ApprovalQueue>, branch?: BranchView)
+      : Promise<AdminBinding> {
     await requireConnectionOn(this.env);
     let {userId, workspaceId} = this.ctx.props;
-    return openAdminSession(queue.dup(), this.env, userId, workspaceId,
-        new AdminApiImpl(this.ctx, this.env, userId, "gatekeeper"));
+    let owned = queue.dup();
+    let actions: AdminActionSession;
+    try {
+      actions = await this.#actions.session(owned, branch);
+    } catch (error) {
+      owned[Symbol.dispose]();
+      throw error;
+    }
+    return openAdminSession(owned, this.env, userId, workspaceId,
+        new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}), actions,
+        () => this.ctx.exports.AdminReportHookController({props: {key: crypto.randomUUID(), userId}}));
   }
 
   /**
@@ -136,28 +197,65 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   /** There is no observer state to remove. */
   async removeObserver(_id: string): Promise<void> {}
 
-  applyAction(_action: number): Promise<void> {
-    throw new Error("This gatekeeper implements no actions.");
+  /**
+   * Makes the approved actions' calls, in order (see ADMIN_ACTIONS), and stops at the first that
+   * fails. One the Admin API refused for good, or whose outcome is unknown, is reported as not
+   * retryable, so that it can only be rejected.
+   */
+  applyActions(branch: BranchView, actions: number[]): Promise<ApplyActionsResult> {
+    return this.#actions.applyList(branch, actions);
   }
-  rejectAction(_action: number): Promise<void> {
-    throw new Error("This gatekeeper implements no actions.");
+
+  stageActions(branch: BranchView, actions: number[]): Promise<void> {
+    return this.#actions.stageList(branch, actions);
   }
+
+  /**
+   * Withdraws the action. Never asks for a restart: a session reads live data and simulates no
+   * pending action, so nothing a gadget holds was built on this one.
+   */
+  async rejectAction(action: number): Promise<ActionRejection> {
+    return {...await this.#actions.rejectAction(action), restart: false};
+  }
+
   revertAction(_action: number): Promise<void> {
-    throw new Error("This gatekeeper implements no actions.");
+    throw new Error("An action made through the admin connection can't be undone.");
   }
 }
 
 /**
  * The session AdminGatekeeper.startSession() opens: AdminBinding's reads, each made on `api` (an
  * Admin API acting as `userId`) while ADMINS in `env` names `userId`, and observed through
- * `queue`, which the session owns and releases when it is disposed. `workspaceId` names the
- * workspace holding the connection in the reason the audit log records for each view.
+ * `queue`, which the session owns and releases when it is disposed; and its queued calls,
+ * submitted through `actions`, which calls through `queue`. `workspaceId` names the workspace
+ * holding the connection, in the reason the audit log records for each view, and is the one
+ * workspace no write may name.
  */
 export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
-                                 userId: string, workspaceId: string, api: AdminBinding)
-    : AdminBinding {
-  return new AdminReads(new ObservedReads(queue, env, userId), api, auditReason(workspaceId));
+                                 userId: string, workspaceId: string, api: AdminReadApi,
+                                 actions: AdminActionSession,
+                                 watcherController: () => WatcherController): AdminBinding {
+  return new AdminReads(new ObservedReads(queue, env, userId), env, api, workspaceId, actions,
+      watcherController);
 }
+
+/** What a watcher is bound with: a controller of its own (see AdminReportHookController). */
+type WatcherController = Fetcher<HookController<NativeRpcTarget & FeedbackReportWatcher>>;
+
+/** How the Workshop asks a person to enable a watcher. */
+const WATCHER_DESCRIPTION: HookDescription = {
+  title: "Watch this deployment's feedback reports",
+  description: "Call this hook for each feedback report filed on this deployment from now on, and " +
+      "for each write to a report after it was filed: a reply, a note, a change of status, a " +
+      "claim or a release, its links replaced, an image its reporter added or a grant they " +
+      "linked to it. Delivery is best-effort: an event can come twice, the grants linked to one " +
+      "report are told at most once a day, and an event the hook has not taken after eight " +
+      "tries is dropped. It carries ids and labels only: nothing of a report's text, its images " +
+      "or who wrote. Each event marks this workspace as holding restricted data, as reading a " +
+      "report does: from the first one on, nothing here is approved without a person, its Auto " +
+      "chats work as Review, and its web fetches are limited. That stays for good: pausing or " +
+      "removing this hook does not undo it.",
+};
 
 /**
  * The reason the deployment's audit log records for a view the connection opens, in place of the
@@ -223,11 +321,47 @@ class ObservedReads {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired);
       }
     } catch (error) {
-      // A view, or the stubs an RPC result holds.
-      (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
+      // A stream is cancelled, so that its sender stops; a view, or the stubs an RPC result
+      // holds, is disposed.
+      if (result instanceof ReadableStream) await result.cancel().catch(() => {});
+      else (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
       throw error;
     }
     return result;
+  }
+
+  /**
+   * Binds `watcher` through this session's queue, with a controller of its own, once the owner is
+   * a deployment admin, the connection on and feedback reports on (refused `off` otherwise).
+   * Nothing is read, so nothing is observed, and the hook stays off until a person enables it.
+   */
+  async bindWatcher(controller: WatcherController,
+                    watcher: RpcStub<FeedbackReportWatcher>): Promise<void> {
+    await this.#requireAllowed();
+    requireFeedbackReportsOn(this.#env);
+    // @ts-expect-error A stub's generic method loses its type parameter, so Hook is RpcTarget.
+    await this.#queue.bindHook(controller, watcher, WATCHER_DESCRIPTION);
+  }
+
+  /**
+   * Queues an action of `kind` through this session's queue, once the owner is a deployment admin
+   * and the connection on. Nothing is read, so nothing is observed.
+   */
+  async submit<K extends keyof AdminActions>(actions: AdminActionSession, kind: K,
+                                             payload: AdminActions[K]): Promise<void> {
+    await this.#requireAllowed();
+    await actions.submit(kind, payload);
+  }
+
+  /**
+   * Queues a write to a feedback report as submit() does, once feedback reports are on as well
+   * (refused `off` otherwise), so that no card is made for a write the Admin API would refuse.
+   */
+  async submitReportWrite<K extends Exclude<keyof AdminActions, "workspaceWriteRequest">>(
+      actions: AdminActionSession, kind: K, payload: AdminActions[K]): Promise<void> {
+    await this.#requireAllowed();
+    requireFeedbackReportsOn(this.#env);
+    await actions.submit(kind, payload);
   }
 
   async #requireAllowed(): Promise<void> {
@@ -242,6 +376,28 @@ class ObservedReads {
   }
 }
 
+// A workspace's id as the Admin API gives one (AdminWorkspaceSummary.id): 64 hex digits. Checked
+// before anything is queued, so that a card a person is asked to approve names a workspace the
+// Admin API could reach; the Admin API parses it again when the action is made.
+const WORKSPACE_ID = /^[0-9a-f]{64}$/i;
+
+function requireWorkspaceId(workspaceId: string): void {
+  if (!WORKSPACE_ID.test(workspaceId)) {
+    throw new TypeError("A workspace is named by its id, as listWorkspaces() gives it.");
+  }
+}
+
+// A feedback report's id as the store mints one (crypto.randomUUID()), lowercase, as the store
+// looks it up. Checked before anything is queued, for the same reason, and so that what the journal
+// keeps stays small.
+const REPORT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function requireReportId(reportId: string): void {
+  if (!REPORT_ID.test(reportId)) {
+    throw new TypeError("A feedback report is named by its id, as listFeedbackReports() gives it.");
+  }
+}
+
 /**
  * A session of the admin connection (see openAdminSession()). State lives in real private fields:
  * RPC exposes an RpcTarget's properties.
@@ -249,14 +405,23 @@ class ObservedReads {
 @validateRpc()
 class AdminReads extends RpcTarget implements AdminBinding {
   #reads: ObservedReads;
-  #api: AdminBinding;
+  #env: Cloudflare.Env;
+  #api: AdminReadApi;
+  #workspaceId: string;
   #auditReason: string;
+  #actions: AdminActionSession;
+  #watcherController: () => WatcherController;
 
-  constructor(reads: ObservedReads, api: AdminBinding, auditReason: string) {
+  constructor(reads: ObservedReads, env: Cloudflare.Env, api: AdminReadApi, workspaceId: string,
+              actions: AdminActionSession, watcherController: () => WatcherController) {
     super();
     this.#reads = reads;
+    this.#env = env;
     this.#api = api;
-    this.#auditReason = auditReason;
+    this.#workspaceId = workspaceId;
+    this.#auditReason = auditReason(workspaceId);
+    this.#actions = actions;
+    this.#watcherController = watcherController;
   }
 
   getSettings(): Promise<AdminSettingsView> {
@@ -313,6 +478,96 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read admin audit statistics",
         intro: "Count recent entries of this deployment's admin audit log.",
         args: {Options: options}}, () => this.#api.getAdminAuditStats(options));
+  }
+
+  listContentAccessRequests(query?: AdminContentRequestQuery): Promise<AdminContentRequest[]> {
+    return this.#reads.read({title: "List content access requests",
+        intro: "List the deployment's requests to read a workspace's content without its owner.",
+        args: {Query: query}}, () => this.#api.listContentAccessRequests(query));
+  }
+
+  getContentAccessRequest(requestId: string): Promise<AdminContentRequest> {
+    return this.#reads.read({title: "Read a content access request",
+        intro: "Read one request to read a workspace's content without its owner.",
+        args: {Request: requestId}}, () => this.#api.getContentAccessRequest(requestId));
+  }
+
+  // Checked as the Admin API checks them, so that what a person approves is a write it takes.
+  async writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
+                       reason: string): Promise<void> {
+    requireWorkspaceId(workspaceId);
+    reason = validateAdminAccessReason(reason);
+    args = adminWriteArgs(action, args);
+    if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
+      throw new TypeError("The admin connection cannot write to the workspace that holds it.");
+    }
+    // Refused here too, so that no person is asked to approve a write that cannot apply. The
+    // Admin API checks it again when the write is made.
+    if (!adminWorkspaceWritesEnabled(this.#env)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
+    await this.#reads.submit(this.#actions, "workspaceWriteRequest",
+        {workspaceId, action, args, reason});
+  }
+
+  whoami(): Promise<NamedUser> {
+    return this.#reads.read({title: "Read who feedback reports name",
+        intro: "Read the admin this connection writes to feedback reports as."},
+        () => this.#api.whoami());
+  }
+
+  listFeedbackReports(options?: AdminFeedbackReportQuery): Promise<AdminFeedbackReportPage> {
+    return this.#reads.read({title: "List feedback reports",
+        intro: "List this deployment's feedback reports.", args: {Options: options}},
+        () => this.#api.listFeedbackReports(options));
+  }
+
+  getFeedbackReport(reportId: string)
+      : Promise<AdminFeedbackReport & {entries: FeedbackReportEntry[]}> {
+    return this.#reads.read({title: "Read a feedback report",
+        intro: "Read a feedback report with its whole thread, admins-only entries included.",
+        args: {Report: reportId}}, () => this.#api.getFeedbackReport(reportId));
+  }
+
+  readFeedbackReportImage(reportId: string, imageId: string): Promise<ReadableStream<Uint8Array>> {
+    return this.#reads.read({title: "Read a feedback report's image",
+        intro: "Read the bytes of an image of a feedback report.",
+        args: {Report: reportId, Image: imageId}},
+        () => this.#api.readFeedbackReportImage(reportId, imageId));
+  }
+
+  // Each checked as the Admin API checks it, so that what is approved is a write it takes.
+  async addFeedbackReportEntry(reportId: string, text: string,
+                            visibility: FeedbackReportEntry["visibility"]): Promise<void> {
+    requireReportId(reportId);
+    text = writtenText(text);
+    if (visibility !== "public" && visibility !== "admins") {
+      throw new TypeError("Invalid visibility.");
+    }
+    await this.#reads.submitReportWrite(this.#actions,
+        visibility === "public" ? "feedbackReportReply" : "feedbackReportNote", {reportId, text});
+  }
+
+  async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
+    requireReportId(reportId);
+    if (!FEEDBACK_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
+    await this.#reads.submitReportWrite(this.#actions, "feedbackReportStatus", {reportId, status});
+  }
+
+  async claimFeedbackReport(reportId: string): Promise<void> {
+    requireReportId(reportId);
+    await this.#reads.submitReportWrite(this.#actions, "feedbackReportAssignment",
+        {reportId, assignment: "claim"});
+  }
+
+  async releaseFeedbackReport(reportId: string): Promise<void> {
+    requireReportId(reportId);
+    await this.#reads.submitReportWrite(this.#actions, "feedbackReportAssignment",
+        {reportId, assignment: "release"});
+  }
+
+  async watchFeedbackReports(watcher: RpcStub<FeedbackReportWatcher>): Promise<void> {
+    await this.#reads.bindWatcher(this.#watcherController(), watcher);
   }
 
   [Symbol.dispose](): void {
@@ -525,5 +780,103 @@ class AdminUserReads extends RpcTarget implements AdminUserView {
   [Symbol.dispose](): void {
     this.#reads[Symbol.dispose]();
     this.#view[Symbol.dispose]();
+  }
+}
+
+/** How long a delivery waits to be authorized and answered before it counts as failed. */
+const WATCHER_CALL_MS = 10_000;
+
+/** Props of an AdminReportHookController. */
+export type AdminReportHookProps = {
+  /** The watcher's key in the feedback report store, random for each one bound. */
+  key: string;
+  /** The deployment admin whose connection bound it: the owner of the workspace it delivers to. */
+  userId: string;
+};
+
+/**
+ * One watcher of the admin connection (AdminBinding.watchFeedbackReports()): the Workshop enables
+ * and disables it, and the feedback report store delivers its events through it. A loopback
+ * entrypoint rather than the facet, since removing a connection deletes the facet in the same turn
+ * as it fires the unawaited disable(). It holds no Admin API, and an event is ids and labels only.
+ */
+@validateRpc()
+export class AdminReportHookController
+    extends WorkerEntrypoint<Cloudflare.Env, AdminReportHookProps>
+    implements HookController<NativeRpcTarget & FeedbackReportWatcher> {
+  /** Registers the watcher with the store, replacing what it was enabled with. Refused as
+   * bindWatcher() is (`off` while the deployment takes no feedback reports, `notAdmin` for an owner
+   * who is no deployment admin, ADMIN_CONNECTION_OFF while the connection is turned off), since
+   * none of its events would be delivered: disable() still forgets it. */
+  async enable(initiator: Fetcher<HookInitiator<NativeRpcTarget & FeedbackReportWatcher>>,
+               _target: HookTargetMetadata): Promise<void> {
+    requireFeedbackReportsOn(this.env);
+    if (!isDeploymentAdmin(this.env, this.ctx.props.userId)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    await requireConnectionOn(this.env);
+    await this.ctx.exports.FeedbackReportsDurableObject.getByName("").registerWatcher(
+        this.ctx.props.key, {userId: this.ctx.props.userId}, {
+          // @ts-expect-error A loopback entrypoint is the store's delivery stub, which the kit
+          //     types as a stub to an RpcTarget.
+          delivery: this.ctx.exports.AdminReportHookController({props: this.ctx.props}),
+          initiator,
+        });
+  }
+
+  /** Forgets the watcher, and ends its queued deliveries. */
+  async disable(): Promise<void> {
+    await this.ctx.exports.FeedbackReportsDurableObject.getByName("").unregisterWatcher(
+        this.ctx.props.key);
+  }
+
+  /**
+   * Delivers `event` to one firing of the watcher: nothing while the connection's owner is no
+   * deployment admin, the connection is turned off or feedback reports are, and otherwise once the
+   * firing's queue has authorized the event as an observation of restricted data, which marks
+   * the workspace as a read through the connection does. A refused observation calls nothing, and
+   * is retried, as is an attempt that has not finished within WATCHER_CALL_MS, which is not waited
+   * for: a stalled authorization fails it as a watcher that does not answer does, and calls
+   * nothing once it is past.
+   */
+  async deliver(callback: RpcStub<FeedbackReportWatcher>, approvalQueue: RpcStub<ApprovalQueue>,
+                event: FeedbackReportEvent): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let past = false;
+    try {
+      await Promise.race([this.#attempt(callback, approvalQueue, event, () => past),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            past = true;
+            reject(new Error("The feedback report event was not delivered in time."));
+          }, WATCHER_CALL_MS);
+        })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #attempt(callback: RpcStub<FeedbackReportWatcher>, approvalQueue: RpcStub<ApprovalQueue>,
+                 event: FeedbackReportEvent, past: () => boolean): Promise<void> {
+    if (!await this.#allowed()) return;
+    let rendered = buildDescription("Receive a feedback report event: its kind, the report's id " +
+        "and what the write was, with no text.")
+        .inline("Event", event.kind === "changed" ? `changed (${event.change})` : event.kind)
+        .inline("Report", event.reportId);
+    let {description, fields} = rendered.finish();
+    await approvalQueue.authorizeObservation({
+      title: "Receive a feedback report event", description, ...(fields ? {fields} : {}),
+      subresources: [GLOBAL_SUBRESOURCE_ID], containsRestrictedData: true,
+    });
+    // Asked again: authorizing can wait on collaborators' checks.
+    if (!await this.#allowed() || past()) return;
+    await callback.feedbackReportEvent(event);
+  }
+
+  // Whether feedback reports are on, the connection's owner is a deployment admin and the
+  // connection is on.
+  async #allowed(): Promise<boolean> {
+    return feedbackReportsEnabled(this.env) && isDeploymentAdmin(this.env, this.ctx.props.userId) &&
+        adminConnectionEnabled(await readAdminConfig(this.env));
   }
 }

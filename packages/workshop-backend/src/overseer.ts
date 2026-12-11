@@ -32,7 +32,8 @@ import { keyString } from "@gadgets/typed-storage";
 import type { ListOptions } from "@gadgets/typed-storage";
 import {
   actionBranch, actionLastChangedKey, branchOf, chatChangeClientKey, chatKey, chatKeyPrefix,
-  chatListingSpawnerKey, connectionVendorId, makeOverseerStorage, observerVerifierSource,
+  chatListingSpawnerKey, connectionOrAdminVendorId, connectionVendorId, makeOverseerStorage,
+  observerVerifierSource,
   STAGING_KEY,
   type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
   type AutoApproveTagRecord,
@@ -603,8 +604,7 @@ function observerBindingTitle(record: GatekeeperRecord): string {
 function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
   return {
     gatekeeperId: record.id,
-    vendorId: observerVerifierSource(record) === "kernel"
-      ? ADMIN_CONNECTION_ID : connectionVendorId(record)!,
+    vendorId: connectionOrAdminVendorId(record)!,
     resourceTitle: observerBindingTitle(record),
     resourceUrl: record.resourceUrl,
     resourceTypeId: record.creationSpec.type === "gatekeeper"
@@ -9054,12 +9054,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   /** The stored grants that are live (isAdminGrantLive()), the owner's one and the admins',
-   * newest first. Synchronous, and it writes nothing. contentGrant() takes its first, and an
-   * admin view's describe() lists the "admins" ones before the owner's. */
-  liveAdminGrants(): AdminAccessGrant[] {
+   * newest first: the owner's alone with `ownerOnly`, which a view opened for a feedback report
+   * reads under and lists (AdminWorkspaceInspectOptions.forFeedbackReport). Synchronous, and it
+   * writes nothing. contentGrant() takes its first, and an admin view's describe() lists the
+   * "admins" ones before the owner's. */
+  liveAdminGrants(ownerOnly = false): AdminAccessGrant[] {
     let now = Date.now();
     let owners = this.storage.ownerAdminGrant.get();
-    return [...owners ? [owners] : [], ...this.storage.adminGrants.list()]
+    return [...owners ? [owners] : [], ...ownerOnly ? [] : this.storage.adminGrants.list()]
         .filter(grant => isAdminGrantLive(grant, now)).toSorted(newestAdminGrantFirst);
   }
 
@@ -9068,8 +9070,8 @@ class OverseerImpl implements AgentHooks {
   #accountGrant?: { at: number; ownerId: string; grant: AdminAccessGrant };
 
   /**
-   * The grant an admin's content call runs under: the newest of liveAdminGrants(), else the
-   * owner's account-wide grant. A live answer from the owner's account is kept in memory, with
+   * The grant an admin's content call runs under: the newest of liveAdminGrants(ownerOnly), else
+   * the owner's account-wide grant. A live answer from the owner's account is kept in memory, with
    * the id of the owner it was asked of, for ADMIN_GRANT_ACCOUNT_CACHE_SECONDS from the moment
    * the question was sent (the time is taken before the await, so the bound on a revocation does
    * not grow by the round trip), and checked with isLiveAccountGrant() each time it is used. An
@@ -9082,8 +9084,8 @@ class OverseerImpl implements AgentHooks {
    * that would return content: no member-facing path, listing or metadata call reaches it. It
    * writes nothing.
    */
-  async contentGrant(): Promise<AdminAccessGrant | undefined> {
-    let [stored] = this.liveAdminGrants();
+  async contentGrant(ownerOnly = false): Promise<AdminAccessGrant | undefined> {
+    let [stored] = this.liveAdminGrants(ownerOnly);
     if (stored) return stored;
 
     let ownerId = this.ownerId;
@@ -14886,7 +14888,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * else and writing nothing: unlike open()'s first-open path it never asks a user DO whether the
    * workspace is theirs and never claims ownership. `reason` and `terms` arrive validated (see
    * AdminApiImpl.inspectWorkspace()). An `expiresAt` already past refuses the open `viewExpired`,
-   * unrecorded, as any call on an expired view is.
+   * unrecorded, as any call on an expired view is. Terms that carry `forFeedbackReport` are refused
+   * `notFound` (FEEDBACK_REPORT_ERROR_CODES), unrecorded, unless that report is about this
+   * workspace (FeedbackReportsDurableObject.checkReportWorkspace()), whoever filed it. The store
+   * is asked only once the view's own checks pass, so that a caller who may not open it learns
+   * nothing of a report.
    *
    * By explicit policy it skips authorizeCollaborator() and observer verification (see
    * docs/observers.md): the admin is not a collaborator, is never registered with the workspace's
@@ -14909,6 +14915,13 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // The owner is resolved now, since a call's record is built before its first await (see
     // AdminWorkspaceViewImpl), and never changes.
     let ownerId = await this.impl.getOwnerProfileId();
+    // Asked before the open is recorded: a refusal has read nothing of the workspace.
+    let {forFeedbackReport} = terms;
+    if (forFeedbackReport !== undefined) {
+      assertAdminViewLive(terms, adminId, this.impl.env);
+      await this.impl.feedbackReports.getByName("").checkReportWorkspace(
+          forFeedbackReport, this.ctx.id.toString());
+    }
     let view = await AdminWorkspaceViewImpl.open(
         this.impl, adminId, reason, sessionId, terms, ownerId);
     this.impl.logger.info("admin workspace view opened", {event: "admin.view.opened"});
@@ -14927,8 +14940,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * Refuses, writing and recording nothing:
    *   - a workspace never initialised or since deleted (`workspaceNotFound`), before anything else
    *     and again once its owner has been read;
-   *   - a malformed call (TypeError): a blank or over-long reason, a `via` that is not "api" or
-   *     "cli", or arguments that are not the action's;
+   *   - a malformed call (TypeError): a blank or over-long reason, a `via` that is not an
+   *     AdminVia, an `agent` given with any `via` but "gatekeeper" or missing with it, or
+   *     arguments that are not the action's;
    *   - an admin who is no longer a deployment admin (`notAdmin`), and writes turned off
    *     (`writesOff`), both read from this workspace's own environment.
    *
@@ -14948,8 +14962,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     }
 
     let reason = validateAdminAccessReason(call.reason);
-    if (call.via !== "api" && call.via !== "cli") {
-      throw new TypeError("An admin write's via must be \"api\" or \"cli\".");
+    if (call.via !== "api" && call.via !== "cli" && call.via !== "gatekeeper") {
+      throw new TypeError("An admin write's via must be \"api\", \"cli\" or \"gatekeeper\".");
+    }
+    if ((call.via === "gatekeeper") !== (typeof call.agent?.workspaceId === "string")) {
+      throw new TypeError("An admin write names its agent exactly when it is made through the " +
+          "admin connection.");
     }
     let args = adminWriteArgs(call.action, call.args);
 
@@ -14982,6 +15000,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       method: call.action,
       args: redactAdminAuditArgs(args),
       reason,
+      ...call.agent && {agent: {workspaceId: call.agent.workspaceId}},
     };
     try {
       // No retention, as for a view's call (see adminViewCall()).
@@ -15345,8 +15364,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }> {
     let record = requireLiveHook(this.impl, hookId);
 
-    let vendorId = record.vendorId ??
-        gatekeeperVendorId(this.impl.storage.gatekeepers.get(record.gatekeeperId));
+    // The admin connection, which has no vendor, fires under ADMIN_CONNECTION_ID: the id the
+    // deployment turns it off by.
+    let vendorId = record.vendorId ?? connectionOrAdminVendorId(
+        this.impl.storage.gatekeepers.get(record.gatekeeperId))?.toLowerCase();
     if (!vendorId) throw new Error("Hook vendor is unavailable.");
 
     let config = await readAdminConfig(this.env);
@@ -18076,7 +18097,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       if (kind !== "metadata") {
         let refusal = adminContentRefusal(this.#terms, {access: level});
         if (refusal === undefined) {
-          grant = await impl.contentGrant();
+          grant = await impl.contentGrant(this.#terms.forFeedbackReport !== undefined);
           // Checked again: the lookup may have awaited the owner's account.
           this.#assertLive();
           if (grant === undefined) refusal = ADMIN_ACCESS_ERROR_CODES.grantRequired;
@@ -18162,7 +18183,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     return this.#call("describe", {}, async content => {
       let owner = await this.#ownerProfile();
       let collaborators = await (await impl.getSharingManager()).listCollaborators();
-      let live = impl.liveAdminGrants();
+      let live = impl.liveAdminGrants(this.#terms.forFeedbackReport !== undefined);
       return {
         id: impl.ctx.id.toString(),
         // Live data, not a record, so whole.

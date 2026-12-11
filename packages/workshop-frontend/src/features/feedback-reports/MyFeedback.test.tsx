@@ -557,6 +557,23 @@ const opened = (change: Partial<Opened> = {}): Opened => ({
 })
 
 describe('an open report', () => {
+  it('names an agent’s entry as the agent’s, for the admin it wrote for, and shows nothing of where it came from', async () => {
+    await renderPage(fakeApi({ opened: [opened({
+      entries: [
+        adminEntry('e-1', 'Which browser are you using?'),
+        // The server sends the reporter no origin; one that reached the page is not shown either.
+        adminEntry('e-2', 'It is fixed in the next release.', {
+          via: 'gatekeeper', agent: { workspaceId: 'ws-triage' },
+        }),
+      ],
+    })] }), '/feedback?report=r-1')
+
+    const [person, agent] = thread()
+    expect(person.textContent).not.toContain('Agent')
+    expect(agent.textContent).toContain('Agent, for ')
+    expect(detail().textContent).not.toContain('ws-triage')
+  })
+
   it('opens the report a row names, and gives its thread focus', async () => {
     const api = await renderPage(fakeApi({ opened: [opened(), opened({ id: 'r-2' })] }))
     expect(container!.querySelector('section[aria-label="Feedback report"]')).toBeNull()

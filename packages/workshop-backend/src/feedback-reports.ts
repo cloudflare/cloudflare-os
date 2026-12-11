@@ -8,14 +8,19 @@ import {
   MAX_FEEDBACK_REPORT_TEXT_LENGTH,
   MAX_FEEDBACK_REPORT_THREAD_ENTRIES, createFeedbackReportError, feedbackReportStatusForReporter,
   type AdminAccessGrant, type AdminFeedbackReport, type AdminFeedbackReportPage,
-  type AdminFeedbackReportQuery, type AdminVia, type AiChatAuthorInfo, type FeedbackReport,
+  type AdminAgentOrigin, type AdminFeedbackReportQuery, type AdminVia, type AiChatAuthorInfo,
+  type FeedbackReport,
   type FeedbackReportAssignee, type FeedbackReportAssignment, type FeedbackReportAuthor,
   type FeedbackReportContext, type FeedbackReportEntry, type FeedbackReportGrant,
-  type FeedbackReportImage, type FeedbackReportInput, type FeedbackReportPriority,
-  type FeedbackReportStatus, type NamedUser, type OwnFeedbackReport, type OwnFeedbackReportPage,
+  type FeedbackReportChange, type FeedbackReportEvent, type FeedbackReportImage,
+  type FeedbackReportInput, type FeedbackReportPriority, type FeedbackReportStatus,
+  type FeedbackReportWatcher, type NamedUser, type OwnFeedbackReport, type OwnFeedbackReportPage,
 } from "@gadgets/workshop-shared/api";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, type RpcTarget } from "cloudflare:workers";
+import { HookRegistry, type HookCapabilities } from "@gadgets/gatekeeper-kit/hook-registry";
 import { adminAccessPolicy, adminListLimit, auditOwnerId, feedbackReportsEnabled, namedUser } from "./admin-access.js";
+import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
+import { isDeploymentAdmin } from "./auth/config.js";
 import { imageMimeTypeOf } from "./chat-attachment-validation.js";
 import { createWorkshopLogger } from "./observability";
 
@@ -54,14 +59,32 @@ const REPORT_SELECT = `SELECT r.seq, r.id, r.filed_at, r.reporter_id, r.reporter
        FROM images i WHERE i.report_seq = r.seq AND i.state = 'stored') AS images
   FROM reports r LEFT JOIN grants g ON g.id = r.grant_id`;
 
-// The three kinds of entry MAX_FEEDBACK_REPORT_THREAD_ENTRIES bounds, each apart. A bare change of
-// status (an admins' entry with no text that sets a status, public or for admins alone) and a
-// bare change of assignee are in none of them.
+// The kinds of entry MAX_FEEDBACK_REPORT_THREAD_ENTRIES bounds, each apart, and within a kind the
+// entries made through the admin connection apart from people's (see #threadCount()). A bare
+// change of status (an admins' entry with no text that sets a status, public or for admins
+// alone) and a bare change of assignee are bounded only when made through the admin connection.
 const THREAD_KINDS = {
   replies: "visibility = 'public' AND via IS NULL",
   adminPublic: "visibility = 'public' AND via IS NOT NULL AND text <> ''",
   adminOnly: "visibility = 'admins' AND text <> ''",
+  status: "via IS NOT NULL AND text = '' AND status IS NOT NULL",
+  assignment: "assignment IS NOT NULL",
 } as const;
+
+/** What the store keeps of a watcher (AdminBinding.watchFeedbackReports()) once it is enabled: the
+ * Workshop's initiator and the admin connection's controller, which delivers to it. */
+export type ReportWatcherCapabilities =
+    HookCapabilities<RpcTarget & FeedbackReportWatcher, FeedbackReportEvent>;
+
+/** What a watcher is enabled with: the deployment admin whose admin connection bound it. */
+export type ReportWatcherRegistration = { userId: string };
+
+// How an admin's write to a report reached the store: its `via` and, for one made through the
+// admin connection, the workspace that holds it (`agent`), which admins alone read. The write
+// methods take the two apart, `agent` last, so that a Worker and a store a version apart, as
+// during an update, still read each other's calls: one that does not know `agent` passes or
+// ignores it as an argument it has not got.
+type ReportCaller = { via: AdminVia; agent?: AdminAgentOrigin };
 
 type ReportRow = {
   seq: number;
@@ -106,10 +129,20 @@ type EntryRow = {
   author_name: string;
   visibility: string;
   via: string | null;
+  agent: string | null;
   text: string;
   status: string | null;
   assignment: string | null;
 };
+
+// How long an alarm waits for the watchers' deliveries once its sweep is done.
+const WATCHER_RUN_MS = 30_000;
+// Where the store keeps when the next sweep is due (ms since the epoch), so that an alarm brought
+// forward for a watcher's delivery sweeps no sooner. Absent: the next alarm sweeps.
+const SWEEP_AT_KEY = "sweepAt";
+
+// Omit over each branch of a union.
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 // What a grant is linked to a report by (see FeedbackReportsDurableObject.checkGrantLink()).
 type GrantLink = { scope: AdminAccessGrant["scope"]; workspaceId?: string; grantId?: string };
@@ -121,7 +154,9 @@ function startOfUtcDay(): number {
 
 // `text` trimmed; throws unless it is non-blank and at most MAX_FEEDBACK_REPORT_TEXT_LENGTH UTF-16
 // code units once trimmed.
-function writtenText(text: string): string {
+/** `text` trimmed, as a report, a reply or an entry keeps it; throws (TypeError) unless it is
+ * non-blank and at most MAX_FEEDBACK_REPORT_TEXT_LENGTH UTF-16 code units once trimmed. */
+export function writtenText(text: string): string {
   let trimmed = typeof text === "string" ? text.trim() : "";
   if (trimmed === "" || trimmed.length > MAX_FEEDBACK_REPORT_TEXT_LENGTH) {
     throw new TypeError(
@@ -236,8 +271,9 @@ function adminReportOf(row: ReportRow): AdminFeedbackReport {
 
 // An entry as `reader` reads it. The reporter reads an entry the admins wrote (its row has a
 // `via`) without its author's id: an admin's id is their account name. The rule is the row's
-// `via`, never a comparison of ids, so it holds for an admin who filed the report too. The
-// reporter reads a status as the reporter reads it.
+// `via`, never a comparison of ids, so it holds for an admin who filed the report too. Where an
+// entry made through the admin connection came from (`agent`) is for admins alone: the reporter
+// reads its `via`, and a status as the reporter reads it.
 function entryOf(row: EntryRow, reader: "reporter" | "admins"): FeedbackReportEntry {
   let author: FeedbackReportAuthor = reader === "reporter" && row.via !== null
       ? { name: row.author_name } : { id: row.author_id, name: row.author_name };
@@ -249,6 +285,9 @@ function entryOf(row: EntryRow, reader: "reporter" | "admins"): FeedbackReportEn
     text: row.text,
   };
   if (row.via !== null) entry.via = row.via as AdminVia;
+  if (row.agent !== null && reader === "admins") {
+    entry.agent = JSON.parse(row.agent) as AdminAgentOrigin;
+  }
   if (row.status !== null) {
     let status = row.status as FeedbackReportStatus;
     entry.status = reader === "reporter" ? feedbackReportStatusForReporter(status) : status;
@@ -337,6 +376,24 @@ function fewerBytesThanDeclared(): TypeError {
  * read.
  */
 export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> {
+  // The enabled watchers (AdminBinding.watchFeedbackReports()), and each one's queue of events, in
+  // `ctx.storage.kv`. Holds ids and labels only.
+  // An event that comes due while a watcher's owner is no deployment admin, the connection is off
+  // or the deployment takes no feedback reports is finished without a firing: the Workshop would
+  // refuse one, and the event is not kept for later. So is one whose report retention has since
+  // deleted, which nobody can open any more.
+  readonly #watchers = new HookRegistry<RpcTarget & FeedbackReportWatcher, FeedbackReportEvent,
+      ReportWatcherRegistration>(this.ctx.storage.kv, () => {
+    logger.warn("dropped a feedback report event after repeated delivery failures", {
+      event: "feedback.reports.watcher.dropped",
+    });
+  }, async ({ userId }, _capabilities, event) =>
+      feedbackReportsEnabled(this.env) && isDeploymentAdmin(this.env, userId) &&
+      adminConnectionEnabled(await readAdminConfig(this.env)) &&
+      // After the lookup, which retention, run by the same alarm, can outlast.
+      this.ctx.storage.sql.exec("SELECT 1 FROM reports WHERE id = ?", event.reportId)
+          .toArray().length > 0);
+
   // Refused `off` while the deployment takes no feedback reports: every report method asks, so a
   // session whose Worker still runs with the switch on cannot reach the store either. The alarm
   // does not, and goes on deleting what retention has made due.
@@ -391,11 +448,19 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       author_name TEXT NOT NULL,
       visibility TEXT NOT NULL CHECK (visibility IN ('public', 'admins')),
       via TEXT,
+      agent TEXT CHECK (agent IS NULL OR json_valid(agent)),
       text TEXT NOT NULL,
       status TEXT,
       assignment TEXT,
       PRIMARY KEY (report_seq, n)
     ) STRICT`);
+    // A store whose entries table has no `agent` column gains it, since CREATE TABLE IF NOT
+    // EXISTS leaves an existing table as it is: none of its entries was made through the admin
+    // connection.
+    if (sql.exec("SELECT 1 FROM pragma_table_info('entries') WHERE name = 'agent'")
+        .toArray().length === 0) {
+      sql.exec("ALTER TABLE entries ADD COLUMN agent TEXT CHECK (agent IS NULL OR json_valid(agent))");
+    }
     // The reporter's replies of a day are counted across all their reports.
     sql.exec("CREATE INDEX IF NOT EXISTS entries_author ON entries (author_id, at)");
     sql.exec(`CREATE TABLE IF NOT EXISTS grants (
@@ -459,6 +524,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', '[]', ?, 0, 0)`,
       id, now, user.id, user.name, text, workspaceId ?? null,
       ownsWorkspace && workspaceId !== undefined ? 1 : 0, JSON.stringify(context), now);
+    this.#notify({ kind: "reported", reportId: id, at: new Date(now) });
     if (await this.ctx.storage.getAlarm() === null) {
       await this.ctx.storage.setAlarm(now + DAY_MS);
     }
@@ -611,6 +677,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         throw uploadTookTooLong();
       }
       stored = { id: row.id, type, byteLength };
+      this.#notify({ kind: "changed", reportId, change: "image", at: new Date() });
       return stored;
     } catch (error) {
       failure = error;
@@ -704,6 +771,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     let reopens = report.status === "answered" || report.status === "waitingOnReporter";
     let entry = this.#addEntry(report.seq, user, "public", null, body,
         reopens ? "withAdmin" : undefined);
+    this.#changed(reportId, "reply", entry, reopens ? "withAdmin" : undefined);
     return entryOf(entry, "reporter");
   }
 
@@ -742,6 +810,20 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   }
 
   /**
+   * Throws `notFound` unless report `reportId` names workspace `workspaceId`, whoever filed it.
+   * What an admin's view of that workspace opened for the report is decided by
+   * (AdminWorkspaceInspectOptions.forFeedbackReport). Reads only. Called by the workspace, with
+   * its own id, never on a client's word. Refused `off` while the deployment takes no feedback
+   * reports.
+   */
+  checkReportWorkspace(reportId: string, workspaceId: string): void {
+    this.#requireOn();
+    let [report] = this.ctx.storage.sql.exec(
+      "SELECT 1 FROM reports WHERE id = ? AND workspace_id = ?", reportId, workspaceId).toArray();
+    if (report === undefined) throw notFound();
+  }
+
+  /**
    * Stores what the workspace or account that holds a grant says of it, after it stored the grant
    * or its change. Called by the workspace or the account, never on a client's word.
    *
@@ -771,7 +853,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
           expiresAt, endedAt, grant.id, owner);
       return;
     }
-    this.ctx.storage.transactionSync(() => {
+    let linked = this.ctx.storage.transactionSync(() => {
       let report = this.#linkableReport(auditOwnerId(reporterId), reportId,
           { scope: grant.scope, workspaceId: grant.workspaceId, grantId: grant.id });
       // A row under this id that another owner's grant made is not this grant's.
@@ -786,7 +868,16 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         grant.id, owner, grant.scope, grant.workspaceId ?? null, expiresAt, endedAt);
       sql.exec("UPDATE reports SET grant_id = ? WHERE seq = ?", grant.id, report.seq);
       if (report.grant_id !== null) this.#deleteUnnamedGrants([report.grant_id]);
+      return report.grant_id !== grant.id;
     });
+    // Only a grant the report did not show already is news. It is queued under the report's id, so
+    // a watcher is told of the grants of one report once while the delivery queue remembers it (a
+    // day): an owner who gives and ends grants in a loop adds no row per grant. The event itself
+    // has an id of its own, so one told after that is a new event, not a retry.
+    if (linked) {
+      this.#notify({ kind: "changed", reportId, change: "grant", at: new Date() },
+          `grant-${reportId}`);
+    }
   }
 
   // The report `reportId` when the rule of checkGrantLink() lets `reporter` (as auditOwnerId()
@@ -886,88 +977,119 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
 
   /**
    * Adds an entry `admin` wrote to a report's thread, for the reporter ("public") or for admins
-   * alone ("admins"), and returns it. It changes no status, and works on a closed report. A
-   * public one makes the report unseen by its reporter. Throws (TypeError) for a text or a
-   * visibility that is not one; refused `notFound`, and `threadFull` once the admins have written
-   * MAX_FEEDBACK_REPORT_THREAD_ENTRIES entries of that visibility.
+   * alone ("admins"), and returns it, labelled as `via` and `agent` say it was made. It changes no
+   * status, and works on a closed report. A public one makes the report unseen by its reporter.
+   * Throws (TypeError) for a text or a visibility that is not one; refused `notFound`, and
+   * `threadFull` once the admins have written MAX_FEEDBACK_REPORT_THREAD_ENTRIES entries of that
+   * visibility. The entries made through the admin connection, which a rule can approve with
+   * nobody deciding, are bounded apart and take no place of a person's.
    */
   addEntry(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
-      text: string, visibility: FeedbackReportEntry["visibility"]): FeedbackReportEntry {
+      text: string, visibility: FeedbackReportEntry["visibility"], agent?: AdminAgentOrigin)
+      : FeedbackReportEntry {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let author = namedUser(admin);
     let body = writtenText(text);
     if (visibility !== "public" && visibility !== "admins") {
       throw new TypeError("Invalid visibility.");
     }
     let { seq } = this.#reportSeq(reportId);
-    let written = this.#threadCount(seq, visibility === "public" ? "adminPublic" : "adminOnly");
+    let written = this.#threadCount(seq, visibility === "public" ? "adminPublic" : "adminOnly",
+        caller.via === "gatekeeper");
     if (written >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES) {
       throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.threadFull);
     }
-    return entryOf(this.#addEntry(seq, author, visibility, via, body), "admins");
+    let entry = this.#addEntry(seq, author, visibility, caller, body);
+    this.#changed(reportId, visibility === "public" ? "reply" : "note", entry);
+    return entryOf(entry, "admins");
   }
 
   /**
-   * Sets a report's status, entered in its thread as a line with no text that names `admin`:
-   * public, or for admins alone when the reporter reads the old status and the new one as the
-   * same. A status the report already has changes nothing. Never refused `threadFull`, so a full
-   * thread can still be closed, and it leaves the report as seen as it was. Throws (TypeError)
-   * for a status that is not one; refused `notFound`.
+   * Sets a report's status, entered in its thread as a line with no text that names `admin` and
+   * is labelled as `via` and `agent` say it was made: public, or for admins alone when the reporter
+   * reads the old status and the new one as the same. A status the report already has changes
+   * nothing. A person's call is never refused `threadFull`, so a full thread can still be closed;
+   * one made through the admin connection is, once MAX_FEEDBACK_REPORT_THREAD_ENTRIES changes of
+   * this report's status were made through it. It leaves the report as seen as it was. Throws
+   * (TypeError) for a status that is not one; refused `notFound`.
    */
   setStatus(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
-      status: FeedbackReportStatus): void {
+      status: FeedbackReportStatus, agent?: AdminAgentOrigin): void {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let author = namedUser(admin);
     if (!FEEDBACK_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
     let report = this.#reportSeq(reportId);
     if (report.status === status) return;
+    if (caller.via === "gatekeeper" &&
+        this.#threadCount(report.seq, "status", true) >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES) {
+      throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.threadFull);
+    }
     // A move the reporter reads as no move is a line for the admins alone.
     let reads = feedbackReportStatusForReporter;
     let visibility: FeedbackReportEntry["visibility"] =
         reads(report.status as FeedbackReportStatus) === reads(status) ? "admins" : "public";
-    this.#addEntry(report.seq, author, visibility, via, "", status);
+    this.#changed(reportId, "status",
+        this.#addEntry(report.seq, author, visibility, caller, "", status), status);
   }
 
   /**
    * Makes `admin` the assignee of a report, entered in its thread as a line for admins alone
-   * that names them and is labelled with `via` (see addEntry()). It changes no status. A report
-   * `admin` already holds is left as it is. Another admin's is taken only from the admin
+   * that names them and is labelled as `via` and `agent` say it was made. It changes no status. A
+   * report `admin` already holds is left as it is. Another admin's is taken only from the admin
    * `takeOverFrom` names (by the id the report shows for its assignee), compared in the step
    * that writes the new holder, so that a report is never taken from an admin the caller did not
-   * name. Refused `notFound`, and `assigned` for a report another admin holds.
+   * name. A call made through the admin connection may not set it: only a person takes a report
+   * from a person. Throws (TypeError) for a take-over through the admin connection; refused
+   * `notFound`, `assigned` for a report another admin holds, and `threadFull` for a call made
+   * through the admin connection once MAX_FEEDBACK_REPORT_THREAD_ENTRIES changes of this report's
+   * assignee were made through it.
    */
   claim(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
-      takeOverFrom?: string): void {
+      takeOverFrom?: string, agent?: AdminAgentOrigin): void {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let holder = namedUser(admin);
+    if (caller.via === "gatekeeper" && takeOverFrom !== undefined) {
+      throw new TypeError("Only a person takes a feedback report over.");
+    }
     let report = this.#reportSeq(reportId);
     if (report.assignee_id === holder.id) return;
     if (report.assignee_id !== null && report.assignee_id !== takeOverFrom) {
       throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.assigned);
     }
-    this.#assign(report, holder, via, report.assignee_id === null ? "claimed" : "takenOver");
+    this.#assign(report, holder, caller, report.assignee_id === null ? "claimed" : "takenOver");
   }
 
   /**
    * Leaves a report `admin` holds with no assignee, entered in its thread as claim() enters a
-   * claim. A report nobody holds is left as it is. Refused `notFound`, and `assigned` for a
-   * report another admin holds.
+   * claim. A report nobody holds is left as it is. Refused `notFound`, `assigned` for a report
+   * another admin holds, and `threadFull` as claim() is.
    */
-  release(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string): void {
+  release(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
+      agent?: AdminAgentOrigin): void {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let holder = namedUser(admin);
     let report = this.#reportSeq(reportId);
     if (report.assignee_id === null) return;
     if (report.assignee_id !== holder.id) {
       throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.assigned);
     }
-    this.#assign(report, holder, via, "released");
+    this.#assign(report, holder, caller, "released");
   }
 
-  // Enters a change of assignee in a report's thread.
-  #assign(report: { seq: number }, author: NamedUser, via: AdminVia,
+  // Enters a change of assignee in a report's thread, bounded for the admin connection as its
+  // changes of status are (see setStatus()).
+  #assign(report: { seq: number; id: string }, author: NamedUser, caller: ReportCaller,
       assignment: FeedbackReportAssignment): void {
-    this.#addEntry(report.seq, author, "admins", via, "", undefined, assignment);
+    if (caller.via === "gatekeeper" &&
+        this.#threadCount(report.seq, "assignment", true) >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES) {
+      throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.threadFull);
+    }
+    this.#changed(report.id, "assignment",
+        this.#addEntry(report.seq, author, "admins", caller, "", undefined, assignment));
   }
 
   /** Replaces a report's links with `links` as reportLinks() keeps them. Throws (TypeError) for
@@ -976,8 +1098,11 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     this.#requireOn();
     let kept = JSON.stringify(reportLinks(links));
     let changed = this.ctx.storage.sql.exec(
-        "UPDATE reports SET links = ? WHERE id = ? RETURNING seq", kept, reportId).toArray();
-    if (changed.length === 0) throw notFound();
+        "UPDATE reports SET links = ? WHERE id = ? AND links <> ? RETURNING seq",
+        kept, reportId, kept).toArray();
+    // No row: the report has these links already, or there is no such report.
+    if (changed.length === 0) return void this.#reportSeq(reportId);
+    this.#notify({ kind: "changed", reportId, change: "links", at: new Date() });
   }
 
   /** Sets a report's priority, or clears it with null. Enters nothing in its thread. Throws
@@ -988,8 +1113,55 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       throw new TypeError("Invalid priority.");
     }
     let changed = this.ctx.storage.sql.exec(
-        "UPDATE reports SET priority = ? WHERE id = ? RETURNING seq", priority, reportId).toArray();
-    if (changed.length === 0) throw notFound();
+        "UPDATE reports SET priority = ? WHERE id = ? AND priority IS NOT ? RETURNING seq",
+        priority, reportId, priority).toArray();
+    // No row: the report has this priority already, or there is no such report.
+    if (changed.length === 0) return void this.#reportSeq(reportId);
+    this.#notify({ kind: "changed", reportId, change: "priority", at: new Date() });
+  }
+
+  // --- Watchers ---
+
+  /** Enables watcher `key`, or replaces what it was enabled with: both of its records are stored,
+   * or neither. Called by the admin connection's controller, never on a client's word. Refused
+   * `off` while the deployment takes no feedback reports; unregisterWatcher() is not. */
+  registerWatcher(key: string, registration: ReportWatcherRegistration,
+      capabilities: ReportWatcherCapabilities): void {
+    this.#requireOn();
+    this.ctx.storage.transactionSync(() => this.#watchers.set(key, registration, capabilities));
+  }
+
+  /** Disables watcher `key`, and ends its queued deliveries. */
+  unregisterWatcher(key: string): void {
+    this.#watchers.remove(key);
+  }
+
+  // Tells the watchers of a write `entry` made: see #notify().
+  #changed(reportId: string, change: FeedbackReportChange, entry: EntryRow,
+      status?: FeedbackReportStatus): void {
+    this.#notify({ kind: "changed", reportId, change, entryId: entry.id, at: new Date(entry.at),
+        ...(status !== undefined && { status }) });
+  }
+
+  // Queues `event` for every enabled watcher, with an eventId of its own, in the delivery queue
+  // under `queueId` when the caller coalesces events under one (an event queued while one under it
+  // is remembered is dropped), in the same synchronous step as the write it tells of. The alarm,
+  // which delivers it, is brought forward only when the queue's next delivery came sooner: a
+  // dropped event adds no work, and wakes nothing. Nothing of the delivery can refuse or delay
+  // the write. With no watcher it does nothing.
+  #notify(event: DistributiveOmit<FeedbackReportEvent, "eventId">, queueId?: string): void {
+    let watchers = this.#watchers.entries();
+    if (watchers.length === 0) return;
+    let now = Date.now();
+    let eventId = crypto.randomUUID();
+    let dueBefore = this.#watchers.nextDue();
+    for (let [key] of watchers) {
+      this.#watchers.enqueue(key, queueId ?? eventId, { ...event, eventId } as FeedbackReportEvent, now);
+    }
+    let due = this.#watchers.nextDue();
+    if (due !== undefined && (dueBefore === undefined || due < dueBefore)) {
+      void this.ctx.storage.setAlarm(Math.max(due, now));
+    }
   }
 
   // --- Images ---
@@ -1114,9 +1286,14 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
    * upload in flight is left for a later run: the upload finishes or is swept within
    * PENDING_IMAGE_SECONDS, and none begins on a due report.
    *
+   * Beside the sweep it delivers the watchers' events that are due
+   * (AdminBinding.watchFeedbackReports()), never holding the sweep back: a write brings the alarm
+   * forward to deliver its event, and a delivery that has not settled within WATCHER_RUN_MS of the
+   * sweep's end is joined by the next alarm.
+   *
    * Sets the next alarm itself: an hour ahead after a failure, else a minute ahead while a
-   * report is still due, else a day ahead while anything remains. Never throws: the platform
-   * gives up on an alarm that keeps throwing.
+   * report is still due, else a day ahead while anything remains, and no later than a watcher's
+   * next delivery. Never throws: the platform gives up on an alarm that keeps throwing.
    */
   async alarm(): Promise<void> {
     let sql = this.ctx.storage.sql;
@@ -1136,6 +1313,28 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       logger.error("failed to set the feedback reports' fallback alarm", {
         event: "feedback-reports.alarm.failed", error,
       });
+    }
+    // The watchers' deliveries run beside the sweep, which never waits on a watcher's code; they
+    // are waited for below no longer than WATCHER_RUN_MS, and a run that outlasts it is joined by
+    // the next alarm's.
+    let delivered = this.#watchers.run(Date.now()).catch((error: unknown) => {
+      logger.error("failed to deliver feedback report events", {
+        event: "feedback.reports.watcher.failed", error,
+      });
+    });
+    // A sweep waits for the time the last one set (SWEEP_AT_KEY), however many of the watchers'
+    // deliveries bring the alarm forward meanwhile: those wakeups deliver and sweep nothing.
+    let sweepAt = this.ctx.storage.kv.get<number>(SWEEP_AT_KEY);
+    if (sweepAt !== undefined && sweepAt > Date.now()) {
+      await this.#settleDeliveries(delivered);
+      try {
+        await this.ctx.storage.setAlarm(Math.min(sweepAt, this.#watchers.nextDue() ?? Infinity));
+      } catch (error) {
+        logger.error("failed to set the feedback reports' next alarm", {
+          event: "feedback-reports.alarm.failed", error,
+        });
+      }
+      return;
     }
     try {
       let dueBefore = await this.#dueBefore();
@@ -1225,16 +1424,24 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         event: "feedback-reports.prune.failed", error,
       });
     }
+    await this.#settleDeliveries(delivered);
     try {
       // An empty store needs no alarm: submit() sets one with the next report.
       let kept = sql.exec(
         "SELECT 1 FROM reports UNION ALL SELECT 1 FROM images WHERE state = 'pending' LIMIT 1")
           .toArray();
-      if (kept.length > 0) {
-        await this.ctx.storage.setAlarm(
-            Date.now() + (failed ? HOUR_MS : bareDueLeft ? MINUTE_MS : bucketFailed ? HOUR_MS
-                : dueLeft || staleLeft ? MINUTE_MS : DAY_MS));
+      let delivery = this.#watchers.nextDue();
+      if (kept.length > 0 || delivery !== undefined) {
+        let pass = kept.length > 0
+            ? Date.now() + (failed ? HOUR_MS : bareDueLeft ? MINUTE_MS : bucketFailed ? HOUR_MS
+                : dueLeft || staleLeft ? MINUTE_MS : DAY_MS)
+            : Infinity;
+        // Kept for the alarms a watcher's delivery brings forward, which must not sweep sooner.
+        if (kept.length > 0) this.ctx.storage.kv.put(SWEEP_AT_KEY, pass);
+        else this.ctx.storage.kv.delete(SWEEP_AT_KEY);
+        await this.ctx.storage.setAlarm(Math.min(pass, delivery ?? Infinity));
       } else {
+        this.ctx.storage.kv.delete(SWEEP_AT_KEY);
         await this.ctx.storage.deleteAlarm();
       }
     } catch (error) {
@@ -1242,6 +1449,15 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         event: "feedback-reports.alarm.failed", error,
       });
     }
+  }
+
+  // Waits for an alarm's deliveries no longer than WATCHER_RUN_MS: a run that outlasts it is
+  // joined by the next alarm's.
+  async #settleDeliveries(delivered: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([delivered,
+        new Promise<void>(resolve => { timer = setTimeout(resolve, WATCHER_RUN_MS); })]);
+    clearTimeout(timer);
   }
 
   // Deletes the reports `seqs` number, with their entries and each grant row no report names
@@ -1305,30 +1521,34 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   #entries(reportSeq: number, reader: "reporter" | "admins"): FeedbackReportEntry[] {
     let visible = reader === "reporter" ? "AND visibility = 'public'" : "";
     return this.ctx.storage.sql.exec<EntryRow>(
-      `SELECT n, id, at, author_id, author_name, visibility, via, text, status, assignment
+      `SELECT n, id, at, author_id, author_name, visibility, via, agent, text, status, assignment
        FROM entries WHERE report_seq = ? ${visible} ORDER BY n`, reportSeq).toArray()
         .map(row => entryOf(row, reader));
   }
 
-  // How many entries of one of the three bounded kinds a report's thread holds.
-  #threadCount(reportSeq: number, kind: keyof typeof THREAD_KINDS): number {
+  // How many entries of one bounded kind a report's thread holds: those made through the admin
+  // connection with `agent`, and people's otherwise.
+  #threadCount(reportSeq: number, kind: keyof typeof THREAD_KINDS, agent = false): number {
     return this.ctx.storage.sql.exec<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM entries WHERE report_seq = ? AND ${THREAD_KINDS[kind]}`,
+      `SELECT COUNT(*) AS count FROM entries WHERE report_seq = ? AND ${THREAD_KINDS[kind]}
+         AND via IS ${agent ? "" : "NOT "}'gatekeeper'`,
       reportSeq).one().count;
   }
 
   // Adds an entry to a report's thread, in one step with what it changes of the report: when its
   // thread last grew; its status, when the entry sets one; its assignee, when the entry changes
   // it; and, for a public entry an admin wrote (a `via` and a text), `last_admin_public`, which
-  // makes the report unseen. A bare change of status has no text, so it does not. Returns the
-  // entry's row.
+  // makes the report unseen. A bare change of status has no text, so it does not. `caller` is
+  // how an admin's write came, or null for the reporter's own entry. Returns the entry's row.
   #addEntry(reportSeq: number, author: NamedUser, visibility: FeedbackReportEntry["visibility"],
-      via: AdminVia | null, text: string, status?: FeedbackReportStatus,
+      caller: ReportCaller | null, text: string, status?: FeedbackReportStatus,
       assignment?: FeedbackReportAssignment): EntryRow {
     let sql = this.ctx.storage.sql;
+    let via = caller?.via ?? null;
     let row: EntryRow = {
       n: 0, id: crypto.randomUUID(), at: Date.now(), author_id: author.id,
-      author_name: author.name, visibility, via, text, status: status ?? null,
+      author_name: author.name, visibility, via,
+      agent: caller?.agent ? JSON.stringify(caller.agent) : null, text, status: status ?? null,
       assignment: assignment ?? null,
     };
     this.ctx.storage.transactionSync(() => {
@@ -1337,10 +1557,10 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         reportSeq).one().n;
       sql.exec(
         `INSERT INTO entries (report_seq, n, id, at, author_id, author_name, visibility, via,
-           text, status, assignment)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           agent, text, status, assignment)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         reportSeq, row.n, row.id, row.at, row.author_id, row.author_name, row.visibility,
-        row.via, row.text, row.status, row.assignment);
+        row.via, row.agent, row.text, row.status, row.assignment);
       let answers = via !== null && visibility === "public" && text !== "";
       sql.exec(
         `UPDATE reports SET updated_at = ?, status = COALESCE(?, status),
@@ -1350,7 +1570,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       if (assignment !== undefined) {
         // The entry is the change of assignee: its author holds the report from now, or nobody.
         let held = assignment === "released" ? null : JSON.stringify({
-          name: author.name, at: row.at, via,
+          name: author.name, at: row.at, via, ...caller?.agent && { agent: caller.agent },
         });
         sql.exec("UPDATE reports SET assignee_id = ?, assignee = ? WHERE seq = ?",
             held === null ? null : author.id, held, reportSeq);

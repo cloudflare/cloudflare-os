@@ -122,7 +122,7 @@ it.each([
 
 it('turns the admin connection on and off from its row, which has no resource types to hide', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  const row = { vendorId: 'deployment-admin', displayName: 'Deployment admin (read-only Admin API)',
+  const row = { vendorId: 'deployment-admin', displayName: 'Deployment admin (Admin API)',
     enabled: false, autoProvisions: false, resources: [] } satisfies AdminResourceVendor
   const settings: AdminSettingsView = {
     signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',

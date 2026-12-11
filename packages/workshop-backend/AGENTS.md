@@ -106,8 +106,10 @@ them:
   `AdminUserView` call re-check `isDeploymentAdmin()` and the view's expiry, and record each call
   before anything it read leaves the server (`src/admin-view.ts`).
 - The admin connection (`src/admin-gatekeeper.ts`) wraps each read of `AdminBinding` and the two
-  views by hand, so a method added to them needs its wrapper and observation there. It is turned
-  off under `ADMIN_CONNECTION_ID` in `disabledGatekeepers` (`adminConnectionEnabled()`).
+  views by hand, so a method added to them needs its wrapper and observation there; its write and
+  feedback report writes are actions (`src/admin-gatekeeper-actions.ts`), and its watcher of
+  feedback reports is the store's hook, delivered by `AdminReportHookController`. It is turned off
+  under `ADMIN_CONNECTION_ID` in `disabledGatekeepers` (`adminConnectionEnabled()`).
 - Every `AdminApi` setter, except those that write to a feedback report, is recorded in the
   deployment-wide audit log before it takes effect: each
   `AdminSettings` mutator takes a trailing `AdminSettingActor` and writes through

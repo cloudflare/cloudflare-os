@@ -319,6 +319,15 @@ content reads are refused (`contentNotRequested`) and every other method answers
 - **A value that is neither is rejected** with a `TypeError` before the open runs, by
   `AdminApiImpl`'s RPC validation.
 
+**A view can be opened for a feedback report** (`AdminWorkspaceInspectOptions.forFeedbackReport`):
+it then reads content only under a grant given from the workspace's side, the workspace's or its
+owner's account-wide one, never under one the admins approved, and its description lists none of
+theirs. It opens for any report about the workspace, whoever filed it: the report need not carry
+the grant, and a read does not show that its reporter chose to share content with it. The
+workspace asks the report store first whether the report is about it
+(`FeedbackReportsDurableObject.checkReportWorkspace()`), and refuses any other id as `notFound`,
+before the open is recorded: a refused open read only the report store.
+
 What a view was opened for is fixed for its life and is on every record it makes (`requested`).
 An investigation therefore starts on a metadata view and moves to content deliberately, in a
 second `inspectWorkspace()` call with a reason of its own, and the log shows when it did.
@@ -826,7 +835,7 @@ Audit tab, never by the workspace's members.
 - **refuses a workspace never initialised or since deleted** (`workspaceNotFound`) before anything
   else, writing nothing, as `openForAdmin()` does;
 - rejects with a `TypeError` a reason that is blank or longer than
-  `MAX_ADMIN_ACCESS_REASON_LENGTH` (500) characters, a `via` that is not `"api"` or `"cli"`, and
+  `MAX_ADMIN_ACCESS_REASON_LENGTH` (500) characters, a `via` that is not an `AdminVia`, and
   arguments that are not the action's (`adminWriteArgs()`: each action takes only its own,
   `AdminWriteArgs` lists them, and only what the action takes is kept);
 - **re-checks the admin and the switch** through the workspace's own environment (`impl.env`): the
@@ -876,23 +885,66 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 
 ## Through an agent
 
-A workspace owner who is a deployment admin can give its agents and gadgets this API's reads,
-through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
-connection "Deployment admin"). They add it from the connection picker or the composer, and an
-agent spawner may bind it, so the agents it spawns hold it as any other connection in their env.
-`Overseer.newAdminGatekeeper()` is the one place it is added, and refuses anyone but such an owner:
-a collaborator cannot add it, an admin or not, since it reads as the owner.
+A workspace owner who is a deployment admin can give its agents and gadgets this API's reads, a
+write that waits for a person, writes to feedback reports and a watcher of them, through the admin
+connection, a gatekeeper built into the Workshop
+(`admin-gatekeeper.ts`, connection "Deployment admin"). They add it from the connection picker or
+the composer, and an agent spawner may bind it, so the agents it spawns hold it as any other
+connection in their env. `Overseer.newAdminGatekeeper()` is the one place it is added, and refuses
+anyone but such an owner: a collaborator cannot add it, an admin or not, since it reads as the
+owner.
 
-**What it serves.** A session is an `AdminBinding` (in `api.ts`, a `Pick` of `AdminApi`): the
-seven reads `getSettings()`, `listUsers()`, `listWorkspaces()`, `inspectWorkspace()`,
-`inspectUser()`, `listAdminAudit()` and `getAdminAuditStats()`, and every method of the two views
-the inspections open. The agent's declarations are generated from that type
-(`packages/api-schema`). Each method is wrapped by hand: it requires the owner to be a deployment
-admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
-`via: "gatekeeper"`, records an observation with its own title and description, its arguments as
-fields, and asks again before it answers. No setter or write is wrapped, so none is reachable.
-The view's [content reads](#the-five-content-reads) are among them, and answer only under a live
-grant, as for any admin.
+**What it serves.** A session is an `AdminBinding` (in `api.ts`, an interface extending a `Pick` of
+`AdminApi`): the thirteen reads `getSettings()`, `listUsers()`, `listWorkspaces()`,
+`inspectWorkspace()`, `inspectUser()`, `listAdminAudit()`, `getAdminAuditStats()`,
+`listContentAccessRequests()`, `getContentAccessRequest()`, `whoami()`, `listFeedbackReports()`,
+`getFeedbackReport()` and `readFeedbackReportImage()`, every method of the two views the inspections
+open, the five queued calls below and `watchFeedbackReports()`. The agent's declarations are
+generated from that type (`packages/api-schema`). Each read is wrapped by hand: it requires the
+owner to be a deployment admin now, makes the call on an `AdminApiImpl` acting as the owner and
+labelled `via: "gatekeeper"`, records an observation with its own title and description, its
+arguments as fields, and asks again before it answers. No setter, no other write, no content
+request and no decision on one is wrapped, so none is reachable. The view's
+[content reads](#the-five-content-reads) are among them, and answer only under a live grant, as
+for any admin.
+
+**What it queues.** `writeWorkspace()` takes `AdminApi`'s parameters and resolves to nothing: it
+queues an action on the connection's facet (`admin-gatekeeper-actions.ts`, the kit's
+`defineActions` over an `ActionJournal` in the facet's storage) and reads nothing, so it marks
+nothing restricted. Before anything is queued the session checks the workspace id's form and the
+arguments as the Admin API would (`adminWriteArgs()`, `validateAdminAccessReason()`), refuses a
+write to the connection's own workspace, and requires the owner to be an admin and the connection
+on. The write may not be approved by a rule (`autoApprovable: false`: write-gatekeeper rule 4);
+it awaits its decision, so the agent's turn pauses on its card, and is claimed before it applies,
+so it never runs twice. Applying opens an `AdminApiImpl` as the owner, through the connection
+(`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owner is still an admin and the
+connection still on, else the action stays pending, and makes the one call. A refusal the Admin
+API makes before it writes anything (`TERMINAL_REFUSALS`) fails the action for good; a demoted
+owner leaves it pending; anything else is an outcome nobody knows, never run again. The facet
+applies through `applyActions()` (the kit's `applyList`), which reports a failure for good and an
+unknown outcome as not retryable, so that the approver can only reject them.
+**Feedback reports.** `addFeedbackReportEntry()`, `setFeedbackReportStatus()`,
+`claimFeedbackReport()` and `releaseFeedbackReport()` are queued the same way, checked first as the
+Admin API checks them, as four kinds: a reply to the reporter (`feedback-report-reply`) is never
+approved by a rule, since it reaches someone who is no admin; a note and a claim or release, which
+stay among the admins, may be, and so may a status, though the reporter reads a change of the status
+they see and a closed report takes no reply or image from them. A chat in Auto mode applies those
+three at once, with no rule, in a workspace that holds no restricted data. While the deployment
+takes no feedback reports each is refused `FEEDBACK_REPORTS_OFF` before anything is queued. The
+claim takes no report over. What they write carries `via: "gatekeeper"` and the agent's workspace
+(`agent`, for admins alone) and is bounded apart from what people write (see
+[feedback reports](feedback-reports.md#through-the-admin-connection)).
+
+**Watching.** `watchFeedbackReports(watcher)` binds a persistent stub as a hook, disabled until a
+person enables it, with an `AdminReportHookController` of its own. The feedback report store then
+queues an event for it (ids and labels only) with each report filed and each write to one, and
+delivers it from its alarm through the controller, which calls nothing while the owner is no
+admin, the connection is off or feedback reports are, and otherwise once the firing has observed the event as
+restricted data. An event whose report retention has deleted since is finished undelivered. The Workshop fires the connection's hooks under `ADMIN_CONNECTION_ID`
+(`connectionOrAdminVendorId()`), so turning the connection off stops them.
+
+The write's record carries `via: "gatekeeper"`, the agent's workspace (`agent`) and the agent's
+reason, which the person who approved the card read.
 
 **Who sees what it read.** Its reads set the restricted-data latch and report one subresource,
 `global`, so the workspace's actions wait for a person and its web fetches are restricted. A
@@ -1475,6 +1527,11 @@ Unit suites, in `packages/workshop-backend/__tests__/`:
   and letting go of a view it opened, a demotion stopping the session and its views, malformed
   arguments and unwrapped methods refused; and its facet, made by a real Overseer, verifying
   observers by the Workshop's verifiers and reading the real Admin API as its owner.
+- `admin-gatekeeper-actions.test.ts`: the connection's actions over a journal and a recording
+  Admin API, their cards and which a rule may approve, the claim before the one call, which refusals
+  fail an action for good and which leave it pending; and through its facet, the checks made
+  before anything is queued, its own workspace refused, and an approved action made as the owner
+  through the connection, or left pending while the owner is no admin or the connection is off.
 - `admin-view.test.ts`: `adminViewCall()`, the call discipline both views share: the order of its
   checks, its read of the setting, the read and the record before the answer; each call recorded
   with no retention, its read handed the level in force; a call refused and recorded while the
@@ -1650,8 +1707,9 @@ Integration suites, in `packages/integration-tests/__tests__/`:
   nothing changing when the record cannot be written; every action as its operation,
   and anything else refused; a workspace that is gone; and every write refused once a redeploy
   leaves `ADMIN_WORKSPACE_WRITES` unset.
-- `admin-gatekeeper.test.ts`: the admin connection end to end, as [Through an
-  agent](#through-an-agent) describes it ([integration-testing.md](integration-testing.md#the-admin-connection)).
+- `admin-gatekeeper.test.ts` and `admin-gatekeeper-actions.test.ts`: the admin connection end to
+  end, its reads and its write, as [Through an agent](#through-an-agent) describes it
+  ([integration-testing.md](integration-testing.md#the-admin-connection)).
 
 The integration suite reaches Durable Object storage directly (see
 [integration-testing.md](integration-testing.md#reaching-a-durable-objects-storage-from-a-test)): it

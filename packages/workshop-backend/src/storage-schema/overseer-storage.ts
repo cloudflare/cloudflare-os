@@ -20,7 +20,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createTypedStorage, collection, singleton, keyString } from "@gadgets/typed-storage";
 import {
-  actionChangeTime, isAgentRun,
+  ADMIN_CONNECTION_ID, actionChangeTime, isAgentRun,
   type ActionState, type AdminAccessGrant, type AgentSpawnerConfig, type AiChatAuthorInfo,
   type AiChatMessage,
   type AlwaysAvailableResource,
@@ -118,6 +118,16 @@ export type GatekeeperRecord = {
 export function connectionVendorId(record: GatekeeperRecord | undefined): string | undefined {
   let spec = record?.creationSpec;
   return spec && "vendorId" in spec ? spec.vendorId : undefined;
+}
+
+/**
+ * The vendor a connection is known by where it needs one (an observer's need, a hook's firing):
+ * its vendor's id, or ADMIN_CONNECTION_ID for the built-in admin connection, which has no vendor
+ * of its own. Undefined for a connection that has neither (aiModel, agentSpawner).
+ */
+export function connectionOrAdminVendorId(record: GatekeeperRecord | undefined)
+    : string | undefined {
+  return record?.creationSpec.type === "admin" ? ADMIN_CONNECTION_ID : connectionVendorId(record);
 }
 
 /**

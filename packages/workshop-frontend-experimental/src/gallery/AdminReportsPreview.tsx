@@ -35,6 +35,7 @@ const REPORTS: Opened[] = [
       { id: 'e-3', at: at(18), author: { id: 'rita@example.test', name: 'Rita Reporter' }, visibility: 'public', text: 'The one called “Q3 numbers”.' },
       { id: 'e-4', at: at(3), author: GRACE, visibility: 'admins', via: 'cli', text: 'The sheet’s range moved; the gadget reads A1:F20 still.' },
       { id: 'e-5', at: at(2), author: GRACE, visibility: 'admins', via: 'api', text: '', status: 'fixInProgress' },
+      { id: 'e-6', at: at(1), author: GRACE, visibility: 'admins', via: 'gatekeeper', agent: { workspaceId: 'a'.repeat(64) }, text: 'The range check fails on merged cells; a fix is drafted.' },
     ],
   },
   {

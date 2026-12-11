@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { accessHelp, changeName, excerptLabel, layOut, mayOverflow, openedForName } from './auditText'
+import type { AdminAuditRecord } from '@gadgets/workshop-shared/api'
+import { accessHelp, agentOf, changeName, excerptLabel, layOut, mayOverflow, openedForName } from './auditText'
 
 describe('changeName', () => {
   it('is the setting, with the entry changed where it has one', () => {
@@ -70,5 +71,20 @@ describe('openedForName', () => {
     expect(openedForName('content')).toBe('Content')
     expect(openedForName('metadata')).toBeUndefined()
     expect(openedForName(undefined)).toBeUndefined()
+  })
+})
+
+describe('agentOf', () => {
+  const base = { at: new Date(0), admin: 'ada', sessionId: 's', via: 'gatekeeper', workspaceId: 'ws-target', workspaceOwner: 'linus', workspaceTitle: 'Target', reason: 'Looping' } as const
+  const agent = { workspaceId: 'ws-triage' }
+
+  it('is the workspace a write an agent asked for came from', () => {
+    expect(agentOf({ ...base, kind: 'write', method: 'stopAgent', args: {}, agent })).toEqual(agent)
+  })
+
+  it('is none for one an admin made, and for a read, which never names an agent', () => {
+    expect(agentOf({ ...base, via: 'api', kind: 'write', method: 'stopAgent', args: {} })).toBeUndefined()
+    const read = { ...base, kind: 'workspace', method: 'describe', args: {}, access: 'metadata', agent } as unknown as AdminAuditRecord
+    expect(agentOf(read)).toBeUndefined()
   })
 })

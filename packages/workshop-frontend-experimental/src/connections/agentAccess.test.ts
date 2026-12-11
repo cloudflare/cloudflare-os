@@ -34,7 +34,7 @@ describe('agentAccessChoices', () => {
     expect(choices.map(({ id, given }) => [id, given ?? false])).toEqual([[7, true], [3, true], [5, true], [6, true], [9, false], [10, false], [11, false]])
     expect(choices.slice(4)).toEqual([
       { id: 9, title: 'cloudflare/docs', detail: 'GitHub', service: GITHUB, name: 'GITHUB' },
-      { id: 10, title: 'Deployment admin', detail: 'This deployment’s admin settings, read-only', kind: 'admin', name: 'ADMIN' },
+      { id: 10, title: 'Deployment admin', detail: 'This deployment’s admin settings, and writes it can ask for', kind: 'admin', name: 'ADMIN' },
       { id: 11, title: 'Inbox', detail: 'Agent · thinks with Claude Sonnet', kind: 'agent', name: 'AGENT' },
     ])
   })

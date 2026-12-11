@@ -48,7 +48,7 @@ const ACCESS: AgentAccessChoice[] = [
   { id: 3, title: 'cloudflare/gadgets', detail: 'GitHub', service: GITHUB, name: 'GITHUB', given: true },
   { id: 5, title: 'Claude Haiku', detail: 'AI model', kind: 'model', name: 'LLM', given: true },
   { id: 9, title: 'Team calendar', detail: 'Google', service: { name: 'Google' }, name: 'GOOGLE' },
-  { id: 10, title: 'Deployment admin', detail: 'This deployment’s admin settings, read-only', kind: 'admin', name: 'ADMIN' },
+  { id: 10, title: 'Deployment admin', detail: 'This deployment’s admin settings, and writes it can ask for', kind: 'admin', name: 'ADMIN' },
   { id: 11, title: 'Inbox', detail: 'Agent · thinks with Claude Sonnet', kind: 'agent', name: 'AGENT' },
 ]
 
@@ -275,6 +275,7 @@ export const AddConnectionPreview = () => {
             open={choosing}
             onOpenChange={close}
             onBack={() => setChosen(undefined)}
+            feedbackReports
             onAdd={async () => {
               await later(true)
               setSaid('Added the deployment admin connection to “Tip jar”.')

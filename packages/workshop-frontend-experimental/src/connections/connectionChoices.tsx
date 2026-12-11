@@ -49,7 +49,7 @@ export const ADMIN_CHOICE: ConnectionChoice = {
   key: ADMIN_KEY,
   service: ADMIN_SERVICE,
   title: 'Deployment admin',
-  description: 'Admin settings, read-only',
+  description: 'Admin settings, and writes it can ask for',
   connected: true,
 }
 

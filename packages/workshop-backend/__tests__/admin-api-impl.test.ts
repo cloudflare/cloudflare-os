@@ -82,7 +82,8 @@ function deployment(options: {
   const deploymentEnv =
       { ADMINS: [ADMIN], FEEDBACK_REPORTS: "on", ...options.vars } as unknown as Cloudflare.Env;
   const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
-    const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId, via);
+    const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId,
+        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE } : { via });
     calls.length = 0;
     return api;
   };
@@ -102,10 +103,30 @@ async function rejection(call: Promise<unknown>): Promise<unknown> {
 
 const workspaceId = () => env.TEST_OVERSEER.newUniqueId().toString();
 
+/** The workspace whose admin connection a "gatekeeper" capability's calls come through. */
+const AGENT_WORKSPACE = "agent-workspace";
+
 /** `calls` as "target.method", in order. */
 const named = (calls: Call[]) => calls.map(call => `${call.target}.${call.method}`);
 
 describe("AdminApiImpl.inspectWorkspace", () => {
+  it("refuses a view for a feedback report while FEEDBACK_REPORTS is off, before touching anything",
+      async () => {
+    const { mint, calls } = deployment({ vars: { FEEDBACK_REPORTS: "off" } });
+    const refusal = await rejection(
+        mint().inspectWorkspace(workspaceId(), REASON, { forFeedbackReport: "r-1" }));
+    expect(getFeedbackReportErrorCode(refusal)).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+    expect(calls).toEqual([]);
+  });
+
+  it("passes a view's report on to the workspace, which decides what it may read", async () => {
+    const view = { describe: async () => "the minted view" };
+    const { mint, callsTo } = deployment({ handlers: { overseer: { openForAdmin: () => view } } });
+    await mint(ADMIN, "api").inspectWorkspace(workspaceId(), REASON, { forFeedbackReport: "r-1" });
+    const [opened] = callsTo("overseer", "openForAdmin");
+    expect((opened!.args[3] as AdminWorkspaceViewTerms).forFeedbackReport).toBe("r-1");
+  });
+
   it("rejects a bad reason or lifetime before touching anything", async () => {
     const { mint, calls } = deployment();
     const api = mint();
@@ -745,6 +766,15 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(later.sessionId).not.toBe(first.sessionId);
   });
 
+  it("names the agent of a write made through the admin connection", async () => {
+    const { mint, callsTo } = deployment({ vars: ON });
+    await mint(ADMIN, "gatekeeper").writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
+      action: "restartWorkspace", args: {}, reason: REASON, admin: ADMIN,
+      sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+    }]);
+  });
+
   it.each<[string, () => unknown, boolean]>([
     ["drops a workspace found missing from the directory",
       () => createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound), true],
@@ -1207,6 +1237,26 @@ describe("AdminApiImpl feedback reports", () => {
       [byId, "api", "report", undefined], [byId, "api", "report", undefined],
     ]);
     expect(callsTo("report", "release")[0].args).toStrictEqual([byId, "api", "report"]);
+  });
+
+  it("labels a write made through the admin connection with the workspace that holds it",
+      async () => {
+    const { mint, callsTo } = reportDeployment(() => null);
+    const api = mint(ADMIN, "gatekeeper");
+    await api.addFeedbackReportEntry("report", "A note", "admins");
+    await api.setFeedbackReportStatus("report", "investigating");
+    await api.claimFeedbackReport("report");
+    await api.releaseFeedbackReport("report");
+    const byId = { type: "user", id: ADMIN, name: "Deployment admin" };
+    // `via` where a person's goes, and the workspace last, where a person's call has nothing.
+    expect(callsTo("report", "addEntry")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", "A note", "admins", { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "setStatus")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", "investigating", { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "claim")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", undefined, { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "release")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", { workspaceId: AGENT_WORKSPACE }]);
   });
 
   it("lists with the default page size, the query passed field by field",
