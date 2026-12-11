@@ -6987,7 +6987,7 @@ async function connect(settleMs = 0) {
       else if (isDirty()) {
         if (wasShown) showSync("saving", "Saving…");
         scheduleSave(20);
-      } else if (wasShown || syncShown === "saving" || forceSavedFlash) {
+      } else if (wasShown || syncShown === "saving" || syncShown === "saved" || forceSavedFlash) {
         saveRejected = false;
         forceSavedFlash = false;
         flashSaved();

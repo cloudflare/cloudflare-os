@@ -2451,6 +2451,27 @@ describe("a reconnect to a diverged history", () => {
       expect(syncStatus().classList.contains("show")).toBe(true);
       expect(syncStatus().classList.contains("saved")).toBe(true);
       expect(syncStatus().textContent).toBe("Saved");
+      // 3. A clean resync while "Saved" is visible (wasShown=false, syncShown="saved") must
+      // neither fire "Saving…" nor cancel the hide timer and freeze "Saved" indefinitely.
+      applyOperation.mockImplementationOnce(async (op) => {
+        seq = op.seq!;
+        return { status: "applied", revision: 572, conflicts: [], resync: true };
+      });
+      subscribe.mockImplementationOnce(async (callbacks) => {
+        subscriber = callbacks;
+        const blocks = ids().map((id) => id === "cs1"
+          ? { id, html: '<p data-block-id="cs1">v4</p>', version: 4 }
+          : { id, html: block(id).outerHTML, version: 50 });
+        return {
+          revision: 572, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false },
+          blocks, lastSave: { seq, versions: [["cs1", 4]] },
+        };
+      });
+      block("cs1").textContent = "v4";
+      editor().dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(syncStatus().classList.contains("show")).toBe(true);
+      expect(syncStatus().textContent).toBe("Saved");
       await vi.advanceTimersByTimeAsync(1400);
       expect(syncStatus().classList.contains("show")).toBe(false);
     } finally {
