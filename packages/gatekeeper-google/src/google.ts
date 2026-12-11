@@ -2900,7 +2900,7 @@ export class GoogleDriveGatekeeperImpl
       return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
     }
     let fileIds = new Set<string>();
-    let incomplete = this.#observerTracker().hasLegacyConstraints();
+    let incomplete = false;
 
     let scope = this.#scope;
     if (scope.kind === "file") {

@@ -260,13 +260,6 @@ export class ObserverTracker<T, V> {
     return false;
   }
 
-  /** Whether legacy admission state (withholding fence or pre-migration tracked sets) exists. */
-  hasLegacyConstraints(): boolean {
-    if (this.#observationWithheld()) return true;
-    for (let _ of this.#kv.list({ prefix: this.#options.setPrefix })) return true;
-    return false;
-  }
-
   /**
    * Admits `id` as an observer, or throws naming the first set they cannot reach. Bulk verification
    * stages the candidate, then re-lists until every set has been checked before promotion.
