@@ -575,6 +575,29 @@ describe("Google Calendar verifyObserverAccess", () => {
     await listed;
   });
 
+  it("keeps the answers a listing relies on when it fills the account's memory of events", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    const day = 86_400_000;
+    const at = (ms: number) => new Date(Date.UTC(2026, 10, 3) + ms);
+    const event = (id: string, ms: number) =>
+      ({id, summary: id, start: {dateTime: at(ms).toISOString()}, end: {dateTime: at(ms + 1_000).toISOString()}});
+    // Four days of 2,500 events fill the 10,000 answers an account keeps.
+    calendar.backend.events =
+      Array.from({length: 4 * 2500}, (_, i) => event(`e${i}`, Math.floor(i / 2500) * day + (i % 2500) * 30_000));
+    using session = await calendar.session();
+    for (let d = 0; d < 4; d++) await session.listEvents({timeMin: at(d * day), timeMax: at((d + 1) * day)});
+    // Then a listing of the oldest day's first 1,250 events and 1,250 new ones among them.
+    calendar.backend.events.push(...Array.from({length: 1250}, (_, i) => event(`n${i}`, i * 30_000 + 15_000)));
+
+    await session.listEvents({timeMin: at(0), timeMax: at(1250 * 30_000)});
+    const listing = (await calendar.observations()).at(-1)!;
+
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
   it("keeps a fresh denial over a listing that showed the event shared, as the listing may predate it", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";

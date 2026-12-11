@@ -1172,11 +1172,16 @@ export class UserAccount extends DurableObject<Env> {
     let now = Date.now();
     for (let subresource of subresources) {
       let known = answers.get(subresource);
+      let answer = {shared, at};
       if (fromListing && (known && now - known.at < subresourceAccessTtl(known.shared) ||
-          this.#eventLookups.pending(`${credentialsId} ${subresource}`))) continue;
+          this.#eventLookups.pending(`${credentialsId} ${subresource}`))) {
+        if (!known) continue;
+        // Kept over the listing's, but moved like it, since verifying the listing will want it.
+        answer = known;
+      }
       // Moved to the end, as a Map keeps insertion order, so the oldest go first.
       answers.delete(subresource);
-      answers.set(subresource, {shared, at});
+      answers.set(subresource, answer);
     }
     for (let subresource of answers.keys()) {
       if (answers.size <= MAX_EVENT_ANSWERS) break;
