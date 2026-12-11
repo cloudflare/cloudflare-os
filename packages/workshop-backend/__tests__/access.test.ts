@@ -70,7 +70,7 @@ describe("verifyCfAccessJwt audience", () => {
   // A fresh issuer, so the JWK set cached by the tests above is not reused.
   const issuer = "https://migrating-team.cloudflareaccess.com";
   const env = { CF_ACCESS_AUD: "new-audience", CF_ACCESS_ISS: issuer };
-  const withPrevious = { ...env, CF_ACCESS_AUD_PREVIOUS: "old-audience" };
+  const withList = { ...env, CF_ACCESS_AUD: "new-audience, old-audience" };
   let mint: (aud: string) => Promise<Request>;
 
   beforeAll(async () => {
@@ -98,21 +98,18 @@ describe("verifyCfAccessJwt audience", () => {
   it("accepts a token for CF_ACCESS_AUD", async () => {
     await expect(verifyCfAccessJwt(await mint("new-audience"), env))
       .resolves.toMatchObject({ sub: "user-1" });
-    await expect(verifyCfAccessJwt(await mint("new-audience"), withPrevious))
+    await expect(verifyCfAccessJwt(await mint("new-audience"), withList))
       .resolves.toMatchObject({ sub: "user-1" });
   });
 
-  it("accepts a token for CF_ACCESS_AUD_PREVIOUS only while it is set", async () => {
-    const previous = await mint("old-audience");
-    await expect(verifyCfAccessJwt(previous.clone(), env)).resolves.toBeNull();
-    await expect(verifyCfAccessJwt(previous.clone(), withPrevious))
-      .resolves.toMatchObject({ sub: "user-1" });
-    const { CF_ACCESS_AUD: _, ...previousAlone } = withPrevious;
-    await expect(verifyCfAccessJwt(previous, previousAlone)).resolves.toBeNull();
+  it("accepts a token for any audience in a comma-separated CF_ACCESS_AUD", async () => {
+    const old = await mint("old-audience");
+    await expect(verifyCfAccessJwt(old.clone(), env)).resolves.toBeNull();
+    await expect(verifyCfAccessJwt(old, withList)).resolves.toMatchObject({ sub: "user-1" });
   });
 
-  it("rejects an unrelated audience even while CF_ACCESS_AUD_PREVIOUS is set", async () => {
-    await expect(verifyCfAccessJwt(await mint("other-audience"), withPrevious))
+  it("rejects an audience the list does not name", async () => {
+    await expect(verifyCfAccessJwt(await mint("other-audience"), withList))
       .resolves.toBeNull();
   });
 });

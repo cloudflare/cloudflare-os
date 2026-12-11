@@ -109,9 +109,7 @@ declare global {
 
       // Cloudflare Access configuration. When CF_ACCESS_AUD is set, the deployment authenticates via
       // Cloudflare Access (SSO). (Also referenced via a local Env extension in server.ts.)
-      CF_ACCESS_AUD?: string;   // audience
-      // Also accepted while migrating to a new Access application; remove once cut over.
-      CF_ACCESS_AUD_PREVIOUS?: string;
+      CF_ACCESS_AUD?: string;   // audience; a comma-separated list accepts tokens for any of them
       CF_ACCESS_ISS?: string;   // team URL, e.g. https://<team>.cloudflareaccess.com
 
       // Comma-separated allowlist of gatekeeper vendor ids permitted to drive sign-in (e.g.

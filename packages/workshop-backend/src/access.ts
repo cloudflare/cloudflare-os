@@ -2,9 +2,8 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 
 /** Cloudflare Access settings required to verify an assertion. */
 export type CfAccessEnv = Readonly<{
+  /** The Access application's audience; a comma-separated list accepts tokens for any of them. */
   CF_ACCESS_AUD?: string;
-  /** Also accepted while migrating to a new Access application; remove once cut over. */
-  CF_ACCESS_AUD_PREVIOUS?: string;
   CF_ACCESS_ISS?: string;
 }>;
 
@@ -23,9 +22,7 @@ async function verifyToken(token: string, env: CfAccessEnv): Promise<JWTPayload>
   }
   return (await jwtVerify(token, jwks, {
     issuer: env.CF_ACCESS_ISS,
-    audience: env.CF_ACCESS_AUD_PREVIOUS
-      ? [env.CF_ACCESS_AUD, env.CF_ACCESS_AUD_PREVIOUS]
-      : env.CF_ACCESS_AUD,
+    audience: env.CF_ACCESS_AUD.split(",").map((aud) => aud.trim()).filter(Boolean),
   })).payload;
 }
 
