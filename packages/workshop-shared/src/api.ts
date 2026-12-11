@@ -4025,8 +4025,6 @@ export interface AdminApi {
  *   leave no record there. The `reason` an inspection is given stays in this workspace's activity:
  *   the audit log records the view as opened through this workspace's admin connection instead,
  *   and keeps no call's arguments.
- * - The first read marks this workspace as holding restricted data. From then on nothing in it is
- *   applied without a person, and web fetches reach only the hosts the deployment trusts.
  * - A view stops answering when its lifetimeSeconds runs out, and when the code that opened it
  *   ends. Open a view where you use it.
  * - Every call is refused once the workspace's owner is no longer a deployment admin.
@@ -4065,12 +4063,11 @@ export interface AdminBinding extends Pick<AdminApi,
    * when this is called: the entry waits in this workspace as an action, and is written as the
    * workspace's owner once a person approves it. A reply reaches someone outside the deployment's
    * admins and is never approved automatically. A note can be, by a rule, and is applied at once
-   * when asked from a chat in Auto mode, with no rule, but either only while this workspace holds
-   * no restricted data: once anything was read or received through this connection (a report, a
-   * watcher's event), nothing here is approved without a person. The entry then says it came
-   * through the admin connection (FeedbackReportEntry.via "gatekeeper"), which its reporter reads
-   * too, and names this workspace (`agent`) to admins. Resolves once the action is queued, before
-   * it is decided; to follow it, read getFeedbackReport().
+   * when asked from a chat in Auto mode, with no rule, but neither while this workspace is
+   * marked as holding restricted data. The entry then says it came through the admin
+   * connection (FeedbackReportEntry.via "gatekeeper"), which its reporter reads too, and names
+   * this workspace (`agent`) to admins. Resolves once the action is queued, before it is decided;
+   * to follow it, read getFeedbackReport().
    *
    * The text must be non-blank and at most 2,000 characters (MAX_FEEDBACK_REPORT_TEXT_LENGTH) once
    * trimmed: shorten a longer draft before asking. Throws TypeError, asking nothing, for a text
@@ -4118,15 +4115,15 @@ export interface AdminBinding extends Pick<AdminApi,
    * catches up through listFeedbackReports() or getFeedbackReport(). Nothing is watched when this
    * is called: the hook waits in this workspace until a person enables it. An event carries ids and
    * labels only, never a report's text, its images or who wrote; read the report through this
-   * binding to learn more. Each delivery is recorded in this workspace's activity and marks it as
-   * holding restricted data, as a read does, and none is made while the workspace's owner is no
-   * deployment admin or the connection is turned off. Events arrive in no set order, and one can
-   * arrive twice: compare FeedbackReportEvent.eventId. They include the writes this workspace's own
-   * agents and gadgets made, so code that writes to a report on each event must not answer its own
-   * change. Refused `off` (FEEDBACK_REPORT_ERROR_CODES) while the deployment does not take feedback
-   * reports, as the binding's other report methods are (but whoami(), which answers either way, so
-   * its answer says nothing of whether reports can be read), and a watcher bound earlier cannot be
-   * enabled then.
+   * binding to learn more. Each delivery is recorded in this workspace's activity, as a read is,
+   * and none is made while the workspace's owner is no deployment admin or the connection is
+   * turned off. Events arrive in no set order, and one can arrive twice: compare
+   * FeedbackReportEvent.eventId. They include the writes this workspace's own agents and gadgets
+   * made, so code that writes to a report on each event must not answer its own change. Refused
+   * `off` (FEEDBACK_REPORT_ERROR_CODES) while the deployment does not take feedback reports, as
+   * the binding's other report methods are (but whoami(), which answers either way, so its answer
+   * says nothing of whether reports can be read), and a watcher bound earlier cannot be enabled
+   * then.
    */
   watchFeedbackReports(watcher: RpcStub<FeedbackReportWatcher>): Promise<void>;
 }
@@ -6582,10 +6579,10 @@ export interface Overseer extends RpcTarget {
   /**
    * Create a new gatekeeper for the admin binding: this deployment's Admin API as the owner (an
    * `AdminBinding`), its reads and the writes that wait as actions for a person. Each read is
-   * recorded as an observation of
-   * restricted data, and the Admin API records its views' calls in the deployment's audit log as
-   * made through the admin connection. A collaborator is verified as themselves, with no account
-   * to choose: while the workspace holds it, only deployment admins can open the workspace.
+   * recorded as an observation, and the Admin API records its views' calls in the deployment's
+   * audit log as made through the admin connection. A collaborator is verified as themselves,
+   * with no account to choose: while the workspace holds it, only deployment admins can open the
+   * workspace.
    * Refused unless the caller is the workspace's owner and a deployment admin now.
    */
   newAdminGatekeeper(): Promise<GatekeeperClient<any>>;
