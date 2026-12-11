@@ -33,6 +33,18 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/gadget/abc', { chat: 2 })).toEqual({ href: '/workspace/abc/chat/2' })
   })
 
+  it('leaves a link to one gadget alone where it is, the same page in both apps, with the key it carries', () => {
+    const urlId = '0123456789abcdef0123456789abcdef'
+    expect(legacyTarget(`/gadget/abc-${urlId}`, {})).toBeUndefined()
+    expect(legacyTarget(`/gadget/abc-${urlId}/`, { at: 'slide-3' }, 'share=k3y')).toBeUndefined()
+    // Anything else after a dash is no link id, and is the workspace's address it always was.
+    expect(legacyTarget('/gadget/abc-12', {}, 'share=k3y')).toEqual({ href: '/workspace/abc-12#share=k3y' })
+    // As the old UI is given a link page, so it is had back.
+    const url = new URL(classicRoute(`/gadget/abc-${urlId}`, '?at=slide-3'), 'https://workshop.example')
+    expect(`${url.pathname}${url.search}`).toBe(`/gadget/abc-${urlId}?at=slide-3`)
+    expect(legacyTarget(url.pathname, defaultParseSearch(url.search))).toBeUndefined()
+  })
+
   it('leaves current addresses alone', () => {
     expect(legacyTarget('/workspace/abc', {})).toBeUndefined()
     expect(legacyTarget('/workspace/abc', { chat: 'x' })).toBeUndefined()

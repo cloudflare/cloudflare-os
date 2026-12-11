@@ -25,6 +25,7 @@ import { Route as MockIndexRouteImport } from './routes/mock.index'
 import { Route as MockScenarioRouteImport } from './routes/mock.$scenario'
 import { Route as AppAppItemIdRouteImport } from './routes/_app/app.$itemId'
 import { Route as AppAppsAppIdRouteImport } from './routes/_app/apps.$appId'
+import { Route as AppGadgetLinkIdRouteImport } from './routes/_app/gadget.$linkId'
 import { Route as AppLibraryIndexRouteImport } from './routes/_app/library.index'
 import { Route as AppLibraryItemIdRouteImport } from './routes/_app/library.$itemId'
 import { Route as AppAppItemIdSettingsRouteImport } from './routes/_app/app.$itemId_.settings'
@@ -116,6 +117,11 @@ const AppAppsAppIdRoute = AppAppsAppIdRouteImport.update({
   path: '/apps/$appId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppGadgetLinkIdRoute = AppGadgetLinkIdRouteImport.update({
+  id: '/gadget/$linkId',
+  path: '/gadget/$linkId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppLibraryIndexRoute = AppLibraryIndexRouteImport.update({
   id: '/library/',
   path: '/library/',
@@ -195,6 +201,7 @@ export interface FileRoutesByFullPath {
   '/mock/': typeof MockIndexRoute
   '/app/$itemId': typeof AppAppItemIdRoute
   '/apps/$appId': typeof AppAppsAppIdRouteWithChildren
+  '/gadget/$linkId': typeof AppGadgetLinkIdRoute
   '/library/$itemId': typeof AppLibraryItemIdRoute
   '/library/': typeof AppLibraryIndexRoute
   '/app/$itemId/settings': typeof AppAppItemIdSettingsRoute
@@ -223,6 +230,7 @@ export interface FileRoutesByTo {
   '/mock': typeof MockIndexRoute
   '/app/$itemId': typeof AppAppItemIdRoute
   '/apps/$appId': typeof AppAppsAppIdRouteWithChildren
+  '/gadget/$linkId': typeof AppGadgetLinkIdRoute
   '/library/$itemId': typeof AppLibraryItemIdRoute
   '/library': typeof AppLibraryIndexRoute
   '/app/$itemId/settings': typeof AppAppItemIdSettingsRoute
@@ -253,6 +261,7 @@ export interface FileRoutesById {
   '/mock/': typeof MockIndexRoute
   '/_app/app/$itemId': typeof AppAppItemIdRoute
   '/_app/apps/$appId': typeof AppAppsAppIdRouteWithChildren
+  '/_app/gadget/$linkId': typeof AppGadgetLinkIdRoute
   '/_app/library/$itemId': typeof AppLibraryItemIdRoute
   '/_app/library/': typeof AppLibraryIndexRoute
   '/_app/app/$itemId_/settings': typeof AppAppItemIdSettingsRoute
@@ -283,6 +292,7 @@ export interface FileRouteTypes {
     | '/mock/'
     | '/app/$itemId'
     | '/apps/$appId'
+    | '/gadget/$linkId'
     | '/library/$itemId'
     | '/library/'
     | '/app/$itemId/settings'
@@ -311,6 +321,7 @@ export interface FileRouteTypes {
     | '/mock'
     | '/app/$itemId'
     | '/apps/$appId'
+    | '/gadget/$linkId'
     | '/library/$itemId'
     | '/library'
     | '/app/$itemId/settings'
@@ -340,6 +351,7 @@ export interface FileRouteTypes {
     | '/mock/'
     | '/_app/app/$itemId'
     | '/_app/apps/$appId'
+    | '/_app/gadget/$linkId'
     | '/_app/library/$itemId'
     | '/_app/library/'
     | '/_app/app/$itemId_/settings'
@@ -478,6 +490,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAppsAppIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/gadget/$linkId': {
+      id: '/_app/gadget/$linkId'
+      path: '/gadget/$linkId'
+      fullPath: '/gadget/$linkId'
+      preLoaderRoute: typeof AppGadgetLinkIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/library/': {
       id: '/_app/library/'
       path: '/library'
@@ -579,6 +598,7 @@ interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppAppItemIdRoute: typeof AppAppItemIdRoute
   AppAppsAppIdRoute: typeof AppAppsAppIdRouteWithChildren
+  AppGadgetLinkIdRoute: typeof AppGadgetLinkIdRoute
   AppLibraryItemIdRoute: typeof AppLibraryItemIdRoute
   AppLibraryIndexRoute: typeof AppLibraryIndexRoute
   AppAppItemIdSettingsRoute: typeof AppAppItemIdSettingsRoute
@@ -600,6 +620,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppAppItemIdRoute: AppAppItemIdRoute,
   AppAppsAppIdRoute: AppAppsAppIdRouteWithChildren,
+  AppGadgetLinkIdRoute: AppGadgetLinkIdRoute,
   AppLibraryItemIdRoute: AppLibraryItemIdRoute,
   AppLibraryIndexRoute: AppLibraryIndexRoute,
   AppAppItemIdSettingsRoute: AppAppItemIdSettingsRoute,

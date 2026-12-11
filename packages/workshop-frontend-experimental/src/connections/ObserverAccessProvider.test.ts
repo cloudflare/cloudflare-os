@@ -34,6 +34,13 @@ class FakeApi extends RpcTarget {
     this.given.push(configure?.dup())
     return new FakeOverseer(this.given)
   }
+
+  opened: string[] = []
+
+  openGadget(id: string, urlId: string, key?: string) {
+    this.opened.push(`${id} ${urlId} ${key ?? ''}`)
+    return new FakeOverseer(this.given)
+  }
 }
 
 const asked: string[] = []
@@ -59,12 +66,28 @@ describe('an API that asks the user to confirm their access', () => {
     expect(asked).toEqual(['this workspace: 1', 'this gadget: 1'])
     overseer[Symbol.dispose]()
   })
+
+  it('opens a gadget’s link as it is, and gives the gadget got from it the way to ask', async () => {
+    asked.length = 0
+    const fake = new FakeApi()
+    const api = withObserverAccess(new RpcStub(fake) as unknown as RpcStub<AuthenticatedApi>, configure) as unknown as RpcStub<FakeApi>
+    const overseer = api.openGadget('notes', 'u1', 'k3y')
+    expect(await overseer.getGadget(3).title()).toBe('Plan')
+    expect(fake.opened).toEqual(['notes u1 k3y'])
+    expect(fake.given).toHaveLength(1)
+    expect(await fake.given[0]!.configure(NEEDS)).toEqual([{ gatekeeperId: 4, accountId: 9 }])
+    expect(asked).toEqual(['this gadget: 1'])
+    overseer[Symbol.dispose]()
+  })
 })
 
 describe('the workspace a page shows', () => {
-  it('is the one in its address, or the one its item is in, and none elsewhere', () => {
+  it('is the one in its address, or the one its item or linked gadget is in, and none elsewhere', () => {
     expect(viewedWorkspace('/workspace/abc/chat/4')).toBe('abc')
     expect(viewedWorkspace('/app/abc-5/settings')).toBe('abc')
+    expect(viewedWorkspace('/gadget/abc-0123456789abcdef0123456789abcdef')).toBe('abc')
+    expect(viewedWorkspace('/app/abc-0123456789abcdef0123456789abcdef')).toBeUndefined()
+    expect(viewedWorkspace('/gadget/abc')).toBeUndefined()
     expect(viewedWorkspace('/settings')).toBeUndefined()
     expect(viewedWorkspace('/library/templates/t1')).toBeUndefined()
   })
