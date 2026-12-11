@@ -2,8 +2,9 @@ import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
   ActionDescription, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
-  GitCache, ResourceDescription,
+  GitCache, PreflightResult, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { checkGoogleGroupPreflight } from "./preflight";
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
   emailRecipientToAddress, getGoogleAccountDescription, getGoogleAccountSubject, GmailApi,
@@ -6154,5 +6155,20 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       if (parseGmailSubresource(id).kind !== reported) throw new Error("Not a subresource this Gmail binding reports.");
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  /** Advisory owner-credential preflight hint for Google Group bindings. */
+  async checkRecipientsAccess(
+    recipientEmails: readonly string[],
+  ): Promise<Record<string, PreflightResult>> {
+    if (this.ctx.props.groupAddress === undefined) {
+      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
+    }
+    const ctx = await this.#pinnedGroupReadContext();
+    return checkGoogleGroupPreflight(
+      opts => this.#getAccessToken(opts),
+      ctx.group.name,
+      recipientEmails,
+    );
   }
 }

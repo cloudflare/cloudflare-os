@@ -1,7 +1,8 @@
 import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
+import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, type PreflightResult, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
+import { checkDriveFilesPreflight } from "./preflight";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
@@ -3095,6 +3096,55 @@ export class GoogleDriveGatekeeperImpl
     requireFileSubresources(
       subresources, ["file", "content", "folder", "document", "spreadsheet", "presentation"]);
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  /**
+   * Advisory owner-credential preflight hint for Drive file, folder, or account-wide bindings
+   * (using recorded `subresources` when scoped to all of Drive).
+   */
+  async checkRecipientsAccess(
+    recipientEmails: readonly string[],
+    subresources?: readonly string[],
+  ): Promise<Record<string, PreflightResult>> {
+    if (isSimulated(this.ctx.props)) {
+      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
+    }
+    let fileIds = new Set<string>();
+    let incomplete = false;
+
+    let scope = this.#scope;
+    if (scope.kind === "file") {
+      fileIds.add(scope.fileId);
+    } else if (scope.kind === "folder") {
+      fileIds.add(scope.folderId);
+    }
+    for (let sub of subresources ?? []) {
+      try {
+        let parsed = parseFileSubresource(sub);
+        // `drive/content` requires `canDownload`, which owner-side permissions.list cannot prove.
+        if (parsed.kind === "content") incomplete = true;
+        if (parsed.fileId) fileIds.add(parsed.fileId);
+      } catch {
+        // Skip non-file subresource tokens (e.g. legacy "global").
+      }
+    }
+    let allIds = Array.from(fileIds);
+    if (allIds.length > 20) incomplete = true;
+    let ids = allIds.slice(0, 20);
+    if (ids.length === 0) {
+      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
+    }
+    let shareUrl = ids.length !== 1
+      ? undefined
+      : scope.kind === "folder" && ids[0] === scope.folderId
+        ? nativeFileUrl("driveFolder", scope.folderId)
+        : `https://drive.google.com/file/d/${encodeURIComponent(ids[0]!)}/view`;
+    return checkDriveFilesPreflight(
+      opts => this.#getAccessToken(opts),
+      ids,
+      recipientEmails,
+      { shareUrl, incomplete },
+    );
   }
 }
 
