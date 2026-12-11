@@ -418,4 +418,59 @@ describe("gadget snapshots", () => {
       expect(snapshotNames(impl)).toEqual([]);
     });
   });
+
+  // Freeing one copy may not bring the actor under its limit, so the next instance frees them all
+  // before it deletes any record. The storage and facet APIs are patched on their prototypes,
+  // since the instance deletes the snapshots in its constructor.
+  it("are all freed by the next instance before it deletes any record", async () => {
+    let stub = workspace();
+    let facetNames: string[] = [];
+    let kv: SyncKvStorage | undefined;
+    let facets: DurableObjectFacets | undefined;
+    await withImpl(stub, async impl => {
+      await seedGadget(impl, GADGET_ID);
+      using gadget = await impl.getGadgetFacet(GADGET_ID);
+      await gadget.write("note", "original");
+      facetNames = [impl.createGadgetSnapshot(GADGET_ID).facetName,
+                    impl.createGadgetSnapshot(GADGET_ID).facetName].toSorted();
+      await impl.ctx.storage.sync();
+      kv = Object.getPrototypeOf(impl.ctx.storage.kv);
+      facets = Object.getPrototypeOf(impl.ctx.facets);
+    });
+    await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
+        .rejects.toThrow("Injected reset");
+
+    let deletes: string[] = [];
+    let kvDelete = kv!.delete;
+    let facetDelete = facets!.delete;
+    kv!.delete = function(this: SyncKvStorage, key: string) {
+      let facetName = facetNames.find(name => key.endsWith(name));
+      if (facetName !== undefined) {
+        deletes.push(`record ${facetName}`);
+        if (facetNames.some(name => !deletes.includes(`facet ${name}`))) {
+          throw new Error("Exceeded the maximum database size.");
+        }
+      }
+      return kvDelete.call(this, key);
+    };
+    facets!.delete = function(this: DurableObjectFacets, name: string) {
+      if (facetNames.includes(name)) deletes.push(`facet ${name}`);
+      facetDelete.call(this, name);
+    };
+    try {
+      await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
+        expect(snapshotNames(impl)).toEqual([]);
+        for (let facetName of facetNames) {
+          impl.storage.gadgetSnapshots.put({ facetName, gadgetId: GADGET_ID });
+          using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+          expect(await copy.read("note")).toBeNull();
+        }
+      });
+    } finally {
+      kv!.delete = kvDelete;
+      facets!.delete = facetDelete;
+    }
+    expect(deletes).toEqual([...facetNames.map(name => `facet ${name}`),
+                             ...facetNames.map(name => `record ${name}`)]);
+  });
 });
