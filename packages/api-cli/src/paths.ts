@@ -21,7 +21,7 @@ export function positionalArgs(command: ApiCommand): ApiArg[] {
  * place (`get-gatekeeper-app context ui`). The line is the shortest from the root (or `public`),
  * preferring hops that get or open an existing capability (`open-workspace`) over ones that create
  * one (`new-workspace`), then hops taking fewer positionals (`open-workspace <id>` over
- * `open-gadget <id> <gadgetId>`), and a command's own result over a capability held in a property
+ * `open-gadget <id> <gadgetUrlId>`), and a command's own result over a capability held in a property
  * of one (`start-gatekeeper-login <vendorId> attempt`), which takes a segment more. The root's is
  * empty; the public node's is `public`. Nodes are in the order reached.
  */

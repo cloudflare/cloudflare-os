@@ -1377,9 +1377,17 @@ describe("live sessions in the diagnostics", () => {
     // A second hold of the same collaborator's: the number counts holds, not people.
     let leaveSecond = impl.joinSession({ kind: "build", profileId: BOB.id });
     expect(await sessions()).toStrictEqual({ build: 2, use: 0 });
-    expect(impl.liveCollaborators()).toStrictEqual([BOB.id]);
+    expect(impl.liveCollaborators()).toStrictEqual(new Map([[BOB.id, "build"]]));
     let leaveUse = impl.joinSession({ kind: "use", profileId: STRANGER_ID }, ws.gadgetId);
     expect(await sessions()).toStrictEqual({ build: 2, use: 1 });
+    // A collaborator holding only "use" sessions is live with the gadgets those hold.
+    expect(impl.liveCollaborators()).toStrictEqual(
+        new Map<string, unknown>([[BOB.id, "build"], [STRANGER_ID, [ws.gadgetId]]]));
+    // A workspace shell can open any gadget they hold, which covers the one held.
+    let leaveShell = impl.joinSession({ kind: "use", profileId: STRANGER_ID }, "workspace");
+    expect(impl.liveCollaborators()).toStrictEqual(
+        new Map<string, unknown>([[BOB.id, "build"], [STRANGER_ID, "workspace"]]));
+    leaveShell();
 
     // Each leave takes back its own hold, and only once.
     leaveFirst();
