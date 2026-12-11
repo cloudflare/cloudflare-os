@@ -428,6 +428,21 @@ export interface GadgetStub {
   leavePresence(clientId: string): Promise<void>;
 }
 
+/** The sheet on screen, as the grid tells the host (GadgetHost.reportFocus() in the Workshop's API). */
+export interface SheetFocus {
+  /** The sheet's id, which the cell API takes as `sheet`. */
+  anchor: string;
+  /** The sheet's name, shown to people. */
+  label: string;
+}
+
+/** The second argument of `main(gadget, host)`: the page around the grid (GadgetHost in the Workshop's API). */
+export interface GadgetHost {
+  /** Over RPC it answers with a stub of nothing, which the caller lets go. */
+  reportFocus(focus: SheetFocus | null): Partial<Disposable> | undefined;
+  onNavigate(navigate: (anchor: string) => boolean | Promise<boolean>): Promise<void>;
+}
+
 /** The structure an export reads first (`getStructure`). */
 export interface StructureWithRevision extends Structure {
   revision: number;

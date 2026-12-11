@@ -1,9 +1,9 @@
 // The Sheets client in a jsdom page, against a scripted `gadget` stub: how it keeps local and
-// remote edits apart while it syncs. The module runs on import (it builds its page and connects),
-// so each test imports a fresh copy.
+// remote edits apart while it syncs. The module builds its page on import and connects from
+// main(), so each test imports and starts a fresh copy.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetOrder, type LineOp, type StoredOrder } from "../files/lib/lines.ts";
-import type { Cell, CellMap, CellOp, CellsPage, GadgetStub, OpenedDocument, Operation, OperationEvent, OperationResult, SheetMeta, SheetSlice, SheetsPresenceEvent, SubscriberCallbacks, SubscriberEvent } from "../files/lib/protocol.ts";
+import type { Cell, CellMap, CellOp, CellsPage, GadgetHost, GadgetStub, OpenedDocument, Operation, OperationEvent, OperationResult, SheetFocus, SheetMeta, SheetSlice, SheetsPresenceEvent, SubscriberCallbacks, SubscriberEvent } from "../files/lib/protocol.ts";
 import { render, renderRange, toStored, type RefContext } from "../files/lib/refs.ts";
 
 /** A promise with its resolver, for replies the test releases. */
@@ -27,6 +27,10 @@ interface Harness {
   gadget: { [K in keyof GadgetStub]: ReturnType<typeof vi.fn> };
   /** Each operation as the client sent it, by key. */
   sent: Operation[];
+  /** What the client last told its host the user is looking at. */
+  focus: () => SheetFocus | null | undefined;
+  /** Sends the client to an anchor, as its host does. */
+  navigate: (anchor: string) => boolean | Promise<boolean>;
 }
 
 // The client names cells by key ("rowId:colId", see lib/lines.ts); most of these tests name them
@@ -124,11 +128,14 @@ async function loadClient(meta: SheetMeta, cells: CellMap = {}, doc: Partial<Ope
     updatePresence: async (presence) => mocks.updatePresence(presence),
     leavePresence: async (id) => mocks.leavePresence(id),
   };
-  Object.assign(globalThis, { gadget, RpcTarget: class {} });
+  let navigate: Harness["navigate"] | null = null;
+  const reportFocus = vi.fn((_focus: SheetFocus | null) => undefined);
+  const host: GadgetHost = { reportFocus, onNavigate: async (to) => { navigate = to; } };
   vi.resetModules();
-  await import("../files/client.ts");
+  const client = await import("../files/client.ts");
+  await client.default.main(gadget, host);
   await settle();
-  return { callbacks: callbacks!, gadget: mocks, sent };
+  return { callbacks: callbacks!, gadget: mocks, sent, focus: () => reportFocus.mock.calls.at(-1)?.[0], navigate: navigate! };
 }
 
 const shown = (ref: string) => document.querySelector(`td.cell[data-ref="${ref}"] .cv`)?.textContent ?? null;
@@ -1450,5 +1457,37 @@ describe("pivot tables", () => {
     await settle(); await settle();
     expect(shown("B2")).toBe("10");
     expect(lastPivot()).toContain("10");
+  });
+});
+
+describe("telling the host what sheet the user is looking at", () => {
+  const one = sheet("s1"), other = { ...sheet("s2"), name: "Other" };
+  const two = { title: "Book", sheetOrder: ["s1", "s2"], sheets: { s1: one, s2: other } };
+
+  it("tells the sheet on screen, again when another tab is opened, and by its new name when renamed", async () => {
+    const h = await loadClient(one, {}, { ...two, cells: { s1: {}, s2: {} } });
+    expect(h.focus()).toEqual({ anchor: "s1", label: "Sheet1" });
+
+    document.querySelector<HTMLElement>(".tab[data-id='s2']")!.click();
+    await settle();
+    expect(h.focus()).toEqual({ anchor: "s2", label: "Other" });
+
+    h.callbacks.operation({ type: "operation", senderId: "agent", revision: 2, lastModified: 0, upserts: [], deletes: [], structure: { ...two, sheets: { s1: one, s2: { ...other, name: "Budget" } } } });
+    await settle();
+    expect(h.focus()).toEqual({ anchor: "s2", label: "Budget" });
+  });
+
+  it("is sent to a sheet by its id, and refuses a sheet no longer in the workbook", async () => {
+    const h = await loadClient(one, {}, { ...two, cells: { s1: {}, s2: {} } });
+
+    await expect(h.navigate("s2")).resolves.toBe(true);
+    expect(document.querySelector(".tab.active")?.getAttribute("data-id")).toBe("s2");
+    expect(h.focus()).toEqual({ anchor: "s2", label: "Other" });
+
+    await expect(h.navigate("gone")).resolves.toBe(false);
+    expect(h.focus()).toEqual({ anchor: "s2", label: "Other" });
+    // The workbook is already here: going somewhere in it reads nothing.
+    expect(h.gadget.openDocument).not.toHaveBeenCalled();
+    expect(h.gadget.subscribe).toHaveBeenCalledTimes(1);
   });
 });

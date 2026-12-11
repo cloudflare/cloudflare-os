@@ -55,6 +55,7 @@ import type {
   ChartType,
   FilterSort,
   FullPackedCells,
+  GadgetHost,
   GadgetStub,
   OpenedDocument,
   Operation,
@@ -64,6 +65,7 @@ import type {
   PivotSettings,
   PresenceUpdate,
   SheetFilter,
+  SheetFocus,
   SheetMeta,
   SheetReplacement,
   SheetSlice,
@@ -74,13 +76,14 @@ import type {
   SubscriberCallbacks,
   SubscriberEvent,
 } from "./lib/protocol.ts";
+import { RpcTarget } from "capnweb";
 import { type Axis, type LineOp, SheetOrder, type StoredOrder, newLineIds, parseCellKey } from "./lib/lines.ts";
 import { type RefContext, hasStoredRefs, render, storeSheet, storedSheets, toStored, viewSheet } from "./lib/refs.ts";
 
-// The bindings the Workshop's iframe bootstrap defines before this module runs: the RPC stub to
-// this gadget's Durable Object, and Cap'n Web's RpcTarget for the callbacks it is handed.
-declare const gadget: GadgetStub;
-declare const RpcTarget: { new (): object };
+// Set by main(), at the end of this file: the RPC stub to this gadget's Durable Object, and the
+// page around the grid, which is told what sheet the user is looking at.
+let gadget: GadgetStub;
+let host: GadgetHost;
 declare global {
   // Set by the export renderer before this module loads, to the browser-mode format being made.
   var gadgetExportFormatId: string | undefined;
@@ -6542,6 +6545,34 @@ function renderTabs() {
   add.addEventListener("click", addSheet);
   tabbar.appendChild(add);
   updateTabTitle();
+  reportFocus();
+}
+// What the user is looking at: the host is told the sheet on screen, so the agent knows which
+// sheet "this" is and a reload comes back to it. Checked as the tabs are drawn (every change of
+// sheet, and every rename), and told only when the sheet or its name has changed.
+let focusLive = false; // from main(), once the sheet to return to is shown
+let focusSaid = "null";
+function reportFocus() {
+  if (!focusLive) return;
+  const sheet = curSheet();
+  const focus: SheetFocus | null = sheet ? { anchor: sheet.id, label: sheet.name } : null;
+  const said = JSON.stringify(focus);
+  if (said === focusSaid) return;
+  focusSaid = said;
+  // Over RPC the call answers with a stub of nothing, held until let go.
+  host.reportFocus(focus)?.[Symbol.dispose]?.();
+}
+// Sends the user to the sheet `anchor` names (GadgetHost.onNavigate()): one reportFocus() gave,
+// though it may come from a pasted link, so it only picks what to show. False for a sheet no
+// longer in the workbook.
+async function goTo(anchor: string): Promise<boolean> {
+  if (!ready) await ensureConnected();
+  if (!Object.hasOwn(model.sheets, anchor)) return false;
+  if (anchor !== activeSheetId) switchSheet(anchor);
+  // Told even where nothing moved: the host may hold an older name for the sheet.
+  focusSaid = "";
+  reportFocus();
+  return true;
 }
 // An edit is saved before the grid changes sheet. If it can't be saved (an unfinished formula),
 // the switch doesn't happen: the editor stays open on its own sheet, showing what's wrong,
@@ -7639,5 +7670,15 @@ function ensureConnected(): Promise<void> {
   return connecting;
 }
 
-await ensureConnected();
-
+export default {
+  async main(session: GadgetStub, page: GadgetHost): Promise<void> {
+    gadget = session;
+    host = page;
+    // After a reload, or from a link to a sheet, the host sends the user back to it (goTo)
+    // before anything is told of where they are.
+    await host.onNavigate(goTo);
+    if (!ready) await ensureConnected(); // (goTo has connected already, if it was called)
+    focusLive = true;
+    reportFocus();
+  }
+};

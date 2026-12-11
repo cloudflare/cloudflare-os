@@ -15,6 +15,8 @@ The people using this sheet watch it change live: each cell API call appears in 
 
 **Reaching this gadget.** In `executeCode` a gadget is `env.<NAME>`, where `<NAME>` is the binding name the workspace gave it, derived from the gadget's title (e.g. `LAUNCH_PLAN`, or `GADGET` when none could be made). Read it from the chat's binding list rather than guessing. The methods below are on its `.rpc` stub (`env.<NAME>.rpc.listSheets()`), and `env.<NAME>.exports` exports it as a file. The examples call it `MY_SHEET`.
 
+**What the user is looking at.** The grid tells the Workshop which sheet is on screen, so a message about "this sheet" arrives with a focus. Its anchor is the sheet's id: pass it as `sheet`, rather than going by the label, which is the sheet's name when the message was sent.
+
 Example: add a small table with a total, then style it.
 
 ```js
