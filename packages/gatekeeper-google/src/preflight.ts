@@ -22,8 +22,6 @@ const FILE_CHECK_CONCURRENCY = 5;
 const GROUP_CHECK_CONCURRENCY = 5;
 const MAX_RECIPIENTS = 20;
 
-const SIMPLE_EMAIL_RE = /^[^@\s,;:]+@[^@\s,;:]+\.[^@\s,;:]+$/;
-
 function normalizeEmails(recipientEmails: readonly string[]): string[] {
   let seen = new Set<string>();
   let out: string[] = [];
@@ -204,10 +202,6 @@ export async function checkGoogleGroupPreflight(
   for (let i = 0; i < emails.length; i += GROUP_CHECK_CONCURRENCY) {
     let batch = emails.slice(i, i + GROUP_CHECK_CONCURRENCY);
     await Promise.all(batch.map(async (email) => {
-      if (!SIMPLE_EMAIL_RE.test(email)) {
-        verdicts.set(email, { status: "unknown" });
-        return;
-      }
       try {
         let member = await api.isDirectMember(groupName, email);
         // Advisory hint: a manager's lookup can succeed even when ordinary members cannot view

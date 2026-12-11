@@ -14329,6 +14329,7 @@ class OverseerImpl implements AgentHooks {
 
   static readonly #PREFLIGHT_TIMEOUT_MS = 5_000;
   static readonly #MAX_PREFLIGHT_RECIPIENTS = 20;
+  static readonly #SIMPLE_EMAIL_RE = /^[^@\s,;:]+@[^@\s,;:]+\.[^@\s,;:]+$/;
 
   // Advisory preflight hint for the sharer before granting access: inspects in-scope connections
   // using static `shareability` metadata and, for `"verifiable"` connections when the caller is
@@ -14394,9 +14395,13 @@ class OverseerImpl implements AgentHooks {
       return fill({ status: "unknown" });
     }
 
-    // Bound per-email live fan-out to MAX_PREFLIGHT_RECIPIENTS; any recipients beyond the cap
-    // remain in `byRecipient` as `{ status: "unknown" }` so callers never mistake them for checked.
-    let probeEmails = emails.slice(0, OverseerImpl.#MAX_PREFLIGHT_RECIPIENTS);
+    // Filter to email-shaped addresses and bound per-email live fan-out to MAX_PREFLIGHT_RECIPIENTS;
+    // non-emails (e.g. password usernames) and recipients beyond the cap stay in `byRecipient` as
+    // `{ status: "unknown" }` so callers never mistake them for checked.
+    let probeEmails = emails
+        .filter(e => OverseerImpl.#SIMPLE_EMAIL_RE.test(e))
+        .slice(0, OverseerImpl.#MAX_PREFLIGHT_RECIPIENTS);
+    if (probeEmails.length === 0) return fill({ status: "unknown" });
 
     // Isolate per-connection RPC failures (unimplemented optional method on an older gatekeeper,
     // 5s timeout, or transient upstream/auth errors) so one connection never breaks the rest.
