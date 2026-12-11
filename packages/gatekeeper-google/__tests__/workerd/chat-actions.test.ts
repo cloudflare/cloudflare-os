@@ -3016,6 +3016,36 @@ describe("Submitting Google Chat actions", () => {
     expect(await chat.rejectAction(3)).toBeUndefined();
   });
 
+  it("takes no edit in Google Chat for the form Chat stored a retried send in", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Original")).message;
+    // The post lands, but its response is lost.
+    backend.state.createFailure = 503;
+    await expect(chat.applyAction(1)).rejects.toThrow();
+    backend.state.createFailure = 0;
+    await message.edit("Edited");
+    Object.assign(backend.state.messages[0],
+      {formattedText: "Manual", text: "Manual", lastUpdateTime: new Date().toISOString()});
+    await chat.applyAction(1);
+    await expect(chat.applyAction(2)).rejects.toThrow(/edited in Google Chat after this change was queued/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("fails a send the Workshop denies while it is asked whether it holds it", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    using space = await chat.session();
+    await chat.pauseHoldsAction();
+    const posting = Promise.resolve(space.post("Denied", {attachments: [tinyPng("denied.png")]}))
+      .then(() => "posted", (error: unknown) => String(error));
+    await chat.holdsActionPaused();
+    await chat.rejectAction(1);
+    await chat.releaseHoldsAction();
+    expect(await posting).toMatch(/denied before its submission finished/);
+    expect(await kept(chat)).toEqual([]);
+  });
+
   it("asks no restart for denying a send no session was shown", async () => {
     const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
     using space = await chat.session();

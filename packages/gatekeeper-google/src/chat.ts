@@ -323,6 +323,11 @@ class ChatStore {
       }
       recheck();
       const id = await session.submit(kind, action);
+      // Denied while the journal was asking whether the queue held it, after its reply was lost: the
+      // journal returns its ID, but nothing is pending under it, and it was never applied.
+      if (this.#journal.get(id) === undefined && !this.#journal.wasApplied(id)) {
+        throw new Error("This action was denied before its submission finished.");
+      }
       try {
         recheck();
       } catch (error) {
@@ -2434,7 +2439,9 @@ export class GoogleChatGatekeeperImpl
           throw error;
         }
         store.setSentMessage(actionId, created);
-        store.noteApplied(actionId, action.text, created.formattedText);
+        // What Chat stored for the send, unless the message was edited since: an edit read from the
+        // send must not take someone else's change for Chat's own form of what it posted.
+        store.noteApplied(actionId, action.text, created.editedAt === undefined ? created.formattedText : action.text);
         store.rebaseLegacyEdits(created.id, action.text, created.formattedText);
         return { type: "sentMessage", messageName: created.id };
       }
