@@ -5,7 +5,7 @@
 // error reports) still holds.
 import { join } from "node:path";
 import { build } from "esbuild";
-import { chromium, type Browser, type Frame, type Page } from "playwright";
+import { chromium, type Browser, type Frame, type Locator, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { configuratorHtml } from "./html.ts";
 import { transpileConfiguratorModule } from "./module.ts";
@@ -98,6 +98,24 @@ export default {
 };
 `;
 
+const PEOPLE_PICKER = `
+import { Field, MultiAutocomplete, Section, h } from "@gadgets/configurator-ui";
+export default {
+  initial: { people: null },
+  isReady: ({ values }) => Boolean(values.people),
+  resourceUrl: ({ values }) => "https://chat.example.com/people/" + values.people,
+  render: ({ values, setValues, ui }) => (
+    <Section title="People">
+      <Field label="People">
+        <MultiAutocomplete name="people" value={values.people} placeholder="Search people..."
+          loadOptions={query => ui.searchPeople(query)} resolveOptions={ids => ui.resolvePeople(ids)}
+          onChange={people => setValues({ people })} />
+      </Field>
+    </Section>
+  ),
+};
+`;
+
 /** What {@link HOST_SCRIPT} leaves on the host page's global object for the test to read. */
 type HostGlobals = {
   events: unknown[][];
@@ -108,12 +126,45 @@ type HostGlobals = {
 const HOST_SCRIPT = `
 import { RpcTarget, newMessagePortRpcSession } from "capnweb";
 const folders = ["Projects", "Proposals", "Personal", ${JSON.stringify(LONG_FOLDER)}];
+const people = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Katherine Johnson", "Margaret Hamilton",
+  "Dorothy Vaughan", "Barbara Liskov"].map(title => ({ value: title.split(" ")[0].toLowerCase(), title }))
+  // Two namesakes that only their team tells apart.
+  .concat(["Design", "Sales"].map(team =>
+    ({ value: "alexandria-" + team.toLowerCase(), title: "Alexandria Elizabeth Montgomery", subtitle: team })))
+  // Two whose address is longer than a narrow popup; two short titles whose details fit beside them;
+  // a long title with a short detail; and a title, subtitle and detail that fit together.
+  .concat(["Engineering", "Support"].map(team =>
+    ({ value: team.toLowerCase() + "-ops", title: team + " Ops", meta: team.toLowerCase() + "-operations@example.com" })))
+  .concat(["East", "West"].map(side => ({ value: "qa-" + side.toLowerCase(), title: "QA", meta: "Team Operations " + side })))
+  .concat([{ value: "chair", title: "Chair of the Board of Directors and Trustees", meta: "Admin" }])
+  .concat([{ value: "repo", title: "cloudflare-os", subtitle: "Public", meta: "TS" }])
+  // Two whose description is longer than a narrow popup.
+  .concat(["east", "west"].map(side =>
+    ({ value: "acme-" + side, title: "acme/rollout-" + side, subtitle: "Shared rollout description text", meta: "private" })))
+  // Two namesakes that only a long address tells apart.
+  .concat(["East", "West"].map(side =>
+    ({ value: "lead-" + side.toLowerCase(), title: "Engineering Lead", meta: "engineering-leadership-" + side.toLowerCase() + "@example.com" })))
+  // Two namesakes that only an address in their subtitle tells apart, as groups are.
+  .concat(["east", "west"].map(side =>
+    ({ value: "regional-" + side, title: "Regional Operations Planning and Coordination", subtitle: side + "@example.com" })))
+  // Two whose titles tell them apart, beside a description they share, as Chat spaces are.
+  .concat(["East", "West"].map(side =>
+    ({ value: "billing-" + side.toLowerCase(), title: "Billing Migration " + side, subtitle: "Space \u00b7 Active 12/13/2026" })));
 const events = globalThis.events = [];
 class Gatekeeper extends RpcTarget {
   async searchFolders(query) {
     events.push(["search", query]);
     return folders.filter(title => title.toLowerCase().includes(query.toLowerCase()))
       .map(title => ({ value: title.toLowerCase(), title }));
+  }
+  async searchPeople(query) {
+    events.push(["search", query]);
+    return people.filter(person => person.title.toLowerCase().includes(query.toLowerCase()));
+  }
+  // Someone the directory has no name for is known by their address alone.
+  async resolvePeople(ids) {
+    events.push(["resolve", ids]);
+    return ids.map(id => people.find(person => person.value === id) ?? { value: id, title: id });
   }
 }
 class Host extends RpcTarget {
@@ -134,6 +185,16 @@ class Host extends RpcTarget {
 }
 // A Workshop from before getAcceptedResourceUrlPatterns, as a tab left open across a release runs.
 if (location.search === "?older-workshop") delete Host.prototype.getAcceptedResourceUrlPatterns;
+// Opened to edit a connection to some people, as a pre-filled configurator is; in a frame as wide as
+// the host lays it out, when it says.
+const params = new URLSearchParams(location.search);
+if (params.has("people")) {
+  Host.prototype.getInitialResource = async () => ({
+    resourceUrl: "https://chat.example.com/people/" + (params.get("people") || "ada,grace"),
+    resourceUrlPattern: "https://chat.example.com/people/:people",
+  });
+}
+if (params.has("width")) document.getElementById("frame").style.width = params.get("width") + "px";
 window.addEventListener("message", event => {
   if (event.data?.type === "handshake") globalThis.frameStub = newMessagePortRpcSession(event.ports[0], new Host());
   else events.push(["message", event.data]);
@@ -169,8 +230,9 @@ afterAll(async () => {
 
 type Hosted = { page: Page; frame: () => Frame; events(): Promise<unknown[][]>; consoleErrors: string[] };
 
-const host = async (html: string, query = ""): Promise<Hosted> => {
-  const page = await browser.newPage();
+/** `touch`: on a touch screen, whose pointer is coarse. */
+const host = async (html: string, query = "", touch = false): Promise<Hosted> => {
+  const page = await browser.newPage({ hasTouch: touch });
   const consoleErrors: string[] = [];
   page.on("console", message => {
     if (message.type() === "error") consoleErrors.push(message.text());
@@ -207,6 +269,22 @@ const collect = (page: Page) => page.evaluate(async () => {
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+});
+
+/**
+ * Whether a MultiAutocomplete's chips overflow and scroll within its box, with room for their rings
+ * and its search above them rather than over them; and whether the search has focus.
+ */
+const searchAboveChips = (input: Locator) => input.evaluate(field => {
+  const chips = field.nextElementSibling!;
+  const chipsBox = chips.getBoundingClientRect();
+  return {
+    scrolls: chips.scrollHeight > chips.clientHeight,
+    contained: chipsBox.bottom <= field.parentElement!.getBoundingClientRect().bottom + 1,
+    ringRoom: chips.firstElementChild!.getBoundingClientRect().left - chipsBox.left >= 1,
+    above: field.getBoundingClientRect().bottom <= chipsBox.top + 1,
+    focused: field === field.ownerDocument.activeElement,
+  };
 });
 
 describe("generated configurator frame", () => {
@@ -359,6 +437,221 @@ describe("generated configurator frame", () => {
       expect(await layout()).toEqual(resting);
     } finally {
       await page.close();
+    }
+  }, 30_000);
+
+  it("picks several people as wrapping chips, its popup drawn past the form, over the host protocol", async () => {
+    const { page, frame, events, consoleErrors } = await host(await frameHtml(PEOPLE_PICKER, false), "?people");
+    try {
+      const input = frame().getByRole("combobox", { name: "People" });
+      const chip = (title: string) => frame().getByRole("button", { name: `Remove ${title}` });
+      const resizes = async () => (await events()).filter(([kind]) => kind === "resize") as [string, number, number][];
+      await chip("Grace Hopper").waitFor();
+      await chip("Ada Lovelace").waitFor();
+      // The pre-filled list is looked up in one batch, and never shown as typed text.
+      expect((await events()).filter(([kind]) => kind === "resolve")).toEqual([["resolve", ["ada", "grace"]]]);
+      expect(await input.inputValue()).toBe("");
+      const [, , restingLayout] = (await resizes()).at(-1)!;
+
+      await input.click();
+      for (const name of ["Alan Turing", "Katherine Johnson", "Margaret Hamilton", "Dorothy Vaughan"]) {
+        await frame().getByRole("option", { name }).click();
+      }
+      // Opened as wide as the input, just under it, over the chips however many lines they take.
+      const placement = await input.evaluate(field => {
+        const search = field.getBoundingClientRect();
+        const popup = field.ownerDocument.querySelector("[data-side]")!.getBoundingClientRect();
+        return { below: popup.top >= search.bottom && popup.top < search.bottom + 10, width: popup.width - search.width };
+      });
+      const lines = await frame().locator('[aria-label^="Remove "]')
+        .evaluateAll(removers => new Set(removers.map(remover => Math.round(remover.getBoundingClientRect().top))).size);
+      expect({ ...placement, lines }).toEqual({ below: true, width: 0, lines: 2 });
+      // The frame drew the open popup past the form, and reserved only the form's own height for it.
+      await expect.poll(async () => (await resizes()).some(([, height, layout]) => height > layout + 40)).toBe(true);
+
+      await input.pressSequentially("bar");
+      await frame().getByRole("option", { name: "Barbara Liskov" }).waitFor();
+      await input.press("ArrowDown");
+      await input.press("Enter");
+      await frame().getByRole("listbox").waitFor({ state: "hidden" });
+      // The chips' second line is the form's, so the host reserves room for it once the popup closes.
+      await expect.poll(async () => {
+        const [, drawn, layout] = (await resizes()).at(-1)!;
+        return drawn <= layout + 8 && layout > restingLayout;
+      }).toBe(true);
+
+      await chip("Grace Hopper").click();
+      await chip("Grace Hopper").waitFor({ state: "detached" });
+      expect(await collect(page)).toEqual({ url: "https://chat.example.com/people/ada,alan,katherine,margaret,dorothy,barbara" });
+      expect((await events()).filter(([kind]) => kind === "ready").map(([, ready]) => ready)).toEqual([true]);
+      expect((await events()).filter(([kind]) => kind === "resolve")).toHaveLength(1);
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  // The Workshop lays the frame out no taller than 4,000px, and does not scroll it.
+  it("keeps a large selection short enough that its search stays in the frame, and in view", async () => {
+    const ids = Array.from({ length: 200 }, (_, index) => `person${index}@example.com`);
+    const { page, frame, events } = await host(await frameHtml(PEOPLE_PICKER, false), `?people=${ids.join(",")}&width=324`);
+    try {
+      const input = frame().getByRole("combobox", { name: "People" });
+      await frame().getByRole("button", { name: `Remove ${ids.at(-1)}` }).waitFor({ state: "attached" });
+      await expect.poll(async () => (await events()).findLast(([kind]) => kind === "resize")?.[1]).toBeLessThan(600);
+      // Before anything scrolls it there.
+      expect(await searchAboveChips(input)).toEqual({ scrolls: true, contained: true, ringRoom: true, above: true, focused: false });
+
+      await input.click();
+      expect(await input.evaluate(field => field.getBoundingClientRect().bottom <= field.ownerDocument.documentElement.clientHeight)).toBe(true);
+      await input.pressSequentially("ada");
+      await frame().getByRole("option", { name: "Ada Lovelace" }).waitFor();
+      // Under the input, not the 192px of chips, so it starts where the host shows the input.
+      expect(await input.evaluate(field =>
+        field.ownerDocument.querySelector("[data-side]")!.getBoundingClientRect().top - field.getBoundingClientRect().bottom))
+        .toBeLessThan(10);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("keeps its focused search in view as picks add rows to chips scrolled to their end", async () => {
+    const ids = Array.from({ length: 8 }, (_, index) => `person${index}@example.com`);
+    const { page, frame } = await host(await frameHtml(PEOPLE_PICKER, false), `?people=${ids.join(",")}&width=324`);
+    try {
+      const input = frame().getByRole("combobox", { name: "People" });
+      await frame().getByRole("button", { name: `Remove ${ids.at(-1)}` }).waitFor();
+      await input.click();
+      // As someone reading the last chips leaves them.
+      await input.evaluate(field => field.nextElementSibling!.scrollTo({ top: field.nextElementSibling!.scrollHeight }));
+      for (const name of ["Alan Turing", "Katherine Johnson", "Margaret Hamilton"]) {
+        await frame().getByRole("option", { name }).click();
+        // By label: while the popup is open, Base UI hides the chips from the accessibility tree.
+        await frame().locator(`[aria-label="Remove ${name}"]`).waitFor({ state: "attached" });
+        expect(await searchAboveChips(input)).toEqual({ scrolls: true, contained: true, ringRoom: true, above: true, focused: true });
+      }
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("keeps a long chip's remove button inside a narrow frame", async () => {
+    const address = "someone.with.a.rather.long.address@example.com";
+    const { page, frame } = await host(await frameHtml(PEOPLE_PICKER, false), `?people=${address}&width=254`);
+    try {
+      const remove = frame().getByRole("button", { name: `Remove ${address}` });
+      await remove.waitFor();
+      expect(await remove.evaluate(button => button.getBoundingClientRect().right <= button.ownerDocument.documentElement.clientWidth)).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("cuts namesake chips' shared title short in a narrow frame, never what tells them apart", async () => {
+    const { page, frame } = await host(await frameHtml(PEOPLE_PICKER, false), "?people=alexandria-design,alexandria-sales&width=254");
+    try {
+      for (const team of ["Design", "Sales"]) {
+        const remove = frame().getByRole("button", { name: `Remove Alexandria Elizabeth Montgomery (${team})` });
+        await remove.waitFor();
+        expect(await remove.evaluate(button => {
+          const [title, detail] = button.previousElementSibling!.children;
+          return {
+            detail: detail!.textContent,
+            titleCut: title!.scrollWidth > title!.clientWidth,
+            detailCut: detail!.scrollWidth > detail!.clientWidth,
+            beforeRemove: detail!.getBoundingClientRect().right <= button.getBoundingClientRect().left,
+          };
+        })).toEqual({ detail: ` (${team})`, titleCut: true, detailCut: false, beforeRemove: true });
+      }
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("fits each chip's title and detail to their text in a narrow frame, sharing it when they run out", async () => {
+    const { page, frame } = await host(await frameHtml(PEOPLE_PICKER, false),
+      "?people=ada,qa-east,qa-west,lead-east,lead-west&width=254");
+    try {
+      await frame().getByRole("button", { name: /^Remove Engineering Lead \(.*west/ }).waitFor();
+      const chips = await frame().locator('[aria-label^="Remove "]').evaluateAll(removers => removers.map(remover => {
+        const label = remover.previousElementSibling!;
+        const { children } = label;
+        return {
+          width: label.clientWidth,
+          parts: Array.from({ length: children.length }, (_, index) =>
+            ({ width: children[index]!.clientWidth, cut: children[index]!.scrollWidth > children[index]!.clientWidth })),
+          inFrame: remover.getBoundingClientRect().right <= remover.ownerDocument.documentElement.clientWidth,
+        };
+      }));
+      const [ada, ...rest] = chips;
+      // Shrink-wrapped to its text: neither collapsed nor stretched.
+      expect(ada!.parts).toEqual([{ width: ada!.width, cut: false }]);
+      expect(ada!.width).toBeGreaterThan(40);
+      expect(ada!.width).toBeLessThan(150);
+      // A short title leaves its detail the rest.
+      expect(rest.slice(0, 2).map(chip => chip.parts.map(part => part.cut))).toEqual([[false, false], [false, false]]);
+      // Long ones share it, each in view, and the remove button stays in the frame.
+      for (const chip of rest.slice(2)) {
+        expect(chip.parts.map(part => part.width > 40)).toEqual([true, true]);
+        expect(chip.parts.map(part => part.cut)).toEqual([true, true]);
+      }
+      expect(chips.map(chip => chip.inFrame)).toEqual([true, true, true, true, true]);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("shares an option's row between its title and detail as their text needs, in a narrow frame", async () => {
+    const { page, frame } = await host(await frameHtml(PEOPLE_PICKER, false), "?width=254");
+    try {
+      const input = frame().getByRole("combobox", { name: "People" });
+      await input.click();
+      const rows = async (query: string, last: string) => {
+        await input.fill(query);
+        await frame().getByRole("option", { name: last }).waitFor();
+        return frame().getByRole("option").evaluateAll(options => options.map(option => {
+          const { children } = option.querySelector(".items-baseline")!;
+          const parts = Array.from({ length: children.length }, (_, index) => children[index]!);
+          return { room: parts.map(part => part.clientWidth >= 50), cut: parts.map(part => part.scrollWidth > part.clientWidth) };
+        }));
+      };
+      // A short title leaves its detail the rest of the row.
+      const whole = { room: [false, true], cut: [false, false] };
+      expect(await rows("qa", "QA Team Operations West")).toEqual([whole, whole]);
+      // A long detail leaves room for the title, and is cut.
+      const sharing = { room: [true, true], cut: [expect.any(Boolean), true] };
+      expect(await rows("ops", "Support Ops support-operations@example.com")).toEqual([sharing, sharing]);
+      // A short detail stays whole beside a long title, which is cut.
+      expect(await rows("chair", "Chair of the Board of Directors and Trustees Admin"))
+        .toEqual([{ room: [true, false], cut: [true, false] }]);
+      // Three that fit together each take only what they need.
+      expect(await rows("cloudflare", "cloudflare-os Public TS"))
+        .toEqual([{ room: [true, false, false], cut: [false, false, false] }]);
+      // A description gives way first, leaving title and detail whole.
+      const described = { room: [true, false, false], cut: [false, true, false] };
+      expect(await rows("acme", "acme/rollout-west Shared rollout description text private")).toEqual([described, described]);
+      // Without a detail, a subtitle that tells namesakes apart, such as a group's address, shares the
+      // row alike with the title; one beside titles that differ gives way first.
+      const addressed = { room: [true, true], cut: [true, true] };
+      expect(await rows("regional", "Regional Operations Planning and Coordination west@example.com"))
+        .toEqual([addressed, addressed]);
+      const titled = { room: [true, false], cut: [false, true] };
+      expect(await rows("billing", "Billing Migration West Space \u00b7 Active 12/13/2026")).toEqual([titled, titled]);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("searches in 16px text on a touch screen, which iOS does not zoom in on, and denser text otherwise", async () => {
+    for (const touch of [true, false]) {
+      const { page, frame } = await host(await frameHtml(PEOPLE_PICKER, false), "?width=254", touch);
+      try {
+        const input = frame().getByRole("combobox", { name: "People" });
+        expect(await input.evaluate(field => field.ownerDocument.defaultView!.getComputedStyle(field).fontSize))
+          .toBe(touch ? "16px" : "14px");
+      } finally {
+        await page.close();
+      }
     }
   }, 30_000);
 });

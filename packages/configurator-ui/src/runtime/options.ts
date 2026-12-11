@@ -65,6 +65,20 @@ export const sanitizeOptions = (
 export const splitList = (value: string | null | undefined): string[] =>
   typeof value === "string" ? value.split(",").map(entry => entry.trim()).filter(Boolean) : [];
 
+/**
+ * The options whose values come back unchanged through {@link splitList}, each value once: a value
+ * with a comma or edge whitespace would come back as another, and a repeated one would be selected
+ * with its twin.
+ */
+export const listableOptions = (options: readonly ConfiguratorUIOption[]): ConfiguratorUIOption[] => {
+  const seen = new Set<string>();
+  return options.filter(({ value }) => {
+    if (value.includes(",") || value !== value.trim() || seen.has(value)) return false;
+    seen.add(value);
+    return true;
+  });
+};
+
 export const checkboxSelection = (
   options: readonly ConfiguratorUIOption[],
   value: string | null | undefined,
