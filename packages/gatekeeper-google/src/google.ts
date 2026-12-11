@@ -2871,6 +2871,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
  * A read-only connection's session: the reads of the session it wraps and nothing else, so what the
  * agent holds has no way to create or change events.
  */
+@validateRpc()
 class GoogleCalendarReaderImpl extends RpcTarget implements GoogleCalendarReader {
   #session: GoogleCalendarSessionImpl;
 
