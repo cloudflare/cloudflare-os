@@ -12025,11 +12025,12 @@ class OverseerImpl implements AgentHooks {
           env[envName] = {type: "binding", name: edgeName};
           continue;
         }
-        // An entry the blueprint cannot carry is left out, as the gadget's own binding to it is
-        // (above), rather than refusing the blueprint over the publisher's workspace: another
-        // gadget, another agent spawner or a removed resource, the admin connection (this
-        // deployment's), or an ambient resource (which every chat, a spawned one included, is
-        // given anyway).
+        // An entry the blueprint cannot carry is left out, rather than refusing the blueprint over
+        // the publisher's workspace. That is what the gadget's own bindings leave out (above):
+        // another gadget, a removed resource, the admin connection (this deployment's) and an
+        // ambient resource (the publisher's own account). It is also another agent spawner, which
+        // the gadget keeps a binding to but an env cannot name (see edgeNameByTarget). An
+        // installed spawner's agents get none of these until its installer gives them.
         let targetGk = this.storage.gatekeepers.get(target);
         if (!targetGk) continue;
         let targetSpec = targetGk.creationSpec;
