@@ -2396,6 +2396,67 @@ describe("a reconnect to a diverged history", () => {
       { id: "lu1", html: '<p data-block-id="lu1">keep me</p>', baseVersion: 0 },
     ]);
   });
+
+  // When a resync: true reply's subscribe() receipt confirms every edit (leaving nothing dirty),
+  // cancel the armed 900 ms "Saving…" timer silently, and settle an already-visible "Saving…"
+  // (such as Ctrl+S) through "Saved" and back to hidden.
+  it("clears or settles the pending-save indicator after a clean resync", async () => {
+    send(569, { id: "cs1", html: "<p>v1</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    const subscribe = vi.mocked(gadget().subscribe);
+    applyOperation.mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // 1. Autosave triggers setSync("saving") (arms 900 ms timer); fast clean resync cancels it.
+      let seq = 0;
+      applyOperation.mockImplementationOnce(async (op) => {
+        seq = op.seq!;
+        return { status: "applied", revision: 570, conflicts: [], resync: true };
+      });
+      subscribe.mockImplementationOnce(async (callbacks) => {
+        subscriber = callbacks;
+        const blocks = ids().map((id) => id === "cs1"
+          ? { id, html: '<p data-block-id="cs1">v2</p>', version: 2 }
+          : { id, html: block(id).outerHTML, version: 50 });
+        return {
+          revision: 570, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false },
+          blocks, lastSave: { seq, versions: [["cs1", 2]] },
+        };
+      });
+      block("cs1").textContent = "v2";
+      editor().dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(applyOperation).toHaveBeenCalledTimes(1);
+      expect(syncStatus().classList.contains("show")).toBe(false);
+
+      // 2. Explicit Ctrl+S shows "Saving…" immediately; clean resync settles to "Saved" then hides.
+      applyOperation.mockImplementationOnce(async (op) => {
+        seq = op.seq!;
+        return { status: "applied", revision: 571, conflicts: [], resync: true };
+      });
+      subscribe.mockImplementationOnce(async (callbacks) => {
+        subscriber = callbacks;
+        const blocks = ids().map((id) => id === "cs1"
+          ? { id, html: '<p data-block-id="cs1">v3</p>', version: 3 }
+          : { id, html: block(id).outerHTML, version: 50 });
+        return {
+          revision: 571, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false },
+          blocks, lastSave: { seq, versions: [["cs1", 3]] },
+        };
+      });
+      block("cs1").textContent = "v3";
+      editor().dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+      expect(syncStatus().textContent).toBe("Saving…");
+      await vi.advanceTimersByTimeAsync(50);
+      expect(syncStatus().classList.contains("show")).toBe(true);
+      expect(syncStatus().classList.contains("saved")).toBe(true);
+      expect(syncStatus().textContent).toBe("Saved");
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(syncStatus().classList.contains("show")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // The washes and highlights an agent's change draws over the page.

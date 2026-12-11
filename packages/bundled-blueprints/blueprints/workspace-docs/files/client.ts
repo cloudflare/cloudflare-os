@@ -6987,8 +6987,14 @@ async function connect(settleMs = 0) {
       else if (isDirty()) {
         if (wasShown) showSync("saving", "Saving…");
         scheduleSave(20);
-      } else if (wasShown) flashSaved();
-      else if (syncShown === "offline") hideSync();
+      } else if (wasShown || syncShown === "saving" || forceSavedFlash) {
+        saveRejected = false;
+        forceSavedFlash = false;
+        flashSaved();
+      } else {
+        clearTimeout(syncTimer);
+        if (syncShown === "offline") hideSync();
+      }
       syncPlaceholder();
       return;
     } catch (e) {
