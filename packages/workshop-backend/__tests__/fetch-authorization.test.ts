@@ -105,6 +105,54 @@ describe("OverseerImpl.authorizeFetch", () => {
   });
 });
 
+describe("OverseerImpl.authorizeFetch for a spawned agent", () => {
+  // Chat 1 is a run of a spawner that turns web access off; chat 2 one of a spawner that doesn't.
+  function seedRuns(impl: any): void {
+    let config = { displayName: "Spawner", modelId: null, env: {} };
+    impl.storage.chatContext.put(
+        { chatId: 1, spawnerConfig: { ...config, webAccess: false }, bindings: {} });
+    impl.storage.chatContext.put({ chatId: 2, spawnerConfig: config, bindings: {} });
+    impl.isLiveExecution = () => true;
+    impl.isStoppedExecution = () => false;
+  }
+
+  it("refuses what the agent fetches itself, recording nothing, when its spawner turns web off",
+      async () => {
+    await inOverseer({ restrictedWebFetchApprovals: true }, true, async impl => {
+      seedRuns(impl);
+      let before = impl.storage.nextActionId.get();
+      // The webFetch tool's request, then one from fetch() in executeCode.
+      for (let executionId of [undefined, "exec"]) {
+        expect(await impl.authorizeFetch(AGENT, executionId, "GET", "https://example.com/", true))
+            .toEqual({ allowed: false, message: "This agent's spawner turns off web access." });
+      }
+      let response = await impl.makeFetchLoopback(AGENT, { executionId: "exec", agentDriven: true })
+          .fetch("https://example.com/");
+      expect(response.status).toBe(403);
+      expect(await response.text()).toMatch(/spawner turns off web access/);
+      // Not even a request for the user's approval.
+      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
+      expect(impl.storage.nextActionId.get()).toBe(before);
+    });
+  });
+
+  it("leaves its gatekeepers' fetches, gadgets and other spawners' runs alone", async () => {
+    await inOverseer({}, false, async impl => {
+      seedRuns(impl);
+      let allowed = { allowed: true, restricted: false, approved: false };
+      // A gatekeeper the agent drives fetches as the agent, but not agent-driven.
+      expect(await impl.authorizeFetch(AGENT, "exec", "GET", "https://example.com/", false))
+          .toEqual(allowed);
+      expect(await impl.authorizeFetch(
+          { from: "gadget", chatId: 1, gadgetId: 2 }, undefined, "GET", "https://example.com/",
+          false)).toEqual(allowed);
+      expect(await impl.authorizeFetch(
+          { from: "agent", chatId: 2 }, "exec", "GET", "https://example.com/", true))
+          .toEqual(allowed);
+    });
+  });
+});
+
 describe("ApprovalQueueImpl.getFetcher", () => {
   // A session's queue on a gatekeeper connection, as the gatekeeper receives it.
   async function openQueue(impl: any, caller: object, executionId?: string) {
@@ -132,7 +180,7 @@ describe("ApprovalQueueImpl.getFetcher", () => {
       expect(response.status).toBe(403);
       expect(response.headers.get("cloudflare-os-fetch-refused")).toBe("denied");
       expect(await response.text()).toMatch(/may only fetch from docs\.example\.com/);
-      expect(asked).toHaveBeenCalledWith(AGENT, "exec", "GET", "https://other.example/");
+      expect(asked).toHaveBeenCalledWith(AGENT, "exec", "GET", "https://other.example/", false);
     });
   });
 
