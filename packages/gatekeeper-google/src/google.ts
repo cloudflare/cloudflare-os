@@ -144,7 +144,7 @@ import {
 import type {
   CalendarAvailabilityMode, CalendarEvent, CalendarEventDraft, CalendarEventPatch,
   CalendarListEventsOptions, CalendarSendUpdates, CalendarTime, GoogleCalendarCapabilities,
-  GoogleCalendarInfo, GoogleCalendarSession, PersonAvailability,
+  GoogleCalendarInfo, GoogleCalendarReader, GoogleCalendarSession, PersonAvailability,
 } from "./calendar-types";
 import TYPES_CODE from "./types.txt";
 import CHAT_TYPES_CODE from "./chat-types.txt";
@@ -954,6 +954,11 @@ export class UserAccount extends DurableObject<Env> {
           shared = await this.#eventLookups.run(`${credentialsId} ${subresource}`, async () => {
             let at = Date.now();
             let answer = await api.readersSeeAsMuch(calendarId, eventId);
+            // Its requests each take the current token, so a reconnect between them could pair one
+            // account's 404 with another's role, which reads as the event purged.
+            if (this.#credentialsId() !== credentialsId) {
+              throw new Error("Google account credentials changed during observer verification.");
+            }
             this.#rememberEventAnswers([subresource], answer, at, credentialsId, false);
             return answer;
           });
@@ -2327,7 +2332,7 @@ function parseCalendarSubresource(subresource: string):
 
 export class GoogleCalendarGatekeeperImpl
     extends DurableObject<Env, GoogleCalendarGatekeeperImplProps>
-    implements Gatekeeper<GoogleCalendarSession> {
+    implements Gatekeeper<GoogleCalendarReader | GoogleCalendarSession> {
   #tokens = new AccessTokenCache(opts => {
     let stub: DurableObjectStub<UserAccount> = this.ctx.exports.UserAccount.get(
         this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
@@ -2357,7 +2362,7 @@ export class GoogleCalendarGatekeeperImpl
       title: `Calendar: ${calendar.summary}`,
       snippet: `Google Calendar: ${calendar.summary}.${readOnly}${availability}`,
       suggestedBindingName: "GOOGLE_CALENDAR",
-      tsType: "GoogleCalendarSession",
+      tsType: this.ctx.props.readOnly ? "GoogleCalendarReader" : "GoogleCalendarSession",
     };
   }
 
@@ -2371,19 +2376,19 @@ export class GoogleCalendarGatekeeperImpl
   }
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
-      : Promise<GoogleCalendarSession> {
+      : Promise<GoogleCalendarReader | GoogleCalendarSession> {
     let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
     let account = this.ctx.exports.UserAccount.get(
         this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return new GoogleCalendarSessionImpl(
+    let session = new GoogleCalendarSessionImpl(
       opts => this.#getAccessToken(opts),
       this.ctx.props.calendarId,
       this.ctx.props.availabilityMode,
-      this.ctx.props.readOnly === true,
       approvalQueue.dup(),
       pendingActions,
       (subresources, token) => account.recordSharedEvents(subresources, token),
     );
+    return this.ctx.props.readOnly ? new GoogleCalendarReaderImpl(session) : session;
   }
 
   async applyAction(actionId: number): Promise<void> {
@@ -2616,7 +2621,6 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   #api: GoogleCalendarApi;
   #calendarId: string;
   #availabilityMode: CalendarAvailabilityMode;
-  #readOnly: boolean;
   #approvalQueue: RpcStub<ApprovalQueue>;
   #pendingActions: PendingActionStore<GoogleCalendarAction>;
   #recordSharedEvents: (subresources: string[], token: string) => Promise<void>;
@@ -2625,7 +2629,6 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     getToken: AccessTokenProvider,
     calendarId: string,
     availabilityMode: CalendarAvailabilityMode,
-    readOnly: boolean,
     approvalQueue: RpcStub<ApprovalQueue>,
     pendingActions: PendingActionStore<GoogleCalendarAction>,
     recordSharedEvents: (subresources: string[], token: string) => Promise<void>,
@@ -2635,7 +2638,6 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     this.#api = new GoogleCalendarApi(getToken);
     this.#calendarId = calendarId;
     this.#availabilityMode = availabilityMode;
-    this.#readOnly = readOnly;
     this.#approvalQueue = approvalQueue;
     this.#pendingActions = pendingActions;
     this.#recordSharedEvents = recordSharedEvents;
@@ -2649,7 +2651,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   }
 
   async getCapabilities(): Promise<GoogleCalendarCapabilities> {
-    return {availabilityMode: this.#availabilityMode, readOnly: this.#readOnly};
+    return {availabilityMode: this.#availabilityMode};
   }
 
   async getCalendar(): Promise<GoogleCalendarInfo> {
@@ -2847,13 +2849,6 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   // Read for the refusal, before anything is queued: Google would refuse the write anyway, but
   // only after someone approved it. Returns the calendar, with the connected account's role.
   async #requireWriteRole(): Promise<GoogleCalendarInfo> {
-    if (this.#readOnly) {
-      throw new Error(
-        "This Google Calendar connection is read-only, so it can't create or change events. " +
-        "Changes take a connection that can make them, which the user chooses when connecting. " +
-        "Request one with this resource URL: https://calendar.google.com/calendar/" +
-        `${encodeURIComponent(this.#calendarId)}/?availability=${this.#availabilityMode}`);
-    }
     let calendar = await this.#api.getCalendar(this.#calendarId);
     if (!hasCalendarWriteRole(calendar)) {
       throw new Error(
@@ -2869,6 +2864,35 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   // and dropping the record would take away the retry.
   #receivedDespite(actionId: number): boolean {
     return this.#pendingActions.get(actionId) === undefined || this.#pendingActions.isApplying(actionId);
+  }
+}
+
+/**
+ * A read-only connection's session: the reads of the session it wraps and nothing else, so what the
+ * agent holds has no way to create or change events.
+ */
+class GoogleCalendarReaderImpl extends RpcTarget implements GoogleCalendarReader {
+  #session: GoogleCalendarSessionImpl;
+
+  constructor(session: GoogleCalendarSessionImpl) {
+    super();
+    this.#session = session;
+  }
+
+  getCapabilities(): Promise<GoogleCalendarCapabilities> {
+    return this.#session.getCapabilities();
+  }
+
+  getCalendar(): Promise<GoogleCalendarInfo> {
+    return this.#session.getCalendar();
+  }
+
+  listEvents(opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
+    return this.#session.listEvents(opts);
+  }
+
+  checkAvailability(opts: Parameters<GoogleCalendarReader["checkAvailability"]>[0]): Promise<PersonAvailability[]> {
+    return this.#session.checkAvailability(opts);
   }
 }
 

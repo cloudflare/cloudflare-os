@@ -78,6 +78,8 @@ type CalendarBackend = {
   pageSize?: number;
   /** Called as each listing page is served. */
   onListPage?: () => void;
+  /** Awaited as each event lookup is served, before its answer. */
+  onEventLookup?: () => Promise<void>;
 };
 
 /** Seeds an account holding `token`, once: later calls reuse whatever it holds by then. */
@@ -162,7 +164,10 @@ function calendarHarness(
       });
     }
     const event = url.pathname.match(/^\/calendar\/v3\/calendars\/[^/]+\/events\/([^/]+)$/);
-    if (event) backend.eventLookups.push({token, eventId: decodeURIComponent(event[1])});
+    if (event) {
+      backend.eventLookups.push({token, eventId: decodeURIComponent(event[1])});
+      await backend.onEventLookup?.();
+    }
     const failure = event && backend.eventStatus[token];
     if (failure) {
       const message = `Event ${decodeURIComponent(event[1])} is unavailable`;
@@ -218,6 +223,7 @@ function calendarHarness(
       await runInDurableObject(hook, (instance: TestHooks) => instance.failNextObservation(queueId, title));
     },
     autoApprovable: async () => hook.calendarAutoApprovable(facetName, id, await ready),
+    describe: async () => hook.calendarDescribe(facetName, id, await ready),
     /** Admits an observer whose account holds `token`. */
     addObserver: async (observerId: string, token: string) =>
       hook.calendarAddObserver(facetName, id, await ready, observerId,
@@ -263,7 +269,7 @@ afterEach(() => {
 });
 
 describe("Google Calendar read-only connections", () => {
-  it("refuses changes before queuing them, names a connection that can make them, and offers nothing to auto-approve", async () => {
+  it("gives a read-only connection a reader with no way to change events, and nothing to auto-approve", async () => {
     const calendar = calendarHarness("thisCalendar", {readOnly: true});
     using session = await calendar.session();
     const draft = {
@@ -272,12 +278,25 @@ describe("Google Calendar read-only connections", () => {
       end: {kind: "dateTime" as const, dateTime: new Date("2026-11-03T10:00:00Z")},
     };
 
-    await expect(Promise.resolve(session.createEvent(draft))).rejects.toThrow(
-      `https://calendar.google.com/calendar/${encodeURIComponent(BOUND)}/?availability=thisCalendar`);
-    await expect(Promise.resolve(session.updateEvent("standup", {title: "Renamed"}))).rejects.toThrow(/read-only/);
-    await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar", readOnly: true});
+    await expect(calendar.describe()).resolves.toMatchObject({
+      tsType: "GoogleCalendarReader",
+      snippet: expect.stringContaining("This connection can only read the calendar."),
+    });
+    await expect(Promise.resolve(session.createEvent(draft))).rejects.toThrow(/createEvent/);
+    await expect(Promise.resolve(session.updateEvent("standup", {title: "Renamed"}))).rejects.toThrow(/updateEvent/);
+    await expect(session.getCapabilities()).resolves.toEqual({availabilityMode: "thisCalendar"});
+    expect((await session.listEvents({timeMin, timeMax})).map(event => event.title)).toEqual(["Standup", "Retro"]);
     await expect(calendar.autoApprovable()).resolves.toEqual([]);
     await expect(calendar.submissions()).resolves.toEqual([]);
+  });
+
+  it("gives a connection that allows changes the session that makes them", async () => {
+    const calendar = calendarHarness("thisCalendar");
+    using session = await calendar.session();
+
+    await expect(calendar.describe()).resolves.toMatchObject({tsType: "GoogleCalendarSession"});
+    await session.updateEvent("standup", {title: "Renamed"});
+    await expect(calendar.submissions()).resolves.toHaveLength(1);
   });
 });
 
@@ -856,6 +875,23 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/500 \(backendError\)/);
     expect((error as Error).message).not.toContain("retro");
+  });
+
+  it("throws when the account is reconnected while an event is looked up", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.owner = "reader";
+    calendar.backend.roles.other = "owner";
+    // The old account can't see the event; the new one could edit the calendar. Together they would
+    // read as an event deleted for good.
+    calendar.backend.eventStatus.owner = 404;
+    calendar.backend.onEventLookup = async () => {
+      calendar.backend.onEventLookup = undefined;
+      await calendar.reconnect("owner", "other", calendar.ownerAccount);
+    };
+
+    await expect(Promise.resolve(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT])))
+      .rejects.toThrow(/credentials changed/);
   });
 
   it.each([
