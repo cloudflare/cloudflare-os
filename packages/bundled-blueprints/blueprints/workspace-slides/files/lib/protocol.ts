@@ -238,3 +238,20 @@ export interface GadgetStub {
   resetAll(): Promise<Deck>;
   subscribe(cb: DeckCallbacks, options?: SubscribeOptions): Promise<void>;
 }
+
+/** The slide on stage, as the editor tells the host (GadgetHost.reportFocus() in the Workshop's API). */
+export interface DeckFocus {
+  /** The slide's id. */
+  anchor: string;
+  /** "Slide 3 of 12 › Q3 results", shown to people. */
+  label: string;
+  /** What is there, for the agent. */
+  context?: string;
+}
+
+/** The second argument of `main(gadget, host)`: the page around the editor (GadgetHost in the Workshop's API). */
+export interface GadgetHost {
+  /** Over RPC it answers with a stub of nothing, which the caller lets go. */
+  reportFocus(focus: DeckFocus | null): Partial<Disposable> | undefined;
+  onNavigate(navigate: (anchor: string) => boolean | Promise<boolean>): Promise<void>;
+}

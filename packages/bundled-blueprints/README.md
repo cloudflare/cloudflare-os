@@ -72,10 +72,11 @@ only TypeScript is build input. A blueprint is written in TypeScript or in JavaS
 `.js` module in a tree that holds `.ts` is rejected, since it would ship as written beside bundles
 it cannot share code with. Non-module files pass through either way.
 
-`cloudflare:workers` is the only import left for the runtime to resolve, and only on the server:
-the client is loaded as an ES module in a sandboxed iframe with nothing to resolve a bare import
-against, and the server as a Durable Object whose module map holds the gadget's own files and whose
-loader supplies no other `cloudflare:` module. Everything else a blueprint imports must be a file it
+Each side leaves one import for its runtime to resolve. The client is loaded as an ES module in a
+sandboxed iframe whose import map resolves `capnweb` and nothing else, which a client that starts
+from `main(gadget, host)` imports `RpcTarget` from; the server is a Durable Object whose module map
+holds the gadget's own files and whose loader supplies `cloudflare:workers` and no other
+`cloudflare:` module. Everything else a blueprint imports must be a file it
 owns or a library, so `import "yjs"` is a build error rather than a module that goes missing inside
 the sandbox, and tree-shaking annotations are ignored, so a `"sideEffects": false` in an enclosing
 package.json cannot drop a side-effect-only import from the bundle.

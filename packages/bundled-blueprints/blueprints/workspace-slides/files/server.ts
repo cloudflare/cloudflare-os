@@ -18,6 +18,7 @@ import { pptxAssets } from "./lib/brand-rasters.ts";
 import { deckToSlidesPptx } from "./lib/pptx.ts";
 import { DEFAULT_LOGO_POSITION, isLogoImageData, isLogoPosition } from "./lib/logo.ts";
 import { SLIDE_LAYOUTS, SLIDE_LAYOUT_IDS, isSlideLayout } from "./lib/layouts.ts";
+import { blockTextOf, slideLabelOf } from "./lib/text.ts";
 import type {
   Block,
   BlockInput,
@@ -1101,29 +1102,6 @@ function slideIdFrom(raw: unknown, taken: (id: string) => boolean): string {
 }
 function genId(): string {
   return crypto.randomUUID().slice(0, 8);
-}
-// Readable text of a block: its string props, minus image data and SVG markup.
-function blockTextOf(b: Block): string {
-  const p = b.props || {};
-  const parts: string[] = [];
-  for (const k in p) {
-    if (k === "src" || k === "markup") continue;
-    const v = p[k];
-    if (typeof v !== "string" || !v.trim() || v.startsWith("data:") || v.startsWith(ASSET_REF) || v.length > 4000) continue;
-    if (/^#[0-9a-f]{3,8}$/i.test(v.trim())) continue;
-    parts.push(v);
-  }
-  return parts.join(" · ");
-}
-function slideLabelOf(s: Slide): string {
-  for (const type of ["title", "subtitle", "text", "sectionLabel"]) {
-    for (const b of s.blocks || []) {
-      if (b.type !== type) continue;
-      const t = String(b.props?.text || "").trim();
-      if (t) return t.replace(/\s+/g, " ");
-    }
-  }
-  return "Untitled";
 }
 // Logos still at an earlier template's top-right spot move to the current
 // one (a right-aligned box ending on the 36px margin, centred on the section

@@ -68,6 +68,13 @@ Don't need a placeholder? Remove it with `removeBlock` (the eyebrow is
 optional). Need a bullet list instead of body text? Remove the `text` block
 and `addBlock` a `bulletList` at `x 36, y 204`.
 
+## What the user is looking at
+
+The editor tells the Workshop which slide is on screen, so a message about
+"this slide" arrives with a focus. Its anchor is the slide's id: find the
+slide by it (`getSlide(slideId)`), never by the label's number or text. The
+context lists the slide's blocks as `<type> <id>: <text>`.
+
 ## Layouts
 
 `addSlide(atIndex, { layout })` builds these, the same templates the editor's

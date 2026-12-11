@@ -184,7 +184,9 @@ export async function readSourceFiles(
  * The two gadget entry points, each bundled for the runtime that loads it: the client runs as an
  * ES module inside a sandboxed browser iframe, the server as a Durable Object class in workerd.
  *
- * `external` is what that runtime supplies, and it is little: the iframe supplies nothing, and the
+ * `external` is what that runtime supplies, and it is little: the iframe supplies `capnweb`, which
+ * its import map resolves to the Cap'n Web its RPC session runs on (a client that starts from
+ * `main(gadget, host)` imports `RpcTarget` from it, there being no globals), and the
  * Durable Object gets `cloudflare:workers`, the one `cloudflare:` module the gadget's worker loader
  * gives it (`loadGadgetWorker` in the backend's overseer.ts: its outbound network is a
  * FetchLoopback with no `connect` handler, so `cloudflare:sockets` is moot, and none of the flags
@@ -195,7 +197,7 @@ export async function readSourceFiles(
  * ship to a Durable Object that fails to instantiate.
  */
 const ENTRY_POINTS = [
-  { name: "client", platform: "browser", external: [] },
+  { name: "client", platform: "browser", external: ["capnweb"] },
   { name: "server", platform: "neutral", external: ["cloudflare:workers"] },
 ] as const;
 

@@ -1,7 +1,8 @@
-// The editor's commands, driven the way a person drives them. client.ts is a gadget entry with
-// top-level effects, so it is loaded once against a fake `gadget` stub and driven through the DOM.
+// The editor's commands, driven the way a person drives them. client.ts is a gadget entry that
+// draws the whole page, so it is started once against a fake `gadget` stub and `host`, and driven
+// through the DOM.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Deck, GadgetStub } from "../files/lib/protocol.ts";
+import type { Deck, DeckFocus, GadgetHost, GadgetStub } from "../files/lib/protocol.ts";
 
 const IMAGE = `data:image/png;base64,${"A".repeat(4000)}`;
 const deck: Deck = {
@@ -32,11 +33,18 @@ const gadget = {
   removeBlock: vi.fn(async () => true),
   undo: vi.fn(async () => true),
 };
+// The page around the editor: what it was last told the user is looking at, and how it sends
+// them somewhere.
+let navigate: (anchor: string) => boolean | Promise<boolean>;
+const host = {
+  reportFocus: vi.fn((_focus: DeckFocus | null) => undefined),
+  onNavigate: vi.fn(async (to: typeof navigate) => { navigate = to; }),
+};
+const lastFocus = () => host.reportFocus.mock.calls.at(-1)?.[0];
+let focusAtBoot: DeckFocus | null | undefined;
 
 beforeAll(async () => {
   Object.assign(globalThis, {
-    gadget: gadget as unknown as Partial<GadgetStub>,
-    RpcTarget: class {},
     matchMedia: (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }),
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -50,7 +58,9 @@ beforeAll(async () => {
     innerText: { get(this: HTMLElement) { return this.textContent; } },
   });
   const entry = "../files/client.ts";
-  await import(/* @vite-ignore */ entry);
+  const client = await import(/* @vite-ignore */ entry) as { default: { main(gadget: GadgetStub, host: GadgetHost): Promise<void> } };
+  await client.default.main(gadget as unknown as GadgetStub, host);
+  focusAtBoot = lastFocus();
   button("Edit slides").click();
 });
 
@@ -482,4 +492,31 @@ describe("edits racing the server's broadcasts", () => {
     await vi.waitFor(() => expect(gadget.missingSvgRasters).toHaveBeenCalledTimes(2), { timeout: 3000 });
     await broadcast(deck.slides[0]!.blocks);
   }, 10_000);
+});
+
+describe("telling the host what the user is looking at", () => {
+  it("tells the slide on stage once it is shown, with each block's text under its id", () => {
+    expect(focusAtBoot).toEqual({
+      anchor: "s1",
+      label: "Slide 1 of 1 › My title",
+      context: "text t1: old\nbulletList l1: one two\ntitle h1: My title",
+    });
+  });
+
+  it("tells only the slide, so selecting on it tells nothing new", async () => {
+    await select("h1");
+
+    expect(host.reportFocus).not.toHaveBeenCalled();
+  });
+
+  it("is sent to a slide by its id, and refuses a slide no longer in the deck", async () => {
+    await expect(navigate("s1")).resolves.toBe(true);
+    // Told again though nothing moved, since the host may hold an older label for the slide.
+    expect(lastFocus()).toMatchObject({ anchor: "s1", label: expect.stringMatching(/^Slide 1 of 1 › /u) });
+
+    await expect(navigate("gone")).resolves.toBe(false);
+    expect(host.reportFocus).toHaveBeenCalledTimes(1);
+    // The deck is already here: going somewhere in it reads nothing.
+    expect(gadget.getDeck).not.toHaveBeenCalled();
+  });
 });

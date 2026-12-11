@@ -129,8 +129,8 @@ describe("agent API", () => {
     await gadget.reorderBlock(slideId, a!, 0);
     const [summary] = (await gadget.listSlides()).filter((s) => s.id === slideId);
     expect(summary).toMatchObject({ index: 1, label: "Headline" });
-    // Readable text skips colours.
-    expect(summary!.blocks.map((x) => [x.id, x.text])).toEqual([[a, "Headline · Head"], [b, "Body"]]);
+    // Readable text is the words: no colours, nor the words picked out for the highlight.
+    expect(summary!.blocks.map((x) => [x.id, x.text])).toEqual([[a, "Headline"], [b, "Body"]]);
 
     await gadget.removeBlock(slideId, b!);
     expect((await gadget.getSlide(slideId))!.blocks.map((x) => x.id)).toEqual([a]);

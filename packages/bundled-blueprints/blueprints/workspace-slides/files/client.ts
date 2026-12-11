@@ -22,9 +22,11 @@ import type {
   BlockPatchEntry,
   BlockProps,
   Deck,
+  DeckFocus,
   DeckLogo,
   DeckLogoPatch,
   DeckPatch,
+  GadgetHost,
   GadgetStub,
   PropValue,
   Slide,
@@ -32,17 +34,18 @@ import type {
   SlideLayout,
   UndoState,
 } from "./lib/protocol.ts";
+import { RpcTarget } from "capnweb";
+import { blockTextOf, slideLabelOf } from "./lib/text.ts";
 import { highlightColorFor } from "./lib/highlight.ts";
 import { clampView, isFit, stepScale, wheelPixels, wheelZoomFactor, zoomAt, type ZoomView } from "./lib/zoom.ts";
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
 import { LOGO_IMAGE_TYPES, LOGO_POSITIONS, deckLogoBox, isEmptyLogoSlot, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "./lib/logo.ts";
 
-// The bindings the Workshop's iframe bootstrap defines before this module runs: the RPC stub to
-// this gadget's Durable Object, Cap'n Web's RpcTarget for the callbacks it is handed, and, in an
-// export render, the id of the format being exported.
-declare const gadget: GadgetStub;
-declare const RpcTarget: new () => object;
+// Set by main(), at the end of this file: the RPC stub to this gadget's Durable Object, and the
+// page around the editor, which is told what the user is looking at.
+let gadget: GadgetStub;
+let host: GadgetHost;
 
 /* ═════════════════════════ 1. Helpers & platform ═════════════════════════ */
 
@@ -5477,6 +5480,57 @@ function updateCounter(): void {
   shellRef.counterNow.textContent = String(Math.min(currentIndex + 1, deck.slides.length || 1));
   shellRef.counterOf.textContent = `/ ${deck.slides.length || 1}`;
   if (shellRef.counterNow.parentElement) setTip(shellRef.counterNow.parentElement, `Go to slide (${deck.slides.length} total)`);
+  reportFocus();
+}
+
+// ── What the user is looking at ──
+// The host is told the slide on stage, so the agent knows which slide "this"
+// is and a reload comes back to it. Checked wherever the counter is brought up
+// to date (every move between slides and every change to the deck), and told
+// only when the slide, its number or its text has changed.
+let focusLive = false; // from main(), once the spot to return to is shown
+let focusSaid = "null";
+function reportFocus(): void {
+  if (!focusLive) return;
+  const focus = deckFocus();
+  const said = JSON.stringify(focus);
+  if (said === focusSaid) return;
+  focusSaid = said;
+  // Over RPC the call answers with a stub of nothing, held until let go.
+  host.reportFocus(focus)?.[Symbol.dispose]?.();
+}
+function deckFocus(): DeckFocus | null {
+  const slide = currentSlide();
+  if (!slide) return null;
+  // Each block's text under its type and id, which is how the agent edits it.
+  const lines = slide.blocks.flatMap((b) => {
+    const text = blockTextOf(b);
+    return text ? [`${b.type} ${b.id}: ${oneLine(text)}`] : [];
+  });
+  return {
+    anchor: slide.id,
+    label: clipText(`Slide ${currentIndex + 1} of ${deck.slides.length} › ${slideLabelOf(slide)}`, 120),
+    ...lines.length && { context: clipText(lines.join("\n"), 2000) }
+  };
+}
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+function clipText(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+// Sends the user to the slide `anchor` names (GadgetHost.onNavigate()): one
+// deckFocus() gave, though it may come from a pasted link, so it only picks
+// what to show. False for a slide no longer in the deck.
+async function goTo(anchor: string): Promise<boolean> {
+  if (!ready) await ensureConnected();
+  const i = deck.slides.findIndex((s) => s.id === anchor);
+  if (i < 0) return false;
+  if (i !== currentIndex) go(i);
+  // Told even where nothing moved: the host may hold an older label for the slide.
+  focusSaid = "";
+  reportFocus();
+  return true;
 }
 function go(i: number): void {
   const n = deck.slides.length;
@@ -6345,20 +6399,31 @@ function ensureConnected(): Promise<void> {
   return connecting;
 }
 
-mountShell();
-try {
-  const brand = await gadget.getBrandAssets();
-  COVER_ORANGE_PNG = brand?.coverOrange || "";
-} catch (e) {
-  console.error("Could not load the slide artwork", e);
-}
-await ensureConnected();
-if (isSlidesExport) {
-  renderPrintDeck();
-  shell().root.remove();
-  // Exports are captured when this script finishes: let the embedded images decode first.
-  await Promise.race([
-    Promise.all(Array.from(shell().printDeck.querySelectorAll("img"), (img) => img.decode?.().catch(() => {}))),
-    sleep(1500)
-  ]);
-}
+export default {
+  async main(session: GadgetStub, page: GadgetHost): Promise<void> {
+    gadget = session;
+    host = page;
+    mountShell();
+    try {
+      const brand = await gadget.getBrandAssets();
+      COVER_ORANGE_PNG = brand?.coverOrange || "";
+    } catch (e) {
+      console.error("Could not load the slide artwork", e);
+    }
+    // After a reload, or from a link to a spot, the host sends the user back
+    // to it (goTo) before anything is told of where they are.
+    await host.onNavigate(goTo);
+    if (!ready) await ensureConnected(); // (goTo has connected already, if it was called)
+    focusLive = true;
+    reportFocus();
+    if (isSlidesExport) {
+      renderPrintDeck();
+      shell().root.remove();
+      // Exports are captured when main() settles: let the embedded images decode first.
+      await Promise.race([
+        Promise.all(Array.from(shell().printDeck.querySelectorAll("img"), (img) => img.decode?.().catch(() => {}))),
+        sleep(1500)
+      ]);
+    }
+  }
+};

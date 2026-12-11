@@ -21,6 +21,7 @@
     "@gadgets/scripts": "workspace:*",
     "@types/commonmark": "^0.27.10",
     "@types/node": "^26.1.0",
+    "capnweb": "catalog:",
     "commonmark": "^0.31.2",
     "esbuild": "^0.28.2",
     "jsdom": "^31.0.1",

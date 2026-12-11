@@ -365,12 +365,13 @@ describe("bundled blueprint TypeScript sources", () => {
   // Each entry may import only what its own runtime supplies, so a bare import has to fail the
   // build: with no node_modules above the blueprint esbuild cannot resolve it at all, and with one
   // it resolves to a file the "outside the blueprint" check below rejects. Either way the mistake
-  // surfaces here rather than inside the sandbox. `cloudflare:workers` is the interesting case: the
-  // server's Durable Object has it, the iframe does not.
+  // surfaces here rather than inside the sandbox. `cloudflare:workers` and `capnweb` are the
+  // interesting cases: the server's Durable Object has the one, the iframe the other.
   it.each([
     ["client", "yjs"],
     ["client", "cloudflare:workers"],
     ["server", "zod"],
+    ["server", "capnweb"],
   ])("rejects %s.ts importing %s, which its runtime does not supply", async (entry, specifier) => {
     let directory = await sourceTree({
       [`${entry}.ts`]: `import * as module from "${specifier}";\nexport const value = module;\n`,
@@ -379,6 +380,21 @@ describe("bundled blueprint TypeScript sources", () => {
     await expect(readSourceFiles(directory, "example/files")).rejects
       .toThrow(new RegExp(`${entry}\\.ts failed to bundle: [\\s\\S]*Could not resolve "${
         specifier}"`, "u"));
+  });
+
+  it("leaves the client's capnweb import for the iframe's import map", async () => {
+    let directory = await sourceTree({
+      "client.ts": [
+        'import { RpcTarget } from "capnweb";',
+        "class Subscriber extends RpcTarget {}",
+        "export default { main() { return new Subscriber(); } };",
+      ].join("\n"),
+    });
+
+    let client = (await readSourceFiles(directory, "example/files")).get("client.js")!;
+
+    expect(client).toContain('from "capnweb"');
+    expect(client).toMatch(/export \{[^}]*as default[^}]*\}/u);
   });
 
   it("rejects a lib module no entry bundles", async () => {
