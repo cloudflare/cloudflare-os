@@ -50,7 +50,8 @@ function RootComponent() {
   const standalone = isSignup || isHandoff || (isBlueprint && !isAuthenticated)
 
   // The workspace editor renders fullscreen (no app chrome), as does a link to one gadget
-  // (/gadget/), which opens in it.
+  // (/gadget/), which opens in it; a legacy /gadget/ workspace URL, too, so the chrome doesn't
+  // flash in during its redirect to /workspace/.
   const isWorkspaceEditor = pathname.startsWith('/workspace/') || pathname.startsWith('/gadget/')
 
   const handleLoginSuccess = () => {
