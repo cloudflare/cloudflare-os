@@ -756,6 +756,7 @@ export default function ShareModal({
   // Advisory preflight hint for staged recipients (never used for access control).
   const [preflight, setPreflight] = useState<PreflightShareResult | null>(null)
   const [preflightLoading, setPreflightLoading] = useState(false)
+  const [preflightTick, setPreflightTick] = useState(0)
 
   useEffect(() => {
     if (staged.length === 0 || inviteAccess === 'view' || typeof overseer.preflightShare !== 'function') {
@@ -780,7 +781,7 @@ export default function ShareModal({
         }
       })
     return () => { cancelled = true }
-  }, [overseer, staged, gadgetId, inviteAccess])
+  }, [overseer, staged, gadgetId, inviteAccess, preflightTick])
 
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
@@ -1528,17 +1529,29 @@ export default function ShareModal({
             <p className="mt-2 px-1 text-[12px] text-kumo-subtle">Checking access to connected resources…</p>
           )}
           {staged.length > 0 && inviteAccess !== 'view' && !preflightLoading && preflight && preflight.connections.length > 0 && (() => {
-            const blocked: Array<{ title: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string }> = []
+            const blocked: Array<{ title: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string; affected: string[] }> = []
             const unverifiable: string[] = []
             for (const conn of preflight.connections) {
-              const statuses = Object.values(conn.byRecipient)
-              const priv = statuses.find(s => s.status === 'private')
-              const denied = statuses.find(s => s.status === 'denied')
-              if (priv) {
-                blocked.push({ title: conn.title, kind: 'private', reason: priv.reason })
-              } else if (denied && denied.status === 'denied') {
-                blocked.push({ title: conn.title, kind: 'denied', shareUrl: denied.shareUrl, reason: denied.reason })
-              } else if (statuses.some(s => s.status === 'unverifiable' || s.status === 'unknown')) {
+              const entries = Object.entries(conn.byRecipient)
+              const privEntries = entries.filter(([, s]) => s.status === 'private')
+              const deniedEntries = entries.filter(([, s]) => s.status === 'denied')
+              if (privEntries.length > 0) {
+                blocked.push({
+                  title: conn.title,
+                  kind: 'private',
+                  reason: privEntries[0][1].reason,
+                  affected: privEntries.map(([email]) => email),
+                })
+              } else if (deniedEntries.length > 0) {
+                const first = deniedEntries[0][1]
+                blocked.push({
+                  title: conn.title,
+                  kind: 'denied',
+                  shareUrl: first.status === 'denied' ? first.shareUrl : undefined,
+                  reason: first.reason,
+                  affected: deniedEntries.map(([email]) => email),
+                })
+              } else if (entries.some(([, s]) => s.status === 'unverifiable' || s.status === 'unknown')) {
                 unverifiable.push(conn.title)
               }
             }
@@ -1546,16 +1559,28 @@ export default function ShareModal({
               <div className="mt-2.5 flex flex-col gap-2">
                 {blocked.length > 0 && (
                   <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3 py-2.5 text-[12px]">
-                    <div className="font-medium text-kumo-danger">
-                      {blocked.length === 1
-                        ? '1 connected resource may block access'
-                        : `${blocked.length} connected resources may block access`}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-kumo-danger">
+                        {blocked.length === 1
+                          ? '1 connected resource may block access'
+                          : `${blocked.length} connected resources may block access`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPreflightTick(n => n + 1)}
+                        className="shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default"
+                      >
+                        Check again
+                      </button>
                     </div>
                     <ul className="mt-1.5 flex flex-col gap-1">
                       {blocked.map((item, idx) => (
                         <li key={idx} className="flex items-center justify-between gap-2 text-kumo-default">
                           <span className="truncate">
                             {item.title}
+                            {staged.length > 1 && item.kind === 'denied' && (
+                              <span className="ml-1 text-kumo-subtle">({item.affected.join(', ')})</span>
+                            )}
                             {item.kind === 'private' && (
                               <span className="ml-1.5 rounded-full bg-kumo-danger/15 px-1.5 py-0.5 text-[10.5px] font-medium text-kumo-danger">
                                 Private
