@@ -1,0 +1,667 @@
+import { describe, expect, it, vi } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import type { RpcStub } from "capnweb";
+import type { ConnectedAccountsSubscriber } from "@gadgets/workshop-shared/api";
+import type {
+  AccountDescription,
+  AccountResourceGrants,
+  GatekeeperUser,
+  GatekeeperVendor,
+  SupportedResource,
+  VendorDescription,
+} from "@gadgets/workshop-shared/gatekeeper";
+import type { UserDurableObject } from "../src/user.js";
+import type { FakeGatekeeperAccount } from "./test-worker.js";
+
+declare module "cloudflare:workers" {
+  interface ProvidedEnv {
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
+  }
+}
+
+type FakeAccountProps = {
+  name: string;
+  failRevoke?: boolean;
+  failDescribe?: boolean;
+  providesUi?: boolean;
+  description?: AccountDescription;
+  supportedResources?: SupportedResource[];
+  resourceGrants?: AccountResourceGrants;
+  failResourceGrants?: boolean;
+};
+
+type UserInternals = UserDurableObject & {
+  env: Record<string, unknown>;
+  vendors: Map<string, Fetcher<GatekeeperVendor>>;
+  storage: {
+    profile: { put(record: { id: string; displayName: string }): void };
+    connectedAccounts: {
+      get(id: number): { id: number; description: AccountDescription; credentialsExpired?: boolean } | undefined;
+      put(record: unknown): void;
+      delete(id: number): void;
+    };
+    nextAccountId: { get(): number; put(n: number): void };
+  };
+  ctx: DurableObjectState & {
+    exports: {
+      FakeGatekeeperAccount(options: { props: FakeAccountProps }): Fetcher<FakeGatekeeperAccount>;
+    };
+  };
+};
+
+const GRANTABLE_RESOURCES: SupportedResource[] = [
+  {
+    id: "worker-observability",
+    urlPattern: "https://dash.cloudflare.com/*/workers/services/view/*",
+    title: "Worker Observability",
+    description: "Inspect worker logs",
+    grantable: true,
+  },
+];
+
+const NON_GRANTABLE_RESOURCES: SupportedResource[] = [
+  {
+    id: "repo",
+    urlPattern: "https://github.com/*/*",
+    title: "GitHub Repository",
+    description: "Read repository",
+  },
+];
+
+let userCounter = 0;
+
+function freshUser() {
+  const id = `account-grants-sync-${++userCounter}-${crypto.randomUUID().slice(0, 8)}`;
+  const stub = env.TEST_USER.getByName(id);
+  const inDo = <T>(f: (user: UserInternals) => Promise<T>): Promise<T> =>
+    runInDurableObject(stub, async (instance: UserDurableObject) => {
+      const user = instance as UserInternals;
+      user.env = { ...user.env, BLUEPRINTS: { get: async () => null } };
+      user.storage.profile.put({ id: "user-1", displayName: "Alice" });
+      return f(user);
+    });
+  return { id, stub, inDo };
+}
+
+function makeFakeVendor(displayName: string, resources: SupportedResource[] = []): Fetcher<GatekeeperVendor> {
+  const vendor = {
+    async describe(): Promise<VendorDescription> {
+      return { displayName, url: `https://${displayName.toLowerCase()}.example` };
+    },
+    async getSupportedResources(): Promise<SupportedResource[]> {
+      return resources;
+    },
+  };
+  return vendor as unknown as Fetcher<GatekeeperVendor>;
+}
+
+function makeFakeSubscriber() {
+  const added: Array<{
+    id: number;
+    description: AccountDescription;
+    vendorId: string;
+    credentialsValid: boolean;
+  }> = [];
+  const removed: number[] = [];
+  let readyCount = 0;
+
+  const subscriber = {
+    dup() {
+      return subscriber;
+    },
+    async add(
+      id: number,
+      description: AccountDescription,
+      _vendor: VendorDescription,
+      _supportedResources: SupportedResource[],
+      credentialsValid: boolean,
+      vendorId: string,
+    ) {
+      added.push({ id, description, vendorId, credentialsValid });
+    },
+    remove(id: number) {
+      removed.push(id);
+    },
+    async ready() {
+      readyCount++;
+    },
+    [Symbol.dispose]() {},
+  };
+
+  return {
+    subscriber: subscriber as unknown as RpcStub<ConnectedAccountsSubscriber>,
+    added,
+    removed,
+    readyCount: () => readyCount,
+  };
+}
+
+describe("UserDurableObject resource grant sync", () => {
+  it("syncs narrowed grants inline via getResourceGrants, preserves identity, and never calls describe", async () => {
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-cf`;
+    const cachedDescription: AccountDescription = {
+      displayName: "Alice",
+      uniqueName: "alice@example.com",
+      avatar: { url: "https://example.com/avatar.png" },
+      providesUi: { title: "Cloudflare UI" },
+      grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+      grantedResourceTypeIds: ["worker-observability"],
+    };
+    const narrowedGrants: AccountResourceGrants = {
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    };
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: narrowedGrants,
+          // Even if describe() would wipe identity or fail, it must never be called.
+          failDescribe: true,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: cachedDescription,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      const { subscriber, added, readyCount } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber);
+
+      expect(readyCount()).toBe(1);
+      expect(added).toEqual([
+        {
+          id: 1,
+          vendorId: "cloudflare",
+          credentialsValid: true,
+          description: {
+            displayName: "Alice",
+            uniqueName: "alice@example.com",
+            avatar: { url: "https://example.com/avatar.png" },
+            providesUi: { title: "Cloudflare UI" },
+            grantedResourceUrlPatterns: [],
+            grantedResourceTypeIds: [],
+          },
+        },
+      ]);
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual(added[0].description);
+      expect(await account.calls()).toEqual(["getSupportedResources", "getResourceGrants"]);
+
+      subscription[Symbol.dispose]();
+    });
+  });
+
+  it("clears grant fields when getResourceGrants returns an empty legacy full grant", async () => {
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-slack-legacy`;
+
+    await inDo(async (user) => {
+      user.vendors.set("slack", makeFakeVendor("Slack", GRANTABLE_RESOURCES));
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: {},
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@workspace",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+          grantedResourceTypeIds: ["worker-observability"],
+        },
+        vendorId: "slack",
+        credentialsExpired: false,
+      });
+
+      const { subscriber, added } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber);
+
+      expect(added[0].description).toEqual({
+        displayName: "Alice",
+        uniqueName: "alice@workspace",
+        avatar: { url: "" },
+      });
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual({
+        displayName: "Alice",
+        uniqueName: "alice@workspace",
+        avatar: { url: "" },
+      });
+      subscription[Symbol.dispose]();
+    });
+  });
+
+  it("skips storage writes when live grants already match cached grants", async () => {
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-unchanged`;
+    const grants: AccountResourceGrants = {
+      grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+      grantedResourceTypeIds: ["worker-observability"],
+    };
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: grants,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          ...grants,
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      const putSpy = vi.spyOn(user.storage.connectedAccounts, "put");
+      const { subscriber, added } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber);
+
+      expect(added).toHaveLength(1);
+      expect(putSpy).not.toHaveBeenCalled();
+
+      subscription[Symbol.dispose]();
+    });
+  });
+
+  it("skips getResourceGrants for non-grantable gatekeepers, expired accounts, and expiredOnly subscriptions", async () => {
+    const { id, inDo } = freshUser();
+
+    await inDo(async (user) => {
+      user.vendors.set("github", makeFakeVendor("GitHub", NON_GRANTABLE_RESOURCES));
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+
+      const nonGrantable = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-github`,
+          supportedResources: NON_GRANTABLE_RESOURCES,
+          failResourceGrants: true,
+        },
+      });
+      const expiredGrantable = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-cf-expired`,
+          supportedResources: GRANTABLE_RESOURCES,
+          failResourceGrants: true,
+        },
+      });
+      const healthyGrantable = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-cf-healthy`,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: { grantedResourceUrlPatterns: [], grantedResourceTypeIds: [] },
+        },
+      });
+
+      user.storage.nextAccountId.put(4);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: nonGrantable as unknown as Fetcher<GatekeeperUser>,
+        description: { displayName: "GitHub", avatar: { url: "" } },
+        vendorId: "github",
+        credentialsExpired: false,
+      });
+      user.storage.connectedAccounts.put({
+        id: 2,
+        account: expiredGrantable as unknown as Fetcher<GatekeeperUser>,
+        description: { displayName: "CF Expired", avatar: { url: "" } },
+        vendorId: "cloudflare",
+        credentialsExpired: true,
+      });
+      user.storage.connectedAccounts.put({
+        id: 3,
+        account: healthyGrantable as unknown as Fetcher<GatekeeperUser>,
+        description: { displayName: "CF Healthy", avatar: { url: "" } },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      // expiredOnly subscription must not call getResourceGrants on any account.
+      const expiredSub = makeFakeSubscriber();
+      const sub1 = await user.subscribeConnectedAccounts(expiredSub.subscriber, { expiredOnly: true });
+      expect(expiredSub.added.map((a) => a.id)).toEqual([2]);
+      expect(await nonGrantable.calls()).toEqual([]);
+      expect(await expiredGrantable.calls()).toEqual(["getSupportedResources"]);
+      expect(await healthyGrantable.calls()).toEqual([]);
+      sub1[Symbol.dispose]();
+
+      // Full subscription skips getResourceGrants for non-grantable and expired accounts.
+      const fullSub = makeFakeSubscriber();
+      const sub2 = await user.subscribeConnectedAccounts(fullSub.subscriber);
+      expect(fullSub.added).toHaveLength(3);
+      expect(await nonGrantable.calls()).toEqual(["getSupportedResources"]);
+      expect(await expiredGrantable.calls()).toEqual([
+        "getSupportedResources",
+        "getSupportedResources",
+      ]);
+      expect(await healthyGrantable.calls()).toEqual([
+        "getSupportedResources",
+        "getResourceGrants",
+      ]);
+      sub2[Symbol.dispose]();
+    });
+  });
+
+  it("falls back cleanly to cached description when getResourceGrants fails (rolling deploy)", async () => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-rolling`;
+    const cached: AccountDescription = {
+      displayName: "Alice",
+      uniqueName: "alice@example.com",
+      avatar: { url: "" },
+      grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+      grantedResourceTypeIds: ["worker-observability"],
+    };
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          failResourceGrants: true,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: cached,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      const { subscriber, added, readyCount } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber);
+
+      expect(readyCount()).toBe(1);
+      expect(added).toHaveLength(1);
+      expect(added[0].description).toEqual(cached);
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual(cached);
+      expect(warnings.mock.calls).toContainEqual([
+        expect.objectContaining({
+          event: "connected.account.resource.grants.failed",
+          vendorId: "cloudflare",
+          accountId: 1,
+        }),
+      ]);
+
+      subscription[Symbol.dispose]();
+    });
+  });
+
+  it.each(["disconnect", "expire", "newer write"] as const)(
+    "preserves a concurrent %s while getResourceGrants is in flight",
+    async (change) => {
+      const { id, inDo } = freshUser();
+      const accountName = `${id}-race-${change}`;
+      const cached: AccountDescription = {
+        displayName: "Cached",
+        uniqueName: "alice",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      const inFlightGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      };
+      const newerWrite: AccountDescription = {
+        displayName: "From Authoritative Write",
+        uniqueName: "alice",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      await inDo(async (user) => {
+        user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+        const account = user.ctx.exports.FakeGatekeeperAccount({
+          props: {
+            name: accountName,
+            supportedResources: GRANTABLE_RESOURCES,
+            resourceGrants: inFlightGrants,
+          },
+        });
+        await account.pauseDescriptions(true);
+        user.storage.nextAccountId.put(2);
+        user.storage.connectedAccounts.put({
+          id: 1,
+          account: account as unknown as Fetcher<GatekeeperUser>,
+          description: cached,
+          vendorId: "cloudflare",
+          credentialsExpired: false,
+        });
+
+        const { subscriber } = makeFakeSubscriber();
+        const subPromise = user.subscribeConnectedAccounts(subscriber);
+
+        await vi.waitFor(async () => {
+          expect((await account.calls()).filter((c) => c === "getResourceGrants")).toHaveLength(1);
+        });
+
+        if (change === "disconnect") {
+          await user.disconnectAccount(1);
+        } else if (change === "expire") {
+          await user.markCredentialsExpired(1);
+        } else {
+          const updatedAccount = user.ctx.exports.FakeGatekeeperAccount({
+            props: {
+              name: `${accountName}-updated`,
+              supportedResources: GRANTABLE_RESOURCES,
+              resourceGrants: {
+                grantedResourceUrlPatterns: newerWrite.grantedResourceUrlPatterns,
+                grantedResourceTypeIds: newerWrite.grantedResourceTypeIds,
+              },
+            },
+          });
+          await user.putConnectedAccount({
+            id: 1,
+            account: updatedAccount as unknown as Fetcher<GatekeeperUser>,
+            description: newerWrite,
+            vendorId: "cloudflare",
+            credentialsExpired: false,
+          });
+        }
+
+        await account.pauseDescriptions(false);
+        const subscription = await subPromise;
+
+        const stored = user.storage.connectedAccounts.get(1);
+        if (change === "disconnect") {
+          expect(stored).toBeUndefined();
+        } else if (change === "expire") {
+          expect(stored?.credentialsExpired).toBe(true);
+          expect(stored?.description).toEqual(cached);
+        } else {
+          expect(stored?.description).toEqual(newerWrite);
+        }
+
+        subscription[Symbol.dispose]();
+      });
+    },
+  );
+
+  it("ensureAccountResources refreshes grant fields via getResourceGrants without clobbering identity, and falls back to describe when getResourceGrants fails", async () => {
+    const { id, inDo } = freshUser();
+
+    await inDo(async (user) => {
+      const grantableAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-ensure-grantable`,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: {
+            grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+            grantedResourceTypeIds: ["worker-observability"],
+          },
+          failDescribe: true,
+        },
+      });
+      const unupgradedAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-ensure-fallback`,
+          supportedResources: GRANTABLE_RESOURCES,
+          failResourceGrants: true,
+          description: {
+            displayName: "Fallback",
+            uniqueName: "fallback@example.com",
+            avatar: { url: "" },
+            grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+            grantedResourceTypeIds: ["worker-observability"],
+          },
+        },
+      });
+
+      user.storage.nextAccountId.put(3);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: grantableAccount as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: [],
+          grantedResourceTypeIds: [],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+      user.storage.connectedAccounts.put({
+        id: 2,
+        account: unupgradedAccount as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Old Fallback",
+          uniqueName: "old@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: [],
+          grantedResourceTypeIds: [],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      expect(await user.ensureAccountResources(1, [])).toBeNull();
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual({
+        displayName: "Alice",
+        uniqueName: "alice@example.com",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      });
+      expect(await grantableAccount.calls()).toEqual([
+        "ensureResources()",
+        "getSupportedResources",
+        "getResourceGrants",
+      ]);
+
+      expect(await user.ensureAccountResources(2, [])).toBeNull();
+      expect(user.storage.connectedAccounts.get(2)?.description).toEqual({
+        displayName: "Fallback",
+        uniqueName: "fallback@example.com",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      });
+      expect(await unupgradedAccount.calls()).toEqual([
+        "ensureResources()",
+        "getSupportedResources",
+        "getResourceGrants",
+        "describe",
+      ]);
+    });
+  });
+
+  it("ensureAccountResources does not attach an old grant to an account replaced mid-flight by linkConnectedAccountFromLogin", async () => {
+    const { id, inDo } = freshUser();
+
+    await inDo(async (user) => {
+      const oldObservabilityAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-ensure-old-grant`,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: {
+            grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+            grantedResourceTypeIds: ["worker-observability"],
+          },
+        },
+      });
+      const newBillingOnlyAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-ensure-new-billing`,
+          supportedResources: GRANTABLE_RESOURCES,
+          description: {
+            displayName: "Alice",
+            uniqueName: "alice@example.com",
+            avatar: { url: "" },
+            grantedResourceUrlPatterns: [],
+            grantedResourceTypeIds: [],
+          },
+        },
+      });
+
+      await oldObservabilityAccount.pauseDescriptions(true);
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: oldObservabilityAccount as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: [],
+          grantedResourceTypeIds: [],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      const ensurePromise = user.ensureAccountResources(1, []);
+      await vi.waitFor(async () =>
+        expect((await oldObservabilityAccount.calls()).filter(c => c === "getResourceGrants")).toHaveLength(1),
+      );
+
+      // Re-login replaces slot 1 with a billing-only grant (same identity and empty grant fields).
+      expect(
+        await user.linkConnectedAccountFromLogin(
+          newBillingOnlyAccount as unknown as Fetcher<GatekeeperUser>,
+          "cloudflare",
+        ),
+      ).toBe(1);
+
+      await oldObservabilityAccount.pauseDescriptions(false);
+      expect(await ensurePromise).toBeNull();
+
+      // Old observability grant must not overwrite the replacement billing-only account.
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual({
+        displayName: "Alice",
+        uniqueName: "alice@example.com",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      });
+    });
+  });
+});

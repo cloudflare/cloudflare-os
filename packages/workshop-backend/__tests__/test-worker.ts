@@ -4,10 +4,12 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import type {
   AccountDescription,
+  AccountResourceGrants,
   AppUiContext,
   GatekeeperUiFrame,
   GatekeeperUserSelection,
   GatekeeperUserVerifier,
+  SupportedResource,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { GatekeeperConnectCallbackImpl } from "../src/user.js";
 import { LoginConnectCallbackImpl } from "../src/auth/login-flow.js";
@@ -103,6 +105,9 @@ const stashedTickets = new Map<string, string>();
 export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
   name: string; failRevoke?: boolean; failDescribe?: boolean; providesUi?: boolean;
   description?: AccountDescription;
+  supportedResources?: SupportedResource[];
+  resourceGrants?: AccountResourceGrants;
+  failResourceGrants?: boolean;
 }> {
   #record(call: string) {
     const calls = accountCalls.get(this.ctx.props.name) ?? [];
@@ -110,9 +115,17 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
     accountCalls.set(this.ctx.props.name, calls);
   }
 
-  async getSupportedResources() {
+  async getSupportedResources(): Promise<SupportedResource[]> {
     this.#record("getSupportedResources");
-    return [];
+    return this.ctx.props.supportedResources ?? [];
+  }
+
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    this.#record("getResourceGrants");
+    const paused = pausedDescriptions.get(this.ctx.props.name);
+    if (paused) await paused.promise;
+    if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
+    return this.ctx.props.resourceGrants ?? {};
   }
 
   async describe(): Promise<AccountDescription> {
