@@ -187,9 +187,9 @@ export async function checkDriveFilesPreflight(
  * Advisory preflight for a Google Group binding using Cloud Identity direct membership lookup
  * with the owner's token.
  *
+ * - Direct members are reported as `allowed` (advisory hint; runtime observer verification still
+ *   enforces group visibility settings if ordinary members cannot view the roster).
  * - Non-members are reported as `denied`.
- * - Positive membership matches return `unknown` because an owner/manager's ability to read the
- *   roster does not guarantee ordinary members have permission to query membership at runtime.
  * - Per-email validation/403/404 errors are isolated so one bad address never discards the batch.
  */
 export async function checkGoogleGroupPreflight(

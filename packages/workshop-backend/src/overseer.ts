@@ -14337,7 +14337,7 @@ class OverseerImpl implements AgentHooks {
   async preflightShare(
       recipientEmails: string[],
       grant: CollaboratorGrant,
-      allowLiveProbe: boolean): Promise<PreflightShareResult> {
+      callerUserId: string): Promise<PreflightShareResult> {
     if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
     let scope = this.#observerScope(grant);
     if (scope.gatekeepers.length === 0) return { connections: [] };
@@ -14360,7 +14360,7 @@ class OverseerImpl implements AgentHooks {
 
     let connections = await Promise.all(scope.gatekeepers.map(gk =>
       this.#preflightConnection(
-          gk, emails, scope.requirements.get(gk.id), resourcesByVendor, allowLiveProbe, remainingMs)));
+          gk, emails, scope.requirements.get(gk.id), resourcesByVendor, callerUserId, remainingMs)));
     return { connections };
   }
 
@@ -14369,7 +14369,7 @@ class OverseerImpl implements AgentHooks {
       emails: string[],
       subresources: readonly string[] | undefined,
       resourcesByVendor: Map<string, SupportedResource[]>,
-      allowLiveProbe: boolean,
+      callerUserId: string,
       remainingMs: () => number): Promise<PreflightConnectionReport> {
     let vendorId = connectionVendorId(gk) ?? "unknown";
     let spec = gk.creationSpec?.type === "gatekeeper" ? gk.creationSpec : undefined;
@@ -14387,9 +14387,12 @@ class OverseerImpl implements AgentHooks {
     if (shareability !== "verifiable" || emails.length === 0) {
       return fill({ status: shareability === "private" ? "private" : "unverifiable" });
     }
-    // Only the workspace owner may probe live owner-credential ACLs (prevents non-owner build
-    // collaborators who are Viewers on a Google Doc from learning ACLs Google hides from them).
-    if (!allowLiveProbe) return fill({ status: "unknown" });
+    // Only the user whose credentials back this specific connection may probe live ACLs
+    // (prevents probing another member's connected Drive/Group permissions).
+    let connectionOwnerUserId = gk.creatorUserId ?? this.ownerId;
+    if (!connectionOwnerUserId || callerUserId !== connectionOwnerUserId) {
+      return fill({ status: "unknown" });
+    }
 
     // Isolate per-connection RPC failures (unimplemented optional method on an older gatekeeper,
     // 5s timeout, or transient upstream/auth errors) so one connection never breaks the rest.
@@ -17450,10 +17453,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async preflightShare(recipientEmails: string[], grant: CollaboratorGrant)
       : Promise<PreflightShareResult> {
-    let caller = this.#sharingCaller();
-    let ownerId = await this.impl.getOwnerProfileId();
-    // Only the workspace owner may probe live owner-credential ACLs.
-    return this.impl.preflightShare(recipientEmails, grant, caller.profileId === ownerId);
+    // Only the user whose credentials back each connection may run live ACL probes.
+    return this.impl.preflightShare(recipientEmails, grant, this.#clientUser.id.toString());
   }
 
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)
