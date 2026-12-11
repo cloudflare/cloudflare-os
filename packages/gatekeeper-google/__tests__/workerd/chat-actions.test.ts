@@ -3082,6 +3082,25 @@ describe("Submitting Google Chat actions", () => {
     expect(await kept(chat)).toEqual([]);
   });
 
+  it("fails an unconfirmed reply whose thread's first message is denied before it is settled", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(root.reply("Reply", {attachments: [tinyPng("reply.png")]})))
+      .rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(1);
+    expect(await history(chat)).toEqual([]);
+    using _later = (await space.post("Later")).message;
+    await expect(chat.applyAction(2)).rejects.toThrow(/first message was rejected/);
+    expect(await chat.rejectAction(2)).toBeUndefined();
+    expect(backend.state.creates).toEqual([]);
+    expect(await kept(chat)).toEqual([]);
+  });
+
   it("asks no restart for denying a send no session was shown", async () => {
     const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
     using space = await chat.session();

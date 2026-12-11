@@ -196,6 +196,9 @@ type WriteNote = { stored?: string; at: number };
 const EDIT_SOURCE_DENIED = "The queued edit this one was read from was denied, or was itself read from one that " +
   "was. Read the message and edit it again.";
 
+/** Why a reply in a thread whose queued first message was denied can never apply. */
+const THREAD_ROOT_DENIED = "This thread's first message was rejected, so the thread doesn't exist. Reject anything queued in it.";
+
 /** Most attachment bytes the queued sends of one connection may hold at once. */
 const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 /**
@@ -525,7 +528,7 @@ class ChatStore {
   /**
    * Fail the pending edits read from a write being withdrawn, and those read from them in turn,
    * which can never apply, so that no session shows them from now on. One whose submission is still
-   * waiting for the queue's answer is left for settling (see failEditsOfDeniedWrites).
+   * waiting for the queue's answer is left for settling (see failActionsOnDeniedWrites).
    */
   failEditsReadFrom(actionId: number): void {
     const withdrawn = new Set([actionId]);
@@ -541,13 +544,22 @@ class ChatStore {
   }
 
   /**
-   * Fail each pending edit read from a queued write that was denied, which can never apply: one
-   * whose submission was settled after that, as one an earlier activation left unconfirmed.
+   * Fail each pending action built on a queued write that was denied, which can never apply: an
+   * edit read from one, or a reply in a thread whose queued first message was denied. Settling
+   * confirms such an action when its submission was left unconfirmed, as by an earlier activation.
    */
-  failEditsOfDeniedWrites(): void {
+  failActionsOnDeniedWrites(): void {
     for (const { id, action: { payload } } of this.#journal.listPendingAcrossBranches()) {
       if (payload.type === "updateMessage" && payload.readFrom !== undefined && !this.writeStands(payload.readFrom)) {
-        this.#journal.markFailed(id, EDIT_SOURCE_DENIED, { undispatched: true });
+        this.#journal.markFailed(id, payload.readFrom === pendingMessageActionId(payload.messageName)
+          ? "This message was never created." : EDIT_SOURCE_DENIED, { undispatched: true });
+      }
+      if (payload.type === "sendMessage" && payload.threadName !== undefined) {
+        const root = pendingThreadActionId(payload.threadName);
+        // A root that was sent names its thread from then on.
+        if (root !== undefined && this.get(root) === undefined && this.threadName(payload.threadName) === payload.threadName) {
+          this.#journal.markFailed(id, THREAD_ROOT_DENIED, { undispatched: true });
+        }
       }
     }
   }
@@ -870,7 +882,7 @@ function resolveThread(ctx: ChatScope, name: string) {
     if (action?.type !== "sendMessage" || !action.startsThread) {
       throw new Error(ctx.store.wasWithdrawnAttempt(id)
         ? `This thread's first message was denied, ${WITHDRAWN_ATTEMPT} Reject anything queued in it.`
-        : "This thread's first message was rejected, so the thread doesn't exist. Reject anything queued in it.");
+        : THREAD_ROOT_DENIED);
     }
     return { name, spaceName: requireInScope(ctx, action.spaceName), pending: true };
   }
@@ -2173,7 +2185,7 @@ export class GoogleChatGatekeeperImpl
       // No branch: Chat has not adopted branches (see Storage), so a session sees every pending action.
       session = await this.#actions.session(kept);
       // Settling may have confirmed an edit read from a write denied since.
-      this.#store.failEditsOfDeniedWrites();
+      this.#store.failActionsOnDeniedWrites();
       this.#store.pruneWriteNotes();
     } catch (error) {
       kept[Symbol.dispose]();
