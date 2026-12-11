@@ -14345,14 +14345,14 @@ class OverseerImpl implements AgentHooks {
     let deadline = Date.now() + OverseerImpl.#PREFLIGHT_TIMEOUT_MS;
     let remainingMs = () => Math.max(1, deadline - Date.now());
 
-    let emails = Array.from(new Set(
-        recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean)))
-        .slice(0, OverseerImpl.#MAX_PREFLIGHT_RECIPIENTS);
+    let allEmails = Array.from(new Set(
+        recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean)));
     let vendors = await withTimeout(
         this.#listGatekeeperVendorsCached(), remainingMs(), "Preflight vendor discovery timed out.")
         .catch((err) => {
           this.logger.warn("preflight failed to list gatekeeper vendors; falling back to unverifiable", {
-            event: "sharing.preflight.vendors_failed", error: err,
+            event: "sharing.preflight.vendors_failed",
+            errorName: err instanceof Error ? err.name : typeof err,
           });
           return [];
         });
@@ -14360,7 +14360,7 @@ class OverseerImpl implements AgentHooks {
 
     let connections = await Promise.all(scope.gatekeepers.map(gk =>
       this.#preflightConnection(
-          gk, emails, scope.requirements.get(gk.id), resourcesByVendor, callerUserId, remainingMs)));
+          gk, allEmails, scope.requirements.get(gk.id), resourcesByVendor, callerUserId, remainingMs)));
     return { connections };
   }
 
@@ -14394,6 +14394,10 @@ class OverseerImpl implements AgentHooks {
       return fill({ status: "unknown" });
     }
 
+    // Bound per-email live fan-out to MAX_PREFLIGHT_RECIPIENTS; any recipients beyond the cap
+    // remain in `byRecipient` as `{ status: "unknown" }` so callers never mistake them for checked.
+    let probeEmails = emails.slice(0, OverseerImpl.#MAX_PREFLIGHT_RECIPIENTS);
+
     // Isolate per-connection RPC failures (unimplemented optional method on an older gatekeeper,
     // 5s timeout, or transient upstream/auth errors) so one connection never breaks the rest.
     let result: Record<string, PreflightResult>;
@@ -14402,10 +14406,13 @@ class OverseerImpl implements AgentHooks {
           this.getGatekeeperFacet(gk.id), remainingMs(), "Preflight check timed out.") as unknown as
           Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "checkRecipientsAccess">>>;
       result = await withTimeout(
-          facet.checkRecipientsAccess(emails, subresources), remainingMs(), "Preflight check timed out.");
+          facet.checkRecipientsAccess(probeEmails, subresources), remainingMs(), "Preflight check timed out.");
     } catch (err) {
       this.logger.warn("preflight check failed; falling back to unknown", {
-        event: "sharing.preflight.failed", gatekeeperId: gk.id, vendorId, error: err,
+        event: "sharing.preflight.failed",
+        gatekeeperId: gk.id,
+        vendorId,
+        errorName: err instanceof Error ? err.name : typeof err,
       });
       return fill({ status: "unknown" });
     }

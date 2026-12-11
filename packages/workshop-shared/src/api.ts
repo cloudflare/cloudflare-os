@@ -6459,9 +6459,10 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Advisory preflight check before sharing `grant` with `recipientEmails`. Reports each in-scope
-   * connection's static shareability and, for `"verifiable"` connections, owner-credential check
-   * results. Hint only — never used for access control (runtime observer verification remains
-   * authoritative).
+   * connection's static shareability and, for `"verifiable"` connections, connection-creator check
+   * results (live probes are bounded to the first 20 unique recipients; additional recipients are
+   * returned as `"unknown"` or `"private"`). Hint only — never used for access control (runtime
+   * observer verification remains authoritative).
    */
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 

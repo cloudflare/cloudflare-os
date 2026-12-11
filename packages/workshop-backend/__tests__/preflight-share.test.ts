@@ -107,6 +107,15 @@ describe("OverseerImpl.preflightShare", () => {
       expect(nonCreatorById.get(1)?.byRecipient["alice@cloudflare.com"]).toEqual({ status: "private" });
       expect(nonCreatorById.get(3)?.byRecipient["alice@cloudflare.com"]).toEqual({ status: "unknown" });
 
+      // Workspace owner must also be refused on a connection created by a collaborator.
+      let gk3 = impl.gatekeepers.get(3)!;
+      gk3.creatorUserId = "collab-do-id";
+      called.length = 0;
+      let ownerOnCollab = await impl.preflightShare(["alice@cloudflare.com"], "workspace", "owner-do-id");
+      expect(called.map(c => c.id)).toEqual([4]);
+      expect(ownerOnCollab.connections.find(c => c.gatekeeperId === 3)?.byRecipient["alice@cloudflare.com"])
+          .toEqual({ status: "unknown" });
+
       let byId = new Map(res.connections.map(c => [c.gatekeeperId, c]));
       expect(byId.get(1)?.byRecipient["pjones@cloudflare.com"]).toEqual({ status: "private" });
       expect(byId.get(2)?.byRecipient["pjones@cloudflare.com"]).toEqual({ status: "unverifiable" });
