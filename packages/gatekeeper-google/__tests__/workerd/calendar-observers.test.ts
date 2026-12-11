@@ -656,6 +656,30 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups).toEqual([]);
   });
 
+  it("counts a listing's answers from when it began, however long it took", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    using session = await calendar.session();
+    // Fake time reaches the account, but the gatekeeper's facet may keep real time: the listing
+    // begins at `start` by either clock, and the account records it ten minutes later.
+    vi.useFakeTimers({toFake: ["Date"]});
+    const start = Date.now();
+    calendar.backend.onListPage = () => {
+      calendar.backend.onListPage = undefined;
+      vi.setSystemTime(start + 10 * 60_000);
+    };
+    await session.listEvents({timeMin, timeMax});
+    const [listing] = await calendar.observations();
+
+    // Made private since, and asked about again once fifteen minutes have passed since it began,
+    // though not since it was recorded.
+    calendar.backend.events[0] = {...calendar.backend.events[0], visibility: "private"};
+    vi.setSystemTime(start + 20 * 60_000);
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: []});
+    expect(calendar.backend.eventLookups.map(({eventId}) => eventId)).toContain("standup");
+  });
+
   it("keeps a denial learned while a listing ran over what it showed, though the denial is stale by then", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
