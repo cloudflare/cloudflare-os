@@ -53,7 +53,7 @@ describe("checkSlackConversationPreflight", () => {
     ]);
     expect(res["alice@cloudflare.com"]).toEqual({ status: "allowed" });
     expect(res["bob@cloudflare.com"]?.status).toBe("denied");
-    expect(res["ghost@cloudflare.com"]?.status).toBe("denied");
+    expect(res["ghost@cloudflare.com"]).toEqual({ status: "unknown" });
     expect(res["noscope@cloudflare.com"]).toEqual({ status: "unknown" });
   });
 
@@ -64,7 +64,7 @@ describe("checkSlackConversationPreflight", () => {
         id: "D1",
         kind: "im",
         isArchived: false,
-        peer: { id: "UPEER", name: "peer", displayName: "Peer", isBot: false },
+        peer: { id: "UPEER", username: "peer", displayName: "Peer", isBot: false },
       }),
       listConversationMembers: async () => {
         membersCalled = true;

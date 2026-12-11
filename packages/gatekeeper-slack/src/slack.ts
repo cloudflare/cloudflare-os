@@ -113,7 +113,7 @@ async function mapWithConcurrency<T, R>(
 // ── Resource types & OAuth scopes ───────────────────────────────────
 
 // Needed for account display and user-name resolution.
-const IDENTITY_SCOPES = ["users:read"];
+const IDENTITY_SCOPES = ["users:read", "users:read.email"];
 
 // `https://*` denotes account-wide access; the configurator resolves the concrete workspace URL.
 const WORKSPACE_RESOURCE: SupportedResource = {
@@ -1506,10 +1506,10 @@ export async function checkSlackConversationPreflight(
     let batch = emails.slice(i, i + PREFLIGHT_LOOKUP_CONCURRENCY);
     await Promise.all(batch.map(async (email) => {
       let lookup = await api.lookupUserIdByEmail(email);
-      if (lookup === "unknown") {
+      if (lookup === "unknown" || lookup === "not_found") {
+        // Unmatched email (alias, different Enterprise Grid workspace, or missing scope) degrades
+        // to unknown rather than showing a false denial.
         verdicts.set(email, { status: "unknown" });
-      } else if (lookup === "not_found") {
-        verdicts.set(email, { status: "denied", reason: "User not found in this Slack workspace." });
       } else if (memberIds.has(lookup.userId)) {
         verdicts.set(email, { status: "allowed" });
       } else {
