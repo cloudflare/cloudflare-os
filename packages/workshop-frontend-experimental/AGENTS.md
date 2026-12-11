@@ -49,6 +49,9 @@ src/
                 and what can be done to it
   notifications/ What is unread (`UnreadSummary`), the notices of the viewer's tasks
                 (`TaskNotices`), and this browser's notifications (`browserPush.ts`)
+  feedbackReports/ Reports a user files for the deployment's admins: the one Report feedback dialog
+                (`FeedbackReportsProvider`, `useReportFeedback`), what filing one sends, the
+                count of those with an unseen reply, and Feedback (`MyFeedbackPane`)
 
   files/        What a file is, from its name and type; plain functions any layer may use
   prefs/        What is kept between visits: on this device (layout), and what follows the user
@@ -786,8 +789,8 @@ from it. Both menus are laid out alike: Open, Open in new tab, Copy link and Pin
 Unpin), whose mark (`SidebarPinMark`, a small pin) is on the row or card while it is pinned
 (`SidebarPinning`); then what is for whoever may (for a workspace New chat, Rename, Invite user…
 where `shareStanding` lets them, and Workspace settings); a workspace's then Mark as read and
-Mute; and after a line Delete. Pinned from a menu, it comes first among the tiles
-(`leavePinOrder`, `useSidebarPinning` for an output).
+Mute, then Report feedback; and after a line Delete. Pinned from a menu, it comes first among the
+tiles (`leavePinOrder`, `useSidebarPinning` for an output).
 
 Over the list are its controls (see Lists, below): `workspaces/workspaceList.ts` says how it can be
 ordered (last active, date created, name), narrowed (starred, unread, whose it is) and
@@ -1109,7 +1112,10 @@ Where there is room for a sidebar, the parts are listed there in place of the ap
 choosing one replaces the address, so that going back leaves the settings rather than going
 through their parts. On a narrow screen the list of the parts is the page (`SettingsMenu`), and a
 part is gone into from it. The settings' own sidebar leaves them again: back to where they were
-opened from (`settingsOpenedHere`), or home.
+opened from (`settingsOpenedHere`), past any report or narrowed Audit log opened in them
+(`settingsSteps`), or home. A report's way back to its list, and a part's way back to the list
+of the parts, likewise go back, and a part chosen in place first goes back to where the settings
+started (`-settingsSteps.ts`).
 
 A part is a file in `settings/` (`ProfileSettings`, `ModelSettings`, …) made of the same blocks:
 
@@ -1247,7 +1253,7 @@ The deployment's own settings, main's Admin page, a tab to a part: an Admin grou
 user's own (`ADMIN_GROUP` in `settingsSections.ts`, ids `admin-*`), listed only once the server
 says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). Anyone else named
 one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
-their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `updates/`). Main's
+their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `reports/`, `updates/`). Main's
 `/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
 (`rpc/classicRoute.ts`). Main's AI models page, `/providers`, is the user's Models part
 (`/settings?section=models`) the same way, both ways.
@@ -1286,6 +1292,17 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   A backend older than the log says so
   (`auditSettingsOf`). A pending content access request is approved, denied or withdrawn in its
   record's details (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
+- Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
+  and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
+  filters last for the visit, and the report open is `?report=`, which takes the list's place. A
+  report (`reports/ReportDetail`) has its status, under the admins' names and saying what the
+  reporter reads where that differs, its priority, which only admins set and see and a report has
+  none of until one does (the list names it only then, and the filter has No priority), its
+  assignee (`ReportAssignee`: take, release, or take over after asking), its whole thread with the composer, which starts as a note for the admins alone and
+  is one again after each entry (`ReportComposer`), the grant given with it, where its reporter was,
+  with the way to the Audit part narrowed to the workspace (`?workspace=`), and its links. A read
+  that moves the open report across the filters loads the list again. A backend without the feedback
+  report store says so (`reportRetentionOf`).
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
   router's tag (`updates/probeRouterTag.ts`). A deployment the deploy flow did not install is not
   updated from here, which is all that is said. `UpdateNotice` tells an admin of a newer release
@@ -2355,6 +2372,52 @@ back what was last shown beside it, which would cover the chat. `SidePane` (`nar
 big as it gets: it does not expand or go full screen, and the step down is that back button. It
 fills the window, so the bar squares off its surface's corners as in full screen. The scripted
 chats (`/mock/*`) are laid out the same way on a narrow screen.
+
+## Feedback reports
+
+Report feedback is what Feedback in the user's own menu, after the settings, opens, filed from
+where the menu is (the workspace open, its chat, and the gadget beside it or on its own page); it
+is also on the Feedback page, as a general report, in a workspace's more menu on the Workspaces
+page, and in a workspace's Settings tab. Each asks `FeedbackReportsProvider` for the one dialog
+(`ReportFeedbackDialog`, `useReportFeedback`), as a menu's content goes when it closes. The report
+is filed first and stays filed; its images and the grant follow (`fileFeedbackReport`, plain and
+tested), and what failed is said beside the confirmation. Images are captured from the tab
+(`captureTab`), picked, pasted or dropped, and one over the bound is re-encoded (`reportImage`).
+
+The dialog says what admins may read of content with the report (`reportOffers`), from what each
+entry point says the viewer is to the workspace (`reportAccessOf`: its owner; an editor, unless
+only its owner adds people to it; or neither, as of one that is not read yet). Where the
+deployment lets no content be read it says nothing. In a workspace its owner or an editor gives
+that workspace's content with the report, for the grant's lifetime, and anyone else is told it is
+not theirs to give. All of the reporter's workspaces are a checkbox, unticked, outside a
+workspace. Whoever gives a workspace's content is shown what goes ("Give admins access to"): an
+editor its content, the one choice, and its owner that, chosen as the dialog opens, or all of
+theirs, which gives the account-wide grant alone, as it covers the workspace and a report shows
+one grant.
+
+Filed from a workspace, the dialog shows the user's reports about it, closed ones too, as a row of
+pills (`FeedbackReportPills`) from the newest page of their reports (`feedbackAbout`, plain and
+tested), so that one already filed is seen before another: the provider reads it once as the
+dialog opens (again over a new connection only where the read failed), the row's place is held
+meanwhile, and a read that fails is said in a line and holds up nothing. A pill opens its report on the Feedback page (`/feedback`, as the old app has it,
+`?report=` the one open), and the dialog's Feedback, which says how many reports hold a reply not
+yet seen, opens the page. With text or images drafted both open in another tab, so that the draft
+stays; while the report is sent neither is a link.
+
+All of it, the admins' Reports part included, shows only while `useFeedbackReportsShown()` says the
+deployment and the user's `feedback-reports` flag allow it (see docs/feedback-reports.md).
+
+The menu says how many reports hold a reply not yet seen, as a dot on its button does; the provider
+reads that count on each connection, each minute the page is in sight, on coming back to the window,
+and after filing or opening a report (`useFeedbackReportCount`). On a narrow screen the sidebar
+stays behind the dialog, so that focus goes back to the menu, and is put away as the dialog goes
+to the Feedback page (`report`'s `onLeave`). The page (`useMyFeedback`, ported) lists the reports a
+page at a time beside the open one, one at a time on a narrow screen: its public thread
+(`FeedbackThread`, which the admins' part shares), where they reply, and the grant given with it
+(`FeedbackGrant`), which `changeGrant` (plain and tested) renews, ends or gives again. A
+workspace's grant is one for every report that shows it, so ending it from one ends it on all;
+Renew and End read the workspace's grant first and change nothing unless it is the one shown, and
+Renew of one that has ended sends its end again.
 
 ## Icons
 

@@ -1,5 +1,5 @@
 import {
-  Brain03Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
+  Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
   RefreshCwIcon, SearchList01Icon, Settings02Icon, UserAdd01Icon, UserIcon, type Icon,
 } from '@/components/icons'
 
@@ -16,6 +16,7 @@ export const SETTINGS_SECTION_IDS = [
   'admin-models',
   'admin-access',
   'admin-audit',
+  'admin-reports',
   'admin-updates',
 ] as const
 
@@ -68,18 +69,21 @@ export const ADMIN_GROUP: SectionGroup = {
     { id: 'admin-models', label: 'Gateway models', summary: 'Models and providers through AI Gateway', icon: Brain03Icon },
     { id: 'admin-access', label: 'Access', summary: 'Sign-ups, finding people and view-only sharing', icon: UserAdd01Icon },
     { id: 'admin-audit', label: 'Audit', summary: 'What admins have done, and may do', icon: SearchList01Icon },
+    { id: 'admin-reports', label: 'Reports', summary: 'Feedback users reported, and their threads', icon: Bug01Icon },
     { id: 'admin-updates', label: 'Updates', summary: 'New releases of this deployment', icon: RefreshCwIcon },
   ],
 }
 
 /**
  * The parts as the ways to them list them (`SettingsSidebar`, `SettingsMenu`), each with its
- * address where `href` gives one.
+ * address where `href` gives one. Reports is left out unless `reports` (see useFeedbackReportsShown).
  */
-export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false) =>
+export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false, reports = true) =>
   (admin ? [SETTINGS_GROUP, ADMIN_GROUP] : [SETTINGS_GROUP]).map(({ label, sections }) => ({
     label,
-    items: sections.map((section) => ({ ...section, href: href?.(section.id) })),
+    items: sections
+      .filter((section) => reports || section.id !== 'admin-reports')
+      .map((section) => ({ ...section, href: href?.(section.id) })),
   }))
 
 export const sectionInfo = (id: SettingsSection): SectionInfo =>

@@ -289,7 +289,8 @@ export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, fi
               workspace or a user&rsquo;s account, every admin write to a workspace and every step of
               admins&rsquo; access to a workspace&rsquo;s content without its owner, kept for{' '}
               {NUMBER.format(retention.effective)} days. The log records what admins do: a grant a
-              workspace&rsquo;s owner gives is the owner&rsquo;s own record, not kept here.
+              workspace&rsquo;s owner gives is the owner&rsquo;s own record, not kept here,
+              and shown on the feedback report it came with.
             </p>
           </div>
           <Button

@@ -68,8 +68,12 @@ import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
+import { useFeedbackReportCount, useFeedbackReportsShown, useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { FeedbackReportsProvider } from '@/feedbackReports/FeedbackReportsProvider'
+import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { AppSearch, type SearchContext } from './-AppSearch'
+import { atSettingsStart, settingsExitSteps } from './-settingsSteps'
 
 /** Everything under here needs the backend; routes outside it (the gallery) work without one. */
 export const Route = createFileRoute('/_app')({
@@ -94,7 +98,9 @@ export const Route = createFileRoute('/_app')({
                               <GatekeeperAppsProvider>
                                 {/* Around the sidebar and the pages both, as what is pinned is dragged from one to the other. */}
                                 <PinDragProvider>
-                                  <AppFrame />
+                                  <FeedbackReportsProvider>
+                                    <AppFrame />
+                                  </FeedbackReportsProvider>
                                 </PinDragProvider>
                                 {/* Which Cloudflare account to bill, asked wherever the user is. */}
                                 <BillingAccountPrompt />
@@ -162,6 +168,9 @@ const AppFrame = () => {
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
   const { expired: expiredAccounts, notice: expiredNotice, dismissNotice: dismissExpiredNotice } = useExpiredAccounts(accountsSnapshot)
   const gatekeeperApps = useGatekeeperApps()
+  const feedbackCount = useFeedbackReportCount()
+  const feedbackShown = useFeedbackReportsShown()
+  const reportFeedback = useReportFeedback()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
@@ -180,6 +189,7 @@ const AppFrame = () => {
   const gatekeeperAppPage = useMatch({ from: '/_app/apps/$appId', shouldThrow: false })
   const connectionsPage = useMatch({ from: '/_app/connections', shouldThrow: false })
   const settingsPage = useMatch({ from: '/_app/settings', shouldThrow: false })
+  const feedbackPage = useMatch({ from: '/_app/feedback', shouldThrow: false })
   const inSettings = settingsPage !== undefined
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
@@ -443,6 +453,36 @@ const AppFrame = () => {
     ? joined.slice(0, FALLBACK_WORKSPACES).map(sidebarWorkspaceOf)
     : []
   const selectedChatId = chatPage ? recentChatKey(chatPage.params.workspaceId, chatPage.params.chatId) : undefined
+  // Where a report filed from the user's own menu is from: the workspace that is open, the chat in
+  // it, and the gadget shown beside it or on its own page.
+  // A chat's and an app's settings are pages beside theirs: a report from one is from that chat or app.
+  const chatSettingsPage = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId_/settings', shouldThrow: false })
+  const appSettingsPage = useMatch({ from: '/_app/app/$itemId_/settings', shouldThrow: false })
+  const settingsItem = appSettingsPage && parseItemPageId(appSettingsPage.params.itemId)
+  // Home's workspace as Home takes it (routes/_app/index.tsx): one not listed among those a chat can
+  // start in is none, once the list is read, so that a report from there names no workspace the
+  // page does not show.
+  const homeIn = newChatIn !== undefined && (workspacesState.status === 'loading' ||
+    (workspacesState.status === 'ready' && workspacesState.workspaces.some(({ id, role }) => id === newChatIn && role !== 'use')))
+    ? newChatIn : undefined
+  const reportWorkspaceId = pathWorkspaceId ?? homeIn ?? pageItem?.workspaceId ?? settingsItem?.workspaceId
+  const reportWorkspace = reportWorkspaceId === undefined ? undefined
+    : workspacesState.status === 'ready' ? workspacesState.workspaces.find(({ id }) => id === reportWorkspaceId) : undefined
+  // A file on its own page is read through the chat it came in, which the report keeps.
+  const reportChatId = chatPage?.params.chatId ?? chatSettingsPage?.params.chatId
+    ?? (pageItem?.ref.kind === 'file' ? pageChatId : undefined)
+  const reportOutputRef = named?.kind === 'output' ? named
+    : pageItem?.ref.kind === 'output' ? pageItem.ref
+      : settingsItem?.ref.kind === 'output' ? settingsItem.ref : undefined
+  // A worktree is no gadget a report can name: the report keeps its chat and workspace instead.
+  const reportOutput = reportOutputRef && known.find((item) => item.key === formatAsideRef(reportOutputRef))
+  const reportGadget = reportOutput?.kind === 'output' && reportOutput.output.type === 'worktree' ? undefined : reportOutputRef?.workpieceId
+  // A chat or a gadget is named only with its workspace: one Home left out takes them with it.
+  const reportContext = reportWorkspaceId === undefined ? {} : {
+    workspace: { id: reportWorkspaceId, access: reportAccessOf(reportWorkspace), title: reportWorkspace?.title },
+    ...(reportChatId !== undefined && { chatId: reportChatId }),
+    ...(reportGadget !== undefined && { gadgetId: reportGadget }),
+  }
   // Each puts the sidebar away on a narrow screen, even where it goes to the page it is over.
   const openWorkspace = (id: string) => {
     leaveSidebar()
@@ -519,20 +559,22 @@ const AppFrame = () => {
   const toggleSettings = () => {
     leaveSidebar()
     if (!inSettings) return void navigate({ to: '/settings', state: { settingsOpenedHere: true } })
-    if (router.state.location.state.settingsOpenedHere) return router.history.back()
+    const back = settingsExitSteps(router.state.location.state)
+    if (back !== undefined) return router.history.go(-back)
     void navigate({ to: '/' })
   }
   // Beside the settings, their parts take the sidebar's place. Not on a narrow screen, where the
   // sidebar is beneath the page and the parts are the page itself.
   const settingsSidebar = (collapsed: boolean) => (
     <SettingsSidebar
-      groups={settingsNavGroups((section) => router.buildLocation({ to: '/settings', search: { section } }).href, admin)}
+      groups={settingsNavGroups((section) => router.buildLocation({ to: '/settings', search: { section } }).href, admin, feedbackShown)}
       current={settingsPage?.search.section ?? FIRST_SECTION}
       // In place, so that going back leaves the settings rather than going through their parts.
       onSelect={(section) => {
         // The ids are the parts' own, which the block knows only as strings.
         if (!isSettingsSection(section)) return
-        void navigate({ to: '/settings', search: { section }, replace: true, state: true })
+        atSettingsStart(router.history, router.state.location.state,
+            () => void navigate({ to: '/settings', search: { section }, replace: true, state: true }))
       }}
       onClose={toggleSettings}
       collapsed={collapsed}
@@ -614,6 +656,12 @@ const AppFrame = () => {
         },
       }}
       settingsPage={{ current: inSettings, onOpen: openSettingsPage }}
+      feedbackPage={feedbackShown ? {
+        current: feedbackPage !== undefined,
+        unseen: feedbackCount.count,
+        // The sidebar stays behind the dialog until it goes to a page: focus goes back to its menu.
+        onOpen: () => reportFeedback(reportContext, leaveSidebar),
+      } : undefined}
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all
       // a host serves (the dev server), clearing it would only reload this app.
@@ -742,7 +790,7 @@ const AppFrame = () => {
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
           // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, gatekeeperAppPage, connectionsPage, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
+          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, gatekeeperAppPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={pageItem ? undefined : asideElement}

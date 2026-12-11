@@ -8,16 +8,17 @@
 // is the reason authentication config stays in auth/config.ts rather than in AdminConfig.
 //
 // Whether admins may change a workspace at all is a third bound read from the environment
-// (adminWorkspaceWritesEnabled()): a switch, with no admin setting under it.
+// (adminWorkspaceWritesEnabled()): a switch, with no admin setting under it. Whether the
+// deployment takes feedback reports (feedbackReportsEnabled()) is a switch read the same way.
 
 import { createHash } from "node:crypto";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_LIST_DEFAULT_LIMIT, ADMIN_LIST_MAX_LIMIT,
   ADMIN_WORKSPACE_ACCESS_LEVELS, DEFAULT_ADMIN_AUDIT_RETENTION_DAYS, DEFAULT_ADMIN_COMMIT_LOG_DEPTH,
-  DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS,
+  DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS,
   MAX_ADMIN_ACCESS_REASON_LENGTH, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS,
   MAX_ADMIN_AUDIT_STATS_DAYS, MAX_ADMIN_AUDIT_VALUE_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
-  MAX_ADMIN_VIEW_LIFETIME_SECONDS, createAdminAccessError,
+  MAX_ADMIN_VIEW_LIFETIME_SECONDS, MAX_FEEDBACK_REPORT_RETENTION_DAYS, createAdminAccessError,
   isAdminWorkspaceAccess,
   type ActionLogEntry, type AdminAccessRecord, type AdminChatState, type AdminFileContent,
   type AdminContentRequest, type AdminGrantRecord, type AdminSettingChange,
@@ -35,11 +36,11 @@ const logger = createWorkshopLogger("workshop.admin.access");
 
 // --- The environment's bounds ---
 
-// The raw values already reported as invalid, so that each is logged once per isolate rather than
-// on every request that reads it.
+// The raw values already reported as invalid (a retention floor's and a switch's by its variable's
+// name), so that each is logged once per isolate rather than on every request that reads it.
 const reportedInvalidAccessMax = new Set<unknown>();
-const reportedInvalidRetentionMin = new Set<unknown>();
-const reportedInvalidWrites = new Set<unknown>();
+const reportedInvalidRetentionMin = new Map<string, Set<unknown>>();
+const reportedInvalidSwitches = new Map<string, Set<unknown>>();
 
 // Never String(raw) of a value that is neither a string nor a number: that throws for a JSON
 // binding whose toString is not a function.
@@ -72,26 +73,62 @@ export function maxAdminWorkspaceAccess(env: Cloudflare.Env): AdminWorkspaceAcce
   return "off";
 }
 
+// A retention floor read from the variable `name`: a positive whole number (string or number),
+// `max` when larger; `fallback` while it is unset or blank, and when it is anything else (logged
+// as an error once per isolate per variable and value, never the value itself).
+function minRetentionDays(name: string, raw: unknown, fallback: number, max: number): number {
+  if (isBlank(raw)) return fallback;
+  let days = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : NaN;
+  if (Number.isSafeInteger(days) && days >= 1) return Math.min(days, max);
+
+  let reported = reportedInvalidRetentionMin.get(name);
+  if (!reported) reportedInvalidRetentionMin.set(name, reported = new Set());
+  if (!reported.has(raw)) {
+    reported.add(raw);
+    logger.error(
+        `${name} is not a positive whole number of days, so the default minimum retention applies`,
+        { event: "admin.access.config.invalid" });
+  }
+  return fallback;
+}
+
 /** The fewest days ADMIN_AUDIT_RETENTION_MIN_DAYS lets admins keep audit records for: a positive
  * whole number (string or number), MAX_ADMIN_AUDIT_RETENTION_DAYS when larger;
  * DEFAULT_ADMIN_AUDIT_RETENTION_DAYS while it is unset or blank, and when it is anything else
  * (logged as an error once per isolate per value). */
 export function minAdminAuditRetentionDays(env: Cloudflare.Env): number {
-  let raw: unknown = env.ADMIN_AUDIT_RETENTION_MIN_DAYS;
-  if (isBlank(raw)) return DEFAULT_ADMIN_AUDIT_RETENTION_DAYS;
-  let days = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : NaN;
-  if (Number.isSafeInteger(days) && days >= 1) {
-    return Math.min(days, MAX_ADMIN_AUDIT_RETENTION_DAYS);
-  }
+  return minRetentionDays("ADMIN_AUDIT_RETENTION_MIN_DAYS", env.ADMIN_AUDIT_RETENTION_MIN_DAYS,
+      DEFAULT_ADMIN_AUDIT_RETENTION_DAYS, MAX_ADMIN_AUDIT_RETENTION_DAYS);
+}
 
-  if (!reportedInvalidRetentionMin.has(raw)) {
-    reportedInvalidRetentionMin.add(raw);
-    logger.error(
-        "ADMIN_AUDIT_RETENTION_MIN_DAYS is not a positive whole number of days, so the default " +
-            "minimum retention applies",
+/** The fewest days FEEDBACK_REPORT_RETENTION_MIN_DAYS lets admins keep feedback reports for: parsed
+ * and bounded exactly as minAdminAuditRetentionDays() parses its variable, with
+ * DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS and MAX_FEEDBACK_REPORT_RETENTION_DAYS. */
+export function minFeedbackReportRetentionDays(env: Cloudflare.Env): number {
+  return minRetentionDays("FEEDBACK_REPORT_RETENTION_MIN_DAYS", env.FEEDBACK_REPORT_RETENTION_MIN_DAYS,
+      DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS, MAX_FEEDBACK_REPORT_RETENTION_DAYS);
+}
+
+// A switch read from the variable `name`: on for the string "on" alone, in any case and trimmed.
+// Unset, blank and "off" are off. Anything else is off too, logged as an error once per isolate
+// per variable and value (never the value itself), saying that `what` is off.
+function switchOn(name: string, raw: unknown, what: string): boolean {
+  // Never String(raw): that reads a JSON binding of ["on"] as "on" and of [] as blank, and throws
+  // for an object whose toString is not a function.
+  let value = typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+  if (raw === undefined || raw === null || value === "") return false;
+  if (value === "on") return true;
+
+  // A switch turns a surface on, so only its one documented value does: "true", "1" and a typo
+  // of "on" all leave it off.
+  let reported = reportedInvalidSwitches.get(name);
+  if (!reported) reportedInvalidSwitches.set(name, reported = new Set());
+  if (value !== "off" && !reported.has(raw)) {
+    reported.add(raw);
+    logger.error(`${name} is not on or off, so ${what} off`,
         { event: "admin.access.config.invalid" });
   }
-  return DEFAULT_ADMIN_AUDIT_RETENTION_DAYS;
+  return false;
 }
 
 /** Whether ADMIN_WORKSPACE_WRITES lets admins change workspaces: only the string "on", in any case
@@ -99,22 +136,16 @@ export function minAdminAuditRetentionDays(env: Cloudflare.Env): number {
  * it is off too, logged as an error (once per isolate per value, never the value itself). A bound
  * of its own: neither ADMIN_WORKSPACE_ACCESS_MAX nor the level admins chose holds a write back. */
 export function adminWorkspaceWritesEnabled(env: Cloudflare.Env): boolean {
-  let raw: unknown = env.ADMIN_WORKSPACE_WRITES;
-  // Never String(raw): that reads a JSON binding of ["on"] as "on" and of [] as blank, and throws
-  // for an object whose toString is not a function.
-  let value = typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
-  if (raw === undefined || raw === null || value === "") return false;
-  if (value === "on") return true;
+  return switchOn("ADMIN_WORKSPACE_WRITES", env.ADMIN_WORKSPACE_WRITES,
+      "admin writes to workspaces are");
+}
 
-  // This turns on a privileged surface, so only its one documented value does: "true", "1" and a
-  // typo of "on" all leave writes off.
-  if (value !== "off" && !reportedInvalidWrites.has(raw)) {
-    reportedInvalidWrites.add(raw);
-    logger.error(
-        "ADMIN_WORKSPACE_WRITES is not on or off, so admin writes to workspaces are off",
-        { event: "admin.access.config.invalid" });
-  }
-  return false;
+/** Whether FEEDBACK_REPORTS lets the deployment take feedback reports: parsed exactly as
+ * adminWorkspaceWritesEnabled() parses its variable, so off unless it is "on". While it is off
+ * every feedback-report method refuses `FEEDBACK_REPORT_ERROR_CODES.off` and ServerConfig has no
+ * `feedbackReports`; the reports already kept are still deleted when their retention runs out. */
+export function feedbackReportsEnabled(env: Cloudflare.Env): boolean {
+  return switchOn("FEEDBACK_REPORTS", env.FEEDBACK_REPORTS, "feedback reports are");
 }
 
 /** The lower of two access levels (ADMIN_WORKSPACE_ACCESS_LEVELS lists them in order). */
@@ -131,17 +162,23 @@ export type AdminAccessPolicy = {
   /** How many days the audit log keeps a record: the chosen retention, at least
    * minAdminAuditRetentionDays(). */
   retentionDays: number;
+  /** How many days a feedback report is kept from its filing: the chosen retention, at least
+   * minFeedbackReportRetentionDays(). */
+  feedbackReportRetentionDays: number;
 };
 
 /** The policy `config` and the environment give. Every enforcement point computes it from a config
  * it has just read; none holds one from earlier. `config` is a normalized one, so its chosen level
  * is a level (see normalizeAdminConfig()). */
 export function adminAccessPolicy(
-    config: Pick<AdminConfig, "adminWorkspaceAccess" | "adminAuditRetentionDays">,
+    config: Pick<AdminConfig,
+        "adminWorkspaceAccess" | "adminAuditRetentionDays" | "feedbackReportRetentionDays">,
     env: Cloudflare.Env): AdminAccessPolicy {
   return {
     access: lowerAdminWorkspaceAccess(config.adminWorkspaceAccess, maxAdminWorkspaceAccess(env)),
     retentionDays: Math.max(config.adminAuditRetentionDays, minAdminAuditRetentionDays(env)),
+    feedbackReportRetentionDays:
+        Math.max(config.feedbackReportRetentionDays, minFeedbackReportRetentionDays(env)),
   };
 }
 

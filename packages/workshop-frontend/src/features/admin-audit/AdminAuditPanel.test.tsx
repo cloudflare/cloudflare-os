@@ -1760,7 +1760,7 @@ describe('AdminAuditPanel', () => {
 
       expect(card('Inspection access').textContent).toContain(
         'Content lets an admin also read what Metadata withholds of a workspace, but only under a live ' +
-          'grant: one the workspace’s owner gave, or one a second admin approved. Never ' +
+          'grant: one its owner or someone who can edit it gave, or one a second admin approved. Never ' +
           'without one. Each such read is recorded here with the grant it ran under.')
     })
 

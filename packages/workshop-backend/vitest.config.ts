@@ -91,12 +91,15 @@ export default defineConfig({
           PUBLIC_BASE_URL: 'https://workshop.example/',
           // The deployment admin of the admin-view suites.
           ADMINS: ['deployment-admin@example.test'],
+          // Feedback reports on, as `pnpm dev-server` has them; a suite turns them off in its env.
+          FEEDBACK_REPORTS: 'on',
           ...process.env.FAST_CHECK_SEED ? { FAST_CHECK_SEED: process.env.FAST_CHECK_SEED } : {},
         },
         // The overseer loads gadget code through this, so a test can run a real gadget facet.
         workerLoaders: { LOADER: {} },
-        // Where a blueprint's content is published to and read back from.
-        r2Buckets: ['BLUEPRINT_CONTENT'],
+        // Where a blueprint's content is published to and read back from, and where the images
+        // of feedback reports are kept.
+        r2Buckets: ['BLUEPRINT_CONTENT', 'FEEDBACK_IMAGES'],
         durableObjects: {
           TEST_OVERSEER: { className: 'OverseerDurableObject', useSQLite: true },
           TEST_USER: { className: 'UserDurableObject', useSQLite: true },
@@ -111,6 +114,9 @@ export default defineConfig({
           TEST_ADMIN_SETTINGS: { className: 'AdminSettings', useSQLite: true },
           // The Overseer and AdminSettings also reach it through `ctx.exports`.
           TEST_ADMIN_AUDIT: { className: 'AdminAuditDurableObject', useSQLite: true },
+          // Addressed by name in its own suite; it asks AdminSettings for its retention through
+          // `ctx.exports`.
+          TEST_FEEDBACK_REPORTS: { className: 'FeedbackReportsDurableObject', useSQLite: true },
           TEST_GATEKEEPER_USER_PICKER: { className: 'GatekeeperUserPickerTestHooks', useSQLite: true },
         },
       },

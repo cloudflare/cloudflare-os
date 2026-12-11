@@ -42,6 +42,7 @@ export const TextField = ({ label, value, onValueChange, invalid, rows, classNam
       aria-label={props['aria-label']}
       placeholder={props.placeholder}
       disabled={props.disabled}
+      autoFocus={props.autoFocus}
       rows={rows}
       value={value}
       aria-invalid={invalid || undefined}

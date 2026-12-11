@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_WORKSPACE_METHODS, DEFAULT_ADMIN_AUDIT_RETENTION_DAYS,
-  MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ADMIN_AUDIT_VALUE_LENGTH,
-  MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, getAdminAccessErrorCode,
+  DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS,
+  MAX_ADMIN_AUDIT_VALUE_LENGTH, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH,
+  MAX_FEEDBACK_REPORT_RETENTION_DAYS, getAdminAccessErrorCode,
   type ActionLogEntry, type AdminChatState, type AdminFileContent, type AdminWorkspaceAccess,
   type AiChatHistoryPage, type AiChatMetadata, type BlueprintGadgetSummary, type BoundHookInfo,
   type CommitInfo, type GatekeeperCreationSpec, type WorkpieceSummary,
@@ -13,8 +14,9 @@ import {
   adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, assertAdminViewLive,
   auditOwnerId, blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent,
   chatStateHoldsContent, commitHoldsContent, creationHoldsContent, cutAdminAuditText,
-  fileHoldsContent, hookHoldsContent, lowerAdminWorkspaceAccess,
-  maxAdminWorkspaceAccess, minAdminAuditRetentionDays, namedUser, redactAdminAuditArgs,
+  fileHoldsContent, hookHoldsContent, feedbackReportsEnabled, lowerAdminWorkspaceAccess,
+  maxAdminWorkspaceAccess, minAdminAuditRetentionDays, minFeedbackReportRetentionDays, namedUser,
+  redactAdminAuditArgs,
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent, withholdChatContent,
   withholdChatStateContent, withholdCommitContent, withholdCreationContent, withholdHookContent,
   workpieceHoldsContent,
@@ -115,6 +117,38 @@ describe("minAdminAuditRetentionDays", () => {
   });
 });
 
+describe("minFeedbackReportRetentionDays", () => {
+  it("defaults while unset or blank, and reads a positive whole number", () => {
+    expect(minFeedbackReportRetentionDays(envWith({}))).toBe(DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS);
+    expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: " " })))
+        .toBe(DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS);
+    expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: "120" })))
+        .toBe(120);
+    expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: 120 })))
+        .toBe(120);
+    expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: "7" }))).toBe(7);
+  });
+
+  it("defaults for anything else, and caps at the longest retention", () => {
+    for (let value of ["0", "-5", "1.5", "abc", 0, -5, 1.5]) {
+      expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: value })),
+          String(value)).toBe(DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS);
+    }
+    expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: "5000" })))
+        .toBe(MAX_FEEDBACK_REPORT_RETENTION_DAYS);
+  });
+
+  it("reads its own variable, not the audit log's", () => {
+    let env = envWith({
+      ADMIN_AUDIT_RETENTION_MIN_DAYS: "7", FEEDBACK_REPORT_RETENTION_MIN_DAYS: "30",
+    });
+    expect(minAdminAuditRetentionDays(env)).toBe(7);
+    expect(minFeedbackReportRetentionDays(env)).toBe(30);
+    expect(minFeedbackReportRetentionDays(envWith({ ADMIN_AUDIT_RETENTION_MIN_DAYS: "7" })))
+        .toBe(DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS);
+  });
+});
+
 function writes(value: unknown): boolean {
   return adminWorkspaceWritesEnabled(envWith({ ADMIN_WORKSPACE_WRITES: value }));
 }
@@ -125,6 +159,38 @@ function invalidReports(): () => Record<string, unknown>[] {
   return () => error.mock.calls.map(([entry]) => entry as Record<string, unknown>)
       .filter(entry => entry.event === "admin.access.config.invalid");
 }
+
+describe("a retention floor that is not a number of days", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is reported once per variable and value, by the variable's name and never the value", () => {
+    let reports = invalidReports();
+    let values = ["ninety", "forever", "3 months"];
+    let message = (name: string) =>
+        `${name} is not a positive whole number of days, so the default minimum retention applies`;
+    let messages = () => reports().map(report => report.message);
+
+    for (let value of [...values, ...values]) {
+      expect(minFeedbackReportRetentionDays(envWith({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: value })),
+          value).toBe(DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS);
+    }
+    let feedbackReports = values.map(() => message("FEEDBACK_REPORT_RETENTION_MIN_DAYS"));
+    expect(messages()).toEqual(feedbackReports);
+
+    // The same value on the audit log's floor is a misconfiguration of its own.
+    let auditReports = values.map(() => message("ADMIN_AUDIT_RETENTION_MIN_DAYS"));
+    for (let value of [...values, ...values]) {
+      expect(minAdminAuditRetentionDays(envWith({ ADMIN_AUDIT_RETENTION_MIN_DAYS: value })),
+          value).toBe(DEFAULT_ADMIN_AUDIT_RETENTION_DAYS);
+    }
+    expect(messages()).toEqual([...feedbackReports, ...auditReports]);
+
+    let logged = JSON.stringify(reports());
+    for (let value of values) expect(logged, value).not.toContain(value);
+  });
+});
 
 describe("adminWorkspaceWritesEnabled", () => {
   afterEach(() => {
@@ -174,6 +240,45 @@ describe("adminWorkspaceWritesEnabled", () => {
   });
 });
 
+describe("feedbackReportsEnabled", () => {
+  const reports = (value: unknown) => feedbackReportsEnabled(envWith({ FEEDBACK_REPORTS: value }));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is off while unset, blank or off, and on for on alone, in any case and trimmed", () => {
+    let logged = invalidReports();
+    expect(feedbackReportsEnabled(envWith({}))).toBe(false);
+    for (let value of [undefined, null, "", "  ", "off", " OFF "]) {
+      expect(reports(value), String(value)).toBe(false);
+    }
+    for (let value of ["on", " On ", "ON"]) expect(reports(value), value).toBe(true);
+    expect(logged()).toEqual([]);
+  });
+
+  it("is off for anything else, reported once per value, by its own name and never the value",
+      () => {
+    let logged = invalidReports();
+    // Values no other test here gives either switch, which reports a value once per isolate.
+    let values = ["enable", "0n", "si", 2, false, ["on"], { toString: () => "on" }];
+    for (let value of [...values, ...values]) expect(reports(value), String(value)).toBe(false);
+    expect(logged().map(report => report.message)).toEqual(values.map(() =>
+        "FEEDBACK_REPORTS is not on or off, so feedback reports are off"));
+    let text = JSON.stringify(logged());
+    for (let value of ["enable", "0n"]) expect(text, value).not.toContain(value);
+
+    // The same values on the writes switch are misconfigurations of their own.
+    for (let value of values) expect(writes(value), String(value)).toBe(false);
+    expect(logged()).toHaveLength(2 * values.length);
+  });
+
+  it("reads its own variable, not the writes switch's", () => {
+    expect(feedbackReportsEnabled(envWith({ ADMIN_WORKSPACE_WRITES: "on" }))).toBe(false);
+    expect(adminWorkspaceWritesEnabled(envWith({ FEEDBACK_REPORTS: "on" }))).toBe(false);
+  });
+});
+
 describe("adminAccessPolicy", () => {
   it("orders the levels", () => {
     expect(lowerAdminWorkspaceAccess("metadata", "off")).toBe("off");
@@ -187,19 +292,30 @@ describe("adminAccessPolicy", () => {
   });
 
   it("holds the admins' choices within the environment's bounds", () => {
-    let metadata = { adminWorkspaceAccess: "metadata", adminAuditRetentionDays: 30 } as const;
-    expect(adminAccessPolicy(metadata, envWith({})))
-        .toEqual({ access: "metadata", retentionDays: DEFAULT_ADMIN_AUDIT_RETENTION_DAYS });
+    let metadata = {
+      adminWorkspaceAccess: "metadata", adminAuditRetentionDays: 30, feedbackReportRetentionDays: 20,
+    } as const;
+    expect(adminAccessPolicy(metadata, envWith({}))).toEqual({
+      access: "metadata", retentionDays: DEFAULT_ADMIN_AUDIT_RETENTION_DAYS,
+      feedbackReportRetentionDays: DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS,
+    });
     expect(adminAccessPolicy(metadata, envWith({
       ADMIN_WORKSPACE_ACCESS_MAX: "metadata", ADMIN_AUDIT_RETENTION_MIN_DAYS: "7",
-    }))).toEqual({ access: "metadata", retentionDays: 30 });
+      FEEDBACK_REPORT_RETENTION_MIN_DAYS: "5",
+    }))).toEqual({ access: "metadata", retentionDays: 30, feedbackReportRetentionDays: 20 });
+    // Each floor holds its own retention up, and neither the other's.
+    expect(adminAccessPolicy(metadata, envWith({
+      ADMIN_AUDIT_RETENTION_MIN_DAYS: "7", FEEDBACK_REPORT_RETENTION_MIN_DAYS: "45",
+    }))).toEqual({ access: "metadata", retentionDays: 30, feedbackReportRetentionDays: 45 });
     for (let cap of ["off", "nope", "full"]) {
       expect(adminAccessPolicy(metadata, envWith({ ADMIN_WORKSPACE_ACCESS_MAX: cap })).access, cap)
           .toBe("off");
     }
-    expect(adminAccessPolicy({ adminWorkspaceAccess: "off", adminAuditRetentionDays: 400 },
-        envWith({ ADMIN_WORKSPACE_ACCESS_MAX: "metadata" })))
-        .toEqual({ access: "off", retentionDays: 400 });
+    let off = {
+      adminWorkspaceAccess: "off", adminAuditRetentionDays: 400, feedbackReportRetentionDays: 500,
+    } as const;
+    expect(adminAccessPolicy(off, envWith({ ADMIN_WORKSPACE_ACCESS_MAX: "metadata" })))
+        .toEqual({ access: "off", retentionDays: 400, feedbackReportRetentionDays: 500 });
   });
 
   // Content is in force only where the operator's cap and the admins' choice both say so.
@@ -215,7 +331,10 @@ describe("adminAccessPolicy", () => {
     ["full", "content", "off"],
   ])("with the cap %j and %j chosen, enforces %j", (cap, chosen, access) => {
     expect(adminAccessPolicy(
-        { adminWorkspaceAccess: chosen as never, adminAuditRetentionDays: 90 },
+        {
+          adminWorkspaceAccess: chosen as never, adminAuditRetentionDays: 90,
+          feedbackReportRetentionDays: 90,
+        },
         envWith({ ADMIN_WORKSPACE_ACCESS_MAX: cap })).access).toBe(access);
   });
 });
@@ -249,6 +368,17 @@ describe("getServerConfig", () => {
     let config = await serverConfig(chosen, cap);
     logged.mockRestore();
     expect(config).not.toHaveProperty("adminContentGrants");
+  });
+
+  it("says that feedback reports are taken only while FEEDBACK_REPORTS is on", async () => {
+    let config = (value?: string) => getServerConfig(envWith({
+      FEEDBACK_REPORTS: value, BLUEPRINTS: { get: async () => null },
+    }));
+    expect((await config("on")).feedbackReports).toBe(true);
+    expect((await config(" ON ")).feedbackReports).toBe(true);
+    for (let value of [undefined, "", "off"]) {
+      expect(await config(value), String(value)).not.toHaveProperty("feedbackReports");
+    }
   });
 
   it("says nothing else about the admin access settings", async () => {
@@ -336,7 +466,8 @@ describe("view calls", () => {
   });
 
   it("refuses content to a view opened for metadata, then below the content level", () => {
-    let policy = (access: AdminWorkspaceAccess) => ({ access, retentionDays: 90 });
+    let policy = (access: AdminWorkspaceAccess) =>
+        ({ access, retentionDays: 90, feedbackReportRetentionDays: 90 });
     let { contentNotRequested, contentOff } = ADMIN_ACCESS_ERROR_CODES;
     // What the view was opened for is checked first, whatever the level in force.
     let forMetadata = { ...terms(), access: "metadata" } as const;

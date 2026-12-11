@@ -38,6 +38,8 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/workspace/abc', { chat: 'x' })).toBeUndefined()
     expect(legacyTarget('/workspace/abc/chat/4', { chat: 4 })).toBeUndefined()
     expect(legacyTarget('/library', {})).toBeUndefined()
+    // Feedback is where the old UI has it, which the reports' notifications link to.
+    expect(legacyTarget('/feedback', { report: 'r-1' })).toBeUndefined()
     expect(legacyTarget('/', {})).toBeUndefined()
     // A prompt link, whose words home's own search keeps (`promptFromSearch`).
     expect(legacyTarget('/', { prompt: 'Create a daily brief.' })).toBeUndefined()
@@ -59,6 +61,10 @@ describe('legacyTarget', () => {
   it('opens the admin page’s tab as its part of the settings', () => {
     expect(legacyTarget('/admin', { tab: 'audit' })).toEqual({ href: '/settings?section=admin-audit' })
     expect(legacyTarget('/admin', { tab: 'gatekeepers' })).toEqual({ href: '/settings?section=admin-services' })
+    // A feedback report's own link, which its notification has, and its workspace's records.
+    expect(legacyTarget('/admin', { tab: 'reports', report: 'r-1' })).toEqual({ href: '/settings?section=admin-reports&report=r-1' })
+    expect(legacyTarget('/admin', { tab: 'audit', workspace: 'ws-1' })).toEqual({ href: '/settings?section=admin-audit&workspace=ws-1' })
+    expect(legacyTarget('/admin', { tab: 'reports', workspace: 'ws-1' })).toEqual({ href: '/settings?section=admin-reports' })
     expect(legacyTarget('/admin/', {})).toEqual({ href: '/settings?section=admin-general' })
     expect(legacyTarget('/admin', { tab: 'toString' })).toEqual({ href: '/settings?section=admin-general' })
   })

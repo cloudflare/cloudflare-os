@@ -38,6 +38,14 @@ declare global {
       // variable for the reason the two above are, and a bound of its own, which
       // ADMIN_WORKSPACE_ACCESS_MAX does not limit.
       ADMIN_WORKSPACE_WRITES?: string;
+      // Whether the deployment takes feedback reports (see docs/feedback-reports.md): "on" enables
+      // them, and unset, blank, "off" or anything else leaves them off. An environment variable,
+      // like ADMIN_WORKSPACE_WRITES, so that each deployment turns the feature on itself.
+      FEEDBACK_REPORTS?: string;
+      // The fewest days a feedback report is kept from its filing, whatever admins choose: a
+      // positive whole number. 90 when unset, blank or invalid. An environment variable for the
+      // same reason.
+      FEEDBACK_REPORT_RETENTION_MIN_DAYS?: string;
 
       // Workers AI binding (injected by generate-wrangler-prod / run-dev-server; not in base wrangler.jsonc).
       WORKERS_AI: Ai;
@@ -56,6 +64,9 @@ declare global {
       // Blueprint storage bindings.
       BLUEPRINTS: KVNamespace;             // Workers KV for blueprint metadata lookup
       BLUEPRINT_CONTENT: R2Bucket;         // R2 bucket for blueprint code snapshots
+
+      // Feedback report storage.
+      FEEDBACK_IMAGES: R2Bucket;              // R2 bucket for the images of feedback reports
 
       // User avatar storage.
       AVATARS: KVNamespace;                // Workers KV for user avatar images

@@ -623,12 +623,20 @@ for (const gk of gatekeepers) {
     // `ADMIN_WORKSPACE_ACCESS_MAX=off pnpm dev-server` turns the dev admin's inspection off, and
     // `ADMIN_WORKSPACE_WRITES=on pnpm dev-server` lets the dev admin write to workspaces.
     "ADMIN_WORKSPACE_ACCESS_MAX", "ADMIN_AUDIT_RETENTION_MIN_DAYS", "ADMIN_WORKSPACE_WRITES",
+    // The fewest days feedback reports are kept (see packages/workshop-backend/src/env.d.ts), and
+    // whether they are taken at all: on unless `FEEDBACK_REPORTS=off pnpm dev-server`.
+    "FEEDBACK_REPORT_RETENTION_MIN_DAYS", "FEEDBACK_REPORTS",
   ];
   // OAuth app credentials (GOOGLE_/GITHUB_/CLOUDFLARE_OAUTH_*) are NOT passed to the backend anymore;
   // they are injected into the gatekeeper Workers (see SHARED_GATEKEEPER_CREDS below).
   for (const name of OPTIONAL_FEATURE_VARS) {
     if (process.env[name] !== undefined) config.vars[name] = process.env[name];
   }
+  config.vars.FEEDBACK_REPORTS ??= "on";
+  // The cap at its most, as in a preview, so that a grant (and one given with a report) can be
+  // tried locally once the dev admin chooses Content; `ADMIN_WORKSPACE_ACCESS_MAX=metadata` keeps
+  // the deployments' default.
+  config.vars.ADMIN_WORKSPACE_ACCESS_MAX ??= "content";
 
   // Account connect flows post their completion ticket to the Workshop *origin* named here (see
   // packages/workshop-backend/src/connect-handoff.ts), so the backend refuses to complete one without

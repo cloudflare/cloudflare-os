@@ -49,6 +49,8 @@ describe('classicRoute', () => {
     )
     expect(classicRoute('/connections', '?open=github')).toBe('/gatekeepers')
     expect(classicRoute('/workspaces', '')).toBe('/workspaces')
+    expect(classicRoute('/feedback', '?report=r-1')).toBe('/feedback?report=r-1')
+    expect(classicRoute('/feedback', '')).toBe('/feedback')
     expect(classicRoute('/settings', '?section=preferences')).toBe('/profile')
     expect(classicRoute('/settings', '?section=admin-services')).toBe('/admin?tab=gatekeepers')
     expect(classicRoute('/settings', '?section=models')).toBe('/providers')
@@ -62,6 +64,12 @@ describe('classicRoute', () => {
     expect(classicRoute('/settings', '?section=admin-audit&admin=42')).toBe('/admin?tab=audit&admin=%2242%22')
     // Another part's address keeps none.
     expect(classicRoute('/settings', '?section=admin-access&kind=grant')).toBe('/admin?tab=access')
+  })
+
+  it('keeps the report its Reports part has open', () => {
+    expect(classicRoute('/settings', '?section=admin-reports&report=r-1')).toBe('/admin?tab=reports&report=r-1')
+    expect(classicRoute('/settings', '?section=admin-reports')).toBe('/admin?tab=reports')
+    expect(classicRoute('/settings', '?section=admin-audit&workspace=ws-1')).toBe('/admin?tab=audit&workspace=ws-1')
   })
 
   it('goes home for a page the old UI has nothing like', () => {

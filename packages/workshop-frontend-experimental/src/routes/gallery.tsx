@@ -30,6 +30,7 @@ import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { AdminAuditPreview } from '@/gallery/AdminAuditPreview'
 import { AdminFormatsPreview } from '@/gallery/AdminFormatsPreview'
 import { AdminModelsPreview } from '@/gallery/AdminModelsPreview'
+import { AdminReportsPreview } from '@/gallery/AdminReportsPreview'
 import { AdminSettingsPreview } from '@/gallery/AdminSettingsPreview'
 import { AdminUpdatesPreview } from '@/gallery/AdminUpdatesPreview'
 import { AssistantPresencePreview } from '@/gallery/AssistantPresencePreview'
@@ -48,6 +49,7 @@ import { GadgetPagePreview } from '@/gallery/GadgetPagePreview'
 import { GadgetSettingsPreview } from '@/gallery/GadgetSettingsPreview'
 import { ConnectionsPreview } from '@/gallery/ConnectionsPreview'
 import { HeaderPreview } from '@/gallery/HeaderPreview'
+import { MyFeedbackPreview, ReportFeedbackPreview } from '@/gallery/FeedbackReportsPreview'
 import { LibraryListPreview } from '@/gallery/LibraryListPreview'
 import { LibraryMenuPreview } from '@/gallery/LibraryMenuPreview'
 import { LibraryPagePreview } from '@/gallery/LibraryPagePreview'
@@ -550,8 +552,9 @@ const SidebarPage = () => {
                     // Made up: one with an icon of its own, and one with none, which has a window's.
                     apps={PREVIEW_APPS.map((app) => ({ ...app, current: sidebarPage === `app:${app.id}`, onOpen: () => setSidebarPage(`app:${app.id}`) }))}
                     connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
-                    // The user's own menu has the settings and signing out.
+                    // The user's own menu has the settings, reporting feedback and signing out.
                     settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
+                    feedbackPage={{ current: sidebarPage === 'feedback', onOpen: () => setSidebarPage('feedback'), unseen: 2 }}
                     onSignOut={() => {}}
                     collapsed={collapsed}
                     layout={layout}
@@ -797,6 +800,7 @@ const PAGES: GalleryPage[] = [
   { id: 'admin-formats', group: 'Settings', name: 'Admin formats', Page: AdminFormatsPreview },
   { id: 'admin-models', group: 'Settings', name: 'Admin models', Page: AdminModelsPreview },
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },
+  { id: 'admin-reports', group: 'Settings', name: 'Admin reports', Page: AdminReportsPreview },
   { id: 'admin-updates', group: 'Settings', name: 'Admin updates', Page: AdminUpdatesPreview },
 
   { id: 'shell', group: 'App', name: 'Shell', Page: ShellPreview },
@@ -804,6 +808,8 @@ const PAGES: GalleryPage[] = [
   { id: 'search', group: 'App', name: 'Search', Page: SearchPreview },
   { id: 'sign-in', group: 'App', name: 'Sign in', Page: SignInPreview },
   { id: 'onboarding', group: 'App', name: 'Onboarding', Page: OnboardingPreview },
+  { id: 'report-feedback', group: 'App', name: 'Report feedback', Page: ReportFeedbackPreview },
+  { id: 'my-feedback', group: 'App', name: 'Feedback', Page: MyFeedbackPreview },
   { id: 'whole-pages', group: 'App', name: 'Whole pages', Page: WholePagesPage },
 ]
 
