@@ -548,19 +548,12 @@ export default function GadgetEditor() {
     },
     onShareKeyConsumed: () => {
       if (!id) return
-      // Keep the gadget a link to one gadget opens on; drop the rest of the address.
-      if (params.urlId !== undefined) {
-        navigate({
-          to: '/gadget/$id',
-          params: { id, urlId: params.urlId },
-          replace: true,
-        })
-        return
-      }
+      // Stay on the page the link opened, and on its gadget, and where in it; drop the rest of the
+      // address. A link to one gadget names its gadget in its path.
       navigate({
-        to: '/workspace/$id',
-        params: { id },
-        search: urlWorkpieceId === null ? {} : { w: urlWorkpieceId, at: atParam },
+        to: '.',
+        search: linkedUrlId !== null ? { at: atParam }
+          : urlWorkpieceId === null ? {} : { w: urlWorkpieceId, at: atParam },
         replace: true,
       })
     },
@@ -1106,10 +1099,11 @@ export default function GadgetEditor() {
       // Writing the selected gadget's `w` is not arriving with it, so it mustn't reopen a pane the
       // user closed.
       if (changes.w !== undefined) openedWorkpieceParamRef.current = changes.w
+      // On the page it is on: a link to one gadget stays one, its gadget named by its path.
+      const written = linkedUrlId === null ? changes : { at: changes.at }
       navigate({
-        to: '/workspace/$id',
-        params: { id: id! },
-        search: (prev: Record<string, unknown>) => ({ ...prev, ...changes }),
+        to: '.',
+        search: (prev: Record<string, unknown>) => ({ ...prev, ...written }),
         // Keeps #fullscreen.
         hash: true,
         replace: true,
@@ -2015,11 +2009,12 @@ export default function GadgetEditor() {
 
   // Only the owner opens a gadget link as "build", and theirs is the editor, opened on the gadget
   // once this workspace's listing says which the link names (or on none, for a link to no gadget
-  // here). Until the workspace reset has run, what is loaded may be the previous workspace's.
+  // here), where in it the link was. Until the workspace reset has run, what is loaded may be the
+  // previous workspace's.
   const ownerOnGadgetLink = linkedUrlId !== null && metadata !== null && !isUseOnly
   if (ownerOnGadgetLink && workpiecesReady && resetWorkspaceId === id && metadata) {
     return <Navigate to="/workspace/$id" params={{ id: metadata.id }}
-      search={linkedGadgetId === null ? {} : { w: linkedGadgetId }} replace />
+      search={linkedGadgetId === null ? {} : { w: linkedGadgetId, at: atParam }} replace />
   }
 
   if (workspaceLoading || ownerOnGadgetLink) {
