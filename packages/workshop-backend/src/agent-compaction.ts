@@ -327,11 +327,15 @@ export const earlierMessagesFileName = (ordinal: number) =>
 // `<`, so a tool result or a pasted page can neither end its element nor pass for something a
 // person said. Matched loosely, as the summary's delimiter is (see runAgentPass): a near miss
 // such as `</tool_result>` reads as the real one. A longer word such as `<Tooltip>` does not.
-const EARLIER_TAG = /<(?=\s*\/?\s*(?:message|callback|tool)(?![a-z0-9]))/gi;
+// Blanks are read a second time only after a slash: two readings of one run of blanks would
+// take time quadratic in its length where no tag follows.
+const EARLIER_TAG = /<(?=\s*(?:\/\s*)?(?:message|callback|tool)(?![a-z0-9]))/gi;
 
 // pi appends `Received arguments:\n<json>` to schema-validation and JSON-parse failures, which
-// for writeFile and editFile echoes the entire file payload into `call.error`.
-const RECEIVED_ARGUMENTS = /(?:^|\r?\n+)Received arguments:[\s\S]*$/;
+// for writeFile and editFile echoes the entire file payload into `call.error`. The pattern
+// starts at the echo's own line, and the blank lines before it are trimmed after the cut: a
+// pattern that matched them too would read one run of newlines twice, as above.
+const RECEIVED_ARGUMENTS = /^Received arguments:[\s\S]*/m;
 
 // Physical line cap for earlier-messages files. Well below MAX_TOOL_RESULT_CHARS (32 KiB) so
 // grep never drops a matching line for exceeding the result budget and readFile never cuts a
@@ -411,7 +415,7 @@ function formatEarlierToolCall(call: AiToolCall): string {
   if (!searchedThese) {
     if (call.error !== undefined) {
       parts.push(earlierElement("tool-error", {}, earlierText(
-          isFileWrite ? call.error.replace(RECEIVED_ARGUMENTS, "") : call.error)));
+          isFileWrite ? call.error.replace(RECEIVED_ARGUMENTS, "").trimEnd() : call.error)));
     } else if ("output" in call && call.output !== undefined) {
       parts.push(earlierElement("tool-result", {}, earlierText(
           typeof call.output === "string" ? call.output : JSON.stringify(call.output))));
