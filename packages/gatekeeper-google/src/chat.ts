@@ -535,9 +535,8 @@ class ChatStore {
     // In ID order, so an edit read from one failed here comes after it.
     for (const { id, action: { payload } } of this.#journal.listPendingAcrossBranches()) {
       if (payload.type === "updateMessage" && payload.readFrom !== undefined && withdrawn.has(payload.readFrom)) {
-        // Its message's own queued send, withdrawn, means the message was never created.
         this.#journal.markFailed(id, payload.readFrom === pendingMessageActionId(payload.messageName)
-          ? "This message was never created." : EDIT_SOURCE_DENIED, { undispatched: true });
+          ? this.unsentMessage(payload.readFrom) : EDIT_SOURCE_DENIED, { undispatched: true });
         withdrawn.add(id);
       }
     }
@@ -550,18 +549,40 @@ class ChatStore {
    */
   failActionsOnDeniedWrites(): void {
     for (const { id, action: { payload } } of this.#journal.listPendingAcrossBranches()) {
-      if (payload.type === "updateMessage" && payload.readFrom !== undefined && !this.writeStands(payload.readFrom)) {
-        this.#journal.markFailed(id, payload.readFrom === pendingMessageActionId(payload.messageName)
-          ? "This message was never created." : EDIT_SOURCE_DENIED, { undispatched: true });
-      }
-      if (payload.type === "sendMessage" && payload.threadName !== undefined) {
-        const root = pendingThreadActionId(payload.threadName);
-        // A root that was sent names its thread from then on.
-        if (root !== undefined && this.get(root) === undefined && this.threadName(payload.threadName) === payload.threadName) {
-          this.#journal.markFailed(id, THREAD_ROOT_DENIED, { undispatched: true });
-        }
+      const withdrawn = this.withdrawnBasis(payload);
+      if (withdrawn !== undefined) this.#journal.markFailed(id, withdrawn, { undispatched: true });
+    }
+  }
+
+  /**
+   * Why an action can never apply because a queued write it was built on was withdrawn: the write
+   * an edit was read from, or the first message of a reply's thread. Undefined while each stands.
+   */
+  withdrawnBasis(action: ChatAction): string | undefined {
+    if (action.type === "updateMessage" && action.readFrom !== undefined && !this.writeStands(action.readFrom)) {
+      return action.readFrom === pendingMessageActionId(action.messageName)
+        ? this.unsentMessage(action.readFrom) : EDIT_SOURCE_DENIED;
+    }
+    if (action.type === "sendMessage" && action.threadName !== undefined) {
+      const root = pendingThreadActionId(action.threadName);
+      // A root that was sent names its thread from then on.
+      if (root !== undefined && this.get(root) === undefined && this.threadName(action.threadName) === action.threadName) {
+        return this.unsentThreadRoot(root);
       }
     }
+    return undefined;
+  }
+
+  /** Why a message whose queued send was withdrawn is not there, warning when an attempt may have posted it. */
+  unsentMessage(sendId: number): string {
+    return this.wasWithdrawnAttempt(sendId) ? `This message was denied, ${WITHDRAWN_ATTEMPT}` : "This message was never created.";
+  }
+
+  /** As unsentMessage, for the thread a withdrawn queued first message was to start. */
+  unsentThreadRoot(rootId: number): string {
+    return this.wasWithdrawnAttempt(rootId)
+      ? `This thread's first message was denied, ${WITHDRAWN_ATTEMPT} Reject anything queued in it.`
+      : THREAD_ROOT_DENIED;
   }
 
   /**
@@ -856,9 +877,7 @@ function resolveMessage(
   if (sent !== undefined) return { committed: sent };
   const action = ctx.store.get(queued);
   if (action?.type !== "sendMessage") {
-    throw new Error(ctx.store.wasWithdrawnAttempt(queued)
-      ? `This message was denied, ${WITHDRAWN_ATTEMPT}`
-      : "This message was never created.");
+    throw new Error(ctx.store.unsentMessage(queued));
   }
   if (action.threadName) resolveThread(ctx, action.threadName);
   return { queued, action };
@@ -880,9 +899,7 @@ function resolveThread(ctx: ChatScope, name: string) {
   if (id !== undefined) {
     const action = ctx.store.get(id);
     if (action?.type !== "sendMessage" || !action.startsThread) {
-      throw new Error(ctx.store.wasWithdrawnAttempt(id)
-        ? `This thread's first message was denied, ${WITHDRAWN_ATTEMPT} Reject anything queued in it.`
-        : THREAD_ROOT_DENIED);
+      throw new Error(ctx.store.unsentThreadRoot(id));
     }
     return { name, spaceName: requireInScope(ctx, action.spaceName), pending: true };
   }
@@ -2267,12 +2284,14 @@ export class GoogleChatGatekeeperImpl
   async #applyApproved(actionId: number, queued: ChatAction): Promise<void> {
     const store = this.#store;
     const action = store.resolved(queued);
-    // The journal shows an action from the moment it is approved, so an edit read from an edit since
-    // denied fails before this apply waits on anything; one read from an edit still queued waits.
-    // Its message's own queued send, denied, is refused as a message never created, as before.
-    if (action.type === "updateMessage" && action.readFrom !== undefined &&
-        action.readFrom !== pendingMessageActionId(action.messageName) && !store.writeStands(action.readFrom)) {
-      throw new ActionApplyError(EDIT_SOURCE_DENIED);
+    // The journal shows an action from the moment it is approved, so one built on a queued write
+    // since denied fails before this apply waits on anything, as the denial would have failed it had
+    // it been confirmed then; one built on a write still queued waits. Nothing was sent, so a
+    // dismissal still releases what it kept.
+    const withdrawn = store.withdrawnBasis(action);
+    if (withdrawn !== undefined) {
+      this.#journal.markFailed(actionId, withdrawn, { undispatched: true });
+      throw new Error(withdrawn);
     }
     await this.#exclusively(actionId, async () => {
       const revert = await this.#perform(store, actionId, action, await this.#getSelf());
@@ -2294,10 +2313,10 @@ export class GoogleChatGatekeeperImpl
     if (rejection && !unconfirmed && this.#journal.get(actionId)?.state !== "failed") {
       rejection.restart = this.#store.hasLaterInSpace(actionId, chatActionSpaceName(this.#store.resolved(action)));
     }
-    this.#store.failEditsReadFrom(actionId);
     if (action.type === "sendMessage" && this.#store.wasAttempted(actionId)) {
       this.#store.markWithdrawnAttempt(actionId);
     }
+    this.#store.failEditsReadFrom(actionId);
     this.#store.release(actionId, action);
   }
 

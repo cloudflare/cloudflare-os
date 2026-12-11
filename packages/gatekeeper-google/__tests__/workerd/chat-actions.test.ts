@@ -3101,6 +3101,42 @@ describe("Submitting Google Chat actions", () => {
     expect(await kept(chat)).toEqual([]);
   });
 
+  it("fails an approved reply whose thread's first message was denied before anything settles it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(root.reply("Reply", {attachments: [tinyPng("reply.png")]})))
+      .rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(1);
+    await expect(chat.applyAction(2)).rejects.toThrow(/first message was rejected/);
+    using _later = (await space.post("Later")).message;
+    expect(await chat.rejectAction(2)).toBeUndefined();
+    expect(backend.state.creates).toEqual([]);
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("warns that a denied first message may have posted when failing a reply in its thread", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(root.reply("Reply"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    // The first message lands, but its response is lost, and it is denied.
+    backend.state.createFailure = 503;
+    await expect(chat.applyAction(1)).rejects.toThrow();
+    backend.state.createFailure = 0;
+    await chat.rejectAction(1);
+    expect(await history(chat)).toEqual(["Root"]);
+    await expect(chat.applyAction(2)).rejects.toThrow(/earlier attempt may already have posted it/);
+  });
+
   it("asks no restart for denying a send no session was shown", async () => {
     const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
     using space = await chat.session();
