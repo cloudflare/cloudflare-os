@@ -3429,6 +3429,12 @@ class OverseerImpl implements AgentHooks {
     for (let [name, target] of Object.entries(env)) {
       this.validateSpawnerBinding(name, target);
     }
+    // A caller that predates the setting, such as an older client editing the model, would
+    // otherwise turn web access back on. Read here, with no await before the write, so a change
+    // made while the caller waited on the model lookup is kept.
+    if (config.webAccess === undefined && record.creationSpec.config.webAccess !== undefined) {
+      config = {...config, webAccess: record.creationSpec.config.webAccess};
+    }
 
     let newBindings: Record<string, BindingRecord> = Object.create(null);
     for (let [name, edge] of Object.entries(record.bindings ?? {})) {
@@ -3443,6 +3449,7 @@ class OverseerImpl implements AgentHooks {
     }
 
     let displayNameChanged = config.displayName !== record.creationSpec.config.displayName;
+    let webAccessChanged = config.webAccess !== record.creationSpec.config.webAccess;
     let modelChanged = options.modelChanged || config.modelId !== record.creationSpec.config.modelId;
     let existingAccepted = Object.entries(record.bindings ?? {}).filter(([, edge]) => !edge.pending);
     let envEntries = Object.entries(env);
@@ -3452,7 +3459,7 @@ class OverseerImpl implements AgentHooks {
               ? record.bindings[name] : undefined;
           return !existing || Boolean(existing.pending) || existing.target !== target;
         });
-    if (!displayNameChanged && !modelChanged && !envChanged &&
+    if (!displayNameChanged && !modelChanged && !envChanged && !webAccessChanged &&
         record.resourceTitle === config.displayName) {
       return;
     }
@@ -8976,15 +8983,25 @@ class OverseerImpl implements AgentHooks {
 
   // Decides whether `caller` may send a `method` request for `url` through a FetchLoopback, and
   // records each request it allows. `executionId` is the executeCode call an agent caller's
-  // fetcher was minted for; the webFetch tool's has none.
+  // fetcher was minted for; the webFetch tool's has none. `agentDriven` is the fetcher's
+  // FetchLoopbackProps.agentDriven.
   async authorizeFetch(caller: GatekeeperCaller, executionId: string | undefined,
-                       method: string, url: string): Promise<FetchAuthorization> {
+                       method: string, url: string, agentDriven: boolean)
+      : Promise<FetchAuthorization> {
     let href = validateWebFetchUrl(url).href;
     let policy = await this.fetchPolicy();
 
     // A fetcher can outlive its workspace. A deleted one's storage reads as unrestricted, and must
     // stay empty, so nothing is allowed or recorded.
     if (!this.ownerId) return {allowed: false, message: "Workspace has been deleted."};
+
+    // Refused before the approval path below, so no user is asked to approve such a URL. A
+    // gatekeeper the agent drives fetches as the agent but is one of its bindings, which the
+    // setting leaves alone.
+    if (agentDriven && caller.from === "agent" &&
+        this.storage.chatContext.get(caller.chatId)?.spawnerConfig?.webAccess === false) {
+      return {allowed: false, message: "This agent's spawner turns off web access."};
+    }
 
     // As for the execution's gatekeeper sessions (ApprovalQueueImpl), and checked after the await
     // above. Past this check an agent's turn is still running, so a card it asks for will attach to
@@ -12094,6 +12111,7 @@ class OverseerImpl implements AgentHooks {
         ...base,
         type: "agentSpawner",
         env,
+        ...(spec.config.webAccess === false ? {webAccess: false} : {}),
       };
       if (suggestValue) {
         if (spec.config.modelId === null) {
@@ -15420,8 +15438,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Called by FetchLoopback for each request it is asked to send. */
   authorizeFetch(caller: GatekeeperCaller, executionId: string | undefined, method: string,
-                 url: string): Promise<FetchAuthorization> {
-    return this.impl.authorizeFetch(caller, executionId, method, url);
+                 url: string, agentDriven: boolean): Promise<FetchAuthorization> {
+    return this.impl.authorizeFetch(caller, executionId, method, url, agentDriven);
   }
 
   [restore](params: OverseerRestoreParams): any {

@@ -6200,6 +6200,14 @@ export type AgentSpawnerConfig = {
    * agent reads these bindings with the spawner creator's authority.
    */
   env: Record<string, WorkpieceId>,
+
+  /**
+   * `false` turns off web access for the agents this spawner starts: they reach no web host,
+   * neither through the `webFetch` tool nor through `fetch()` in `executeCode`. Their bindings are
+   * unaffected. Absent or `true` leaves it on. A spawned agent keeps the setting it started with,
+   * and updateAgentSpawner() keeps the stored setting when this is absent.
+   */
+  webAccess?: boolean,
 };
 
 /**
@@ -6236,7 +6244,7 @@ export type AgentSpawnerInfo = {
   /** The spawner's id, which is its agent's: its runs name it as `AiChatMetadata.spawnerId`. */
   id: WorkpieceId;
 
-  /** How it was created: its display name and model id (see AgentSpawnerConfig). */
+  /** Its display name, model id and web access (see AgentSpawnerConfig). */
   config: Omit<AgentSpawnerConfig, "env">;
 
   /** The name of its model, on the provider's API, as of its creation. Absent with no model. */
@@ -6568,11 +6576,12 @@ export interface Overseer extends RpcTarget {
   newAgentSpawnerGatekeeper(config: AgentSpawnerConfig): Promise<GatekeeperClient<any>>;
 
   /**
-   * Update an existing agent spawner's display name, model, and accepted env bindings in place,
-   * preserving its workpiece ID so past agent runs remain attached to it. Any provisional edges
-   * currently pending in a chat are preserved unless an entry in `config.env` uses the same name,
-   * in which case the call throws without modifying the spawner. Throws if `id` is not an agent
-   * spawner or if any env binding is invalid. Not available in use-only sessions.
+   * Update an existing agent spawner's display name, model, accepted env bindings and web access
+   * (kept as stored when `config.webAccess` is absent) in place, preserving its workpiece ID so
+   * past agent runs remain attached to it. Any provisional edges currently pending in a chat are
+   * preserved unless an entry in `config.env` uses the same name, in which case the call throws
+   * without modifying the spawner. Throws if `id` is not an agent spawner or if any env binding is
+   * invalid. Not available in use-only sessions.
    */
   updateAgentSpawner(id: WorkpieceId, config: AgentSpawnerConfig): Promise<void>;
 
@@ -9665,6 +9674,9 @@ export type BlueprintBinding = {
    * configured as `null`. This is different from `undefined`, which means no suggestion.)
    */
   suggestedModel?: {provider: string, modelName: string} | null;
+
+  /** AgentSpawnerConfig.webAccess, set only when the spawner turns web access off. */
+  webAccess?: false;
 
   /**
    * Symbolic form of AgentSpawnerConfig.env: env name -> target, resolved to concrete workpiece
