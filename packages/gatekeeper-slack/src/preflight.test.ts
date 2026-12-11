@@ -1,5 +1,24 @@
-import { describe, expect, it } from "vitest";
-import { checkSlackConversationPreflight, type SlackPreflightApi } from "./slack";
+import { describe, expect, it, vi } from "vitest";
+import type { SlackPreflightApi } from "./slack";
+
+vi.mock("cloudflare:workers", () => {
+  class Entrypoint {
+    constructor(public ctx: unknown, public env: unknown) {}
+  }
+  class Target { [Symbol.dispose]() {} }
+  class Stub { dup() { return this; } }
+  return { WorkerEntrypoint: Entrypoint, DurableObject: Entrypoint, RpcTarget: Target, RpcStub: Stub };
+});
+vi.mock("capnweb-validate", () => ({
+  validateRpc: () => (target: unknown) => target,
+  skipRpcValidation: () => (target: unknown) => target,
+}));
+vi.mock("./types.txt", () => ({ default: "" }));
+vi.mock("./generated/workspace-configurator-ui.txt", () => ({ default: "" }));
+vi.mock("./generated/conversation-configurator-ui.txt", () => ({ default: "" }));
+vi.mock("./generated/thread-configurator-ui.txt", () => ({ default: "" }));
+
+const { checkSlackConversationPreflight } = await import("./slack");
 
 function makeApi(overrides: Partial<SlackPreflightApi>): SlackPreflightApi {
   return {

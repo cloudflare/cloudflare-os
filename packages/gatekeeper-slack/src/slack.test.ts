@@ -271,7 +271,7 @@ describe("Slack resource type grants", () => {
     const scopes = setCallback.mock.calls[0]![2];
     expect(scopes).toContain("users:read");
     expect(scopes.includes("search:read")).toBe(search);
-    if (options?.resourceTypeIds?.length === 0) expect(scopes).toEqual(["users:read"]);
+    if (options?.resourceTypeIds?.length === 0) expect(scopes).toEqual(["users:read", "users:read.email"]);
     else expect(scopes).toContain("channels:history");
   });
 
