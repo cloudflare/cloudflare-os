@@ -5947,10 +5947,10 @@ export interface Overseer extends RpcTarget {
    * A chat in Review applies by itself the actions that rules cover (see ChatMode), on behalf of
    * the user who stored the rule. So does staging a gadget's action that a rule covered when it
    * was submitted, which a "use" collaborator's use of the gadget would otherwise hold for review
-   * (see acceptStagedActions()), whenever a rule covers it; one submitted while no rule did waits
-   * for a user. A rule applies nothing else already pending until such a chat's agent next
-   * finishes a turn, and nothing at all once the workspace has read restricted data
-   * (`WorkspaceMetadata.containsRestrictedData`).
+   * (see acceptStagedActions()), at the first apply on its connection while a rule covers it (not
+   * when the rule is stored); one submitted while no rule did waits for a user. A rule applies
+   * nothing else already pending until such a chat's agent next finishes a turn, and nothing at
+   * all once the workspace has read restricted data (`WorkspaceMetadata.containsRestrictedData`).
    */
   setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind): Promise<void>;
 
