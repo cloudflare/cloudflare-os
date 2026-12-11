@@ -640,6 +640,21 @@ describe("Google resource configurators", () => {
     await expect(lookup).rejects.toThrow(/^Google Calendar's response was not valid JSON\.$/);
   });
 
+  it("reports only Google's code when the token for looking up a typed-in calendar can't be refreshed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ items: [] })));
+    let getToken = vi.fn(async () => token("access-token"));
+    let ui = new CalendarConfiguratorUI(getToken);
+    await expect(ui.listCalendars("")).resolves.toEqual([]);
+    getToken.mockRejectedValueOnce(
+      new Error("Failed to refresh access token: temporarily_unavailable SECRET_OAUTH_BODY_TEXT"));
+
+    let failed = await ui.listCalendars("colleague@example.com").catch((error: Error) => error);
+
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toMatch(/temporarily_unavailable/);
+    expect((failed as Error).message).not.toContain("SECRET_OAUTH_BODY_TEXT");
+  });
+
   it("refuses a connection, as the picker does, to a calendar the account sees only as free/busy", async () => {
     let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {

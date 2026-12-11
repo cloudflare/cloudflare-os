@@ -14,6 +14,7 @@ import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
 } from "./gmail-group-admission";
 import { AccessTokenProvider, AccessTokenRequest } from "./auth-retry";
+import { sanitizeTokenRefreshError } from "./tasks";
 import {
   DriveApi, DriveApiDisabledError, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, isFileInvisible,
   isListableFolderFile, isListableFolderNode, MY_DRIVE_ROOT, type DriveFile, type DriveFileList,
@@ -84,10 +85,16 @@ const BIGQUERY_PROBE_TIMEOUT_MS = 10_000;
 /** Must equal `ROOT_ID` in configurator/bigquery-configurator-ui.tsx. */
 const BIGQUERY_ROOT_ID = "bigquery";
 
-function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
+// What a picker throws can reach the frame's error reporting, so a failed refresh of the account's
+// credentials reports Google's error code, never its prose.
+async function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
   let getToken = googleTokenGetters.get(target);
   if (!getToken) throw new Error("Google configurator is not initialized.");
-  return getToken(opts);
+  try {
+    return await getToken(opts);
+  } catch (error) {
+    throw sanitizeTokenRefreshError(error);
+  }
 }
 
 /** Whether the account `target` was opened for holds `grant`, asked afresh on every call. */
