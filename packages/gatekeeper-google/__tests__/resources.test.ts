@@ -52,12 +52,12 @@ describe("resource declarations", () => {
     ]);
   });
 
-  it("advertises one batched Calendar connection for scheduling", () => {
+  it("advertises one batched, read-only Calendar connection for finding times", () => {
     expect(GOOGLE_CALENDAR_RESOURCE.description).toContain(
       "request one connection using " +
-      "https://calendar.google.com/calendar/primary/?availability=allVisible, then call " +
-      "checkAvailability once with up to 50 attendee email addresses. Do not request each " +
-      "attendee's calendar.",
+      "https://calendar.google.com/calendar/primary/?availability=allVisible&access=read (leave " +
+      "out access=read if you will also create the event), then call checkAvailability once with " +
+      "up to 50 attendee email addresses. Do not request each attendee's calendar.",
     );
   });
 
