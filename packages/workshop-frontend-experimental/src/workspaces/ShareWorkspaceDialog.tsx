@@ -103,13 +103,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const invite = useInvite({
     session,
     access: gadget ? inviteAccess : undefined,
-    refusal: (userId) => standing && inviteRefusal(userId, target, standing.owner, collaborators, inviteAccess),
-    admitted: (person) => !gadget
-      ? `${person.profile.name} is now a member of ${title}.`
-      // Given a view while holding its use, which a share never narrows.
-      : inviteAccess === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
-        ? `${person.profile.name} can still use this gadget through someone else’s share.`
-        : `${person.profile.name} ${ACCESS_LABELS[inviteAccess].toLowerCase()} this gadget.`,
+    refusal: (userId, access) => standing && inviteRefusal(userId, target, standing.owner, collaborators, access ?? inviteAccess),
+    admitted: (person, access) => {
+      const granted = access ?? inviteAccess
+      return !gadget
+        ? `${person.profile.name} is now a member of ${title}.`
+        // Given a view while holding its use, which a share never narrows.
+        : granted === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
+          ? `${person.profile.name} can still use this gadget through someone else’s share.`
+          : `${person.profile.name} ${ACCESS_LABELS[granted].toLowerCase()} this gadget.`
+    },
   })
   const search = useUserSearch(invite.value, config?.userSearchEnabled === true, [
     ...(standing ? [standing.owner.id] : []),
@@ -289,8 +292,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     <PreflightSummary
                       preflight={preflight}
                       vendors={ready.vendors}
+                      pending={invite.pending}
                       onReviewResources={() => setSubpage('resources')}
                       onRecheck={() => setPreflightTick((n) => n + 1)}
+                      onShareViewOnly={gadget && viewsAllowed ? () => void invite.invite(preflightEmail, 'view') : undefined}
+                      onShareAnyway={() => void invite.invite(preflightEmail)}
                     />
                   )}
                   {invite.feedback && (invite.feedback.tone === 'error'
@@ -545,13 +551,19 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
 const PreflightSummary = ({
   preflight,
   vendors,
+  pending,
   onReviewResources,
   onRecheck,
+  onShareViewOnly,
+  onShareAnyway,
 }: {
   preflight: PreflightShareResult
   vendors: GatekeeperVendorInfo[] | undefined
+  pending?: boolean
   onReviewResources: () => void
   onRecheck: () => void
+  onShareViewOnly?: () => void
+  onShareAnyway: () => void
 }) => {
   const vendorById = new Map((vendors ?? []).map((v) => [v.id, v]))
   const blocked: Array<{ title: string; vendorId: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string }> = []
@@ -579,20 +591,11 @@ const PreflightSummary = ({
   return (
     <div className="flex flex-col gap-2">
       {blocked.length > 0 && (
-        <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3.5 py-2.5 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-kumo-danger">
-              {blocked.length === 1
-                ? '1 connected resource may block access'
-                : `${blocked.length} connected resources may block access`}
-            </span>
-            <button
-              type="button"
-              onClick={onRecheck}
-              className="shrink-0 cursor-pointer text-xs font-medium text-kumo-subtle hover:text-kumo-default"
-            >
-              Check again
-            </button>
+        <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3.5 py-3 text-sm">
+          <div className="font-medium text-kumo-danger">
+            {blocked.length === 1
+              ? '1 connected resource may block access'
+              : `${blocked.length} connected resources may block access`}
           </div>
           <ul className="mt-2 flex flex-col gap-1.5">
             {blocked.map((item, idx) => {
@@ -629,6 +632,24 @@ const PreflightSummary = ({
               )
             })}
           </ul>
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-kumo-danger/15 pt-2.5">
+            {onShareViewOnly && (
+              <Button variant="primary" disabled={pending} onClick={onShareViewOnly}>
+                Share view only
+              </Button>
+            )}
+            <Button variant="secondary" disabled={pending} onClick={onShareAnyway}>
+              Share anyway
+            </Button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={onRecheck}
+              className="ml-auto shrink-0 cursor-pointer text-xs font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
+            >
+              Check again
+            </button>
+          </div>
         </div>
       )}
       {unverifiable.length > 0 && (

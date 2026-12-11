@@ -53,6 +53,7 @@ afterEach(() => {
 function renderDialog(
   requirements: ObserverBindingNeed[],
   preflightShare: (emails: string[]) => Promise<PreflightShareResult>,
+  gadget?: { id: number; title: string },
 ) {
   const overseer: SharingOverseer = {
     getMetadata: async () => ({
@@ -97,7 +98,8 @@ function renderDialog(
           <ShareWorkspaceDialog
             workspaceId="trip-planner"
             title="Trip planner"
-            page="/w/trip-planner"
+            gadget={gadget}
+            page="https://cfos.test/w/trip-planner"
             open
             onOpenChange={() => {}}
           />
@@ -135,6 +137,7 @@ it('renders advisory preflight blocked and unverifiable states in ShareWorkspace
         ],
       }
     },
+    { id: 7, title: 'Pipeline dashboard' },
   )
 
   const input = page.getByPlaceholder('Username or email')
@@ -143,6 +146,9 @@ it('renders advisory preflight blocked and unverifiable states in ShareWorkspace
   await expect.element(page.getByText('2 connected resources may block access')).toBeVisible()
   await expect.element(page.getByText('Private', { exact: true })).toBeVisible()
   await expect.element(page.getByRole('link', { name: 'Share ↗' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Share view only' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Share anyway' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Check again' })).toBeVisible()
   await expect.element(page.getByText('Couldn’t verify access to Pipeline dashboard automatically')).toBeVisible()
 
   const screenshotDir = import.meta.env.VITE_SCREENSHOT_DIR as string | undefined

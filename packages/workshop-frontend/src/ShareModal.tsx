@@ -790,16 +790,17 @@ export default function ShareModal({
   // the person's chip stays in the composer carrying the reason, so it can be fixed and resent.
   // The composer stays live meanwhile: more people can be staged (they wait for the next batch)
   // but none removed, since a call already issued cannot be cancelled.
-  const handleInvite = async (extra: StagedRecipient | null = null) => {
+  const handleInvite = async (extra: StagedRecipient | null = null, accessOverride?: GadgetAccess) => {
+    const effectiveAccess = accessOverride ?? inviteAccess
     const recipients = extra ? withRecipient(staged, extra) : staged
-    if (recipients.length === 0 || addingRef.current || inviteAccessForbidden) return
+    if (recipients.length === 0 || addingRef.current || (effectiveAccess === 'view' && !snapshotSharingEnabled)) return
     if (extra) stageRecipient(extra)
 
     addingRef.current = true
     setAdding(true)
     try {
       const settled = await Promise.allSettled(
-        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, inviteAccess), undefined)))
+        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, effectiveAccess), undefined)))
       const added: AiChatAuthorInfo[] = []
       // Given the snapshot but already holding the full gadget, which a share never narrows.
       const keptFull: string[] = []
@@ -816,7 +817,7 @@ export default function ShareModal({
           failed.push({ ...recipient, error: 'No account found for that username or email.' })
         } else {
           added.push(outcome.value.profile)
-          if (gadgetId !== undefined && inviteAccess === 'view' &&
+          if (gadgetId !== undefined && effectiveAccess === 'view' &&
               !holdsOnlyView(outcome.value.access, gadgetId)) {
             keptFull.push(outcome.value.profile.name)
           }
@@ -1566,20 +1567,10 @@ export default function ShareModal({
               <div className="mt-2.5 flex flex-col gap-2">
                 {blocked.length > 0 && (
                   <div role="alert" className="rounded-xl border border-kumo-danger/30 bg-kumo-danger/5 px-3 py-2.5 text-[12px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-kumo-danger">
-                        {blocked.length === 1
-                          ? '1 connected resource may block access'
-                          : `${blocked.length} connected resources may block access`}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={preflightLoading}
-                        onClick={() => setPreflightTick(n => n + 1)}
-                        className="shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
-                      >
-                        {preflightLoading ? 'Checking…' : 'Check again'}
-                      </button>
+                    <div className="font-medium text-kumo-danger">
+                      {blocked.length === 1
+                        ? '1 connected resource may block access'
+                        : `${blocked.length} connected resources may block access`}
                     </div>
                     <ul className="mt-1.5 flex flex-col gap-1">
                       {blocked.map((item, idx) => (
@@ -1610,6 +1601,34 @@ export default function ShareModal({
                         </li>
                       ))}
                     </ul>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-kumo-danger/15 pt-2">
+                      {gadgetId !== undefined && snapshotSharingEnabled && (
+                        <WorkshopButton
+                          tone="primary"
+                          size="sm"
+                          disabled={adding}
+                          onClick={() => void handleInvite(null, 'view')}
+                        >
+                          Share view only
+                        </WorkshopButton>
+                      )}
+                      <WorkshopButton
+                        tone="secondary"
+                        size="sm"
+                        disabled={adding}
+                        onClick={() => void handleInvite()}
+                      >
+                        Share anyway
+                      </WorkshopButton>
+                      <button
+                        type="button"
+                        disabled={preflightLoading || adding}
+                        onClick={() => setPreflightTick(n => n + 1)}
+                        className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
+                      >
+                        {preflightLoading ? 'Checking…' : 'Check again'}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {unverifiable.length > 0 && (
