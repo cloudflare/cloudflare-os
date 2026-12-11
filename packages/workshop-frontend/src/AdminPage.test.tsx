@@ -79,6 +79,7 @@ it.each([
       { urlPattern: retired, title: 'Unavailable resource type', description: 'Old restriction', enabled: false }],
   } satisfies AdminResourceVendor
   const settings: AdminSettingsView = {
+    superAdmin: false,
     signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
     instanceInstructions: '',
     announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
@@ -125,6 +126,7 @@ it('turns the admin connection on and off from its row, which has no resource ty
   const row = { vendorId: 'deployment-admin', displayName: 'Deployment admin (Admin API)',
     enabled: false, autoProvisions: false, resources: [] } satisfies AdminResourceVendor
   const settings: AdminSettingsView = {
+    superAdmin: false,
     signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
     instanceInstructions: '',
     announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
@@ -163,6 +165,7 @@ it('turns the admin connection on and off from its row, which has no resource ty
 
 // A whole settings view. Its type names every field, so one the page reads cannot be left out.
 const settingsView = (overrides: Partial<AdminSettingsView> = {}): AdminSettingsView => ({
+  superAdmin: false,
   signupsEnabled: true,
   userSearchEnabled: false,
   snapshotSharingEnabled: true,

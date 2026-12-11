@@ -32,7 +32,7 @@ export function openedForName(requested: AdminViewAccess | undefined): string | 
 /** What the access level's help says of Content. */
 export const CONTENT_ACCESS_HELP =
   'Content lets an admin also read what Metadata withholds of a workspace, but only under a live ' +
-  'grant: one its owner or someone who can edit it gave, or one a second admin approved. Never ' +
+  'grant: one its owner or someone who can edit it gave, or one given through an approved content access request. Never ' +
   'without one. Each such read is recorded here with the grant it ran under.'
 
 /** What the help adds while the deployment's maximum keeps Content from being chosen. */

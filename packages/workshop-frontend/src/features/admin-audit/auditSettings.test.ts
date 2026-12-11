@@ -4,12 +4,22 @@ import { auditSettingsOf, type AuditSettings } from './auditSettings'
 const complete = (): AuditSettings => ({
   adminWorkspaceAccess: { effective: 'off', chosen: 'metadata', max: 'off' },
   adminAuditRetentionDays: { effective: 120, chosen: 30, min: 120 },
+  superAdmin: true,
 })
 
 describe('auditSettingsOf', () => {
   it('gives the pair from a view that carries both', () => {
     expect(auditSettingsOf({ ...complete(), signupsEnabled: true } as Partial<AuditSettings>))
       .toEqual(complete())
+  })
+
+  // What a backend older than super admins sends, whose approvals follow the older rule.
+  it('leaves out a superAdmin the view leaves out or holds malformed', () => {
+    const { superAdmin: _, ...older } = complete()
+    expect(auditSettingsOf(older)).toStrictEqual(older)
+    expect(auditSettingsOf({ ...older, superAdmin: 'yes' } as unknown as Partial<AuditSettings>))
+      .toStrictEqual(older)
+    expect(auditSettingsOf({ ...older, superAdmin: false })).toStrictEqual({ ...older, superAdmin: false })
   })
 
   // What a backend older than the admin audit log sends.

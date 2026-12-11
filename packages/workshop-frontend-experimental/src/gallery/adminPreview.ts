@@ -2,6 +2,7 @@ import type { AdminApi, AdminSettingsView } from '@gadgets/workshop-shared/api'
 import type { AdminCapability } from '@/settings/admin/AdminContext'
 
 const previewAdminSettings = {
+  superAdmin: true,
   signupsEnabled: true,
   userSearchEnabled: false,
   snapshotSharingEnabled: true,

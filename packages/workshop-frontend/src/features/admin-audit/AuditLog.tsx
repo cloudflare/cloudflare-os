@@ -64,7 +64,8 @@ const rowKeys = (records: AdminAuditRecord[]) => {
  * offers its decision in its record's details.
  */
 export const AuditLog = ({
-  admin, userId, filter, onFilterChange, onDecided, contentLevel, adminSuggestions, reloads, restarts,
+  admin, userId, filter, onFilterChange, onDecided, contentLevel, superAdmin, adminSuggestions,
+  reloads, restarts,
 }: {
   admin: RpcStub<AdminApi>
   /** The signed-in admin, by canonical user id, once confirmed. */
@@ -76,6 +77,9 @@ export const AuditLog = ({
   /** Whether the level in force is Content, at which requests are made and approved: the Pending
    * filter is offered, and a pending request's Approve (see AuditFilters, RequestDecision). */
   contentLevel: boolean
+  /** Whether the signed-in admin is a super admin, who alone is offered Approve; undefined from a
+   * backend older than super admins (see RequestDecision). */
+  superAdmin: boolean | undefined
   /** Admins to offer in the admin filter. */
   adminSuggestions: string[]
   /** Increases to load the shown page again (Refresh), staying on it. */
@@ -346,6 +350,7 @@ export const AuditLog = ({
                             request={pendingRequest}
                             userId={userId}
                             approvable={contentLevel}
+                            superAdmin={superAdmin}
                             onDecided={decide}
                           />
                         )}
