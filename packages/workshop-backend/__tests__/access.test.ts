@@ -84,7 +84,7 @@ describe("verifyCfAccessJwt audience", () => {
         "cf-access-jwt-assertion": await new jose.SignJWT({ sub: "user-1" })
           .setProtectedHeader({ alg: "ES256" })
           .setIssuer(issuer)
-          .setAudience(aud)
+          .setAudience([aud])
           .setExpirationTime("5m")
           .sign(privateKey),
       },
