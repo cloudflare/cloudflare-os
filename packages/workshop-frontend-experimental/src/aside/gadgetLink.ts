@@ -40,21 +40,27 @@ class ListingReader extends RpcTarget implements WorkpiecesSubscriber {
 
 /**
  * The gadget of the workspace's listing that `matches`, as the listing first has it, or nothing
- * where it lists none: listened to only until it is all there. Rejects where it can't be listed.
+ * where it lists none: listened to only until it is all there, or until `signal` aborts, which
+ * lets the subscription go at once (or as soon as it arrives) and rejects. Rejects where it can't
+ * be listed.
  */
-export const findGadget = async (overseer: ListingOverseer, matches: (gadget: GadgetSummary) => boolean) => {
+export const findGadget = async (overseer: ListingOverseer, matches: (gadget: GadgetSummary) => boolean, signal?: AbortSignal) => {
+  signal?.throwIfAborted()
   // Not `Promise.withResolvers()`, which the app's code leaves alone for the older browsers it runs in.
   let listed!: () => void
   const all = new Promise<void>((resolve) => {
     listed = resolve
   })
+  signal?.addEventListener('abort', listed, { once: true })
   const reader = new ListingReader(matches, listed)
   const subscription = await overseer.subscribeToWorkpieces(reader)
   try {
     await all
   } finally {
     subscription[Symbol.dispose]()
+    signal?.removeEventListener('abort', listed)
   }
+  signal?.throwIfAborted()
   return reader.found
 }
 
@@ -65,9 +71,12 @@ export const findGadget = async (overseer: ListingOverseer, matches: (gadget: Ga
  */
 export type GadgetLinkOpening = { owner: boolean; gadget?: GadgetSummary }
 
-/** What the session a gadget's link opened (`openGadget`) has of the gadget its link id (`urlId`) names. */
-export const readGadgetLink = async (overseer: ListingOverseer & { getMetadata(): Promise<WorkspaceMetadata> }, urlId: string): Promise<GadgetLinkOpening> => {
-  const [metadata, gadget] = await Promise.all([overseer.getMetadata(), findGadget(overseer, (summary) => summary.urlId === urlId)])
+/**
+ * What the session a gadget's link opened (`openGadget`) has of the gadget its link id (`urlId`)
+ * names. `signal` abandons the lookup, as for findGadget.
+ */
+export const readGadgetLink = async (overseer: ListingOverseer & { getMetadata(): Promise<WorkspaceMetadata> }, urlId: string, signal?: AbortSignal): Promise<GadgetLinkOpening> => {
+  const [metadata, gadget] = await Promise.all([overseer.getMetadata(), findGadget(overseer, (summary) => summary.urlId === urlId, signal)])
   // Anyone but the owner is given a session to use it alone, whatever they hold of the workspace.
   return { owner: metadata.role !== 'use', gadget }
 }

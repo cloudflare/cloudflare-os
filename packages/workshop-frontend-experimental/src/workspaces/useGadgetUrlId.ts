@@ -24,19 +24,28 @@ export const useGadgetUrlId = (workspaceId: string, gadget: { id: number; urlId?
 
   useEffect(() => {
     if (!open || known || key === undefined || gadgetId === undefined || reconnecting) return
-    let current = true
+    // Closed, the lookup is abandoned and the workspace let go at once, not when it would have
+    // ended: the open may still be parked on the server.
+    const left = new AbortController()
     // Disposed by hand: `using` is not lowered for every browser this runs in.
     const overseer = api.openWorkspace(workspaceId)
-    findGadget(overseer, ({ id }) => id === gadgetId).then(
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      overseer[Symbol.dispose]()
+    }
+    findGadget(overseer, ({ id }) => id === gadgetId, left.signal).then(
       (found) => {
-        if (current) setRead({ key, state: found ? { status: 'ready', urlId: found.urlId } : { status: 'failed', message: 'It is no longer one of the workspace’s gadgets.' } })
+        if (!left.signal.aborted) setRead({ key, state: found ? { status: 'ready', urlId: found.urlId } : { status: 'failed', message: 'It is no longer one of the workspace’s gadgets.' } })
       },
       (error: unknown) => {
-        if (current) setRead({ key, state: { status: 'failed', message: messageOf(error) } })
+        if (!left.signal.aborted) setRead({ key, state: { status: 'failed', message: messageOf(error) } })
       },
-    ).finally(() => overseer[Symbol.dispose]())
+    ).finally(release)
     return () => {
-      current = false
+      left.abort()
+      release()
     }
   }, [api, reconnecting, open, known, key, workspaceId, gadgetId])
 

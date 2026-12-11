@@ -62,4 +62,25 @@ describe('finding a gadget in a listing', () => {
     }
     expect(await findGadget(removing, ({ id }) => id === 7)).toBeUndefined()
   })
+
+  it('lets the subscription go once abandoned, whether it had arrived or arrives later', async () => {
+    // Arrived, the listing never finishing, as when the open is parked.
+    const released = vi.fn<() => void>()
+    const left = new AbortController()
+    const waiting = findGadget({ subscribeToWorkpieces: async () => ({ [Symbol.dispose]: released }) }, () => true, left.signal)
+    await Promise.resolve()
+    left.abort()
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    expect(released).toHaveBeenCalledOnce()
+
+    // Not yet arrived: let go as it does.
+    const late = vi.fn<() => void>()
+    let arrive!: (subscription: Disposable) => void
+    const pending = new AbortController()
+    const abandoned = findGadget({ subscribeToWorkpieces: () => new Promise<Disposable>((resolve) => { arrive = resolve }) }, () => true, pending.signal)
+    pending.abort()
+    arrive({ [Symbol.dispose]: late })
+    await expect(abandoned).rejects.toMatchObject({ name: 'AbortError' })
+    expect(late).toHaveBeenCalledOnce()
+  })
 })
