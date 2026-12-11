@@ -25,16 +25,21 @@ import {
   ChatApi, ChatApiError, DeletedChatMessageError, chatApiFailure, spaceSupportsThreads,
   type ChatMessageRaw, type ChatSpaceRaw, type ChatUserRaw,
 } from "./chat-api";
-import { addresseeList, botSignature, resolveAddressee } from "./chat-addressing";
+import { resolveAddressee } from "./chat-addressing";
 import { INTERACTION_DEADLINE_MS, chatAppConfigured, chatAppTokens, remaining, withDeadline, type ChatAppEnv } from "./chat-app";
+import {
+  MAX_PICKER_BUTTONS, botStatusCard, connectSpaceCard, gadgetHelpCard, gadgetPickerCard, gadgetPickerResolvedCard,
+  workshopUrlFor, type ChatAppCard, type ChatCardV2,
+} from "./chat-app-cards";
 import type { ChatMessageHook } from "./chat-types";
+import { getBaseUrl, type GoogleOAuthEnv } from "./oauth";
 import { obsContext } from "./observability";
 import type { PushHooksEnv } from "./pubsub-push";
 import { GOOGLE_CHAT_APP_SPACE_RESOURCE } from "./resources";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.chat-hooks", vendorId: "google" });
 
-type Env = Cloudflare.Env & PushHooksEnv & ChatAppEnv;
+type Env = Cloudflare.Env & PushHooksEnv & ChatAppEnv & GoogleOAuthEnv;
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -132,13 +137,6 @@ const NOT_GRANTED = "This Google account has not granted access to the requested
 export const ANOTHER_OWNER = "Someone else's gadget already answers as the Cloudflare OS app in this conversation. " +
   "Only one person's gadgets can answer in a conversation.";
 
-// What the Chat app writes itself.
-const HELLO = "Hi, I'm Cloudflare OS. No gadget is connected to this conversation yet. " +
-  "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
-const NOT_CONNECTED = "No gadget is connected to this conversation yet. " +
-  "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
-const ADDRESSEE_FOOTER = "Mention me and start your message with one of these.";
-
 /**
  * How long a yes, that a hook's owner is still in the conversation, is trusted: a burst of
  * questions, and delivering each, asks Google once, and a person who leaves can still prompt
@@ -162,6 +160,8 @@ const APP_CHECK_REQUIRED = "appCheckRequired";
 const APP_GENERATION = "appGeneration";
 /** When Google says the app was last removed from the conversation, by the event's `eventTime`, in ms. */
 const APP_REMOVED_AT = "appRemovedAt";
+/** APP_GENERATION as the last removal Google reported without a time made it, which every pick from before it predates. */
+const APP_UNTIMED_REMOVAL_GENERATION = "appUntimedRemovalGeneration";
 
 /**
  * The gadget a thread's addressed messages last went to, which its bare mentions follow, and when
@@ -203,12 +203,7 @@ const SETTLE_TTL_MS = HOUR_MS;
 const MAX_CLOSED_ACTIONS = 10;
 
 // What a question's status message says, under its gadget's name, while it waits.
-const STAGES = {
-  thinking: "Thinking...",
-  stillWorking: "Still working...",
-  waitingApproval: "Finished. Waiting for owner approval to post",
-};
-type Stage = keyof typeof STAGES;
+type Stage = "thinking" | "stillWorking" | "waitingApproval";
 // What it says once the question is closed with no answer.
 const NOT_ALLOWED = "This bot was not allowed to post its response.";
 const NO_ANSWER = "No answer is coming for this question.";
@@ -339,9 +334,12 @@ function noteDueAt(note: Note): number {
   return Math.min(nextAt, Math.max(closesAt, note.applyingUntil ?? 0));
 }
 
-/** A status message's text: its gadget's name, then `body`. */
-const statusText = (note: Note, body: string) =>
-  note.displayName === undefined ? body : `${botSignature(note.displayName)}\n${body}`;
+/** A status message's card at `stage`: its gadget's name, then where the question stands. */
+function stageCard(note: Note, stage: Stage): ChatAppCard {
+  const text = { thinking: "Thinking...", stillWorking: "Still working...",
+    waitingApproval: "Finished. Waiting for owner approval to post" }[stage];
+  return botStatusCard({ displayName: note.displayName, text, waitingChip: stage === "waitingApproval" });
+}
 
 /**
  * Refuses a status write whose stage is no longer the one due, the note having moved on;
@@ -359,22 +357,52 @@ class StaleStatusError extends Error {
  * that Google's resend posts the same one whatever changed meanwhile.
  */
 const seenKey = (messageName: string) => `seen:${messageName}`;
-type SeenEntry = number | { at: number; reply: string };
+type SeenEntry = number | { at: number; reply: ChatAppCard };
 /** How long a routed message's resends are recognized, as long as the queue collapses duplicates. */
 const SEEN_TTL_MS = 24 * HOUR_MS;
 /**
  * Indexes of rows by when they were written, under `{index}{time}:{name}` with the time
  * zero-padded to sort, so the alarm finds the expired ones without reading the rest (as the
- * delivery queue's indexes do): `seenAt:` of the `seen:` rows, and `routeAt:` of the `route:` rows.
+ * delivery queue's indexes do): `seenAt:` of the `seen:` rows, `routeAt:` of the `route:` rows,
+ * and `pickAt:` of the `pick:` rows.
  */
 const SEEN_AT = "seenAt:";
 const ROUTE_AT = "routeAt:";
+const PICK_AT = "pickAt:";
 const TIME_DIGITS = 15;
 const indexKey = (index: string, time: number, name: string) =>
   `${index}${String(time).padStart(TIME_DIGITS, "0")}:${name}`;
 const indexTime = (index: string, entry: string) => Number(entry.slice(index.length, index.length + TIME_DIGITS));
 /** Bounds one alarm's forgetting from each index; one that hits it is followed at once by another. */
 const MAX_FORGOTTEN_PER_RUN = 500;
+
+/**
+ * A question its asker was asked which gadget it is for (see ingestAppMessage()), under
+ * `pick:{pickId}`, until PICK_TTL_MS after `createdAt`, or the app's removal (`appGeneration`
+ * being APP_GENERATION's when it was made); `prompt` is its text. `chosen` once they picked one,
+ * so that a click sent again queues nothing more.
+ */
+type QuestionPick = {
+  spaceName: string; dm: boolean; threadName?: string; asker: string; message: ChatMessageRaw; prompt: string;
+  appGeneration: number; createdAt: number; chosen?: { connectionId: string; displayName: string }; staticList?: never;
+};
+/**
+ * A question whose asker was instead listed the gadgets by `slug:`, more than fit as buttons:
+ * kept as a pick, so that the message sent again draws that list again, routing nothing.
+ */
+type StaticListPick = { staticList: true; createdAt: number; chosen?: never };
+type Pick = QuestionPick | StaticListPick;
+const PICK = "pick:";
+const pickKey = (pickId: string) => `${PICK}${pickId}`;
+const PICK_TTL_MS = 15 * MINUTE_MS;
+// What the picker says in place of its buttons once clicked.
+const PICK_EXPIRED = "That prompt expired. Mention me again or use `slug:` to pick a gadget.";
+const PICK_GONE = "That gadget is no longer connected to this conversation.";
+// What it says above the gadgets left once the one clicked is gone.
+const PICK_ANOTHER = "That gadget is no longer available. Choose another:";
+const PICK_ALREADY_SENT = "That question was already sent to a gadget.";
+const PICK_EXTERNAL = "This conversation allows people outside your organization, so a gadget can't answer in it.";
+const sentTo = (displayName: string) => `Sent to **${displayName}**.`;
 
 /**
  * `promise`, or `signal`'s reason once it aborts first. The promise runs on regardless, so its
@@ -724,20 +752,24 @@ export class ChatHookDriver extends DurableObject<Env> {
   }
 
   /**
-   * The Chat app was added to this conversation, at `eventTime` as the event reports it. Says
-   * hello unless a gadget already answers here, as when the app is added back.
+   * The Chat app was added to this conversation by `user`, at `eventTime` as the event reports
+   * it. Tells them alone, where Chat can show a message to one person, how to connect a gadget,
+   * unless a gadget already answers here, as when the app is added back.
    */
-  async greet(space: ChatSpaceRaw, eventTime?: string): Promise<void> {
+  async greet(space: ChatSpaceRaw, eventTime?: string, user?: ChatUserRaw): Promise<void> {
     if (this.#hooks.entries().some(([, registration]) => registration.app)) return;
+    const viewer = space.spaceType !== "DIRECT_MESSAGE" && user?.type === "HUMAN" && user.name?.startsWith("users/")
+      ? user.name : undefined;
     const requestId = eventTime ? await requestIdFor(`hello:${space.name}:${eventTime}`) : undefined;
-    await withDeadline(INTERACTION_DEADLINE_MS, signal => this.#say(space.name!, HELLO, { requestId, signal }));
+    await withDeadline(INTERACTION_DEADLINE_MS,
+      signal => this.#say(space.name!, this.#connectSpaceCard("greet"), { viewer, requestId, signal }));
   }
 
   /**
    * A message that mentions the Chat app, or is sent to it directly, in this conversation: queue it
-   * for the one gadget it is addressed to, or tell the asker alone which gadgets answer here. Anyone
-   * can add the app to any conversation, so one with nothing connected stores nothing. All it
-   * awaits shares one INTERACTION_DEADLINE_MS from its start.
+   * for the one gadget it is addressed to, or ask the asker alone which gadget it is for. Anyone can
+   * add the app to any conversation, so one with nothing connected stores nothing. All it awaits
+   * shares one INTERACTION_DEADLINE_MS from its start.
    */
   async ingestAppMessage({ space, message, user }: {
     space: ChatSpaceRaw; message: ChatMessageRaw; user?: ChatUserRaw;
@@ -752,10 +784,10 @@ export class ChatHookDriver extends DurableObject<Env> {
     const threadName = spaceSupportsThreads(space) ? message.thread?.name : undefined;
     const viewer = dm ? undefined : user.name;
     // One answer per message, however often Google sends it.
-    const answer = async (text: string) => {
-      const requestId = await requestIdFor(`reply:${message.name}`);
+    const answer = async (card: ChatAppCard) => {
+      const requestId = await answerRequestId(message.name!);
       return withDeadline(remaining(deadline),
-        signal => this.#say(spaceName, text, { threadName, viewer, requestId, signal }));
+        signal => this.#say(spaceName, card, { threadName, viewer, requestId, signal }));
     };
     const kv = this.ctx.storage.kv;
     const seen = seenKey(message.name!);
@@ -775,56 +807,48 @@ export class ChatHookDriver extends DurableObject<Env> {
     // Answered only once Google takes the reply: one it refused fails the event, and its resend
     // posts the same reply under the same request ID, whatever changed here meanwhile, so that one
     // which did post is not posted twice. Once posted, a resend is not routed.
-    const clarify = async ({ at, reply }: { at: number; reply: string }) => {
+    const clarify = async ({ at, reply }: { at: number; reply: ChatAppCard }) => {
       if (await answer(reply) === undefined) throw new Error("Couldn't post the list of gadgets in this conversation.");
       this.ctx.storage.transactionSync(() => this.#markSeen(message.name!, at));
     };
     if (handled) return clarify(handled);
     const apps = this.#hooks.entries().filter(([, registration]) => registration.app);
     if (apps.length === 0) {
-      await answer(NOT_CONNECTED);
+      await answer(this.#connectSpaceCard("notConnected"));
       return;
     }
     const askable = apps.filter(([, registration]) => mayAsk(registration, user));
     if (askable.length === 0) return;
+    const pickId = await requestIdFor(`${PICK}${message.name}`);
+    // Read again, since the message may have been sent again while that awaited.
+    if (kv.get(seen) !== undefined) return this.#wakeForQueue();
     // Every gadget here is one person's (see #admitApp()), who must still be in the conversation;
     // a DM with the app is theirs (see GoogleChatGatekeeperImpl's #requireAppSpace()).
     const owner = askable[0][1].authority;
-    // A DM with the app is checked only once the app has been removed from it, until found back.
-    if (!dm || kv.get<boolean>(APP_CHECK_REQUIRED) === true) {
-      let registrations = this.#appRegistrations(owner);
-      let joined: boolean;
-      try {
-        joined = this.#ownerAsked(owner, user.name, messageTime) || await this.#ownerJoined(spaceName, owner) !== false;
-      } catch (error) {
-        // Overtaken by another of the owner's hooks here changing, or the app's removal, a check
-        // is asked once more while a hook it was for still answers; one turned off and on, never.
-        if (!(error instanceof Error && error.message === MEMBERSHIP_CHECK_RESET) || !this.#anyActive(registrations)) {
-          throw error;
-        }
-        registrations = this.#appRegistrations(owner);
-        joined = await this.#ownerJoined(spaceName, owner) !== false;
-      }
-      // Read again, since the message may have been sent again while the owner check awaited.
-      if (kv.get(seen) !== undefined) return this.#wakeForQueue();
-      if (!joined) {
-        // A DM's hooks stay, to answer once the app is added back.
-        if (dm) return;
-        await this.#dropRegistrations(registrations);
-        // A hook enabled again while the check awaited answers here, so it is not true that nothing
-        // is connected; this message, asked of the hooks found gone, goes unanswered.
-        if (this.#hooks.entries().some(([, registration]) => registration.app)) return;
-        await answer(NOT_CONNECTED);
-        return;
-      }
+    const joined = await this.#ownerStillHere(spaceName, dm, owner, deadline, { asker: user.name, messageTime });
+    // Read again, since the message may have been sent again while the owner check awaited.
+    if (kv.get(seen) !== undefined) return this.#wakeForQueue();
+    if (!joined) {
+      // A DM's hooks stay, to answer once the app is added back. A hook enabled again while the
+      // check awaited answers here, so it is not true that nothing is connected; this message,
+      // asked of the hooks found gone, goes unanswered.
+      if (dm || this.#hooks.entries().some(([, registration]) => registration.app)) return;
+      await answer(this.#connectSpaceCard("notConnected"));
+      return;
     }
+    // A pick its asker was offered (see below) stands while open, whatever the thread's route has
+    // become since; a chosen one has queued the question, and an expired one is forgotten.
+    const pick = kv.get<Pick>(pickKey(pickId));
+    if (pick?.chosen) return this.#wakeForQueue();
+    const now = Date.now();
+    const openPick = pick && now <= pick.createdAt + PICK_TTL_MS ? pick : undefined;
+    if (pick && !openPick) this.#deletePick(pickId, pick);
     // Read again, since hooks may have been enabled or disabled while the owner check awaited.
     // Nothing awaits from here to the queueing.
     const candidates = this.#hooks.entries().flatMap(([key, registration]) =>
       registration.app && registration.authority === owner && mayAsk(registration, user)
         ? [{ key, generation: registration.generation!, ...registration.app }] : []);
     if (candidates.length === 0 || askedBeforeRemoval()) return;
-    const now = Date.now();
     // A thread idle for ROUTE_TTL_MS has no gadget, though the alarm has not yet forgotten it.
     // A question Google sends late goes to the gadget it names, but neither follows nor sets a route
     // a later-written message in its thread set; where one gadget is left, a route naming another
@@ -832,55 +856,287 @@ export class ChatHookDriver extends DurableObject<Env> {
     const storedRoute = threadName === undefined ? undefined : kv.get<Route>(routeKey(threadName));
     const existing = storedRoute && storedRoute.at > now - ROUTE_TTL_MS ? storedRoute : undefined;
     const routedLater = existing?.messageTime !== undefined && messageTime < existing.messageTime;
-    const addressee = resolveAddressee(message.argumentText ?? message.text ?? "", candidates,
-      routedLater && candidates.length > 1 ? undefined : existing?.connectionId);
-    if (addressee.kind !== "to") {
-      const header = addressee.kind === "help" ? "Gadgets in this conversation:" : "Which gadget is this for?";
-      const pending = { at: now, reply: addresseeList(header, candidates, ADDRESSEE_FOOTER) };
+    const text = message.argumentText ?? message.text ?? "";
+    const addressee = openPick ? { kind: "ambiguous" as const }
+      : resolveAddressee(text, candidates, routedLater && candidates.length > 1 ? undefined : existing?.connectionId);
+    if (addressee.kind === "help") {
+      const pending = { at: now, reply: gadgetHelpCard(candidates) };
       this.ctx.storage.transactionSync(() => this.#markSeen(message.name!, pending.at, pending.reply));
       await this.#wakeBy(pending.at + SEEN_TTL_MS);
       return clarify(pending);
     }
-    const { key, connectionId, displayName, generation } = addressee.target;
-    const note = noteKey(message.name!);
-    let noted = false;
-    this.ctx.storage.transactionSync(() => {
-      this.#markSeen(message.name!, now);
-      if (threadName !== undefined && !routedLater) {
-        if (storedRoute) kv.delete(indexKey(ROUTE_AT, storedRoute.at, threadName));
-        // A bare follow-up the thread's gadget keeps leaves when the thread went to it, so that an
-        // earlier one Google sends late still follows it; naming the gadget again routes it afresh.
-        const routedAt = !addressee.bySlug && existing?.connectionId === connectionId
-          ? existing.messageTime ?? messageTime : messageTime;
-        kv.put<Route>(routeKey(threadName),
-          { connectionId, at: now, ...(Number.isFinite(routedAt) ? { messageTime: routedAt } : {}) });
-        kv.put(indexKey(ROUTE_AT, now, threadName), true);
-      }
-      // A question resent once queued has its note already, which an answer may have deleted. A
-      // conversation without threads delivers no thread, so that the gadget answers in it.
-      noted = this.#hooks.enqueue(key, message.name!, {
-        ...message, ...(threadName === undefined ? { thread: undefined } : {}),
-        prompt: addressee.prompt,
-        queuedFor: {
-          appGeneration: kv.get<number>(APP_GENERATION) ?? 0, registration: generation,
-          appProject: this.env.CHAT_APP_PROJECT_NUMBER,
-        },
-      }, now);
-      if (noted) {
-        kv.put<Note>(note, {
-          spaceName, connectionId, displayName, ...(threadName !== undefined ? { threadName } : {}), dm,
-          ...(Number.isFinite(messageTime) ? { messageTime } : {}), askedAt: now,
-          appProject: this.env.CHAT_APP_PROJECT_NUMBER,
+    const question = { spaceName, dm, ...(threadName !== undefined ? { threadName } : {}), message };
+    if (addressee.kind === "ambiguous") {
+      // Asked which gadget it is for, one button each; more than fit as buttons are listed by the
+      // `slug:` that addresses each instead, as is every sending of a question first answered so.
+      // Kept before it is posted, so that a resend meanwhile draws the same answer; a picker that
+      // already landed is kept all the same, by the request ID every answer shares.
+      const listed = openPick?.staticList === true || candidates.length > MAX_PICKER_BUTTONS;
+      const createdAt = openPick?.createdAt ?? now;
+      if (!openPick) {
+        this.#putPick(pickId, listed ? { staticList: true, createdAt } : {
+          ...question, asker: user.name, prompt: text.trim(), appGeneration: kv.get<number>(APP_GENERATION) ?? 0, createdAt,
         });
       }
+      // Wakes to forget it.
+      await this.#wakeBy(createdAt + PICK_TTL_MS + 1);
+      const posted = await answer(listed ? gadgetHelpCard(candidates, "Which gadget is this for?")
+        : gadgetPickerCard({ pickId, candidates, actionUrl: this.#actionUrl(), question: text.trim() }));
+      // Failed, so that Google sends the message again.
+      if (posted === undefined) throw new Error("Couldn't ask which gadget a question is for.");
+      await withDeadline(remaining(deadline), signal => this.#keepPickAsPosted(pickId, posted, createdAt, signal));
+      return;
+    }
+    const { key, generation, ...app } = addressee.target;
+    let noted = false;
+    this.ctx.storage.transactionSync(() => {
+      // A bare follow-up the thread's gadget keeps leaves when the thread went to it, so that an
+      // earlier one Google sends late still follows it; naming the gadget again routes it afresh.
+      const routeTime = !addressee.bySlug && existing?.connectionId === app.connectionId
+        ? existing.messageTime ?? messageTime : undefined;
+      noted = this.#queueQuestion(key, app, { ...question, prompt: addressee.prompt }, now, routeTime, generation, routedLater);
     });
     await this.#wakeBy(now);
     // Says THINKING at once. The owner check just passed is still trusted, so this asks Google
     // nothing more about them; what fails or runs out of time here is left to the alarm.
-    if (noted) await this.#settleInline([note]);
+    if (noted) await this.#settleInline([noteKey(message.name!)], deadline);
   }
 
-  #markSeen(messageName: string, at: number, reply?: string): void {
+  /**
+   * Queue the question `message` for the gadget of the hook `key`, with `prompt` as its question,
+   * noting it for its status message, recording it as routed, and routing its thread to that
+   * gadget, as of `routeTime` (the message's own time unless set). Answers whether it was newly
+   * queued. Only writes, so callers run it in a transaction.
+   */
+  #queueQuestion(key: string, app: NonNullable<Registration["app"]>,
+                 { spaceName, dm, threadName, message, prompt }:
+                   { spaceName: string; dm: boolean; threadName?: string; message: ChatMessageRaw; prompt: string },
+                 now: number, routeTime?: number, generation = "", skipRoute = false): boolean {
+    const kv = this.ctx.storage.kv;
+    const messageName = message.name!;
+    const messageTime = Date.parse(message.createTime ?? "");
+    const routedAt = routeTime ?? messageTime;
+    this.#markSeen(messageName, now);
+    // A question Google sends late still goes to the gadget it names, but routes its thread only
+    // if no later-written message has, while that route lasts.
+    const existing = threadName === undefined ? undefined : kv.get<Route>(routeKey(threadName));
+    if (threadName !== undefined && !skipRoute && (!existing || existing.at <= now - ROUTE_TTL_MS ||
+        existing.messageTime === undefined || !Number.isFinite(routedAt) || routedAt >= existing.messageTime)) {
+      if (existing) kv.delete(indexKey(ROUTE_AT, existing.at, threadName));
+      kv.put<Route>(routeKey(threadName),
+        { connectionId: app.connectionId, at: now, ...(Number.isFinite(routedAt) ? { messageTime: routedAt } : {}) });
+      kv.put(indexKey(ROUTE_AT, now, threadName), true);
+    }
+    // A question resent once queued has its note already, which an answer may have deleted. A
+    // conversation without threads delivers no thread, so that the gadget answers in it.
+    const queued = this.#hooks.enqueue(key, messageName, {
+      ...message, ...(threadName === undefined ? { thread: undefined } : {}),
+      prompt, queuedFor: {
+        appGeneration: kv.get<number>(APP_GENERATION) ?? 0, registration: generation,
+        appProject: this.env.CHAT_APP_PROJECT_NUMBER,
+      },
+    }, now);
+    if (queued) {
+      kv.put<Note>(noteKey(messageName), {
+        spaceName, connectionId: app.connectionId, displayName: app.displayName,
+        ...(threadName !== undefined ? { threadName } : {}), dm,
+        ...(Number.isFinite(messageTime) ? { messageTime } : {}), askedAt: now,
+        appProject: this.env.CHAT_APP_PROJECT_NUMBER,
+      });
+    }
+    return queued;
+  }
+
+  /** Where a card's button calls back: the app's endpoint. */
+  #actionUrl(): string {
+    return `${getBaseUrl(this.env)}/chat/events`;
+  }
+
+  /** Store the pick `pickId`, indexed by when it was made, for the alarm to forget it (see #sweep()). */
+  #putPick(pickId: string, pick: Pick): void {
+    this.ctx.storage.kv.put<Pick>(pickKey(pickId), pick);
+    this.ctx.storage.kv.put(indexKey(PICK_AT, pick.createdAt, pickId), true);
+  }
+
+  /** Forget the pick `pickId`, and its index entry. */
+  #deletePick(pickId: string, pick: Pick): void {
+    this.ctx.storage.kv.delete(pickKey(pickId));
+    this.ctx.storage.kv.delete(indexKey(PICK_AT, pick.createdAt, pickId));
+  }
+
+  /**
+   * Make the pick `pickId` a list once its question's answer, the message `posted`, is a card
+   * other than a picker: an earlier answer to that message (connect this space, the list of
+   * gadgets), which the request ID every answer shares made Google keep. That has no buttons, so
+   * the message sent again draws it again rather than a picker. A chosen pick has queued its
+   * question already. Read back from Google, since a create it took before answers with the
+   * message's name and the body sent again, not what it stored; throws when that read fails, so
+   * that Google sends the message again. `signal` aborts the read.
+   */
+  async #keepPickAsPosted(pickId: string, posted: string, createdAt: number, signal?: AbortSignal): Promise<void> {
+    if (this.ctx.storage.kv.get<Pick>(pickKey(pickId))?.staticList) return;
+    const stored = await this.#appApi(signal).getAppRawMessage(posted);
+    if (stored.cardsV2?.some(entry => entry.cardId === "gadget-picker")) return;
+    const current = this.ctx.storage.kv.get<Pick>(pickKey(pickId));
+    if (!current || (!current.staticList && !current.chosen)) {
+      this.#putPick(pickId, { staticList: true, createdAt: current?.createdAt ?? createdAt });
+    }
+  }
+
+  /**
+   * A click on a button of the Chat app's, answering with the cards to replace the clicked
+   * message's, or nothing to leave it as it is. Only the picker's do anything: the asker picking a
+   * gadget for their question (see ingestAppMessage()) queues it for that gadget, as though they
+   * had named it, once however often they click. Anyone else's click changes and tells nothing.
+   * All it awaits shares one INTERACTION_DEADLINE_MS from its start.
+   */
+  async handleButtonClick({ space, user, parameters, eventTime }: {
+    space: ChatSpaceRaw; user?: ChatUserRaw; parameters?: Record<string, string>;
+    /** When the click was made, as the event reports it. */
+    eventTime?: string;
+  }): Promise<{ cardsV2: ChatCardV2[] } | undefined> {
+    const deadline = Date.now() + INTERACTION_DEADLINE_MS;
+    const pickId = parameters?.pickId;
+    const connectionId = parameters?.connectionId;
+    if (parameters?.action !== "pickBot" || !pickId || !connectionId || user?.type !== "HUMAN" || !user.name) {
+      return undefined;
+    }
+    const kv = this.ctx.storage.kv;
+    const key = pickKey(pickId);
+    const stored = kv.get<Pick>(key);
+    if (stored && !stored.staticList && user.name !== stored.asker) return undefined;
+    // A click sent again after a failure may find the alarm write that should follow the
+    // queueing lost, as a resent message does (see ingestAppMessage()).
+    const closed = async (card: { cardsV2: ChatCardV2[] }) => {
+      await this.#wakeForQueue();
+      return card;
+    };
+    const pick = this.#openPick(pickId, stored);
+    if ("cardsV2" in pick) return closed(pick);
+    if (space.externalUserAllowed === true) return gadgetPickerResolvedCard(PICK_EXTERNAL);
+    const registration = this.#hooks.entries().find(([, other]) => other.app?.connectionId === connectionId)?.[1];
+    if (!registration || !mayAsk(registration, user)) return this.#pickAnother(pickId, pick, user, deadline);
+    // As for a question (see ingestAppMessage()).
+    if (!await this.#ownerStillHere(pick.spaceName, pick.dm, registration.authority, deadline)) {
+      return gadgetPickerResolvedCard(PICK_GONE);
+    }
+    // Read again, since the click may have been sent again, the question routed by a resend, the
+    // app removed, or the hook turned off, while the owner check awaited. Nothing awaits from here
+    // to the queueing.
+    const current = this.#openPick(pickId, kv.get<Pick>(key));
+    if ("cardsV2" in current) return closed(current);
+    const entry = this.#hooks.entries().find(([, other]) => other.app?.connectionId === connectionId);
+    if (!entry) return this.#pickAnother(pickId, current, user, deadline);
+    const [hookKey, { app, generation }] = entry;
+    const now = Date.now();
+    // The thread follows the gadget picked as of the click, after anything written meanwhile.
+    const clickTime = Date.parse(eventTime ?? "");
+    let noted = false;
+    this.ctx.storage.transactionSync(() => {
+      kv.put<Pick>(key, { ...current, chosen: { connectionId, displayName: app!.displayName } });
+      noted = this.#queueQuestion(hookKey, app!, current, now, Number.isFinite(clickTime) ? clickTime : now, generation!);
+    });
+    await this.#wakeBy(now);
+    // Says THINKING at once, as for a question; what time leaves undone is left to the alarm.
+    if (noted) await this.#settleInline([noteKey(current.message.name!)], deadline);
+    return gadgetPickerResolvedCard(sentTo(app!.displayName));
+  }
+
+  /**
+   * The pick `pick`, under `pickId`, if a click may still choose a gadget for it; else what its
+   * picker says instead. One that expired, or was made before the app was last removed (as a
+   * question from then is not asked, see ingestAppMessage()), is forgotten: by the removal's time
+   * when both it and the question's are known, as a removal Google reports late may follow a
+   * question asked after it; else, or past a removal reported without a time, by the app's
+   * generation.
+   */
+  #openPick(pickId: string, pick: Pick | undefined): QuestionPick | { cardsV2: ChatCardV2[] } {
+    if (!pick || pick.staticList) return gadgetPickerResolvedCard(PICK_EXPIRED);
+    if (pick.chosen) return gadgetPickerResolvedCard(sentTo(pick.chosen.displayName));
+    const kv = this.ctx.storage.kv;
+    const removedAt = kv.get<number>(APP_REMOVED_AT);
+    const messageTime = Date.parse(pick.message.createTime ?? "");
+    const staleApp = pick.appGeneration !== (kv.get<number>(APP_GENERATION) ?? 0) && (
+      pick.appGeneration < (kv.get<number>(APP_UNTIMED_REMOVAL_GENERATION) ?? 0) ||
+      removedAt === undefined || !Number.isFinite(messageTime) || messageTime <= removedAt
+    );
+    if (Date.now() > pick.createdAt + PICK_TTL_MS || staleApp) {
+      this.ctx.storage.transactionSync(() => {
+        // Its question, asked before the removal, is not asked once Google sends it again either,
+        // as a removal reported without a time leaves no APP_REMOVED_AT to tell it by.
+        if (staleApp) this.#markSeen(pick.message.name!, Date.now());
+        this.#deletePick(pickId, pick);
+      });
+      return gadgetPickerResolvedCard(PICK_EXPIRED);
+    }
+    if (kv.get(seenKey(pick.message.name!)) !== undefined) return gadgetPickerResolvedCard(PICK_ALREADY_SENT);
+    return pick;
+  }
+
+  /**
+   * The picker of `pick`, under `pickId`, redrawn, once the gadget clicked turned out gone, with
+   * the gadgets still answering its asker here, the pick staying open: listed by `slug:` when more
+   * than fit as buttons, as for a question (see ingestAppMessage()); or, with none left, or their
+   * owner gone from the conversation, saying so. Awaits within `deadline`.
+   */
+  async #pickAnother(pickId: string, pick: QuestionPick, user: ChatUserRaw, deadline: number,
+  ): Promise<{ cardsV2: ChatCardV2[] }> {
+    // Every gadget here is one person's (see #admitApp()).
+    const owner = this.#hooks.entries().find(([, registration]) => registration.app && mayAsk(registration, user))?.[1]
+      .authority;
+    if (owner === undefined || !await this.#ownerStillHere(pick.spaceName, pick.dm, owner, deadline)) {
+      return gadgetPickerResolvedCard(PICK_GONE);
+    }
+    // Read again, since the click may have been sent again, or hooks turned on or off, while the
+    // owner check awaited.
+    const current = this.#openPick(pickId, this.ctx.storage.kv.get<Pick>(pickKey(pickId)));
+    if ("cardsV2" in current) {
+      await this.#wakeForQueue();
+      return current;
+    }
+    const candidates = this.#hooks.entries().flatMap(([, registration]) =>
+      registration.app && registration.authority === owner && mayAsk(registration, user) ? [registration.app] : []);
+    if (candidates.length === 0) return gadgetPickerResolvedCard(PICK_GONE);
+    const { cardsV2 } = candidates.length > MAX_PICKER_BUTTONS ? gadgetHelpCard(candidates, PICK_ANOTHER)
+      : gadgetPickerCard({ pickId, candidates, actionUrl: this.#actionUrl(), question: current.prompt, title: PICK_ANOTHER });
+    return { cardsV2 };
+  }
+
+  /**
+   * Whether `owner` is still in the conversation, as a question to their gadgets, or a pick of one,
+   * needs, asked within `deadline`; `askedBy` when it is a question, which the owner's own may show
+   * (see #ownerAsked()). A DM with the app is checked only once the app has been removed from it,
+   * until found back. A check overtaken by another of the owner's hooks here changing, or the app's
+   * removal, is asked once more while a hook it was for still answers; one turned off and on,
+   * never. An owner found gone has their hooks, as listed for that check, dropped, but a DM's stay,
+   * to answer once the app is added back.
+   */
+  async #ownerStillHere(spaceName: string, dm: boolean, owner: string, deadline: number,
+                        askedBy?: { asker: string; messageTime: number }): Promise<boolean> {
+    if (dm && this.ctx.storage.kv.get<boolean>(APP_CHECK_REQUIRED) !== true) return true;
+    let registrations = this.#appRegistrations(owner);
+    const asked = askedBy !== undefined && this.#ownerAsked(owner, askedBy.asker, askedBy.messageTime);
+    const joined = await withDeadline(remaining(deadline), async signal => {
+      try {
+        return asked || await this.#ownerJoined(spaceName, owner, false, signal) !== false;
+      } catch (error) {
+        if (!(error instanceof Error && error.message === MEMBERSHIP_CHECK_RESET) || !this.#anyActive(registrations)) {
+          throw error;
+        }
+        registrations = this.#appRegistrations(owner);
+        return await this.#ownerJoined(spaceName, owner, false, signal) !== false;
+      }
+    });
+    if (!joined && !dm) await this.#dropRegistrations(registrations);
+    return joined;
+  }
+
+  /** The card telling how to connect a gadget here, with a button to the Workshop when its address is known. */
+  #connectSpaceCard(context: "greet" | "notConnected"): ChatAppCard {
+    return connectSpaceCard({ context, workshopUrl: workshopUrlFor(this.env.WORKSHOP_URL, getBaseUrl(this.env)) });
+  }
+
+  #markSeen(messageName: string, at: number, reply?: ChatAppCard): void {
     this.ctx.storage.kv.put<SeenEntry>(seenKey(messageName), reply === undefined ? at : { at, reply });
     this.ctx.storage.kv.put(indexKey(SEEN_AT, at, messageName), true);
   }
@@ -1024,13 +1280,15 @@ export class ChatHookDriver extends DurableObject<Env> {
    * The app was removed from the conversation, at `eventTime` as the event reports it: trust no
    * earlier answer that its gadgets' owner is in it, nor, until a check finds the app back, the
    * owner's own question, nor a DM's delivery, nor deliver any question asked before. Their hooks
-   * stay, to answer again once the app is added back. Stores nothing where no gadget answers, and
-   * changes nothing for a removal Google sends again, or one no later than the last it sent.
+   * stay, to answer again once the app is added back, and its open pickers expire, even where no
+   * hook is left to answer: one may be enabled again. Stores nothing where neither a gadget answers
+   * nor a picker is open, and changes nothing for a removal Google sends again, or one no later than
+   * the last it sent.
    */
   async appRemoved(eventTime?: string): Promise<void> {
-    const apps = this.#hooks.entries().filter(([, registration]) => registration.app);
-    if (apps.length === 0) return;
     const kv = this.ctx.storage.kv;
+    const apps = this.#hooks.entries().filter(([, registration]) => registration.app);
+    if (apps.length === 0 && [...kv.list({ prefix: PICK_AT, limit: 1 })].length === 0) return;
     const removedAt = Date.parse(eventTime ?? "");
     if (Number.isFinite(removedAt)) {
       if (removedAt <= (kv.get<number>(APP_REMOVED_AT) ?? -Infinity)) return;
@@ -1038,7 +1296,9 @@ export class ChatHookDriver extends DurableObject<Env> {
     }
     for (const [, registration] of apps) this.#resetOwnerChecks(registration.authority);
     kv.put(APP_CHECK_REQUIRED, true);
-    kv.put(APP_GENERATION, (kv.get<number>(APP_GENERATION) ?? 0) + 1);
+    const generation = (kv.get<number>(APP_GENERATION) ?? 0) + 1;
+    kv.put(APP_GENERATION, generation);
+    if (!Number.isFinite(removedAt)) kv.put(APP_UNTIMED_REMOVAL_GENERATION, generation);
   }
 
   /**
@@ -1279,15 +1539,16 @@ export class ChatHookDriver extends DurableObject<Env> {
   }
 
   /**
-   * Make the due writes of the notes just recorded or settled, within INLINE_SETTLE_BUDGET_MS. The
-   * alarm is armed first, so that it finishes what this leaves, or loses to an eviction.
+   * Make the due writes of the notes just recorded or settled, within INLINE_SETTLE_BUDGET_MS and
+   * by `deadline`; one already passed leaves them all to the alarm. The alarm is armed first, so
+   * that it finishes what this leaves, or loses to an eviction.
    */
-  async #settleInline(keys: readonly string[]): Promise<void> {
-    if (keys.length === 0) return;
+  async #settleInline(keys: readonly string[], deadline = Infinity): Promise<void> {
+    const budgetMs = Math.min(INLINE_SETTLE_BUDGET_MS, deadline - Date.now());
+    if (keys.length === 0 || budgetMs <= 0) return;
     await this.#wakeBy(Date.now());
     const budget = new AbortController();
-    const timer = setTimeout(() => budget.abort(new Error("The Chat app's notes took too long to write.")),
-      INLINE_SETTLE_BUDGET_MS);
+    const timer = setTimeout(() => budget.abort(new Error("The Chat app's notes took too long to write.")), budgetMs);
     try {
       for (const key of keys) {
         if (budget.signal.aborted) break;
@@ -1300,14 +1561,16 @@ export class ChatHookDriver extends DurableObject<Env> {
 
   /**
    * Make the due writes to the status messages of waiting questions, settle notes whose earlier
-   * writes failed, close those NOTE_TTL_MS on, and forget routes unused for ROUTE_TTL_MS. Writes to
-   * Google are bounded by MAX_NOTES_PER_SWEEP and NOTE_SWEEP_BUDGET_MS; what is left stays due.
-   * While the deployment has the Chat app switched off, nothing is written: notes wait to delete
-   * their status messages should it be switched back on (see #dropWhenUnconfigured()). Never throws.
+   * writes failed, close those NOTE_TTL_MS on, forget routes unused for ROUTE_TTL_MS and picks
+   * PICK_TTL_MS old. Writes to Google are bounded by MAX_NOTES_PER_SWEEP and NOTE_SWEEP_BUDGET_MS;
+   * what is left stays due. While the deployment has the Chat app switched off, nothing is written:
+   * notes wait to delete their status messages should it be switched back on (see
+   * #dropWhenUnconfigured()). Never throws.
    */
   async #sweep(now: number): Promise<void> {
     const kv = this.ctx.storage.kv;
     this.#forgetIndexed<Route>(ROUTE_AT, now - ROUTE_TTL_MS + 1, routeKey, route => route?.at);
+    this.#forgetIndexed<Pick>(PICK_AT, now - PICK_TTL_MS, pickKey, pick => pick?.createdAt);
     // Listed up front, and each read again in its turn: an answer handled while a write awaits may
     // have settled it.
     const notes = [...kv.list<Note>({ prefix: NOTE })];
@@ -1355,8 +1618,8 @@ export class ChatHookDriver extends DurableObject<Env> {
       }
     } finally {
       this.#settling.delete(key);
-      const remaining = this.ctx.storage.kv.get<Note>(key);
-      if (remaining !== undefined) await this.#wakeBy(noteDueAt(remaining));
+      const left = this.ctx.storage.kv.get<Note>(key);
+      if (left !== undefined) await this.#wakeBy(noteDueAt(left));
     }
   }
 
@@ -1466,7 +1729,7 @@ export class ChatHookDriver extends DurableObject<Env> {
     }
     if (stage !== current.shown) {
       try {
-        await this.#appApi(signal).updateRawMessageText(current.posted, statusText(current, STAGES[stage]),
+        await this.#appApi(signal).updateRawMessageCards(current.posted, stageCard(current, stage).cardsV2,
           { beforeSend: this.#whileAnswering(key, signal, stage) });
       } catch (error) {
         // Deleted in Google Chat, which leaves nowhere to say anything more.
@@ -1585,7 +1848,7 @@ export class ChatHookDriver extends DurableObject<Env> {
         appProject: note.appProject ?? this.env.CHAT_APP_PROJECT_NUMBER,
       });
     }
-    const posted = await this.#say(note.spaceName, statusText(note, STAGES.thinking), {
+    const posted = await this.#say(note.spaceName, stageCard(note, "thinking"), {
       threadName: note.threadName, requestId, messageId, signal, replayed, beforeSend: this.#whileAnswering(key, signal, "open"),
       onMisplaced: (stray, retracted) => this.#strayed(key, stray, retracted),
     });
@@ -1708,6 +1971,7 @@ export class ChatHookDriver extends DurableObject<Env> {
   ): Promise<{ ok: true; posted?: string } | { ok: false }> {
     const beforeSend = this.#whileAnswering(key, signal);
     const status = note.posted ?? note.creating;
+    const card = botStatusCard({ displayName: note.displayName, text });
     if (status !== undefined) {
       try {
         // A create whose response was lost may have put it outside its thread, where it is
@@ -1717,7 +1981,7 @@ export class ChatHookDriver extends DurableObject<Env> {
           this.#strayed(key, status, await this.#unsay(status, signal));
           return { ok: false };
         }
-        await this.#appApi(signal).updateRawMessageText(status, statusText(note, text), { beforeSend });
+        await this.#appApi(signal).updateRawMessageCards(status, card.cardsV2, { beforeSend });
         return { ok: true, posted: status };
       } catch (error) {
         if (!(error instanceof DeletedChatMessageError || (error instanceof ChatApiError && error.status === 404))) {
@@ -1744,7 +2008,7 @@ export class ChatHookDriver extends DurableObject<Env> {
         appProject: current.appProject ?? this.env.CHAT_APP_PROJECT_NUMBER,
       });
     }
-    const posted = await this.#say(note.spaceName, statusText(note, text), {
+    const posted = await this.#say(note.spaceName, card, {
       threadName: note.threadName, requestId, messageId, signal, replayed, beforeSend,
       onMisplaced: (stray, retracted) => this.#strayed(key, stray, retracted),
     });
@@ -2013,6 +2277,9 @@ export class ChatHookDriver extends DurableObject<Env> {
     for (const [entry] of this.ctx.storage.kv.list<true>({ prefix: ROUTE_AT, limit: 1 })) {
       wakeAt(indexTime(ROUTE_AT, entry) + ROUTE_TTL_MS);
     }
+    for (const [entry] of this.ctx.storage.kv.list<true>({ prefix: PICK_AT, limit: 1 })) {
+      wakeAt(indexTime(PICK_AT, entry) + PICK_TTL_MS + 1);
+    }
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
 
@@ -2022,30 +2289,29 @@ export class ChatHookDriver extends DurableObject<Env> {
   }
 
   /**
-   * Post as the Chat app, to `viewer` alone when set, and answer with the message's name. Never
-   * throws, since a failed event is sent again, which would repeat whatever was said; `requestId`
-   * makes Google answer a repeat with the message the first attempt posted, and `messageId` names
-   * it (`client-...`) before Google answers. `beforeSend` may refuse each attempt by throwing.
-   * `signal` aborts it. With `onMisplaced`, a post in `threadName` that Google put elsewhere is
-   * deleted, and fails, `onMisplaced` being told whether it was deleted; `replayed` says an earlier
-   * create may have posted it, so its thread is read back.
+   * Post `card` as the Chat app, to `viewer` alone when set, and answer with the message's name.
+   * Never throws, since a failed event is sent again, which would repeat whatever was said;
+   * `requestId` makes Google answer a repeat with the message the first attempt posted, whatever
+   * it said, and `messageId` names it (`client-...`) before Google answers. `beforeSend` may
+   * refuse each attempt by throwing. `signal` aborts it. With `onMisplaced`, a post in
+   * `threadName` that Google put elsewhere is deleted, and fails, `onMisplaced` being told whether
+   * it was deleted; `replayed` says an earlier create may have posted it, so its thread is read back.
    */
-  async #say(spaceName: string, text: string, to: {
+  async #say(spaceName: string, card: ChatAppCard, to: {
     threadName?: string; viewer?: string; requestId?: string; messageId?: string; signal?: AbortSignal;
     beforeSend?: () => Promise<void>; replayed?: boolean;
     onMisplaced?: (messageName: string, retracted: boolean) => void;
   } = {}): Promise<string | undefined> {
     try {
       let replayed = to.replayed === true;
-      const posted = await this.#appApi(to.signal).createRawMessage(spaceName, {
-        text, threadName: to.threadName, privateMessageViewer: to.viewer, markupSyntax: "MARKUP_SYNTAX_CHAT",
-      }, {
-        requestId: to.requestId, messageId: to.messageId,
-        beforeSend: async afterUncertainAttempt => {
-          replayed ||= afterUncertainAttempt;
-          await to.beforeSend?.();
-        },
-      });
+      const posted = await this.#appApi(to.signal).createRawMessage(spaceName,
+        { ...card, threadName: to.threadName, privateMessageViewer: to.viewer }, {
+          requestId: to.requestId, messageId: to.messageId,
+          beforeSend: async afterUncertainAttempt => {
+            replayed ||= afterUncertainAttempt;
+            await to.beforeSend?.();
+          },
+        });
       // Google documents a reply's thread for named spaces only, and may answer a replayed create
       // with the request's thread, so one that may be a replay is read back.
       if (to.threadName !== undefined && to.onMisplaced !== undefined) {
@@ -2073,6 +2339,13 @@ async function requestIdFor(seed: string): Promise<string> {
     .slice(0, 16).map(byte => byte.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
+
+/**
+ * The request ID of every private answer to the message `messageName` (connect this space, help,
+ * the picker), so that Google posts one of them however often it is sent, and whatever answer
+ * it would draw by then.
+ */
+const answerRequestId = (messageName: string) => requestIdFor(`reply:${messageName}`);
 
 /**
  * The `messages.create` request ID of a question's status message, under `key`, and the

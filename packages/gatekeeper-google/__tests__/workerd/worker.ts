@@ -30,8 +30,8 @@ import type {
 } from "../../src/types";
 import type { GoogleCalendarSession } from "../../src/calendar-types";
 import type {
-  ChatListMessagesOptions, ChatMessageInfo, ChatNewMessageEntry, ChatSession, ChatSpace, ChatSubscribeOptions,
-  ChatThread,
+  ChatListMessagesOptions, ChatMessageInfo, ChatNewMessageEntry, ChatPostOptions, ChatSession, ChatSpace,
+  ChatSubscribeOptions, ChatThread,
 } from "../../src/chat-types";
 import type { ChatMessageRaw } from "../../src/chat-api";
 import { ChatHookDriver as GoogleChatHookDriver, type ChatHookParams } from "../../src/chat-hooks";
@@ -79,7 +79,7 @@ export class GmailHookDriver extends GoogleGmailHookDriver {
 export class ChatHookDriver extends GoogleChatHookDriver {
   appMessagesIngesting = 0;
   #sweepBudget: AbortController | undefined;
-  #probeBudget: AbortController | undefined;
+  #probeBudget: { controller: AbortController; done: Promise<void> } | undefined;
 
   protected override sweepBudget(): { signal: AbortSignal; dispose(): void } {
     if (!this.ctx.storage.kv.get("test:manualSweepAbort")) return super.sweepBudget();
@@ -105,19 +105,27 @@ export class ChatHookDriver extends GoogleChatHookDriver {
 
   protected override ownerProbeBudget(): { signal: AbortSignal; dispose(): void } {
     if (!this.ctx.storage.kv.get("test:manualProbeAbort")) return super.ownerProbeBudget();
-    const budget = new AbortController();
-    this.#probeBudget = budget;
+    const controller = new AbortController();
+    const { promise: done, resolve } = Promise.withResolvers<void>();
+    const entry = { controller, done };
+    this.#probeBudget = entry;
     return {
-      signal: budget.signal,
+      signal: controller.signal,
       dispose: () => {
-        if (this.#probeBudget === budget) this.#probeBudget = undefined;
+        if (this.#probeBudget === entry) this.#probeBudget = undefined;
+        resolve();
       },
     };
   }
 
   /** Abort the owner check running under `test:manualProbeAbort`, as its deadline would. */
   abortOwnerProbe(): void {
-    this.#probeBudget?.abort(new DOMException("Chat membership check timed out.", "TimeoutError"));
+    this.#probeBudget?.controller.abort(new DOMException("Chat membership check timed out.", "TimeoutError"));
+  }
+
+  /** Wait for an owner check running under `test:manualProbeAbort` to finish and clean up. */
+  async waitOwnerProbe(): Promise<void> {
+    await this.#probeBudget?.done;
   }
 
   override async forgetAccount(userObjectId: string): Promise<void> {
@@ -413,6 +421,8 @@ type HookState = {
   held?: boolean; holding?: boolean;
   /** While set, a firing's start is held, with `starting` set meanwhile. */
   startHeld?: boolean; starting?: boolean;
+  /** Passed with `reply` and `post`. */
+  options?: ChatPostOptions;
 };
 
 /** A gadget's message hook: records each entry, optionally failing first, replying or posting. */
@@ -433,8 +443,8 @@ class RecordingHook extends RpcTarget {
         while (this.state.held) await scheduler.wait(5);
         this.state.holding = false;
       }
-      if (this.state.reply !== undefined) await entry.message.reply(this.state.reply);
-      if (this.state.post !== undefined) await entry.conversation.post(this.state.post);
+      if (this.state.reply !== undefined) await entry.message.reply(this.state.reply, this.state.options);
+      if (this.state.post !== undefined) await entry.conversation.post(this.state.post, this.state.options);
     } finally {
       disposeRpc(entry.message);
       disposeRpc(entry.conversation);
@@ -2077,7 +2087,12 @@ testChatPrototype.runChatTestOperation = async function(
   try {
     switch (operation) {
       case "space.post": {
-        const {info, message} = await space.post(first as string, args[1] as Parameters<ChatSpace["post"]>[1]);
+        const {info, message} = await space.post(first as string, args[1] as ChatPostOptions | undefined);
+        disposeRpc(message);
+        return info;
+      }
+      case "space.getMessage": {
+        const {info, message} = await space.getMessage(first as string);
         disposeRpc(message);
         return info;
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addresseeList, botSignature, resolveAddressee } from "../src/chat-addressing";
+import { resolveAddressee } from "../src/chat-addressing";
 
 const docs = { connectionId: "c-docs", slug: "docs", displayName: "Docs" };
 const deploy = { connectionId: "c-deploy", slug: "deploy-status", displayName: "Deploy Status" };
@@ -59,19 +59,5 @@ describe("resolveAddressee", () => {
 
   it("recognizes help", () => {
     expect(resolveAddressee(" Help ", [docs])).toEqual({ kind: "help" });
-  });
-});
-
-describe("addresseeList", () => {
-  it("lists each gadget's slug and name between header and footer", () => {
-    expect(addresseeList("Which gadget is this for?", [docs, deploy], "Start with one of these."))
-      .toBe("Which gadget is this for?\n• `docs:` Docs\n• `deploy-status:` Deploy Status\nStart with one of these.");
-  });
-});
-
-describe("botSignature", () => {
-  it("names the gadget, and its owner when known", () => {
-    expect(botSignature("Ping Bot", "Ada")).toBe("*Ping Bot* · Ada's gadget");
-    expect(botSignature("Ping Bot")).toBe("*Ping Bot*");
   });
 });

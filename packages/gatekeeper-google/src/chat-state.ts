@@ -13,10 +13,10 @@
 // Durable Object and keeps a page's result independent of what earlier pages returned.
 
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
-import type {
-  ChatListMessagesOptions, ChatMessageInfo, ChatReaction, ChatUser,
-} from "./chat-types";
+import type { ChatListMessagesOptions, ChatMessageInfo, ChatReaction, ChatUser } from "./chat-types";
 import { chatTimeInWindow } from "./chat-api";
+import { botReplyCard, type ChatCardPostOptions } from "./chat-app-cards";
+import { chatCardsFromRaw } from "./chat-cards";
 
 type ChatActionBase = { submittedAt: number };
 
@@ -45,6 +45,12 @@ export type ChatSendMessageAction = ChatActionBase & {
   recipients?: string[];
   /** Files to upload and attach, whose bytes wait in the gatekeeper's own storage. */
   attachments?: ChatQueuedAttachment[];
+  /**
+   * Set for, and only for, a Chat bot connection's post, which is sent as a card (see
+   * botReplyCard()) headed by the gadget's name and its owner's, `text` its Markdown body, with
+   * the gadget's card options as validatePostOptions() normalized them.
+   */
+  card?: { displayName: string; ownerName?: string } & ChatCardPostOptions;
 };
 
 /** A file a queued send attaches: what the caller named it, and where its exact bytes are kept. */
@@ -129,18 +135,23 @@ export function chatActionSpaceName(action: ChatAction): string {
   return action.messageName.slice(0, action.messageName.indexOf("/messages/"));
 }
 
-/**
- * How a queued message looks while it waits to be committed. Sent as the Chat app, it reads as its
- * gadget wrote it, without the signature line every such message starts with: that line carries
- * the connected person's Google name, which their gadget sees only through a read authorized for it.
- */
+/** The card a Chat bot connection's send posts (see botReplyCard()), naming the files it attaches. */
+export const sendCard = (action: ChatSendMessageAction & { card: NonNullable<ChatSendMessageAction["card"]> }) =>
+  botReplyCard({ ...action.card, text: action.text, files: action.attachments?.map(file => file.filename) });
+
+/** How a queued message looks while it waits to be committed. */
 export function pendingMessageInfo(
   id: number,
   action: ChatSendMessageAction,
   self: ChatUser,
 ): ChatMessageInfo {
   const threadName = action.threadName ?? (action.startsThread ? pendingThreadName(id) : undefined);
-  const text = self.type === "app" ? action.text.slice(action.text.indexOf("\n") + 1 || action.text.length) : action.text;
+  // A card post reads back as Google returns it: no text of its own, its content in `cards` as
+  // chatCardsFromRaw() reads the card it will send.
+  const { card } = action;
+  const text = card ? "" : action.text;
+  // Omit ownerName from the pending preview card so the gadget cannot learn the owner's Google name without a read.
+  const cards = card ? chatCardsFromRaw(sendCard({ ...action, card: { ...card, ownerName: undefined } })) : [];
   return {
     id: pendingMessageName(id),
     spaceId: action.spaceName,
@@ -156,7 +167,7 @@ export function pendingMessageInfo(
       id: `${pendingMessageName(id)}/attachments/${index + 1}`,
       filename, mimeType, source: "uploaded" as const, readable: false,
     })),
-    cards: [],
+    cards,
     buttons: [],
     reactions: [],
     pending: true,

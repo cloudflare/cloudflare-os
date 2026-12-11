@@ -38,13 +38,3 @@ export function resolveAddressee<T extends Addressable>(
   if (threadRoute === undefined && candidates.length === 1) return { kind: "to", target: candidates[0], prompt: trimmed, bySlug: false };
   return { kind: "ambiguous" };
 }
-
-/** `header`, one `• \`slug:\` Name` line per candidate, then `footer`. */
-export function addresseeList(header: string, candidates: readonly Addressable[], footer: string): string {
-  return [header, ...candidates.map(({ slug, displayName }) => `• \`${slug}:\` ${displayName}`), footer].join("\n");
-}
-
-/** The first line of a gadget's reply: its name in bold, then whose gadget it is when known. */
-export function botSignature(displayName: string, ownerName?: string): string {
-  return ownerName ? `*${displayName}* · ${ownerName}'s gadget` : `*${displayName}*`;
-}
