@@ -590,17 +590,15 @@ export function migrateToCreationSpecs(host: OverseerMigrationHost): void {
 
 /**
  * Version 12 -> 13: gives every gadget the id links to it name (GadgetRecord.urlId), in one
- * transaction with the stamp. One the version-0 migration made has it already.
+ * transaction with the stamp. One the version-0 migration just made gets a new one, which no
+ * link can name yet.
  */
 export function migrateToGadgetUrlIds(host: OverseerMigrationHost): void {
   if (host.storage.version.get() !== 12) return;
   let {storage} = host;
   host.ctx.storage.transactionSync(() => {
     for (let record of Array.from(storage.gadgets.list())) {
-      // Absent at runtime on records stored before version 13, whatever the type says.
-      if (record.type === "gadget" && record.urlId === undefined) {
-        storage.gadgets.put({...record, urlId: newGadgetUrlId()});
-      }
+      if (record.type === "gadget") storage.gadgets.put({...record, urlId: newGadgetUrlId()});
     }
     storage.version.put(13);
   });

@@ -1300,25 +1300,28 @@ class OverseerImpl implements AgentHooks {
   // client can retain past the interface's disposal -- and in-flight authorizations, which are
   // sessions-to-be parked on collaborator-controlled awaits. Both the restart gate
   // (#hasCollaboratorSession) and whom a read is verified against (liveCollaborators, see
-  // ObserverLedger) read this. A "use" session holding a gadget records which: a "use"
-  // collaborator is verified one gadget at a time, so widening what one gadget reaches only
-  // strands sessions holding that gadget. (The workspace shell a "use" collaborator opens shows
-  // nothing a gadget read, and holds none.)
-  #liveSessions = new Set<{holder: SessionHolder, gadgetId: WorkpieceId | undefined}>();
+  // ObserverLedger) read this. A "use" session records what it can open: a gadget it holds -- a
+  // "use" collaborator is verified one gadget at a time, so widening what one gadget reaches only
+  // strands sessions holding that gadget -- or "workspace", for the workspace shell a "use"
+  // collaborator opens, which shows nothing a gadget read and holds none, but can get any gadget
+  // their access includes. The shell a link to one gadget opens (AuthenticatedApi.openGadget())
+  // can open nothing until it gets that gadget, and records neither.
+  #liveSessions = new Set<{holder: SessionHolder, holds: WorkpieceId | "workspace" | undefined}>();
 
-  // Count a session for its lifetime, as one holding `gadgetId` if it is a "use" session holding
-  // a gadget. Returns a function that uncounts it, like joinPresence().
+  // Count a session for its lifetime, as one holding `holds` if it is a "use" session holding a
+  // gadget or a workspace shell (see #liveSessions). Returns a function that uncounts it, like
+  // joinPresence().
   //
   // Deliberately not derived from #presence, which looks like it holds the same thing: a session
   // joins presence only once its fetchProfile() resolves, so a just-opened session is briefly
   // invisible there. That is fine for a roster and wrong for an access decision, which must never
   // conclude "nobody is here" about a session that already exists.
-  joinSession(holder: SessionHolder, gadgetId?: WorkpieceId): () => void {
-    let session = {holder, gadgetId: holder.kind === "use" ? gadgetId : undefined};
+  joinSession(holder: SessionHolder, holds?: WorkpieceId | "workspace"): () => void {
+    let session = {holder, holds: holder.kind === "use" ? holds : undefined};
     this.#liveSessions.add(session);
     return () => {
       this.#liveSessions.delete(session);
-      if (session.gadgetId !== undefined) this.#useSessionEnded.set(session.gadgetId, Date.now());
+      if (typeof session.holds === "number") this.#useSessionEnded.set(session.holds, Date.now());
     };
   }
 
@@ -1335,9 +1338,24 @@ class OverseerImpl implements AgentHooks {
         Date.now() - (this.#useSessionEnded.get(gadgetId!) ?? -Infinity) < USE_SESSION_COOLDOWN_MS;
   }
 
-  /** The collaborators holding a live session (see joinSession), each profile id once. */
-  liveCollaborators(): string[] {
-    return [...new Set(Array.from(this.#liveSessions, session => session.holder.profileId))];
+  /**
+   * The collaborators holding a live session (see joinSession), each profile id once, with what
+   * their sessions can open: "build" if one of theirs is a "build" session, else "workspace" if
+   * one is a "use" collaborator's workspace shell, else the gadgets their "use" sessions hold.
+   */
+  liveCollaborators(): Map<string, "build" | "workspace" | WorkpieceId[]> {
+    let live = new Map<string, "build" | "workspace" | WorkpieceId[]>();
+    for (let {holder: {kind, profileId}, holds} of this.#liveSessions) {
+      let held = live.get(profileId);
+      if (held === "build") continue;
+      if (kind === "build" || held === "workspace" || holds === "workspace") {
+        live.set(profileId, kind === "build" ? "build" : "workspace");
+        continue;
+      }
+      if (held === undefined) live.set(profileId, held = []);
+      if (holds !== undefined) held.push(holds);
+    }
+    return live;
   }
 
   /** How many holds collaborators have on the workspace (see joinSession), by role. */
@@ -1351,9 +1369,9 @@ class OverseerImpl implements AgentHooks {
   // `affected`'s gadgets, or anything at all when `affected` is omitted.
   #hasCollaboratorSession(affected?: "build" | ReadonlySet<WorkpieceId>): boolean {
     if (affected === undefined) return this.#liveSessions.size > 0;
-    for (let {holder, gadgetId} of this.#liveSessions) {
+    for (let {holder, holds} of this.#liveSessions) {
       if (affected === "build" ? holder.kind === "build"
-          : gadgetId !== undefined && affected.has(gadgetId)) {
+          : typeof holds === "number" && affected.has(holds)) {
         return true;
       }
     }
@@ -13871,7 +13889,8 @@ class OverseerImpl implements AgentHooks {
   }
 
   // The authorization gate every non-owner entry point (open(), and resumed agent turns in
-  // #resumeAgent) must pass through: resolve the caller's effective access, then verify a "build"
+  // #resumeAgent) must pass through, but for open() of a gadget link, whose "use" shell is
+  // unverified alike: resolve the caller's effective access, then verify a "build"
   // collaborator as an observer of everything this workspace has read. Returns null for no access;
   // verification failures throw. Collaborators with "use" access are not verified here: what they
   // are admitted to is a workspace shell showing nothing any gadget read, and they are verified for
@@ -13880,22 +13899,19 @@ class OverseerImpl implements AgentHooks {
   // access comes back unverified and truthy. #resumeAgent relies on this to hold a resumed turn's
   // initiator to build access. `configureCb` is forwarded to ensureObserver to prompt for
   // unconfigured account choices; without it, verification is non-interactive and an unconfigured
-  // binding denies access. `useOnly` admits a "build" collaborator to that "use" shell, unverified
-  // alike (see AuthenticatedApi.openGadget()). `open` is the open this is for, if any (see
-  // SharingOpen).
+  // binding denies access. `open` is the open this is for, if any (see SharingOpen).
   async authorizeCollaborator(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       opts: {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
-        useOnly?: boolean;
         open?: SharingOpen;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
     let access = sharing.getEffectiveAccess(profileId);
     if (!access || (opts.requireBuild && access.role !== "build")) return null;
-    if (access.role !== "build" || opts.useOnly) return access;
+    if (access.role !== "build") return access;
 
     // A session-to-be counts as a session for its role from the moment its role is resolved:
     // verification can park indefinitely on collaborator-controlled awaits (the account-
@@ -14766,14 +14782,16 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // in-scope gatekeepers, configuring their connected accounts if needed. Observer
         // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
         // resource metadata to an unauthorized user. A "use" session -- a "use" collaborator's, or
-        // any collaborator's from openGadget() -- is verified for each gadget it gets instead (see
-        // UseOverseerInterface.getGadget).
+        // any collaborator's from openGadget(), which therefore skips this gate -- is verified for
+        // each gadget it gets instead (see UseOverseerInterface.getGadget).
         //
         // An unauthorized caller (no effective access -- never had any, or was removed) gets a
         // distinct denial without workspace metadata. A removed collaborator who reconnects after
         // their session is force-restarted lands here and sees the terminal access-denied page.
-        let effectiveAccess = await this.impl.authorizeCollaborator(profileId, clientUser,
-            {configureCb: configureObservers, useOnly: gadgetUrlId !== undefined, open});
+        let effectiveAccess = gadgetUrlId === undefined
+            ? await this.impl.authorizeCollaborator(
+                profileId, clientUser, {configureCb: configureObservers, open})
+            : sharing.getEffectiveAccess(profileId);
         if (!effectiveAccess) {
           // A share key that granted nothing explains the denial better than its code does.
           open.refuseAccess(unredeemed);
@@ -17673,10 +17691,13 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
               private clientProfileId: string,
               private clientUserId: string,
               private notifyClosed: NativeRpcStub<() => void>,
-              private access: CollaboratorAccess,
+              access: CollaboratorAccess,
               private onlyGadget?: WorkpieceId | null) {
     super();
-    this.#leaveSession = this.impl.joinSession({kind: "use", profileId: this.clientProfileId});
+    // A "use" collaborator's workspace shell can get any gadget their access includes; a link's
+    // can open nothing before it gets its gadget (see OverseerImpl.joinSession()).
+    this.#leaveSession = this.impl.joinSession({kind: "use", profileId: this.clientProfileId},
+        onlyGadget === undefined ? "workspace" : undefined);
     this.#leavePresence = joinSessionPresence(
         this.impl, this.clientProfileId, "use",
         () => retryOnDoReset(() => this.#clientUser.whoami(), this.impl.logger));
@@ -17722,9 +17743,10 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // OverseerClientInterface.#subscriptionLease does for "build" sessions -- a client can dispose
   // this interface while retaining the subscription. Applied uniformly, including to the inert
   // subscriptions: every export minted into a collaborator session counts, rather than
-  // per-subscription reasoning about which could carry data.
+  // per-subscription reasoning about which could carry data. Counted as this session is.
   #subscriptionLease(subscription: RpcStub<{}>): RpcStub<{}> {
-    let leave = this.impl.joinSession({kind: "use", profileId: this.clientProfileId});
+    let leave = this.impl.joinSession({kind: "use", profileId: this.clientProfileId},
+        this.onlyGadget === undefined ? "workspace" : undefined);
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return new NativeRpcStub<{}>({
       [Symbol.dispose]() {

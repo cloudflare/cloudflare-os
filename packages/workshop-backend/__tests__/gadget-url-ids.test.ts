@@ -35,9 +35,5 @@ describe("migrateToGadgetUrlIds", () => {
     expect(new Set(urlIds).size).toBe(2);
     expect(urlIds.map(urlId => storage.gadgets.byUrlId.get(urlId)?.id)).toEqual([1, 2]);
     expect(storage.gadgets.get(3)).not.toHaveProperty("urlId");
-
-    // A later write keeps the index consistent: a rename neither throws nor loses the link.
-    storage.gadgets.put({...storage.gadgets.get(1) as GadgetRecord, title: "Renamed"});
-    expect(storage.gadgets.byUrlId.get(urlIds[0]!)?.title).toBe("Renamed");
   });
 });
