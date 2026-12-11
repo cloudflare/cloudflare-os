@@ -5420,7 +5420,7 @@ function focusSpot(): FocusSpot | null | false {
   if (target) return describeTarget(target);
   if (selectedImage && editor.contains(selectedImage)) return describeImage(editor, selectedImage);
   const units = selectedUnits();
-  if (units.length) return describeUnits(editor, units, unitsPlain(units));
+  if (units.length) return describeUnits(editor, units);
   if (pickedItem && !editor.contains(pickedItem)) pickedItem = null;
   const item = pickedItem && topBlockOf(pickedItem);
   if (item) return describeTarget(targetAt(item, pickedItem!));

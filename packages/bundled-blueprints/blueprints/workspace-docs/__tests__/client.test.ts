@@ -1534,6 +1534,27 @@ describe("focus", () => {
     await reported({ anchor: "block/fp1..fp2", label: "Section › 2 blocks", context: "Plain words\n\nSecond line" });
   });
 
+  // Pressing Escape in a cell of a skewed large table selects the table and reports its unpadded
+  // TSV excerpt instead of padding every row to the widest cell via tableToMarkdown().
+  it("reports a selected skewed table without padding blowup", async () => {
+    const rows = `<tr><td>${"w".repeat(72_000)}</td><td>wide</td></tr>` + "<tr><td>a</td><td>b</td></tr>".repeat(7900);
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{ id: "fskew", html: `<table><tbody>${rows}</tbody></table>`, version: 1 }],
+      deletedIds: [], order: [...ids(), "fskew"],
+    });
+    const cell = block("fskew").querySelector("td")!;
+    select(cell.firstChild!, 0);
+    await reported({ anchor: "block/fskew#r0c0", label: "Later › Table › row 1, column 1", context: `${"w".repeat(1999)}…` });
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fskew", label: `Later › “${"w".repeat(39)}…”`, context: `${"w".repeat(1999)}…` });
+    // Clean up so later tests do not carry a 7,900-row table in the shared document.
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [], deletedIds: ["fskew"], order: ids().filter((id) => id !== "fskew"),
+    });
+  });
+
   // The user clicks into the chat to ask about what they picked: the chip stays.
   it("keeps the spot when the frame loses focus", async () => {
     select(block("fp2").firstChild!, 3);

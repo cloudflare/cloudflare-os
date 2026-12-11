@@ -325,20 +325,37 @@ export function describeImage(editor: Element, image: HTMLElement): FocusSpot | 
   return block && describeTarget({ block, image });
 }
 
+// Unpadded plain text for a run of selected units, stopping once the host's context budget is full.
+function unitsText(editor: Element, units: Element[]): string {
+  let out = "", prevList: Element | null = null;
+  for (const u of units) {
+    const list = u.parentElement !== editor ? u.parentElement : null;
+    const todo = list?.classList.contains("checklist");
+    const mark = todo ? (u.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
+    const chunk = mark + textOf(u, { skipLists: !!list });
+    if (chunk) {
+      if (out) out += list && list === prevList ? "\n" : "\n\n";
+      out += chunk;
+      if (out.length > MAX_FOCUS_CONTEXT_LENGTH) break;
+    }
+    prevList = list;
+  }
+  return out;
+}
+
 /**
  * Selected blocks as a focus spot. `units` are what block handles pick up (top-level blocks, or
- * items of a top-level list); `text` is their plain text as a copy would give it.
+ * items of a top-level list).
  */
-export function describeUnits(editor: Element, units: Element[], text: string): FocusSpot | null {
+export function describeUnits(editor: Element, units: Element[]): FocusSpot | null {
   const first = units[0], last = units[units.length - 1];
   const block = first && topBlock(editor, first), end = last && topBlock(editor, last);
   if (!block || !end) return null;
   if (units.length === 1) {
-    const spot = describeTarget(first === block ? { block } : { block, item: first as HTMLLIElement });
-    return spot && { ...spot, context: text };
+    return describeTarget(first === block ? { block } : { block, item: first as HTMLLIElement });
   }
   const anchor = anchorOf(block, block === end ? undefined : end);
-  return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: text } : null;
+  return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: unitsText(editor, units) } : null;
 }
 
 /**

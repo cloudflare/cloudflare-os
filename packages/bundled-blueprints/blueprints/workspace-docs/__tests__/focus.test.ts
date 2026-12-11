@@ -56,7 +56,7 @@ describe("anchors", () => {
     const editor = editorWith(`<p data-block-id="${"a".repeat(100)}">x</p><p data-block-id="${".".repeat(100)}">y</p>`);
     const [first, last] = Array.from(editor.children) as HTMLElement[];
     expect(describeTarget({ block: first!, end: last! })).toMatchObject({ anchor: `block/${"a".repeat(100)}`, label: "2 blocks" });
-    expect(describeUnits(editor, [first!, last!], "x\n\ny")).toMatchObject({ anchor: `block/${"a".repeat(100)}` });
+    expect(describeUnits(editor, [first!, last!])).toMatchObject({ anchor: `block/${"a".repeat(100)}`, context: "x\n\ny" });
     // 83 "%"s escape to 249 characters: the block's anchor fits, with a cell, item or image it would not.
     const long = "%25".repeat(83);
     const table = editorWith(`<table data-block-id="${"%".repeat(83)}"><tbody><tr><td>a</td></tr></tbody></table><ul data-block-id="${"%".repeat(83)}"><li>b</li></ul><p data-block-id="${"%".repeat(83)}"><img alt="c"></p>`);
@@ -192,9 +192,21 @@ describe("descriptions", () => {
   it("describes a run of selected blocks, or items of one list", () => {
     const list = editorWith('<h1 data-block-id="t">Title</h1><ul data-block-id="l"><li>a</li><li>b</li></ul><p data-block-id="p">c</p>');
     const [, l, p] = Array.from(list.children);
-    expect(describeUnits(list, [l!.children[0]!, l!.children[1]!], "- a\n- b")).toEqual({ anchor: "block/l", label: "Title › 2 items", context: "- a\n- b" });
-    expect(describeUnits(list, [l!.children[1]!], "- b")).toEqual({ anchor: "block/l#item1", label: "Title › “b”", context: "- b" });
-    expect(describeUnits(list, [l!.children[1]!, p!], "- b\n\nc")).toEqual({ anchor: "block/l..p", label: "Title › 2 blocks", context: "- b\n\nc" });
+    expect(describeUnits(list, [l!.children[0]!, l!.children[1]!])).toEqual({ anchor: "block/l", label: "Title › 2 items", context: "a\nb" });
+    expect(describeUnits(list, [l!.children[1]!])).toEqual({ anchor: "block/l#item1", label: "Title › “b”", context: "b" });
+    expect(describeUnits(list, [l!.children[1]!, p!])).toEqual({ anchor: "block/l..p", label: "Title › 2 blocks", context: "b\n\nc" });
+    // A selected table with one huge cell and thousands of short rows stays unpadded (no Markdown
+    // padEnd blowup), and a long multi-block selection stops once the context budget is full.
+    const skewedRows = `<tr><td>${"w".repeat(72_000)}</td><td>wide</td></tr>` + "<tr><td>a</td><td>b</td></tr>".repeat(7900);
+    const big = editorWith(`<table data-block-id="skew"><tbody>${skewedRows}</tbody></table>` + Array.from({ length: 200 }, (_, i) => `<p data-block-id="b${i}">${"z".repeat(40)}</p>`).join(""));
+    const [skewTable, ...paras] = Array.from(big.children) as HTMLElement[];
+    const tableSpot = normalizeFocus(describeUnits(big, [skewTable!]))!;
+    expect(tableSpot.anchor).toBe("block/skew");
+    expect(tableSpot.context!.length).toBe(2000);
+    expect(tableSpot.context!.startsWith("w".repeat(100))).toBe(true);
+    expect(tableSpot.context!.endsWith("…")).toBe(true);
+    const multiSpot = describeUnits(big, paras)!;
+    expect(multiSpot.context!.length).toBeLessThan(2200);
   });
 
   it("describes a selection with its line breaks, and a caret at the editor's own level", () => {
