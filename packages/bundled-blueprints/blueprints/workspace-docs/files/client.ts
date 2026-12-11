@@ -1860,6 +1860,7 @@ function closePop(immediate = false) {
   onClose?.();
   if (immediate || reducedMotion.matches) pop.remove();
   else { pop.classList.add("closing"); setTimeout(() => pop.remove(), 110); }
+  focusReporter?.schedule(0);
 }
 function toggleMenu(owner: HTMLElement, build: (owner: HTMLElement) => void) {
   if (openPop?.owner === owner) return closePop();
@@ -5506,14 +5507,21 @@ function queueFocusRing() {
 // The host forgets its last report as it navigates, so the spot is reported even if unchanged.
 async function goTo(anchor: unknown): Promise<boolean> {
   const target = typeof anchor === "string" ? parseAnchor(anchor) : null;
-  if (!target) return false;
+  if (!target) { focusReporter?.forget(); return false; }
   const cold = !connectedOnce;
   if (cold) await ensureConnected();
   // A native drag (an image or selected text) ends the press as it starts, yet still holds the
-  // pointer (see nativeDragGuard).
+  // pointer (see nativeDragGuard). Any active editing popover (menu, slash, link-edit) or focused
+  // popover control declines navigation so scrolling never dismisses it.
   const dragging = nativeDragGuard && dragFromEditor();
-  if (composing || pressing || resizingImage || dragging || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
-  return navigate(target, !cold, true);
+  const popBlocking = !!openPop && (openPop.kind !== "link-view" || openPop.pop.contains(document.activeElement));
+  if (composing || pressing || resizingImage || dragging || popBlocking) {
+    focusReporter?.forget();
+    return false;
+  }
+  if (navigate(target, !cold, true)) return true;
+  focusReporter?.forget();
+  return false;
 }
 
 // ── Live edits (block API) ───────────────────────────────────────────────
@@ -6261,6 +6269,16 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
   try {
     result = await withTimeout(gadget.applyOperation({ senderId: clientId, seq: ++saveSeq, baseRevision: revision, upserts, deletes, order: sentOrder }), saveTimeoutMs(failures));
     if (gen !== connectGen) return "deferred";
+    // The full delta/conflict reply would exceed the RPC message limit: keep unconfirmedSave and
+    // resync cleanly via subscribe() so accepted saves and conflicts reconcile from the snapshot.
+    if (result.resync) {
+      savingIds = savingOrder = null;
+      orderHeld = false;
+      ready = false;
+      if (connecting) setTimeout(kickConnect, 0);
+      else ensureConnected(0);
+      return "deferred";
+    }
     unconfirmedSave = null;
     // Nothing was stored: the page keeps its edits, and its order, for the next save.
     if (result.status === "rejected") {
@@ -6542,7 +6560,7 @@ function staleEvent(rev: number | undefined) {
 function remoteOrder(order: string[], rev: number) {
   const moved = savingOrder ?? unsentMove();
   confirmOrder(order, rev);
-  if (!moved) return applyOrder(order);
+  if (!moved) return applyOrder(ackOrder);
   if (savingOrder) orderHeld = true;
   const page = pageOrder(), onPage = new Set(page), kept = new Set(moved);
   const unmoved = !!savingOrder && sameRelativeOrder(page, savingOrder);
@@ -6644,19 +6662,21 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
   // then new, and saved again, rather than deleted as the server's deletion.
   const blocks = doc.blocks || [];
   const serverIds = new Set(blocks.map((b) => b.id));
-  if (unconfirmedSave && lastSave?.seq === saveSeq) {
-    for (const [id, version] of lastSave.versions) {
-      const html = unconfirmedSave.drafts.get(id);
-      if (html !== undefined) acknowledge({ id, html, version });
-    }
-    for (const id of lastSave.deletedIds ?? []) if (!serverIds.has(id)) acknowledged.delete(id);
-    ackOrder = unconfirmedSave.order;
-  }
-  unconfirmedSave = null;
-  // A reconnect's snapshot is the baseline: a server rolled back to an older
-  // revision must not leave later events or orders looking stale. A live one
-  // (past staleEvent) is only ever newer.
+  // A reconnect's snapshot is the baseline: settle any unconfirmed save from its
+  // receipt, and reset revision guards so a server rolled back to an older revision
+  // must not leave later events or orders looking stale. A live snapshot carries no
+  // receipt and leaves an in-flight save's unconfirmedSave intact until it replies
+  // or reconnects.
   if (fromConnect) {
+    if (unconfirmedSave && lastSave?.seq === saveSeq) {
+      for (const [id, version] of lastSave.versions) {
+        const html = unconfirmedSave.drafts.get(id);
+        if (html !== undefined) acknowledge({ id, html, version });
+      }
+      for (const id of lastSave.deletedIds ?? []) if (!serverIds.has(id)) acknowledged.delete(id);
+      ackOrder = unconfirmedSave.order;
+    }
+    unconfirmedSave = null;
     revision = doc.revision || 0;
     lastEventRevision = revision;
     ackOrderRevision = 0;

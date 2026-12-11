@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ExportHandler, Gadget, upgradeStoredDocument } from "../files/server.ts";
 import type { BlockUpsert, DocumentEvent, GadgetStub, StoredDocument, SubscriberCallbacks } from "../files/lib/protocol.ts";
-import { DocumentLimitError, MAX_BLOCK_CHARS, textBytes } from "../files/lib/budget.ts";
+import * as budget from "../files/lib/budget.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, operationMessageFits, textBytes } from "../files/lib/budget.ts";
 import { MAX_LAST_SAVES } from "../files/lib/storage.ts";
 
 // The Doc's Durable Object over in-memory storage: a real instance, over a state that is only the
@@ -1209,6 +1210,81 @@ describe("storage", () => {
       await expect(gadget.listBlocks()).rejects.toThrow(`${missing} is missing`);
     } finally { error.mockRestore(); }
   });
+
+  // subscribe() reads the document and the editor's save receipt inside one mutation-queue turn,
+  // so an overlapping save cannot pair a revision-N snapshot with a revision-(N+1) save receipt.
+  it("reads the document and save receipt from the same revision during a concurrent save", async () => {
+    const { gadget } = inMemoryGadget();
+    await gadget.initializeBlocks(init);
+    const longId = "editor-" + "x".repeat(140);
+    const first = await gadget.applyOperation({
+      senderId: longId, seq: 1, upserts: [{ id: "a", html: "<p>v2</p>", baseVersion: 1 }],
+    });
+    expect(first.revision).toBe(2);
+    // Queue a save and subscribe concurrently: the snapshot's revision and lastSave must agree.
+    const [saved, snap] = await Promise.all([
+      gadget.applyOperation({ senderId: longId, seq: 2, upserts: [{ id: "a", html: "<p>v3</p>", baseVersion: 2 }] }),
+      gadget.subscribe(subscriber().callbacks, { clientId: longId }),
+    ]);
+    expect(saved.revision).toBe(3);
+    if (snap.revision === 2) expect(snap.lastSave).toEqual({ seq: 1, versions: [["a", 2]] });
+    else expect(snap).toMatchObject({ revision: 3, lastSave: { seq: 2, versions: [["a", 3]] } });
+  });
+
+  // Outbound replies and broadcasts stay under the 32 MiB Workers RPC limit: oversized conflict
+  // replies ask the client to resync, and oversized operation broadcasts fall back to a snapshot.
+  it("bounds outbound save replies and broadcasts past the RPC message limit", async () => {
+    // 80k wide-UTF-16 100-char IDs fit a 24 MiB doc (~21.9 MB), yet conflicts + order > 28 MiB.
+    const wideId = (i: number) => `Ā${String(i).padStart(99, "0")}`;
+    const wideOrder = Array.from({ length: 80_000 }, (_, i) => wideId(i));
+    const wideConflicts = wideOrder.map((id) => ({ id, html: "<p>x</p>", version: 2 }));
+    expect(operationMessageFits({ order: wideOrder, conflicts: wideConflicts })).toBe(false);
+    expect(operationMessageFits({ order: ["a", "b"], conflicts: [{ id: "a", html: "<p>x</p>" }] })).toBe(true);
+
+    // Seed a pre-existing over-budget doc so conflicts/edits cross 28 MiB with only 4 blocks.
+    const big = `<p>${"€".repeat(3.4e6)}</p>`, ids = ["a", "b", "c", "d"];
+    const { gadget, ready } = inMemoryGadget({
+      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ids, lastModified: 1 },
+      ...Object.fromEntries(ids.map((id) => [`b:${id}`, { id, version: 1, html: big }])),
+    });
+    await ready;
+    const sub = subscriber();
+    await gadget.subscribe(sub.callbacks, { clientId: "other" });
+    // Stale delete-all produces 4 huge conflicts (~40 MB > 28 MiB): returns a tiny resync reply.
+    const conflictReply = await gadget.applyOperation({
+      senderId: "c1", seq: 1, deletes: ids.map((id) => ({ id, baseVersion: 0 })),
+    });
+    expect(conflictReply).toEqual({ status: "conflict", revision: 1, conflicts: [], resync: true });
+    // An agent shrink touching all 4 blocks exceeds 28 MiB as an operation delta: broadcasts snapshot.
+    const shorter = `<p>${"€".repeat(3.3e6)}</p>`;
+    await gadget.editBlocks((list) => ({
+      blocks: list.map((b) => ({ id: b.id, html: shorter })),
+      ids: list.map((b) => b.id),
+    }));
+    expect(sub.events.at(-1)?.type).toBe("snapshot");
+  }, 20_000);
+
+  // Past the 4 MiB fast-path threshold, incremental saves reuse cached byte counts for unchanged blocks.
+  it("reuses cached block byte counts across incremental saves past 4 MiB", async () => {
+    const { gadget } = inMemoryGadget();
+    const large = paragraphOfLength(2_500_000);
+    await gadget.initializeBlocks({
+      blocks: [{ id: "big1", html: large }, { id: "big2", html: large }, { id: "small", html: "<p>one</p>" }],
+      title: "Doc", senderId: "c1",
+    });
+    const spy = vi.spyOn(budget, "blockBytes");
+    try {
+      // Second save primes the cache on the first over-4-MiB delta if not already primed.
+      await gadget.applyOperation({ senderId: "c1", seq: 1, upserts: [{ id: "small", html: "<p>two</p>", baseVersion: 1 }] });
+      spy.mockClear();
+      // Next single-block edit measures only the changed block, not the two unchanged 2.5M blocks.
+      await gadget.applyOperation({ senderId: "c1", seq: 2, upserts: [{ id: "small", html: "<p>three</p>", baseVersion: 2 }] });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith("small", "<p>three</p>");
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
 });
 
 describe("ExportHandler", () => {

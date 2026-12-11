@@ -39,13 +39,15 @@ export type FocusSpot = { anchor: string; label?: string; context?: string };
 
 /**
  * Sends the spot to the host: `report()` now, `schedule()` after a quiet period (each call restarts
- * it), `cancel()` drops a scheduled report. `report(true)` sends even an unchanged spot -- after
- * the host navigated, which forgets what was last reported.
+ * it), `cancel()` drops a scheduled report, `forget()` clears the last-reported cache (after a
+ * declined navigation left the host without focus). `report(true)` sends even an unchanged spot --
+ * after the host navigated, which forgets what was last reported.
  */
 export type FocusReporter = {
   report(force?: boolean): void;
   schedule(delayMs?: number): void;
   cancel(): void;
+  forget(): void;
 };
 
 /** Control characters other than tab and newline, and the bidi marks and embeddings. */
@@ -177,7 +179,7 @@ export function unescapeAnchorId(raw: string): string | null {
 }
 
 /** The reporter with no host to tell: it reads no spot and sets no timer. */
-const NO_REPORTER: FocusReporter = { report() {}, schedule() {}, cancel() {} };
+const NO_REPORTER: FocusReporter = { report() {}, schedule() {}, cancel() {}, forget() {} };
 
 /**
  * A {@link FocusReporter} that asks `spot()` where the user is and reports it to `host` when it
@@ -218,5 +220,9 @@ export function createFocusReporter(
     timer = setTimeout(() => report(), delayMs);
   };
 
-  return { report, schedule, cancel };
+  const forget = (): void => {
+    last = "null";
+  };
+
+  return { report, schedule, cancel, forget };
 }

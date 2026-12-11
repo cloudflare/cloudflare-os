@@ -21,7 +21,8 @@
 // first save that stores v3. Loading never writes. A document from before blocks (the legacy
 // `content`/`title`/`lastModified` keys) is not this module's: the server converts it and stores the
 // result here.
-import { DocumentLimitError, MAX_BLOCK_CHARS, documentBytes, fitsLastSave, overBudget } from "./budget.ts";
+import * as budget from "./budget.ts";
+import { DOC_EXTRA_BYTES, DocumentLimitError, MAX_BLOCK_CHARS, MAX_DOCUMENT_BYTES, documentUnits, fitsLastSave, textBytes } from "./budget.ts";
 import type { StoredBlock, StoredDocument } from "./protocol.ts";
 
 const META_KEY = "doc:meta";
@@ -128,7 +129,9 @@ export class DocumentStore {
   // How many chunks each chunked block of the cached document is stored in (an earlier CHUNK_CHARS
   // may have cut them finer), so a save deletes those it no longer needs without reading a record.
   readonly #blockChunks = new Map<string, number>();
-
+  // Cached exact byte counts per block (by id + HTML identity) so incremental saves past ~4 MiB
+  // measure only changed blocks instead of rescanning the whole document.
+  readonly #blockBytes = new Map<string, { html: string; bytes: number }>();
   constructor(storage: DurableObjectStorage) {
     this.#storage = storage;
   }
@@ -139,6 +142,7 @@ export class DocumentStore {
       this.#doc = null;
       this.#saveOrder = null;
       this.#blockChunks.clear();
+      this.#blockBytes.clear();
       throw error;
     });
   }
@@ -169,8 +173,12 @@ export class DocumentStore {
       const old = prev?.blocks.find((b) => b.id === block.id);
       if (!old || block.html.length > old.html.length) throw new DocumentLimitError("block_too_large", "A block is too large to save: it holds more than 10M characters.");
     }
-    if (overBudget(next) && (!prev || documentBytes(next) > documentBytes(prev))) {
-      throw new DocumentLimitError("document_too_large", "The document is too large to save: it would hold more than 24 MiB. Remove or shrink some content or images first.");
+    const measured = new Map<string, { html: string; bytes: number }>();
+    if (documentUnits(next) * 6 > MAX_DOCUMENT_BYTES) {
+      const nextBytes = this.#measureBytes(next, measured);
+      if (nextBytes > MAX_DOCUMENT_BYTES && (!prev || nextBytes > this.#measureBytes(prev))) {
+        throw new DocumentLimitError("document_too_large", "The document is too large to save: it would hold more than 24 MiB. Remove or shrink some content or images first.");
+      }
     }
     if (lastSave && !fitsLastSave(lastSave)) {
       throw new DocumentLimitError("save_too_large", "This save touches too many blocks at once to record: more than 4 MiB of them. Split it into smaller saves.");
@@ -211,11 +219,13 @@ export class DocumentStore {
       if (this.#storedV3) deletes.push(...evicted);
       // Blocks whose stored chunks change, and how many they are in after.
       const rechunked: [id: string, chunks: number][] = [];
+      const staleBytes: string[] = [];
       const before = new Map(this.#storedV3 ? prev?.blocks.map((b) => [b.id, b]) : undefined);
       for (const block of next.blocks) {
         const old = before.get(block.id);
         before.delete(block.id);
         if (old && old.version === block.version && old.html === block.html) continue;
+        if (!measured.has(block.id) && this.#blockBytes.has(block.id)) staleBytes.push(block.id);
         puts.push(...blockEntries(block));
         const n = chunkCount(block.html), had = this.#blockChunks.get(block.id) ?? 0;
         for (let i = n; i < had; i++) deletes.push(chunkKey(block.id, i));
@@ -248,11 +258,15 @@ export class DocumentStore {
         if (n) this.#blockChunks.set(id, n);
         else this.#blockChunks.delete(id);
       }
+      for (const [id, entry] of measured) this.#blockBytes.set(id, entry);
+      for (const id of staleBytes) this.#blockBytes.delete(id);
+      for (const id of before.keys()) this.#blockBytes.delete(id);
     } catch (error) {
       // Any failure, thrown or rejected, drops the cached copy. The chunk counts stand: they are
       // updated only once the transaction is in, and the next load reads them again anyway.
       this.#doc = null;
       this.#saveOrder = null;
+      this.#blockBytes.clear();
       throw error;
     }
   }
@@ -269,6 +283,7 @@ export class DocumentStore {
     this.#orderChunks = current ? meta.orderChunks ?? 0 : 0;
     this.#saveOrder = null;
     this.#blockChunks.clear();
+    this.#blockBytes.clear();
     return current ? this.#readBlocks(meta) : v2 ?? null;
   }
 
@@ -283,6 +298,21 @@ export class DocumentStore {
       return { id, version, html: Array.from({ length: n }, (_, i) => get<string>(chunkKey(id, i))).join("") };
     });
     return { revision, title, blocks, lastModified };
+  }
+
+  #measureBytes(doc: Pick<StoredDocument, "title" | "blocks">, into?: Map<string, { html: string; bytes: number }>): number {
+    let total = DOC_EXTRA_BYTES + textBytes(doc.title);
+    for (const b of doc.blocks) {
+      const cached = this.#blockBytes.get(b.id);
+      if (cached && cached.html === b.html) {
+        total += cached.bytes;
+      } else {
+        const bytes = budget.blockBytes(b.id, b.html);
+        total += bytes;
+        (into ?? this.#blockBytes).set(b.id, { html: b.html, bytes });
+      }
+    }
+    return total;
   }
 }
 

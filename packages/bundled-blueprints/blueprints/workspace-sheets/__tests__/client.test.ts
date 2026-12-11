@@ -90,13 +90,19 @@ function inA1(operation: Operation): Operation {
   };
 }
 
-async function loadClient(meta: SheetMeta, cells: CellMap = {}, doc: Partial<OpenedDocument> = {}, { start }: { start?: string } = {}): Promise<Harness> {
+async function loadClient(
+  meta: SheetMeta,
+  cells: CellMap = {},
+  doc: Partial<OpenedDocument> = {},
+  { start, beforeSubscribe }: { start?: string; beforeSubscribe?: () => void } = {},
+): Promise<Harness> {
   let callbacks: SubscriberCallbacks | null = null;
   const sent: Operation[] = [];
   const serverLines = new Map<string, SheetOrder>();
   const mocks = {
     subscribe: vi.fn(async (callback: SubscriberCallbacks, _options?: unknown): Promise<OpenedDocument> => {
       callbacks = callback;
+      beforeSubscribe?.();
       return { revision: 1, lastModified: 0, ...structure(meta), cells: { [meta.id]: cells }, cursors: {}, ...doc };
     }),
     openDocument: vi.fn(),
@@ -2017,6 +2023,74 @@ describe("focus", () => {
     press(document.body, { key: "Escape" });
     expect(await h.host.navigate("s1!C3")).toBe(true);
     expect(nameBox()).toBe("C3");
+  });
+
+  it("restores the on-screen focus report when a menu that blocked navigation is dismissed", async () => {
+    const h = await loadClient(sheet("s1"), { B2: cell("Total"), C3: cell("Other") });
+    mousePress(td("B2"));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r1c1", label: "Sheet1 › B2", context: "Total" });
+    document.querySelector<HTMLButtonElement>(".tb.fmt")!.click();
+    h.host.reportFocus.mockClear();
+    expect(await h.host.navigate("s1!C3")).toBe(false);
+    expect(nameBox()).toBe("B2");
+    press(document.body, { key: "Escape" });
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r1c1", label: "Sheet1 › B2", context: "Total" });
+  });
+
+  it("does not jump to a cold link when a toolbar menu was opened before the snapshot arrived", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(
+      s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: { C3: cell("target") } } },
+      { start: "s2!C3", beforeSubscribe: () => document.querySelector<HTMLButtonElement>(".tb.fmt")!.click() },
+    );
+    expect(h.host.started).toBe(false);
+    expect(activeTab()).toBe("s1");
+    expect(nameBox()).toBe("A1");
+    press(document.body, { key: "Escape" });
+  });
+
+  it("preserves the selected row by position when a pivot regenerates remotely or across reconnect", async () => {
+    const meta: SheetMeta = { ...sheet("p1", 6, 4), name: "Pivot" };
+    const withInsert = SheetOrder.from(null, 5, 4);
+    withInsert.rows.apply({ kind: "insert", sheetId: "p1", axis: "rows", ids: [NEW], before: 2 });
+    const h = await loadClient(meta, { A1: cell("H"), A3: cell("Row3") }, { orders: { p1: withInsert.toStored() } });
+    mousePress(td("A3"));
+    await settle();
+    expect(nameBox()).toBe("A3");
+    // Remote regeneration resets row order to fresh identity order (4 rows): row 3 stays at A3.
+    const fresh = SheetOrder.from(null, 4, 4);
+    h.callbacks.operation({
+      type: "operation", senderId: "other", revision: 2, upserts: [], deletes: [], lastModified: 0,
+      orders: { p1: fresh.toStored() },
+      structure: structure({ ...meta, rows: 4 }),
+      replacedCells: { p1: { "0:0": cell("H"), "2:0": cell("NewRow3") } },
+    });
+    await settle();
+    expect(nameBox()).toBe("A3");
+    expect(h.host.last()?.label).toBe("Pivot › A3");
+    // Reconnect after another regeneration with fewer rows clamps position instead of jumping to A1.
+    const withInsert2 = SheetOrder.from(null, 4, 4);
+    withInsert2.rows.apply({ kind: "insert", sheetId: "p1", axis: "rows", ids: [NEW + 1], before: 2 });
+    h.callbacks.operation({
+      type: "operation", senderId: "other", revision: 3, upserts: [], deletes: [], lastModified: 0,
+      orders: { p1: withInsert2.toStored() },
+      structure: structure({ ...meta, rows: 5 }),
+    });
+    await settle();
+    mousePress(td("A4"));
+    await settle();
+    expect(nameBox()).toBe("A4");
+    const shrunk = SheetOrder.from(null, 3, 4);
+    h.gadget.subscribe.mockImplementation(async (): Promise<OpenedDocument> => ({
+      revision: 4, lastModified: 0, ...structure({ ...meta, rows: 3 }),
+      cells: { p1: { "0:0": cell("H"), "2:0": cell("Bottom") } }, cursors: {}, orders: { p1: shrunk.toStored() },
+    }));
+    (h.callbacks as unknown as Disposable)[Symbol.dispose]();
+    await settle(); await settle();
+    expect(nameBox()).toBe("A3");
+    expect(h.host.last()?.label).toBe("Pivot › A3");
   });
 
   it("reports nothing and goes nowhere in a browser export", async () => {

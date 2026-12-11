@@ -926,6 +926,15 @@ describe("focus", () => {
       expect(await navigate("s2#c1")).toBe(true);
     });
 
+    it("restores the on-screen focus report when a palette that blocked navigation is closed", async () => {
+      await navigate("s1#t1");
+      document.querySelector<HTMLButtonElement>(".blockbar .bb-color")!.click();
+      const before = reports.length;
+      expect(await navigate("s2#c1")).toBe(false);
+      key("Escape");
+      await vi.waitFor(() => expect(reports.slice(before).at(-1)).toEqual({ anchor: "s1#t1", label: "Slide 1 › “old”", context: "old" }));
+    });
+
     it("rebuilds the floating bar for a block with the same id on another slide", async () => {
       await broadcast({ s2: s2Shared });
       await navigate("s1#t1");
@@ -1011,6 +1020,33 @@ describe("focus", () => {
         expect(screenX(20)).toBeGreaterThanOrEqual(-500 + 24);
         expect(screenX(940)).toBeLessThanOrEqual(500 - 24);
       }
+      button("Show the whole slide").click();
+      for (const size of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(wrap, size);
+      await broadcast({ s2 });
+    });
+
+    // Partially off-slide blocks are clipped to the slide viewport so panTo reveals their visible span.
+    it("clips partially off-slide blocks to the slide before panning a zoomed-in stage", async () => {
+      const offSlide: Slide = {
+        ...s2,
+        blocks: [
+          { id: "leftClip", type: "shape", x: -400, y: 100, w: 500, h: 100, props: {} },
+          { id: "rightBox", type: "shape", x: 850, y: 100, w: 100, h: 100, props: {} },
+        ],
+      };
+      await broadcast({ s2: offSlide });
+      await navigate("s2");
+      const wrap = document.querySelector<HTMLElement>(".stage-wrap")!;
+      Object.defineProperties(wrap, { clientWidth: { value: 1000, configurable: true }, clientHeight: { value: 600, configurable: true } });
+      button("Show the whole slide").click();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "=", ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+      expect(stageView().scale).toBe(1);
+      const screenX = (x: number) => { const v = stageView(); return (x - 600) * v.scale + v.panX; };
+      wrap.dispatchEvent(new WheelEvent("wheel", { deltaX: -1000, bubbles: true, cancelable: true }));
+      expect(await navigate("s2#leftClip,rightBox")).toBe(true);
+      // Clipped visible span [0, 950] fits inside 1000px stage with 24px reveal margins on both sides.
+      expect(screenX(0)).toBeGreaterThanOrEqual(-500 + 24);
+      expect(screenX(950)).toBeLessThanOrEqual(500 - 24);
       button("Show the whole slide").click();
       for (const size of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(wrap, size);
       await broadcast({ s2 });
@@ -1276,6 +1312,26 @@ describe("focus", () => {
       click(onStage("t1"));
       expect(focused?.anchor).toBe("s1#t1");
       await broadcast({ s2 }, ["s1", "s2"]);
+    });
+
+    it("ignores arbitrary data-block-id attributes inside imported SVG descendants", async () => {
+      const spoofSvg = {
+        id: "svg1", type: "svg", x: 50, y: 50, w: 200, h: 200,
+        props: { markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g data-block-id="a1"><rect width="100" height="100"/></g></svg>' },
+      };
+      const slideWithSpoof: Slide = { ...s2, blocks: [spoofSvg, ...s2.blocks] };
+      await broadcast({ s2: slideWithSpoof });
+      expect(await navigate("s2#a1")).toBe(true);
+      // Arrow a1's own stage root (direct child of .slide-frame) gets the focus pick, not the SVG descendant.
+      const picked = [...document.querySelectorAll<HTMLElement>("#stage .focus-pick")];
+      expect(picked).toHaveLength(1);
+      expect(picked[0]!.parentElement).toBe(frame());
+      expect(picked[0]!.dataset.blockId).toBe("a1");
+      // Clicking inside the spoofed <g data-block-id="a1"> picks the owning SVG block `svg1`, not `a1`.
+      const spoofedChild = onStage("svg1").querySelector<Element>('g[data-block-id="a1"] rect')!;
+      click(spoofedChild);
+      expect(focused?.anchor).toBe("s2#svg1");
+      await broadcast({ s2 });
     });
   });
 });

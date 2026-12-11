@@ -59,7 +59,7 @@ import {
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
 import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
-import { DocumentLimitError, MAX_BLOCK_CHARS, MAX_DOCUMENT_BYTES, blockDescriptionBytes, fitsLastSave, textBytes } from "./lib/budget.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, MAX_DOCUMENT_BYTES, blockDescriptionBytes, fitsLastSave, operationMessageFits, textBytes } from "./lib/budget.ts";
 import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
@@ -295,7 +295,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       order.join("\n") !== doc.blocks.map((b) => b.id).join("\n");
     // With the document's order, which the client confirms rather than the order it sent: that one
     // lacks any block a rejected deletion brings back.
-    if (!changed) return { status: operationStatus(false, conflicts), revision: doc.revision, conflicts, order };
+    if (!changed) {
+      const reply: ApplyOperationResult = { status: operationStatus(false, conflicts), revision: doc.revision, conflicts, order };
+      return operationMessageFits(reply) ? reply : { status: reply.status, revision: doc.revision, conflicts: [], resync: true };
+    }
 
     doc = {
       revision: doc.revision + 1,
@@ -321,22 +324,24 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       order,
       lastModified: doc.lastModified,
     };
-    this.broadcast(event);
-    return {
-      status: operationStatus(true, conflicts),
-      ...event,
-      conflicts,
-    };
+    this.broadcast(operationMessageFits(event) ? event : { type: "snapshot", senderId: event.senderId, document: doc });
+    const reply: ApplyOperationResult = { status: operationStatus(true, conflicts), ...event, conflicts };
+    return operationMessageFits(reply) ? reply : { status: reply.status, revision: doc.revision, conflicts: [], resync: true };
   }
 
   // `client.clientId` names the editor, which is told its own last save; an older editor sent its
   // presence here instead, and gets none.
   async subscribe(callback: SubscriberCallbacks, client: unknown = {}): Promise<SubscribeSnapshot> {
     this.subscribers.add(callback);
-    const [doc, settings, mine] = await Promise.all([
-      this.loadDocument(),
+    const senderId = isRecord(client) && typeof client.clientId === "string" ? client.clientId : null;
+    // Capture the document and this editor's save receipt in one mutation-queue turn so a concurrent
+    // save cannot commit between the two reads and pair a rev-N snapshot with a rev-(N+1) receipt.
+    const [[doc, mine], settings] = await Promise.all([
+      this.mutations.run(async () => [
+        await this.loadDocument(),
+        senderId !== null ? await this.store.loadSave<StoredSave>(senderId) : undefined,
+      ] as const),
       this.getSettings(),
-      isRecord(client) && typeof client.clientId === "string" ? this.store.loadSave<StoredSave>(client.clientId) : undefined,
     ]);
     // Saves over MAX_LAST_SAVE_BYTES are refused, and the release before kept each in one 128 KiB
     // value; one stored otherwise is left out rather than fail the reply.
@@ -558,8 +563,9 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       if (!changed) return { status: "unchanged", revision: doc.revision, ids };
       const next: StoredDocument = { revision: doc.revision + 1, title: doc.title, blocks, lastModified: Date.now() };
       await this.store.save(doc, next);
-      if (doc.revision === 0) this.broadcast({ type: "snapshot", senderId: "agent", document: next });
-      else this.broadcast({ type: "operation", senderId: "agent", revision: next.revision, title: next.title, upserts, deletedIds, order, lastModified: next.lastModified });
+      const event: OperationEvent = { type: "operation", senderId: "agent", revision: next.revision, title: next.title, upserts, deletedIds, order, lastModified: next.lastModified };
+      if (doc.revision === 0 || !operationMessageFits(event)) this.broadcast({ type: "snapshot", senderId: "agent", document: next });
+      else this.broadcast(event);
       return { status: "applied", revision: next.revision, ids };
     });
   }

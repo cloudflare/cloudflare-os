@@ -1599,7 +1599,7 @@ function filteredSlideIndices() {
   if (!q) return deck.slides.map((_, i) => i);
   return deck.slides.map((s, i) => slideText(s).includes(q) ? i : -1).filter((i) => i >= 0);
 }
-function renderSlide(slide: Slide): HTMLDivElement {
+function renderSlide(slide: Slide, index?: Map<string, HTMLElement>): HTMLDivElement {
   const frame = el("div", {
     class: "slide-frame",
     style: {
@@ -1645,7 +1645,10 @@ function renderSlide(slide: Slide): HTMLDivElement {
   }
   for (const block of slide.blocks) {
     const wrap = renderBlock(slide, block);
-    if (wrap) frame.appendChild(wrap);
+    if (wrap) {
+      frame.appendChild(wrap);
+      if (index && wrap.hasAttribute("data-block-id")) index.set(block.id, wrap as HTMLElement);
+    }
   }
   if (editMode) {
     frame.addEventListener("pointerdown", (e) => {
@@ -2167,10 +2170,19 @@ function setDragging(on: boolean): void {
   if (on) { hideTip(); closePop(true); }
   else flushStaleStage();
 }
-// By exact id (a selector would read some ids as others: CSS takes U+0000 for U+FFFD).
+// Stage-owned block roots, indexed as render() mounts them: O(1) lookup and immune to arbitrary
+// `data-block-id` attributes inside imported SVG descendants.
+const stageBlocks = new Map<string, HTMLElement>();
 function blockNode(id: string): HTMLElement | null {
-  for (const node of stageRef.el?.querySelectorAll<HTMLElement>("[data-block-id]") ?? []) if (node.dataset.blockId === id) return node;
-  return null;
+  const node = stageBlocks.get(id);
+  return node && node.isConnected && stageRef.el?.contains(node) ? node : null;
+}
+function stageBlockOf(node: Node | null): HTMLElement | null {
+  const frame = stageRef.el?.firstElementChild;
+  let cur: Element | null = node instanceof Element ? node : node?.parentElement ?? null;
+  while (cur && cur.parentElement !== frame) cur = cur.parentElement;
+  const id = cur?.getAttribute("data-block-id");
+  return id != null && stageBlocks.get(id) === cur ? cur as HTMLElement : null;
 }
 // A block's box in slide coordinates. Blocks without an explicit size are
 // measured; arrows use the bounds of their two endpoints.
@@ -2634,11 +2646,11 @@ function render(): void {
   if (!stageRef.el) return;
   const wasStale = stageStale;
   stageStale = false;
+  stageBlocks.clear();
   stageRef.el.innerHTML = "";
   const slide = currentSlide();
   if (slide) {
-    stageRef.el.appendChild(renderSlide(slide));
-    // Viewing: full-bleed blocks (arrows) take clicks too, so they can be picked.
+    stageRef.el.appendChild(renderSlide(slide, stageBlocks));
     if (viewPicking()) {
       for (const b of slide.blocks) {
         const node = COMPONENTS[b.type]?.fullBleed ? blockNode(b.id) : null;
@@ -2717,8 +2729,8 @@ function pickBlock(id: string | null): void {
 function onViewClick(e: MouseEvent): void {
   if (!viewPicking() || !(e.target instanceof Element) || e.target.closest("button, .zoom-ctl")) return;
   const dragged = stageSelection();
-  const node = dragged ? null : e.target.closest("[data-block-id]");
-  pickBlock(dragged ? dragged.blockId : node && stageRef.el?.contains(node) ? node.getAttribute("data-block-id") : null);
+  const node = dragged ? null : stageBlockOf(e.target);
+  pickBlock(dragged ? dragged.blockId : node?.getAttribute("data-block-id") ?? null);
 }
 // Text selected on the slide on stage: the text, trimmed, and the block it
 // starts in (null when it starts outside every block).
@@ -2729,8 +2741,7 @@ function stageSelection(): { text: string; blockId: string | null } | null {
   const range = sel.getRangeAt(0);
   const text = frame.contains(range.commonAncestorContainer) ? sel.toString().trim() : "";
   if (!text) return null;
-  const start = range.startContainer;
-  const node = (start instanceof Element ? start : start.parentElement)?.closest("[data-block-id]");
+  const node = stageBlockOf(range.startContainer);
   return { text, blockId: node?.getAttribute("data-block-id") ?? null };
 }
 
@@ -3475,6 +3486,7 @@ function closePop(immediate = false) {
   owner?.classList.remove("open");
   if (immediate || reducedMotion.matches) pop.remove();
   else { pop.classList.add("closing"); setTimeout(() => pop.remove(), 110); }
+  focusReporter?.schedule(0);
 }
 function toggleMenu(owner: HTMLElement, build: (owner: HTMLElement) => void): void {
   if (openPop?.owner === owner) return closePop();
@@ -6080,9 +6092,10 @@ interface StageCapture {
   blocks: Map<string, { node: HTMLElement; text: string }>;
 }
 function captureStage(): StageCapture {
-  const frame = stageRef.el?.querySelector(".slide-frame");
   const blocks = new Map<string, { node: HTMLElement; text: string }>();
-  if (frame) for (const n of frame.querySelectorAll<HTMLElement>("[data-block-id]")) blocks.set(n.dataset.blockId ?? "", { node: n, text: n.textContent ?? "" });
+  for (const [id, node] of stageBlocks) {
+    if (node.isConnected && stageRef.el?.contains(node)) blocks.set(id, { node, text: node.textContent ?? "" });
+  }
   return { slideId: currentSlide()?.id ?? null, blocks };
 }
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -6108,7 +6121,7 @@ function showLiveEdit(prevSlide: Slide | null, capture: StageCapture): void {
   }
   const changes: Array<{ b: Block; node: HTMLElement; old?: Block; was?: { node: HTMLElement; text: string } | null }> = [];
   for (const b of slide.blocks) {
-    const node = frame.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(b.id)}"]`);
+    const node = blockNode(b.id);
     if (!node) continue;
     const old = before.get(b.id);
     if (!old) { changes.push({ b, node }); continue; }
@@ -6548,27 +6561,42 @@ function onSelectionChange(): void {
 let pendingNav: SlideTarget | null = null, navLanded = false;
 async function goTo(anchor: string): Promise<boolean> {
   const target = parseAnchor(anchor);
-  if (!target || isSlidesExport) return false;
-  if (connectedOnce) return reveal(target);
+  if (!target || isSlidesExport) { focusReporter?.forget(); return false; }
+  if (connectedOnce) {
+    if (reveal(target)) return true;
+    focusReporter?.forget();
+    return false;
+  }
   pendingNav = target;
   navLanded = false;
   await ensureConnected();
+  if (!navLanded) focusReporter?.forget();
   return navLanded;
+}
+type SlideRect = { x: number; y: number; w: number; h: number };
+function clipToSlide(r: SlideRect): SlideRect | null {
+  const x2 = r.x + r.w, y2 = r.y + r.h;
+  if ((r.w > 0 ? x2 <= 0 || r.x >= 1200 : x2 < 0 || r.x > 1200) || (r.h > 0 ? y2 <= 0 || r.y >= 675 : y2 < 0 || r.y > 675)) return null;
+  const x = Math.max(0, r.x), y = Math.max(0, r.y);
+  return { x, y, w: Math.min(1200, x2) - x, h: Math.min(675, y2) - y };
+}
+function unionRect(a: SlideRect | null, b: SlideRect | null): SlideRect | null {
+  if (!a) return b;
+  if (!b) return a;
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 }
 // What a link to a block brings on screen: its box, with an arrow's label (drawn beside the line,
 // so beyond its ends' box) as the browser laid it out, in slide units (the arrow's viewBox) --
-// only as much of it as the slide shows, since the slide clips the rest.
-function revealBox(b: Block): { x: number; y: number; w: number; h: number } {
+// clipped to the slide's [0, 1200] x [0, 675] viewport, skipping fully clipped geometry.
+function revealBox(b: Block): SlideRect | null {
   const node = blockNode(b.id);
   const r = slideBox(b, node);
+  const base = clipToSlide(r);
   // (jsdom lays nothing out: it has no getBBox.)
   const l = r.full ? node?.querySelector<SVGTextElement>("text")?.getBBox?.() : undefined;
-  if (!l) return r;
-  const lx1 = Math.max(0, l.x), ly1 = Math.max(0, l.y);
-  const lx2 = Math.min(1200, l.x + l.width), ly2 = Math.min(675, l.y + l.height);
-  if (lx2 <= lx1 || ly2 <= ly1) return r;
-  const x = Math.min(r.x, lx1), y = Math.min(r.y, ly1);
-  return { x, y, w: Math.max(r.x + r.w, lx2) - x, h: Math.max(r.y + r.h, ly2) - y };
+  const label = l && l.width > 0 && l.height > 0 ? clipToSlide({ x: l.x, y: l.y, w: l.width, h: l.height }) : null;
+  return unionRect(base, label);
 }
 // Shows the target's slide with those of its blocks still there selected
 // (editing) or picked (viewing), and reports it -- even when unchanged: the
@@ -6596,10 +6624,8 @@ function reveal({ slideId, blockIds }: SlideTarget): boolean {
   // Zoomed in, the stage pans just enough to show the blocks the link names.
   const vp = stageViewport();
   if (zoomView && !presenting && vp && ids.length) {
-    const boxes = slide.blocks.filter((b) => ids.includes(b.id)).map(revealBox);
-    const x = Math.min(...boxes.map((r) => r.x)), y = Math.min(...boxes.map((r) => r.y));
-    const box = { x, y, w: Math.max(...boxes.map((r) => r.x + r.w)) - x, h: Math.max(...boxes.map((r) => r.y + r.h)) - y };
-    setZoom(panTo(zoomView, box, fitScale, vp));
+    const box = slide.blocks.filter((b) => ids.includes(b.id)).reduce<SlideRect | null>((acc, b) => unionRect(acc, revealBox(b)), null);
+    if (box) setZoom(panTo(zoomView, box, fitScale, vp));
   }
   // Where the link landed, the pick eases in (blocks only: an arrow's pick glow is enough).
   for (const id of pickedBlockIds) {

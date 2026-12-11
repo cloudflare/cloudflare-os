@@ -375,4 +375,17 @@ describe("createFocusReporter", () => {
     expect(reported).toEqual([{ anchor: "cell:A1", label: "A1" }]);
     expect(disposed).toBe(0);
   });
+
+  it("re-sends an unchanged spot after forget()", () => {
+    const reporter = createFocusReporter(host, () => current);
+    reporter.report();
+    expect(reported).toHaveLength(1);
+    reporter.report();
+    expect(reported).toHaveLength(1);
+    reporter.forget();
+    reporter.schedule(10);
+    vi.advanceTimersByTime(10);
+    expect(reported).toHaveLength(2);
+    expect(reported[1]).toEqual(reported[0]);
+  });
 });

@@ -168,6 +168,8 @@ export type ApplyOperationResult = Partial<OperationEvent> & {
   conflicts: (StoredBlock | MissingBlock)[];
   /** Why a "rejected" operation was, for the user. */
   reason?: string;
+  /** Set when the full delta/conflict reply would exceed the RPC message limit; the client resyncs. */
+  resync?: boolean;
 };
 
 /** The callbacks the client's `RpcTarget` implements and the server calls. */

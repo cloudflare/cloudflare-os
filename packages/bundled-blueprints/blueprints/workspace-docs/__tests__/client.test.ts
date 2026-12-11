@@ -1745,6 +1745,25 @@ describe("focus", () => {
     await vi.waitFor(() => expect(document.querySelector(".link-pop")).toBeNull());
   });
 
+  // A mouse-opened toolbar menu leaves keyboard focus outside the popover; navigation declines so
+  // scrolling doesn't close it, and closing the menu restores the on-screen focus report.
+  it("declines navigation while a mouse-opened toolbar menu is open, then restores focus when closed", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    const alignBtn = document.querySelector<HTMLButtonElement>(".tb.align")!;
+    alignBtn.click();
+    expect(document.querySelector(".pop")).not.toBeNull();
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    host.reportFocus.mockClear();
+    expect(await navigateTo("block/fp1")).toBe(false);
+    expect(document.querySelector(".pop")).not.toBeNull();
+    expect(scroll).not.toHaveBeenCalled();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector(".pop")).toBeNull());
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+  });
+
   // A word being composed (an IME's candidates showing) stays where it is typed.
   it("refuses to navigate while a word is being composed", async () => {
     select(block("fp2").firstChild!, 3);
@@ -2203,6 +2222,179 @@ describe("a reconnect to a diverged history", () => {
     expect(upserts).toEqual([{ id: "dv17", html: '<p data-block-id="dv17">seventeen</p>', baseVersion: 0 }]);
     expect(deletes).toEqual([]);
     expect(block("dv19")).toBeNull();
+  });
+
+  // Reply rev N+1 arrives before collaborator broadcast rev N, followed by own echo rev N+1:
+  // the stale broadcast must not reorder the DOM or trigger an autosave undoing the confirmed move.
+  it("keeps a confirmed move when an older collaborator broadcast arrives before the own echo", async () => {
+    send(540, { id: "ro1", html: "<p>one</p>", version: 1 });
+    send(541, { id: "ro2", html: "<p>two</p>", version: 1 });
+    send(542, { id: "ro3", html: "<p>three</p>", version: 1 });
+    const base = ids();
+    const i1 = base.indexOf("ro1"), moved = [...base.slice(0, i1), "ro2", "ro1", "ro3", ...base.slice(i1 + 3)];
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    applyOperation.mockImplementationOnce(async (op) => ({
+      status: "applied", revision: 544, title: "Doc", upserts: [], deletedIds: [], order: moved, conflicts: [],
+    }));
+    // Move ro2 before ro1 and save at revision 544.
+    editor().insertBefore(block("ro2"), block("ro1"));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(1));
+    const sent = applyOperation.mock.calls[0]![0];
+    // Delayed collaborator broadcast from revision 543 still carries the old order.
+    subscriber.operation({ type: "operation", senderId: "someone", revision: 543, title: "Doc", lastModified: 0, upserts: [], deletedIds: [], order: base });
+    expect(ids()).toEqual(moved);
+    // Own save echo arrives: must not treat DOM as dirty or send a second save.
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 544, title: "Doc", lastModified: 0, upserts: [], deletedIds: [], order: moved });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(ids()).toEqual(moved);
+    expect(applyOperation).toHaveBeenCalledTimes(1);
+  });
+
+  // Delayed rev-N broadcast inserts unseen block `x` already present in rev-(N+1)'s confirmed
+  // ackOrder: batch.added's end-append must not fool unsentMove() into stranding `x` at the end.
+  it("places a delayed unseen insert into the newer confirmed order without misreading a local move", async () => {
+    send(550, { id: "di1", html: "<p>one</p>", version: 1 });
+    send(551, { id: "di2", html: "<p>two</p>", version: 1 });
+    send(552, { id: "di3", html: "<p>three</p>", version: 1 });
+    const base = ids(), i1 = base.indexOf("di1");
+    const confirmedWithX = [...base.slice(0, i1), "di2", "di1", "dix", "di3", ...base.slice(i1 + 3)];
+    const oldWithX = [...base.slice(0, i1), "di1", "dix", "di2", "di3", ...base.slice(i1 + 3)];
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    applyOperation.mockImplementationOnce(async () => ({
+      status: "applied", revision: 554, title: "Doc", upserts: [], deletedIds: [], order: confirmedWithX, conflicts: [],
+    }));
+    editor().insertBefore(block("di2"), block("di1"));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(1));
+    const sent = applyOperation.mock.calls[0]![0];
+    // Delayed collaborator rev 553 delivers `dix` with older order: `dix` lands after `di1` per rev 554.
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: 553, title: "Doc", lastModified: 0,
+      upserts: [{ id: "dix", html: "<p>inserted</p>", version: 1 }], deletedIds: [], order: oldWithX,
+    });
+    expect(ids()).toEqual(confirmedWithX);
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 554, title: "Doc", lastModified: 0, upserts: [], deletedIds: [], order: confirmedWithX });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(ids()).toEqual(confirmedWithX);
+    expect(applyOperation).toHaveBeenCalledTimes(1);
+  });
+
+  // With a genuine unsent local move, a delayed unseen insert already in ackOrder still joins its
+  // anchor in ackOrder instead of getting locked at the end of the editor.
+  it("places a delayed unseen insert by ackOrder even alongside a concurrent local move", async () => {
+    send(555, { id: "dm1", html: "<p>one</p>", version: 1 });
+    send(556, { id: "dm2", html: "<p>two</p>", version: 1 });
+    send(557, { id: "dm3", html: "<p>three</p>", version: 1 });
+    const base = ids(), i1 = base.indexOf("dm1");
+    const confirmedWithY = [...base.slice(0, i1), "dm2", "dm1", "dmy", "dm3", ...base.slice(i1 + 3)];
+    const oldWithY = [...base.slice(0, i1), "dm1", "dmy", "dm2", "dm3", ...base.slice(i1 + 3)];
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    applyOperation.mockImplementationOnce(async () => ({
+      status: "applied", revision: 559, title: "Doc", upserts: [], deletedIds: [], order: confirmedWithY, conflicts: [],
+    }));
+    editor().insertBefore(block("dm2"), block("dm1"));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(1));
+    // Local unsent move: move dm3 before dm2 before the delayed collaborator broadcast arrives.
+    editor().insertBefore(block("dm3"), block("dm2"));
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: 558, title: "Doc", lastModified: 0,
+      upserts: [{ id: "dmy", html: "<p>inserted</p>", version: 1 }], deletedIds: [], order: oldWithY,
+    });
+    // Local move `[dm3, dm2, dm1]` is preserved, and `dmy` lands after its anchor `dm1` (not at the end).
+    expect(ids()).toEqual([...base.slice(0, i1), "dm3", "dm2", "dm1", "dmy", ...base.slice(i1 + 3)]);
+  });
+
+  // When a save reply would exceed the RPC limit, the server responds with `resync: true` and the
+  // client reconciles cleanly through subscribe() without dropping local edits.
+  it("resyncs through subscribe() when applyOperation replies with resync: true", async () => {
+    send(560, { id: "rs1", html: "<p>before</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    applyOperation.mockImplementationOnce(async () => ({ status: "conflict", revision: 561, conflicts: [], resync: true }));
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === "rs1" ? { id, html: "<p>before remote</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 561, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks };
+    });
+    block("rs1").textContent = "before local";
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(block("rs1").textContent).toContain("remote"));
+    expect(block("rs1").textContent).toContain("local");
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+  });
+
+  // Moving `b` before `a` locally, then receiving a remote event that deletes `b` and reorders
+  // `[c, a]`, leaves no unsent move on the surviving blocks: adopt `[c, a]` without autosaving `[a, c]`.
+  it("adopts a collaborator reorder when the only locally moved block is deleted in the same event", async () => {
+    send(562, { id: "dr1", html: "<p>one</p>", version: 1 });
+    send(563, { id: "dr2", html: "<p>two</p>", version: 1 });
+    send(564, { id: "dr3", html: "<p>three</p>", version: 1 });
+    const base = ids(), i1 = base.indexOf("dr1");
+    const afterRemote = [...base.slice(0, i1), "dr3", "dr1", ...base.slice(i1 + 3)];
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    // Unsent local move: move dr2 before dr1 (`[dr2, dr1, dr3]`).
+    editor().insertBefore(block("dr2"), block("dr1"));
+    // Collaborator deletes dr2 and reorders surviving blocks to `[dr3, dr1]`.
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: 565, title: "Doc", lastModified: 0,
+      upserts: [], deletedIds: ["dr2"], order: afterRemote,
+    });
+    expect(ids()).toEqual(afterRemote);
+    window.dispatchEvent(new Event("pagehide"));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(applyOperation).not.toHaveBeenCalled();
+  });
+
+  // A collaborator's live snapshot arriving while a deletion is in flight must not clear
+  // unconfirmedSave: if the user undoes the delete locally and the save then finishes with a
+  // sender snapshot echo + resync: true, subscribe()'s deletion receipt still keeps and resaves it.
+  it("keeps and resaves an undone pending deletion across a collaborator snapshot and resync receipt", async () => {
+    send(566, { id: "lu1", html: "<p>keep me</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let release!: (reply: { status: "applied"; revision: number; conflicts: []; resync: true }) => void;
+    let sent!: { senderId: string; seq: number };
+    applyOperation.mockImplementationOnce((op) => {
+      sent = { senderId: op.senderId!, seq: op.seq! };
+      return new Promise((r) => { release = r; });
+    });
+    const removed = block("lu1");
+    removed.remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(1));
+    // Local undo restores the deleted block while the save is still in flight.
+    editor().appendChild(removed);
+    // Collaborator's live snapshot arrives mid-flight (must not wipe unconfirmedSave).
+    const snapWithLu1 = ids().map((id) => ({ id, html: block(id).outerHTML, version: id === "lu1" ? 1 : 50 }));
+    subscriber.operation({
+      type: "snapshot", senderId: "someone",
+      document: { revision: 567, title: "Doc", lastModified: 0, blocks: snapWithLu1 },
+    });
+    // Sender's own snapshot echo (without lu1) + resync: true reply + subscribe deletion receipt.
+    const snapWithoutLu1 = snapWithLu1.filter((b) => b.id !== "lu1");
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      return {
+        revision: 568, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false },
+        blocks: snapWithoutLu1, lastSave: { seq: sent.seq, versions: [], deletedIds: ["lu1"] },
+      };
+    });
+    subscriber.operation({
+      type: "snapshot", senderId: sent.senderId,
+      document: { revision: 568, title: "Doc", lastModified: 0, blocks: snapWithoutLu1 },
+    });
+    release({ status: "applied", revision: 568, conflicts: [], resync: true });
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(block("lu1")?.textContent).toBe("keep me");
+    expect(applyOperation.mock.calls[1][0].upserts).toEqual([
+      { id: "lu1", html: '<p data-block-id="lu1">keep me</p>', baseVersion: 0 },
+    ]);
   });
 });
 

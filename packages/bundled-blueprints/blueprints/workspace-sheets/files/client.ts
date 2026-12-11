@@ -1478,6 +1478,7 @@ function closePop(immediate = false) {
   onClose?.();
   if (immediate || reducedMotion.matches) pop.remove();
   else { pop.classList.add("closing"); setTimeout(() => pop.remove(), 110); }
+  focusReporter?.schedule(0);
 }
 function toggleMenu(owner: HTMLElement, build: (owner: HTMLElement) => void) {
   if (openPop?.owner === owner) return closePop();
@@ -7397,7 +7398,7 @@ function applyRemoteOperation(event: SubscriberEvent) {
   const { changed: relaid, dropped } = relayout(() => {
     adoptOrders(event.orders, event.revision);
     if (event.structure) applyStructure(event.structure, event.revision || 0);
-  });
+  }, new Set(Object.keys(event.replacedCells ?? {})));
   if (event.structure) {
     // A sheet someone else just added rises into the tab bar.
     const added = model.sheetOrder.find((id) => !known.has(id));
@@ -7611,8 +7612,9 @@ function applySnapshot(doc: LoadedDocument, reconcile = false): Map<string, numb
   else if (held && order) ({ anchor, focus, extra: extraRanges } = placeSelection(order, held));
   applyingRemote = false;
   rebuildEngine();
-  // A link back to a spot opens the grid there, without a first look at the first sheet (see goTo).
-  if (startAt && !connectedOnce) {
+  // A link back to a spot opens the grid there, without a first look at the first sheet (see goTo),
+  // unless the user already opened a menu or started an interaction before the snapshot arrived.
+  if (startAt && !connectedOnce && !navBusy()) {
     const at = locate(startAt);
     if (at) placeTarget(startAt.sheetId, at);
   }
@@ -7759,14 +7761,16 @@ let startAt: FocusTarget | null = null;
 // rather than saved, and a pivot sheet isn't rebuilt -- and answers false when that is gone.
 async function goTo(anchorText: string): Promise<boolean> {
   const target = parseAnchor(anchorText);
-  if (!target || isExport) return false;
+  if (!target || isExport) { focusReporter?.forget(); return false; }
   if (!connectedOnce) {
     startAt = target;
     await ensureConnected();
     startAt = null;
-    if (!connectedOnce) return false;
+    if (!connectedOnce) { focusReporter?.forget(); return false; }
   }
-  return showTarget(target);
+  if (showTarget(target)) return true;
+  focusReporter?.forget();
+  return false;
 }
 // Where a target is now, if it can be shown: null when it's gone, or when a range of it lies
 // wholly in rows a filter hides (the grid would move the selection off them, to cells the target
@@ -7791,16 +7795,19 @@ function placeTarget(sheetId: string, at: PlacedTarget) {
   anchor = { r: first.r2, c: first.c2 }; focus = { r: first.r1, c: first.c1 }; extraRanges = rest;
   tabRun = null;
 }
-function showTarget(target: FocusTarget): boolean {
+function navBusy(): boolean {
   // Left alone, so nothing is saved, dropped or changed under the user: an edit (a cell or the
   // formula bar being typed into, an IME composing), a drag under way (a selection, an edge, the
   // fill handle, a chart, headers being moved), which writes to the sheet and selection on screen
   // as the pointer moves, a menu or dialog open (a filter's unapplied choices), and any other field
   // being typed into (a sheet's name), which saves what it holds once it loses focus. (Out of an
   // edit, the cell editor holds the focus only to catch the keys that start one.)
-  if (editing || imeComposing || openPop || mouseSelecting || finishLineResize || fillDrag || chartDrag || headerMove || resizingFormulaRange || tabbar.querySelector(".tab-rename")) return false;
+  if (editing || imeComposing || openPop || mouseSelecting || finishLineResize || fillDrag || chartDrag || headerMove || resizingFormulaRange || tabbar.querySelector(".tab-rename")) return true;
   const typing = document.activeElement;
-  if (typing && typing !== cellEditor && typing.matches("input, textarea, select, [contenteditable]")) return false;
+  return !!(typing && typing !== cellEditor && typing.matches("input, textarea, select, [contenteditable]"));
+}
+function showTarget(target: FocusTarget): boolean {
+  if (navBusy()) return false;
   const at = locate(target);
   if (!at) return false;
   const from = activeSheetId;

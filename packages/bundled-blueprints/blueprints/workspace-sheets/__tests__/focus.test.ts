@@ -249,4 +249,16 @@ describe("holdSelection / placeSelection", () => {
     after.rows.apply({ kind: "delete", sheetId: "s1", axis: "rows", ids: [6, 8] });
     expect(placeSelection(after, held)).toEqual({ anchor: { r: 6, c: 2 }, focus: { r: 3, c: 0 }, extra: [at(8, 1)] });
   });
+
+  it("preserves and clamps selection by position when a sheet is renumbered (regenerated)", () => {
+    const before = SheetOrder.from(null, 10, 5);
+    before.rows.apply({ kind: "insert", sheetId: "s1", axis: "rows", ids: [NEW], before: 2 });
+    // Selected on the inserted row (index 2, id NEW) and an extra range at row 8.
+    const held = holdSelection(before, { r: 2, c: 1 }, { r: 2, c: 1 }, [at(8, 0)])!;
+    // Regeneration resets to fresh identity order (fewer rows: 5), where id NEW never existed.
+    const regenerated = SheetOrder.from(null, 5, 5);
+    expect(placeSelection(regenerated, held)).toEqual({
+      anchor: { r: 2, c: 1 }, focus: { r: 2, c: 1 }, extra: [at(4, 0)],
+    });
+  });
 });

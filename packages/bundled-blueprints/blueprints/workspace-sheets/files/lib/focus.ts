@@ -110,34 +110,56 @@ function areaAt(order: SheetOrder, ids: Area): Area | null {
 /**
  * Where lines `a` and `b` are now, each as its own end of the span between them: a deleted end
  * walks inward to the nearest live line between them (as a range does, see LineOrder.span), and
- * with none left between them both are the live line that took `a`'s place.
+ * with none left between them both are the live line that took `a`'s place. When either id is
+ * absent from the order entirely (neither live nor tombstoned, e.g. a regenerated pivot sheet),
+ * preserves and clamps the fallback positions instead of jumping to line 0.
  */
-function followEnds(line: LineOrder, a: number, b: number): [number, number] {
+function followEnds(line: LineOrder, a: number, b: number, fallbackA?: number, fallbackB?: number): [number, number] {
+  const max = Math.max(0, line.size - 1);
+  if ((!line.has(a) || !line.has(b)) && fallbackA !== undefined && fallbackB !== undefined) {
+    return [Math.max(0, Math.min(max, fallbackA)), Math.max(0, Math.min(max, fallbackB))];
+  }
   const span = line.span(a, b);
   if (span) return line.before(b, a) ? [span[1], span[0]] : span;
-  const at = Math.max(0, Math.min(line.size - 1, line.liveFrom(a) ?? 0));
+  const at = Math.max(0, Math.min(max, line.liveFrom(a) ?? 0));
   return [at, at];
 }
 
 /** A selection by line ids (its RC and Area fields hold ids), held across a change of lines. */
-export interface HeldSelection { anchor: RC; focus: RC; extra: Area[] }
+export interface HeldSelection {
+  anchor: RC;
+  focus: RC;
+  extra: Area[];
+  /** Original positions, clamped if the sheet is renumbered and old line ids disappear. */
+  fallback?: { anchor: RC; focus: RC; extra: Area[] };
+}
 
 /** The selection's cells by line ids, or null when it isn't on the sheet these lines are. */
 export function holdSelection(order: SheetOrder | undefined, anchor: RC, focus: RC, extra: Area[]): HeldSelection | null {
   const primary = order && areaIds(order, { r1: anchor.r, c1: anchor.c, r2: focus.r, c2: focus.c });
   if (!primary) return null;
+  const kept: Area[] = [], fallbackExtra: Area[] = [];
+  for (const area of extra) {
+    const ids = areaIds(order, area);
+    if (ids) { kept.push(ids); fallbackExtra.push({ ...area }); }
+  }
   return {
     anchor: { r: primary.r1, c: primary.c1 },
     focus: { r: primary.r2, c: primary.c2 },
-    extra: extra.flatMap((area) => areaIds(order, area) ?? []),
+    extra: kept,
+    fallback: { anchor: { ...anchor }, focus: { ...focus }, extra: fallbackExtra },
   };
 }
 
 /** Where a held selection's cells are now: on their lines wherever those went, a deleted line's next. */
 export function placeSelection(order: SheetOrder, held: HeldSelection): { anchor: RC; focus: RC; extra: Area[] } {
-  const [ar, fr] = followEnds(order.rows, held.anchor.r, held.focus.r), [ac, fc] = followEnds(order.cols, held.anchor.c, held.focus.c);
-  const extra = held.extra.map((ids) => {
-    const [r1, r2] = followEnds(order.rows, ids.r1, ids.r2), [c1, c2] = followEnds(order.cols, ids.c1, ids.c2);
+  const fb = held.fallback;
+  const [ar, fr] = followEnds(order.rows, held.anchor.r, held.focus.r, fb?.anchor.r, fb?.focus.r);
+  const [ac, fc] = followEnds(order.cols, held.anchor.c, held.focus.c, fb?.anchor.c, fb?.focus.c);
+  const extra = held.extra.map((ids, i) => {
+    const prev = fb?.extra[i];
+    const [r1, r2] = followEnds(order.rows, ids.r1, ids.r2, prev?.r1, prev?.r2);
+    const [c1, c2] = followEnds(order.cols, ids.c1, ids.c2, prev?.c1, prev?.c2);
     return { r1: Math.min(r1, r2), c1: Math.min(c1, c2), r2: Math.max(r1, r2), c2: Math.max(c1, c2) };
   });
   return { anchor: { r: ar, c: ac }, focus: { r: fr, c: fc }, extra };
