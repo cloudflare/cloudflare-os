@@ -43,12 +43,13 @@ describe("OverseerImpl.preflightShare", () => {
         { id: "flaky-doc", urlPattern: "https://flaky.example/*", title: "Flaky", description: "", shareability: "verifiable" },
       ]);
 
-      const seedConn = (id: number, resourceTypeId: string, url: string) => {
+      const seedConn = (id: number, resourceTypeId: string, url: string, creatorUserId?: string) => {
         impl.storage.gatekeepers.put({
           id,
           resourceTitle: `Conn ${id}`,
           resourceUrl: url,
           class: fakeGatekeeperClass,
+          ...(creatorUserId ? { creatorUserId } : {}),
           creationSpec: {
             type: "gatekeeper",
             vendorId: "testvendor",
@@ -108,8 +109,7 @@ describe("OverseerImpl.preflightShare", () => {
       expect(nonCreatorById.get(3)?.byRecipient["alice@cloudflare.com"]).toEqual({ status: "unknown" });
 
       // Workspace owner must also be refused on a connection created by a collaborator.
-      let gk3 = impl.gatekeepers.get(3)!;
-      gk3.creatorUserId = "collab-do-id";
+      seedConn(3, "shared-doc", "https://docs.example/d/1", "collab-do-id");
       called.length = 0;
       let ownerOnCollab = await impl.preflightShare(["alice@cloudflare.com"], "workspace", "owner-do-id");
       expect(called.map(c => c.id)).toEqual([4]);
