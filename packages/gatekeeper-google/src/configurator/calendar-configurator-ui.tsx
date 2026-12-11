@@ -1,10 +1,12 @@
 import { Autocomplete, Field, h, RadioCards, Section, type ConfiguratorUISpec } from "@gadgets/configurator-ui";
 import type { CalendarConfiguratorRpc, CalendarConfiguratorValues } from "./calendar-configurator-types";
 
-/** The suggested calendar if the account can read it, with `primary` resolved to a stable ID. */
-async function readableCalendarId(suggested: string, ui: CalendarConfiguratorRpc) {
+/** The suggested calendar if the account's role allows `access`, with `primary` resolved to a stable ID. */
+async function usableCalendarId(suggested: string, access: "read" | "write", ui: CalendarConfiguratorRpc) {
   if (suggested === "primary") return ui.getPrimaryCalendarId();
-  return suggested && await ui.canReadCalendar(suggested) ? suggested : undefined;
+  if (!suggested) return undefined;
+  return await (access === "write" ? ui.canWriteCalendar(suggested) : ui.canReadCalendar(suggested))
+    ? suggested : undefined;
 }
 
 export default {
@@ -24,9 +26,10 @@ export default {
       ? "allVisible" : "thisCalendar";
     // A requested URL asks for changes unless it says otherwise, as the gatekeeper reads it.
     const access = parsed.searchParams.get("access") === "read" ? "read" : "write";
-    // A failed lookup leaves the calendar for the user to choose, without dropping the modes.
-    const calendarId = await readableCalendarId(
-      decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), ui,
+    // A failed lookup leaves the calendar for the user to choose, without dropping the modes, as
+    // does one the account can't change on a request for changes, which would all fail.
+    const calendarId = await usableCalendarId(
+      decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), access, ui,
     ).catch(() => undefined);
     return { ...(calendarId ? { calendarId } : {}), availabilityMode, access };
   },

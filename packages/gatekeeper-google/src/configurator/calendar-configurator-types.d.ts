@@ -17,6 +17,9 @@ export interface CalendarConfiguratorRpc {
   /** Return whether the connected account can read the exact calendar. */
   canReadCalendar(calendarId: string): Promise<boolean>;
 
+  /** Return whether the connected account can create and change events on the exact calendar. */
+  canWriteCalendar(calendarId: string): Promise<boolean>;
+
   /** Resolve the connected account's primary calendar to its stable calendar ID. */
   getPrimaryCalendarId(): Promise<string>;
 }

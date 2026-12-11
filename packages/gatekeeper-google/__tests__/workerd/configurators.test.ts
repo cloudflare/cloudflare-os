@@ -691,12 +691,12 @@ describe("Google resource configurators", () => {
   });
 
   it.each([
-    ["owner", true],
-    ["writer", true],
-    ["writerWithoutPrivateAccess", true],
-    ["reader", true],
-    ["freeBusyReader", false],
-  ] as const)("reports %s access accurately for an exact calendar", async (accessRole, expected) => {
+    ["owner", true, true],
+    ["writer", true, true],
+    ["writerWithoutPrivateAccess", true, true],
+    ["reader", true, false],
+    ["freeBusyReader", false, false],
+  ] as const)("reports %s access accurately for an exact calendar", async (accessRole, readable, writable) => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
       id: "shared@example.com",
@@ -705,7 +705,9 @@ describe("Google resource configurators", () => {
     })));
 
     await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
-      .resolves.toBe(expected);
+      .resolves.toBe(readable);
+    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
+      .resolves.toBe(writable);
   });
 
   it("treats inaccessible exact calendars as unavailable", async () => {

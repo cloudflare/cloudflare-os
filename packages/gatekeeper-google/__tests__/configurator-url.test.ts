@@ -190,6 +190,7 @@ describe("Calendar configurator URLs", () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
       canReadCalendar: vi.fn(async () => true),
+      canWriteCalendar: vi.fn(async () => true),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
     const roundTrip = async (resourceUrl: string) => parseResourceUrl(calendarConfigurator.resourceUrl!({
@@ -226,6 +227,27 @@ describe("Calendar configurator URLs", () => {
 
     const values = await calendarConfigurator.initialValuesFromResourceUrl!({
       resourceUrl:
+        "https://calendar.google.com/calendar/creator%40example.com/?availability=thisCalendar&access=read",
+      resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern,
+      ui,
+    });
+
+    expect(values).toEqual({ availabilityMode: "thisCalendar", access: "read" });
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    expect(ui.canReadCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
+  });
+
+  // Every change the connection was asked for would fail on it.
+  it("leaves a suggested calendar unselected on a request for changes when the recipient can only read it", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(),
+      canReadCalendar: vi.fn(async () => true),
+      canWriteCalendar: vi.fn(async () => false),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+
+    const values = await calendarConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl:
         "https://calendar.google.com/calendar/creator%40example.com/?availability=thisCalendar",
       resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern,
       ui,
@@ -233,7 +255,7 @@ describe("Calendar configurator URLs", () => {
 
     expect(values).toEqual({ availabilityMode: "thisCalendar", access: "write" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
-    expect(ui.canReadCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
+    expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
 
   // The runtime discards every seeded value when the initializer throws, which silently turned a
@@ -241,7 +263,7 @@ describe("Calendar configurator URLs", () => {
   it("keeps the requested availability mode when the calendar lookup fails", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canReadCalendar: vi.fn(async () => { throw new Error("[http=503]"); }),
+      canWriteCalendar: vi.fn(async () => { throw new Error("[http=503]"); }),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -256,10 +278,10 @@ describe("Calendar configurator URLs", () => {
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
   });
 
-  it("keeps a suggested calendar when the recipient can read it", async () => {
+  it("keeps a suggested calendar when the recipient can change it", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canReadCalendar: vi.fn(async () => true),
+      canWriteCalendar: vi.fn(async () => true),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -276,7 +298,7 @@ describe("Calendar configurator URLs", () => {
       access: "write",
     });
     expect(calendarConfigurator.isReady!({ values })).toBe(true);
-    expect(ui.canReadCalendar).toHaveBeenCalledExactlyOnceWith("shared@example.com");
+    expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("shared@example.com");
   });
 });
 
