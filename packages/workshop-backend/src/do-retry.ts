@@ -46,6 +46,17 @@ export function isLoopLimitError(e: unknown): boolean {
       "Subrequest depth limit exceeded. This request looped back into the Workers runtime");
 }
 
+/**
+ * Whether `error` is how Workers RPC refuses a member the receiver does not implement, such as an
+ * optional method on a `Gatekeeper` or `GatekeeperUser`. `@cloudflare/vitest-plugin`'s JS wrapper
+ * omits `"the method "` from workerd's native message.
+ */
+export function isMissingMethod(error: unknown, name: string): boolean {
+  return error instanceof TypeError && (
+      error.message === `The RPC receiver does not implement the method "${name}".` ||
+      error.message === `The RPC receiver does not implement "${name}".`);
+}
+
 /** Wraps a DO stub so every method call observes DO-reset rejections for telemetry
  * (`user_do.reset.surfaced`, with the method name as the operation) and rethrows them
  * unchanged. Otherwise transparent. Pass the caller's logger so the log attributes the reset

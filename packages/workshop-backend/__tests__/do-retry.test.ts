@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  isDoResetError, isLoopLimitError, retryOnDoReset, wrapDoStubForTelemetry,
+  isDoResetError, isLoopLimitError, isMissingMethod, retryOnDoReset, wrapDoStubForTelemetry,
 } from "../src/do-retry";
 import { createWorkshopLogger } from "../src/observability";
 
@@ -82,6 +82,29 @@ describe("isLoopLimitError", () => {
     expect(isLoopLimitError(Object.assign(new Error(), { message: undefined }))).toBe(false);
     expect(isLoopLimitError(Object.assign(new Error(), { message: [LOOP_LIMIT_MESSAGE] })))
         .toBe(false);
+  });
+});
+
+describe("isMissingMethod", () => {
+  it("matches workerd and vitest-plugin missing-method TypeErrors for the named method", () => {
+    expect(isMissingMethod(
+        new TypeError('The RPC receiver does not implement the method "getResourceGrants".'),
+        "getResourceGrants")).toBe(true);
+    expect(isMissingMethod(
+        new TypeError('The RPC receiver does not implement "getResourceGrants".'),
+        "getResourceGrants")).toBe(true);
+  });
+
+  it("rejects other method names and non-TypeError failures", () => {
+    expect(isMissingMethod(
+        new TypeError('The RPC receiver does not implement the method "otherMethod".'),
+        "getResourceGrants")).toBe(false);
+    expect(isMissingMethod(
+        new Error('The RPC receiver does not implement the method "getResourceGrants".'),
+        "getResourceGrants")).toBe(false);
+    expect(isMissingMethod(new Error("getResourceGrants failed"), "getResourceGrants"))
+        .toBe(false);
+    expect(isMissingMethod(null, "getResourceGrants")).toBe(false);
   });
 });
 

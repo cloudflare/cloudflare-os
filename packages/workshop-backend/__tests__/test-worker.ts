@@ -97,39 +97,33 @@ const pausedDescriptions = new Map<string, ReturnType<typeof Promise.withResolve
 /** A ticket a FakeGatekeeperAccount redeems when its UI is next opened, by account name. */
 const stashedTickets = new Map<string, string>();
 
-/**
- * A gatekeeper account as the Workshop sees one: a persistent stub it can store and call back into.
- * Records calls by `props.name` so a test can ask any instance what happened (`calls()`); with
- * `failRevoke` / `failDescribe`, that method rejects after being recorded.
- */
-export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
+function recordAccountCall(name: string, call: string) {
+  const calls = accountCalls.get(name) ?? [];
+  calls.push(call);
+  accountCalls.set(name, calls);
+}
+
+export type FakeGatekeeperAccountProps = {
   name: string; failRevoke?: boolean; failDescribe?: boolean; providesUi?: boolean;
   description?: AccountDescription;
   supportedResources?: SupportedResource[];
   resourceGrants?: AccountResourceGrants;
   failResourceGrants?: boolean;
-}> {
-  #record(call: string) {
-    const calls = accountCalls.get(this.ctx.props.name) ?? [];
-    calls.push(call);
-    accountCalls.set(this.ctx.props.name, calls);
-  }
+};
 
+/**
+ * A pre-`getResourceGrants()` gatekeeper account entrypoint so rolling-deploy tests exercise
+ * Workers RPC's real missing-method `TypeError` rather than a generic thrown `Error`.
+ */
+export class UnupgradedFakeGatekeeperAccount extends WorkerEntrypoint<
+    Cloudflare.Env, FakeGatekeeperAccountProps> {
   async getSupportedResources(): Promise<SupportedResource[]> {
-    this.#record("getSupportedResources");
+    recordAccountCall(this.ctx.props.name, "getSupportedResources");
     return this.ctx.props.supportedResources ?? [];
   }
 
-  async getResourceGrants(): Promise<AccountResourceGrants> {
-    this.#record("getResourceGrants");
-    const paused = pausedDescriptions.get(this.ctx.props.name);
-    if (paused) await paused.promise;
-    if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
-    return this.ctx.props.resourceGrants ?? {};
-  }
-
   async describe(): Promise<AccountDescription> {
-    this.#record("describe");
+    recordAccountCall(this.ctx.props.name, "describe");
     const paused = pausedDescriptions.get(this.ctx.props.name);
     if (paused) await paused.promise;
     if (this.ctx.props.failDescribe) throw new Error("private provider response body");
@@ -141,16 +135,16 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
   }
 
   async revoke(): Promise<void> {
-    this.#record("revoke");
+    recordAccountCall(this.ctx.props.name, "revoke");
     if (this.ctx.props.failRevoke) throw new Error("revoke failed");
   }
 
   async commitReconnect(stageId: string): Promise<void> {
-    this.#record(`commitReconnect(${stageId})`);
+    recordAccountCall(this.ctx.props.name, `commitReconnect(${stageId})`);
   }
 
   async reconnect(): Promise<{ url: string }> {
-    this.#record("reconnect");
+    recordAccountCall(this.ctx.props.name, "reconnect");
     return { url: `https://gk.example/reconnect/${this.ctx.props.name}` };
   }
 
@@ -159,11 +153,10 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
    * every requested resource.
    */
   async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
-    this.#record(`ensureResources(${resourceUrlPatterns.join(",")})`);
+    recordAccountCall(this.ctx.props.name, `ensureResources(${resourceUrlPatterns.join(",")})`);
     if (resourceUrlPatterns.length === 0) return {};
     return { url: `https://gk.example/expand/${this.ctx.props.name}` };
   }
-
   async getVerifier(): Promise<Fetcher<GatekeeperUserVerifier>> {
     return this.ctx.exports.FakeGatekeeperVerifier({ props: { name: this.ctx.props.name } });
   }
@@ -188,7 +181,7 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
         outcome = `error: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
-    this.#record(`startAppUi(${context.isAdmin}, ${outcome})`);
+    recordAccountCall(this.ctx.props.name, `startAppUi(${context.isAdmin}, ${outcome})`);
     return { iframeHtml: "<!doctype html>", ui: new RpcStub(new RpcTarget()) };
   }
 
@@ -202,6 +195,21 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
       pausedDescriptions.get(this.ctx.props.name)?.resolve();
       pausedDescriptions.delete(this.ctx.props.name);
     }
+  }
+}
+
+/**
+ * A gatekeeper account as the Workshop sees one: a persistent stub it can store and call back into.
+ * Records calls by `props.name` so a test can ask any instance what happened (`calls()`); with
+ * `failRevoke` / `failDescribe` / `failResourceGrants`, that method rejects after being recorded.
+ */
+export class FakeGatekeeperAccount extends UnupgradedFakeGatekeeperAccount {
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    recordAccountCall(this.ctx.props.name, "getResourceGrants");
+    const paused = pausedDescriptions.get(this.ctx.props.name);
+    if (paused) await paused.promise;
+    if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
+    return this.ctx.props.resourceGrants ?? {};
   }
 }
 

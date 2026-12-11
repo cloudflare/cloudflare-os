@@ -11,25 +11,14 @@ import type {
   SupportedResource,
   VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import type { UserDurableObject } from "../src/user.js";
-import type { FakeGatekeeperAccount } from "./test-worker.js";
+import type { FakeGatekeeperAccount, FakeGatekeeperAccountProps, UnupgradedFakeGatekeeperAccount } from "./test-worker.js";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_USER: DurableObjectNamespace<UserDurableObject>;
   }
 }
-
-type FakeAccountProps = {
-  name: string;
-  failRevoke?: boolean;
-  failDescribe?: boolean;
-  providesUi?: boolean;
-  description?: AccountDescription;
-  supportedResources?: SupportedResource[];
-  resourceGrants?: AccountResourceGrants;
-  failResourceGrants?: boolean;
-};
+type FakeAccountProps = FakeGatekeeperAccountProps;
 
 type UserInternals = UserDurableObject & {
   env: Record<string, unknown>;
@@ -46,6 +35,7 @@ type UserInternals = UserDurableObject & {
   ctx: DurableObjectState & {
     exports: {
       FakeGatekeeperAccount(options: { props: FakeAccountProps }): Fetcher<FakeGatekeeperAccount>;
+      UnupgradedFakeGatekeeperAccount(options: { props: FakeAccountProps }): Fetcher<UnupgradedFakeGatekeeperAccount>;
     };
   };
 };
@@ -505,7 +495,91 @@ describe("UserDurableObject resource grant sync", () => {
     },
   );
 
-  it("ensureAccountResources refreshes grant fields via getResourceGrants without clobbering identity, and falls back to describe when getResourceGrants fails", async () => {
+  it("does not write or emit stale grants from an in-flight live update after subscription disposal and account replacement", async () => {
+    const { id, inDo } = freshUser();
+    const baseDescription: AccountDescription = {
+      displayName: "Alice",
+      uniqueName: "alice@example.com",
+      avatar: { url: "" },
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    };
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const initialAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-disposed-initial`,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: { grantedResourceUrlPatterns: [], grantedResourceTypeIds: [] },
+        },
+      });
+      const liveTelemetryAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-disposed-inflight-telemetry`,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: {
+            grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+            grantedResourceTypeIds: ["worker-observability"],
+          },
+        },
+      });
+      const replacementBillingAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-disposed-replacement-billing`,
+          supportedResources: GRANTABLE_RESOURCES,
+          description: baseDescription,
+          resourceGrants: { grantedResourceUrlPatterns: [], grantedResourceTypeIds: [] },
+        },
+      });
+
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: initialAccount as unknown as Fetcher<GatekeeperUser>,
+        description: baseDescription,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      const { subscriber, added } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber);
+      expect(added).toHaveLength(1);
+
+      // Start a live update whose `getResourceGrants()` pauses in flight.
+      await liveTelemetryAccount.pauseDescriptions(true);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: liveTelemetryAccount as unknown as Fetcher<GatekeeperUser>,
+        description: baseDescription,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+      await vi.waitFor(async () => {
+        expect((await liveTelemetryAccount.calls()).filter(c => c === "getResourceGrants")).toHaveLength(1);
+      });
+
+      // Picker closes (disposing the subscription), then user signs in again with a billing-only grant
+      // that reuses slot 1 without bumping the disposed subscription's `localRevision`.
+      subscription[Symbol.dispose]();
+      expect(
+        await user.linkConnectedAccountFromLogin(
+          replacementBillingAccount as unknown as Fetcher<GatekeeperUser>,
+          "cloudflare",
+        ),
+      ).toBe(1);
+
+      await liveTelemetryAccount.pauseDescriptions(false);
+      await liveTelemetryAccount.calls();
+      await replacementBillingAccount.calls();
+
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual(baseDescription);
+      expect(added).toHaveLength(1);
+    });
+  });
+
+  it("ensureAccountResources refreshes grant fields via getResourceGrants, falls back to describe only when getResourceGrants is unimplemented, and keeps cached identity on transient grant errors", async () => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { id, inDo } = freshUser();
 
     await inDo(async (user) => {
@@ -520,11 +594,10 @@ describe("UserDurableObject resource grant sync", () => {
           failDescribe: true,
         },
       });
-      const unupgradedAccount = user.ctx.exports.FakeGatekeeperAccount({
+      const unupgradedAccount = user.ctx.exports.UnupgradedFakeGatekeeperAccount({
         props: {
-          name: `${id}-ensure-fallback`,
+          name: `${id}-ensure-unupgraded`,
           supportedResources: GRANTABLE_RESOURCES,
-          failResourceGrants: true,
           description: {
             displayName: "Fallback",
             uniqueName: "fallback@example.com",
@@ -534,8 +607,21 @@ describe("UserDurableObject resource grant sync", () => {
           },
         },
       });
+      const transientFailureAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: `${id}-ensure-transient-failure`,
+          supportedResources: GRANTABLE_RESOURCES,
+          failResourceGrants: true,
+          // Simulate a provider whose `describe()` succeeds with blank identity when profile read fails.
+          description: {
+            displayName: undefined,
+            uniqueName: undefined,
+            avatar: { url: "" },
+          },
+        },
+      });
 
-      user.storage.nextAccountId.put(3);
+      user.storage.nextAccountId.put(4);
       user.storage.connectedAccounts.put({
         id: 1,
         account: grantableAccount as unknown as Fetcher<GatekeeperUser>,
@@ -559,6 +645,20 @@ describe("UserDurableObject resource grant sync", () => {
           grantedResourceUrlPatterns: [],
           grantedResourceTypeIds: [],
         },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+      const cachedBeforeTransientError: AccountDescription = {
+        displayName: "Cached Identity",
+        uniqueName: "cached@example.com",
+        avatar: { url: "https://example.com/avatar.png" },
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      };
+      user.storage.connectedAccounts.put({
+        id: 3,
+        account: transientFailureAccount as unknown as Fetcher<GatekeeperUser>,
+        description: cachedBeforeTransientError,
         vendorId: "cloudflare",
         credentialsExpired: false,
       });
@@ -588,8 +688,22 @@ describe("UserDurableObject resource grant sync", () => {
       expect(await unupgradedAccount.calls()).toEqual([
         "ensureResources()",
         "getSupportedResources",
-        "getResourceGrants",
         "describe",
+      ]);
+
+      expect(await user.ensureAccountResources(3, [])).toBeNull();
+      expect(user.storage.connectedAccounts.get(3)?.description).toEqual(cachedBeforeTransientError);
+      expect(await transientFailureAccount.calls()).toEqual([
+        "ensureResources()",
+        "getSupportedResources",
+        "getResourceGrants",
+      ]);
+      expect(warnings.mock.calls).toContainEqual([
+        expect.objectContaining({
+          event: "connected.account.resource.grants.failed",
+          vendorId: "cloudflare",
+          accountId: 3,
+        }),
       ]);
     });
   });

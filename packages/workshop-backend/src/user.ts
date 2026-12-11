@@ -40,7 +40,8 @@ import {
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryActivity } from "./user-directory.js";
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
-import { UserSubscriptions } from "./user-subscriptions.js";
+import { SubscriptionLease, UserSubscriptions } from "./user-subscriptions.js";
+import { isMissingMethod } from "./do-retry.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -3029,8 +3030,17 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
                 }
               }
               return null;
-            } catch {
-              // Un-upgraded gatekeeper without getResourceGrants(): fall back to describe().
+            } catch (err) {
+              // Only fall back to `describe()` when an older gatekeeper Worker lacks
+              // `getResourceGrants()`. Other failures on an upgraded Worker keep the cached
+              // description rather than risking `describe()` overwriting cached identity fields.
+              if (!isMissingMethod(err, "getResourceGrants")) {
+                logger.warn("failed to get resource grants for connected account", {
+                  event: "connected.account.resource.grants.failed",
+                  accountId, vendorId: record.vendorId, error: err,
+                });
+                return null;
+              }
               if (changed) return null;
             }
           }
@@ -3062,9 +3072,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     subscriber = subscriber.dup();  // keep stub after return
 
+    let closed = false;
     let seenIds = new Set<number>();
     const forget = (id: number) => {
-      if (seenIds.delete(id)) subscriber.remove(id);
+      if (!closed && seenIds.delete(id)) subscriber.remove(id);
     };
     let vendorDescriptions = new Map<string, Promise<VendorDescription>>();
 
@@ -3077,8 +3088,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let localRevision = new Map<number, number>();
     let selfUpdatingId: number | undefined;
     async function notifyAdd(record: ConnectedAccountRecord) {
+      if (closed) return;
       const revision = localRevision.get(record.id) ?? 0;
-      // Ambient (auto-provisioned) accounts only appear in the Connectors list when their vendor is
       // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
       // nothing to manage, and "disabled" ones are dormant, so both are hidden.
       // Forced accounts are included when observer verification explicitly requests them.
@@ -3100,7 +3111,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           record.account, record.vendorId, filter))) {
         return;
       }
-
+      if (closed) return;
       let vendor = vendors.get(record.vendorId);
       if (!vendor) {
         logger.error("no such service for connected account", {
@@ -3128,6 +3139,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
         return;
       }
+      if (closed) return;
 
       let rawSupportedResources: SupportedResource[] = [];
       let supportedResources: SupportedResource[] = [];
@@ -3146,6 +3158,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           accountId: record.id, vendorId: record.vendorId, error: err,
         });
       }
+      if (closed) return;
 
       // Sync grantable-resource state from the gatekeeper's local DO storage so scope requirement
       // changes (especially narrowing) take effect without waiting for a reconnect or making any
@@ -3163,9 +3176,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           });
         }
       }
+      if (closed) return;
 
       // Re-read the record from synchronous DO storage after the async vendor/resource lookups
-      // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
       let current = connectedAccounts.get(record.id);
       let credentialsValid = current != null && areCredentialsValid(current);
       if (current == null || (filter?.expiredOnly && credentialsValid)) {
@@ -3210,6 +3223,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     }
 
     let unsubscribe = () => {
+      if (closed) return;
+      closed = true;
       connectedAccounts.unsubscribe(dbSubscriber);
       subscriber[Symbol.dispose]();
     };
@@ -3221,14 +3236,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let promises = [...this.#connectedAccountRecords()].map(record => notifyAdd(record));
     await Promise.all(promises);
 
-    subscriber.ready().catch(unsubscribe);
+    if (!closed) subscriber.ready().catch(unsubscribe);
 
-    return new RpcStub<{}>({
-      [Symbol.dispose]() {
-        unsubscribe();
-        subscriber[Symbol.dispose]();
-      }
-    });
+    return new RpcStub<{}>(new SubscriptionLease(unsubscribe));
   }
 
   async disconnectAccount(accountId: number): Promise<void> {
