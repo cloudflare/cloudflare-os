@@ -307,7 +307,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     const kind = command?.kind === 'skill' ? 'skill' : 'command'
     if (filesRefused || connectionsRefused) return `${filesRefused ? 'Files' : 'Connections'} can’t go with a ${kind}. Remove them, or the ${kind}.`
     if (command && stop) return `${command.title} can be used once the agent has finished.`
-    if (startsAs && stop) return `${startsAs.template ? 'Templates' : 'Formats'} can be used once the agent has finished.`
+    if (startsAs && stop) return `${startsAs.template ? 'Blueprints' : 'Formats'} can be used once the agent has finished.`
     const notUploaded = uploadProblem(attachments)
     if (notUploaded) return notUploaded
     return ready.length > 0 && stop ? 'Connections can be added once the agent has finished.' : undefined

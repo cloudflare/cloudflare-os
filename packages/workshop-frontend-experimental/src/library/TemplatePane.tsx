@@ -44,7 +44,7 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const listed = templates.find(({ id }) => id === templateId)
   const shared = useSharedTemplate(templateId, state.status === 'ready' && !listed)
   const template = listed ?? (shared.status === 'ready' ? shared.info : undefined)
-  useDocumentTitle(template?.metadata.title ?? 'Template')
+  useDocumentTitle(template?.metadata.title ?? 'Blueprint')
 
   // One the user made can be released to and deleted from the workspace it was made in, while
   // that is there; one whose workspace is gone, or that they uploaded, only deleted, from their account.

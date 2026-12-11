@@ -52,7 +52,7 @@ describe('TemplateFeaturing', () => {
     const featuring = new TemplateFeaturing(admin, 'tpl', () => told++)
     await featuring.read()
     await featuring.set(false)
-    expect(featuring.getSnapshot()).toEqual({ featured: true, busy: false, problem: 'Couldn’t stop featuring the template: Blueprint not featureable.' })
+    expect(featuring.getSnapshot()).toEqual({ featured: true, busy: false, problem: 'Couldn’t stop featuring the blueprint: Blueprint not featureable.' })
     expect(told).toBe(0)
   })
 

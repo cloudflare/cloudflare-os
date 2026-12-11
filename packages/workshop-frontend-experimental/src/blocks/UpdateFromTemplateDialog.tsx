@@ -67,16 +67,16 @@ export type UpdateFromTemplateDialogProps = {
 const NO_AGENT = ''
 
 // The merge is kept as the smallest difference, which is slow to find between files that share little.
-const WORKING = 'Working out the update. This can take a few minutes for a template that has little in common with the gadget.'
+const WORKING = 'Working out the update. This can take a few minutes for a blueprint that has little in common with the gadget.'
 
 const STATUS = { available: 'Update available', upToDate: 'Up to date' }
 
 // What is said under the field while what is typed names no template.
 const LOOKUP: Partial<Record<OtherTemplateLookup['status'], string>> = {
-  invalid: 'That isn’t a template’s link or ID.',
-  loading: 'Looking up that template…',
-  notFound: 'No template was found with that ID.',
-  failed: 'That template couldn’t be looked up.',
+  invalid: 'That isn’t a blueprint’s link or ID.',
+  loading: 'Looking up that blueprint…',
+  notFound: 'No blueprint was found with that ID.',
+  failed: 'That blueprint couldn’t be looked up.',
 }
 
 type Ended = Exclude<UpdateFromTemplateOutcome, { outcome: 'proposed' | 'blocked' }>
@@ -116,15 +116,15 @@ const UpdateContent = ({ gadget, template: followed, other, models, reviewer, on
     }
   }
 
-  const name = template ? `“${template.title}”` : other ? 'that template' : 'its template'
+  const name = template ? `“${template.title}”` : other ? 'that blueprint' : 'its blueprint'
   if (ended?.outcome.outcome === 'unrelated') {
     return (
       <>
-        <Header title="Unrelated template" description={`This gadget shares no history with ${name}.`} pending={pending} />
+        <Header title="Unrelated blueprint" description={`This gadget shares no history with ${name}.`} pending={pending} />
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-6">
           <Banner
             title="Your own changes may be undone"
-            description="With no version in common, the update has to be merged against a guess at what this gadget was built from. A change of yours that the guess happens to include looks like something the template removed, and is undone without a conflict being reported."
+            description="With no version in common, the update has to be merged against a guess at what this gadget was built from. A change of yours that the guess happens to include looks like something the blueprint removed, and is undone without a conflict being reported."
           />
           <p className="text-sm text-pretty text-kumo-subtle">The update opens in a new chat, where you can check the result before accepting it. Nothing changes until you do.</p>
         </div>
@@ -144,9 +144,9 @@ const UpdateContent = ({ gadget, template: followed, other, models, reviewer, on
   return (
     <>
       <Header
-        title={other ? (other.switches ? 'Switch template' : 'Update from a template') : 'Update from template'}
+        title={other ? (other.switches ? 'Switch blueprint' : 'Update from a blueprint') : 'Update from blueprint'}
         description={other
-          ? `Merge the latest version of ${other.switches ? 'another' : 'a'} template into ${gadget || 'this gadget'}. The update opens in a new chat, where you can try it before accepting it.`
+          ? `Merge the latest version of ${other.switches ? 'another' : 'a'} blueprint into ${gadget || 'this gadget'}. The update opens in a new chat, where you can try it before accepting it.`
           : `Merge the latest version of ${name} into ${gadget || 'this gadget'}. The update opens in a new chat, where you can try it before accepting it.`}
         pending={pending}
       />
@@ -154,8 +154,8 @@ const UpdateContent = ({ gadget, template: followed, other, models, reviewer, on
         {other && (
           <div className="flex shrink-0 flex-col gap-2">
             <TextField
-              label="Template link or ID"
-              placeholder="Paste a template’s link or ID"
+              label="Blueprint link or ID"
+              placeholder="Paste a blueprint’s link or ID"
               value={other.reference}
               // What the last ask ended in was said of what was typed then.
               onValueChange={(next) => {
@@ -172,8 +172,8 @@ const UpdateContent = ({ gadget, template: followed, other, models, reviewer, on
             <p role="status" className="px-1 text-sm text-pretty text-kumo-subtle empty:hidden">{LOOKUP[other.lookup.status]}</p>
             <p className="px-1 text-sm text-pretty text-kumo-subtle">
               {other.switches
-                ? 'It must share history with this gadget, such as a remix of the template it was made from. If the two share none, you’re warned before anything is merged. Once you accept the update, the gadget follows the new template.'
-                : 'It must share history with this gadget, such as the template it was made from or a remix of it. If the two share none, you’re warned before anything is merged. Once you accept the update, the gadget follows that template.'}
+                ? 'It must share history with this gadget, such as a remix of the blueprint it was made from. If the two share none, you’re warned before anything is merged. Once you accept the update, the gadget follows the new blueprint.'
+                : 'It must share history with this gadget, such as the blueprint it was made from or a remix of it. If the two share none, you’re warned before anything is merged. Once you accept the update, the gadget follows that blueprint.'}
             </p>
           </div>
         )}
@@ -185,11 +185,11 @@ const UpdateContent = ({ gadget, template: followed, other, models, reviewer, on
                 <Layout01Icon className="size-5" />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
-                {template === undefined ? <span role="status" className="appears-late py-2.5 text-sm text-kumo-subtle">Reading the template…</span>
+                {template === undefined ? <span role="status" className="appears-late py-2.5 text-sm text-kumo-subtle">Reading the blueprint…</span>
                   : template === null ? (
                       <>
-                        <span className="font-medium text-kumo-default">Its template is gone</span>
-                        <span className="text-sm text-pretty text-kumo-subtle">The template this gadget follows is no longer available, so there is nothing to update it from.</span>
+                        <span className="font-medium text-kumo-default">Its blueprint is gone</span>
+                        <span className="text-sm text-pretty text-kumo-subtle">The blueprint this gadget follows is no longer available, so there is nothing to update it from.</span>
                       </>
                     ) : (
                       <>

@@ -44,8 +44,8 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
     <>
       <SettingsGroup
         title={title}
-        description={`${template.title || 'Untitled template'} · Version ${template.version}`}
-        action={onOpen && <Button onClick={onOpen}>View template</Button>}
+        description={`${template.title || 'Untitled blueprint'} · Version ${template.version}`}
+        action={onOpen && <Button onClick={onOpen}>View blueprint</Button>}
       >
         {template.unfinished && onRetry && (
           <SettingRow
@@ -63,19 +63,19 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
         <SettingRow
           title={changes ? releaseWords(changes).action : 'Updates'}
           description={!changes
-            ? 'The template has the latest of it.'
+            ? 'The blueprint has the latest of it.'
             : changes.code
-              ? 'It has changes since the template’s last version. They go out as its next version, which anyone who made something from it can update to.'
-              : 'What it is connected to has changed since the template’s last version: a connection renamed, swapped or given a new note. Updating sends only that; its code and version stay as they are.'}
+              ? 'It has changes since the blueprint’s last version. They go out as its next version, which anyone who made something from it can update to.'
+              : 'What it is connected to has changed since the blueprint’s last version: a connection renamed, swapped or given a new note. Updating sends only that; its code and version stay as they are.'}
         >
           {changes
             ? <Button variant="primary" disabled={busy} onClick={onRelease}>{releaseWords(changes).action}</Button>
             : <span className="inline-flex h-(--control-size) items-center px-(--control-pad) text-(length:--control-text) font-medium text-kumo-subtle">Up to date</span>}
         </SettingRow>
-        <SettingRow title="Delete template" description="It’s removed for everyone, including anyone with its link. What people already made from it stays as it is.">
+        <SettingRow title="Delete blueprint" description="It’s removed for everyone, including anyone with its link. What people already made from it stays as it is.">
           <ConfirmMenu
             label="Delete"
-            title="Delete template?"
+            title="Delete blueprint?"
             description="It’s removed for everyone, including anyone with its link. What people already made from it stays as it is. This can’t be undone."
             confirmLabel="Delete"
             disabled={busy}

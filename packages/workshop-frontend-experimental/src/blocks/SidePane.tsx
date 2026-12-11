@@ -133,9 +133,9 @@ const TUCK = HEADER_HEIGHT
 // The surface's top corners, the card's own (`rounded-3xl`).
 // What the template's item says, by where the app stands as one.
 const TEMPLATE_ITEMS = {
-  none: { label: 'Create template', description: 'Let others copy your app' },
-  changes: { label: 'Release update', description: 'Release your latest changes to the template' },
-  current: { label: 'Copy template link', description: 'Let others copy your app' },
+  none: { label: 'Create blueprint', description: 'Let others copy your app' },
+  changes: { label: 'Release update', description: 'Release your latest changes to the blueprint' },
+  current: { label: 'Copy blueprint link', description: 'Let others copy your app' },
 } as const
 
 const ShareItems = ({ onInvite, template }: Pick<SidePaneProps, 'onInvite' | 'template'>) => {
@@ -374,7 +374,7 @@ export const SidePane = (props: SidePaneProps) => {
               <HeaderBubble key="share" origin="end">
                 <DropdownMenu
                   icon={template?.copy === 'copied' ? Tick02Icon : template?.copy === 'failed' ? Cancel01Icon : Share08Icon}
-                  aria-label={template?.copy === 'copied' ? 'Template link copied' : template?.copy === 'failed' ? 'Couldn’t copy the template link' : 'Share'}
+                  aria-label={template?.copy === 'copied' ? 'Blueprint link copied' : template?.copy === 'failed' ? 'Couldn’t copy the blueprint link' : 'Share'}
                   align="end"
                   inPlace
                 >

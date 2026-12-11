@@ -218,7 +218,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           { title: 'Workspace ID', value: workspaceId },
           ...(chatId === undefined ? [] : [{ title: 'Chat ID', value: String(chatId) }]),
           ...(gadget?.commitId === undefined ? [] : [{ title: 'Commit', value: gadget.commitId }]),
-          ...(blueprintId === undefined ? [] : [{ title: 'Template ID', value: blueprintId }]),
+          ...(blueprintId === undefined ? [] : [{ title: 'Blueprint ID', value: blueprintId }]),
         ] : undefined}
       />
       {exports.dialogs}

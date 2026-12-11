@@ -70,7 +70,7 @@ const useNamedTemplate = () => {
   const [reference] = useState(() => new TemplateReference<UpdateTemplate>(async (id) => {
     if (!latest.current) throw new Error('There is no connection to look it up over.')
     const found = await latest.current.getBlueprint(id)
-    return found && { title: found.metadata.title || 'Untitled template', description: found.metadata.description || undefined, version: found.metadata.version }
+    return found && { title: found.metadata.title || 'Untitled blueprint', description: found.metadata.description || undefined, version: found.metadata.version }
   }))
   return { reference, ...useSyncExternalStore(reference.subscribe, reference.getSnapshot) }
 }

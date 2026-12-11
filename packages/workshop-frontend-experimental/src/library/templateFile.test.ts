@@ -8,6 +8,6 @@ describe('templateFileName', () => {
   })
 
   it('has a name for one whose title leaves nothing', () => {
-    expect(templateFileName(' ¿? ', 2)).toBe('template-v2.gadget')
+    expect(templateFileName(' ¿? ', 2)).toBe('blueprint-v2.gadget')
   })
 })

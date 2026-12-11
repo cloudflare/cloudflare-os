@@ -79,7 +79,7 @@ export const TemplateConnectionFields = ({ state, notes, onNoteChange, onRetry, 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-1.5">
       <h3 id={headingId} className="text-sm font-medium text-kumo-default">Connections</h3>
-      <p className="text-sm text-pretty text-kumo-subtle">Whoever uses the template sets each of these up with their own. Name each one and say what to connect.</p>
+      <p className="text-sm text-pretty text-kumo-subtle">Whoever uses the blueprint sets each of these up with their own. Name each one and say what to connect.</p>
       {state.status === 'loading' && <p role="status" className="appears-late py-2 text-sm text-kumo-subtle">Reading its connections…</p>}
       {state.status === 'failed' && (
         <p className="flex flex-wrap items-center gap-x-3 text-sm text-kumo-subtle">

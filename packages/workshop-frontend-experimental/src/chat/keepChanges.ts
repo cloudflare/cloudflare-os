@@ -33,7 +33,7 @@ export const keepChangeLines = (
       const reached = titled ?? resource?.title
       return `Connects ${name(gadgetId)} to ${reached ? quoted(reached) : 'a connection'}`
     }),
-    ...changes.updates.map(({ gadgetId }) => `Updates ${name(gadgetId)} to its template’s latest version`),
+    ...changes.updates.map(({ gadgetId }) => `Updates ${name(gadgetId)} to its blueprint’s latest version`),
   ]
   // Keeping applies the actions waiting in the chat, which each card above also asks about.
   if (actions > 0) lines.push(`Carries out ${plural(actions, 'action', 'actions')} waiting on your OK`)

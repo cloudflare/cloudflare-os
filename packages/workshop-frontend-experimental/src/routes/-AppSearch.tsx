@@ -117,7 +117,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   const settingsPage: SearchEntry = { key: 'settings', group: 'Go to', title: 'Settings', keywords: ['profile', 'models', 'preferences'], icon: <Settings01Icon />, onSelect: () => void navigate({ to: '/settings' }) }
   // Found by typing.
   const morePages: SearchEntry[] = [
-    { key: 'templates', group: 'Go to', title: 'Templates', keywords: ['store', 'discover', 'blueprints'], icon: <Store02Icon />, onSelect: () => void navigate({ to: '/library/templates' }) },
+    { key: 'templates', group: 'Go to', title: 'Blueprints', keywords: ['store', 'discover', 'templates'], icon: <Store02Icon />, onSelect: () => void navigate({ to: '/library/templates' }) },
     { key: 'connections', group: 'Go to', title: 'Connections', keywords: ['accounts', 'services'], icon: <PuzzleIcon />, onSelect: () => void navigate({ to: '/connections' }) },
   ]
   // Most recently active first, as the provider keeps them: those the user is in, as the sidebar lists them.
@@ -164,7 +164,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
         context: here,
       })}
       reading={open && (library.status === 'loading' || templates.state.status === 'loading')}
-      placeholder="Search workspaces, library, templates, pages and settings"
+      placeholder="Search workspaces, library, blueprints, pages and settings"
     />
   )
 }

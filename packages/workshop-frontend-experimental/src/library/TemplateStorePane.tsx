@@ -55,7 +55,7 @@ export const TemplateStorePane = ({ tab = DISCOVER_TAB, onTabChange, onOpenTempl
       here.current = false
     }
   }, [])
-  useDocumentTitle('Templates')
+  useDocumentTitle('Blueprints')
 
   const uploadTemplate = (file: File) => {
     if (upload.uploading) return

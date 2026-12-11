@@ -842,7 +842,7 @@ then for whoever builds in its workspace (`library/libraryEdits.ts`'s
 `mayChange`, plain and tested: the workspace list's role where it is listed, else the role the
 library kept, which a shared one must say) Rename, typed where the title is (`EditableTitle`'s
 `autoFocus`), Invite user… (`ShareWorkspaceDialog` for the gadget, as the pane's), App settings,
-Create template…, and Delete…, asked first (`DeleteGadgetDialog`). Docs and sheets are gadgets too, and have the same.
+Create blueprint…, and Delete…, asked first (`DeleteGadgetDialog`). Docs and sheets are gadgets too, and have the same.
 A rename and a deletion go through the gadget (`gadgets/gadgetChanges.ts`: `getGadget()` pipelined
 on `openWorkspace()`, both let go of after) and show at once, over the library as it was read
 (`libraryEdits`): a renamed one under its new title while it still reads as the old, put back if it
@@ -850,18 +850,19 @@ was refused, and a deleted one gone, with its star. The gadget pane renames and 
 settings page (see A gadget's settings), only for whoever may. The scripted chats' fake workspace
 renames and deletes its gadget, for trying the pane without a backend.
 
-The header ends in Explore templates (Explore, on a narrow screen) and New, whose menu ends in the templates too. The templates
-(`/library/templates`, `TemplateStoreView`) are what the backend calls blueprints, the way a store
-lists apps, with Create template at the header's end (`CreateTemplateMenu`: whatever the user may
-change, `templatable`, under a field to find one by; choosing one goes on as Create template…
+The header ends in Explore blueprints (Explore, on a narrow screen) and New, whose menu ends in the templates too. The templates
+(`/library/templates`, `TemplateStoreView`) are what the backend calls blueprints, and the UI says
+blueprint wherever it names one while the code keeps saying template, the way a store
+lists apps, with Create blueprint at the header's end (`CreateTemplateMenu`: whatever the user may
+change, `templatable`, under a field to find one by; choosing one goes on as Create blueprint…
 does), and before it Upload, which takes a `.gadget` file in as a template of the user's own
 (`importBlueprint()`, `TemplateStore.upload()`) and goes to its page by the id it was given,
 whether or not the list has it yet, unless the Templates page was left meanwhile, which whoever
 went on to something else is not taken from; on a narrow screen it is its
-icon alone and Create template says Create. A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
+icon alone and Create blueprint says Create. A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
 was, and making one is publishing it: `GadgetClient.createBlueprint()` stores and propagates it in
 one step, so there is no draft, and "publish" is not said anywhere. A gadget has one from its
-Share menu (Create template, under Invite user), its settings, and its row's More menu, Create
+Share menu (Create blueprint, under Invite user), its settings, and its row's More menu, Create
 template… (`CreateTemplate` over `CreateTemplateDialog`): a title and what it is for. There is one
 template to an app: a gadget that has made one opens the dialog at it instead (account feed for
 the owner, `Overseer.listBlueprints()` on demand for other builders), with Release update, which
@@ -908,7 +909,7 @@ logos (`TemplateByline`, `ServiceStack`).
 
 A template's own page (`/library/templates/<id>`, `TemplatePageView`), its header a back arrow to the
 templates (the one the templates' page has back to the Library, staying put) and its title, is laid out as a store's
-page for an app: what it makes on a tile beside its title, Use template and its star, what there
+page for an app: what it makes on a tile beside its title, Use blueprint and its star, what there
 is to know at a glance (`FactStrip`), a picture of what it makes (`TemplatePreview`, sketched by
 kind from Kumo's tokens until its creator gives a screenshot), what it is for, the services it
 needs connected in place of an app's privacy (`ConnectionNeeds`), the facts at length, and others
@@ -943,7 +944,7 @@ connection in its service's form, `ConnectResource`; a model, starting as its cr
 Making one in a workspace the user has is for the backend to offer. Keep `/blueprint/<id>` public
 for share links: it is a route of its own outside `_app` (`routes/blueprint.$templateId.tsx`), which
 shows whoever is signed out the template's page, read through the public `getBlueprint()`, and
-sends Use template, its star and the way back to the template's page in the app, which signs them
+sends Use blueprint, its star and the way back to the template's page in the app, which signs them
 in first; whoever is signed in (a kept token, or Cloudflare Access) goes there straight away. Do
 not call starring one "Add to library", which lists outputs.
 
@@ -1738,20 +1739,20 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
 - Settings, which is the first (`DEFAULT_GADGET_SETTINGS_TAB`, which an address leaves out):
   updating it from its template, creating a template from it, exporting it, and deleting
   it, as rows on one card with no titles of their own (no row says which workspace or template it is
-  from). The template row is Create template until the gadget has made one. Then it is gone, and
+  from). The template row is Create blueprint until the gadget has made one. Then it is gone, and
   a group of its own after the card, Template (`MadeTemplateSettings`, one for each of the gadget's
   own, by `gadgetId`; older ones may be several). `useMadeTemplates` uses
   `subscribeToOwnBlueprints()` for the owner, so Release update shows once its gadget keeps changes
   in any chat. Other builders read `Overseer.listBlueprints()` on demand. Across from its title is
-  View template, which goes to its page; its rows are Edit details (`EditTemplateDialog`: its title
+  View blueprint, which goes to its page; its rows are Edit details (`EditTemplateDialog`: its title
   and what it is for, its picture, changed or taken away, and what it says of the gadget's
-  connections, as Create template asks; `updateBlueprint`, with `updateBindings` where a note was
+  connections, as Create blueprint asks; `updateBlueprint`, with `updateBindings` where a note was
   changed, so that it reaches the template with the rest),
   Release update where its gadget has code to release (`unpublishedChanges.code`, sent with
   `updateCode`, which takes the bindings too), Update connections where only its bindings changed
   (`unpublishedChanges.bindings`: a binding renamed, rebound or given a new note, sent with
-  `updateBindings`, no new version; `releaseWords` names both), else Updates with Up to date, and Delete template,
-  which asks "Delete template?" without the name, as the name would read as the gadget. One whose
+  `updateBindings`, no new version; `releaseWords` names both), else Updates with Up to date, and Delete blueprint,
+  which asks "Delete blueprint?" without the name, as the name would read as the gadget. One whose
   last change stopped part-way has a row before them that says so, with Publish again, or Finish
   deleting where deleting it is what stopped (see The Library page).
   `useTemplateOwner` does them, one at a time. Export is the More menu's
@@ -1800,7 +1801,7 @@ to date, the two cannot be merged, or it could not be asked, with Try again. A g
 no history with its template is warned of first, in the dialog's place, and merged over a guess
 only on Update anyway. Only a gadget with code of its own takes one: one still waiting in a chat
 has none. It is updated from another template too, as the old app's Switch blueprints was (Switch
-template; Update from a template for one that follows none, or whose template is gone;
+template; Update from a blueprint for one that follows none, or whose template is gone;
 `UpdateFromTemplate`'s `other`): the template's link or ID is typed in the dialog
 (`parseTemplateReference`: an ID, or a link to `/library/templates/<id>` or `/blueprint/<id>`),
 looked up in the published record as it is typed (`TemplateReference`, plain and tested, which
@@ -1917,7 +1918,7 @@ Members tab, its header and the Workspaces page's rows, filters and search leave
 workspace still counts them among those it is taken from. A
 gadget's Share (a menu in its pane's header, where Copy link is otherwise) has Invite user, which
 shares that gadget: its people are those who use it, under one line for everyone who can edit the
-workspace, and a template item that says where the app stands: Create template, which lets others
+workspace, and a template item that says where the app stands: Create blueprint, which lets others
 copy the app instead, Release update while the workspace's template has changes, and Copy
 template link, to its page, once it is up to date (each says so under its name); the workspace itself is invited to from its own page. Its page's header has who has access,
 which goes to the members, and Invite, for whoever may
@@ -2114,7 +2115,7 @@ to copy, and its size. Beside the page that is one menu, last of all, of the siz
 icon of how it lays the window out, which the menu’s button shows of the one it has, before a caret, ticked in the
 menu: Side by side, Expanded (all of the page's room) and Full screen, and under a line Hide, which
 puts it away. As the page it has the one other size, so a Full screen button. Going to its own page goes somewhere, so it is in more. Where the header is crammed (narrower than `CRAMPED_BELOW`,
-measured, as the menu is drawn outside it) Share is in more instead, first in it as a submenu of Invite user and Create template, and the name is
+measured, as the menu is drawn outside it) Share is in more instead, first in it as a submenu of Invite user and Create blueprint, and the name is
 left the room. The bar at the top of the surface, in the middle, pushes the
 header up out of the way and pulls it back down (`Grabber`); clicking it does the same. People
 pull down on it whatever it does, so with the header all the way out a tug down stretches the

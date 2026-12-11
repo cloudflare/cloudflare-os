@@ -62,7 +62,7 @@ export const LibraryMoreItems = ({ href, onOpen, onRename, sidebar, onInvite, on
     {onRename && <DropdownMenu.Item icon={PenIcon} onSelect={onRename}>Rename</DropdownMenu.Item>}
     {onInvite && <DropdownMenu.Item icon={UserAdd01Icon} onSelect={onInvite}>Invite user…</DropdownMenu.Item>}
     {onOpenSettings && <DropdownMenu.Item icon={Settings02Icon} onSelect={onOpenSettings}>App settings</DropdownMenu.Item>}
-    {onCreateTemplate && <DropdownMenu.Item icon={LayersPlusIcon} onSelect={onCreateTemplate}>Create template…</DropdownMenu.Item>}
+    {onCreateTemplate && <DropdownMenu.Item icon={LayersPlusIcon} onSelect={onCreateTemplate}>Create blueprint…</DropdownMenu.Item>}
     {onDelete && <DropdownMenu.Separator />}
     {onDelete && <DropdownMenu.Item icon={Delete02Icon} danger onSelect={onDelete}>Delete…</DropdownMenu.Item>}
   </>

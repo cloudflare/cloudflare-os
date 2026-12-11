@@ -67,7 +67,7 @@ export const useBlueprintInfo = (blueprintId: string | undefined, release: strin
             return
           }
           const { title, description, version, commitId } = blueprint.metadata
-          setFound({ id: blueprintId, info: { title: title || 'Untitled template', description: description || undefined, version, commitId } })
+          setFound({ id: blueprintId, info: { title: title || 'Untitled blueprint', description: description || undefined, version, commitId } })
         },
         // The gadget settings still work without this extra information.
         () => {

@@ -29,7 +29,7 @@ export const pillAbout = (pill: NewDraftPill): ChipAbout => {
   if (pill.itemType === 'format') {
     const { noun, icon, template, description } = pill.data
     // That it is a format is no more than its pill says: only with what it is for.
-    return { icon: <FormatIcon name={icon} />, title: noun, description, facts: description ? [template ? 'Template' : 'Format'] : [] }
+    return { icon: <FormatIcon name={icon} />, title: noun, description, facts: description ? [template ? 'Blueprint' : 'Format'] : [] }
   }
   // By its site, the whole of it in its card.
   if (pill.itemType === 'link') return { icon: <Link04Icon aria-hidden="true" />, title: linkSite(pill.data.url), description: pill.data.url, href: pill.data.url }
