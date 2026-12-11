@@ -2268,8 +2268,10 @@ export class GoogleChatGatekeeperImpl
    */
   #withdraw(actionId: number, action: ChatAction, unconfirmed: boolean): void {
     const rejection = this.#rejections.get(actionId);
-    // One still waiting for the approval queue's answer was shown to no session, so nothing was built on it.
-    if (rejection && !unconfirmed) {
+    // One still waiting for the approval queue's answer was shown to no session, so nothing was built
+    // on it, and neither is one that already failed, which no session has seen since. The rejection
+    // leaves a failed record as it is until the hook has run.
+    if (rejection && !unconfirmed && this.#journal.get(actionId)?.state !== "failed") {
       rejection.restart = this.#store.hasLaterInSpace(actionId, chatActionSpaceName(this.#store.resolved(action)));
     }
     this.#store.failEditsReadFrom(actionId);

@@ -1112,13 +1112,18 @@ describe("Google Chat gatekeeper behaviors", () => {
   });
 
   it("counts a failed action the Workshop still holds toward the 50 a connection holds", async () => {
-    const chat = chatHarness(chatBackend());
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
     using space = await chat.session();
     using message = (await space.post("Working")).message;
     await chat.applyAction(1);
     await message.edit("Ready");
-    await message.edit("Done");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
     await chat.rejectAction(2);
+    // Approved before a session settles it, so its apply records the failure, which the journal
+    // leaves out of its own count.
     await expect(chat.applyAction(3)).rejects.toThrow(/was denied/);
     for (let n = 1; n <= 49; n++) {
       using _queued = (await space.post(`Note ${n}`)).message;
@@ -2992,6 +2997,23 @@ describe("Submitting Google Chat actions", () => {
     expect((await message.getMetadata()).text).toBe("Done");
     await chat.applyAction(3);
     expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Done"}]);
+  });
+
+  it("asks no restart for dismissing an edit that had already failed", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(2);
+    // Settled by the next session, it fails there, unseen.
+    expect(await history(chat)).toEqual(["Working"]);
+    await message.edit("Fresh");
+    expect(await chat.rejectAction(3)).toBeUndefined();
   });
 
   it("asks no restart for denying a send no session was shown", async () => {
