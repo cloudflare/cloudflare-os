@@ -11,6 +11,7 @@
 import type { PreflightResult } from "@gadgets/workshop-shared/gatekeeper";
 import type { AccessTokenProvider } from "./auth-retry";
 import { CloudIdentityApi, CloudIdentityApiError } from "./cloud-identity-api";
+import { UNCREATED_FILE_ID } from "./creation";
 import {
   DriveApi,
   DriveApiRequestError,
@@ -147,8 +148,9 @@ export async function checkDriveFilesPreflight(
   let emails = normalizeEmails(recipientEmails);
   if (emails.length === 0) return {};
 
+  let validFileIds = fileIds.filter(id => id && id !== UNCREATED_FILE_ID);
   let verdicts = new Map<string, PreflightResult>();
-  if (fileIds.length === 0) {
+  if (validFileIds.length === 0) {
     for (let email of emails) verdicts.set(email, { status: "unknown" });
     return Object.fromEntries(verdicts);
   }
@@ -157,8 +159,8 @@ export async function checkDriveFilesPreflight(
   for (let email of emails) verdicts.set(email, { status: "allowed" });
 
   // Fetch permissions in bounded concurrent batches instead of serially.
-  for (let i = 0; i < fileIds.length; i += FILE_CHECK_CONCURRENCY) {
-    let batch = fileIds.slice(i, i + FILE_CHECK_CONCURRENCY);
+  for (let i = 0; i < validFileIds.length; i += FILE_CHECK_CONCURRENCY) {
+    let batch = validFileIds.slice(i, i + FILE_CHECK_CONCURRENCY);
     let outcomes = await Promise.all(
       batch.map((fileId) => listDriveFilePermissions(drive, fileId)),
     );

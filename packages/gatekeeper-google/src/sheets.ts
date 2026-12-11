@@ -297,14 +297,11 @@ export class GoogleSheetsGatekeeperImpl
     recipientEmails: readonly string[],
   ): Promise<Record<string, PreflightResult>> {
     let id = this.#spreadsheetId;
-    if (!id || id === UNCREATED_FILE_ID) {
-      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
-    }
     return checkDriveFilesPreflight(
       opts => this.#tokens.get(opts),
-      [id],
+      id ? [id] : [],
       recipientEmails,
-      nativeFileUrl("sheets", id),
+      id ? nativeFileUrl("sheets", id) : undefined,
     );
   }
 }

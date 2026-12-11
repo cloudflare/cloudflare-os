@@ -264,14 +264,11 @@ export class GoogleSlidesGatekeeperImpl
     recipientEmails: readonly string[],
   ): Promise<Record<string, PreflightResult>> {
     let id = this.#presentationId;
-    if (!id || id === UNCREATED_FILE_ID) {
-      return Object.fromEntries(recipientEmails.map(e => [e, { status: "unknown" as const }]));
-    }
     return checkDriveFilesPreflight(
       opts => this.#tokens.get(opts),
-      [id],
+      id ? [id] : [],
       recipientEmails,
-      nativeFileUrl("slides", id),
+      id ? nativeFileUrl("slides", id) : undefined,
     );
   }
 }
