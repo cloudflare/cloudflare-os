@@ -1693,7 +1693,8 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
       : await this.ctx.api.getMessage(target.committed);
     requireMessageInScope(this.ctx, info);
     const pending = this.#pending();
-    let shownWrite = "queued" in target ? target.queued : undefined;
+    const underlying = "queued" in target ? target.queued : undefined;
+    let shownWrite = underlying;
     let shownText = info.formattedText;
     // An edit to the text the message already shows supplies nothing a later edit is read from.
     for (const { id, action } of pending) {
@@ -1702,6 +1703,8 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
         shownText = action.text;
       }
     }
+    // Queued edits that end on the text underneath supply nothing either: a later edit is read from it.
+    if (shownText === info.formattedText) shownWrite = underlying;
     return { info: overlayMessage(info, pending), ...(shownWrite !== undefined ? { shownWrite } : {}) };
   }
 
@@ -2469,8 +2472,11 @@ export class GoogleChatGatekeeperImpl
               "This message was edited in Google Chat after this change was queued, so applying it " +
               "would overwrite that edit. Reject this change and edit the message again.");
           }
-          text = await this.#spaceWrites.note(spaceOf(target.committed),
+          const written = await this.#spaceWrites.note(spaceOf(target.committed),
             () => store.attemptWrite(actionId, () => api.updateMessageText(target.committed, action.text)));
+          // Chat's form of this write only when it shows nobody else's edit since: an edit read from
+          // this one, and its undo, then expect what was written, and refuse anything else.
+          text = written.ownWrite ? written.formattedText : action.text;
         }
         store.noteApplied(actionId, action.text, text);
         store.rebaseLegacyEdits(target.committed, action.text, text);

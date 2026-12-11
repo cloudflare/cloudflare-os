@@ -3033,6 +3033,42 @@ describe("Submitting Google Chat actions", () => {
     expect(backend.state.edits).toEqual([]);
   });
 
+  it("takes no edit made between an edit's write and its read-back for Chat's form of it", async () => {
+    const backend = chatBackend();
+    backend.state.editsOmitFormattedText = true;
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    // Someone edits the message in Google Chat after the write and before the read of its stored form.
+    const held = chat.holdNextRequest((url, method) =>
+      method === "GET" && url.pathname === `/v1/${messageName("M1")}` && backend.state.edits.length > 0);
+    const applying = chat.applyAction(2);
+    const release = await held;
+    Object.assign(backend.state.messages[0], {formattedText: "Manual", text: "Manual",
+      lastUpdateTime: new Date(Date.now() + 1000).toISOString()});
+    release();
+    await applying;
+    await expect(chat.applyAction(3)).rejects.toThrow(/edited in Google Chat after this change was queued/);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["Ready"]);
+  });
+
+  it("reads an edit from the saved text when the queued edits before it end on that text", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Ready")).message;
+    await chat.applyAction(1);
+    await message.edit("Draft");
+    await message.edit("Ready");
+    await message.edit("Done");
+    await chat.rejectAction(2);
+    await chat.applyAction(4);
+    expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Done"}]);
+  });
+
   it("fails a send the Workshop denies while it is asked whether it holds it", async () => {
     const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
     using space = await chat.session();
