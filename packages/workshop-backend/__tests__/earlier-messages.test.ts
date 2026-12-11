@@ -580,4 +580,19 @@ describe("the earlier messages file", () => {
     let text = render([record(0, USER, `${"a".repeat(3_996)}<message>`)], 1);
     expect(text.replaceAll("\n", "").match(/<message/g)).toHaveLength(1);
   });
+
+  // Two patterns are matched against stored text: the escape, from every `<`, and the one that
+  // cuts pi's echo from a file tool's error, from every line end. Each read a run of blanks
+  // twice, so a run that led to no match took time quadratic in its length: minutes for a
+  // megabyte.
+  it("reads a long run of blanks once", () => {
+    let pasted = `a <${" ".repeat(200_000)}b`;
+    expect(render([record(0, USER, pasted)], 1).replaceAll("\n", "")).toContain(pasted);
+    let refused: AiToolCall = {
+      toolCallId: "a", toolName: "editFile", input: {},
+      error: `Refused.${"\n".repeat(400_000)}Try again.`,
+    };
+    expect(render([record(0, AGENT, "Editing.", [refused])], 1))
+        .toContain("Try again.\n</tool-error>");
+  });
 });
