@@ -432,4 +432,35 @@ describe("recording a shared open", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     expect(calls.map(([kind, , , role]) => [kind, role])).toEqual([["resync", undefined], ["role", null]]);
   });
+
+  // A User DO reset during admission leaves the stub admission went through broken (admission
+  // itself retried on a fresh one); the open is still recorded, and the listing caught up.
+  it("records the open when admission broke the collaborator's User DO stub", async () => {
+    let access: CollaboratorAccess = { role: "use", gadgetIds: [] };
+    let broken = new Set<unknown>();
+    let record = vi.fn(async (..._args: unknown[]) => {});
+    let resync = vi.fn();
+    let user = () => {
+      let stub = {
+        id: VIEWER_USER,
+        whoami: async () => ({ type: "user", id: OWNER, name: "Owner" }),
+        recordSharedWorkspaceOpen: async (...args: unknown[]) => {
+          if (broken.has(stub)) throw new Error("This script has been upgraded.");
+          await record(...args);
+        },
+      };
+      return stub;
+    };
+    using _client = await openFakeOverseer({}, { role: "use", access, userId: VIEWER_USER, impl: {
+      authorizeCollaborator: async (_profileId: string, clientUser: unknown) => {
+        broken.add(clientUser);
+        return access;
+      },
+      resyncListingTo: resync,
+      users: { idFromString: (id: string) => id, get: user },
+    } }) as unknown as Disposable;
+
+    await vi.waitFor(() => expect(resync).toHaveBeenCalledOnce());
+    expect(record).toHaveBeenCalledOnce();
+  });
 });

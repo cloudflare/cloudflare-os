@@ -2186,6 +2186,56 @@ describe("additive admission", () => {
         observation({ excludeObservers: [record.observerId] }), { from: "user" }))
         .rejects.toThrow(/not permitted to see/);
   }));
+
+  // A deploy that resets the User DO or the facet with a call in flight fails it with a retryable
+  // error ("This script has been upgraded."); both calls only read, so each is made once more.
+  // Carol has her account chosen already and no prompt to choose again, so only that retry can
+  // admit her.
+  const lostConnection = () =>
+      Object.assign(new Error("This script has been upgraded."), { retryable: true });
+  const chosen = { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } };
+
+  it("asks a fresh User DO stub again for a verifier a lost connection cut off", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    // Her stub is broken for good, as a reset leaves it; impl.users mints a working one.
+    let broken = {
+      ...world.clientUser("carol"), id: "carol",
+      getVerifier: async () => { throw lostConnection(); },
+    };
+
+    await impl.ensureObserver("carol", broken, "workspace");
+
+    // Registered with the verifier the fresh stub minted.
+    expect(calls).toEqual([{ method: "addObserver", gatekeeperId: CONN, observerIds: ["obs-c"] }]);
+  }));
+
+  it("asks again for an access check a lost connection cut off", () => withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    addRows(impl, WORKSPACE, CONN, ["a"]);
+    let calls: FacetCall[] = [];
+    let lost = true;
+    fakeFacets(impl, { calls, verify: (observers, ids) => {
+      if (lost) {
+        lost = false;
+        throw lostConnection();
+      }
+      return verifyEachObserver(observers, ids);
+    } });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
+
+    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN, CONN]);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+  }));
 });
 
 describe("unconfirmed access", () => {

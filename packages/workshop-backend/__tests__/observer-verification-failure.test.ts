@@ -365,4 +365,29 @@ describe("an open's recorded verification failures", () => {
         disposition: "repaired" },
     ]);
   });
+
+  it("retries a lost connection to the facet once, writing no failure for it", async () => {
+    let info = vi.spyOn(console, "info").mockImplementation(() => {});
+    let calls = 0;
+    let points: SharingMetricInput[];
+    let events: Record<string, unknown>[];
+    try {
+      points = await recordedOpen("observer-metrics-connection-lost",
+          impl => seedGatekeepers(impl), async id => {
+            if (id === 1 && calls++ === 0) {
+              throw Object.assign(new Error("Network connection lost."), { retryable: true });
+            }
+          });
+      events = info.mock.calls.map(([entry]) => entry as Record<string, unknown>);
+    } finally {
+      info.mockRestore();
+    }
+    expect(calls).toBe(2);
+    expect(points).toMatchObject([{ eventType: "open", outcome: "admitted", stage: "verify" }]);
+    expect(points).toHaveLength(1);
+    // Logged as the observer registration it recovered, not as a User DO reset.
+    expect(events.filter(entry => entry.event === "gatekeeper.observer.add.recovered"))
+        .toEqual([expect.objectContaining({ gatekeeperId: 1, observerId: "obs-1" })]);
+    expect(events.some(entry => entry.event === "user_do.reset.recovered")).toBe(false);
+  });
 });
