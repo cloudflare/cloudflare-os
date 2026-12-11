@@ -967,7 +967,7 @@ export class UserAccount extends DurableObject<Env> {
             if (this.#credentialsId() !== credentialsId) {
               throw new Error("Google account credentials changed during observer verification.");
             }
-            this.#rememberEventAnswers([subresource], answer, at, credentialsId, false);
+            this.#rememberEventAnswers([subresource], answer, at, false);
             return answer;
           });
         }
@@ -1159,20 +1159,19 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("Only Calendar event subresources can be recorded as shared.");
     }
     if (this.ctx.storage.kv.get<GoogleAccessToken>("accessToken")?.token !== token) return;
-    this.#rememberEventAnswers(subresources, true, Math.min(startedAt, Date.now()), this.#credentialsId(), true);
+    this.#rememberEventAnswers(subresources, true, Math.min(startedAt, Date.now()), true);
   }
 
   /**
-   * Remembers answers about events asked at `at` under `credentialsId`, unless credentials have
-   * since changed. One `fromListing`, which shows an event shared, replaces neither a denial nor one
-   * a lookup under way will give: either may be newer than what the listing showed, and no clock
-   * can tell, as a lookup may answer long after it asked and the listing's start is the
-   * gatekeeper's to say. A denial no longer reused is asked about again instead.
+   * Remembers answers about events asked at `at` under the credentials installed now. One
+   * `fromListing`, which shows an event shared, replaces neither a denial nor one a lookup under
+   * way will give: either may be newer than what the listing showed, and no clock can tell, as a
+   * lookup may answer long after it asked and the listing's start is the gatekeeper's to say. A
+   * denial no longer reused is asked about again instead.
    */
-  #rememberEventAnswers(
-    subresources: string[], shared: boolean, at: number, credentialsId: string | undefined, fromListing: boolean,
-  ): void {
-    if (credentialsId === undefined || credentialsId !== this.#credentialsId()) return;
+  #rememberEventAnswers(subresources: string[], shared: boolean, at: number, fromListing: boolean): void {
+    let credentialsId = this.#credentialsId();
+    if (credentialsId === undefined) return;
     if (this.#eventAnswers?.credentialsId !== credentialsId) {
       this.#eventAnswers = {credentialsId, answers: new Map()};
     }
@@ -2186,15 +2185,15 @@ function applyPendingCalendarActions(
   for (let {id, action} of pending) {
     if (action.type === "createEvent") {
       let event = pendingCalendarEventFromDraft(id, action, opts);
-      if (!calendarEventOverlaps(event, opts.timeMin, opts.timeMax)) continue;
-      added.push(event);
+      if (calendarEventOverlaps(event, opts.timeMin, opts.timeMax)) added.push(event);
     } else if (action.type === "updateEvent") {
       let existing = byId.get(action.eventId);
-      if (!existing) continue;
-      applyCalendarPatchToEvent(existing, action.patch, opts);
-      existing.pending = true;
-      if (!calendarEventOverlaps(existing, opts.timeMin, opts.timeMax)) {
-        byId.delete(action.eventId);
+      if (existing) {
+        applyCalendarPatchToEvent(existing, action.patch, opts);
+        existing.pending = true;
+        if (!calendarEventOverlaps(existing, opts.timeMin, opts.timeMax)) {
+          byId.delete(action.eventId);
+        }
       }
     } else {
       const _exhaustive: never = action;
@@ -2515,13 +2514,9 @@ export class GoogleCalendarGatekeeperImpl
     // No hooks for Google Calendar.
   }
 
-  // Observers: every read reports what it returned from Google as subresources, which the
-  // Workshop checks through verifyObserverAccess(): the bound calendar for its metadata and events,
-  // and the free/busy of each calendar an availability check read. Metadata reports `events`,
-  // needing a reader's role or better, since every events listing shows it to readers too.
-  // Events report what every reader is sure to see of them (see eventsReadSubresources), as Google
-  // returned them: what pending actions add or change is their callers' own input and reports nothing.
-  // Free/busy needs only Google answering for the calendar.
+  // Observers: every read reports what it returned from Google as subresources (see
+  // CALENDAR_SUBRESOURCE_NAMESPACE and eventsReadSubresources), which the Workshop checks through
+  // verifyObserverAccess().
   //
   // addObserver() covers what no read reports: describe() put the calendar's name and ID in the
   // connection's record, so every observer of a binding made since reads reported subresources
