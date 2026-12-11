@@ -426,6 +426,25 @@ describe("an unsaved resource", () => {
     });
   });
 
+  it("keeps a gadget's write a rule covered accepted once the rule is removed", async () => {
+    const GADGET: GatekeeperCaller = {from: "gadget", gadgetId: 9};
+    const SENDS = {tag: "send", label: "Sends"};
+    const {visit} = await workspace(creatable(legacyGatekeeper()).facet);
+    await visit(async impl => {
+      impl.joinSession({kind: "use", profileId: "bob"}, 9);
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: OTHER});
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: SENDS, enabledBy: OTHER});
+      await impl.submitAction(GK, "create", description(), AGENT_A);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(accepted(impl, 1)).toMatchObject({by: OTHER, autoApproved: true});
+      impl.storage.autoApproveTags.delete(`${GK}:edit`);
+      await impl.submitAction(GK, 2, {...description(true), actionKind: SENDS}, GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(accepted(impl, 2)).toMatchObject({by: OTHER, autoApproved: true});
+    });
+  });
+
   it("keeps an awaited action waiting in Auto until it is saved", async () => {
     const gatekeeper = creatable(legacyGatekeeper());
     const {visit, userId} = await workspace(gatekeeper.facet);
