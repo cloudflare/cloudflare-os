@@ -884,7 +884,15 @@ export class UserAccount extends DurableObject<Env> {
     // Parsed before anything is asked, so an ID this account can't check is refused outright.
     let parsed = new Map(subresources.map(subresource =>
         [subresource, parseAccountSubresource(subresource)] as const));
-    let getToken = async (opts?: AccessTokenRequest) => (await this.getAccessToken(opts)).token;
+    // Whoever is being admitted sees what this throws, so a failed refresh of this account's
+    // credentials reports Google's error code, never its prose.
+    let getToken = async (opts?: AccessTokenRequest) => {
+      try {
+        return (await this.getAccessToken(opts)).token;
+      } catch (error) {
+        throw sanitizeTokenRefreshError(error);
+      }
+    };
     let freeBusy = new Map<string, string>();
     let calendars = new Map<string, {kind: "calendar" | "events" | "owner"; calendarId: string}>();
     let events = new Map<string, {calendarId: string; eventId: string}>();
@@ -1041,14 +1049,7 @@ export class UserAccount extends DurableObject<Env> {
         if (!hasTasksScope) {
           return missing.map(() => false);
         }
-        let getTasksObserverToken = async (opts?: AccessTokenRequest): Promise<string> => {
-          try {
-            return await getToken(opts);
-          } catch (error) {
-            throw sanitizeTokenRefreshError(error);
-          }
-        };
-        let token = await getTasksObserverToken();
+        let token = await getToken();
         let probe = async () => {
           let { sub } = await getGoogleAccountProfile(async () => token);
           // Another Google account can never read these tasks, so only the owner's own needs the
@@ -1069,7 +1070,7 @@ export class UserAccount extends DurableObject<Env> {
             if (this.#credentialsId() !== credBefore) {
               throw new Error("Google account credentials changed during observer verification.", { cause: error });
             }
-            token = await getTasksObserverToken({ forceRefresh: true, staleToken: token });
+            token = await getToken({ forceRefresh: true, staleToken: token });
             sub = await probe();
           }
         } catch (error) {

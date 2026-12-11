@@ -119,6 +119,10 @@ function calendarHarness(
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const token = new Headers(init.headers).get("Authorization")?.replace(/^Bearer /, "") ?? "";
+    // Google refuses every refresh, with prose an observer must never see.
+    if (url.hostname === "oauth2.googleapis.com" && url.pathname === "/token") {
+      return json({error: "temporarily_unavailable", error_description: "SECRET_OAUTH_BODY_TEXT"}, 503);
+    }
     const refusal = backend.refused?.[token];
     if (refusal) return json({error: {code: refusal}}, refusal);
     if (url.pathname === "/calendar/v3/freeBusy" && init.method === "POST") {
@@ -876,6 +880,22 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/500 \(backendError\)/);
     expect((error as Error).message).not.toContain("retro");
+  });
+
+  it("throws only Google's code when the connected account's token can't be refreshed for an event check", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    await calendar.autoApprovable();
+    await runInDurableObject(testEnv.UserAccount.get(testEnv.UserAccount.idFromName(calendar.ownerAccount)),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.kv.put("accessToken", {token: "owner", expires: new Date(Date.now() - 1)});
+      });
+
+    const error = await Promise.resolve(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/temporarily_unavailable/);
+    expect((error as Error).message).not.toContain("SECRET_OAUTH_BODY_TEXT");
   });
 
   it("throws when the account is reconnected while an event is looked up", async () => {
