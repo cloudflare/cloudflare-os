@@ -223,15 +223,17 @@ Three of these give less than their names promise:
   listed paths can be empty while there is a change to accept. The one entry it lists with no base
   is a gadget the chat created that is not accepted yet (a worktree is pinned at its first
   modification, so it always has one).
-- **`listAutoApprovals()` lists rules that apply actions without a person.** Each covers one kind
-  of action on one connection and applies, for whoever turned it on, an action of that kind its
-  author marked `autoApprovable`: in a chat in Review, and from a gadget that a `use`
-  collaborator's use would otherwise hold for review. A chat's actions also apply without its user
-  when the chat is in Auto mode and its author marked every pending one `autoApprovable`. Nothing
-  applies without a user once the workspace has read restricted data. Any other action made
-  outside any chat applies at once unless it is held for review. A view shows why an action
-  still waited: `describe()` reports `containsRestrictedData`, and `listActions()` keeps each
-  action's `autoApprovable` verdict and kind, with `autoApproved` on one applied automatically.
+- **`listAutoApprovals()` lists the rules stored now, not why a past action applied or waited.**
+  Each covers one kind of action on one connection and applies, for whoever turned it on, an action
+  of that kind its author marked `autoApprovable`: in a chat in Review, once rules cover every
+  action the chat has pending, and from a gadget that a `use` collaborator's use would otherwise
+  hold for review, where it decides when the action is submitted (a write held before the rule was
+  turned on stays held). A chat's actions also apply without its user when the chat is in Auto mode
+  and its author marked every pending one `autoApprovable`. Nothing applies without a user once the
+  workspace has read restricted data. Any other action made outside any chat applies at once unless
+  it is held for review. A view shows why an action still waited: `describe()` reports
+  `containsRestrictedData`, and `listActions()` keeps each action's `autoApprovable` verdict and
+  kind, with `autoApproved` on one applied automatically.
 
 An admin read never reaches a connection, and reads only what the workspace stores:
 
