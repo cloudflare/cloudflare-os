@@ -12,6 +12,11 @@ export type ConfiguratorState = Readonly<{
    */
   queries: Readonly<Record<string, string>>;
   /**
+   * How often each field has been cleared by `clearFields`, by field name: a signal for a field
+   * that keeps its search text itself (MultiAutocomplete), which `queries` would not be.
+   */
+  clears: Readonly<Record<string, number>>;
+  /**
    * The text typed into each CheckboxList's filter, by list name. Kept for the life of the frame, as
    * the old runtime kept it, so a list shown again under a name it had before keeps its filter.
    */
@@ -47,6 +52,7 @@ export const createConfiguratorStore = (
   let state: ConfiguratorState = {
     values: { ...initialValues },
     queries: { ...initialQueries },
+    clears: {},
     filters: {},
     holds: new Map(),
     viewport: { iframeTop: 0, viewportHeight: 0 },
@@ -69,8 +75,12 @@ export const createConfiguratorStore = (
     setValues: patch => update({ values: { ...state.values, ...patch } }),
     clearFields(...names) {
       const queries = { ...state.queries };
-      for (const name of names.flat()) delete queries[name];
-      update({ queries });
+      const clears = { ...state.clears };
+      for (const name of names.flat()) {
+        delete queries[name];
+        clears[name] = (clears[name] ?? 0) + 1;
+      }
+      update({ queries, clears });
     },
     setQuery(name, query) {
       if (state.queries[name] === query) return;

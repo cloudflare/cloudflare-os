@@ -98,6 +98,24 @@ export default {
 };
 `;
 
+const PEOPLE_PICKER = `
+import { Field, MultiAutocomplete, Section, h } from "@gadgets/configurator-ui";
+export default {
+  initial: { people: null },
+  isReady: ({ values }) => Boolean(values.people),
+  resourceUrl: ({ values }) => "https://chat.example.com/people/" + values.people,
+  render: ({ values, setValues, ui }) => (
+    <Section title="People">
+      <Field label="People">
+        <MultiAutocomplete name="people" value={values.people} placeholder="Search people..."
+          loadOptions={query => ui.searchPeople(query)} resolveOptions={ids => ui.resolvePeople(ids)}
+          onChange={people => setValues({ people })} />
+      </Field>
+    </Section>
+  ),
+};
+`;
+
 /** What {@link HOST_SCRIPT} leaves on the host page's global object for the test to read. */
 type HostGlobals = {
   events: unknown[][];
@@ -108,12 +126,22 @@ type HostGlobals = {
 const HOST_SCRIPT = `
 import { RpcTarget, newMessagePortRpcSession } from "capnweb";
 const folders = ["Projects", "Proposals", "Personal", ${JSON.stringify(LONG_FOLDER)}];
+const people = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Katherine Johnson", "Margaret Hamilton",
+  "Dorothy Vaughan", "Barbara Liskov"].map(title => ({ value: title.split(" ")[0].toLowerCase(), title }));
 const events = globalThis.events = [];
 class Gatekeeper extends RpcTarget {
   async searchFolders(query) {
     events.push(["search", query]);
     return folders.filter(title => title.toLowerCase().includes(query.toLowerCase()))
       .map(title => ({ value: title.toLowerCase(), title }));
+  }
+  async searchPeople(query) {
+    events.push(["search", query]);
+    return people.filter(person => person.title.toLowerCase().includes(query.toLowerCase()));
+  }
+  async resolvePeople(ids) {
+    events.push(["resolve", ids]);
+    return people.filter(person => ids.includes(person.value));
   }
 }
 class Host extends RpcTarget {
@@ -134,6 +162,13 @@ class Host extends RpcTarget {
 }
 // A Workshop from before getAcceptedResourceUrlPatterns, as a tab left open across a release runs.
 if (location.search === "?older-workshop") delete Host.prototype.getAcceptedResourceUrlPatterns;
+// Opened to edit a connection to some people, as a pre-filled configurator is.
+if (location.search === "?people") {
+  Host.prototype.getInitialResource = async () => ({
+    resourceUrl: "https://chat.example.com/people/ada,grace",
+    resourceUrlPattern: "https://chat.example.com/people/:people",
+  });
+}
 window.addEventListener("message", event => {
   if (event.data?.type === "handshake") globalThis.frameStub = newMessagePortRpcSession(event.ports[0], new Host());
   else events.push(["message", event.data]);
@@ -357,6 +392,57 @@ describe("generated configurator frame", () => {
       expect(await layout()).toEqual(resting);
       await search.blur();
       expect(await layout()).toEqual(resting);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("picks several people as wrapping chips, its popup drawn past the form, over the host protocol", async () => {
+    const { page, frame, events, consoleErrors } = await host(await frameHtml(PEOPLE_PICKER, false), "?people");
+    try {
+      const input = frame().getByRole("combobox", { name: "People" });
+      const chip = (title: string) => frame().getByRole("button", { name: `Remove ${title}` });
+      const resizes = async () => (await events()).filter(([kind]) => kind === "resize") as [string, number, number][];
+      await chip("Grace Hopper").waitFor();
+      await chip("Ada Lovelace").waitFor();
+      // The pre-filled list is looked up in one batch, and never shown as typed text.
+      expect((await events()).filter(([kind]) => kind === "resolve")).toEqual([["resolve", ["ada", "grace"]]]);
+      expect(await input.inputValue()).toBe("");
+      const [, , restingLayout] = (await resizes()).at(-1)!;
+
+      await input.click();
+      for (const name of ["Alan Turing", "Katherine Johnson", "Margaret Hamilton", "Dorothy Vaughan"]) {
+        await frame().getByRole("option", { name }).click();
+      }
+      // Opened full width under the chips, however many lines they take.
+      const placement = await input.evaluate(field => {
+        const chips = field.parentElement!.parentElement!.getBoundingClientRect();
+        const popup = field.ownerDocument.querySelector("[data-side]")!.getBoundingClientRect();
+        return { below: popup.top >= chips.bottom, width: popup.width - chips.width };
+      });
+      const lines = await frame().locator('[aria-label^="Remove "]')
+        .evaluateAll(removers => new Set(removers.map(remover => Math.round(remover.getBoundingClientRect().top))).size);
+      expect({ ...placement, lines }).toEqual({ below: true, width: 0, lines: 2 });
+      // The frame drew the open popup past the form, and reserved only the form's own height for it.
+      await expect.poll(async () => (await resizes()).some(([, height, layout]) => height > layout + 40)).toBe(true);
+
+      await input.pressSequentially("bar");
+      await frame().getByRole("option", { name: "Barbara Liskov" }).waitFor();
+      await input.press("ArrowDown");
+      await input.press("Enter");
+      await frame().getByRole("listbox").waitFor({ state: "hidden" });
+      // The chips' second line is the form's, so the host reserves room for it once the popup closes.
+      await expect.poll(async () => {
+        const [, drawn, layout] = (await resizes()).at(-1)!;
+        return drawn <= layout + 8 && layout > restingLayout;
+      }).toBe(true);
+
+      await chip("Grace Hopper").click();
+      await chip("Grace Hopper").waitFor({ state: "detached" });
+      expect(await collect(page)).toEqual({ url: "https://chat.example.com/people/ada,alan,katherine,margaret,dorothy,barbara" });
+      expect((await events()).filter(([kind]) => kind === "ready").map(([, ready]) => ready)).toEqual([true]);
+      expect((await events()).filter(([kind]) => kind === "resolve")).toHaveLength(1);
+      expect(consoleErrors).toEqual([]);
     } finally {
       await page.close();
     }

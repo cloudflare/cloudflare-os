@@ -11,6 +11,7 @@ import type {
   ConfiguratorUIOption,
   ConfiguratorUISpec,
   HierarchyPickerProps,
+  MultiAutocompleteProps,
 } from "../index.ts";
 import { Autocomplete } from "./Autocomplete.tsx";
 import { Button } from "./Button.tsx";
@@ -18,7 +19,9 @@ import { CheckboxList } from "./CheckboxList.tsx";
 import { ConfiguratorRoot } from "./ConfiguratorRoot.tsx";
 import { Field } from "./Field.tsx";
 import { HierarchyPicker } from "./HierarchyPicker.tsx";
+import { MultiAutocomplete } from "./MultiAutocomplete.tsx";
 import { Notice } from "./Notice.tsx";
+import { MAX_OPTIONS, MAX_TEXT_LENGTH, SEARCH_DEBOUNCE_MS } from "./options.ts";
 import { RadioCards } from "./RadioCards.tsx";
 import { collectResourceUrl, createSession, type ConfiguratorSession } from "./session.ts";
 import { createConfiguratorStore } from "./store.ts";
@@ -508,6 +511,528 @@ describe("Autocomplete", () => {
     // Preact flushes effects in a task its next animation frame queues; this one is queued after it.
     await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
     expect(document.activeElement).toBe(field);
+  });
+});
+
+const PEOPLE = [
+  { value: "ada", title: "Ada Lovelace", subtitle: "ada@example.com" },
+  { value: "alan", title: "Alan Turing" },
+  { value: "grace", title: "Grace Hopper" },
+];
+const people = async (query: string) =>
+  PEOPLE.filter(person => person.title.toLowerCase().includes(query.toLowerCase()));
+/** Looks up what it is asked for and nothing else, as a gatekeeper's batch lookup does. */
+const lookUp = async (values: readonly string[]) => PEOPLE.filter(person => values.includes(person.value));
+
+type MultiSetup = Partial<Pick<MultiAutocompleteProps, "loadOptions" | "resolveOptions" | "disabled">> & {
+  people?: string | null;
+};
+/**
+ * A MultiAutocomplete whose name, and so whatever it searched or looked up, depends on the team,
+ * and which `locked` disables, as a field that depends on another is.
+ */
+const multiSpec = ({ loadOptions = people, resolveOptions, disabled = false, people: initial = null }: MultiSetup = {}): Spec => ({
+  initial: { team: "a", locked: null, people: initial },
+  resourceUrl: ({ values }) => `https://example.com/${values.team}/${values.people ?? ""}`,
+  render: ({ values, setValues }) => (
+    <Field label="People">
+      <MultiAutocomplete name={`people:${values.team}`} value={values.people} placeholder="Search people..."
+        loadOptions={loadOptions} resolveOptions={resolveOptions} disabled={disabled || Boolean(values.locked)}
+        onChange={next => setValues({ people: next })} />
+    </Field>
+  ),
+});
+const peopleInput = () => page.getByRole("combobox", { name: "People" });
+// From the DOM, not by role: while the popup is open, Base UI hides everything outside it from the
+// a11y tree.
+const chipRemovers = () => Array.from(container!.querySelectorAll<HTMLButtonElement>('[aria-label^="Remove "]'));
+const chips = () => chipRemovers().map(remover => remover.getAttribute("aria-label")!.slice("Remove ".length));
+const removeChip = (title: string) =>
+  userEvent.click(page.elementLocator(chipRemovers().find(remover => remover.ariaLabel === `Remove ${title}`)!));
+/** Waits out the search debounce, so a search still due would have gone out. */
+const pastDebounce = () => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, SEARCH_DEBOUNCE_MS + 100);
+  return promise;
+};
+const popupHeight = () => Number.parseFloat(document.documentElement.style.getPropertyValue("--configurator-popup-max-height"));
+// Kumo's chips, where the popup opens under: the input's row, then their container.
+const anchorBottom = () => (peopleInput().element() as HTMLElement).parentElement!.parentElement!.getBoundingClientRect().bottom;
+const titled = (values: readonly string[]) => values.map(value => ({ value, title: `Person ${value}` }));
+
+describe("MultiAutocomplete", () => {
+  it("searches as the user types, picks several, and shows them as chips in the order picked", async () => {
+    const loadOptions = vi.fn(people);
+    const { values } = await mount(multiSpec({ loadOptions }));
+    await userEvent.click(peopleInput());
+    await userEvent.click(page.getByRole("option", { name: /Grace Hopper/ }));
+    // A pick from an unsearched list leaves it open for the next.
+    await userEvent.click(page.getByRole("option", { name: /Ada Lovelace/ }));
+    expect(values().people).toBe("grace,ada");
+
+    await userEvent.keyboard("tur");
+    await expect.element(page.getByRole("option", { name: /Alan Turing/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Grace Hopper/ })).not.toBeInTheDocument();
+    expect(loadOptions).toHaveBeenLastCalledWith("tur");
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(values().people).toBe("grace,ada,alan");
+    // A pick from a search closes it, and the search goes with it.
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+    await expect.element(peopleInput()).toHaveValue("");
+    expect(chips()).toEqual(["Grace Hopper", "Ada Lovelace", "Alan Turing"]);
+    // The chip offers its option's whole text.
+    expect(chipRemovers()[1]!.parentElement!.title).toBe("Ada Lovelace\nada@example.com");
+
+    // Picked again, an option is let go.
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /Ada Lovelace/ })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(page.getByRole("option", { name: /Ada Lovelace/ }));
+    expect(values().people).toBe("grace,alan");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("removes a chip by its button or Backspace, and empties the value with the last", async () => {
+    const { values } = await mount(multiSpec({ people: "ada,alan,grace" }));
+    await removeChip("alan");
+    expect(values().people).toBe("ada,grace");
+    await expect.element(peopleInput()).toHaveFocus();
+
+    await userEvent.keyboard("{Backspace}");
+    expect(values().people).toBe("ada");
+    await removeChip("ada");
+    expect(values().people).toBeNull();
+    expect(chips()).toEqual([]);
+  });
+
+  it("looks up pre-filled values' titles in one batch, and never shows the list as typed text", async () => {
+    const resolveOptions = vi.fn(lookUp);
+    // As a pre-fill seeds it: the field's query is its value.
+    const { session, values } = await mount(multiSpec({ resolveOptions, people: "ada,ghost,grace" }), { people: "ada,ghost,grace" });
+    await expect.poll(chips).toEqual(["Ada Lovelace", "ghost", "Grace Hopper"]);
+    expect(resolveOptions.mock.calls).toEqual([[["ada", "ghost", "grace"]]]);
+    await expect.element(peopleInput()).toHaveValue("");
+
+    // What a value the lookup did not find shows can still be removed.
+    await removeChip("ghost");
+    expect(values().people).toBe("ada,grace");
+    // Only what has not been looked up or listed is asked for.
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /Alan Turing/ })).toBeVisible();
+    await act(() => session.store.setValues({ people: "ada,alan,ghost,zed" }));
+    await expect.poll(() => resolveOptions.mock.calls).toEqual([[["ada", "ghost", "grace"]], [["zed"]]]);
+    expect(chips()).toEqual(["Ada Lovelace", "Alan Turing", "ghost", "zed"]);
+  });
+
+  it("shows raw values when the lookup fails, and does not ask again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const resolveOptions = vi.fn(() => Promise.reject(new Error("lookup unavailable")));
+    const { values } = await mount(multiSpec({ resolveOptions, people: "ada,grace" }));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(1);
+    // Listing options learns titles, which re-runs the lookup's effect.
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /Alan Turing/ })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(chips()).toEqual(["Ada Lovelace", "Grace Hopper"]);
+    expect(resolveOptions).toHaveBeenCalledOnce();
+
+    await removeChip("Ada Lovelace");
+    expect(values().people).toBe("grace");
+  });
+
+  it("says a failed search in its popup, and holds back neither readiness nor collection", async () => {
+    const { readiness, session, values } = await mount(multiSpec({
+      loadOptions: () => Promise.reject(new Error("directory offline")),
+      people: "ada,grace",
+    }));
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("status").filter({ hasText: "directory offline" })).toBeVisible();
+    expect(readiness()).toEqual([true]);
+    await expect(collectResourceUrl(session)).resolves.toBe("https://example.com/a/ada,grace");
+
+    await removeChip("ada");
+    expect(values().people).toBe("grace");
+  });
+
+  it("lists only options whose values survive the comma-separated value, each once", async () => {
+    const { values } = await mount(multiSpec({
+      loadOptions: async () => [
+        { value: "a,b", title: "Comma" },
+        { value: " padded", title: "Padded" },
+        { value: "ada", title: "Ada Lovelace" },
+        { value: "ada", title: "Ada again" },
+      ],
+    }));
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: "Ada Lovelace" })).toBeVisible();
+    expect(page.getByRole("option").elements()).toHaveLength(1);
+    await userEvent.click(page.getByRole("option", { name: "Ada Lovelace" }));
+    expect(values().people).toBe("ada");
+  });
+
+  it("withdraws earlier results as soon as the user types, even if they arrive later", async () => {
+    const requests = new Map<string, PromiseWithResolvers<ConfiguratorUIOption[]>>();
+    const loadOptions = vi.fn((query: string) => {
+      const request = deferred<ConfiguratorUIOption[]>();
+      requests.set(query, request);
+      return request.promise;
+    });
+    await mount(multiSpec({ loadOptions }));
+    await userEvent.click(peopleInput());
+    await expect.poll(() => requests.has("")).toBe(true);
+
+    await userEvent.keyboard("gr");
+    await act(async () => requests.get("")!.resolve(await people("")));
+    expect(page.getByRole("option").elements()).toEqual([]);
+    await expect.element(page.getByRole("status").filter({ hasText: "Loading..." })).toBeVisible();
+
+    await expect.poll(() => requests.has("gr")).toBe(true);
+    await act(async () => requests.get("gr")!.resolve(await people("gr")));
+    await expect.element(page.getByRole("option", { name: /Grace Hopper/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Ada Lovelace/ })).not.toBeInTheDocument();
+  });
+
+  it("closes its popup and lets go of focus when the host asks", async () => {
+    const { session } = await mount(multiSpec());
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /Ada Lovelace/ })).toBeVisible();
+    await act(() => session.store.requestPopupClose());
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+    await expect.element(peopleInput()).not.toHaveFocus();
+  });
+
+  it("starts over under a new name: no search, no suggestions, no titles", async () => {
+    const resolveOptions = vi.fn(lookUp);
+    const { session } = await mount(multiSpec({ resolveOptions, people: "ada" }));
+    await expect.poll(chips).toEqual(["Ada Lovelace"]);
+    await userEvent.click(peopleInput());
+    await userEvent.keyboard("gr");
+    await expect.element(page.getByRole("option", { name: /Grace Hopper/ })).toBeVisible();
+
+    await act(() => session.store.setValues({ team: "b" }));
+    await expect.element(peopleInput()).toHaveValue("");
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+    // What one name looked up is not taken as another's.
+    await expect.poll(() => resolveOptions.mock.calls).toEqual([[["ada"]], [["ada"]]]);
+  });
+
+  it("offers no way to change the selection while disabled", async () => {
+    const { values } = await mount(multiSpec({ people: "ada,grace", disabled: true }));
+    await expect.element(peopleInput()).toBeDisabled();
+    const [remover] = chipRemovers();
+    expect(remover!.getAttribute("aria-disabled")).toBe("true");
+    // Clicked from script: a pointer would never reach it.
+    remover!.click();
+    expect(values().people).toBe("ada,grace");
+  });
+
+  it("forgets its search while disabled, so it starts blank once enabled again", async () => {
+    const { session } = await mount(multiSpec({ people: "ada" }));
+    await userEvent.click(peopleInput());
+    await userEvent.keyboard("gr");
+    await expect.element(page.getByRole("option", { name: /Grace Hopper/ })).toBeVisible();
+
+    await act(() => session.store.setValues({ locked: "yes" }));
+    await expect.element(peopleInput()).toBeDisabled();
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+    await act(() => session.store.setValues({ locked: null }));
+    await expect.element(peopleInput()).toBeEnabled();
+    await expect.element(peopleInput()).toHaveValue("");
+    // What it learned of the chosen people's titles is still true.
+    expect(chips()).toEqual(["Ada Lovelace"]);
+  });
+
+  it("keeps its chips on Escape, whether or not its popup is open", async () => {
+    const { values } = await mount(multiSpec({ people: "ada,grace" }));
+    await userEvent.tab();
+    await expect.element(peopleInput()).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(values().people).toBe("ada,grace");
+
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("listbox")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(values().people).toBe("ada,grace");
+    expect(chips()).toEqual(["Ada Lovelace", "Grace Hopper"]);
+  });
+
+  it("fits its popup to what the host shows below it, again as its chips wrap onto another line", async () => {
+    const { session } = await mount(multiSpec());
+    container!.style.width = "320px";
+    const resting = anchorBottom();
+    const viewportHeight = resting + 12 + 200;
+    await act(() => session.store.setViewport({ iframeTop: 0, viewportHeight }));
+    await userEvent.click(peopleInput());
+    await expect.poll(popupHeight).toBeCloseTo(200, 0);
+
+    for (const name of [/Ada Lovelace/, /Alan Turing/, /Grace Hopper/]) {
+      await userEvent.click(page.getByRole("option", { name }));
+    }
+    expect(anchorBottom()).toBeGreaterThan(resting + 10);
+    await expect.poll(popupHeight).toBeCloseTo(viewportHeight - anchorBottom() - 12, 0);
+  });
+
+  it("keeps the form and its chips when the lookup throws before it answers", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const resolveOptions = vi.fn((): Promise<ConfiguratorUIOption[]> => {
+      throw new Error("no lookup");
+    });
+    const { readiness, values } = await mount(multiSpec({ resolveOptions, people: "ada,grace" }));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(1);
+    expect(chips()).toEqual(["ada", "grace"]);
+    expect(readiness()).toEqual([true]);
+    await removeChip("ada");
+    expect(values().people).toBe("grace");
+  });
+
+  it("sends no search that was abandoned before it went out", async () => {
+    const loadOptions = vi.fn(people);
+    const { session } = await mount(multiSpec({ loadOptions }));
+    // Dismissed with Escape, and closed by the host.
+    for (const abandon of [
+      () => userEvent.keyboard("{Escape}"),
+      () => act(() => session.store.requestPopupClose()),
+    ]) {
+      await userEvent.click(peopleInput());
+      await expect.element(page.getByRole("option", { name: /Ada Lovelace/ })).toBeVisible();
+      await userEvent.keyboard("gr");
+      await abandon();
+      await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+      // Before the next open, which would cancel it anyway.
+      await pastDebounce();
+    }
+    expect(loadOptions.mock.calls).toEqual([[""], [""]]);
+  });
+
+  it("drops its search when the module clears the field, and keeps its chips", async () => {
+    const loadOptions = vi.fn(people);
+    // As a pre-fill seeds it: the field's query is its value.
+    const { session, values } = await mount(multiSpec({ loadOptions, people: "ada,grace" }),
+      { people: "ada,grace", "people:a": "ada,grace" });
+    await expect.element(peopleInput()).toHaveValue("");
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /Alan Turing/ })).toBeVisible();
+    await userEvent.keyboard("al");
+
+    await act(() => session.store.clearFields("people:a"));
+    await expect.element(peopleInput()).toHaveValue("");
+    await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+    await pastDebounce();
+    expect(loadOptions.mock.calls).toEqual([[""]]);
+    expect(values().people).toBe("ada,grace");
+    expect(chips()).toEqual(["Ada Lovelace", "Grace Hopper"]);
+  });
+
+  it("keeps a title a search listed over a lookup that answers later", async () => {
+    const lookup = deferred<ConfiguratorUIOption[]>();
+    const resolveOptions = vi.fn(() => lookup.promise);
+    await mount(multiSpec({
+      resolveOptions,
+      loadOptions: async () => [{ value: "ada", title: "Ada King", subtitle: "Countess of Lovelace" }],
+      people: "ada",
+    }));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(1);
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /Ada King/ })).toBeVisible();
+    await expect.poll(chips).toEqual(["Ada King"]);
+
+    await act(async () => lookup.resolve([{ value: "ada", title: "Ada Lovelace" }]));
+    expect(chips()).toEqual(["Ada King"]);
+  });
+
+  it.each([
+    ["nothing else", { value: "222", title: "222" }],
+    ["a detail", { value: "222", title: "222", subtitle: "alice@example.com" }],
+  ])("takes a looked-up title over a search that listed only the value and %s, and keeps it", async (_, row) => {
+    const lookup = deferred<ConfiguratorUIOption[]>();
+    const resolveOptions = vi.fn(() => lookup.promise);
+    const loadOptions = vi.fn(async () => [row]);
+    await mount(multiSpec({ resolveOptions, loadOptions, people: "222" }));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(1);
+    await userEvent.click(peopleInput());
+    await expect.element(page.getByRole("option", { name: /222/ })).toBeVisible();
+
+    await act(async () => lookup.resolve([{ value: "222", title: "Alice", subtitle: "alice@example.com" }]));
+    await expect.poll(chips).toEqual(["Alice"]);
+
+    await userEvent.keyboard("2");
+    await expect.poll(() => loadOptions).toHaveBeenLastCalledWith("2");
+    await expect.element(page.getByRole("option", { name: /222/ })).toBeVisible();
+    expect(chips()).toEqual(["Alice"]);
+  });
+
+  it("shows an unresolved value safely, and keeps it exact", async () => {
+    const long = "x".repeat(MAX_TEXT_LENGTH + 60);
+    const { values } = await mount(multiSpec({ people: `\u202eabc,${long},\u0001\u0002` }));
+    expect(chips()).toEqual(["abc", "x".repeat(MAX_TEXT_LENGTH), "Selected item"]);
+    await removeChip("abc");
+    expect(values().people).toBe(`${long},\u0001\u0002`);
+  });
+
+  it("tells apart chips with the same title, by what else it knows of each", async () => {
+    const { values } = await mount(multiSpec({
+      loadOptions: async () => [
+        { value: "alex-1", title: "Alex Lee", subtitle: "Design" },
+        { value: "alex-2", title: "Alex Lee", subtitle: "Sales" },
+        { value: "alexis", title: "Alexis Park" },
+      ],
+    }));
+    await userEvent.click(peopleInput());
+    await userEvent.click(page.getByRole("option", { name: /Design/ }));
+    await expect.poll(chips).toEqual(["Alex Lee"]);
+    await userEvent.click(page.getByRole("option", { name: /Sales/ }));
+    await userEvent.click(page.getByRole("option", { name: /Alexis Park/ }));
+    expect(chips()).toEqual(["Alex Lee (Design)", "Alex Lee (Sales)", "Alexis Park"]);
+    expect(chipRemovers().map(remover => remover.parentElement!.textContent))
+      .toEqual(["Alex Lee (Design)", "Alex Lee (Sales)", "Alexis Park"]);
+
+    await userEvent.keyboard("{Escape}");
+    await removeChip("Alex Lee (Design)");
+    expect(values().people).toBe("alex-2,alexis");
+    expect(chips()).toEqual(["Alex Lee", "Alexis Park"]);
+  });
+
+  it("tells apart chips whose subtitles match too, by whatever else differs, also in their tooltips", async () => {
+    const { values } = await mount(multiSpec({
+      loadOptions: async () => [
+        { value: "alex-1", title: "Alex Lee", subtitle: "Engineering", meta: "London" },
+        { value: "alex-2", title: "Alex Lee", subtitle: "Engineering", meta: "Austin" },
+        { value: "sam-1", title: "Sam Roe", subtitle: "Engineering" },
+        { value: "sam-2", title: "Sam Roe", subtitle: "Engineering" },
+      ],
+    }));
+    await userEvent.click(peopleInput());
+    await userEvent.click(page.getByRole("option", { name: /London/ }));
+    await userEvent.click(page.getByRole("option", { name: /Austin/ }));
+    await userEvent.click(page.getByRole("option", { name: /Sam Roe/ }).nth(0));
+    await userEvent.click(page.getByRole("option", { name: /Sam Roe/ }).nth(1));
+    await userEvent.keyboard("{Escape}");
+    expect(chips()).toEqual(["Alex Lee (London)", "Alex Lee (Austin)", "Sam Roe (sam-1)", "Sam Roe (sam-2)"]);
+    expect(chipRemovers().map(remover => remover.parentElement!.title)).toEqual([
+      "Alex Lee\nEngineering\nLondon",
+      "Alex Lee\nEngineering\nAustin",
+      "Sam Roe\nEngineering\nsam-1",
+      "Sam Roe\nEngineering\nsam-2",
+    ]);
+
+    await removeChip("Alex Lee (Austin)");
+    expect(values().people).toBe("alex-1,sam-1,sam-2");
+  });
+
+  it("fits its popup again when the form above it grows and pushes it down", async () => {
+    const { session } = await mount({
+      initial: { notice: null, people: null },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => (
+        <div>
+          {values.notice ? <p style={{ height: 60, margin: 0 }}>{values.notice}</p> : null}
+          <Field label="People">
+            <MultiAutocomplete name="people" value={values.people} placeholder="Search people..."
+              loadOptions={people} onChange={next => setValues({ people: next })} />
+          </Field>
+        </div>
+      ),
+    });
+    const resting = anchorBottom();
+    const viewportHeight = resting + 12 + 200;
+    await act(() => session.store.setViewport({ iframeTop: 0, viewportHeight }));
+    await userEvent.click(peopleInput());
+    await expect.poll(popupHeight).toBeCloseTo(200, 0);
+
+    // The field itself keeps its size; only where it is changes.
+    await act(() => session.store.setValues({ notice: "Everyone here can prompt this gadget." }));
+    expect(anchorBottom()).toBeCloseTo(resting + 60, 0);
+    await expect.poll(popupHeight).toBeCloseTo(140, 0);
+  });
+
+  it("withdraws a search due just as the module clears the field, before passive effects run", async () => {
+    const loadOptions = vi.fn(people);
+    const { session } = await mount(multiSpec({ loadOptions }));
+    const field = peopleInput().element() as HTMLInputElement;
+    // The debounce, and Preact's wait for a frame before passive effects, run on fake time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "al");
+      field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1);
+      // Outside act: the field commits in a microtask, and its passive effects wait for a frame.
+      session.store.clearFields("people:a");
+      for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+      vi.advanceTimersByTime(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect.element(peopleInput()).toHaveValue("");
+    await pastDebounce();
+    expect(loadOptions).not.toHaveBeenCalledWith("al");
+  });
+
+  it("adds the id that tells apart chips to their tooltips, even where the title holds it", async () => {
+    const title = "Q1 2025 / 2026 releases, with every team's milestones and launch dates";
+    await mount(multiSpec({
+      resolveOptions: async () => [{ value: "2025", title }, { value: "2026", title }],
+      people: "2025,2026",
+    }));
+    await expect.poll(chips).toEqual([`${title} (2025)`, `${title} (2026)`]);
+    expect(chipRemovers().map(remover => remover.parentElement!.title)).toEqual([`${title}\n2025`, `${title}\n2026`]);
+  });
+
+  it("looks up a large selection a batch at a time, each no larger than an answer may be", async () => {
+    const ids = Array.from({ length: MAX_OPTIONS + 1 }, (_, index) => `id-${index}`);
+    const firstBatch = deferred<ConfiguratorUIOption[]>();
+    const resolveOptions = vi.fn((values: readonly string[]) =>
+      values.length === MAX_OPTIONS ? firstBatch.promise : Promise.resolve(titled(values)));
+    await mount(multiSpec({ resolveOptions, people: ids.join(",") }));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(1);
+    expect(resolveOptions.mock.calls[0]![0]).toEqual(ids.slice(0, MAX_OPTIONS));
+    // The next waits for this one.
+    await pastDebounce();
+    expect(resolveOptions).toHaveBeenCalledTimes(1);
+
+    await act(async () => firstBatch.resolve(titled(ids.slice(0, MAX_OPTIONS))));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(2);
+    expect(resolveOptions.mock.calls[1]![0]).toEqual([ids[MAX_OPTIONS]]);
+    await expect.poll(() => chips().at(-1)).toBe(`Person id-${MAX_OPTIONS}`);
+    expect(chips()[0]).toBe("Person id-0");
+  });
+
+  it("has one lookup out at a time, and leaves unasked what comes up while it has none", async () => {
+    const ids = Array.from({ length: MAX_OPTIONS + 1 }, (_, index) => `id-${index}`);
+    const firstBatch = deferred<ConfiguratorUIOption[]>();
+    const resolveOptions = vi.fn((values: readonly string[]) =>
+      values.length === MAX_OPTIONS ? firstBatch.promise : Promise.resolve(titled(values)));
+    const { session } = await mount({
+      initial: { lookup: "on", people: ids.join(",") },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => (
+        <Field label="People">
+          <MultiAutocomplete name="people" value={values.people} placeholder="Search people..." loadOptions={people}
+            resolveOptions={values.lookup ? resolveOptions : undefined} onChange={next => setValues({ people: next })} />
+        </Field>
+      ),
+    });
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(1);
+    expect(resolveOptions.mock.calls[0]![0]).toEqual(ids.slice(0, MAX_OPTIONS));
+    // Chosen while the first batch is out: it waits for that one.
+    await act(() => session.store.setValues({ people: [...ids, "id-new"].join(",") }));
+    await pastDebounce();
+    expect(resolveOptions).toHaveBeenCalledTimes(1);
+
+    // Withdrawn before the first batch answers: nothing more is asked, nor taken as asked.
+    await act(() => session.store.setValues({ lookup: null }));
+    await act(async () => firstBatch.resolve(titled(ids.slice(0, MAX_OPTIONS))));
+    await expect.poll(() => chips()[0]).toBe("Person id-0");
+    await pastDebounce();
+    expect(resolveOptions).toHaveBeenCalledTimes(1);
+    expect(chips().slice(-2)).toEqual([`id-${MAX_OPTIONS}`, "id-new"]);
+
+    await act(() => session.store.setValues({ lookup: "on" }));
+    await expect.poll(() => resolveOptions.mock.calls.length).toBe(2);
+    expect(resolveOptions.mock.calls[1]![0]).toEqual([ids[MAX_OPTIONS], "id-new"]);
+    await expect.poll(() => chips().slice(-2)).toEqual([`Person id-${MAX_OPTIONS}`, "Person id-new"]);
   });
 });
 
