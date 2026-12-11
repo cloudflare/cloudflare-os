@@ -107,7 +107,7 @@ const WorkspaceRowsPreview = () => {
 /** What an answer produces or asks for: the cards kept under it. */
 export const CardBlocksPreview = () => {
   const { of } = useOpen()
-  const keep = useOpen(['connection', 'two'])
+  const keep = useOpen(['connection', 'mixed'])
   const { report, say, after, later } = useReport()
   const [hookEnabled, setHookEnabled] = useState(true)
   const [documentStarred, setDocumentStarred] = useState(true)
@@ -166,7 +166,7 @@ export const CardBlocksPreview = () => {
           <Surface><FileView kind="none" name="Q3 forecast.xlsx" details="application/vnd.ms-excel · 48KB" onDownload={() => say('download the spreadsheet')} /></Surface>
         </Column>
       </Section>
-      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, approved, denied)">
+      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, waiting for the keep, needing approval in Auto, approved, denied)">
         <Column>
           <ActionCard {...request} state="pending" onApprove={after('approved')} onDeny={after('denied')} {...of('pending')} />
           <ActionCard
@@ -181,11 +181,13 @@ export const CardBlocksPreview = () => {
           />
           <ActionCard {...request} state="pending" incomplete onApprove={after('approved')} onDeny={after('denied')} {...of('incomplete')} />
           <ActionCard {...request} fields={fields} state="pending" restricted incomplete onApprove={after('approved')} onDeny={after('denied')} onAlwaysApprove={after('always approve')} {...of('restricted')} />
+          <ActionCard {...request} state="queued" {...of('queued')} />
+          <ActionCard {...request} state="queued" required {...of('required')} />
           <ActionCard {...request} state="approved" resolution="Approved by Ada Lovelace" {...of('approved')} />
           <ActionCard {...request} state="denied" resolution="Denied by Ada Lovelace" {...of('denied')} />
         </Column>
       </Section>
-      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, and two apps' code; the first and last open)">
+      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, two apps' code, an app made with an action, a worktree's actions alone (Deny and Approve), and, in Auto, an email the organization requires approval for, with a gadget kept with it; the first open)">
         <Column>
           <KeepChangesCard
             changes={['Creates “Standup notes”', 'Connects “Standup notes” to “Jira · Platform board”']}
@@ -213,6 +215,41 @@ export const CardBlocksPreview = () => {
             onKeep={after('kept')}
             onDiscard={() => void after('discarded')()}
             {...keep.of('two')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 5, title: 'Hello World', files: 2, created: true }, { gadgetId: 7, title: 'White Screen', files: 2, created: true }]}
+            requests={[{ title: 'Append to Google Doc', resource: { title: 'another test doc', url: 'https://docs.google.com/' }, service: { name: 'Google Docs' } }]}
+            onOpen={() => {}}
+            onKeep={after('kept')}
+            onDiscard={() => void after('discarded')()}
+            onKeepAlways={after('kept, and switched to Auto')}
+            {...keep.of('mixed')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 6, title: 'Stratus (staging)', files: 3, worktree: true }]}
+            requests={[
+              { title: 'Push e3a71e8f4d9b to remove-account-home-site-insights-banner', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
+              { title: 'Create merge request Remove Site Insights Sharing banner from Account Home', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
+            ]}
+            onOpen={() => {}}
+            onKeep={after('approved')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            onKeepAlways={after('approved, and switched to Auto')}
+            {...keep.of('actions')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 8, title: 'Blue Screen', files: 2, created: true }]}
+            requests={[{ title: 'Send email: blue', resource: { title: 'Gmail Inbox' }, service: { name: 'Gmail' }, required: true }]}
+            onOpen={() => {}}
+            onKeep={after('approved')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            automatic
+            {...keep.of('auto')}
           />
         </Column>
       </Section>

@@ -57,6 +57,10 @@ describe('keepChangeLines', () => {
   })
 })
 
+it('leaves out what they make where the question lists it', () => {
+  expect(keepChangeLines(ask({ created: [{ gadgetId: 3, title: 'Tip Jar' }] }), titleOf, undefined, false)).toEqual([])
+})
+
 describe('keepReason', () => {
   it('gives the weightiest reason', () => {
     expect(keepReason(ask({ bindings: [{ gadgetId: 3, name: 'JIRA', target: 30 }], conflicts: ['a.ts'] }))).toMatch(/conflicts/)

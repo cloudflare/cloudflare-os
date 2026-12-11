@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { cn } from '@cloudflare/kumo/utils'
 import { getSnapshotSharingErrorCode, SNAPSHOT_SHARING_ERROR_CODES } from '@gadgets/workshop-shared/api'
-import { AlertCircleIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
+import { AlertCircleIcon, GitMergeIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
 import { FileView } from '@/blocks/FileView'
 import { GadgetFrame } from '@/blocks/GadgetFrame'
 import { UiUnderway } from '@/blocks/UiUnderway'
@@ -249,6 +249,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     return () => window.removeEventListener('keydown', pressed)
   }, [fullScreen, onFullScreenChange])
 
+  const { pendingChatId } = snapshot
   const content = item.kind === 'file' ? (
     <FileContent key={item.key} file={item.file} state={fileState} />
   ) : item.output.type === 'worktree' ? (
@@ -261,6 +262,23 @@ export const AsidePane = (props: AsidePaneProps) => {
         {props.placement === 'page' && listed?.storageBytes !== undefined && (
           <div className="flex shrink-0 justify-center px-4 pt-4"><WorkspaceStorageNotice storageBytes={listed.storageBytes} className="max-w-full" /></div>
         )}
+        {/* Made by a chat and not kept yet, it is that chat's alone: elsewhere, it says where it is. */}
+        {gadget && pendingChatId !== undefined && gadget.chatId !== pendingChatId ? (
+          <PaneNotice
+            onTint
+            icon={GitMergeIcon}
+            title={`${title} isn’t kept yet`}
+            description="It’s in the chat that made it, waiting for someone to keep it."
+            action={{
+              label: 'Open chat',
+              onClick: () => void navigate({
+                to: '/workspace/$workspaceId/chat/$chatId',
+                params: { workspaceId: gadget.workspaceId, chatId: pendingChatId },
+                search: { open: formatAsideRef({ kind: 'output', workpieceId: gadget.workpieceId }) },
+              }),
+            }}
+          />
+        ) : (
         <GadgetView
           key={item.key}
           title={title}
@@ -271,6 +289,7 @@ export const AsidePane = (props: AsidePaneProps) => {
           onReload={connection?.reload}
           onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
         />
+        )}
       </div>
       {viewingCode && gadget && (
         <div className="flex min-h-0 flex-1 flex-col">

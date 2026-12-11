@@ -16,6 +16,8 @@ export const keepChangeLines = (
   titleOf: (gadgetId: number) => string | undefined,
   /** What a binding reaches, by the title people know it by, where it is known (`useBindingTitles`). */
   resourceOf: (gadgetId: number, binding: string) => BindingReach | undefined = () => undefined,
+  /** Whether to say which gadgets they make, which a question that lists them says already. */
+  made = true,
 ): string[] => {
   const created = new Map(changes.created.map(({ gadgetId, title }) => [gadgetId, title]))
   const name = (gadgetId: number) => {
@@ -23,7 +25,7 @@ export const keepChangeLines = (
     return title ? quoted(title) : 'a gadget'
   }
   const lines = [
-    ...changes.created.map(({ gadgetId }) => `Creates ${name(gadgetId)}`),
+    ...(made ? changes.created.map(({ gadgetId }) => `Creates ${name(gadgetId)}`) : []),
     // A gadget whose code changes is listed as itself, with how many of its files, not as a line.
     ...changes.bindings.map(({ gadgetId, name: binding, target }) => {
       // The name the code reaches it by means nothing to most people, so it is never said.

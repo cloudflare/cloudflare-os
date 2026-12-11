@@ -100,6 +100,7 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
     disableHook: vi.fn<Overseer['disableHook']>(async () => {}),
     setChatTitle: vi.fn<Overseer['setChatTitle']>(async () => {}),
     mergeChanges: vi.fn<Overseer['mergeChanges']>(async () => ({ outcome: 'merged' })),
+    setChatMode: vi.fn<Overseer['setChatMode']>(async () => {}),
     listSlashCommands: vi.fn<Overseer['listSlashCommands']>(async () => []),
     updateChatFromMainline: vi.fn<Overseer['updateChatFromMainline']>(async () => ({ conflictPaths: [] })),
     revertChanges: vi.fn<Overseer['revertChanges']>(async () => {}),
@@ -1282,10 +1283,56 @@ describe('ChatSession', () => {
       expect(ready(session).actionError).toMatch(/could not be carried out/)
     })
 
+    it('keeps them, then keeps what the chat changes from now on by itself', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.keepAlways()
+      expect(fake.mergeChanges).toHaveBeenCalledBefore(fake.setChatMode)
+      expect(fake.setChatMode).toHaveBeenCalledExactlyOnceWith(0, 'auto')
+    })
+
+    it('stays in Review where they could not be kept', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      fake.mergeChanges.mockResolvedValueOnce({ outcome: 'failed' })
+      await session.keepAlways()
+      expect(fake.setChatMode).not.toHaveBeenCalled()
+      expect(ready(session).actionError).toMatch(/could not be carried out/)
+    })
+
+    it('denies the actions alone, and keeps what is left', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.denyActions([4, 5])
+      expect(fake.rejectAction.mock.calls).toEqual([[4], [5]])
+      expect(fake.rejectAction).toHaveBeenCalledBefore(fake.mergeChanges)
+      expect(fake.revertChanges).not.toHaveBeenCalled()
+    })
+
     it('discards all of them', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       await session.discardChanges()
       expect(fake.revertChanges).toHaveBeenCalledExactlyOnceWith(0, 0)
+    })
+  })
+
+  describe('how its changes are kept', () => {
+    it('shows the mode asked for at once, and the chat’s once it answers', async () => {
+      const { fake, session } = await workingOn([])
+      let answer: (() => void) | undefined
+      fake.setChatMode.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve() }))
+      expect(ready(session).mode).toBe('review')
+      const asked = session.setMode('auto')
+      expect(ready(session).mode).toBe('auto')
+      fake.server().metadata({ ...proposing(), mode: 'auto' })
+      answer?.()
+      await asked
+      expect(ready(session).mode).toBe('auto')
+    })
+
+    it('puts it back, with why, where the workspace refuses it', async () => {
+      const { fake, session } = await workingOn([])
+      fake.setChatMode.mockRejectedValueOnce(new Error('every change must be reviewed'))
+      await session.setMode('auto')
+      expect(ready(session).mode).toBe('review')
+      expect(ready(session).actionError).toMatch(/reviewed/)
     })
   })
 

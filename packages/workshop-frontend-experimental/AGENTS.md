@@ -306,9 +306,11 @@ when adding a kind.
 
 Nothing a chat changes is kept until someone keeps it. Until then its changes are only beside
 that chat (see Beside the page): a gadget's own page, the library and everyone else have it as it
-was kept. Once its turn ends, or when it is opened with changes waiting, the end of the
+was kept. A gadget a chat made and nobody has kept (`GadgetSnapshot.pendingChatId`) is that
+chat's alone: shown anywhere else, as beside its workspace's page, the pane says it isn't kept yet
+and opens the chat, with it beside, rather than waiting for a UI it has only in the chat. Once its turn ends, or when it is opened with changes waiting, the end of the
 conversation asks (`KeepChangesCard`, from `ChatSession`'s `keep`, a moment after the turn so that
-what it last changed is in), folded to its question ("Keep changes to Tip Jar?", or how many apps)
+what it last changed is in), folded to its question ("Keep changes to Tip Jar?", or how many gadgets)
 with Discard and Keep, which are for everything at once, as a chat's changes are only kept or
 discarded whole (`mergeChanges`, `revertChanges`), under all it opens to and halving its width
 where they have no room beside the question; whoever asked knows what they asked for. The question,
@@ -323,6 +325,34 @@ chat are on their way (`KeepAsk.sending`), as it would leave them out, and bring
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the
 conversation, as a discard is, naming what it kept where the conversation made it ("You kept
 changes to “Tip Jar”", or how many apps).
+
+A gadget a chat made says Waiting beside its title until it is kept, as such an action does, and
+"New gadget" under it where its blueprint names no format of its own ("New document" where it
+does). A pending action keeping applies (`ActionItem.waitsForKeep`: not one the agent waits on, which
+`approveAction` decides on its own, nor a creation) asks nothing on its own card, which says Waiting
+where how it was decided will go (`ActionCard`'s `queued`): keeping asks about it, once, for all of
+them. Where actions are all it asks about (a worktree, private to the chat, does not count), the
+question is theirs, one by its title ("Post to #platform?"), more by how many with each listed, with
+Deny and Approve: Deny refuses them and keeps the worktree's code (`ChatSession.denyActions`), as
+Review would have; the shield of an action card stands in for the branch. With apps too, it asks
+about how many changes ("Keep 3 changes?") and says them in short under it ("2 gadgets and 1 action"),
+so no part of what Keep does goes unsaid. What it opens to has a row for each, an action's as an
+app's is (its service's logo, else the shield, for the format's icon, where it goes for the files, its link to open), and an
+app it makes says New on its row rather than in a line.
+
+Carrying out what Keep applies can take a moment: the answer pressed keeps its look and size, its
+word giving way to a spinner (`Busy`), takes no second press, and holds the other answers, while a
+status says what is under way to whoever cannot see it.
+
+In Review, the question has Switch to Auto mode under it, quieter than the answers, which opens to "Keep, and
+switch to Auto" (`ChatSession.keepAlways`, which switches only once they are kept): the prompt to go
+to Auto comes where the user is keeping changes, not before. A chat in Auto keeps its changes itself
+at the end of each turn, so where it asks, it is for a reason. Most often an action the organization
+requires approval for (`ActionItem.needsApproval`: not `autoApprovable`): the card asks about that
+alone, by its title, with Deny and Approve, saying "Required by your organization", while what is
+kept with it is in what it opens to; Deny keeps the rest, as Auto would have; its own card
+says Needs approval, in the colour of what waits on someone, where the others say Waiting. Otherwise,
+as for conflicts, the question says "Held back from Auto".
 
 A message sent while the agent works ends the conversation, dimmed, until the agent reads it. It
 is the same row before and after, so being read only brings it to full strength. Its key is its
@@ -482,7 +512,9 @@ file given to it is not the draft's, which comes back without it if the message 
 A draft can be dictated where the browser recognises speech on the device, and only there, as
 what is said is not to leave it (`localRecognition`: a recognizer that knows `processLocally`):
 elsewhere there is no microphone. It is before the send button, in the end slot's room
-(`ComposerDictationButton`), and what is said waits in a line over the draft
+(`ComposerDictationButton`), folding away (its width, then the message's edge with it) once words are
+typed into an empty draft and back once it is empty again; a draft that was spoken into keeps it, for
+whoever pauses and goes on speaking, and what is said waits in a line over the draft
 (`ComposerDictationLine`), the words the browser has settled on and then its latest guess,
 quieter, so that the draft, its cursor and what can be undone in it stay the writer's meanwhile.
 Pressing the microphone again lets the browser finish and then adds the words after the draft's,
@@ -1328,23 +1360,31 @@ reply's words, until the status or the reply's brain button is clicked, which op
 them.
 Developer mode sets it to Expanded once, when it is switched on (`writeDevMode`).
 
-### The composer's model menu
+### The composer's menu
 
-Every composer, a new chat's and a chat's, has before its send button the model that answers, with a
-brain before its name (`ComposerModelPicker`), once the user's models are read. It opens a menu of two
-submenus: Model, the models to choose from (a field narrows them once there are nine or more), and
-Thinking, its three options. Choosing a model is choosing it in the settings (`setPreferred`, which tells
-`useDefaultModel`), so it is the model for every chat from the next message; choosing how thinking is
-shown is the Thinking setting.
+Every composer, a new chat's and a chat's, has before its send button the chat's settings
+(`ComposerMenu`): a sliders button, named only where the chat is not in Review ("Auto"), as that is
+what the agent may then do without asking. It opens a menu of three submenus, each saying what it is
+set to, and none with icons: Changes, how the chat keeps its changes (`ChatMode`); Model, the models
+to choose from (a field narrows them once there are nine or more), once the user's models are read;
+and Thinking, its three options. Changes is Review (the agent asks before changing gadgets or acting
+for you) or Auto (it goes ahead, asking only where the organization requires it, which `autoApprovable` says), for
+this chat alone (`setChatMode`, shown at once and put back with why where it is refused); Fork,
+which also holds what the user does in a gadget opened in the chat, is offered in developer mode
+alone, and listed for a chat already in it. A new chat starts in Review unless Auto is picked before
+it is sent (`startConversation`'s `mode`). A workspace that has read sensitive data permits no
+Auto: the server delivers such a chat as Review, the menu has Auto off with why, and a new chat
+asked for in Auto starts in Review there. Choosing a model is choosing it in the settings
+(`setPreferred`, which tells `useDefaultModel`), so it is the model for every chat from the next
+message, and this is the one place it is chosen; choosing how thinking is shown is the Thinking
+setting.
 
 ### Developer mode
 
 Preferences' Developer mode, under Advanced (`prefs/devMode.ts`, kept on this device and read by `useDevMode`; defined
 once in `usePreferenceSettings`, so ⌘K flips it too) shows what is for those who build on the app,
 and nothing else changes while it is off. A chat has, under its composer, `ChatStatusLine`
-(`ComposerStatusLine` block): the model on the left, which is the default model, so choosing another
-there is choosing it in the settings (`setPreferred`, which tells `useDefaultModel`), and on the
-right what the context holds with its share of the budget in brackets (`83.3K (42%)`), and what the chat has cost, in short figures with
+(`ComposerStatusLine` block), without the model, which is chosen in the composer's menu: what the context holds with its share of the budget in brackets (`83.3K (42%)`), and what the chat has cost, in short figures with
 the exact ones in a tooltip. The usage is the chat's metadata (`ChatSnapshot.usage`: `totalTokens`
 and `contextBudget`, `totalCost`, the cache counts). The share is the server's: `totalTokens` is the
 last step's tokens, and `contextBudget` the prompt budget the agent compacts against on the model
@@ -1377,7 +1417,8 @@ where it no longer offers it.
 
 `gatekeeperApps/` holds the management apps of the user's gatekeepers. The list
 (`GatekeeperAppsProvider`, `useGatekeeperApps()`) is read on each connection and again whenever
-the user's accounts change, so turning a tool on or off shows without a refresh. Each app gets a
+the user's accounts change, so turning a tool on or off shows without a refresh. Scheduled Tasks'
+app is left out of it, as Automations does what it does here. Each app gets a
 sidebar row under Automations with its own icon (`MaskIcon`, or a window), a ⌘K Go to entry, and a
 page at `/apps/$appId` (`GatekeeperAppPane`). Old `/gatekeepers/<id>` links redirect there, and
 `/gatekeepers/<id>/<path>` to `/apps/<id>/<path>`, the place in the app (`routes/-legacy.ts`).

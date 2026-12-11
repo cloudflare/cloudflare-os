@@ -40,6 +40,17 @@ describe('startConversation', () => {
     expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Build me a dashboard', 'model-1', 'review', undefined)
   })
 
+  it('starts the chat in Auto where asked, unless the workspace has read restricted data', async () => {
+    const fake = fakeOverseer()
+    await startConversation(() => fake.overseer, 'Hi', [], 'model-1', undefined, undefined, [], undefined, 'auto')
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Hi', 'model-1', 'auto', undefined)
+
+    const restricted = fakeOverseer()
+    restricted.getMetadata.mockResolvedValue({ id: 'ws-1', title: 'Untitled Workspace', containsRestrictedData: true })
+    await startConversation(() => restricted.overseer, 'Hi', [], 'model-1', undefined, undefined, [], undefined, 'auto')
+    expect(restricted.newChat).toHaveBeenCalledExactlyOnceWith('Hi', 'model-1', 'review', undefined)
+  })
+
   it('starts the chat with a command the workspace offers, given the words', async () => {
     const fake = fakeOverseer()
     const command = composerCommandOf({ selection: { gatekeeperId: 4, commandId: 'c1/brief/SKILL.md' }, name: 'brief', description: 'Brief me', providerLabel: 'Context Library' })

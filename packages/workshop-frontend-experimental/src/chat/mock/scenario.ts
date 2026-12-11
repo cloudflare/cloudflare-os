@@ -10,6 +10,7 @@ import type {
   AiToolCall,
   BlueprintOutput,
   BlueprintPublicInfo,
+  ChatMode,
 } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 
@@ -321,6 +322,8 @@ export type Scenario = {
   script: ScriptStep[]
   /** The workspace has read restricted data, so every approval asks for a full read. */
   restricted?: boolean
+  /** How the chat keeps its changes to start with (`AiChatMetadata.mode`): Review where it is not said. */
+  mode?: ChatMode
   /**
    * How much the workspace says it stores (`WorkspaceMetadata.storageBytes`), which a real one
    * says only once it is filling up: what the chat and the workspace's page warn of.

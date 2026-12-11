@@ -76,6 +76,8 @@ export type ChatItemViewProps = {
   handlers: ChatItemHandlers
   /** The workspace has read restricted data, which changes how an approval is presented. */
   restricted?: boolean
+  /** The chat is in Auto, so an action it waits on is one its organization requires approval for. */
+  automatic?: boolean
   /** The row carries on from the message before it, or is carried on by the one after (`continuesRun`). */
   joinsAbove?: boolean
   joinsBelow?: boolean
@@ -96,7 +98,7 @@ const NOTICE_ICONS: Record<NoticeItem['notice'], SystemRowProps['icon']> = {
  * while a reply streams in, so the conversation above it is not rendered again for every piece of
  * text that arrives.
  */
-export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
+export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
@@ -186,6 +188,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }
+      // Kept with the chat's changes, which the end of the conversation asks about once.
+      if (item.waitsForKeep) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} />
       const { rule } = item
       return (
         <ActionCard

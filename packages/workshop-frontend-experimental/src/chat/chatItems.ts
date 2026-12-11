@@ -135,6 +135,19 @@ export type ActionItem = Row & {
    * service. Only while it is pending.
    */
   creation?: { gatekeeperId: number }
+  /**
+   * It waits for the chat's changes to be kept, which applies it (`mergeChanges`): pending, and
+   * neither waited on by the agent (`awaitDecision`), which is approved on its own, nor a creation,
+   * which approving asks where. The keep asks about it, not its row.
+   */
+  waitsForKeep: boolean
+  /**
+   * Whoever runs the service requires a person's approval for it (`autoApprovable` is not true),
+   * so even a chat in Auto asks: only while it is pending.
+   */
+  needsApproval: boolean
+  /** The connection it goes through (`ActionLogEntry.gatekeeperId`), where it says. */
+  gatekeeperId?: number
 }
 export type HookItem = Row & {
   kind: 'hook'
@@ -447,6 +460,9 @@ const actionItem = (id: number, log: ActionLog): Omit<ActionItem, 'key'> => {
         ? { gatekeeperId, actionKind }
         : undefined,
     creation: state === 'pending' && log.creation && gatekeeperId !== undefined ? { gatekeeperId } : undefined,
+    waitsForKeep: state === 'pending' && description.awaitDecision !== true && !log.creation,
+    needsApproval: state === 'pending' && description.autoApprovable !== true,
+    gatekeeperId,
   }
 }
 

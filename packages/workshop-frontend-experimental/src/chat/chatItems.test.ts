@@ -405,6 +405,23 @@ describe('toChatFeed', () => {
       expect(creations).toEqual({ 'Create Document': { gatekeeperId: 7 }, Made: undefined, Post: undefined })
     })
 
+    it('marks the pending actions keeping applies, and not one the agent waits on, nor a creation', () => {
+      const result = feed(
+        action({ title: 'Post' }),
+        action({ title: 'Reply', awaitDecision: true }),
+        action({ title: 'Create Document', creation: true }),
+        action({ title: 'Posted', state: 'approved' }),
+      )
+      expect(Object.fromEntries(only(result, 'action').map(({ title, waitsForKeep }) => [title, waitsForKeep])))
+        .toEqual({ Post: true, Reply: false, 'Create Document': false, Posted: false })
+    })
+
+    it('marks a pending action its organization requires approval for, which even Auto asks about', () => {
+      const result = feed(action({ title: 'Send email' }), action({ title: 'Label', kind: LABEL }), action({ title: 'Sent', state: 'approved' }))
+      expect(Object.fromEntries(only(result, 'action').map(({ title, needsApproval }) => [title, needsApproval])))
+        .toEqual({ 'Send email': true, Label: false, Sent: false })
+    })
+
     it('warns when a pending action’s description leaves out part of what it sends', () => {
       const result = feed(action({ title: 'Post', incomplete: true }), action({ title: 'Create issue' }))
       expect(only(result, 'action').map(({ incomplete }) => incomplete)).toEqual([true, false])

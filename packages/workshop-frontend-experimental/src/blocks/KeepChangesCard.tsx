@@ -1,9 +1,12 @@
-import { useId, type MouseEvent } from 'react'
+import { useId, useState, type MouseEvent } from 'react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
-import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon } from '@/components/icons'
-import { Button, ConfirmMenu } from '@gadgets/ui'
+import { Loader } from '@cloudflare/kumo'
+import { cn } from '@cloudflare/kumo/utils'
+import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
+import { Button, ConfirmMenu, DropdownMenu } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import { ServiceLogo } from '@/components/ServiceLogo'
 import { usePending, type ActionResult } from './usePending'
 import '@/components/Disclosure.css'
 
@@ -11,7 +14,26 @@ import '@/components/Disclosure.css'
  * An app the changes are to: its title and its format's icon where they are known, and how many
  * of its files they change.
  */
-export type KeepChangesApp = { gadgetId: number; title?: string; icon?: FormatIconName; files?: number }
+export type KeepChangesApp = {
+  gadgetId: number
+  title?: string
+  icon?: FormatIconName
+  files?: number
+  /** A worktree, private to the chat, which Review keeps by itself: listed, but not asked about. */
+  worktree?: boolean
+  /** The changes make it, rather than change one already there. */
+  created?: boolean
+}
+
+/** An action keeping carries out: what it does, and where, with a link there where there is one. */
+export type KeepChangesRequest = {
+  title: string
+  resource?: { title: string; url?: string }
+  /** The service it goes through, drawn by its logo, where it is known. */
+  service?: { name: string; logoUrl?: string }
+  /** The organization requires approval for it: what a chat in Auto asks about. */
+  required?: boolean
+}
 
 export type KeepChangesCardProps = {
   /** What else the changes do, one line each: "Connects “Tip Jar” to “Platform board”". */
@@ -30,6 +52,22 @@ export type KeepChangesCardProps = {
   /** It is open to what the changes are, which it is not to start with. */
   open: boolean
   onToggle: () => void
+  /**
+   * Keeps them, and has the chat keep what it changes from now on without asking: offered as
+   * Switch to Auto mode, once the user has said so again in the menu it opens, as the chat then
+   * takes most actions without asking too. Left out where the chat keeps its changes already, or
+   * may not.
+   */
+  onKeepAlways?: () => ActionResult
+  /** The chat keeps its changes by itself, and held these back for the user: `reason` says why. */
+  automatic?: boolean
+  /** The actions keeping carries out, as the conversation lists them, which ask nothing themselves. */
+  requests?: KeepChangesRequest[]
+  /**
+   * Denies them and keeps the rest, which is private to the chat: where they are all it asks
+   * about, it asks about them in their own words, with Deny and Approve.
+   */
+  onDenyRequests?: () => ActionResult
 }
 
 // A click on the card that is not on something of its own, nor among its answers (a disabled one
@@ -42,8 +80,18 @@ const onCard = (event: MouseEvent<HTMLElement>) =>
 
 const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`
 
+// A button's word, giving way to a spinner in the same room while what it does is under way.
+const Busy = ({ working, children }: { working: boolean; children: string }) => (
+  <>
+    <span className={working ? 'invisible' : undefined}>{children}</span>
+    {working && <span aria-hidden="true" className="absolute inset-0 grid place-items-center"><Loader size="sm" /></span>}
+  </>
+)
+
+const plainTitle = (title: string) => title.replace(/[.?!]+$/, '')
+
 const questionOf = (apps: readonly KeepChangesApp[]) =>
-  apps.length > 1 ? `Keep changes to ${plural(apps.length, 'app')}?`
+  apps.length > 1 ? `Keep changes to ${plural(apps.length, 'gadget')}?`
     : apps[0]?.title ? `Keep changes to ${apps[0].title}?` : 'Keep these changes?'
 
 const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: number) => void }) => {
@@ -53,7 +101,7 @@ const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: numb
         <FormatIcon name={app.icon} className="size-4" />
       </span>
       <span className="min-w-0 flex-1 truncate text-kumo-default">{app.title || 'Untitled app'}</span>
-      {app.files !== undefined && app.files > 0 && <span className="shrink-0 text-sm text-kumo-subtle">{plural(app.files, 'file')}</span>}
+      <span className="shrink-0 text-sm text-kumo-subtle">{[app.created && 'New', app.files ? plural(app.files, 'file') : undefined].filter(Boolean).join(' · ')}</span>
     </>
   )
   if (!onOpen) return <span className="flex items-center gap-2.5 p-1.5 pe-3">{content}</span>
@@ -69,6 +117,33 @@ const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: numb
   )
 }
 
+// An action among them, drawn as an app's row is: the logo of the service it goes through, else
+// the shield of an action card, in place of a format's icon, and where it goes, opened from the row where it has a link.
+const RequestRow = ({ request }: { request: KeepChangesRequest }) => {
+  const { resource } = request
+  const content = (
+    <>
+      <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-kumo-fill text-kumo-subtle">
+        {request.service ? <ServiceLogo bare name={request.service.name} src={request.service.logoUrl} /> : <SecurityCheckIcon aria-hidden="true" className="size-4" />}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-kumo-default">{plainTitle(request.title)}</span>
+      {resource && <span className="max-w-[45%] shrink-0 truncate text-sm text-kumo-subtle">{resource.title}</span>}
+    </>
+  )
+  if (!resource?.url) return <span className="flex items-center gap-2.5 p-1.5 pe-3">{content}</span>
+  return (
+    <a
+      href={resource.url}
+      target="_blank"
+      rel="noreferrer"
+      className="group flex w-full items-center gap-2.5 rounded-xl p-1.5 pe-3 outline-none hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-ring"
+    >
+      {content}
+      <ArrowUpRight01Icon aria-hidden="true" weight="bold" className="size-4 shrink-0 text-kumo-subtle group-hover:text-kumo-default" />
+    </a>
+  )
+}
+
 /**
  * A chat's changes, waiting for the user at the end of the conversation, as nothing is kept until
  * someone keeps it: the question, with its two answers, which are for everything the chat changed
@@ -79,9 +154,38 @@ const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: numb
  * answers beside it, they come last, under what it opens to. Discarding asks again, as what is
  * discarded cannot be had back.
  */
-export const KeepChangesCard = ({ changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle }: KeepChangesCardProps) => {
+export const KeepChangesCard = ({ changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests }: KeepChangesCardProps) => {
   const id = useId()
   const [pending, run] = usePending()
+  // Which answer is being carried out, which shows it working.
+  const [pressed, setPressed] = useState<'keep' | 'deny'>()
+  const answer = (which: 'keep' | 'deny', action: () => ActionResult) => {
+    if (pending) return
+    setPressed(which)
+    run(action)
+  }
+  const working = pending ? pressed : undefined
+  // What is asked about: the apps others use, not a worktree, which is the chat's own.
+  const shared = apps.filter(({ worktree }) => !worktree)
+  // In Auto, which keeps the rest by itself, the actions its organization requires approval for
+  // are why it asks: they are what it asks about, and what else waits is kept with them.
+  const required = automatic ? requests.filter((request) => request.required) : []
+  const asked = required.length > 0 ? required : requests
+  // Only actions: asked about as what they do, one by its title, more by how many.
+  const onDeny = asked.length > 0 && (shared.length === 0 || required.length > 0) ? onDenyRequests : undefined
+  // Apps and actions together: asked about as how many changes, which are said in short under it,
+  // so that no part of what Keep does goes unsaid, each a row in what it opens to.
+  const mixed = !onDeny && shared.length > 0 && requests.length > 0
+  const question = onDeny ? (asked.length === 1 ? `${plainTitle(asked[0].title)}?` : `Approve ${plural(asked.length, 'action')}?`)
+    : mixed ? `Keep ${plural(shared.length + requests.length, 'change')}?`
+      : questionOf(shared.length > 0 ? shared : apps)
+  // Under the question, quieter: why Auto asks, what the changes are, and the way to stop asking.
+  // What Auto keeps with what it asks about is in what the card opens to, as it would be kept anyway.
+  const notes = [
+    required.length > 0 && 'Required by your organization',
+    automatic && required.length === 0 && 'Held back from Auto',
+    mixed && `${plural(shared.length, 'gadget')} and ${plural(requests.length, 'action')}`,
+  ].filter((note) => typeof note === 'string')
   return (
     // Beside the question where there is room, else under what it opens to, last, halving the width.
     <div className="@container">
@@ -90,46 +194,84 @@ export const KeepChangesCard = ({ changes, reason, onKeep, sending, onDiscard, a
           <section aria-labelledby={`${id}-title`} className="contents">
             <div className="flex min-w-0 items-center gap-3 self-center">
               <span className="grid size-9 shrink-0 place-items-center rounded-full bg-kumo-fill text-kumo-default">
-                <GitMergeIcon aria-hidden="true" className="size-5" />
+                {/* Actions alone are asked about as an action card asks. */}
+                {onDeny ? <SecurityCheckIcon aria-hidden="true" className="size-5" /> : <GitMergeIcon aria-hidden="true" className="size-5" />}
               </span>
-              <h3 id={`${id}-title`} className="flex min-w-0 font-medium text-kumo-default">
-                <Collapsible.Trigger className="group -mx-2 flex min-w-0 cursor-pointer items-center gap-2 rounded-full px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring">
-                  <span className="min-w-0 break-words">{questionOf(apps)}</span>
-                  <ArrowDown01Icon aria-hidden="true" weight="bold" className="size-3.5 shrink-0 text-kumo-default transition-transform group-data-panel-open:rotate-180 motion-reduce:transition-none" />
-                </Collapsible.Trigger>
-              </h3>
+              <div className="flex min-w-0 flex-col">
+                <h3 id={`${id}-title`} className="flex min-w-0 font-medium text-kumo-default">
+                  {/* The chevron follows the question's last word, wherever it wraps. */}
+                  <Collapsible.Trigger className="group -mx-2 min-w-0 cursor-pointer rounded-2xl px-2 py-1 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring">
+                    {question.slice(0, question.lastIndexOf(' ') + 1)}
+                    {/* Never alone on a line: it goes with the last word. */}
+                    <span className="whitespace-nowrap">
+                      {question.slice(question.lastIndexOf(' ') + 1)}
+                      <ArrowDown01Icon aria-hidden="true" weight="bold" className="ms-2 inline-block size-3.5 align-[-0.125em] text-kumo-default transition-transform group-data-panel-open:rotate-180 motion-reduce:transition-none" />
+                    </span>
+                  </Collapsible.Trigger>
+                </h3>
+                {(notes.length > 0 || onKeepAlways) && (
+                  <span className="-mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-kumo-subtle">
+                    {/* One run of words, which wraps as words do. */}
+                    {notes.length > 0 && <span className={cn(onKeepAlways && "after:ms-1.5 after:content-['·']")}>{notes.join(' · ')}</span>}
+                    {onKeepAlways && (
+                      <DropdownMenu
+                        label="Switch to Auto mode"
+                        triggerVariant="ghost"
+                        triggerClassName={`h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default -ms-2`}
+                        side="bottom"
+                        align="start"
+                      >
+                        <DropdownMenu.Item disabled={pending} onSelect={() => answer('keep', onKeepAlways)} description="From now on this chat goes ahead, asking only where your organization requires it.">
+                          {onDeny ? 'Approve, and switch to Auto' : 'Keep, and switch to Auto'}
+                        </DropdownMenu.Item>
+                      </DropdownMenu>
+                    )}
+                  </span>
+                )}
+              </div>
             </div>
             {/* Read straight after the question, as they are set beside it; set out last where they are not. */}
             <div data-answers className="order-last grid grid-cols-2 gap-2 @md:order-none @md:col-start-2 @md:row-start-1 @md:flex @md:items-center">
-              <ConfirmMenu
-                label="Discard"
-                triggerVariant="secondary"
-                triggerClassName="w-full @md:w-auto"
-                title="Discard these changes?"
-                description="Everything this chat changed since its changes were last kept goes, and can’t be had back."
-                confirmLabel="Discard"
-                onConfirm={onDiscard}
-                disabled={pending}
-              />
+              {onDeny ? (
+                <Button variant="secondary" className="relative w-full @md:w-auto" disabled={working === 'keep'} aria-busy={working === 'deny' || undefined} onClick={() => answer('deny', onDeny)}>
+                  <Busy working={working === 'deny'}>Deny</Busy>
+                </Button>
+              ) : (
+                <ConfirmMenu
+                  label="Discard"
+                  triggerVariant="secondary"
+                  triggerClassName="w-full @md:w-auto"
+                  title="Discard these changes?"
+                  description="Everything this chat changed since its changes were last kept goes, and can’t be had back."
+                  confirmLabel="Discard"
+                  onConfirm={onDiscard}
+                  disabled={pending}
+                />
+              )}
+              {/* Working, it looks as it did, its word giving way to a spinner in the same room, and
+                  takes no second press: carrying out actions can take a moment. */}
               <Button
                 variant="primary"
-                className="w-full @md:w-auto"
-                disabled={pending || sending}
+                className="relative w-full @md:w-auto"
+                disabled={sending || working === 'deny'}
+                aria-busy={working === 'keep' || undefined}
                 title={sending ? 'Your edits are still being saved' : undefined}
                 aria-describedby={reason ? `${id}-reason` : undefined}
-                onClick={() => run(onKeep)}
+                onClick={() => answer('keep', onKeep)}
               >
-                Keep
+                <Busy working={working === 'keep'}>{onDeny ? 'Approve' : 'Keep'}</Busy>
               </Button>
+              <span role="status" className="sr-only">{working === 'keep' ? (onDeny ? 'Approving…' : 'Keeping changes…') : working === 'deny' ? 'Denying…' : ''}</span>
             </div>
             {/* Folded, what to know first still describes Keep, unseen. */}
             {reason && !open && <p id={`${id}-reason`} className="sr-only">{reason}</p>}
             <Collapsible.Panel className="disclosure-panel @md:col-span-2 @md:row-start-2">
               <div className="-mx-4 flex flex-col gap-3 border-t border-kumo-line px-4 pt-3">
                 {reason && open && <p id={`${id}-reason`} className="text-sm text-kumo-subtle">{reason}</p>}
-                {apps.length > 0 && (
-                  <ul aria-label="Apps it changes" className="-mx-1.5 flex flex-col gap-0.5">
+                {(apps.length > 0 || requests.length > 0) && (
+                  <ul aria-label="What keeping does" className="-mx-1.5 flex flex-col gap-0.5">
                     {apps.map((app) => <li key={app.gadgetId}><AppRow app={app} onOpen={onOpen} /></li>)}
+                    {requests.map((request, index) => <li key={index}><RequestRow request={request} /></li>)}
                   </ul>
                 )}
                 {changes.length > 0 && (

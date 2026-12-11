@@ -13,7 +13,7 @@ const user = (id: number, sentAt?: Date, files: string[] = []): UserItem => ({
 })
 const ready = (items: ChatItem[], pinned: OutputItem[] = []): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
-  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined,
+  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
 })
 
 describe('aside refs', () => {

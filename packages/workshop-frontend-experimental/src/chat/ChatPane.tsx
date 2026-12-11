@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { ChatMode } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
 import { ChatHeader } from '@/blocks/ChatHeader'
@@ -7,6 +8,7 @@ import type { ComposerCommand } from '@/blocks/composerCommand'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import type { DraftFocus } from '@/blocks/composerDraft'
 import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
+import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
@@ -38,7 +40,7 @@ import { useGadgetTitles, type GadgetTitle } from './useGadgetTitles'
 import type { ProposedChanges } from './proposedChanges'
 import type { KeepAsk } from './ChatSession'
 import { ChatStatusLine } from './ChatStatusLine'
-import { ComposerModelPicker } from './ComposerModelPicker'
+import { ComposerMenu } from './ComposerMenu'
 import { describeModelProblem, useDefaultModel } from './useDefaultModel'
 import { slashRequestFor, missingCommand } from './slashCommands'
 import { useChatCommands } from './useChatCommands'
@@ -148,9 +150,17 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
         title: keptTitle(output, known, keeping, gadgetId),
         icon: output?.format?.icon ?? known?.icon,
         files: keeping.files[gadgetId],
+        worktree: output?.type === 'worktree' || known?.worktree,
+        created: keeping.created.some((made) => made.gadgetId === gadgetId),
       }
     })
     : []
+  // The actions keeping carries out, as the conversation lists them, each once: their rows ask nothing.
+  const queued = chat.status === 'ready' && keeping
+    ? [...new Map([...chat.items, ...chat.pinned].flatMap((item) => (item.kind === 'action' && item.waitsForKeep ? [[item.actionId, item] as const] : []))).values()]
+    : []
+  // The services they go through, for their logos, read only while there are some.
+  const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
 
   const model = useDefaultModel()
   const workspaces = useWorkspaces()
@@ -217,6 +227,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const uploads = useDraftUploads(workspaceId, undefined, workspace?.storageBytes)
   const look = useWorkspaceLooks()[workspaceId]
   const restricted = workspace?.containsRestrictedData === true
+  // In Auto, what it still asks about is what its organization requires approval for.
+  const automatic = chat.status === 'ready' && chat.mode === 'auto'
   // The way on once the credits ran out: opened by Continue, and by itself once for each time
   // they ran out, by the row that says so, as the old app did. Put away, it stays away for that row.
   const ranOut = items && outOfCreditsAt(items)
@@ -367,6 +379,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             disclosure={disclosure}
             handlers={handlers}
             restricted={restricted}
+            automatic={automatic}
             // The list wraps every row, so messages in a run are told about each other.
             joinsAbove={continuesRun(items[index - 1], item)}
             joinsBelow={index + 1 < items.length && continuesRun(item, items[index + 1])}
@@ -375,7 +388,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
         ),
       }
     }) ?? []
-  }, [items, disclosure, handlers, restricted, handedTraces.keys])
+  }, [items, disclosure, handlers, restricted, automatic, handedTraces.keys])
 
   // Resolves to whether the message went; until it has, the draft stays.
   const sendMessage = useHandler(async (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => {
@@ -463,6 +476,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     const text = takeLogs()
     if (text) composer.current?.appendToDraft(text)
   })
+  // Review until the chat's own is read, as a new chat is.
+  const chatMode = (ready ? chat.mode : undefined) ?? 'review'
+  const composerMode = useMemo(() => ({ mode: chatMode, restricted, onChange: (next: ChatMode) => void actions.setMode(next) }), [chatMode, restricted, actions])
   const composerElement = useMemo(() => (
     <div className="flex flex-col gap-2">
     <CapturedLogsChip
@@ -486,11 +502,11 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       viewing={viewing}
       stop={agentActive && waiting ? { waiting, onStop: stopAgent } : undefined}
       problem={sendProblem === undefined ? undefined : { message: sendProblem, onDismiss: dismissProblem }}
-      endSlot={<ComposerModelPicker modelId={modelId} onProblem={setProblem} />}
+      endSlot={<ComposerMenu mode={composerMode} modelId={modelId} onProblem={setProblem} />}
     />
     <ChatStatusLine usage={usage} modelId={modelId} />
     </div>
-  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, draftKey, draftUploads, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, viewing, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
+  ), [usage, modelId, composerMode, logged, peekLogs, discardLogs, addLogs, sendMessage, draftKey, draftUploads, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, viewing, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
 
   const hasEarlier = ready && chat.hasEarlier
   const loadingEarlier = ready && chat.loadingEarlier
@@ -514,14 +530,19 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
           <LiveRows>
             {chat.pinned.map((item) => (
               <LiveRows.Row key={item.key}>
-                <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} />
+                <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} automatic={automatic} />
               </LiveRows.Row>
             ))}
             {chat.keep && (
               <LiveRows.Row key="keep">
                 <KeepChangesCard
-                  changes={keepChangeLines(chat.keep, (gadgetId) => outputTitle([...chat.items, ...chat.pinned], gadgetId) ?? keepGadgets.get(gadgetId)?.title, (gadgetId, name) => keepBindings.get(bindingKey(gadgetId, name)))}
+                  changes={keepChangeLines({ ...chat.keep, actions: Math.max(0, chat.keep.actions - queued.length) }, (gadgetId) => outputTitle([...chat.items, ...chat.pinned], gadgetId) ?? keepGadgets.get(gadgetId)?.title, (gadgetId, name) => keepBindings.get(bindingKey(gadgetId, name)), false)}
                   reason={keepReason(chat.keep)}
+                  automatic={automatic}
+                  onKeepAlways={chat.mode === 'review' && !restricted ? actions.keepAlways : undefined}
+                  requests={queued.map(({ title, resource, gatekeeperId, needsApproval }) => ({ title, resource, required: needsApproval, service: queuedServices?.find(({ id }) => id === gatekeeperId)?.service }))}
+                  // In Auto, those it asks about alone: what else waits goes ahead, as Auto would have had it.
+                  onDenyRequests={() => actions.denyActions(queued.filter(({ needsApproval }) => !automatic || needsApproval).map(({ actionId }) => actionId))}
                   onKeep={actions.keepChanges}
                   sending={chat.keep.sending}
                   onDiscard={() => void actions.discardChanges()}

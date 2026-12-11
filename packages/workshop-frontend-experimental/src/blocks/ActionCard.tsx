@@ -6,6 +6,7 @@ import { Card } from '@/components/Card'
 import { Disclosure } from '@/components/Disclosure'
 import { ActionFields, type ActionField } from './ActionFields'
 import { ResourceLink, type ResourceLinkProps } from './ResourceLink'
+import { StatusPill } from './StatusPill'
 import { usePending, type ActionResult } from './usePending'
 
 type Request = {
@@ -34,6 +35,14 @@ export type ActionCardProps = Request & {
       onDeny: () => ActionResult
       /** Approve this kind of action from now on. Not offered in a restricted workspace. */
       onAlwaysApprove?: () => ActionResult
+    }
+  | {
+      /** It goes ahead with the chat's changes, which are asked about once, at the end of the conversation. */
+      state: 'queued'
+      /** It is why a chat in Auto asks at all: the organization requires approval for it. */
+      required?: boolean
+      incomplete?: boolean
+      restricted?: boolean
     }
   | {
       state: 'approved' | 'denied'
@@ -85,16 +94,18 @@ export const ActionCard = (props: ActionCardProps) => {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <h3 id={`${id}-title`} className="font-medium text-kumo-default">{title}</h3>
-          {props.state !== 'pending' && (
+          {(props.state === 'approved' || props.state === 'denied') && (
             <Badge variant={props.state === 'approved' ? 'success' : 'error'}>{props.resolution}</Badge>
           )}
+          {/* Where how it was decided will be, so the card keeps its shape once it is. */}
+          {props.state === 'queued' && (props.required ? <StatusPill words="Needs approval" tone="warning" /> : <Badge variant="outline">Waiting</Badge>)}
         </div>
         {resource ? <ResourceLink {...resource} /> : props.state === 'pending' && <span className="text-sm text-kumo-subtle">Needs your approval</span>}
       </div>
     </div>
   )
 
-  if (props.state !== 'pending') {
+  if (props.state !== 'pending' && props.state !== 'queued') {
     return (
       <Card>
         <section aria-labelledby={`${id}-title`} className="contents">
@@ -105,7 +116,7 @@ export const ActionCard = (props: ActionCardProps) => {
     )
   }
 
-  const { restricted, incomplete, onApprove, onDeny, onAlwaysApprove } = props
+  const { restricted, incomplete } = props
   // The notices and the request are what the buttons act on, so they describe them: the request
   // while it is there to be read.
   const describedBy = [
@@ -135,16 +146,25 @@ export const ActionCard = (props: ActionCardProps) => {
             This description is incomplete: part of what this action will send isn’t shown.
           </Note>
         )}
-        <div className="flex flex-wrap justify-end gap-2">
-          {onAlwaysApprove && !restricted && (
-            <Button variant="ghost" disabled={pending} onClick={() => run(onAlwaysApprove)} className="me-auto">
-              Always approve
-            </Button>
-          )}
-          <Button disabled={pending} aria-describedby={describedBy} onClick={() => run(onDeny)}>Deny</Button>
-          <Button variant="primary" disabled={pending} aria-describedby={describedBy} onClick={() => run(onApprove)}>Approve</Button>
-        </div>
+        {props.state === 'pending' && <Answers {...props} pending={pending} run={run} describedBy={describedBy} />}
       </section>
     </Card>
   )
 }
+
+// Approve and Deny, and Always approve where a rule may stand in for asking.
+const Answers = ({ onApprove, onDeny, onAlwaysApprove, restricted, pending, run, describedBy }: Extract<ActionCardProps, { state: 'pending' }> & {
+  pending: boolean
+  run: (action: () => ActionResult) => void
+  describedBy: string | undefined
+}) => (
+  <div className="flex flex-wrap justify-end gap-2">
+    {onAlwaysApprove && !restricted && (
+      <Button variant="ghost" disabled={pending} onClick={() => run(onAlwaysApprove)} className="me-auto">
+        Always approve
+      </Button>
+    )}
+    <Button disabled={pending} aria-describedby={describedBy} onClick={() => run(onDeny)}>Deny</Button>
+    <Button variant="primary" disabled={pending} aria-describedby={describedBy} onClick={() => run(onApprove)}>Approve</Button>
+  </div>
+)
