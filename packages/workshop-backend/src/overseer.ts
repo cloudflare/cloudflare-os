@@ -11971,11 +11971,14 @@ class OverseerImpl implements AgentHooks {
       // This edge is exported, so it can serve as the blueprint binding for its target in spawner
       // env references. Registered here rather than in a pass over all edges, so that a dropped
       // edge (dangling, ambient, or legacy `included: false`) never lends its name to an env entry.
+      // An agent spawner's edge lends none either: instantiation creates spawners only after the
+      // bindings their envs resolve against, so an env entry naming one could never resolve.
       // Take the lexicographically lowest exported name (not the first in `bindings` order), so
       // renaming an alias away and back yields identical metadata. Note a blueprint published
       // while another alias was lowest will be flagged as unpublished once after this change.
       let prevEdgeName = edgeNameByTarget.get(edge.target);
-      if (prevEdgeName === undefined || bindingName < prevEdgeName) {
+      if (spec.type !== "agentSpawner" &&
+          (prevEdgeName === undefined || bindingName < prevEdgeName)) {
         edgeNameByTarget.set(edge.target, bindingName);
       }
 
@@ -12030,20 +12033,15 @@ class OverseerImpl implements AgentHooks {
           env[envName] = {type: "binding", name: edgeName};
           continue;
         }
-        if (this.storage.gadgets.get(target)) {
-          throw new Error(`Cannot create a blueprint: agent spawner binding "${bindingName}" ` +
-              `gives its agents access to another gadget ("${envName}"), which blueprints ` +
-              `cannot express yet.`);
-        }
+        // An entry the blueprint cannot carry is left out, rather than refusing the blueprint over
+        // the publisher's workspace. That is what the gadget's own bindings leave out (above):
+        // another gadget, a removed resource, the admin connection (this deployment's) and an
+        // ambient resource (the publisher's own account). It is also another agent spawner, which
+        // the gadget keeps a binding to but an env cannot name (see edgeNameByTarget). An
+        // installed spawner's agents get none of these until its installer gives them.
         let targetGk = this.storage.gatekeepers.get(target);
-        if (!targetGk) {
-          throw new Error(`Cannot create a blueprint: agent spawner binding "${bindingName}" ` +
-              `gives its agents access to a resource ("${envName}") that no longer exists. ` +
-              `Remove it from the spawner's configuration first.`);
-        }
+        if (!targetGk) continue;
         let targetSpec = targetGk.creationSpec;
-        // Left out as the gadget's own binding to it is (above): an installed spawner gets none.
-        if (targetSpec.type === "admin") continue;
         if (targetSpec.type === "gatekeeper" || targetSpec.type === "aiModel") {
           // Synthesize a spawner-only binding, named after the spawner env name (suffixed if an
           // edge already claims it), described from the target's own creation spec.
@@ -12073,10 +12071,6 @@ class OverseerImpl implements AgentHooks {
           // targeting the same workpiece references it instead of synthesizing a duplicate.
           edgeNameByTarget.set(target, synthName);
           env[envName] = {type: "binding", name: synthName};
-        } else {
-          throw new Error(`Cannot create a blueprint: agent spawner binding "${bindingName}" ` +
-              `gives its agents access to a resource ("${envName}") of a kind that blueprints ` +
-              `cannot express.`);
         }
       }
 
@@ -12380,21 +12374,12 @@ class OverseerImpl implements AgentHooks {
   // Whether the gadget's bindings, as updateBlueprint() would collect them now, differ from the
   // ones the blueprint last published (`published.bindings`, or on a record without it,
   // `metadata.bindings`). Compared as canonical JSON, so the order bindings and
-  // their fields were written in does not count. Bindings that cannot be collected (as a spawner
-  // binding blueprints cannot express) could not be published either, so they count as none,
-  // and are only logged: this runs in the flush that pushes the code flag too.
+  // their fields were written in does not count.
   #hasUnpublishedBindings(record: BlueprintGadgetRecord): boolean {
     let gadgetId = record.gadgetId ?? this.defaultGadgetId;
     if (gadgetId === undefined || this.storage.gadgets.get(gadgetId)?.type !== "gadget") return false;
-    try {
-      return canonicalJson(this.collectBindingMetadata(gadgetId)) !==
-          canonicalJson((record.published ?? record.metadata).bindings);
-    } catch (error) {
-      this.logger.warn("failed to collect blueprint bindings", {
-        event: "blueprint.bindings.collect.failed", gadgetId: this.ctx.id.toString(), error,
-      });
-      return false;
-    }
+    return canonicalJson(this.collectBindingMetadata(gadgetId)) !==
+        canonicalJson((record.published ?? record.metadata).bindings);
   }
 
   // Whether each blueprint published from here has unpublished changes is mirrored into the
