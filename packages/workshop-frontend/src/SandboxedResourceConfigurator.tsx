@@ -168,10 +168,31 @@ export default function SandboxedResourceConfigurator({
     return null
   }
 
+  // What clips the iframe: the nearest scrollable ancestor (typically the modal's scroll area). In
+  // normal viewports the modal grows tall enough that no clipping is needed, but when the viewport is
+  // too short for the modal to fully expand, the inner scroll-area takes over and the clip prevents
+  // the iframe from rendering over the modal's footer. With no such ancestor the window bounds it, so
+  // a frame's claimed height can never cover the page.
+  const clipBounds = () => findScrollAncestor()?.getBoundingClientRect()
+    ?? { top: 0, right: window.innerWidth, bottom: window.innerHeight, left: 0 }
+
+  // Whether the layout's end is in view: only then may a popup extend past `bounds`.
+  const layoutEndShows = (bounds: { bottom: number }, visualTop: number) =>
+    visualTop + layoutHeightRef.current <= bounds.bottom + 1
+
+  // What the iframe is told so floating popups fit what shows of them: where it is, and the edges it
+  // is clipped at (see the clip in `updateFrameRect`).
+  const viewportWithin = (bounds: { top: number, bottom: number }, visualTop: number) => ({
+    top: visualTop,
+    height: layoutEndShows(bounds, visualTop) ? window.innerHeight : Math.min(bounds.bottom, window.innerHeight),
+    visibleTop: Math.max(0, bounds.top),
+  })
+
   // rAF-batched recompute. Scroll events fire at native rate; we coalesce to one update per frame
   // and skip setState when nothing changed to avoid forcing a re-render on every wheel tick.
   const updateScheduledRef = useRef(false)
   const lastFrameRectRef = useRef<{ top: number, left: number, width: number } | null>(null)
+  const lastViewportRef = useRef<{ top: number, height: number, visibleTop: number } | null>(null)
   const lastClipRef = useRef<{ top: number, right: number, bottom: number, left: number } | null>(null)
   const updateFrameRect = () => {
     if (updateScheduledRef.current) return
@@ -194,24 +215,25 @@ export default function SandboxedResourceConfigurator({
         setFrameRect(nextRect)
       }
 
-      // Notify the iframe of viewport position so floating popups can clamp their max-height.
-      if (rectChanged && iframeConnectedRef.current) {
-        iframeRpcRef.current?.updateViewport(visualTop, window.innerHeight)
+      const bounds = clipBounds()
+
+      // The window's height may change alone, as when Android's on-screen keyboard opens.
+      const viewport = viewportWithin(bounds, visualTop)
+      const prevViewport = lastViewportRef.current
+      const viewportChanged = prevViewport?.top !== viewport.top
+        || prevViewport.height !== viewport.height
+        || prevViewport.visibleTop !== viewport.visibleTop
+      if (viewportChanged && iframeConnectedRef.current) {
+        lastViewportRef.current = viewport
+        iframeRpcRef.current?.updateViewport(viewport.top, viewport.height, viewport.visibleTop)
       }
 
-      // Clip the iframe to the nearest scrollable ancestor (typically the modal's scroll area).
-      // In normal viewports the modal grows tall enough that no clipping is needed, but when the
-      // viewport is too short for the modal to fully expand, the inner scroll-area takes over and
-      // this clip prevents the iframe from rendering over the modal's footer. With no such ancestor
-      // the window bounds it, so a frame's claimed height can never cover the page.
-      const bounds = findScrollAncestor()?.getBoundingClientRect()
-        ?? { top: 0, right: window.innerWidth, bottom: window.innerHeight, left: 0 }
       // A popup reaching past the frame's layout (the iframe is taller than it) may extend past the
       // modal, as a native dropdown does, but only while the layout's end is in view, only by a
       // popup's worth, and never past the window: otherwise what lies past the scroll area is the
       // rest of the form, which stays clipped.
       const layoutEnd = visualTop + layoutHeightRef.current
-      const popupOpen = heightRef.current > layoutHeightRef.current + 8 && layoutEnd <= bounds.bottom + 1
+      const popupOpen = heightRef.current > layoutHeightRef.current + 8 && layoutEndShows(bounds, visualTop)
       const visibleEnd = popupOpen
         ? Math.min(layoutEnd + MAX_POPUP_OVERFLOW, bounds.bottom + MAX_POPUP_OVERFLOW, window.innerHeight)
         : bounds.bottom
@@ -272,7 +294,9 @@ export default function SandboxedResourceConfigurator({
     iframeRpcRef.current = iframe.dup()
     const placeholderRect = placeholderRef.current?.getBoundingClientRect()
     if (placeholderRect) {
-      iframe.updateViewport(placeholderRect.top + topOffsetRef.current, window.innerHeight)
+      const viewport = viewportWithin(clipBounds(), placeholderRect.top + topOffsetRef.current)
+      lastViewportRef.current = viewport
+      iframe.updateViewport(viewport.top, viewport.height, viewport.visibleTop)
     }
     iframeConnectedRef.current = true
   }
@@ -334,6 +358,7 @@ export default function SandboxedResourceConfigurator({
     rpcSessionRef.current = null
     scrollAncestorRef.current = null
     lastFrameRectRef.current = null
+    lastViewportRef.current = null
     lastClipRef.current = null
     setHeight(MIN_CONFIGURATOR_HEIGHT)
     setLayoutHeight(MIN_CONFIGURATOR_HEIGHT)

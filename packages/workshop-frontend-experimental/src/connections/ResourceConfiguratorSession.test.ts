@@ -6,7 +6,8 @@ import { ResourceConfiguratorSession, type ConfiguratorSetup } from './ResourceC
 class Form extends RpcTarget {
   url = 'https://github.com/cloudflare/gadgets'
   collectResourceUrl() { return this.url }
-  updateViewport() {}
+  readonly viewports: unknown[][] = []
+  updateViewport(...viewport: unknown[]) { this.viewports.push(viewport) }
   windowResized() {}
 }
 
@@ -84,6 +85,17 @@ describe('ResourceConfiguratorSession', () => {
     await host.resize(8, 4)
     await host.resize(180, 172)
     expect(onResize.mock.calls).toEqual([[180, 172]])
+  })
+
+  it('tells the form where it is as it connects, if that was known before, and as it changes', async () => {
+    const session = new ResourceConfiguratorSession(() => frame, () => setup())
+    session.viewport(10, 800, 0)
+    session.viewport(260, 390, 40)
+    const form = new Form()
+    handshake(session, form)
+    await vi.waitFor(() => expect(form.viewports).toEqual([[260, 390, 40]]))
+    session.viewport(250, 390, 40)
+    await vi.waitFor(() => expect(form.viewports).toEqual([[260, 390, 40], [250, 390, 40]]))
   })
 
   it('asks for access one request at a time, and only where it may', async () => {

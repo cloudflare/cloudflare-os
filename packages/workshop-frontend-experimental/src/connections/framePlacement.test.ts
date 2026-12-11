@@ -8,7 +8,7 @@ const room = (top: number, height = 200) => ({ top, right: 600, bottom: top + he
 describe('placeFrame', () => {
   it('lays the frame over its room, cut to it', () => {
     expect(placeFrame({ room: room(120), bounds, drawn: 208, layout: 200, windowHeight: 900 })).toEqual({
-      top: 120, left: 100, width: 500, clip: { top: 0, right: 0, bottom: 8, left: 0 },
+      top: 120, left: 100, width: 500, clip: { top: 0, right: 0, bottom: 8, left: 0 }, visible: { top: 100, bottom: 900 },
     })
   })
 
@@ -29,8 +29,9 @@ describe('placeFrame', () => {
 
   it('keeps a menu in what it is in while the end of its form is out of sight', () => {
     // The form ends at 550, past the body's end at 500.
-    const { clip } = placeFrame({ room: room(150, 400), bounds, drawn: 700, layout: 400, windowHeight: 900 })
+    const { clip, visible } = placeFrame({ room: room(150, 400), bounds, drawn: 700, layout: 400, windowHeight: 900 })
     expect(150 + 700 - clip.bottom).toBe(500)
+    expect(visible).toEqual({ top: 100, bottom: 500 })
   })
 
   it('shows no more of a growing form than its room has grown to', () => {

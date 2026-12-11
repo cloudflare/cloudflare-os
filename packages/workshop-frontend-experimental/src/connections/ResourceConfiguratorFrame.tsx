@@ -98,13 +98,13 @@ export const ResourceConfiguratorFrame = ({ frame, opening, onCollect, ...setup 
     const scroller = scrollerOf(room)
     let scheduled = 0
     let placed = ''
-    let viewportTop: number | undefined
+    let viewport = ''
     const place = () => {
       scheduled = requestAnimationFrame(place)
       const { drawn, layout } = latestSize.current ?? { drawn: OPENING_HEIGHT, layout: OPENING_HEIGHT }
       const bounds = scroller?.getBoundingClientRect() ?? { top: 0, right: window.innerWidth, bottom: window.innerHeight, left: 0 }
       const box = room.getBoundingClientRect()
-      const { top, left, width, clip } = placeFrame({
+      const { top, left, width, clip, visible } = placeFrame({
         room: { top: box.top, bottom: box.bottom, left: box.left - FORM_INSET, right: box.right + FORM_INSET },
         bounds,
         drawn,
@@ -124,16 +124,18 @@ export const ResourceConfiguratorFrame = ({ frame, opening, onCollect, ...setup 
       // Fixed within something transformed, it is placed by that rather than by the window.
       const actual = iframe.getBoundingClientRect()
       iframe.style.visibility = Math.abs(actual.top - top) > 1 || Math.abs(actual.left - left) > 1 ? 'hidden' : ''
-      // Where it is in the window, for where its menus open.
-      if (top !== viewportTop) {
-        viewportTop = top
-        current.session.viewport(top, window.innerHeight)
+      // Where it is in the window, and where its menus are cut off above and below, for where they open.
+      const nextViewport = `${top} ${visible.bottom} ${visible.top}`
+      if (nextViewport !== viewport) {
+        viewport = nextViewport
+        current.session.viewport(top, visible.bottom, visible.top)
       }
     }
     place()
-    // A new window size closes its menus, and changes how far down they may open.
+    // Said again at a new window size, after what closes the menus of a frame built before they were
+    // fitted again instead.
     const resized = () => {
-      viewportTop = undefined
+      viewport = ''
       current.session.windowResized()
     }
     window.addEventListener('resize', resized)

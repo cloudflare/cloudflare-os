@@ -23,15 +23,17 @@ export class ConfiguratorFrame extends RpcTarget implements ResourceConfigurator
     return collectResourceUrl(this.#session);
   }
 
-  updateViewport(iframeTop: number, viewportHeight: number): void {
+  updateViewport(iframeTop: number, viewportHeight: number, visibleTop?: number): void {
     if (!Number.isFinite(iframeTop) || !Number.isFinite(viewportHeight)) return;
-    this.#viewport = { iframeTop, viewportHeight };
+    this.#viewport = { iframeTop, viewportHeight, visibleTop: Number.isFinite(visibleTop) ? visibleTop : undefined };
     this.#session?.store.setViewport(this.#viewport);
   }
 
-  windowResized(): void {
-    this.#session?.store.requestPopupClose();
-  }
+  /**
+   * Nothing to close: an open popup is fitted again by the `updateViewport` that follows. On Android
+   * the keyboard opening for the popup's own search is such a resize.
+   */
+  windowResized(): void {}
 }
 
 /**
@@ -64,7 +66,7 @@ export const reportSize = (host: Pick<ResourceConfiguratorHost, "resize">): void
     requestAnimationFrame(post);
   };
   new ResizeObserver(schedule).observe(document.documentElement);
-  // Popups open and close without resizing the document, since they are positioned.
+  // Popups open, close and are fitted again without resizing the document, since they are positioned.
   new MutationObserver(schedule).observe(document.body,
     { subtree: true, childList: true, attributes: true });
 };
