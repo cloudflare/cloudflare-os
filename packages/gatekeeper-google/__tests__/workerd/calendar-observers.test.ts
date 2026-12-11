@@ -74,6 +74,10 @@ type CalendarBackend = {
    * for one missing a scope the account has since been granted.
    */
   refused?: Record<string, 401 | 403>;
+  /** The most events a listing page holds; unset, a listing is one page. */
+  pageSize?: number;
+  /** Called as each listing page is served. */
+  onListPage?: () => void;
 };
 
 /** Seeds an account holding `token`, once: later calls reuse whatever it holds by then. */
@@ -149,7 +153,13 @@ function calendarHarness(
       const items = calendarId === BOUND
         ? backend.events.filter(event => Date.parse(event.end.dateTime) > min && Date.parse(event.start.dateTime) < max)
         : [];
-      return json({summary: "Team", accessRole: role, items: items.map(event => seen(event, role))});
+      const start = Number(url.searchParams.get("pageToken") ?? 0);
+      const end = backend.pageSize === undefined ? items.length : start + backend.pageSize;
+      backend.onListPage?.();
+      return json({
+        summary: "Team", accessRole: role, items: items.slice(start, end).map(event => seen(event, role)),
+        ...(end < items.length ? {nextPageToken: String(end)} : {}),
+      });
     }
     const event = url.pathname.match(/^\/calendar\/v3\/calendars\/[^/]+\/events\/([^/]+)$/);
     if (event) backend.eventLookups.push({token, eventId: decodeURIComponent(event[1])});
@@ -202,6 +212,11 @@ function calendarHarness(
       runInDurableObject(hook, (instance: TestHooks) => instance.waitForPausedObservation(queueId)),
     releasePausedObservation: () =>
       runInDurableObject(hook, (instance: TestHooks) => instance.releasePausedObservation(queueId)),
+    /** Denies the next observation titled `title`, once. */
+    failNextObservation: async (title: string) => {
+      await ready;
+      await runInDurableObject(hook, (instance: TestHooks) => instance.failNextObservation(queueId, title));
+    },
     autoApprovable: async () => hook.calendarAutoApprovable(facetName, id, await ready),
     /** Admits an observer whose account holds `token`. */
     addObserver: async (observerId: string, token: string) =>
@@ -428,6 +443,18 @@ describe("Google Calendar subresources", () => {
       .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS], [BOUND_EVENTS, STANDUP_EVENT]]);
   });
 
+  it("queues no change when the observation of the event it is judged by is denied", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.owner = "writer";
+    calendar.backend.events[1].visibility = "private";
+    using session = await calendar.session();
+
+    await calendar.failNextObservation("Check Google Calendar event");
+    await expect(Promise.resolve(session.updateEvent("retro", {title: "Retrospective"})))
+      .rejects.toThrow(/denied by the test/);
+    await expect(calendar.submissions()).resolves.toEqual([]);
+  });
+
   it("reports the bound calendar's free/busy on a binding limited to it", async () => {
     const calendar = calendarHarness("thisCalendar");
     using session = await calendar.session();
@@ -548,6 +575,23 @@ describe("Google Calendar verifyObserverAccess", () => {
     await listed;
   });
 
+  it("keeps a fresh denial over a listing that showed the event shared, as the listing may predate it", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    using session = await calendar.session();
+    const standup = calendar.backend.events[0];
+    calendar.backend.events[0] = {...standup, visibility: "private"};
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, STANDUP_EVENT]))
+      .resolves.toEqual({allowedObserverIds: []});
+    // Shown shared again, as by a listing fetched before the event was made private.
+    calendar.backend.events[0] = standup;
+
+    await session.listEvents({timeMin, timeMax});
+
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, STANDUP_EVENT]))
+      .resolves.toEqual({allowedObserverIds: []});
+  });
+
   it("reuses no listing answer fetched with a bearer from credentials since replaced", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
@@ -559,6 +603,21 @@ describe("Google Calendar verifyObserverAccess", () => {
 
     await session.listEvents({timeMin, timeMax});
     const [, listing] = await calendar.observations();
+
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    expect(calendar.backend.eventLookups.map(({token}) => token)).toEqual(["other", "other"]);
+  });
+
+  it("reuses no listing answer once the account is reconnected", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.other = "owner";
+    using session = await calendar.session();
+
+    await session.listEvents({timeMin, timeMax});
+    const [listing] = await calendar.observations();
+    await calendar.reconnect("owner", "other", calendar.ownerAccount);
 
     await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
       .resolves.toEqual({allowedObserverIds: ["reader"]});
@@ -584,6 +643,30 @@ describe("Google Calendar verifyObserverAccess", () => {
     await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
       .resolves.toEqual({allowedObserverIds: ["reader"]});
     expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
+  it.each([401, 403] as const)("reuses no listing answer when a bearer that served a page is then refused with a %i", async status => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.rotated = "owner";
+    using session = await calendar.session();
+    await session.getCalendar();
+    await runInDurableObject(testEnv.UserAccount.get(testEnv.UserAccount.idFromName(calendar.ownerAccount)),
+      (_instance: unknown, state: DurableObjectState) => {
+        state.storage.kv.put("accessToken", {token: "rotated", expires: new Date(Date.now() + 3_600_000)});
+      });
+    // The gatekeeper's kept bearer serves the first page, then Google refuses it.
+    calendar.backend.pageSize = 1;
+    calendar.backend.onListPage = () => {
+      calendar.backend.refused = {owner: status};
+    };
+
+    await session.listEvents({timeMin, timeMax});
+    const [, listing] = await calendar.observations();
+
+    await expect(calendar.verify({reader: "reader"}, listing.subresources as string[]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    expect(calendar.backend.eventLookups.map(({token}) => token)).toEqual(["rotated", "rotated"]);
   });
 
   it("looks up no event for observers who see private details anyway", async () => {

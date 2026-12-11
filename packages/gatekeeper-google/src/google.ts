@@ -7,6 +7,7 @@ import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-k
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
@@ -607,6 +608,10 @@ function subresourceAccessTtl(allowed: boolean): number {
   return allowed ? SUBRESOURCE_ACCESS_ALLOWED_TTL_MS : SUBRESOURCE_ACCESS_DENIED_TTL_MS;
 }
 
+// The most answers about events an account keeps (see #eventAnswers): several of the largest
+// listings an observation can report.
+const MAX_EVENT_ANSWERS = 10_000;
+
 /** A subresource whose access a UserAccount checks for itself (see parseAccountSubresource). */
 type AccountSubresource =
   | { kind: "calendar" | "events" | "owner"; calendarId: string }
@@ -687,6 +692,15 @@ export class UserAccount extends DurableObject<Env> {
   // outlive a disconnect that left storage behind, nor survive a reconnect, which may sign in as
   // another Google account. Bypassed while the account holds no credentials.
   #access = new KvTtlCache(this.ctx.storage.kv, () => this.#credentialsId(), { name: "access" });
+
+  // This account's answers about events, each with whether readers see the event in full and when it
+  // was learned, for the credentials that learned them: what Google answered when asked, and what a
+  // listing showed (see recordSharedEvents). Held in memory alone, the oldest dropped past
+  // MAX_EVENT_ANSWERS, since every listing would otherwise store a row per event for good.
+  #eventAnswers: {credentialsId: string; answers: Map<string, {shared: boolean; at: number}>} | undefined;
+  // Lookups of an event under way, each keyed by the credentials asking and the event's ID, so
+  // checks made together share one, and no older answer lands after a newer one.
+  #eventLookups = new SingleFlight();
 
   // Names the credentials installed now, or undefined while there are none. Every install names
   // its credentials afresh, and revoking deletes the name with everything else, so no load that
@@ -862,7 +876,8 @@ export class UserAccount extends DurableObject<Env> {
   /**
    * Whether this account can read each subresource, in order. An allowed answer is reused for up
    * to SUBRESOURCE_ACCESS_ALLOWED_TTL_MS and a denial for up to SUBRESOURCE_ACCESS_DENIED_TTL_MS,
-   * until credentials are next installed. Throws for an ID it can't check, or when access can't be
+   * until credentials are next installed; one about an event is kept in memory alone, so it is also
+   * forgotten when this object is. Throws for an ID it can't check, or when access can't be
    * determined, which is never reused.
    */
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
@@ -933,7 +948,16 @@ export class UserAccount extends DurableObject<Env> {
     let eventAnswers = await mapLimit(eventEntries, DEFAULT_CONCURRENCY,
       async ([subresource, {calendarId, eventId}]) => {
         if (unshared.has(calendarId)) return false;
-        let shared = await this.#access.cached(subresource, ttl, () => api.readersSeeAsMuch(calendarId, eventId));
+        let shared = this.#knownEventAnswer(subresource);
+        if (shared === undefined) {
+          let credentialsId = this.#credentialsId();
+          shared = await this.#eventLookups.run(`${credentialsId} ${subresource}`, async () => {
+            let at = Date.now();
+            let answer = await api.readersSeeAsMuch(calendarId, eventId);
+            this.#rememberEventAnswers([subresource], answer, at, credentialsId, false);
+            return answer;
+          });
+        }
         if (!shared) unshared.add(calendarId);
         return shared;
       });
@@ -1117,18 +1141,54 @@ export class UserAccount extends DurableObject<Env> {
 
   /**
    * Records that this account was just shown each event as shared with every reader, by a listing
-   * fetched with `token` alone, so verifying that listing can reuse its answers. Recorded only if
-   * `token` is still this account's current one: a gatekeeper can hold a bearer from credentials
-   * since replaced, perhaps another account's. Each answer counts from when it is recorded, so it
-   * outlives what Google showed by however long the listing took to fetch. Takes event IDs only,
-   * since any other answer recorded true would admit observers it never checked.
+   * fetched with `token` alone, so verifying that listing can rely on it for as long as an allowed
+   * answer is reused. Recorded only if `token` is still this account's current one: a gatekeeper
+   * can hold a bearer from credentials since replaced, perhaps another account's. Each counts from
+   * when it is recorded, so it outlives what Google showed by however long the listing took to
+   * fetch. Takes event IDs only, since any other answer recorded true would admit observers it never
+   * checked.
    */
   async recordSharedEvents(subresources: string[], token: string): Promise<void> {
     if (subresources.some(subresource => parseAccountSubresource(subresource).kind !== "event")) {
       throw new Error("Only Calendar event subresources can be recorded as shared.");
     }
     if (this.ctx.storage.kv.get<GoogleAccessToken>("accessToken")?.token !== token) return;
-    await this.#access.cachedMany(subresources, subresourceAccessTtl, async missing => missing.map(() => true));
+    this.#rememberEventAnswers(subresources, true, Date.now(), this.#credentialsId(), true);
+  }
+
+  /**
+   * Remembers answers about events learned at `at` under `credentialsId`, unless credentials have
+   * since changed. One `fromListing` replaces only an answer no longer fresh, and none a lookup
+   * under way will give: the listing was fetched before it is recorded, so either may be newer.
+   */
+  #rememberEventAnswers(
+    subresources: string[], shared: boolean, at: number, credentialsId: string | undefined, fromListing: boolean,
+  ): void {
+    if (credentialsId === undefined || credentialsId !== this.#credentialsId()) return;
+    if (this.#eventAnswers?.credentialsId !== credentialsId) {
+      this.#eventAnswers = {credentialsId, answers: new Map()};
+    }
+    let {answers} = this.#eventAnswers;
+    let now = Date.now();
+    for (let subresource of subresources) {
+      let known = answers.get(subresource);
+      if (fromListing && (known && now - known.at < subresourceAccessTtl(known.shared) ||
+          this.#eventLookups.pending(`${credentialsId} ${subresource}`))) continue;
+      // Moved to the end, as a Map keeps insertion order, so the oldest go first.
+      answers.delete(subresource);
+      answers.set(subresource, {shared, at});
+    }
+    for (let subresource of answers.keys()) {
+      if (answers.size <= MAX_EVENT_ANSWERS) break;
+      answers.delete(subresource);
+    }
+  }
+
+  /** This account's fresh answer about an event, under the credentials installed now, if it has one. */
+  #knownEventAnswer(subresource: string): boolean | undefined {
+    if (this.#eventAnswers?.credentialsId !== this.#credentialsId()) return undefined;
+    let known = this.#eventAnswers?.answers.get(subresource);
+    return known && Date.now() - known.at < subresourceAccessTtl(known.shared) ? known.shared : undefined;
   }
 
   /**
@@ -2618,7 +2678,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     let subresources = eventsReadSubresources(this.#calendarId, sharing);
     // A listing leaves cancelled events out, so each event it shows shared is just what verifying it
     // would ask the connected account, and one bearer answered for them all. Only a warmup: a failure
-    // to record them, such as joining another check's failed lookup, leaves verification to ask.
+    // to record them leaves verification to ask.
     let shared = subresources.filter(subresource => parseAccountSubresource(subresource).kind === "event");
     let bearers = [...served].filter(([, requests]) => requests > 0);
     if (shared.length > 0 && bearers.length === 1) {
