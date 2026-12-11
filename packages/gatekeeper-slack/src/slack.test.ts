@@ -248,14 +248,19 @@ describe("Slack resource type grants", () => {
     });
     const user = new SlackUserImpl(ctx as never, {} as never);
     const description = await user.describe();
-    expect(description.grantedResourceTypeIds).toEqual(ids);
     expect(description.grantedResourceUrlPatterns).toEqual(patterns);
-    const renamedResources = (await user.getSupportedResources()).map(resource => ({
-      ...resource, urlPattern: `${resource.urlPattern}/new-grammar`,
-    }));
+    expect(description.grantedResourceTypeIds).toEqual(ids);
+
+    const apiSpy = vi.spyOn(SlackApi.prototype, "getAccountDescription");
+    apiSpy.mockClear();
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: patterns,
+      grantedResourceTypeIds: ids,
+    });
+    expect(apiSpy).not.toHaveBeenCalled();
+    const renamedResources = (await user.getSupportedResources()).map(r => ({ ...r, urlPattern: r.urlPattern + "/new-grammar" }));
     expect(getGrantedResourceTypeIds(description, renamedResources)).toEqual(ids);
   });
-
   it.each([
     { options: { resourceTypeIds: ["thread"] }, search: false },
     { options: { resourceTypeIds: [] }, search: false },

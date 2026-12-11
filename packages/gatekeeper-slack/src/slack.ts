@@ -3,7 +3,7 @@ import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import {
   GatekeeperUser, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription,
   ApprovalQueue, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions,
-  AccountDescription, SupportedResource, ResourceConfiguratorFrame, ActionKind, Cursor,
+  AccountDescription, AccountResourceGrants, SupportedResource, ResourceConfiguratorFrame, ActionKind, Cursor,
   GatekeeperUserVerifier, ObservationDescription,
   stripTrailingSlashes, workerVersionTag, type ConnectHandoff,
   requestedResourceUrlPatterns, resourceTypeUrlPattern, getGrantedResourceTypeIds,
@@ -771,17 +771,24 @@ export class SlackUserImpl extends WorkerEntrypoint<Env, SlackUserImplProps>
     return accountApi(this.#account());
   }
 
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    let grantedResourceUrlPatterns = await this.#account().getGrantedResourceUrlPatterns();
+    if (grantedResourceUrlPatterns === undefined) return {};
+    return {
+      grantedResourceUrlPatterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns }, SUPPORTED_RESOURCES,
+      ),
+    };
+  }
+
   async describe(): Promise<AccountDescription> {
     let account = this.#account();
-    let userIdPromise = account.getUserId();
-    let installationPromise = account.getInstallation();
-    let grantedPromise = account.getGrantedResourceUrlPatterns();
-    let installation = await installationPromise;
-    let description = await this.#api().getAccountDescription(
-        await userIdPromise, installation);
-    description.grantedResourceUrlPatterns = await grantedPromise;
-    description.grantedResourceTypeIds = getGrantedResourceTypeIds(description, SUPPORTED_RESOURCES);
-    return description;
+    let [userId, installation, grants] = await Promise.all([
+      account.getUserId(), account.getInstallation(), this.getResourceGrants(),
+    ]);
+    let description = await this.#api().getAccountDescription(userId, installation);
+    return { ...description, ...grants };
   }
 
   async getAuthenticatedEmail(): Promise<string | null> {

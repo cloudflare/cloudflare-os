@@ -90,6 +90,12 @@ describe("first connect", () => {
     expect(unwrap(await hooks().user(id, "describe"))).toMatchObject({
       displayName: "Phillip", uniqueName: PHILLIP.upn, grantedResourceUrlPatterns: ["https://*.sharepoint.com/*"],
     });
+    const requestsBefore = graph.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [SHAREPOINT_RESOURCE.urlPattern],
+      grantedResourceTypeIds: [SHAREPOINT_RESOURCE.id],
+    });
+    expect(graph.requests.length).toBe(requestsBefore);
   });
 
   it("connects a user with no SharePoint license, without a host", async () => {

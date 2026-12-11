@@ -196,7 +196,14 @@ describe("identity", () => {
     const id = await seedAccount(x, ALICE, { scopes: scopesFor([RESOURCES.profile.urlPattern]) });
     expect(unwrap(await hooks().user(id, "describe"))).toMatchObject({
       grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
     });
+    const requestsBefore = x.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
+    });
+    expect(x.requests.length).toBe(requestsBefore);
   });
 });
 

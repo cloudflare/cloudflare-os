@@ -1173,6 +1173,19 @@ describe("the Office import grant", () => {
 
     expect(description.grantedResourceUrlPatterns).toEqual([GOOGLE_SHEETS_RESOURCE.urlPattern]);
   });
+
+  it("computes granted resources via getResourceGrants without calling fetch", async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error("getResourceGrants must not call fetch");
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const { user } = await storedAccount([GOOGLE_SHEETS_RESOURCE.urlPattern, OFFICE_IMPORT_GRANT]);
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [GOOGLE_SHEETS_RESOURCE.urlPattern],
+      grantedResourceTypeIds: [GOOGLE_SHEETS_RESOURCE.id],
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
 
 const testEnv = env as unknown as { UserAccount: DurableObjectNamespace<UserAccount> };

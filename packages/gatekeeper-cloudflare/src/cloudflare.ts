@@ -1,8 +1,8 @@
 import { WorkerEntrypoint, DurableObject, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import {
-  GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, GatekeeperUserVerifier, VendorDescription,
-  GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription,
+  GatekeeperVendor as GatekeeperVendorIface, GatekeeperUserVerifier, VendorDescription,
+  Gatekeeper, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, AccountResourceGrants,
   SupportedResource, ResourceConfiguratorFrame, ResourceDescription, ApprovalQueue, ActionKind,
   GitCache, stripTrailingSlashes, workerVersionTag, type ConnectHandoff,
   resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds,
@@ -509,21 +509,31 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return this.ctx.exports.UserAccount.get(id);
   }
 
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    const grantedResourceUrlPatterns = grantedObservabilityResourcePatterns(
+      await this.#account().getGrantedScopes(),
+    );
+    return {
+      grantedResourceUrlPatterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns }, OBSERVABILITY_RESOURCES,
+      ),
+    };
+  }
+
   async describe(): Promise<AccountDescription> {
     const account = this.#account();
     // Both reads start before either is awaited, and settle together so a failure in one cannot
     // abandon the other as an unhandled rejection.
-    const [token, grantedScopes] = await Promise.all([
-      account.getAccessToken().catch(() => null), account.getGrantedScopes(),
+    const [token, grants] = await Promise.all([
+      account.getAccessToken().catch(() => null), this.getResourceGrants(),
     ]);
     const identity = token ? await fetchIdentity(token) : null;
-    const grantedResourceUrlPatterns = grantedObservabilityResourcePatterns(grantedScopes);
     return {
       displayName: identity?.displayName,
       uniqueName: identity?.email,
       avatar: { url: CLOUDFLARE_LOGO_URL },
-      grantedResourceUrlPatterns,
-      grantedResourceTypeIds: getGrantedResourceTypeIds({ grantedResourceUrlPatterns }, OBSERVABILITY_RESOURCES),
+      ...grants,
     };
   }
 

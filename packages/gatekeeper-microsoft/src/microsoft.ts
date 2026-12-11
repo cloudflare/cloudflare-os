@@ -15,6 +15,7 @@ import { DurableObject, RpcStub, WorkerEntrypoint } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import type {
   AccountDescription,
+  AccountResourceGrants,
   ConnectHandoff,
   Gatekeeper,
   GatekeeperConnectCallback,
@@ -898,17 +899,28 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
   }
 
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    const grantedResourceUrlPatterns = grantedResourcePatterns(
+      await this.#account().getGrantedScopes(),
+    );
+    return {
+      grantedResourceUrlPatterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns }, ALL_RESOURCES,
+      ),
+    };
+  }
+
   async describe(): Promise<AccountDescription> {
-    const account = this.#account();
-    const identity = await account.getIdentity();
-    const grantedResourceUrlPatterns = grantedResourcePatterns(await account.getGrantedScopes());
+    const [identity, grants] = await Promise.all([
+      this.#account().getIdentity(), this.getResourceGrants(),
+    ]);
     return {
       displayName: identity.name,
       ...(identity.username ? { uniqueName: identity.username } : {}),
       // Graph serves profile photos only as bytes behind the token; the initials avatar is the Workshop's.
       avatar: { url: "" },
-      grantedResourceUrlPatterns,
-      grantedResourceTypeIds: getGrantedResourceTypeIds({ grantedResourceUrlPatterns }, ALL_RESOURCES),
+      ...grants,
     };
   }
 
