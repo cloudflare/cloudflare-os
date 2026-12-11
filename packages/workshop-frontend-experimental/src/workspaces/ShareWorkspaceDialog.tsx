@@ -613,7 +613,7 @@ const PreflightSummary = ({
                       </span>
                     )}
                   </span>
-                  {item.shareUrl && (
+                  {item.shareUrl ? (
                     <a
                       href={item.shareUrl}
                       target="_blank"
@@ -622,7 +622,9 @@ const PreflightSummary = ({
                     >
                       Share ↗
                     </a>
-                  )}
+                  ) : item.kind === 'denied' && item.reason ? (
+                    <span className="shrink-0 text-xs text-kumo-subtle">{item.reason}</span>
+                  ) : null}
                 </li>
               )
             })}

@@ -760,7 +760,7 @@ export default function ShareModal({
   const [preflightTick, setPreflightTick] = useState(0)
 
   useEffect(() => {
-    if (staged.length === 0 || inviteAccess === 'view' || typeof overseer.preflightShare !== 'function') {
+    if (!open || staged.length === 0 || inviteAccess === 'view' || typeof overseer.preflightShare !== 'function') {
       setPreflight(null)
       setPreflightLoading(false)
       return
@@ -782,7 +782,7 @@ export default function ShareModal({
         }
       })
     return () => { cancelled = true }
-  }, [overseer, staged, gadgetId, inviteAccess, preflightTick])
+  }, [open, overseer, staged, gadgetId, inviteAccess, requirements, preflightTick])
 
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
@@ -1526,10 +1526,14 @@ export default function ShareModal({
               View-only sharing is turned off on this deployment. Choose Can use to give live access.
             </p>
           )}
-          {staged.length > 0 && inviteAccess !== 'view' && preflightLoading && (
+
+          </div>
+          )}
+
+          {canInvite && staged.length > 0 && inviteAccess !== 'view' && preflightLoading && !preflight && (
             <p className="mt-2 px-1 text-[12px] text-kumo-subtle">Checking access to connected resources…</p>
           )}
-          {staged.length > 0 && inviteAccess !== 'view' && !preflightLoading && preflight && preflight.connections.length > 0 && (() => {
+          {canInvite && staged.length > 0 && inviteAccess !== 'view' && preflight && preflight.connections.length > 0 && (() => {
             const blocked: Array<{ title: string; kind: 'private' | 'denied'; shareUrl?: string; reason?: string; affected: string[] }> = []
             const unverifiable: string[] = []
             for (const conn of preflight.connections) {
@@ -1553,7 +1557,8 @@ export default function ShareModal({
                   reason: first.status === 'denied' ? first.reason : undefined,
                   affected: deniedEntries.map(([email]) => email),
                 })
-              } else if (entries.some(([, s]) => s.status === 'unverifiable' || s.status === 'unknown')) {
+              }
+              if (privEntries.length === 0 && entries.some(([, s]) => s.status === 'unverifiable' || s.status === 'unknown')) {
                 unverifiable.push(conn.title)
               }
             }
@@ -1569,10 +1574,11 @@ export default function ShareModal({
                       </span>
                       <button
                         type="button"
+                        disabled={preflightLoading}
                         onClick={() => setPreflightTick(n => n + 1)}
-                        className="shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default"
+                        className="shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
                       >
-                        Check again
+                        {preflightLoading ? 'Checking…' : 'Check again'}
                       </button>
                     </div>
                     <ul className="mt-1.5 flex flex-col gap-1">
@@ -1589,7 +1595,7 @@ export default function ShareModal({
                               </span>
                             )}
                           </span>
-                          {item.shareUrl && (
+                          {item.shareUrl ? (
                             <a
                               href={item.shareUrl}
                               target="_blank"
@@ -1598,7 +1604,9 @@ export default function ShareModal({
                             >
                               Share ↗
                             </a>
-                          )}
+                          ) : item.kind === 'denied' && item.reason ? (
+                            <span className="shrink-0 text-[11.5px] text-kumo-subtle">{item.reason}</span>
+                          ) : null}
                         </li>
                       ))}
                     </ul>
@@ -1629,9 +1637,6 @@ export default function ShareModal({
               </div>
             )
           })()}
-
-          </div>
-          )}
 
           <section aria-labelledby="people-heading" className="mt-3">
             <h3 id="people-heading" className="sr-only">People with access</h3>
