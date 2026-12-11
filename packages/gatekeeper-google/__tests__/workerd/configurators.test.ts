@@ -6,7 +6,7 @@ import type { OfficeConversionResult, OfficeFileInspection } from "../../src/off
 import { GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE } from "../../src/drive-session";
 import { GatekeeperUserImpl, UserAccount } from "../../src/google";
 import {
-  calendarPickerRank, hasCalendarPrivateAccessRole, hasCalendarWriteRole,
+  calendarPickerRank, hasCalendarPrivateAccessRole, hasCalendarReadRole, hasCalendarWriteRole,
 } from "../../src/calendar-api";
 import {
   BigQueryConfiguratorUI, CalendarConfiguratorUI, CreationLocationConfiguratorUI, DriveConfiguratorUI,
@@ -25,6 +25,16 @@ const token = (value: string): GoogleAccessToken => ({
   token: value,
   expires: new Date(Date.now() + 3600_000),
 });
+
+/**
+ * What a one-event listing of a colleague's calendar answers, as `role` sees it: only the fields its
+ * (flat) partial-response mask asks for, as Google returns, so a mask leaving out `accessRole` fails.
+ */
+const colleagueListing = (url: URL, role: string) => {
+  let shown = { summary: "Colleague", accessRole: role };
+  let fields = url.searchParams.get("fields")?.split(",");
+  return Response.json(fields ? Object.fromEntries(Object.entries(shown).filter(([key]) => fields.includes(key))) : shown);
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -541,7 +551,7 @@ describe("Google resource configurators", () => {
     });
   });
 
-  it("offers every calendar the account can write, including limited writers", async () => {
+  it("offers every calendar the account can read, but not free/busy-only ones", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     let requestUrl: URL | undefined;
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
@@ -551,36 +561,165 @@ describe("Google resource configurators", () => {
 
     await new CalendarConfiguratorUI(getToken).listCalendars("");
 
-    expect(requestUrl?.searchParams.get("minAccessRole")).toBe("writerWithoutPrivateAccess");
+    expect(requestUrl?.searchParams.get("minAccessRole")).toBe("reader");
   });
 
-  // A limited writer can edit the calendar but not see private events, so it may be chosen as a
-  // binding target yet must not be admitted as an observer of one.
-  it("separates write access from private-event access only for limited writers", () => {
-    const calendar = (accessRole: string) => ({
-      id: "shared@example.com", summary: "Shared", accessRole,
-    } as Parameters<typeof hasCalendarWriteRole>[0]);
+  it("ranks editable calendars first and finds any calendar by search, past a full page of read-only ones", async () => {
+    let getToken = vi.fn(async () => token("access-token"));
+    let readers = Array.from({ length: 250 }, (_, index) =>
+      ({ id: `reader${index}@example.com`, summary: `Reader ${index} (zebra@example.com)`, accessRole: "reader" }));
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      return url.searchParams.has("pageToken")
+        ? Response.json({ items: [
+          { id: "team@example.com", summary: "Team", accessRole: "writer" },
+          { id: "zebra@example.com", summary: "Zebra Engineering", accessRole: "reader" },
+        ] })
+        : Response.json({ items: readers, nextPageToken: "page-2" });
+    }));
+    let ui = new CalendarConfiguratorUI(getToken);
 
-    for (const role of ["owner", "writer"]) {
-      expect(hasCalendarWriteRole(calendar(role))).toBe(true);
-      expect(hasCalendarPrivateAccessRole(calendar(role))).toBe(true);
-    }
-    expect(hasCalendarWriteRole(calendar("writerWithoutPrivateAccess"))).toBe(true);
-    expect(hasCalendarPrivateAccessRole(calendar("writerWithoutPrivateAccess"))).toBe(false);
-    for (const role of ["reader", "freeBusyReader", "none"]) {
-      expect(hasCalendarWriteRole(calendar(role))).toBe(false);
-      expect(hasCalendarPrivateAccessRole(calendar(role))).toBe(false);
-    }
+    let options = await ui.listCalendars("");
+
+    expect(options).toHaveLength(250);
+    expect(options[0]).toMatchObject({ value: "team@example.com" });
+    await expect(ui.listCalendars("Zebra Engineering")).resolves.toMatchObject([{ value: "zebra@example.com" }]);
+    // Its full ID finds it first, though every calendar ranked ahead of it mentions that address.
+    expect((await ui.listCalendars("zebra@example.com"))[0]).toMatchObject({ value: "zebra@example.com" });
+  });
+
+  it("opens a calendar typed in by its ID, even one not on the account's list", async () => {
+    let getToken = vi.fn(async () => token("access-token"));
+    let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
+    let requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      requests.push(url.pathname);
+      if (url.pathname === "/calendar/v3/users/me/calendarList") {
+        return Response.json({ items: [{ id: "team@example.com", summary: "Team", accessRole: "owner" }] });
+      }
+      let listed = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
+      let calendarId = listed && decodeURIComponent(listed[1]);
+      if (calendarId?.endsWith("@example.co")) return new Response("rate limit", { status: 403 });
+      let role = calendarId && roles[calendarId];
+      return role ? colleagueListing(url, role) : new Response("Not Found", { status: 404 });
+    }));
+    let ui = new CalendarConfiguratorUI(getToken);
+    let team = { value: "team@example.com", title: "Team", subtitle: "team@example.com", meta: "owner" };
+
+    await expect(ui.listCalendars(" reader@example.com ")).resolves.toEqual([{
+      value: "reader@example.com", title: "Colleague", subtitle: "reader@example.com", meta: "reader",
+    }]);
+    await expect(ui.canReadCalendar("reader@example.com")).resolves.toBe(true);
+    // Free/busy alone, or no access at all, offers nothing to connect, though not over what the list
+    // matched.
+    await expect(ui.listCalendars("busy@example.com")).resolves.toEqual([]);
+    await expect(ui.listCalendars("nobody@example.com")).resolves.toEqual([]);
+    await expect(ui.listCalendars("eam@example.com")).resolves.toEqual([team]);
+    // A failed lookup keeps what the list matched, and fails the search only when that is nothing.
+    await expect(ui.listCalendars("team@example.co")).resolves.toEqual([team]);
+    await expect(ui.listCalendars("someone@example.co")).rejects.toThrow();
+    // A search naming no complete calendar ID asks Google nothing more.
+    requests.length = 0;
+    await expect(ui.listCalendars("team@")).resolves.toEqual([team]);
+    await expect(ui.listCalendars("planning")).resolves.toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it("fails on a malformed Google response without quoting it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      return url.pathname.endsWith("/events")
+        ? new Response('{"summary": "Secret offsite with', { status: 200 })
+        : new Response("Not Found", { status: 404 });
+    }));
+
+    let lookup = new CalendarConfiguratorUI(vi.fn(async () => token("access-token")))
+      .canReadCalendar("colleague@example.com");
+
+    await expect(lookup).rejects.toThrow(/^Google Calendar's response was not valid JSON\.$/);
+  });
+
+  it("reports only Google's code when the token for looking up a typed-in calendar can't be refreshed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ items: [] })));
+    let getToken = vi.fn(async () => token("access-token"));
+    let ui = new CalendarConfiguratorUI(getToken);
+    await expect(ui.listCalendars("")).resolves.toEqual([]);
+    getToken.mockRejectedValueOnce(
+      new Error("Failed to refresh access token: temporarily_unavailable SECRET_OAUTH_BODY_TEXT"));
+
+    let failed = await ui.listCalendars("colleague@example.com").catch((error: Error) => error);
+
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toMatch(/temporarily_unavailable/);
+    expect((failed as Error).message).not.toContain("SECRET_OAUTH_BODY_TEXT");
+  });
+
+  it("refuses a connection, as the picker does, to a calendar the account sees only as free/busy", async () => {
+    let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      let listed = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
+      let role = listed && roles[decodeURIComponent(listed[1])];
+      return role ? colleagueListing(url, role) : new Response("Not Found", { status: 404 });
+    }));
+    const account = { getAccessToken: async () => token("access-token") };
+    const ctx = {
+      props: { userObjectId: "account-id" },
+      exports: {
+        UserAccount: { idFromString: () => "account-id", get: () => account },
+        GoogleCalendarGatekeeperImpl: ({ props }: { props: unknown }) => props,
+      },
+    };
+    const user = new GatekeeperUserImpl(ctx as never, {} as never);
+
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/busy%40example.com/"))
+      .rejects.toThrow("can't read that calendar's events");
+    // Minted to report what its reads show, so readers are admitted rather than held to the writer check
+    // of bindings made before reads did.
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/"))
+      .resolves.toMatchObject({ class: { calendarId: "reader@example.com", reportsSubresources: true } });
+    // The binding, not just the URL, carries a connection kept to reading.
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/?access=read"))
+      .resolves.toMatchObject({ class: { readOnly: true } });
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/"))
+      .resolves.toMatchObject({ class: expect.not.objectContaining({ readOnly: expect.anything() }) });
+  });
+
+  // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader
+  // does: both may be chosen as a binding target, and share its reads only as a reader would.
+  it.each([
+    ["owner", { read: true, write: true, private: true }],
+    ["writer", { read: true, write: true, private: true }],
+    ["writerWithoutPrivateAccess", { read: true, write: true, private: false }],
+    ["reader", { read: true, write: false, private: false }],
+    ["freeBusyReader", { read: false, write: false, private: false }],
+    ["none", { read: false, write: false, private: false }],
+  ])("separates reading, writing and private-event access for %s", (accessRole, expected) => {
+    const calendar = { id: "shared@example.com", summary: "Shared", accessRole } as
+      Parameters<typeof hasCalendarWriteRole>[0];
+
+    expect({
+      read: hasCalendarReadRole(calendar),
+      write: hasCalendarWriteRole(calendar),
+      private: hasCalendarPrivateAccessRole(calendar),
+    }).toEqual(expected);
+  });
+
+  it("ranks calendars the account can edit before ones it can only read", () => {
+    const calendar = (accessRole: string) =>
+      ({ id: "shared@example.com", summary: "Shared", accessRole }) as Parameters<typeof calendarPickerRank>[0];
     expect(calendarPickerRank(calendar("writerWithoutPrivateAccess")))
       .toBeLessThan(calendarPickerRank(calendar("reader")));
   });
 
   it.each([
-    ["owner", true],
-    ["writer", true],
-    ["writerWithoutPrivateAccess", true],
-    ["reader", false],
-  ] as const)("reports %s access accurately for an exact calendar", async (accessRole, expected) => {
+    ["owner", true, true],
+    ["writer", true, true],
+    ["writerWithoutPrivateAccess", true, true],
+    ["reader", true, false],
+    ["freeBusyReader", false, false],
+  ] as const)("reports %s access accurately for an exact calendar", async (accessRole, readable, writable) => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
       id: "shared@example.com",
@@ -588,15 +727,17 @@ describe("Google resource configurators", () => {
       accessRole,
     })));
 
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
+      .resolves.toBe(readable);
     await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
-      .resolves.toBe(expected);
+      .resolves.toBe(writable);
   });
 
   it("treats inaccessible exact calendars as unavailable", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not found", { status: 404 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("private@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("private@example.com"))
       .resolves.toBe(false);
   });
 
@@ -604,7 +745,7 @@ describe("Google resource configurators", () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 500 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
       .rejects.toThrow("Google Calendar API request failed: 500");
   });
 
@@ -612,7 +753,7 @@ describe("Google resource configurators", () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("rate limit", { status: 403 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
       .rejects.toThrow("Google Calendar API request failed: 403");
   });
 

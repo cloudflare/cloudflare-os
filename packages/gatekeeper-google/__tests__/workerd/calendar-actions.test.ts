@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CalendarEventDraft } from "../../src/calendar-types";
 import { TEST_CALENDAR_ID } from "../calendar-hooks";
 
@@ -30,6 +30,8 @@ class CalendarModel {
   failCreates = false;
   /** Serves events without an etag, which Google's API does not promise to send. */
   omitEtags = false;
+  /** The connected account's role on the calendar. */
+  role = "owner";
 
   /** Changes an event the way a collaborator editing it in Google would, giving it a new etag. */
   edit(id: string, change: Partial<GoogleEvent>): void {
@@ -52,6 +54,9 @@ class CalendarModel {
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       let request = new Request(input, init);
       let url = new URL(request.url);
+      if (url.pathname === `/calendar/v3/users/me/calendarList/${encodeURIComponent(TEST_CALENDAR_ID)}`) {
+        return Response.json({ id: TEST_CALENDAR_ID, summary: "Team", accessRole: this.role });
+      }
       let prefix = `/calendar/v3/calendars/${encodeURIComponent(TEST_CALENDAR_ID)}/events/`;
       if (request.method === "POST" && `${url.pathname}/` === prefix) {
         if (this.failCreates) return new Response("Bad Request", { status: 400 });
@@ -93,6 +98,9 @@ const INVITATION = { tag: "calendar-invitations", label: "Send event invitations
 function hooks() {
   return env.CALENDAR_TEST_HOOKS.getByName("hooks");
 }
+
+// Every proposal reads the account's role, so even a test that never applies needs Google.
+beforeEach(() => new CalendarModel().install());
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -305,5 +313,23 @@ describe("Google Calendar auto-approval", () => {
     calendar.edit("meeting", { attendees: [] });
     expect(await hooks().applyAction("apply-meeting", call.actionId!)).toBeNull();
     expect(calendar.patches).toEqual([{ eventId: "meeting", body: { visibility: "public" } }]);
+  });
+});
+
+describe("Google Calendar on a calendar the account can only read", () => {
+  it("refuses creating or changing an event before anything is queued", async () => {
+    let calendar = new CalendarModel();
+    calendar.role = "reader";
+    calendar.add("own");
+    calendar.install();
+
+    for (let call of [
+      await hooks().createEvent("read-only", draft),
+      await hooks().updateEvent("read-only", "own", { title: "Moved" }),
+      // Known before Google is asked for an event it might not have.
+      await hooks().updateEvent("read-only", "missing", { title: "Moved" }),
+    ]) {
+      expect(call).toEqual({ error: expect.stringMatching(/can only read this calendar/) });
+    }
   });
 });

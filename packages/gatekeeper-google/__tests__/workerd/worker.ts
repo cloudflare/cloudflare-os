@@ -972,7 +972,19 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     using queueStub = new RpcStub(queue);
-    return await this.#calendar(facetName, id, props).startSession(queueStub);
+    // Typed as the writable session, so a read-only connection's tests can call the write methods
+    // its reader lacks.
+    return await this.#calendar(facetName, id, props).startSession(queueStub) as GoogleCalendarSession;
+  }
+
+  async calendarDescribe(facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps) {
+    return this.#calendar(facetName, id, props).describe();
+  }
+
+  async calendarAutoApprovable(
+      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps,
+  ): Promise<ActionKind[]> {
+    return this.#calendar(facetName, id, props).getAutoApprovableActions();
   }
 
   async calendarAddObserver(

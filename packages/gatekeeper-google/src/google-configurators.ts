@@ -3,7 +3,8 @@ import { validateRpc } from "capnweb-validate";
 import { displayText } from "@gadgets/configurator-ui/options";
 import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
-import { GoogleCalendarApi } from "./calendar-api";
+import { GoogleCalendarApi, hasCalendarReadRole, hasCalendarWriteRole } from "./calendar-api";
+import type { GoogleCalendarInfo } from "./calendar-types";
 import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
@@ -13,6 +14,7 @@ import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
 } from "./gmail-group-admission";
 import { AccessTokenProvider, AccessTokenRequest } from "./auth-retry";
+import { sanitizeTokenRefreshError } from "./tasks";
 import {
   DriveApi, DriveApiDisabledError, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, isFileInvisible,
   isListableFolderFile, isListableFolderNode, MY_DRIVE_ROOT, type DriveFile, type DriveFileList,
@@ -83,10 +85,16 @@ const BIGQUERY_PROBE_TIMEOUT_MS = 10_000;
 /** Must equal `ROOT_ID` in configurator/bigquery-configurator-ui.tsx. */
 const BIGQUERY_ROOT_ID = "bigquery";
 
-function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
+// What a picker throws can reach the frame's error reporting, so a failed refresh of the account's
+// credentials reports Google's error code, never its prose.
+async function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
   let getToken = googleTokenGetters.get(target);
   if (!getToken) throw new Error("Google configurator is not initialized.");
-  return getToken(opts);
+  try {
+    return await getToken(opts);
+  } catch (error) {
+    throw sanitizeTokenRefreshError(error);
+  }
 }
 
 /** Whether the account `target` was opened for holds `grant`, asked afresh on every call. */
@@ -306,6 +314,9 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 }
 
+// The most calendars the picker suggests for one search.
+const MAX_CALENDAR_OPTIONS = 250;
+
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfiguratorRpc {
@@ -323,30 +334,53 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     return calendarId;
   }
 
+  async canReadCalendar(calendarId: string): Promise<boolean> {
+    return (await calendarApi(this)).hasCalendarRole(calendarId, hasCalendarReadRole);
+  }
+
   async canWriteCalendar(calendarId: string): Promise<boolean> {
-    return (await calendarApi(this)).canWriteCalendar(calendarId);
+    return (await calendarApi(this)).hasCalendarRole(calendarId, hasCalendarWriteRole);
   }
 
   async listCalendars(query: string): Promise<ConfiguratorOption[]> {
     let options = calendarConfiguratorCaches.get(this);
     if (!options) {
-      options = (async () => {
-        let api = await calendarApi(this);
-        let calendars = await api.listCalendars({ maxResults: 250 });
-        return calendars.map(calendar => ({
-          value: calendar.id,
-          title: calendar.summary,
-          subtitle: calendar.primary ? "Primary calendar" : calendar.id,
-          meta: calendar.accessRole,
-        }));
-      })();
+      options = calendarApi(this)
+        .then(api => api.listCalendars())
+        .then(calendars => calendars.map(calendarOption));
       // Don't let a transient API error poison the cache permanently.
       options.catch(() => calendarConfiguratorCaches.delete(this));
       calendarConfiguratorCaches.set(this, options);
     }
     let resolved = await options;
-    return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+    let calendarId = query.trim();
+    // The calendar a complete ID names comes first, and the cap applies once matched, so a search
+    // still finds a calendar ranked past it.
+    let matches = resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query))
+      .toSorted((a, b) => Number(b.value === calendarId) - Number(a.value === calendarId))
+      .slice(0, MAX_CALENDAR_OPTIONS);
+    // A complete calendar ID or email address typed in names a calendar to open even when it isn't
+    // on the account's list, as a colleague's usually isn't. A failed lookup hides no list match.
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(calendarId) || resolved.some(option => option.value === calendarId)) {
+      return matches;
+    }
+    let calendar = await (await calendarApi(this)).findCalendar(calendarId).catch(error => {
+      if (matches.length > 0) return undefined;
+      throw error;
+    });
+    // A miss is the picker's "No matches.", which its field's description explains, rather than an
+    // error, which the frame would report.
+    return calendar && hasCalendarReadRole(calendar) ? [calendarOption(calendar), ...matches] : matches;
   }
+}
+
+function calendarOption(calendar: GoogleCalendarInfo): ConfiguratorOption {
+  return {
+    value: calendar.id,
+    title: calendar.summary,
+    subtitle: calendar.primary ? "Primary calendar" : calendar.id,
+    meta: calendar.accessRole,
+  };
 }
 
 async function tasksApiForCurrentGeneration(
