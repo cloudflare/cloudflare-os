@@ -4,6 +4,7 @@ import {
   GatekeeperUser, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription,
   ApprovalQueue, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions,
   AccountDescription, SupportedResource, ResourceConfiguratorFrame, ActionKind, Cursor,
+  type PreflightResult,
   GatekeeperUserVerifier, ObservationDescription,
   stripTrailingSlashes, workerVersionTag, type ConnectHandoff,
   requestedResourceUrlPatterns, resourceTypeUrlPattern, getGrantedResourceTypeIds,
@@ -112,7 +113,7 @@ async function mapWithConcurrency<T, R>(
 // ── Resource types & OAuth scopes ───────────────────────────────────
 
 // Needed for account display and user-name resolution.
-const IDENTITY_SCOPES = ["users:read"];
+const IDENTITY_SCOPES = ["users:read", "users:read.email"];
 
 // `https://*` denotes account-wide access; the configurator resolves the concrete workspace URL.
 const WORKSPACE_RESOURCE: SupportedResource = {
@@ -131,6 +132,7 @@ const CONVERSATION_RESOURCE: SupportedResource = {
   title: "Slack Conversation",
   description: "Read a single channel, direct message, or group DM.",
   grantable: true,
+  shareability: "verifiable",
 };
 
 const THREAD_RESOURCE: SupportedResource = {
@@ -139,6 +141,7 @@ const THREAD_RESOURCE: SupportedResource = {
   title: "Slack Thread",
   description: "Read a single message thread and its replies.",
   grantable: true,
+  shareability: "verifiable",
 };
 
 const CONVERSATION_READ_SCOPES = [
@@ -1326,6 +1329,12 @@ export class SlackConversationGatekeeperImpl
     return verifySlackObserverAccess(observers, subresources);
   }
 
+  /** Advisory owner-credential preflight hint for this Slack conversation. */
+  async checkRecipientsAccess(
+      recipientEmails: readonly string[]): Promise<Record<string, PreflightResult>> {
+    return checkSlackConversationPreflight(this.#api(), this.ctx.props.conversationId, recipientEmails);
+  }
+
   /** Legacy reads did not record whether this conversation's data was ever observed. */
   async getHistoricalSubresources(): Promise<string[]> {
     if (this.ctx.props.reportsSubresources) return [];
@@ -1417,6 +1426,12 @@ export class SlackThreadGatekeeperImpl extends DurableObject<Env, SlackThreadGat
     return verifySlackObserverAccess(observers, subresources);
   }
 
+  /** Advisory owner-credential preflight hint for this Slack thread's conversation. */
+  async checkRecipientsAccess(
+      recipientEmails: readonly string[]): Promise<Record<string, PreflightResult>> {
+    return checkSlackConversationPreflight(this.#api(), this.ctx.props.conversationId, recipientEmails);
+  }
+
   /** Legacy reads did not record whether this thread's data was ever observed. */
   async getHistoricalSubresources(): Promise<string[]> {
     if (this.ctx.props.reportsSubresources) return [];
@@ -1426,6 +1441,88 @@ export class SlackThreadGatekeeperImpl extends DurableObject<Env, SlackThreadGat
   applyAction(): Promise<void> { return unreachableAction(); }
   rejectAction(): Promise<void> { return unreachableAction(); }
   revertAction(): Promise<void> { return unreachableAction(); }
+}
+
+// ── Advisory preflight ──────────────────────────────────────────────
+
+const MAX_PREFLIGHT_RECIPIENTS = 20;
+const PREFLIGHT_LOOKUP_CONCURRENCY = 5;
+const MAX_MEMBER_PAGES = 5;
+
+export type SlackPreflightApi = Pick<
+  SlackApi,
+  "getConversationInfo" | "listConversationMembers" | "authedUserId" | "lookupUserIdByEmail"
+>;
+
+export async function checkSlackConversationPreflight(
+  api: SlackPreflightApi,
+  channelId: string,
+  recipientEmails: readonly string[],
+): Promise<Record<string, PreflightResult>> {
+  let seen = new Set<string>();
+  let emails: string[] = [];
+  for (let raw of recipientEmails) {
+    let email = raw.trim().toLowerCase();
+    // Filter out non-email strings (also excludes prototype keys like "__proto__").
+    if (email && email.includes("@") && !seen.has(email)) {
+      seen.add(email);
+      emails.push(email);
+      if (emails.length >= MAX_PREFLIGHT_RECIPIENTS) break;
+    }
+  }
+  if (emails.length === 0) return {};
+
+  let info = await api.getConversationInfo(channelId);
+  if (info.kind === "public_channel") {
+    // Advisory hint: assumes recipients belong to this Slack workspace; runtime observer
+    // verification remains authoritative and catches external guests.
+    return Object.fromEntries(emails.map(e => [e, { status: "allowed" as const }]));
+  }
+
+  let memberIds = new Set<string>();
+  let truncated = false;
+  if (info.kind === "im") {
+    // Slack's `conversations.members` does not support 1:1 DMs; participants are owner + peer.
+    let selfId = await api.authedUserId();
+    memberIds.add(selfId);
+    if (info.peer?.id) {
+      memberIds.add(info.peer.id);
+    } else {
+      truncated = true;
+    }
+  } else {
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_MEMBER_PAGES; page++) {
+      let res = await api.listConversationMembers(channelId, cursor, 200);
+      for (let id of res.items) memberIds.add(id);
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+      if (page === MAX_MEMBER_PAGES - 1) truncated = true;
+    }
+  }
+
+  let verdicts = new Map<string, PreflightResult>();
+  for (let i = 0; i < emails.length; i += PREFLIGHT_LOOKUP_CONCURRENCY) {
+    let batch = emails.slice(i, i + PREFLIGHT_LOOKUP_CONCURRENCY);
+    await Promise.all(batch.map(async (email) => {
+      let lookup = await api.lookupUserIdByEmail(email);
+      if (lookup === "unknown" || lookup === "not_found") {
+        // Unmatched email (alias, different Enterprise Grid workspace, or missing scope) degrades
+        // to unknown rather than showing a false denial.
+        verdicts.set(email, { status: "unknown" });
+      } else if (memberIds.has(lookup.userId)) {
+        verdicts.set(email, { status: "allowed" });
+      } else {
+        verdicts.set(
+          email,
+          truncated
+            ? { status: "unknown" }
+            : { status: "denied", reason: "Not a member of this private Slack conversation." },
+        );
+      }
+    }));
+  }
+  return Object.fromEntries(verdicts);
 }
 
 // ── Session stubs ───────────────────────────────────────────────────

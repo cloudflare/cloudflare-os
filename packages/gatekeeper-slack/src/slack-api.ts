@@ -719,6 +719,21 @@ export class SlackApi {
     return { items: data.members ?? [], nextCursor: nextCursor(data) };
   }
 
+  /** Look up a Slack user ID by email for advisory preflight; maps missing_scope to `unknown`. */
+  async lookupUserIdByEmail(email: string): Promise<{ userId: string } | "not_found" | "unknown"> {
+    try {
+      let data = await this.#call<SlackApiEnvelope & { user?: { id?: string } }>(
+          "users.lookupByEmail", { email });
+      return data.user?.id ? { userId: data.user.id } : "unknown";
+    } catch (err) {
+      if (err instanceof SlackApiError) {
+        if (err.code === "users_not_found") return "not_found";
+        if (err.code === "missing_scope" || err.code === "not_allowed_token_type") return "unknown";
+      }
+      return "unknown";
+    }
+  }
+
   async listHistory(
       conversationId: string, cursor: string | undefined, limit: number)
       : Promise<SlackPage<SlackMessage>> {

@@ -22,8 +22,9 @@ App configuration:
 - Enable **token rotation** (OAuth & Permissions → *Token Rotation*). Tokens are then short-lived
   (~12h) and refreshed via `oauth.v2.access?grant_type=refresh_token`. Non-rotating tokens also
   work as a fallback (they're returned as-is).
-- Request the **User Token Scopes** the granted resources need (see below). `users:read` is always
-  requested for connected-account display and user-name resolution.
+- Request the **User Token Scopes** the granted resources need (see below). `users:read` and
+  `users:read.email` are always requested for connected-account display, user-name resolution, and
+  advisory share preflight lookups.
 
 ## Org-wide installations
 
@@ -135,7 +136,7 @@ and thread URLs take precedence. Channels and DMs share one "Conversation" grant
 - **Workspace**: `team:read`, conversation read scopes, `search:read`
 - **Conversation**: `team:read`, conversation read scopes, `search:read`
 - **Thread**: `team:read`, conversation read scopes
-- **Always**: `users:read`
+- **Always**: `users:read`, `users:read.email`
 
 where the conversation read scopes are `channels`/`groups`/`im`/`mpim` `:read` + `:history`.
 
