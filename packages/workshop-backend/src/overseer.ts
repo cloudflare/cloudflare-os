@@ -2763,6 +2763,11 @@ class OverseerImpl implements AgentHooks {
     });
 
     this.ctx.blockConcurrencyWhile(async () => {
+      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot). They
+      // go before any migration writes, which an actor over its storage limit refuses while the
+      // copies hold the space (see deleteGadgetSnapshots).
+      this.deleteGadgetSnapshots(
+          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName));
       if (this.storage.version.get() === 1) await migrateToGitStorage(this);
       migrateToActionIndexes(this);
       migrateToWorkpieceTypes(this);
@@ -2773,10 +2778,8 @@ class OverseerImpl implements AgentHooks {
       migrateToBranchIndex(this);
       migrateToRejectedOrphans(this);
       migrateToHeldStaging(this);
-      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot).
-      this.deleteGadgetSnapshots(
-          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName));
-      // So does the result of an apply it had in flight, whose actions still carry the mark.
+      // The result of an apply the previous instance had in flight dies with it too, and its
+      // actions still carry the mark.
       this.#recordLostApply(
           Array.from(this.storage.actions.byHistoryFilter.get("pending"))
               .flatMap(record => record.type === "action" && record.applying ? [record.id] : []),
