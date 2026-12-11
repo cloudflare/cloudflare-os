@@ -18,14 +18,12 @@ const MODELS = [
 ]
 const SIZES = [{ id: '', label: '200K (model default)' }, { id: '128000', label: '128K' }, { id: '64000', label: '64K' }, { id: '32000', label: '32K' }]
 
-/** The line under the composer in developer mode, with the model and the context size changed in place. */
+/** The line under the composer in developer mode, with the context size changed in place. */
 const StatusLineDemo = ({ own, bare, problem }: { own?: boolean; bare?: boolean; problem?: string }) => {
-  const [model, setModel] = useState(MODELS[0].id)
   const [size, setSize] = useState('')
   return (
     <div className="w-[34rem] max-w-full rounded-3xl bg-kumo-tint p-2">
       <ComposerStatusLine
-        model={bare ? undefined : { value: model, options: MODELS, onChange: setModel }}
         context={{
           measured: bare ? undefined : { tokens: 83_312, budget: 168_000, model: 'Claude Sonnet 5.5' },
           compactsAt: 0.85,
@@ -61,11 +59,11 @@ export const DeveloperPreview = () => {
   const open = useOpen()
   return (
     <>
-      <Section title="ComposerStatusLine (the model, changed in place, and what the context holds and the chat cost; with a size of its own it can be changed, as for a model of yours; nothing measured yet; and a change that was refused)">
+      <Section title="ComposerStatusLine (what the context holds and the chat cost; with a size of its own it can be changed, as for a model of yours; nothing measured yet; and a change that was refused)">
         <StatusLineDemo />
         <StatusLineDemo own />
         <StatusLineDemo bare />
-        <StatusLineDemo problem="Couldn’t change the model: the workspace couldn’t be reached." />
+        <StatusLineDemo problem="Couldn’t change the context size: the workspace couldn’t be reached." />
       </Section>
       <Section title="ChatStart with the model before the send button (the message makes room for it)">
         <StartDemo />

@@ -5,7 +5,7 @@ import { ContextMenu } from '@/components/ContextMenu'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { RowAction } from './RowAction'
 import { StarButton } from './StarButton'
 import { WaitingBadge } from './WaitingBadge'
@@ -27,7 +27,7 @@ export type LibraryRowProps = {
   more?: LibraryMoreActions
   /** How many things it asks that wait on the user, which it says before when it was. */
   waiting?: number
-  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there from its more menu. */
   sidebar?: SidebarPinning
   /** What dragging it to the sidebar pins (`appPinSource`): nothing, without it. */
   pin?: Omit<PinSource, 'from'>
@@ -37,7 +37,7 @@ const ROW = 'flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-3 pr-2.5 pl-3
 
 /**
  * One output on the Library page: what it is, its title over where it is from, and at the far end
- * a mark while it is pinned to the sidebar, how many of its asks wait on the user, if any, and
+ * how many of its asks wait on the user, if any, and
  * when it was. Pointed at, its star slides out at the end; a starred one keeps its star out.
  * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
  * Renamed from there, its title is typed where it is, and the row opens nothing until that is
@@ -56,7 +56,6 @@ export const LibraryRow = ({ title, detail, icon, time, starred, onStarredChange
         {name}
         {detail && <span className="block truncate text-kumo-subtle">{detail}</span>}
       </span>
-      {sidebar?.pinned && <SidebarPinMark />}
       {waiting > 0 && <WaitingBadge count={waiting} />}
       {/* On a narrow screen, what waits says more than when it was, and takes its place. */}
       {time && <span className={cn('shrink-0 text-end text-kumo-subtle', waiting > 0 && 'max-md:hidden')}>{time}</span>}

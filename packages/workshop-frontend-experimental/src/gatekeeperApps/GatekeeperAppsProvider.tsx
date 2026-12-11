@@ -5,12 +5,18 @@ import { useApi } from '@/rpc/ApiContext'
 import { GatekeeperAppsContext } from './GatekeeperAppsContext'
 
 /**
+ * The apps that are not listed, by their gatekeeper's id: Scheduled Tasks', as every schedule is an
+ * automation, and Automations lists, switches and deletes them. Its page is still at its address.
+ */
+const LISTED_ELSEWHERE: readonly string[] = ['scheduler']
+
+/**
  * Reads the management apps of the user's gatekeepers (`listGatekeeperApps()`) for everything
  * beneath it, on each new connection, with what was read before up meanwhile. An app comes with
  * its gatekeeper's account and goes with it, which the backend tells of no change to: so the list
  * is read again each time the user's accounts change (`subscribeConnectedAccounts()`), as when a
  * tool is turned on in the connections or by an agent, or an account disconnected. What could not
- * be read leaves what was.
+ * be read leaves what was. An app whose work another page does is left out (`LISTED_ELSEWHERE`).
  */
 export const GatekeeperAppsProvider = ({ children }: { children: ReactNode }) => {
   const { api, reconnecting } = useApi()
@@ -25,7 +31,7 @@ export const GatekeeperAppsProvider = ({ children }: { children: ReactNode }) =>
     const read = () => {
       const asked = ++reads
       api.listGatekeeperApps().then((list) => {
-        if (!cancelled && asked === reads) setApps(list)
+        if (!cancelled && asked === reads) setApps(list.filter(({ id }) => !LISTED_ELSEWHERE.includes(id)))
       }, () => {})
     }
     // Which accounts there are, and not what is said of them, such as that one needs signing in to again.
