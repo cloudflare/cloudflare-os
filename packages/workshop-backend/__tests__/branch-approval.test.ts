@@ -445,6 +445,28 @@ describe("an unsaved resource", () => {
     });
   });
 
+  it("retries a gadget's write a rule covered, once a save failed, after the rule is removed",
+      async () => {
+    const GADGET: GatekeeperCaller = {from: "gadget", gadgetId: 9};
+    const gatekeeper = creatable(legacyGatekeeper());
+    const {visit} = await workspace(gatekeeper.facet);
+    await visit(async impl => {
+      impl.joinSession({kind: "use", profileId: "bob"}, 9);
+      impl.storage.autoApproveTags.put({gatekeeperId: GK, actionKind: EDITS, enabledBy: OTHER});
+      await impl.submitAction(GK, "create", description(), AGENT_A);
+      await impl.submitAction(GK, 1, description(true), GADGET);
+      await impl.drainAutoApprovals(GK);
+      impl.storage.autoApproveTags.delete(`${GK}:edit`);
+      gatekeeper.next.refuse = 1;
+      await expect(impl.applyPendingAction(creation(impl), SAVER, SAVE)).rejects.toThrow();
+      delete gatekeeper.next.refuse;
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([1]);
+      expect(record(impl, 1)).toMatchObject(
+          {state: "approved", resolvedBy: OTHER, autoApproved: true});
+    });
+  });
+
   it("keeps an awaited action waiting in Auto until it is saved", async () => {
     const gatekeeper = creatable(legacyGatekeeper());
     const {visit, userId} = await workspace(gatekeeper.facet);

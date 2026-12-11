@@ -591,7 +591,7 @@ export type ActionRecord = {
    * staging applied actions at once. Staging holds it, and what follows it on its connection,
    * until a user decides it (see OverseerImpl.#stagedRun), or, with "unlessRule", which marks one
    * a rule covered when it was submitted, only while no rule covers it. Meaningless once it is
-   * decided.
+   * decided or accepted (ActionRecord.accepted).
    */
   heldForReview?: true | "unlessRule";
 

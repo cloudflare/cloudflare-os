@@ -7927,12 +7927,13 @@ class OverseerImpl implements AgentHooks {
             this.#deciding.has(record.id))) {
       return items;
     }
-    let held = (record: ActionRecord & {type: "action"}) => record.heldForReview === true ||
-        (record.heldForReview === "unlessRule" && !this.#ruleFor(gatekeeperId, record.description));
+    // Whether staging holds `record` (ActionRecord.heldForReview): not once it is accepted.
+    let held = (record: ActionRecord & {type: "action"}) => !record.accepted &&
+        (record.heldForReview === true || (record.heldForReview === "unlessRule" &&
+            !this.#ruleFor(gatekeeperId, record.description)));
     for (let record of this.#branchList(gatekeeperId, null, true)) {
-      if (this.#deciding.has(record.id)) break;
+      if (this.#deciding.has(record.id) || held(record)) break;
       if (this.#awaitsSave(record)) continue;
-      if (held(record)) break;
       items.push({
         record, resolvedBy: record.accepted?.by ??
             this.#ruleFor(gatekeeperId, record.description)?.enabledBy ?? this.#owner,
