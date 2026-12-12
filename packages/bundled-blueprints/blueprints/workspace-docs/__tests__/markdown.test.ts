@@ -316,6 +316,10 @@ describe("tall tables", () => {
     const sibling = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(1_000)}</tbody></table>`;
     const siblings = `<table><tbody><tr><th>Outer</th></tr><tr><td>${sibling.repeat(6)}</td></tr></tbody></table>`;
     expect(() => htmlToMarkdown(siblings, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
+    // A deeply nested single-column table escapes pipes at every level; counting cell text past the
+    // 40-char width cap rejects the chain at a small maxChars without allocating a huge string.
+    const chain = "<table><tr><td>".repeat(25) + "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" + "</td></tr></table>".repeat(25);
+    expect(() => htmlToMarkdown(chain, { maxChars: 1_000 })).toThrow("Markdown exceeds");
   });
 
   it("keeps paragraph breaks and blockquotes inside a table cell nested in a list item", () => {

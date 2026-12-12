@@ -291,15 +291,23 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           // Columns are padded to line up, but only up to a point: a long
           // cell (an image's data URI, say) runs on rather than padding the rest.
           const widths = Array<number>(cols).fill(3);
+          let overflow = 0;
           for (const r of cells) {
             for (let i = 0; i < r.length; i++) {
-              const len = (r[i] || "").length;
-              if (len > widths[i]) widths[i] = len < 40 ? len : 40;
+              const cell = r[i] || "";
+              const len = cell.length;
+              if (len > 40) {
+                widths[i] = 40;
+                const visible = cell.includes("\u0001") ? cell.replaceAll("\u0001", "").length : len;
+                if (visible > 40) overflow += visible - 40;
+              } else if (len > widths[i]) {
+                widths[i] = len;
+              }
             }
           }
           let rowMin = 1;
           for (const w of widths) rowMin += w + 3;
-          const minChars = (cells.length + 1) * (rowMin + 1) - 1;
+          const minChars = (cells.length + 1) * (rowMin + 1) - 1 + overflow;
           const nextChars = Math.max(tableChars, table!.startChars + minChars);
           if (nextChars > maxChars) throw new MarkdownLimitError(nextChars);
           tableChars = nextChars;
