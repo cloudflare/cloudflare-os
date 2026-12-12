@@ -2471,7 +2471,7 @@ export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
  * AdminGrantRecords. The rest change no setting and are not recorded: the reads (getSettings,
  * isBlueprintFeatured, getUpdateStatus, listUsers, listWorkspaces, listAdminAudit,
  * getAdminAuditStats, getUsageOverview, getUsagePeople, getUsageBlueprints, getUsageConnections,
- * listContentAccessRequests, getContentAccessRequest, whoami), the gateway
+ * getUsageGadgets, listContentAccessRequests, getContentAccessRequest, whoami), the gateway
  * tests, checkForUpdates, and the feedback report methods (listFeedbackReports, getFeedbackReport,
  * addFeedbackReportEntry, setFeedbackReportStatus, claimFeedbackReport, releaseFeedbackReport,
  * setFeedbackReportLinks, setFeedbackReportPriority, readFeedbackReportImage): a report is
@@ -2776,17 +2776,26 @@ export type AdminUsageQuery = {
 };
 
 /**
- * What model spend went on, from where the call was made:
+ * What model spend went on, from where the call was made, as ADMIN_USAGE_CONNECTION_SOURCES names
+ * a connection call's source:
  *   - "chat":         an agent's turn in a chat a person started;
- *   - "automation":   an agent's turn no one started by hand (a hook, a schedule, a spawned agent);
+ *   - "agent":        a spawned agent's run;
+ *   - "automation":   an agent's turn no one started by hand: a hook, a schedule, a gadget's
+ *                     prompt or a callback (before agent runs were told apart, these too);
  *   - "gadget":       a gadget's own calls to a model through its model binding;
  *   - "housekeeping": the Workshop's own calls (chat and gadget titles, naming a binding, keeping a
  *                     chat's cache warm).
  */
-export const ADMIN_USAGE_PURPOSES = ["chat", "automation", "gadget", "housekeeping"] as const;
+export const ADMIN_USAGE_PURPOSES = ["chat", "agent", "automation", "gadget", "housekeeping"] as const;
 
 /** One of ADMIN_USAGE_PURPOSES. */
 export type AdminUsagePurpose = typeof ADMIN_USAGE_PURPOSES[number];
+
+/** Which way a usage list is ordered: "desc" most first (or Z to A), "asc" least first. */
+export const ADMIN_USAGE_SORT_DIRECTIONS = ["desc", "asc"] as const;
+
+/** One of ADMIN_USAGE_SORT_DIRECTIONS. */
+export type AdminUsageSortDirection = typeof ADMIN_USAGE_SORT_DIRECTIONS[number];
 
 /** A count over a usage window, beside the same count over the window before it. */
 export type AdminUsageCount = {
@@ -2802,12 +2811,16 @@ export type AdminUsageDay = {
   day: string;
   /** People who started a session that day. */
   active: number;
-  /** People who started an agent turn that day. */
+  /** People who built that day (see AdminUsageOverview.people.builders). */
   builders: number;
+  /** People who started an agent turn that day, whether or not they built. */
+  chatters: number;
   /** People who opened a gadget that day. */
   gadgetUsers: number;
   /** Model spend that day, in US dollars. */
   spend: number;
+  /** That spend by purpose, every purpose listed, in ADMIN_USAGE_PURPOSES order. */
+  spendBySource: { purpose: AdminUsagePurpose; cost: number }[];
   /** Calls to connections that day (see AdminUsageConnection.calls). */
   connectionCalls: number;
 };
@@ -2824,6 +2837,20 @@ export type AdminUsageModelSpend = {
   inputTokens: number;
   /** Output tokens. */
   outputTokens: number;
+};
+
+/** A workspace's spend over a usage window, among the most spent-on (see
+ * AdminUsageOverview.spend.topWorkspaces). Named by title and owner only, as
+ * AdminApi.listWorkspaces() names it. */
+export type AdminUsageWorkspaceCost = {
+  /** The workspace's title, as it last reported it. */
+  title: string;
+  /** Its owner, where known. */
+  owner?: NamedUser;
+  /** Model spend in it in the window, in US dollars, for every purpose. */
+  cost: number;
+  /** Gadgets in it now. */
+  gadgets: number;
 };
 
 /**
@@ -2846,13 +2873,32 @@ export type AdminUsageOverview = {
   trackingSince?: string;
   /** When these counts were read, in ms since the epoch. */
   updatedAt: number;
+  /** When usage was last recorded, in ms since the epoch: how fresh these counts are (workspaces
+   * send theirs within a minute or so of it happening). None before anything was. */
+  dataThrough?: number;
   people: {
     /** Accounts in the directory. */
     total: number;
     /** People who started a session in the window. */
     active: AdminUsageCount;
-    /** People who started an agent turn in the window. */
+    /** People who built in the window: made a gadget permanent (`gadgets.created`), merged a
+     * chat's changes that touched a gadget or automation, or published a blueprint. */
     builders: AdminUsageCount;
+    /** People who started an agent turn in the window but did not build. */
+    chattedOnly: AdminUsageCount;
+    /** People who own a gadget that someone else opened in the window. */
+    reachBuilders: AdminUsageCount;
+    /** People active (a session) on 2 days a week or more on average over the window: on at
+     * least 2 * days / 7 of its days. */
+    engaged: AdminUsageCount;
+    /** Every account, by its days with a session in the window, each in one tier:
+     *   - daily:      on 4 days a week or more on average (at least 4 * days / 7 of them);
+     *   - weekly:     on 1 day a week or more on average (at least days / 7), but not daily;
+     *   - occasional: on at least one day, less than weekly;
+     *   - inactive:   on none. */
+    tiers: { daily: number; weekly: number; occasional: number; inactive: number };
+    /** People active in the window before but not in this one. */
+    droppedOff: number;
     /** Accounts created in the window. */
     created: AdminUsageCount;
   };
@@ -2892,12 +2938,27 @@ export type AdminUsageOverview = {
     byModel: AdminUsageModelSpend[];
     /** By purpose, every purpose listed, in ADMIN_USAGE_PURPOSES order. */
     byPurpose: { purpose: AdminUsagePurpose; cost: number }[];
+    /** `total.value` over `people.active.value`; 0 with no one active. */
+    perActivePerson: number;
+    /** The share of `total.value` (0 to 1) charged to the `people` most spent-on (3, or fewer
+     * with fewer charged anything). */
+    topPeopleShare: { people: number; share: number };
+    /** The workspaces most spent-on in the window, most first, at most 5. Spend is known by
+     * workspace, not by gadget: a gadget's model binding is the workspace's. */
+    topWorkspaces: AdminUsageWorkspaceCost[];
   };
   blueprints: {
     /** Gadgets made from a blueprint in the window. */
     instantiations: AdminUsageCount;
     /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved). */
     saved: number;
+  };
+  connections: {
+    /** Calls to connections in the window (see AdminUsageConnection.calls). */
+    calls: AdminUsageCount;
+    /** Of those, actions: things done in a connected service, such as mail sent or an issue
+     * filed (see AdminUsageConnection.actions). */
+    actionsTaken: AdminUsageCount;
   };
   /** One entry per UTC day of the window, oldest first, days with nothing included. */
   byDay: AdminUsageDay[];
@@ -2906,6 +2967,7 @@ export type AdminUsageOverview = {
 /** How AdminApi.getUsagePeople() orders people. */
 export const ADMIN_USAGE_PEOPLE_SORTS = [
   "spend", "activeDays", "lastActive", "name", "turns", "workspaces", "gadgetsBuilt", "gadgetsUsed",
+  "peopleReached", "blueprintCopies",
 ] as const;
 
 /** One of ADMIN_USAGE_PEOPLE_SORTS. */
@@ -2913,10 +2975,12 @@ export type AdminUsagePeopleSort = typeof ADMIN_USAGE_PEOPLE_SORTS[number];
 
 /** Which people AdminApi.getUsagePeople() lists, and in what order. */
 export type AdminUsagePeopleQuery = AdminUsageQuery & {
-  /** Most first, except "name", A to Z ("spend" by default). Whatever the sort, people active in
-   * the window (a session, an agent turn, spend or a gadget opened) come before the rest, and ties
-   * are ordered by id. */
+  /** By this ("spend" by default), in `direction`. Whatever the sort and direction, people active
+   * in the window (a session, an agent turn, spend or a gadget opened) come before the rest, and
+   * ties are ordered by id. */
   sort?: AdminUsagePeopleSort;
+  /** "desc" by default, except for "name", A to Z ("asc") by default. */
+  direction?: AdminUsageSortDirection;
   /** Only people whose id or name contains this, ignoring case. At most 1000 characters. */
   query?: string;
   /** Where the page starts, from a previous page's `next`. */
@@ -2947,6 +3011,11 @@ export type AdminUsagePerson = {
   gadgetsBuilt: number;
   /** Distinct gadgets they opened in the window. */
   gadgetsUsed: number;
+  /** Distinct other people who opened a gadget they own in the window. */
+  peopleReached: number;
+  /** Gadgets made in the window from blueprints they published (see
+   * AdminUsageBlueprint.instantiations). */
+  blueprintCopies: number;
 };
 
 /** A page of AdminApi.getUsagePeople(). */
@@ -2978,10 +3047,12 @@ export type AdminUsageBlueprint = {
   /** Spend on the workspace it was published from, up to when it was published: what making it
    * cost. None for a bundled blueprint, or one published before usage was recorded. */
   buildCost?: number;
-  /** The mean spend in a workspace made from it, from then on: what adapting it cost. */
+  /** The mean spend in a workspace made from it, from then on: what adapting it cost. For
+   * information: `saved` does not subtract it, since building it from scratch would have been
+   * adapted too. */
   adaptCost?: number;
-  /** For each gadget made from it in the window, `buildCost` less that workspace's adapting
-   * spend where that is less, summed: an estimate. None without a `buildCost`. */
+  /** `buildCost` times the gadgets made from it in the window: an estimate. None without a
+   * `buildCost`. */
   saved?: number;
   /** The last time a gadget was made from it, as YYYY-MM-DD. */
   lastUsed?: string;
@@ -3031,10 +3102,81 @@ export type AdminUsageConnection = {
   workspaces: number;
   /** Resource types most called, most first, at most 5. */
   topResourceTypes: AdminUsageNamedCount[];
+  /** Of the window's calls, those that were actions: something done in the service, as the
+   * vendor declares its actions (mail sent, an issue filed, a sheet updated). */
+  actions: number;
+  /** Of the window's calls, those that were reads (observations): `calls.value` less `actions`. */
+  reads: number;
   /** Action kinds most called, most first, at most 5; reads are not actions. */
   topActions: AdminUsageNamedCount[];
   /** Calls on each UTC day of the window, oldest first. */
   byDay: number[];
+};
+
+/** How AdminApi.getUsageGadgets() orders gadgets ("spend" by its workspace's spend). */
+export const ADMIN_USAGE_GADGET_SORTS = [
+  "usersBesidesOwner", "users", "opens", "lastUsed", "created", "spend",
+] as const;
+
+/** One of ADMIN_USAGE_GADGET_SORTS. */
+export type AdminUsageGadgetSort = typeof ADMIN_USAGE_GADGET_SORTS[number];
+
+/** Which gadgets AdminApi.getUsageGadgets() lists, and in what order. */
+export type AdminUsageGadgetQuery = AdminUsageQuery & {
+  /** By this ("usersBesidesOwner" by default), in `direction`; ties by `ref`. */
+  sort?: AdminUsageGadgetSort;
+  /** "desc" by default. */
+  direction?: AdminUsageSortDirection;
+  /** Only gadgets whose title, workspace title or owner's name or id contains this, ignoring
+   * case. At most 1000 characters. */
+  query?: string;
+  /** Where the page starts, from a previous page's `next`. */
+  offset?: number;
+  /** At most this many gadgets, a whole number from 1 to ADMIN_LIST_MAX_LIMIT (50 by default). */
+  limit?: number;
+};
+
+/**
+ * One gadget's use over a window, from AdminApi.getUsageGadgets(): titles and owner only, as
+ * AdminApi.listWorkspaces() shows them, and counts. Agents and automations are not listed apart:
+ * a hook's firings count as `runs` of the gadget it wakes.
+ */
+export type AdminUsageGadget = {
+  /** Stands for the gadget in this deployment's usage records; not its id. */
+  ref: number;
+  /** Its title, as its workspace last reported it. */
+  title: string;
+  /** The output format it was built as (BlueprintOutput.id, such as "document"), if it has one. */
+  output?: string;
+  /** Its workspace's title, as last reported. */
+  workspaceTitle?: string;
+  /** Its workspace's owner, where known. */
+  owner?: NamedUser;
+  /** The day it was made, as YYYY-MM-DD, if usage was recorded then. */
+  created?: string;
+  /** The last day anyone opened it, as YYYY-MM-DD, if anyone did since usage was recorded. */
+  lastUsed?: string;
+  /** Opens in the window, counted once per person a day. */
+  opens: number;
+  /** Distinct people who opened it in the window. */
+  users: number;
+  /** Of those, people other than its owner. */
+  usersBesidesOwner: number;
+  /** Hook firings (schedules, events, callbacks) that woke it in the window. */
+  runs: number;
+  /** Model spend in its workspace in the window, in US dollars, shared by every gadget there. */
+  workspaceSpend: number;
+  /** Vendor ids of the connections its own code, UI or hooks called in the window. */
+  services: string[];
+};
+
+/** A page of AdminApi.getUsageGadgets(). */
+export type AdminUsageGadgetPage = {
+  gadgets: AdminUsageGadget[];
+  /** Gadgets matching the query that exist now, used in the window or not. */
+  total: number;
+  /** The `offset` of the next page, or none on the last. */
+  next?: number;
 };
 
 /** How long a grant lasts from when it is given or renewed, in seconds: 72 hours. */
@@ -4108,6 +4250,12 @@ export interface AdminApi {
    * first. Not recorded, as getUsageOverview() is not. Rejects what getUsageOverview() rejects. */
   getUsageConnections(options?: AdminUsageQuery): Promise<AdminUsageConnection[]>;
 
+  /** One page of the gadgets that exist, with their use over the window, ordered as
+   * `options.sort` says. Not recorded, as getUsageOverview() is not: it shows titles and owners
+   * as listWorkspaces() does, which is not recorded either. Rejects what getUsagePeople()
+   * rejects. */
+  getUsageGadgets(options?: AdminUsageGadgetQuery): Promise<AdminUsageGadgetPage>;
+
   /**
    * Set how much of a workspace and of a user's account inspectWorkspace() and inspectUser() may
    * show (see ADMIN_WORKSPACE_ACCESS_LEVELS), DEFAULT_ADMIN_WORKSPACE_ACCESS by default. Throws
@@ -4330,7 +4478,7 @@ export interface AdminApi {
 export interface AdminBinding extends Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
     "listAdminAudit" | "getAdminAuditStats" | "getUsageOverview" | "getUsagePeople" |
-    "getUsageBlueprints" | "getUsageConnections" | "listContentAccessRequests" |
+    "getUsageBlueprints" | "getUsageConnections" | "getUsageGadgets" | "listContentAccessRequests" |
     "getContentAccessRequest" | "whoami" | "listFeedbackReports" | "getFeedbackReport" |
     "readFeedbackReportImage"> {
   /**
