@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  botReplyCard, botStatusCard, connectSpaceCard, escapeCardHtml, gadgetHelpCard, gadgetPickerCard,
+  accessDeniedCard, botReplyCard, botStatusCard, connectSpaceCard, escapeCardHtml, gadgetHelpCard, gadgetPickerCard,
   gadgetPickerResolvedCard, parseWorkshopUrl, requireCardFits, validatePostOptions,
 } from "../src/chat-app-cards";
 import { chatCardsFromRaw } from "../src/chat-cards";
@@ -172,6 +172,18 @@ describe("connectSpaceCard", () => {
       text: "Connect a gadget", type: "FILLED", color: { red: 0.043, green: 0.341, blue: 0.816 },
       onClick: { openLink: { url: "https://w.example/" } },
     }] } });
+  });
+});
+
+describe("accessDeniedCard", () => {
+  it.each([
+    ["none", "You don't have access to any gadgets in this conversation."],
+    ["gadget", "You can't prompt that gadget."],
+  ] as const)("tells the asker they may not prompt (%s), naming no gadget", (scope, text) => {
+    expect(accessDeniedCard(scope)).toEqual({
+      cardsV2: [{ cardId: "access-denied", card: { sections: [{ widgets: [{ textParagraph: { text } }] }] } }],
+      fallbackText: text,
+    });
   });
 });
 

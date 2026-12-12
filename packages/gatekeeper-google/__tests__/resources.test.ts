@@ -798,6 +798,11 @@ describe("parseResourceUrl", () => {
         { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Deploy Status" }],
       ["the Chat app in a direct message", "https://chat.google.com/app/dm/AAAA1234/Ping-Bot-2/",
         { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Ping-Bot-2" }],
+      ["the Chat app for its owner alone", "https://chat.google.com/app/room/AAAA1234/Bot?askers=",
+        { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Bot", allowedAskers: [] }],
+      ["the Chat app for its owner and two people, sorted and once each",
+        "https://chat.google.com/app/room/AAAA1234/Bot?askers=222,111,222&cls=1",
+        { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Bot", allowedAskers: ["users/111", "users/222"] }],
     ] as const)("scopes to %s", (_name, url, expected) => {
       expect(parseResourceUrl(url)).toEqual(expected);
     });
@@ -843,6 +848,32 @@ describe("parseResourceUrl", () => {
       expect(() => parseResourceUrl(url)).toThrow(/Google Chat/);
     });
 
+    it.each([
+      ["repeated", "askers=111&askers=222", "A Google Chat bot URL must not repeat askers."],
+      ["an email", "askers=alice%40example.com", "Allowed askers must be Google Chat user IDs."],
+      ["a resource name", "askers=users%2F111", "Allowed askers must be Google Chat user IDs."],
+      ["an empty entry", "askers=111,,222", "Allowed askers must be Google Chat user IDs."],
+      ["a trailing comma", "askers=111,", "Allowed askers must be Google Chat user IDs."],
+      ["51 people", `askers=${Array.from({ length: 51 }, (_, i) => 1000 + i).join(",")}`,
+        "At most 50 people besides you can be allowed to prompt a Chat bot connection."],
+      // Counted before repeats are dropped, so that a flood fails rather than shrinks.
+      ["one person 51 times", `askers=${Array(51).fill("111").join(",")}`,
+        "At most 50 people besides you can be allowed to prompt a Chat bot connection."],
+      ["another parameter", "askers=111&tab=1",
+        "Google Chat resource URLs must not include fragments or query parameters other than cls and askers."],
+    ])("refuses a Chat bot URL whose askers are %s", (_name, query, message) => {
+      expect(messageFor(`https://chat.google.com/app/room/AAAA1234/Bot?${query}`)).toBe(message);
+    });
+
+    it("allows askers only on a Chat bot URL", () => {
+      for (const url of ["https://chat.google.com/?askers=111", "https://chat.google.com/room/AAAA1234?askers=",
+        "https://chat.google.com/room/AAAA1234/TTT?askers=111"]) {
+        expect(messageFor(url)).toBe("Google Chat resource URLs must not include fragments or query parameters other than cls.");
+      }
+      expect(parseResourceUrl("https://chat.google.com/app/room/AAAA1234/Bot?askers=111")).toMatchObject(
+        { allowedAskers: ["users/111"] });
+    });
+
     it("matches each Chat URL to exactly one resource pattern", () => {
       for (const [url, expected] of [
         ["https://chat.google.com/", GOOGLE_CHAT_RESOURCE],
@@ -853,6 +884,8 @@ describe("parseResourceUrl", () => {
         ["https://chat.google.com/dm/AAAA1234/TTT/MMM", GOOGLE_CHAT_THREAD_RESOURCE],
         ["https://chat.google.com/app/room/AAAA1234/Ping%20Bot", GOOGLE_CHAT_APP_SPACE_RESOURCE],
         ["https://chat.google.com/app/dm/AAAA1234/Ping%20Bot", GOOGLE_CHAT_APP_SPACE_RESOURCE],
+        ["https://chat.google.com/app/room/AAAA1234/Ping%20Bot?askers=", GOOGLE_CHAT_APP_SPACE_RESOURCE],
+        ["https://chat.google.com/app/room/AAAA1234/Ping%20Bot?askers=111,222", GOOGLE_CHAT_APP_SPACE_RESOURCE],
       ] as const) {
         for (const resource of SUPPORTED_RESOURCES) {
           expect(new URLPattern(resource.urlPattern).test(url)).toBe(resource === expected);

@@ -570,7 +570,9 @@ export interface ChatSession extends RpcTarget {
  * A Chat bot connection (binding suggested as `GOOGLE_CHAT_BOT`) is also a `ChatSpace`. There,
  * `subscribeNewMessages()` delivers only messages that @mention the Cloudflare OS app (or are sent
  * to it in its direct message) and are addressed to this gadget, from anyone in the conversation
- * (including the connecting user). `post()` and `message.reply()` send as the app, as a card
+ * the connection allows to prompt it: everyone there, or only the connecting user and the people
+ * they chose. Its replies are seen by everyone in the conversation, whoever asked, and reads still
+ * return every message, whoever wrote it. `post()` and `message.reply()` send as the app, as a card
  * headed by the gadget's name (do not repeat the gadget's name in your text or `heading`), with
  * `text` rendered as Markdown and optional `ChatPostOptions` (a heading, fields, a notice, link
  * buttons and collapsed details). `includeOwnMessages`, `ChatThread.subscribeNewMessages()`,
@@ -671,10 +673,11 @@ export interface ChatSpace extends RpcTarget {
    * Have `hook.receiveMessage()` called with each new message in this conversation, including
    * thread replies. On an ordinary connection, messages from others are delivered and
    * `options.includeOwnMessages` adds the connected user's own messages. On a Chat bot connection,
-   * only messages addressed to this gadget (via @mention of the app or a direct message to it) are
-   * delivered (including the connected user's own), and passing `options.includeOwnMessages`
-   * throws. The hook starts disabled, and nothing is delivered until the user enables it. Every
-   * call creates a distinct hook, so subscribe once per conversation or thread to watch.
+   * only messages addressed to this gadget (via @mention of the app or a direct message to it) by
+   * people the connection allows to prompt it are delivered (including the connected user's own),
+   * and passing `options.includeOwnMessages` throws. The hook starts disabled, and nothing is
+   * delivered until the user enables it. Every call creates a distinct hook, so subscribe once per
+   * conversation or thread to watch.
    * `hook` must be a persistent stub that restores through a Gadget's `[restore]()` method: inside
    * the Gadget, create it with `this.ctx.restore(params)`; from `executeCode`, through the Gadget's
    * binding, as "Persistent Stubs and `ctx.restore()`" in your instructions describes. The

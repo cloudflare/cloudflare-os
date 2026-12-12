@@ -10,7 +10,7 @@ import { findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import type { AvatarImage, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
-import { validateChatBotName } from "./chat-names";
+import { parseChatBotAskers, validateChatBotName } from "./chat-names";
 import { validateGroupMemberAddress } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
 import { validateTaskListId } from "./tasks-api";
@@ -831,8 +831,11 @@ export type ResourceTarget =
   | { kind: "chatAccount" }
   | { kind: "chatSpace"; spaceId: string }
   | { kind: "chatThread"; spaceId: string; threadId: string }
-  /** The Chat app answering in one conversation, signed `displayName`. */
-  | { kind: "chatAppSpace"; spaceId: string; displayName: string }
+  /**
+   * The Chat app answering in one conversation, signed `displayName`, prompted by anyone there, or,
+   * with `allowedAskers` (`users/{id}` names), only by its owner and those people.
+   */
+  | { kind: "chatAppSpace"; spaceId: string; displayName: string; allowedAskers?: readonly string[] }
   | { kind: "tasksAccount" }
   | { kind: "taskList"; listId: string };
 
@@ -1089,21 +1092,26 @@ function parseDriveUrl(parsed: URL): ResourceTarget {
  * resource and is ignored, as is the message id that follows the thread's in a message's link; any
  * other query, or a fragment, is refused rather than guessed at. The ids are Chat's without their
  * `spaces/` and `threads/` prefixes, validated here because every downstream request interpolates
- * them into a path.
+ * them into a path. A Chat bot URL (`/app/room/` or `/app/dm/`) may also carry one `askers`
+ * parameter: the people besides the connection's owner who may prompt its gadget, as bare Chat user
+ * IDs separated by commas, none (`?askers=`) for its owner alone.
  */
 function parseChatUrl(parsed: URL): ResourceTarget {
-  if (parsed.hash || [...parsed.searchParams.keys()].some(key => key !== "cls")) {
-    throw new Error(
-        "Google Chat resource URLs must not include fragments or query parameters other than cls.");
+  let app = /^\/app\/(?:room|dm)\/([^/]+)\/([^/]+)\/?$/.exec(parsed.pathname);
+  if (parsed.hash || [...parsed.searchParams.keys()].some(key => key !== "cls" && (!app || key !== "askers"))) {
+    throw new Error(`Google Chat resource URLs must not include fragments or query parameters other than ${
+      app ? "cls and askers" : "cls"}.`);
   }
   if (/^\/?$/.test(parsed.pathname)) return { kind: "chatAccount" };
 
-  let app = /^\/app\/(?:room|dm)\/([^/]+)\/([^/]+)\/?$/.exec(parsed.pathname);
   if (app) {
+    let askers = parsed.searchParams.getAll("askers");
+    if (askers.length > 1) throw new Error("A Google Chat bot URL must not repeat askers.");
     return {
       kind: "chatAppSpace",
       spaceId: validateChatSpaceId(decodeURIComponent(app[1])),
       displayName: validateChatBotName(decodeURIComponent(app[2])),
+      ...(askers.length === 1 ? { allowedAskers: parseChatBotAskers(askers[0]) } : {}),
     };
   }
 

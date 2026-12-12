@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatApi } from "../src/chat-api";
-import { chatBotSlug, describeConversation, validateChatBotName } from "../src/chat-names";
+import {
+  chatBotSlug, describeConversation, parseChatBotAskers, validateChatAskerId, validateChatBotName,
+} from "../src/chat-names";
 import type { ChatMembership, ChatSpaceInfo } from "../src/chat-types";
 
 const dm = (id = "A"): ChatSpaceInfo => ({ id: `spaces/${id}`, type: "directMessage", supportsThreads: false });
@@ -115,6 +117,30 @@ describe("Chat bot names", () => {
   it("refuses malformed names", () => {
     for (const name of ["a*b", "", "a".repeat(41), "Ping ", " Ping", "-ping"]) {
       expect(() => validateChatBotName(name)).toThrow("Show in Chat as must be 1 to 40");
+    }
+  });
+});
+
+describe("Chat bot askers", () => {
+  it("allows the owner alone for an empty list", () => {
+    expect(parseChatBotAskers("")).toEqual([]);
+  });
+
+  it("names each person once, sorted, as Chat names a sender", () => {
+    expect(parseChatBotAskers("222,111,222")).toEqual(["users/111", "users/222"]);
+    expect(validateChatAskerId("abc_DEF-123")).toBe("abc_DEF-123");
+  });
+
+  it.each(["alice@example.com", "users/111", "a.b", "111,,222", "111,", ",111", " 111", "x".repeat(129)])(
+    "refuses %j, which no sender's name matches", raw => {
+      expect(() => parseChatBotAskers(raw)).toThrow("Allowed askers must be Google Chat user IDs.");
+    });
+
+  it("refuses more than 50 people, counting repeats", () => {
+    const ids = Array.from({ length: 50 }, (_, i) => String(1000 + i));
+    expect(parseChatBotAskers(ids.join(","))).toHaveLength(50);
+    for (const raw of [[...ids, "2000"].join(","), Array(51).fill("111").join(",")]) {
+      expect(() => parseChatBotAskers(raw)).toThrow("At most 50 people besides you");
     }
   });
 });

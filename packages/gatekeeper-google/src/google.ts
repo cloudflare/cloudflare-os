@@ -1506,7 +1506,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
           throw new Error("The Cloudflare OS Chat app is not configured on this deployment.");
         }
         let props: GoogleChatGatekeeperImplProps = {
-          userObjectId, spaceId: target.spaceId, app: { displayName: target.displayName },
+          userObjectId, spaceId: target.spaceId, app: {
+            displayName: target.displayName,
+            ...(target.allowedAskers !== undefined ? { allowedAskers: target.allowedAskers } : {}),
+          },
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
       }
@@ -1632,7 +1635,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     if (resourceUrlPattern === GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern) {
       return {
         iframeHtml: CHAT_APP_SPACE_CONFIGURATOR_HTML,
-        ui: new RpcStub(new ChatAppSpaceConfiguratorUI(getToken, chatAppTokens(this.env))),
+        ui: new RpcStub(new ChatAppSpaceConfiguratorUI(getToken, chatAppTokens(this.env), getCredentialsId)),
       };
     }
 

@@ -473,9 +473,10 @@ async function later(ms: number): Promise<void> {
 
 /**
  * One person's connection to the space, shown in Chat as `displayName` (a Chat bot connection) or,
- * when that is null, watching it as theirs (a conversation connection).
+ * when that is null, watching it as theirs (a conversation connection); `allowedAskers` limits who
+ * besides them may prompt a Chat bot connection's gadget.
  */
-async function connection(subject: string, displayName: string | null = "Ping Bot") {
+async function connection(subject: string, displayName: string | null = "Ping Bot", allowedAskers?: string[]) {
   const name = `chat-app-${crypto.randomUUID()}`;
   // One Google account per person in each test, whichever gadgets they connect it to.
   const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(`${SPACE}:${subject}`));
@@ -485,7 +486,7 @@ async function connection(subject: string, displayName: string | null = "Ping Bo
   });
   const props: GoogleChatGatekeeperImplProps = {
     userObjectId: userObject.id.toString(), spaceId: SPACE.slice("spaces/".length),
-    ...(displayName === null ? {} : {app: {displayName}}),
+    ...(displayName === null ? {} : {app: {displayName, ...(allowedAskers ? {allowedAskers} : {})}}),
   };
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
   const facet = {facetName: `chat-${name}`, id: testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString(), props};
@@ -493,8 +494,8 @@ async function connection(subject: string, displayName: string | null = "Ping Bo
 }
 
 /** `connection()`, its hook subscribed through the restored facet and enabled. */
-async function enabled(subject: string, displayName: string | null = "Ping Bot") {
-  const connected = await connection(subject, displayName);
+async function enabled(subject: string, displayName: string | null = "Ping Bot", allowedAskers?: string[]) {
+  const connected = await connection(subject, displayName, allowedAskers);
   await connected.hooks.chatSubscribe(connected.facet);
   await connected.hooks.chatEnableHook();
   return connected;
@@ -2168,6 +2169,203 @@ it("connects a conversation the app is in, and refuses one it may not answer in"
   await expect(describeConnection()).resolves.toMatchObject({title: "Direct message with Cloudflare OS (bot: Ping Bot)"});
 });
 
+// ── Who may prompt ──────────────────────────────────────────────────
+
+const NO_ACCESS = "You don't have access to any gadgets in this conversation.";
+const NOT_THAT_GADGET = "You can't prompt that gadget.";
+const threadNamed = (name: string) => ({name: `${SPACE}/threads/${name}`});
+const prompts = async (connected: {hooks: {readHook(): Promise<{received: ChatMessageInfo[]}>}}) =>
+  (await connected.hooks.readHook()).received.map(info => info.prompt);
+
+it("lets only its owner and the people chosen prompt a gadget limited to them, telling anyone else alone", async () => {
+  const google = mockGoogle();
+  const ping = await enabled("ada", "Ping Bot", ["users/alice"]);
+
+  await ask(google, {name: `${SPACE}/messages/by-ada`, argumentText: " from ada", thread: threadNamed("ada")}, "ada");
+  await ask(google, {name: `${SPACE}/messages/by-alice`, argumentText: " from alice", thread: threadNamed("alice")}, "alice");
+  expect((await ask(google, {name: `${SPACE}/messages/by-bob`, argumentText: " from bob", thread: threadNamed("bob")})).status)
+    .toBe(200);
+  await deliver();
+
+  expect((await prompts(ping)).toSorted()).toEqual(["from ada", "from alice"]);
+  expect(said(google)).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), replyOption: "REPLY_MESSAGE_OR_FAIL",
+    body: {text: NO_ACCESS, thread: threadNamed("bob"), privateMessageViewer: {name: "users/bob"}},
+  }]);
+  expect(google.cardsOf.get(said(google)[0])!.cardsV2[0].cardId).toBe("access-denied");
+  // Bob's question is neither queued, noted nor routed; only kept as answered, to forget in a day.
+  const state = await driverState();
+  expect(state.entries.filter(([key]) => key.includes("by-bob") || key.includes(threadNamed("bob").name))
+    .map(([key]) => key.split(":")[0]).toSorted()).toEqual(["seen", "seenAt"]);
+  expect(state.alarm).not.toBeNull();
+});
+
+it("keeps a refusal when the question is sent again after its thread has moved on to a gadget the asker may prompt", async () => {
+  const google = mockGoogle();
+  const open = await enabled("ada", "Bot A");
+  await enabled("ada", "Bot B", ["users/alice"]);
+  const follow = {name: `${SPACE}/messages/follow`, argumentText: " follow-up", thread: threadNamed("routed")};
+
+  await ask(google, {name: `${SPACE}/messages/start`, argumentText: " bot-b: start", thread: threadNamed("routed")}, "alice");
+  await ask(google, follow);
+  await ask(google, {name: `${SPACE}/messages/switch`, argumentText: " bot-a: switch", thread: threadNamed("routed")});
+  await deliver();
+  // Lost, as if the object were reset before the refusal woke the alarm to forget it.
+  await runInDurableObject(driver(), (_instance: unknown, state: DurableObjectState) => state.storage.deleteAlarm());
+  await ask(google, follow);
+  await deliver();
+
+  expect(await prompts(open)).toEqual(["switch"]);
+  expect(said(google).map(posted => posted.body.text)).toEqual([NOT_THAT_GADGET]);
+  const {entries, alarm} = await driverState();
+  const seen = entries.find(([key]) => key === `seen:${follow.name}`)![1] as {at: number; denied: true};
+  expect(seen.denied).toBe(true);
+  expect(alarm).toBe(seen.at + 24 * 60 * 60_000);
+});
+
+it("has Google send a refused question again until its asker is told, still routing it nowhere", async () => {
+  const google = mockGoogle();
+  const open = await enabled("ada", "Bot A");
+  await enabled("ada", "Bot B", ["users/alice"]);
+  const follow = {name: `${SPACE}/messages/follow`, argumentText: " follow-up", thread: threadNamed("routed")};
+  const seen = async () => (await driverState()).entries.find(([key]) => key === `seen:${follow.name}`)?.[1];
+
+  await ask(google, {name: `${SPACE}/messages/start`, argumentText: " bot-b: start", thread: threadNamed("routed")}, "alice");
+  google.failPosts = [{status: 503}, {status: 503}, {status: 503}];
+  expect((await ask(google, follow)).status).toBe(500);
+  const [failed] = said(google);
+  expect(failed.body.text).toBe(NOT_THAT_GADGET);
+  expect(await seen()).toEqual({at: expect.any(Number), denied: "gadget"});
+
+  await ask(google, {name: `${SPACE}/messages/switch`, argumentText: " bot-a: switch", thread: threadNamed("routed")});
+  const posts = said(google).length;
+  expect((await ask(google, follow)).status).toBe(200);
+  await deliver();
+
+  const [told] = said(google).slice(posts);
+  expect(told).toMatchObject({requestId: failed.requestId,
+    body: {text: NOT_THAT_GADGET, thread: threadNamed("routed"), privateMessageViewer: {name: "users/bob"}}});
+  expect(await prompts(open)).toEqual(["switch"]);
+  expect(await seen()).toEqual({at: expect.any(Number), denied: true});
+  expect((await ask(google, follow)).status).toBe(200);
+  expect(said(google)).toHaveLength(posts + 1);
+});
+
+it.each([
+  {told: "was told", failPosts: [], status: 200},
+  {told: "was never told", failPosts: [{status: 503}, {status: 503}, {status: 503}], status: 500},
+])("forgets a refusal its asker $told, a day on", async ({failPosts, status}) => {
+  const google = mockGoogle();
+  await enabled("ada", "Ping Bot", []);
+  await aheadOfRuntime(async tick => {
+    google.failPosts = [...failPosts];
+    expect((await ask(google)).status).toBe(status);
+    expect((await driverState()).entries.filter(([key]) => key.startsWith("seen"))).toHaveLength(2);
+    await tick(24 * HOUR);
+    expect((await driverState()).entries.filter(([key]) => key.startsWith("seen"))).toEqual([]);
+  });
+});
+
+it("lets only its owner prompt a gadget limited to nobody else", async () => {
+  const google = mockGoogle();
+  const ping = await enabled("ada", "Ping Bot", []);
+
+  await ask(google, {name: `${SPACE}/messages/by-ada`, argumentText: " mine"}, "ada");
+  await ask(google, {name: `${SPACE}/messages/by-alice`, argumentText: " mine too?"}, "alice");
+  await deliver();
+
+  expect(await prompts(ping)).toEqual(["mine"]);
+  expect(said(google).map(posted => posted.body)).toEqual([
+    {text: NO_ACCESS, thread: {name: THREAD}, privateMessageViewer: {name: "users/alice"}},
+  ]);
+});
+
+it("lists and routes to only the gadgets an asker may prompt, never falling through to another", async () => {
+  const google = mockGoogle();
+  const open = await enabled("ada", "Bot A");
+  const limited = await enabled("ada", "Bot B", ["users/alice"]);
+
+  await ask(google, {name: `${SPACE}/messages/help`, argumentText: " help", thread: threadNamed("help")});
+  expect(said(google).at(-1)!.body.text.split("\n").slice(1, -1)).toEqual(["- `bot-a:` Bot A"]);
+
+  await ask(google, {name: `${SPACE}/messages/named`, argumentText: " bot-b: secret", thread: threadNamed("named")});
+  expect(said(google).at(-1)!.body)
+    .toEqual({text: NOT_THAT_GADGET, thread: threadNamed("named"), privateMessageViewer: {name: "users/bob"}});
+
+  // Alice routes a thread to Bot B, where Bob's follow-up goes to neither.
+  await ask(google, {name: `${SPACE}/messages/start`, argumentText: " bot-b: start", thread: threadNamed("routed")}, "alice");
+  await ask(google, {name: `${SPACE}/messages/follow`, argumentText: " follow-up", thread: threadNamed("routed")});
+  expect(said(google).at(-1)!.body)
+    .toEqual({text: NOT_THAT_GADGET, thread: threadNamed("routed"), privateMessageViewer: {name: "users/bob"}});
+
+  // Bot A is the one gadget Bob may prompt, so a bare question goes to it.
+  await ask(google, {name: `${SPACE}/messages/bare`, argumentText: " hi", thread: threadNamed("new")});
+  await deliver();
+  expect(said(google)).toHaveLength(3);
+  expect(await prompts(open)).toEqual(["hi"]);
+  expect(await prompts(limited)).toEqual(["start"]);
+});
+
+it("offers an asker a pick of only the gadgets they may prompt", async () => {
+  const google = mockGoogle();
+  await enabled("ada", "Bot A");
+  await enabled("ada", "Bot B", ["users/alice"]);
+  await enabled("ada", "Bot C");
+
+  await ask(google, {argumentText: " hi"});
+
+  const [picker] = said(google);
+  expect(pickerButtons(google, picker).map(button => button.text).toSorted()).toEqual(["Bot A", "Bot C"]);
+});
+
+it("stops a departed owner's gadgets when someone they did not allow asks, saying nothing is connected", async () => {
+  const google = mockGoogle();
+  const ping = await enabled("ada", "Ping Bot", []);
+  google.members.delete("ada");
+
+  await ask(google);
+  // Ada back in the conversation finds her gadget stopped, not refusing Bob.
+  google.members.add("ada");
+  await ask(google, {name: `${SPACE}/messages/m2`});
+  await deliver();
+
+  expect(await prompts(ping)).toEqual([]);
+  expect(said(google).map(posted => posted.body)).toEqual(Array.from({length: 2}, () => ({
+    text: NOT_CONNECTED, thread: {name: THREAD}, privateMessageViewer: {name: "users/bob"},
+  })));
+});
+
+it.each([
+  {who: "anyone", allowed: undefined as string[] | undefined, snippet: "", from: "anyone in that conversation"},
+  {who: "its owner alone", allowed: [], snippet: " Only you can prompt it.", from: "you in that conversation"},
+  {who: "its owner, named among those chosen", allowed: ["users/ada"], snippet: " Only you can prompt it.",
+    from: "you in that conversation"},
+  {who: "its owner and two people", allowed: ["users/alice", "users/carol"],
+    snippet: " Only you and 2 people you chose can prompt it.", from: "you and 2 people you chose in that conversation"},
+])("says who may prompt a gadget for $who where it connects and on its hook", async ({allowed, snippet, from}) => {
+  mockGoogle();
+  const {hooks, facet, facetName, id, props} = await connection("ada", "Ping Bot", allowed);
+
+  await expect(hooks.chatDescribe(facetName, id, props)).resolves.toMatchObject(
+    {snippet: `Answers in Google Chat as the Cloudflare OS app, signed "Ping Bot".${snippet}`});
+  await hooks.chatSubscribe(facet);
+  expect((await hooks.readHookDescription())?.description).toBe(
+    `Call this hook with each message that @mentions the Cloudflare OS app in ${SPACE}, or is sent to it directly ` +
+    `there, from ${from}. It can read that conversation as you and queue replies as the app, signed "Ping Bot", for approval.`);
+});
+
+it("limits no one in its owner's direct message with the app, where no one else is", async () => {
+  const google = mockGoogle();
+  google.space = {spaceType: "DIRECT_MESSAGE", spaceThreadingState: "UNTHREADED_MESSAGES"};
+  google.appDm = SPACE;
+  const {hooks, facet, facetName, id, props} = await connection("ada", "Ping Bot", []);
+
+  await expect(hooks.chatDescribe(facetName, id, props)).resolves.toMatchObject(
+    {snippet: "Answers in Google Chat as the Cloudflare OS app, signed \"Ping Bot\"."});
+  await hooks.chatSubscribe(facet);
+  expect((await hooks.readHookDescription())?.description).toContain("from anyone in that conversation.");
+});
+
 // ── Status messages ─────────────────────────────────────────────────
 
 const IN_DM: ChatSpaceRaw = {spaceType: "DIRECT_MESSAGE", spaceThreadingState: "UNTHREADED_MESSAGES"};
@@ -2284,6 +2482,25 @@ it("deletes a question's status message once the gadget's reply in its thread is
   expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: inThread}]);
   await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, second.actionId);
   expect(google.deleted.map(deleted => deleted.name)).toEqual([inThread, inT2]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("settles the questions in a thread when the gadget replies to a refused message there", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada", "Ping Bot", ["users/alice"]);
+  await ask(google, {}, "alice");
+  await deliver();
+  const refused = `${SPACE}/messages/by-bob`;
+  await ask(google, {name: refused, argumentText: " me too"});
+  expect((await driverState()).entries.find(([key]) => key === `seen:${refused}`)?.[1])
+    .toEqual({at: expect.any(Number), denied: true});
+
+  const reply = await queueReply(ada, refused);
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+
+  const [status] = postedNames(google, THINKING);
+  expect(status).toBeDefined();
+  expect(google.deleted.map(deleted => deleted.name)).toEqual([status]);
   expect(await noteRows()).toEqual([]);
 });
 

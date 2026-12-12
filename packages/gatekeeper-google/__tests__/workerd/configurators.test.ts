@@ -813,6 +813,17 @@ describe("Google resource configurators", () => {
   });
 });
 
+/** A membership of the conversation `ROOM1`, as Chat lists one. */
+const member = (id: string, name?: string, extra = {}, user = {}) => ({
+  name: `spaces/ROOM1/members/${id}`, state: "JOINED",
+  member: { name: `users/${id}`, type: "HUMAN", ...(name ? { displayName: name } : {}), ...user }, ...extra,
+});
+/** Member `id` of `ROOM1`, named `Person {id}`, with an email. */
+const named = (id: number) => member(String(id), `Person ${id}`, {}, { email: `p${id}@example.com` });
+/** A People batchGet answer naming person `id` `name`. */
+const profile = (id: string, name: string) =>
+  Response.json({ responses: [{ requestedResourceName: `people/${id}`, person: { names: [{ displayName: name }] } }] });
+
 describe("Chat bot picker", () => {
   const account = { getAccessToken: async () => token("access-token"), getGrantedResourceUrlPatterns: async () => [] };
   const ctx = {
@@ -855,11 +866,72 @@ describe("Chat bot picker", () => {
     const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
 
     await expect(ui.findAppDm()).resolves.toEqual([
-      expect.objectContaining({ value: "DM1", title: "Direct message with Cloudflare OS" }),
+      expect.objectContaining({ value: "dm:DM1", title: "Direct message with Cloudflare OS" }),
     ]);
     expect(requests).toContain("Bearer app-token https://chat.googleapis.com/v1/spaces:findDirectMessage?name=users%2F123");
     dm = undefined;
     await expect(ui.findAppDm()).resolves.toEqual([]);
+  });
+
+  it("finds no direct message for whom the account was connected as before it reconnected", async () => {
+    let credentials = "cred-a";
+    const held = Promise.withResolvers<Response>();
+    const asked = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "123" });
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage")) {
+        asked.resolve();
+        return held.promise;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token", async () => credentials);
+
+    const finding = ui.findAppDm();
+    await asked.promise;
+    credentials = "cred-b";
+    held.resolve(Response.json({ name: "spaces/DM1", spaceType: "DIRECT_MESSAGE" }));
+    await expect(finding).rejects.toThrow("Google account changed; please retry.");
+  });
+
+  it("gives up a second after the last read when the account can't be told", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let stallNext = false;
+      let stalling = Promise.withResolvers<void>();
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+        if (url.pathname === "/v1/spaces:findDirectMessage") {
+          stallNext = true;
+          return Response.json({ name: "spaces/DM1", spaceType: "DIRECT_MESSAGE" });
+        }
+        if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+        if (url.pathname === "/v1/people:batchGet") {
+          stallNext = true;
+          return profile("9", "Zed");
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }));
+      // The check after each lookup hangs.
+      const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token", async () => {
+        if (!stallNext) return "cred-a";
+        stallNext = false;
+        stalling.resolve();
+        return Promise.withResolvers<string>().promise;
+      });
+
+      for (const lookup of [() => ui.findAppDm(), () => ui.resolveChatSpaceMembers("ROOM1", ["9"])]) {
+        stalling = Promise.withResolvers<void>();
+        const failed = expect(lookup()).rejects.toMatchObject({ name: "AbortError" });
+        await stalling.promise;
+        await vi.advanceTimersByTimeAsync(1_000);
+        await failed;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // The app can answer only in a conversation it was added to, never a DM between two people.
@@ -907,9 +979,879 @@ describe("Chat bot picker", () => {
     await expect(new ChatSpaceConfiguratorUI(getToken).listChatSpaces(reference("BOBDM")))
       .resolves.toEqual([expect.objectContaining({ value: "BOBDM" })]);
     await expect(bot.listChatSpaces(reference("BOBDM"))).resolves.toEqual([]);
+    // Told apart from a room, so that the frame offers no one else to allow there.
     await expect(bot.listChatSpaces(reference("APPDM"))).resolves.toEqual([
-      expect.objectContaining({ value: "APPDM", title: "Direct message with Cloudflare OS" }),
+      expect.objectContaining({ value: "dm:APPDM", title: "Direct message with Cloudflare OS" }),
     ]);
+  });
+
+  it("names each conversation it lists a room", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces?")) {
+        return Response.json({ spaces: [{ name: "spaces/ROOM1", displayName: "Project", spaceType: "SPACE" }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    await expect(new ChatAppSpaceConfiguratorUI(account.getAccessToken, async () => "app-token").listChatSpaces(""))
+      .resolves.toEqual([expect.objectContaining({ value: "room:ROOM1", title: "Project" })]);
+  });
+
+  it("lists the conversation's other joined people by name, page after page, for choosing who may prompt", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      requests.push(`${new Headers(init.headers).get("Authorization")} ${url.pathname}${url.search}`);
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return url.searchParams.get("pageToken") === "next"
+          ? Response.json({ memberships: [member("4"), member("5", "Eve", { state: "INVITED" })] })
+          : Response.json({ nextPageToken: "next", memberships: [
+            member("1", "Owner"), member("3", "Carol"),
+            { name: "spaces/ROOM1/members/app", state: "JOINED", member: { name: "users/app", type: "BOT", displayName: "Bot" } },
+            { name: "spaces/ROOM1/members/g", state: "JOINED", groupMember: { name: "groups/g" } },
+          ] });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        expect(url.searchParams.get("personFields")).toBe("names,emailAddresses");
+        // Only those Chat leaves unnamed.
+        expect(url.searchParams.getAll("resourceNames")).toEqual(["people/4"]);
+        return Response.json({ responses: [
+          { requestedResourceName: "people/4", person: { names: [{ displayName: "Alice", metadata: { primary: true } }] } },
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({ members: [
+      { value: "4", title: "Alice" }, { value: "3", title: "Carol" },
+    ] });
+    const list = "/v1/spaces/ROOM1/members?pageSize=1000&showGroups=false&showInvited=false&filter=member.type+%3D+%22HUMAN%22";
+    expect(requests.filter(request => request.includes("/members"))).toEqual([
+      `Bearer access-token ${list}`, `Bearer access-token ${list}&pageToken=next`,
+    ]);
+    expect(new URL(`https://x${list}`).searchParams.get("filter")).toBe('member.type = "HUMAN"');
+    await expect(ui.searchChatSpaceMembers("../x", "")).rejects.toThrow("Invalid Google Chat space ID.");
+  });
+
+  it("reads at most eight pages of members, telling the search it may miss people", async () => {
+    let pages = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        pages++;
+        return Response.json({ nextPageToken: `p${pages}`, memberships: [{
+          name: `spaces/ROOM1/members/${pages + 10}`, state: "JOINED",
+          member: { name: `users/${pages + 10}`, type: "HUMAN", displayName: `Person ${pages}`, email: `p${pages}@example.com` },
+        }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const result = await ui.searchChatSpaceMembers("ROOM1", "");
+    expect(result.members).toHaveLength(8);
+    expect(result.rosterTruncated).toBe(true);
+    expect(pages).toBe(8);
+    await expect(ui.searchChatSpaceMembers("ROOM1", "Person 3")).resolves.toEqual({
+      members: [{ value: "13", title: "Person 3", subtitle: "p3@example.com" }], rosterTruncated: true,
+    });
+  });
+
+  it("offers the people read so far when Chat's quota runs out after the first page", async () => {
+    let pages = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        pages++;
+        return url.searchParams.has("pageToken")
+          ? Response.json({ error: { code: 429 } }, { status: 429, headers: { "Retry-After": "0" } })
+          : Response.json({ nextPageToken: "next", memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+      members: [{ value: "2", title: "Bea", subtitle: "bea@example.com" }], rosterTruncated: true,
+    });
+    const read = pages;
+    // Kept: asked once.
+    await ui.searchChatSpaceMembers("ROOM1", "bea");
+    expect(pages).toBe(read);
+  });
+
+  it("asks no profiles for people Chat names, even without an email", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      requests.push(url.pathname);
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea")] });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({ members: [{ value: "2", title: "Bea" }] });
+    expect(requests.filter(path => path.includes("people"))).toEqual([]);
+  });
+
+  it("asks the profiles of at most 200 people Chat leaves unnamed, once, telling the search others may show ids", async () => {
+    const profiled: number[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: Array.from({ length: 201 }, (_, index) => member(String(index + 10))) });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        profiled.push(url.searchParams.getAll("resourceNames").length);
+        return Response.json({ responses: [{ requestedResourceName: "people/10", person: { names: [{ displayName: "Ann" }] } }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "ann")).resolves.toEqual({ members: [{ value: "10", title: "Ann" }], rosterTruncated: true });
+    expect(profiled).toEqual([200]);
+  });
+
+  it("gives up on profiles after a second, showing ids and telling the search", async () => {
+    let aborted = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea"), member("3")] });
+      if (url.pathname === "/v1/people:batchGet") {
+        // Hangs until the request is aborted.
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(init.signal!.reason);
+        });
+        return promise;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const started = Date.now();
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+      members: [{ value: "3", title: "3" }, { value: "2", title: "Bea" }], rosterTruncated: true,
+    });
+    expect(aborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("searches every member read, past the first page, at most 50 at a time, read once", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      requests.push(url.href);
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return url.searchParams.get("pageToken") === "next"
+          ? Response.json({ memberships: Array.from({ length: 5 }, (_, index) => named(index + 1010)) })
+          : Response.json({ nextPageToken: "next", memberships: Array.from({ length: 1000 }, (_, index) => named(index + 10)) });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const all = await ui.searchChatSpaceMembers("ROOM1", "");
+    expect(all.members).toHaveLength(50);
+    expect(all).not.toHaveProperty("rosterTruncated");
+    const read = requests.length;
+    // The 1,005th member, on the second page.
+    await expect(ui.searchChatSpaceMembers("ROOM1", "person 1014")).resolves.toEqual({
+      members: [{ value: "1014", title: "Person 1014", subtitle: "p1014@example.com" }],
+    });
+    await expect(ui.searchChatSpaceMembers("ROOM1", "p20@example")).resolves.toEqual({
+      members: [{ value: "20", title: "Person 20", subtitle: "p20@example.com" }],
+    });
+    expect(requests).toHaveLength(read);
+  });
+
+  it("matches people by name, email or id, asking no profiles when Chat names them all", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      requests.push(url.pathname);
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [
+          member("2", "Bea", {}, { email: "bea@example.com" }), member("3", "Carl", {}, { email: "zed@example.com" }),
+          member("4", "Dee", {}, { email: "dee@example.com" }),
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const values = async (query: string) => (await ui.searchChatSpaceMembers("ROOM1", query)).members.map(option => option.value);
+    expect(await values("bea")).toEqual(["2"]);
+    expect(await values("ZED@")).toEqual(["3"]);
+    expect(await values("4")).toEqual(["4"]);
+    expect(await values("nobody")).toEqual([]);
+    expect(requests.filter(path => path.includes("people"))).toEqual([]);
+  });
+
+  it.for([
+    ["by the emails their profiles show", true],
+    ["by id where their profiles show none", false],
+  ] as const)("tells apart two people Chat names alike without emails %s, asking their profiles alone", async ([, emails]) => {
+    let profiled: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [member("2", "Alex Lee"), member("3", "Alex Lee"), member("4", "Carol")] });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        profiled = url.searchParams.getAll("resourceNames");
+        return Response.json({ responses: emails ? profiled.map(resource => ({
+          requestedResourceName: resource, person: { emailAddresses: [{ value: `${resource.slice("people/".length)}@example.com` }] },
+        })) : [] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const { members: options } = await ui.searchChatSpaceMembers("ROOM1", "");
+    expect(profiled).toEqual(["people/2", "people/3"]);
+    expect(options.filter(option => option.title === "Alex Lee").toSorted((a, b) => a.value.localeCompare(b.value))).toEqual(
+      ["2", "3"].map(id => ({ value: id, title: "Alex Lee", subtitle: emails ? `${id}@example.com` : id })));
+    expect(options.find(option => option.title === "Carol")).toEqual({ value: "4", title: "Carol" });
+  });
+
+  it("tells apart by id two people whose names differ only by an invisible mark", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Alex Lee"), member("3", "Alex Lee\u200E")] });
+      if (url.pathname === "/v1/people:batchGet") return Response.json({ responses: [] });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const { members } = await ui.searchChatSpaceMembers("ROOM1", "");
+    expect(members.map(option => [option.value, option.subtitle]).toSorted()).toEqual([["2", "2"], ["3", "3"]]);
+  });
+
+  it("shows by email two people of one name whose profiles Chat had to be asked for", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2"), member("3")] });
+      if (url.pathname === "/v1/people:batchGet") {
+        return Response.json({ responses: [
+          { requestedResourceName: "people/2", person: { names: [{ displayName: "Alex Lee" }], emailAddresses: [{ value: "alex@example.com" }] } },
+          { requestedResourceName: "people/3", person: { names: [{ displayName: "Alex Lee" }], emailAddresses: [
+            { value: "other@example.com" }, { value: "alex.lee@example.com", metadata: { primary: true } },
+          ] } },
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({ members: [
+      { value: "2", title: "Alex Lee", subtitle: "alex@example.com" }, { value: "3", title: "Alex Lee", subtitle: "alex.lee@example.com" },
+    ] });
+  });
+
+  it.for([
+    ["refuses", () => Response.json({ error: { code: 403, status: "PERMISSION_DENIED" } }, { status: 403 })],
+    ["can't be reached", () => {
+      throw new TypeError("network down");
+    }],
+  ] as const)("still lists the people when the People API %s, by Chat's names or ids, telling the search", async ([, people]) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea"), member("3")] });
+      if (url.pathname === "/v1/people:batchGet") return people();
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+      members: [{ value: "3", title: "3" }, { value: "2", title: "Bea" }], rosterTruncated: true,
+    });
+  });
+
+  it("offers exact matches, then prefixes, before the rest, however many come first by name", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [
+          ...Array.from({ length: 55 }, (_, index) =>
+            member(String(index + 100), `Aaron Hann ${String(index).padStart(2, "0")}`, {}, { email: `a${index}@example.com` })),
+          member("2", "Zed Annabel", {}, { email: "zed@example.com" }),
+          member("3", "Ann", {}, { email: "ann@example.com" }),
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const { members } = await ui.searchChatSpaceMembers("ROOM1", "Ann");
+    expect(members).toHaveLength(50);
+    expect(members.slice(0, 3).map(option => option.title)).toEqual(["Ann", "Zed Annabel", "Aaron Hann 00"]);
+    // Otherwise by name.
+    expect((await ui.searchChatSpaceMembers("ROOM1", "")).members[0].title).toBe("Aaron Hann 00");
+  });
+
+  it("gives up reading the member list after four seconds, asking who the person is among it, and reads it again later", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let asked = 0;
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
+          if (++asked > 1) return Response.json({ sub: "1" });
+          // Hangs until the request is aborted.
+          const { promise, reject } = Promise.withResolvers<Response>();
+          init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+          return promise;
+        }
+        if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+        throw new Error(`Unexpected request: ${url}`);
+      }));
+      const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+      const failed = expect(ui.searchChatSpaceMembers("ROOM1", "")).rejects.toBeDefined();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await failed;
+      await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+        members: [{ value: "2", title: "Bea", subtitle: "bea@example.com" }],
+      });
+      expect(asked).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A pre-filled picker searches for its value, which names the conversation picked.
+  it("finds the conversation a picked value names, and the person's DM with the app pasted by id", async () => {
+    const requests: string[] = [];
+    let roomTitle = "Other";
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const bearer = new Headers(init.headers).get("Authorization");
+      requests.push(url);
+      if (url === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "123" });
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage") && bearer === "Bearer app-token") {
+        return Response.json({ name: "spaces/APPDM", spaceType: "DIRECT_MESSAGE" });
+      }
+      if (url === "https://chat.googleapis.com/v1/spaces/ROOM1") {
+        return Response.json({ name: "spaces/ROOM1", displayName: "Project", spaceType: "SPACE" });
+      }
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces?")) {
+        return Response.json({ spaces: [{ name: "spaces/OTHER", displayName: roomTitle, spaceType: "SPACE" }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const bot = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+    const appDm = [expect.objectContaining({ value: "dm:APPDM", title: "Direct message with Cloudflare OS" })];
+
+    await expect(bot.listChatSpaces("room:ROOM1")).resolves.toEqual([expect.objectContaining({ value: "room:ROOM1", title: "Project" })]);
+    expect(requests.some(url => url.includes("findDirectMessage"))).toBe(false);
+    await expect(bot.listChatSpaces("dm:APPDM")).resolves.toEqual(appDm);
+    await expect(bot.listChatSpaces("dm:ROOM1")).resolves.toEqual([]);
+    await expect(bot.listChatSpaces("APPDM")).resolves.toEqual(appDm);
+    // Pasted, an id is the DM's however many rooms' names hold it.
+    roomTitle = "APPDM standup";
+    await expect(bot.listChatSpaces("APPDM")).resolves.toEqual(
+      [...appDm, expect.objectContaining({ value: "room:OTHER", title: "APPDM standup" })]);
+  });
+
+  it.for([
+    [403, { members: [], rosterUnavailable: true }],
+    [500, undefined],
+  ] as const)("answers Google Chat's %s for the member list as %j", async ([status, result]) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ error: { code: status } }, { status });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const listed = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token")
+      .searchChatSpaceMembers("ROOM1", "");
+    // Only a refusal is told apart: a list that failed to load must not look like an empty one.
+    if (result) await expect(listed).resolves.toEqual(result);
+    else await expect(listed).rejects.toThrow();
+  });
+
+  it("keeps Google Chat's refusal of the member list", async () => {
+    let listed = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        listed++;
+        return Response.json({ error: { code: 403 } }, { status: 403 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({ members: [], rosterUnavailable: true });
+    const asked = listed;
+    await expect(ui.searchChatSpaceMembers("ROOM1", "a")).resolves.toEqual({ members: [], rosterUnavailable: true });
+    expect(listed).toBe(asked);
+  });
+
+  it("asks for the member list again after it failed", async () => {
+    let failing = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return failing ? Response.json({ error: { code: 500 } }, { status: 500, headers: { "Retry-After": "0" } })
+          : Response.json({ memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).rejects.toThrow("members.list");
+    failing = false;
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+      members: [{ value: "2", title: "Bea", subtitle: "bea@example.com" }],
+    });
+  });
+
+  it("names a chosen member the list left unnamed from their profile, for later searches too", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: Array.from({ length: 201 }, (_, index) => member(String(index + 10))) });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        // Only the 201st, past the 200 profiles read with the list, is found.
+        return Response.json({ responses: url.searchParams.getAll("resourceNames").join() === "people/210"
+          ? [{ requestedResourceName: "people/210", person: { names: [{ displayName: "Zoe" }], emailAddresses: [{ value: "zoe@example.com" }] } }]
+          : [] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+    const zoe = { value: "210", title: "Zoe", subtitle: "zoe@example.com" };
+
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["210"])).resolves.toEqual([zoe]);
+    await expect(ui.searchChatSpaceMembers("ROOM1", "210")).resolves.toEqual({ members: [zoe], rosterTruncated: true });
+  });
+
+  it("gives up on a former member's profile after a second, naming those the list does", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+      if (url.pathname === "/v1/people:batchGet") {
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        return promise;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const started = Date.now();
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["2", "9"])).resolves.toEqual([{ value: "2", title: "Bea", subtitle: "bea@example.com" }]);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("names each of two chosen members by id when their profiles arrive out of order", async () => {
+    const held = new Map<string, PromiseWithResolvers<Response>>();
+    const asked = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Bea"), member("3"), member("4")] });
+      if (url.pathname === "/v1/people:batchGet") {
+        const resources = url.searchParams.getAll("resourceNames");
+        // Read with the list: nothing found.
+        if (resources.length > 1) return Response.json({ responses: [] });
+        const wait = Promise.withResolvers<Response>();
+        held.set(resources[0], wait);
+        if (held.size === 2) asked.resolve();
+        return wait.promise;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await ui.searchChatSpaceMembers("ROOM1", "");
+    const zed = ui.resolveChatSpaceMembers("ROOM1", ["3"]);
+    const aaron = ui.resolveChatSpaceMembers("ROOM1", ["4"]);
+    await asked.promise;
+    // The later one first, sorting its name ahead of everyone.
+    held.get("people/4")!.resolve(profile("4", "Aaron"));
+    await expect(aaron).resolves.toEqual([{ value: "4", title: "Aaron" }]);
+    held.get("people/3")!.resolve(profile("3", "Zed"));
+    await expect(zed).resolves.toEqual([{ value: "3", title: "Zed" }]);
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({ members: [
+      { value: "4", title: "Aaron" }, { value: "2", title: "Bea" }, { value: "3", title: "Zed" },
+    ] });
+  });
+
+  it("tells apart by id a chosen member a profile names like another", async () => {
+    let profiled = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return Response.json({ memberships: [member("2", "Alex Lee"), member("3")] });
+      if (url.pathname === "/v1/people:batchGet") {
+        // Not with the list, but when chosen.
+        return Response.json({ responses: ++profiled === 1 ? []
+          : [{ requestedResourceName: "people/3", person: { names: [{ displayName: "Alex Lee" }] } }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+    const alexes = [{ value: "2", title: "Alex Lee", subtitle: "2" }, { value: "3", title: "Alex Lee", subtitle: "3" }];
+
+    await ui.searchChatSpaceMembers("ROOM1", "");
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["3", "2"])).resolves.toEqual([alexes[1], alexes[0]]);
+    expect((await ui.searchChatSpaceMembers("ROOM1", "alex")).members.toSorted((a, b) => a.value.localeCompare(b.value)))
+      .toEqual(alexes);
+  });
+
+  it("names a chosen member Chat lists by email alone, keeping the email, and stops telling the search names are missing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [
+          ...Array.from({ length: 200 }, (_, index) => member(String(index + 10))),
+          member("210", undefined, {}, { email: "zoe@example.com" }),
+        ] });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        return Response.json({ responses: url.searchParams.getAll("resourceNames").map(resource => {
+          const id = resource.slice("people/".length);
+          return { requestedResourceName: resource, person: id === "210"
+            ? { names: [{ displayName: "Zoe" }], emailAddresses: [{ value: "other@example.com" }] }
+            : { names: [{ displayName: `P${id}` }] } };
+        }) });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+    const zoe = { value: "210", title: "Zoe", subtitle: "zoe@example.com" };
+
+    // The 201st unnamed, past the profiles read with the list.
+    expect((await ui.searchChatSpaceMembers("ROOM1", "zoe@")).rosterTruncated).toBe(true);
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["210"])).resolves.toEqual([zoe]);
+    await expect(ui.searchChatSpaceMembers("ROOM1", "zoe")).resolves.toEqual({ members: [zoe] });
+  });
+
+  it("forgets who the person is and the members read once the account reconnects as someone else", async () => {
+    let credentials = "cred-a";
+    let holding = true;
+    const held = Promise.withResolvers<Response>();
+    const asked = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: credentials === "cred-a" ? "1" : "2" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        if (holding) {
+          holding = false;
+          asked.resolve();
+          return held.promise;
+        }
+        return Response.json({ memberships: [member("1", "Ann", {}, { email: "ann@example.com" }), member("2", "Owner B")] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token", async () => credentials);
+    const ann = { members: [{ value: "1", title: "Ann", subtitle: "ann@example.com" }] };
+
+    const stale = ui.searchChatSpaceMembers("ROOM1", "");
+    await asked.promise;
+    credentials = "cred-b";
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual(ann);
+    await expect(ui.connectedUserId()).resolves.toBe("2");
+    // What the first account was still reading is not kept.
+    held.resolve(Response.json({ memberships: [member("1", "Owner A"), member("2", "Bea", {}, { email: "bea@example.com" })] }));
+    await expect(stale).rejects.toThrow("Google account changed; please retry.");
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual(ann);
+  });
+
+  it("names no chosen member from profiles read while the account reconnected as someone else", async () => {
+    let credentials = "cred-a";
+    let profiled = 0;
+    let listed = 0;
+    const held = Promise.withResolvers<Response>();
+    const asked = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        listed++;
+        return Response.json({ memberships: [member("2", "Bea"), member("3")] });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        // The chosen member's, held; none found with the list.
+        if (++profiled !== 2) return Response.json({ responses: [] });
+        asked.resolve();
+        return held.promise;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token", async () => credentials);
+
+    await ui.searchChatSpaceMembers("ROOM1", "");
+    const resolving = ui.resolveChatSpaceMembers("ROOM1", ["3"]);
+    await asked.promise;
+    credentials = "cred-b";
+    held.resolve(profile("3", "Zed"));
+    await expect(resolving).rejects.toThrow("Google account changed; please retry.");
+    // Read again for the account now connected, with nothing the other's profiles said.
+    await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+      members: [{ value: "3", title: "3" }, { value: "2", title: "Bea" }], rosterTruncated: true,
+    });
+    expect(listed).toBe(2);
+  });
+
+  it("gives up after four seconds when the account can't be told, keeping no member list", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let calls = 0;
+      let slowCall = 0;
+      let listed = 0;
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+        if (url.pathname === "/v1/spaces/ROOM1/members") {
+          listed++;
+          return Response.json({ memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }));
+      const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token",
+        async () => ++calls === slowCall ? Promise.withResolvers<string>().promise : "cred-a");
+
+      await ui.connectedUserId();
+      // The next search asks before reading, then within its deadline, where it hangs.
+      slowCall = calls + 2;
+      const failed = expect(ui.searchChatSpaceMembers("ROOM1", "")).rejects.toBeDefined();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await failed;
+      expect(listed).toBe(0);
+      await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+        members: [{ value: "2", title: "Bea", subtitle: "bea@example.com" }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up a second after reading the members when the account can't be told, keeping no member list", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let listed = 0;
+      let stalled = false;
+      const stalling = Promise.withResolvers<void>();
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+        if (url.pathname === "/v1/spaces/ROOM1/members") {
+          listed++;
+          return Response.json({ memberships: [member("2", "Bea", {}, { email: "bea@example.com" })] });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }));
+      // The first check once the members are read hangs.
+      const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token", async () => {
+        if (listed !== 1 || stalled) return "cred-a";
+        stalled = true;
+        stalling.resolve();
+        return Promise.withResolvers<string>().promise;
+      });
+
+      const failed = expect(ui.searchChatSpaceMembers("ROOM1", "")).rejects.toBeDefined();
+      await stalling.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await failed;
+      await expect(ui.searchChatSpaceMembers("ROOM1", "")).resolves.toEqual({
+        members: [{ value: "2", title: "Bea", subtitle: "bea@example.com" }],
+      });
+      expect(listed).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finds a name with an invisible mark inside by the name people see, first", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [
+          member("2", "Al\u200Eex Lee", {}, { email: "alex@example.com" }),
+          member("3", "Aaron Alex Leeman", {}, { email: "aaron@example.com" }),
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const { members } = await ui.searchChatSpaceMembers("ROOM1", "Alex Lee");
+    expect(members.map(option => option.value)).toEqual(["2", "3"]);
+  });
+
+  it("offers people each of whose words a search's words start before those merely containing them", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [
+          ...Array.from({ length: 55 }, (_, index) =>
+            member(String(index + 100), `Aaron Hann Smasher ${String(index).padStart(2, "0")}`, {}, { email: `a${index}@example.com` })),
+          member("2", "Zed Annabel Smith", {}, { email: "zed@example.com" }),
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    const { members } = await ui.searchChatSpaceMembers("ROOM1", "ann sm");
+    expect(members).toHaveLength(50);
+    expect(members[0].title).toBe("Zed Annabel Smith");
+  });
+
+  it("names chosen people from the member list it already read, asking Chat once", async () => {
+    let listed = 0;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      requests.push(url.href);
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        listed++;
+        return Response.json({ memberships: [
+          member("2", "Bea", {}, { email: "bea@example.com" }), member("3", "Carl", {}, { email: "carl@example.com" }),
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["3", "2", "3"])).resolves.toEqual([
+      { value: "3", title: "Carl", subtitle: "carl@example.com" }, { value: "2", title: "Bea", subtitle: "bea@example.com" },
+    ]);
+    const read = requests.length;
+    await ui.searchChatSpaceMembers("ROOM1", "");
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["2"])).resolves.toEqual([{ value: "2", title: "Bea", subtitle: "bea@example.com" }]);
+    expect(listed).toBe(1);
+    expect(requests).toHaveLength(read);
+  });
+
+  it.for([
+    ["refuses the member list", () => Response.json({ error: { code: 403 } }, { status: 403 }), ["people/5", "people/6", "people/7"]],
+    ["fails to list the members", () => Response.json({ error: { code: 500 } }, { status: 500 }), ["people/5", "people/6", "people/7"]],
+    ["no longer lists someone", () => Response.json({ memberships: [member("5", "Eve")] }), ["people/6", "people/7"]],
+  ] as const)("names chosen people from their profiles where Chat %s, leaving out anyone unknown", async ([, members, asked]) => {
+    let profiled: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") return members();
+      if (url.pathname === "/v1/people:batchGet") {
+        profiled = url.searchParams.getAll("resourceNames");
+        return Response.json({ responses: [
+          { requestedResourceName: "people/5", person: { names: [{ displayName: "Eve" }] } },
+          { requestedResourceName: "people/6", person: { emailAddresses: [{ value: "f@example.com" }] } },
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["5", "6", "7"])).resolves.toEqual([
+      { value: "5", title: "Eve" }, { value: "6", title: "6", subtitle: "f@example.com" },
+    ]);
+    expect(profiled).toEqual(asked);
+  });
+
+  it("names no one it can't, without asking, for ids that are not Chat user ids", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    await expect(ui.resolveChatSpaceMembers("ROOM1", [])).resolves.toEqual([]);
+    await expect(ui.resolveChatSpaceMembers("ROOM1", ["a@example.com", "", "x/y"])).resolves.toEqual([]);
+    await expect(ui.resolveChatSpaceMembers("../x", ["2"])).rejects.toThrow("Invalid Google Chat space ID.");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    ["refuses", true], ["is not needed", false],
+  ] as const)("tells apart people of one name by the emails Chat lists where the People API %s", async ([, refused]) => {
+    let profiled = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "1" });
+      if (url.pathname === "/v1/spaces/ROOM1/members") {
+        return Response.json({ memberships: [
+          member("2", "Alex Lee", {}, { email: "alex@example.com" }), member("3", "Alex Lee", {}, { email: "alex.lee@example.com" }),
+          ...refused ? [member("4")] : [],
+        ] });
+      }
+      if (url.pathname === "/v1/people:batchGet") {
+        profiled++;
+        return Response.json({ error: { code: 403 } }, { status: 403 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token");
+
+    expect((await ui.searchChatSpaceMembers("ROOM1", "")).members.filter(option => option.title === "Alex Lee")).toEqual([
+      { value: "2", title: "Alex Lee", subtitle: "alex@example.com" },
+      { value: "3", title: "Alex Lee", subtitle: "alex.lee@example.com" },
+    ]);
+    expect(profiled).toBe(refused ? 1 : 0);
+  });
+
+  it.for([
+    ["a room by name while the app's DM can't be looked up", "Project", "dm", ["room:ROOM1"]],
+    ["the app's DM by id while the rooms can't be listed", "APPDM", "rooms", ["dm:APPDM"]],
+    ["nothing, failing, where the lookup that worked found nothing", "Nothing", "dm", undefined],
+  ] as const)("finds %s", async ([, query, broken, found]) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "123" });
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage")) {
+        return broken === "dm" ? Response.json({ error: { code: 403 } }, { status: 403 })
+          : Response.json({ name: "spaces/APPDM", spaceType: "DIRECT_MESSAGE" });
+      }
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces?")) {
+        return broken === "rooms" ? Response.json({ error: { code: 403 } }, { status: 403 })
+          : Response.json({ spaces: [{ name: "spaces/ROOM1", displayName: "Project", spaceType: "SPACE" }] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const listed = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token").listChatSpaces(query);
+    if (found) await expect(listed.then(options => options.map(option => option.value))).resolves.toEqual(found);
+    else await expect(listed).rejects.toThrow();
+  });
+
+  it("names the person by the Chat user ID the frame leaves out of who is chosen", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      if (String(input instanceof Request ? input.url : input) === "https://www.googleapis.com/oauth2/v3/userinfo") {
+        return Response.json({ sub: "123" });
+      }
+      throw new Error("Unexpected request");
+    }));
+    await expect(new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token").connectedUserId())
+      .resolves.toBe("123");
   });
 });
 
