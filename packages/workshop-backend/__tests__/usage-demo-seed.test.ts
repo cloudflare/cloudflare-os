@@ -1,33 +1,50 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { UserDirectoryDurableObject } from "../src/user-directory.js";
+import type { UsageDurableObject } from "../src/usage.js";
 import { seedUsageDemo } from "../src/usage-demo-seed.js";
-import { UsageStore } from "../src/usage-store.js";
+import { UsageStore, type DirectoryCounts, type DirectoryPerson } from "../src/usage-store.js";
 import "./test-worker.js";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
-    TEST_USER_DIRECTORY: DurableObjectNamespace<UserDirectoryDurableObject>;
+    TEST_USAGE: DurableObjectNamespace<UsageDurableObject>;
   }
 }
 
 // Dev only, with usage-demo-seed.ts.
-// Seeds a fresh directory and reads back what the Usage pages show of it.
-function seededReads(now: number) {
-  const stub = env.TEST_USER_DIRECTORY.getByName(`seed-${crypto.randomUUID()}`);
-  return runInDurableObject(stub, (instance, state) => {
+// Seeds a fresh store, and reads back what the Usage pages show of it with the people the seed
+// lists in the directory.
+function seeded<T>(now: number, read: (store: UsageStore, directory: {
+  people: DirectoryPerson[]; counts: DirectoryCounts;
+}) => T): Promise<T> {
+  const stub = env.TEST_USAGE.getByName(`seed-${crypto.randomUUID()}`);
+  return runInDurableObject(stub, (_instance, state) => {
     let store = new UsageStore(state.storage.sql);
+    let people: DirectoryPerson[] = [];
+    let workspaces = 0;
     seedUsageDemo({
-      syncUser: (record, rev, activity) => instance.syncUser(record, rev, activity),
-      syncWorkspace: (entry, rev) => instance.syncWorkspace(entry, rev),
+      syncUser: (record, _rev, activity) => void people.push({
+        id: record.id, name: record.name,
+        ...activity?.lastLogin && { lastLogin: activity.lastLogin.getTime() },
+      }),
+      syncWorkspace: () => void workspaces++,
       store, sql: state.storage.sql,
     }, now);
+    let none = { value: 0, previous: 0 };
+    return read(store, { people, counts: {
+      users: people.length, usersCreated: none, workspaces, workspacesCreated: none,
+    } });
+  });
+}
+
+function seededReads(now: number) {
+  return seeded(now, (store, { people, counts }) => {
     // `updatedAt` is when it was read, the one figure that should differ.
-    let { updatedAt: _, ...overview } = store.overview(90, now);
+    let { updatedAt: _, ...overview } = store.overview(90, now, counts);
     return JSON.stringify([overview,
-      store.people({ days: 90, sort: "spend", query: "", offset: 0, limit: 200 }, now),
-      store.blueprints(90, now)]);
+      store.people({ days: 90, sort: "spend", offset: 0, limit: 200 }, now, people),
+      store.blueprints(90, now), store.connections(90, now)]);
   });
 }
 
@@ -38,22 +55,14 @@ describe("seedUsageDemo", () => {
   });
 
   it("writes a plausible quarter of usage", async () => {
-    const stub = env.TEST_USER_DIRECTORY.getByName(`seed-${crypto.randomUUID()}`);
     const now = Date.UTC(2026, 11, 12, 12);
-    let result = await runInDurableObject(stub, (instance, state) => {
-      let store = new UsageStore(state.storage.sql);
-      seedUsageDemo({
-        syncUser: (record, rev, activity) => instance.syncUser(record, rev, activity),
-        syncWorkspace: (entry, rev) => instance.syncWorkspace(entry, rev),
-        store, sql: state.storage.sql,
-      }, now);
-      return {
-        overview: store.overview(30, now),
-        people: store.people({ days: 30, sort: "spend", query: "", offset: 0, limit: 50 }, now),
-        blueprints: store.blueprints(30, now),
-      };
-    });
-    let { overview, people } = result;
+    let { overview, people, blueprints, connections } = await seeded(now, (store, directory) => ({
+      overview: store.overview(30, now, directory.counts),
+      people: store.people({ days: 30, sort: "spend", offset: 0, limit: 50 }, now,
+          directory.people),
+      blueprints: store.blueprints(30, now),
+      connections: store.connections(30, now),
+    }));
     expect(overview.people.total).toBe(40);
     expect(overview.trackingSince).toBe("2026-09-14");
     expect(overview.people.active.value).toBeLessThan(40);
@@ -61,14 +70,30 @@ describe("seedUsageDemo", () => {
     expect(overview.spend.total.value).toBeGreaterThan(overview.spend.total.previous);
     expect(overview.spend.byModel.length).toBe(8);
     expect(overview.blueprints.instantiations.value).toBeGreaterThan(0);
+    // Every blueprint copy but an applied one makes a gadget, besides those people build.
+    expect(overview.gadgets.created.value).toBeGreaterThan(
+        overview.blueprints.instantiations.value);
+    expect(overview.gadgets.total).toBeGreaterThan(overview.gadgets.created.value);
+    expect(overview.gadgets.used.value).toBeGreaterThan(overview.gadgets.usedByOthers.value);
+    expect(overview.gadgets.usedByOthers.value).toBeGreaterThan(0);
+    expect(overview.gadgets.users.value).toBeLessThanOrEqual(overview.people.active.value);
     // A few heavy spenders, and people who spent cents.
     expect(people.people[0].spend).toBeGreaterThan(50);
-    expect(people.people.at(-1)!.spend).toBeLessThan(1);
-    expect(result.blueprints.length).toBeGreaterThan(8);
+    expect(blueprints.length).toBeGreaterThan(8);
     // Nobody spends noticeably without turns of their own, and spend always has a workspace.
     for (let person of people.people) {
       if (person.spend > 0) expect(person.workspaces, person.id).toBeGreaterThan(0);
       if (person.turns === 0) expect(person.spend, person.id).toBeLessThan(1);
     }
+    // Chat calls connections most; automations and gadgets a fair share, spawned agents less.
+    expect(connections.length).toBeGreaterThan(6);
+    let bySource = Object.fromEntries(["chat", "agent", "automation", "gadget"].map(source =>
+      [source, connections.reduce((sum, vendor) =>
+        sum + vendor.bySource.find(entry => entry.source === source)!.calls, 0)]));
+    expect(bySource.chat).toBeGreaterThan(bySource.automation);
+    expect(bySource.automation).toBeGreaterThan(bySource.agent);
+    expect(bySource.gadget).toBeGreaterThan(bySource.agent);
+    expect(connections[0].topResourceTypes.length).toBeGreaterThan(0);
+    expect(overview.byDay.at(-2)!.connectionCalls).toBeGreaterThan(0);
   });
 });

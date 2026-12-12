@@ -5,6 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 import { isBundledBlueprint } from "./bundled-blueprints.js";
 import { createWorkshopLogger } from "./observability.js";
 import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
+import { seedUsageDemo } from "./usage-demo-seed.js";
 import { validateQuery } from "./user-directory.js";
 import { UsageStore, usageWindow, type BlueprintRefInfo, type UsageBatch } from "./usage-store.js";
 
@@ -84,6 +85,7 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** AdminApi.getUsageOverview() for a validated `days`. */
   async overview(days: number): Promise<AdminUsageOverview> {
+    await this.#seedDemoOnce();
     return await this.#answer(["overview", days], async now => {
       let { fromMs, endMs, previousFromMs } = usageWindow(days, now);
       let counts = await this.#directory.usageCounts({ fromMs, endMs, previousFromMs });
@@ -98,6 +100,7 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   }): Promise<AdminUsagePeoplePage> {
     let { days, sort, query, offset, limit } = options;
     validateQuery(query);
+    await this.#seedDemoOnce();
     return await this.#answer(["people", days, sort, query, offset, limit], async now => {
       let people = await this.#directory.usagePeople(query);
       return this.#store.people({ days, sort, offset, limit }, now, people);
@@ -106,12 +109,36 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** AdminApi.getUsageBlueprints() for a validated `days`. */
   async blueprints(days: number): Promise<AdminUsageBlueprint[]> {
+    await this.#seedDemoOnce();
     return await this.#answer(["blueprints", days], async now => this.#store.blueprints(days, now));
   }
 
   /** AdminApi.getUsageConnections() for a validated `days`, less vendors' names. */
   async connections(days: number): Promise<Omit<AdminUsageConnection, "name">[]> {
+    await this.#seedDemoOnce();
     return await this.#answer(["connections", days], async now => this.#store.connections(days, now));
+  }
+
+  // Dev only: under `pnpm dev-server` with USAGE_DEMO_SEED set, fill the rollups with synthetic
+  // history once (see usage-demo-seed.ts) before the first usage query, and list its people and
+  // workspaces in the directory. Marked in the store's own tables, so that tables made anew (see
+  // UsageStore) are seeded anew.
+  async #seedDemoOnce(): Promise<void> {
+    if (this.env.WORKSHOP_ENVIRONMENT !== "development" || !this.env.USAGE_DEMO_SEED) return;
+    let sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT 1 FROM usage_meta WHERE key = 'demo_seeded'").toArray().length) return;
+    let syncs: (() => Promise<void>)[] = [];
+    let directory = this.#directory;
+    this.ctx.storage.transactionSync(() => {
+      seedUsageDemo({
+        syncUser: (record, rev, activity) =>
+          void syncs.push(() => directory.syncUser(record, rev, activity)),
+        syncWorkspace: (entry, rev) => void syncs.push(() => directory.syncWorkspace(entry, rev)),
+        store: this.#store, sql,
+      }, Date.now());
+      sql.exec("INSERT INTO usage_meta (key, value) VALUES ('demo_seeded', '1')");
+    });
+    await Promise.all(syncs.map(sync => sync()));
   }
 
   // The answer to `question`, computed by `compute` unless one computed in the last
