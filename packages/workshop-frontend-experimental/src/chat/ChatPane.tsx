@@ -24,11 +24,13 @@ import { useHandler } from '@/hooks/useHandler'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import type { ThinkingDisplay } from '@/prefs/thinkingDisplay'
 import { ChatLayout } from '@/layouts/ChatLayout'
+import { noteAgentRuns } from '@/prefs/agentRuns'
 import { chatDraftKey } from '@/prefs/keptDrafts'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
+import { recentChatKey } from '@/workspaces/recentChats'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
@@ -467,6 +469,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const agentKey = ready ? chat.agent?.key : undefined
   const agentName = ready ? chat.agent?.name : undefined
   const openAgent = useHandler(() => agentKey !== undefined && onOpenAgent?.(agentKey))
+  // An agent's run, which the sidebar's chats are told by, as the account does not say.
+  useEffect(() => {
+    if (agentKey !== undefined) noteAgentRuns([recentChatKey(workspaceId, chatId)])
+  }, [agentKey, workspaceId, chatId])
   const hasAgentPage = onOpenAgent !== undefined
   const hasSettings = onOpenSettings !== undefined
   const workspaceTitle = workspace?.title

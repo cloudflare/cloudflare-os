@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { PinnedChat } from '@/prefs/preferenceFields'
+import { useAgentRuns } from '@/prefs/agentRuns'
 import { setSidebarHidden, useSidebarHidden } from '@/prefs/sidebarHidden'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
@@ -38,11 +39,12 @@ export const useRecentChats = (): RecentChatsValue => {
   const store = useRecentChatsContext() ?? EMPTY
   const { threads, known } = useSyncExternalStore(store.subscribe, store.snapshot)
   const hidden = useSidebarHidden()
+  const runs = useAgentRuns()
   const preferences = usePreferences()
   const { pinnedChats } = usePreferencesSnapshot()
 
   return {
-    chats: recentChatsOf(threads.values(), hidden, Date.now(), pinnedChats),
+    chats: recentChatsOf(threads.values(), hidden, Date.now(), pinnedChats, runs),
     waiting: chatsWaitingOf(threads.values()),
     known,
     setMuted: async (chat, muted) => {

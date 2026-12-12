@@ -1705,6 +1705,14 @@ run's message that names it (`actionsWaiting`, of people's chats as much as runs
 known only by runs older than that first page is not listed on the tab (its page still finds
 it by its id), and what the tab says of an agent's runs is of those read (`allRuns`).
 
+A run is never among the sidebar's chats, which are people's. The account leaves runs out of
+its recent chats (the `"recent"` scope, by `ChatTimelineHead.agentRun`, which the workspace
+sets), so that they do not take the places of people's chats there. A run whose head the
+account recorded before runs were marked is still among them, and the chat being opened is not
+there to be told by, so what learns that a chat is a run also notes it on the device
+(`prefs/agentRuns.ts`: a run's own page, and `useWorkspaceAgents` for every run it reads), and
+`recentChatsOf` and the open chat's row (`useGhostChats`) leave those out.
+
 An agent is made with what its runs can use (`AgentSpawnerConfig.env`; `MakeAgent`,
 `SetUpAgentDialog`'s `access`, and `connections/agentAccess.ts`, plain and tested): each of its
 workspace's connections (`useWorkspaceConnections`) with a switch, off until switched on, and,

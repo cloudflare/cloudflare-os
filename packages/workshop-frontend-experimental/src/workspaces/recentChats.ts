@@ -33,6 +33,8 @@ export const recentChatKey = (workspaceId: string, chatId: number) => `${workspa
 const askWords = (ask: WaitingAsk) =>
   ask.type === 'connection' ? `Connect ${ask.vendorName} · ${plainLine(ask.reason)}` : ask.type === 'action' ? plainLine(ask.title) : `Fetch ${ask.url}`
 
+const NO_RUNS: ReadonlySet<string> = new Set()
+
 /**
  * The viewer's recent chats, across their workspaces, from the account's tracked chats (`threads`,
  * each with its head: its latest message, and whether it works or waits): what waits on someone,
@@ -44,9 +46,18 @@ const askWords = (ask: WaitingAsk) =>
  * nothing to be listed by. The chats the viewer pinned (`pinned`, the latest pinned first) come
  * first, in that order, however long ago they were active, and the bound leaves them out; one the
  * threads do not have, such as one long left, which the account's snapshot leaves out, is drawn
- * from its pin, with its title as it was pinned and nothing of what happened in it.
+ * from its pin, with its title as it was pinned and nothing of what happened in it. An agent's
+ * run is never listed, however it stands: it is its agent's, and found there. The account leaves
+ * runs out of the threads (`ChatTimelineHead.agentRun`); one it recorded before it marked them,
+ * and one pinned, is left out by `runs` (by key, as far as they are known: `useAgentRuns`).
  */
-export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyMap<string, number>, now: number, pinned: readonly PinnedChat[] = []): RecentChat[] => {
+export const recentChatsOf = (
+  threads: Iterable<UnreadThread>,
+  hidden: ReadonlyMap<string, number>,
+  now: number,
+  pinned: readonly PinnedChat[] = [],
+  runs: ReadonlySet<string> = NO_RUNS,
+): RecentChat[] => {
   const pinPlace = new Map(pinned.map(({ key }, index) => [key, index]))
   const found: RecentChat[] = []
   const seen = new Set<string>()
@@ -54,7 +65,7 @@ export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyM
     const lastActive = thread.latestActivityAt
     const key = recentChatKey(thread.workspaceId, thread.chatId)
     const isPinned = pinPlace.has(key)
-    if (!lastActive) continue
+    if (!lastActive || runs.has(key)) continue
     seen.add(key)
     const takesPart = thread.participated === true || thread.readThroughSequence >= 0 || thread.notificationsEnabledOverride === true
     if (!isPinned && !thread.waiting && !(takesPart && lastActive.getTime() >= now - RECENT_FOR)) continue
@@ -78,7 +89,7 @@ export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyM
     })
   }
   for (const pin of pinned) {
-    if (seen.has(pin.key) || hidden.has(pin.key)) continue
+    if (seen.has(pin.key) || hidden.has(pin.key) || runs.has(pin.key)) continue
     const at = pin.key.lastIndexOf(':')
     const chatId = Number(pin.key.slice(at + 1))
     if (at <= 0 || !Number.isInteger(chatId)) continue

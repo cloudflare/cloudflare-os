@@ -23,7 +23,7 @@ export type GhostChat = {
 
 /**
  * The chats the sidebar lists that the recent chats do not have: the one open (`open`) while it is
- * not listed (`isListed`, by key), and, once left, one in which something was said meanwhile,
+ * not listed (`isListed`, by key, which is also so of one that is never to be, an agent's run), and, once left, one in which something was said meanwhile,
  * until the recent chats, which follow the account live, have it. One
  * left with nothing said in it goes. One the viewer took out of the sidebar is put back once
  * something is said in it, and one left that is gone to again is still fresh. `title` is what the chat was called as it was gone to, until

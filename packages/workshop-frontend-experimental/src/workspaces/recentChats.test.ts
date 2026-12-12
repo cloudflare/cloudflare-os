@@ -15,6 +15,12 @@ const listed = (threads: UnreadThread[], hidden: Record<string, number> = {}, pi
   recentChatsOf(threads, new Map(Object.entries(hidden)), NOW, pinned.map((key) => ({ key, title: `Pinned ${key}` })))
 
 describe('recentChatsOf', () => {
+  it('never lists an agent’s run, read, waiting or pinned, as far as its chat is known to be one', () => {
+    const threads = [thread(1, 30), thread(2, 5), thread(3, 1, WAITS)]
+    const pinned = ['w:2', 'w:9'].map((key) => ({ key, title: `Pinned ${key}` }))
+    expect(recentChatsOf(threads, new Map(), NOW, pinned, new Set(['w:2', 'w:3', 'w:9'])).map(({ key }) => key)).toEqual(['w:1'])
+  })
+
   it('lists the chats the viewer has read, asked to hear of, or wrote in, the latest first', () => {
     const threads = [
       thread(1, 30),

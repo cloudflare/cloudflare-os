@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { noteAgentRuns } from '@/prefs/agentRuns'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { recentChatKey } from '@/workspaces/recentChats'
 import { WorkspaceAgents } from './WorkspaceAgents'
 
 /**
@@ -27,5 +29,9 @@ export const useWorkspaceAgents = (workspaceId: string) => {
   }, [api, agents])
 
   const snapshot = useSyncExternalStore(agents.subscribe, agents.getSnapshot)
+  // Its runs, which the sidebar's chats are told by, as the account does not say.
+  useEffect(() => {
+    if (snapshot.status === 'ready') noteAgentRuns(snapshot.agents.flatMap(({ runs }) => runs.map(({ chatId }) => recentChatKey(workspaceId, chatId))))
+  }, [snapshot, workspaceId])
   return { state: snapshot, retry: () => agents.restart() }
 }

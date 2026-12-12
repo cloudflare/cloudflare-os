@@ -52,6 +52,7 @@ import { useOwnAvatar } from '@/settings/useOwnAvatar'
 import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
+import { useAgentRuns } from '@/prefs/agentRuns'
 import { recentChatKey } from '@/workspaces/recentChats'
 import { orderStarred } from '@/workspaces/starredOrder'
 import { useRecentChats } from '@/workspaces/useRecentChats'
@@ -379,11 +380,13 @@ const AppFrame = () => {
   }
   const recentById = new Map(recentChats.chats.map((chat) => [chat.key, chat]))
   const chatHref = (inWorkspace: string, chat: number) => router.buildLocation({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: inWorkspace, chatId: chat } }).href
-  // A chat open that is not among them is listed first while it is, faintly until something is said in it.
+  // A chat open that is not among them is listed first while it is, faintly until something is
+  // said in it. Not an agent's run, which is never among them.
+  const agentRuns = useAgentRuns()
   const openedTitle = useLocation({ select: (location) => location.state.chatTitle })
   const ghosts = useGhostChats(
     chatPage && { workspaceId: chatPage.params.workspaceId, chatId: chatPage.params.chatId, title: openedTitle },
-    (key) => recentById.has(key),
+    (key) => recentById.has(key) || agentRuns.has(key),
   )
   const ghostById = new Map(ghosts.map((ghost) => [ghost.key, ghost]))
   const ghostChatOf = (ghost: GhostChat): SidebarChat[] => {
