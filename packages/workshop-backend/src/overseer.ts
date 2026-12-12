@@ -7,7 +7,7 @@ import {
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
   MAX_ADMIN_AUDIT_ARG_LENGTH, SNAPSHOT_SHARING_ERROR_CODES,
   createAccessConfirmationError, createAdminAccessError, createAdminGrantError,
-  createFeedbackReportError, createSnapshotSharingError, getAccessConfirmationErrorCode,
+  createFeedbackReportError, createSnapshotSharingError, getAccessConfirmationErrorCode, isAgentRun,
   type AccessConfirmationErrorCode,
   type AdminAccessExposure, type AdminAccessGrant, type AdminAccessRecord,
   type AdminAutoApproval, type AdminChatState, type AdminFileContent,
@@ -2208,6 +2208,7 @@ class OverseerImpl implements AgentHooks {
   #buildChatHead(meta: AiChatMetadata, message: StoredChatMessage | undefined,
       counter: {waiting?: ChatTimelineHead["waiting"]} | undefined): ChatTimelineHead {
     let head = headForMessage(meta, message);
+    if (isAgentRun(meta)) head.agentRun = true;
     if (meta.activeAgent) head.working = true;
     if (counter?.waiting) head.waiting = counter.waiting;
     return head;

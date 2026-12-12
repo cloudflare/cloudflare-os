@@ -322,6 +322,11 @@ export type ChatTimelineHead = {
    * Absent when its head was recorded before this field was.
    */
   waiting?: {kind: "approval" | "action"; ask?: WaitingAsk};
+  /**
+   * Present for an agent's run (see `isAgentRun()`), which a list of the chats people have leaves
+   * out. Absent when its head was recorded before this field was.
+   */
+  agentRun?: true;
 };
 
 /**
@@ -386,10 +391,10 @@ export const RECENT_THREADS_LIMIT = 100;
  *   latest message (as `UnreadThread`), for a list of their recent chats. The snapshot lists the
  *   RECENT_THREADS_LIMIT whose latest messages are newest; updates come for any tracked chat, so
  *   the subscriber keeps those it lists. Tracked chats are those the user has opened, taken part
- *   in or set a preference for (see docs/user-unread-state.md), so an agent's run nobody opened is
- *   not among them, except that when a builder is first admitted to a shared workspace, cursor
- *   heads are seeded for its existing chats, runs they never opened included, so those appear in
- *   the snapshot.
+ *   in or set a preference for (see docs/user-unread-state.md). An agent's run is listed only
+ *   while it waits on someone, marked `agentRun`, so that what needs the user is counted; else it
+ *   is left out, and removed by its next update, unless its head was recorded before runs were
+ *   marked (see `ChatTimelineHead.agentRun`).
  * - `{workspaceId}`: the chats in one workspace, read or unread (e.g. for that workspace's chat
  *   list).
  */

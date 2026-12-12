@@ -90,8 +90,10 @@ Each `chatReadCursors` row contains:
 - `notifiedThroughSequence`: completed-alert deduplication receipt, in raw coordinates
 - `notifiedEventIds`: completed alert UUIDs at that position; absent when admission skips the whole position
 - `head`: copied thread title, latest visible raw position, bounded one-line preview and activity time,
-  whether its agent is working, and what it waits on (an approval of its own action, or, with the
-  agent stopped, a connection or web-fetch request), for the `"recent"` scope
+  whether its agent is working, what it waits on (an approval of its own action, or, with the
+  agent stopped, a connection or web-fetch request), and whether it is an agent's run, for the
+  `"recent"` scope, which lists the chats people have and a run only while it waits on someone,
+  so that what needs the user is counted
 - `headUpdatedAt`: the later of the workspace metadata's monotonic `lastActive` and the chat's
   `headStateAt` (stamped on its sequence counter, always past `lastActive`, whenever its working
   or waiting state changes), ordering heads at the same message position. What the chat waits on
