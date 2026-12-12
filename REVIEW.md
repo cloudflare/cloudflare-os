@@ -151,13 +151,14 @@ sessions) partition authority along the lines users actually grant. The checklis
 gatekeeper" in `.agents/skills/write-gatekeeper/SKILL.md`. Check every action's `autoApprovable`
 verdict against that skill's "Action kinds and auto-approval" policy.
 
-For **new gatekeepers**, enforce that checklist's "Observer protocol" items, including a read-only
-`getHistoricalSubresources()` returning `[]`. The current `Gatekeeper` interface enforces none of
-them, so code that type-checks can still violate them. For **existing migrations**,
-preserve old enforcement until every affected read reports complete requirements and a shipped
-kernel importer has committed the complete historical requirements exported through
-`getHistoricalSubresources()` to the observer ledger. The current kernel does not consume this
-export yet; do not apply the new-gatekeeper empty-history/no-op rule to existing data.
+For **new gatekeepers**, enforce that checklist's "Observer protocol" items. The `Gatekeeper`
+interface requires `subresources` on every observation and enforces nothing else of them, so code
+that type-checks can still violate them; a new gatekeeper implements no
+`getHistoricalSubresources()`. For a **gatekeeper that predates the Workshop's own observer
+tracking**, the Workshop imports each pre-existing connection's `getHistoricalSubresources()`
+export once and no longer calls `addObserver()`: require the export to be complete before its
+legacy enforcement code is deleted, and never accept a blind `[]` for a connection that read
+restricted data.
 
 ## Logging, errors and secrets
 
