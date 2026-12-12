@@ -17,11 +17,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { pnpmCommand } from "@gadgets/scripts/pnpm-command";
 
 /**
- * main as it was before the hook delivery queue moved into gatekeeper-kit. Move it forward when the
- * next change to what the hook drivers store wants its upgrade tested, or once the Workshop no
- * longer serves a gatekeeper this old.
+ * main as it was before the Gmail and Chat hooks moved into gatekeeper-kit's hook registry: the
+ * last change to what the hook drivers store, on the oldest gatekeeper the Workshop still serves,
+ * one whose every read reports `subresources` (the Workshop refuses a read without them). Move it
+ * forward when the next change to what the hook drivers store wants its upgrade tested, or once
+ * the Workshop no longer serves a gatekeeper this old.
  */
-export const UPGRADE_BASE = "d958d4786fefa7284fba582043dc7566ec2d2ece";
+export const UPGRADE_BASE = "de0aaf7d9ae42ed6ceeba760808dd900f74082e4";
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const PACKAGE_DIR = resolve(dirname(SCRIPT), "..");

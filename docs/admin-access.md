@@ -954,7 +954,7 @@ reason, which the person who approved the card read.
 `global`, so the workspace's actions wait for a person and its web fetches are restricted. A
 collaborator is verified as themselves rather than through an account: the ledger hands the
 connection a `KernelObserverVerifier` with their profile id, and it allows them while they are a
-deployment admin (see [observers](observers.md)). Its `addObserver()` refuses anyone else at every
+deployment admin (see [observers](observers.md)). The Workshop always requires its `global` ID at
 admission, before the connection has read anything too, so no one else is admitted to what reaches
 it, and nothing that relies on that admission (unread previews, a spawned agent's call back into a
 gadget) reaches them. They choose no account for it, and a refusal is final. The Share dialog

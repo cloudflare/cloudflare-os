@@ -341,7 +341,7 @@ it.concurrent("a connection is kept until the chats with indexed reads through i
       .flatMap((ids, i): ChatCompletionStep[] => [
         { toolCall: { id: `read-${i}`, name: "executeCode", arguments: {
           code: `export default async function(self, env) {
-            console.log(await env.TEST_THING.readValue(false, false, undefined, ${JSON.stringify(ids)}));
+            console.log(await env.TEST_THING.readValue(false, false, ${JSON.stringify(ids)}));
           }`,
         } } },
         { text: "Done." },
@@ -353,12 +353,11 @@ it.concurrent("a connection is kept until the chats with indexed reads through i
   {
     using ws = await api.newWorkspace();
     const url = "https://gadgets-test.example/things/chat-cascade";
-    await testControl(harness, "report-subresources", { resourceUrl: url });
     using connection = await ws.newGatekeeper(accountId, url);
     if (!connection) throw new Error("Failed to create the test connection");
 
     using direct = await connection.openSession() as RpcStub<TestSession>;
-    expect(await direct.readValue(false, false, undefined, ["workspace-read"])).toBe(42);
+    expect(await direct.readValue(false, false, ["workspace-read"])).toBe(42);
     const readInChat = async (title: string) => {
       const previousRequests = model.requests.length;
       const id = await ws.newChat("[0] Read the test value.", SCRIPTED_MODEL_ID, "review", {capsules: [{

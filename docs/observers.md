@@ -63,11 +63,12 @@ can add collaborators; see `sharing.md`, "`ownerInvitesOnly`".)
 The check works as follows:
 
 - **Observers.** Non-owners admitted to verified live access are registered as *observers*;
-  view-only collaborators are not. When a user becomes an observer, each relevant gatekeeper is
-  asked — via `Gatekeeper.addObserver()` — to
-  verify that this specific person is allowed to directly observe everything the Gadget has
-  already read through that gatekeeper. The gatekeeper is the authority on its own resource's
-  ACL, so the check runs inside the gatekeeper's trust domain.
+  view-only collaborators are not. Every read through a gatekeeper reports the IDs of what it
+  depends on as `ObservationDescription.subresources`, and the Workshop records them as
+  requirements (§10). When a user becomes an observer, each relevant gatekeeper is asked — via
+  `Gatekeeper.verifyObserverAccess()` — whether this specific person can directly read every
+  requirement recorded through it that their access reaches. The gatekeeper is the authority on
+  its own resource's ACL, so the check runs inside the gatekeeper's trust domain.
 
 - **Verifiers.** The overseer cannot itself reason about a vendor's identity/ACL model. Instead,
   the prospective observer's *own connected account* mints an opaque `GatekeeperUserVerifier`
@@ -75,15 +76,16 @@ The check works as follows:
   gatekeeper "unwraps" it (today, by calling semi-private methods it defined on its own verifier
   object) to learn the observer's vendor-level identity and check access.
 
-- **Forward exclusion.** For observations made *after* a user becomes an observer, the gatekeeper
-  can name observers who must not see a given observation via
-  `ObservationDescription.excludeObservers`. The overseer must then guarantee those observers
-  never see it, or block the observation.
+- **Per-read checks.** For reads made *after* a user becomes an observer, the Workshop checks the
+  read's reported `subresources`, before authorizing it, against every observer who can see the
+  context that made it and holds a live session, and refuses the read if any is denied (§10).
 
-**The API is already committed.** The relevant interfaces are
-`GatekeeperUser.getVerifier()`, `GatekeeperUserVerifier`, `Gatekeeper.addObserver()` /
-`removeObserver()`, and `ObservationDescription.excludeObservers`, all in
-`packages/workshop-shared/src/gatekeeper.ts`.
+The relevant interfaces are `GatekeeperUser.getVerifier()`, `GatekeeperUserVerifier`,
+`Gatekeeper.verifyObserverAccess()`, `Gatekeeper.getHistoricalSubresources()`, and
+`ObservationDescription.subresources`, all in `packages/workshop-shared/src/gatekeeper.ts`.
+(The original plan had gatekeepers track observers themselves, through `Gatekeeper.addObserver()`
+/ `removeObserver()` and `ObservationDescription.excludeObservers`. Those members have been
+removed; see §10, "Legacy history".)
 
 ### v1 scope decisions (agreed)
 
@@ -116,11 +118,10 @@ The check works as follows:
   the overseer's single retry). Choices are stored per connection. Declining denies the open.
   Ambient bindings are the exception to account
   *selection*, not verification: when the collaborator already has the matching provided singleton
-  account, the overseer uses it automatically and still runs the gatekeeper's normal `addObserver`
-  check.
+  account, the overseer uses it automatically and still verifies them as for any other binding.
 - **Authorization is keyed on the sharing table, not on live sessions.** Because a Gadget may
   *store* observed data and re-display it later (even to a `use` observer who opens much later),
-  every exclusion/enforcement decision keys off whether a user is still *authorized* in the
+  every enforcement decision keys off whether a user is still *authorized* in the
   sharing graph (`computeEffectiveAccess`), and for a gadget, whether their access includes a
   gadget that reaches it -- never off whether they currently have it open. The one exception is
   §10's read-time check of reported subresources, which asks only collaborators holding a live
@@ -133,8 +134,8 @@ The check works as follows:
 A deployment admin (a user the backend's `ADMINS` variable lists) can inspect a workspace through
 `AdminApi.inspectWorkspace()` without being verified against its gatekeepers and without being
 seen by its members: `OverseerDurableObject.openForAdmin()` skips `authorizeCollaborator()` and
-observer verification by explicit policy, and the admin is never registered as an observer. So
-`excludeObservers` never names an admin, and no observation is blocked on an admin's account.
+observer verification by explicit policy, and the admin is never registered as an observer, so
+no observation is checked against, or blocked on, an admin's account.
 
 Without a grant the exception stays within metadata. The view withholds chat messages and
 attachments, file contents, commit messages, the arguments of queued agent calls, the descriptions
@@ -190,7 +191,7 @@ The compensating controls are:
 
 An admin write (`AdminApi.writeWorkspace()`, run by
 `OverseerDurableObject.applyAdminWrite()`) also runs without the admin being verified as an
-observer or registered with the workspace's gatekeepers. The two writes (stop an agent, restart
+observer or registered as one. The two writes (stop an agent, restart
 the workspace) each do what their operation does for a member, and the workspace's members see
 only that effect, with nothing naming an admin. They give the admin access to nothing in the
 workspace. Their compensating controls are their own:
@@ -243,14 +244,14 @@ exists. What stands in for the owner's knowledge there:
 - **Sharing table:** the existing `collaborators` / `shareKeys` storage + permission graph
   (`sharing.ts`). Records the owner's **intent** that a user have access.
 - **Observer record (new):** overseer storage holding a user's observer ID and the gatekeeper
-  accounts they chose. A first admission reserves it with no choices before registering anywhere;
+  accounts they chose. A first admission reserves it with no choices before verifying anything;
   each admission then publishes the choices it verified, so a published choice — not the record's
   existence — marks someone configured and verified for that connection. This is distinct from
   the sharing table: intent vs. configured-and-verified. Opening requires **both** (reachable in
   the sharing graph AND passing verification for what is opened).
 - **Observer ID:** a **random, opaque** string the overseer generates when it first creates an
-  observer record, and stores in that record. It is passed to gatekeepers as the stable handle
-  for this observer. We deliberately do **not** use `profile.id` (usually an email), to avoid
+  observer record, and stores in that record. It names the observer within a
+  `verifyObserverAccess()` call. We deliberately do **not** use `profile.id` (usually an email), to avoid
   tempting gatekeeper authors to parse identity out of it — identity is conveyed only via the
   verifier. The ID need not survive removal/re-add: a user who loses and regains access gets a
   fresh record and a fresh ID.
@@ -268,7 +269,7 @@ exists. What stands in for the owner's knowledge there:
 ### New overseer storage collection: `observers`
 
 Add an `observers` collection to `OverseerStorage` (mirror the `gatekeepers` collection in
-`overseer-storage.ts`, including a secondary index for reverse lookup):
+`overseer-storage.ts`):
 
 ```ts
 type ObserverRecord = {
@@ -285,13 +286,13 @@ type ObserverRecord = {
 };
 ```
 
-- Primary index: `profileId` (open path looks up by the connecting user's profile).
-- Secondary index: `byObserverId` (the `excludeObservers` path maps an opaque id back to a
-  profile — see Step 5).
+- Primary index: `profileId` (open path looks up by the connecting user's profile). There is no
+  other index: nothing maps an observer ID back to a profile.
 
-No change is required to `GatekeeperRecord`; vendor matching uses the existing
-`creationSpec.vendorId`. Gatekeeper-internal observer bookkeeping (e.g. BigQuery's accessed-table
-log) lives inside each gatekeeper's own DO and is out of scope here.
+Vendor matching uses the existing `creationSpec.vendorId`. `GatekeeperRecord` later gained
+`observerHistoryPending` (§10, "Legacy history"). What each read depends on is recorded in the
+action log (§10); the Workshop reads no observer bookkeeping a gatekeeper keeps for itself, other
+than that one history export.
 
 ---
 
@@ -317,9 +318,8 @@ Account selection is done by the frontend, but this server-side check must not t
 (see Step 3). A missing account returns null (re-prompt); a vendor mismatch throws (not a
 legitimate UI state).
 
-> Promise pipelining: callers can pass the returned promise straight into `addObserver()` without
-> awaiting it (see the Cap'n Web note in `AGENTS.md`). The observer-open path awaits it because a
-> null result means the account must be re-selected before calling `addObserver()`.
+> The observer-open path awaits the result, because a null result means the account must be
+> re-selected before anything is checked with it.
 
 ### Step 2 — Client-server API: a configuration callback on `open` / `openWorkspace`
 
@@ -379,7 +379,7 @@ Add a private helper on `OverseerImpl`, roughly:
 ```ts
 // Bring `profileId` (a non-owner) into compliance as an observer for their `role`.
 // May invoke `configureCb` to ask the user to choose accounts for not-yet-configured bindings.
-// Re-verifies (re-runs addObserver) for already-configured bindings on every open.
+// Re-verifies already-configured bindings on every open.
 // Returns when the user is fully verified; throws to deny access.
 async ensureObserver(
     profileId: string,
@@ -405,13 +405,17 @@ Logic:
 
 2. **Load the observer record** for `profileId`, reserving it if absent: a fresh random
    `observerId` and no `accountChoices`, written before anything awaits. Concurrent admissions by
-   the profile (other tabs or devices) therefore share one id, and Step 5 can resolve it before any
-   gatekeeper can name it. A reserved record admits nothing, since an observation checks only
-   observers with a choice for its connection (§10). Build a working copy of its
+   the profile (other tabs or devices) therefore share one id. A reserved record admits nothing
+   and is checked by no read, since an observation checks only observers with a choice for its
+   connection (§10). Build a working copy of its
    `accountChoices`. An out-of-scope entry is simply not consulted: nothing is verified against a
    gatekeeper outside what is being opened, so the choice sits there unread until the connection
    is back in scope (or another gadget reaches it) and the entry saves the collaborator from being
    asked again. A choice is never proof of verification: every open re-checks.
+
+   Before each pass, wait for the legacy-history import of every in-scope connection still
+   marked `observerHistoryPending`, then recompute the scope. A failed import denies the open
+   (§10, "Legacy history").
 
 3. **Determine uncovered bindings**: in-scope account-requiring gatekeepers with no
    `accountChoices` entry in the record. Before prompting, cover a kernel-verified connection with
@@ -428,29 +432,23 @@ Logic:
    copy of the record's `accountChoices`.
 
 5. **Re-verify all in-scope bindings** (covered + newly chosen). For each, resolve the chosen
-   account's verifier via `clientUser.getVerifier(accountId, bindingVendorId)` and call
-   `this.getGatekeeperFacet(gk.id).addObserver(record.observerId, verifier)`. Run these with
-   `Promise.all` + pipelining where possible.
+   account's verifier via `clientUser.getVerifier(accountId, bindingVendorId)` and, only if
+   requirements were recorded through that connection that the grant reaches, ask the
+   connection's `verifyObserverAccess()` about them (`ObserverLedger.allowsAccess`; §10). A
+   connection with no recorded requirement is verified by the account lookup alone. Connections
+   are verified in parallel with `Promise.all`.
    - The User DO compares `bindingVendorId` with the chosen connected account's stored vendor and
      **throws** on a mismatch. This server-side check is what guarantees a gatekeeper only receives
      a verifier minted by its own vendor; filtering account choices in the client is only a
      user-interface convenience.
-   - If any `addObserver` **throws** (or `getVerifier` throws on vendor mismatch, or returns null
-     for a disconnected account), the user is not (or no longer) allowed. Every such failure goes
-     through one `fail()` path, and the user is offered a bounded number of re-prompts to repair
-     (e.g. re-authenticate an expired account). On terminal failure the open is denied with a
-     message naming each refused binding, and none of its choices is published. The persisted
-     `accountChoices` are left as they are: an entry records the choice the user made so they are
-     not asked again, and asserts nothing about whether the gatekeeper still admits them.
-   - A failure rolls nothing back: every registration is kept, including ones this call added,
-     since the `observerId` is shared with concurrent admissions and removing one could delete a
-     registration another admission just made and published. De-registering is the fail-open
-     direction (the gatekeeper stops naming them in `excludeObservers`). A registration left by a
-     failed admission therefore keeps blocking the reads its connection excludes them from for as
-     long as they hold access reaching it, even if no admission ever succeeds: exclusion drops it
-     only once they lose access or no longer reach the connection, and the next successful
-     `addObserver` overwrites its verifier. An admission whose record was deleted or replaced
-     meanwhile is the exception: it de-registers its id as Step 6 describes.
+   - If a check denies or fails (or `getVerifier` throws on vendor mismatch, or returns null for
+     a disconnected account), the user is not (or no longer) allowed. Every failure is collected,
+     and the user is offered a bounded number of re-prompts to repair (e.g. re-authenticate an
+     expired account). On terminal failure the open is denied with a message naming each refused
+     binding, and none of its choices is published. The persisted `accountChoices` are left as
+     they are: an entry records the choice the user made so they are not asked again, and asserts
+     nothing about whether the gatekeeper still admits them.
+   - Nothing is registered with a gatekeeper, so a failure has nothing to roll back.
    - A denial ends only this open. Sessions the collaborator already holds are untouched, and keep
      the access their own opens verified until they next re-open — the lazy-revocation residual
      described under "Known gaps" below.
@@ -462,10 +460,10 @@ Logic:
 6. **Publish the verified choices** only after every in-scope binding verified: they are merged
    into the record as it stands then, so concurrent admissions keep each other's choices. A record
    deleted or replaced meanwhile, because the profile lost access, refuses the admission rather
-   than reviving it. An admission that outlives its record this way, whether it verified or
-   failed, de-registers its id from every connection as the teardown does.
-   Publishing a choice is the moment the user becomes a configured observer of that connection;
-   deleting the record is what triggers `removeObserver` (Steps 5 and 6).
+   than reviving it.
+   Publishing a choice is the moment the user becomes a configured observer of that connection:
+   from then on every read through it that they can see is checked against them (§10). Deleting
+   the record (Step 6) ends that.
 
 Then in `open()`:
 
@@ -475,9 +473,10 @@ await this.impl.ensureObserver(profileId, clientUser, role, configureObservers);
 
 Notes:
 - **Re-verification every open is intentional.** It catches revocation of the user's underlying
-  resource access promptly (caught at their next open). Gatekeepers for which re-running
-  `addObserver` on every open is expensive should implement their own caching strategy — it is up
-  to each gatekeeper to choose the right tradeoff between performance and immediacy of revocation.
+  resource access promptly (caught at their next open). A gatekeeper for which answering
+  `verifyObserverAccess()` is expensive may cache provider answers per account, never per
+  observer ID (§9.2 has examples) — it is up to each gatekeeper to choose the right tradeoff
+  between performance and immediacy of revocation.
 - Re-verification of already-covered bindings does **not** pop the modal; it silently reuses the
   stored account choices. The modal is only for genuinely uncovered bindings (first open, a binding
   the owner added after this user last configured, or an ambient binding without a matching provided
@@ -485,8 +484,8 @@ Notes:
 
 #### Restarting when verification scope widens
 
-Per-connection verification runs only at `open()` and `getGadget()` (only reads that report
-`subresources` are also checked as they happen, see §10), so a live session is only ever as verified
+Per-connection verification runs only at `open()` and `getGadget()` (each read's reported
+`subresources` are also checked as it happens, see §10), so a live session is only ever as verified
 as the scope that existed when it opened. When that scope **widens**, the overseer restarts the
 workspace rather than trying to re-verify sessions in place: `#restartIfSessionsAffected` delegates
 to `scheduleAccessRestart(reason)` — the same DO abort used to revoke a
@@ -682,80 +681,19 @@ Implement the `ObserverConfigCallback` on the client. When the overseer calls `c
 Messaging: "To open this Gadget, choose which of your «Vendor» accounts to use, so we can confirm
 you're allowed to see the data it uses."
 
-### Step 5 — Overseer: forward exclusion in `authorizeObservation()`
+### Step 5 — Overseer: per-read checks in `authorizeObservation()`
 
-Extend `authorizeObservation()` (in `overseer.ts`) to honor `description.excludeObservers`.
-Because v1 has no per-thread hiding, an excluded-but-named observation can only proceed when the
-named observer cannot reach it at all: either they have *already lost access* in the sharing graph,
-or the connection that produced it is outside their access's forward reach.
+The original plan had gatekeepers name the observers who must not see a new observation
+(`ObservationDescription.excludeObservers`), and the overseer block it unless every named
+observer had lost access or could no longer reach the connection. That field and its handling
+are gone. Every observation reports `subresources`, and `authorizeObservation()` checks them,
+before it commits, against every configured observer who can see the context that made the read
+and holds a live session (§10). Because v1 has no per-thread hiding, a read any of them is denied
+is refused outright. Persisting the observation record is otherwise unchanged.
 
-For each id in `description.excludeObservers`:
-
-1. Map the opaque `observerId` → `profileId` via the `observers.byObserverId` index. If there is
-   no record, the id is not an active observer → ignore it. Admission reserves the record before
-   registering its id with any gatekeeper (Step 3), so a named id resolves until the record is
-   torn down.
-2. Check sharing-graph reachability for that `profileId`
-   (`SharingManager.getEffectiveAccess` / `computeEffectiveAccess`).
-   - **Still authorized, and the producing gatekeeper is in that access's forward reach → throw**,
-     blocking the observation (degrade to per-observation lockdown). Use a clear message, e.g.:
-     `"This observation was blocked because it contains data that a current collaborator is not permitted to see."`
-   - **Still authorized, but the gatekeeper is outside that access's forward reach → allow** for
-     this observer, and drop their registration on *that gatekeeper only*
-     (`removeObserver(observerId)`), keeping the record. The forward-reach check in
-     `#enforceExcludeObservers` is deliberately narrow and
-     fail-closed: the only way out is "access is `use`, the connection requires an account, and
-     no gadget their access includes reaches it" (`#gadgetReach` — an enabled hook keeps writing
-     the connection's data into a gadget the collaborator can open, and a bound spawner's env
-     keeps handing it to agents the collaborator can spawn, so both block exactly as a binding
-     does). The test spans every gadget their access includes, opened or not, because
-     registrations and exclusions cover the connection rather than one gadget: an exclusion it
-     names while gadget B reads still blocks if the collaborator holds gadget A and A reaches the
-     connection too. Reported subresources (§10) are checked per gadget, but do not narrow an exclusion.
-     This deliberately differs from admission: `#inScopeGatekeepers` also includes historical
-     producers with requirements recorded by a reached gadget, to protect data its state may
-     retain. Those requirements do not create a route for new observations. Such a producer's
-     registration is removed here and re-added at the next gadget open, which must still pass
-     verification for the retained data. Without recorded requirements, an unbound connection
-     stays outside admission scope until a rebind makes it reachable again.
-     **Known gap: "outside forward reach" does not yet imply "cannot reach".** This classification
-     derives reachability purely from stored graph state, but a binding loopback's props name the
-     gatekeeper id — never the (gadget, binding) edge — and every call re-resolves a session
-     without revalidating any edge, so a loopback retained across the unbind (returned by a
-     gadget method to a browser client, persisted in the gadget's own facet storage, or parked in
-     `agentCallbackArgs` and re-injected later) keeps opening sessions until `removeGatekeeper`.
-     Unreachability is currently assumed rather than enforced; the required fix is a per-call
-     edge check (`#assertBindingEdgeLive`, matching on binding *target* for gadget callers) in
-     `startGatekeeperSession`'s gatekeeper branch, beside `openGatekeeperSession`'s quarantine check. Until
-     it lands, this arm is fail-open twice over: the observation is admitted, and the
-     de-registration stops the gatekeeper naming that observer in `excludeObservers` at all, so
-     every later observation is admitted too — until a rebind plus a fresh open re-registers
-     them.
-   - **No longer authorized → allow** for this observer, and **delete their observer record**
-     (and best-effort `removeObserver(observerId)` on all gatekeepers). They are no longer set up
-     to observe; if they ever regain access they reconfigure from scratch (Step 3).
-3. If, after evaluating all excluded ids, none can reach the observation, allow it. Every id is
-   classified before anything is torn down, so a blocked observation leaves no teardown behind it;
-   the removals are then all issued together and awaited with a single `Promise.all`. A fresh
-   open's `addObserver` racing one of those `removeObserver` RPCs on the same (observer,
-   gatekeeper) pair is ordered behind it (`#withObserverGatekeeperLock`; the overseer is the only
-   caller of either, so ordering its own calls is sufficient), so a fresh registration is never
-   silently undone. An observer put back in reach while the teardown is in flight — a bind plus a
-   fresh open landing inside a removal's window — is admitted for this one observation; that is
-   the same tolerance as the restart window (see "Restarting when verification scope widens").
-
-This is the runtime counterpart of `addObserver`: `addObserver` covers observers configured
-*after* data was read; `excludeObservers` covers data read *after* observers were configured.
-Persisting the observation record itself is unchanged; we only gate it.
-
-> Why not also worry about authorized-but-not-yet-configured users here? A user not yet registered
-> with a gatekeeper cannot be named in its `excludeObservers` because it does not know their id
-> yet. When that user later opens and configures, `addObserver` re-checks them against *all* past
-> observations (including restricted ones) and denies the open if they cannot observe that data.
-> Forward exclusion handles already-configured observers, users *mid*-registration, and users
-> whose failed admissions kept their registrations. Their record is reserved before any
-> `addObserver` call, so item 1 resolves them while that record remains current, even if no
-> admission ever succeeded.
+A collaborator who is authorized but has no account chosen for the connection, or holds no live
+session, is not checked at the read. Their next admission checks them against everything
+recorded, that read's requirements included, and denies the open if they cannot read it.
 
 ### Step 6 — Overseer: remove observers on sharing changes
 
@@ -763,47 +701,41 @@ When sharing changes, configured observers who lose access must be torn down. In
 methods wrapping `SharingManager` mutations (`removeCollaborator`, `revokeShareLink`, and role
 downgrades — see the matching methods on `OverseerClientInterface` and `SharingManager`):
 
-- The **session-severing restart is scheduled first**, in the same synchronous step as the sharing
-  mutation, and only then does the best-effort teardown below run: the teardown crosses gatekeeper
-  and User-DO round trips that can stall or hang, and a revoked collaborator's live sessions must
-  not outlive it. The reset's ~100 ms delay gives the cleanup a head start; whatever it cuts off
-  self-heals (a leftover registration is lazily cleaned at exclusion time or by a later open, a
-  stale cached workspace listing just yields a denied open).
-
-- After a mutation, use the returned `AffectedCollaborator[]` to find users who **lost access**.
-  For each who is now unreachable, if they have an observer record: delete the observer record,
-  then best-effort `removeObserver(record.observerId)` on **all** gatekeeper facets.
-- For access that **narrowed without being lost** (`build` → some gadgets, or one gadget of
-  several), optionally `removeObserver` (and drop the corresponding `accountChoices` entries) for
-  connections no gadget they still hold reaches. Safe to defer — an over-broad observer set only
-  ever errs toward stricter future checks — but it keeps gatekeeper state tidy.
-- All these calls are best-effort: log and continue on error. An orphaned observer entry only
-  causes superfluous future checks, never a data leak: a registration is what *admits* an open,
-  and every open re-runs `addObserver`, so a stale one grants nothing on its own — while
-  `authorizeObservation`'s exclusion gate re-checks the live sharing graph for any id a gatekeeper
-  still names. Account choices are only ever published for a party who passed verification of
-  them; a reserved record carries none.
-
-> Multi-gatekeeper sequencing/atomicity is an overseer implementation detail, not part of the
-> shared interface. Because `addObserver` is re-run every open and `removeObserver` is idempotent,
-> a failure mid-teardown self-heals: the next open re-verifies, and `authorizeObservation`'s
-> sharing-graph check is always authoritative regardless of stale gatekeeper memory.
+- After a mutation, `tearDownLostObservers(affected)` takes the returned
+  `AffectedCollaborator[]` and deletes the observer record of every collaborator who **lost
+  access** (`newAccess === null`). It is synchronous and calls no gatekeeper: no gatekeeper holds
+  a registration to remove. If they ever regain access, their next admission reserves a fresh
+  record and verifies them from scratch (Step 3).
+- Access that **narrowed without being lost** (`build` → some gadgets, or one gadget of several)
+  keeps the record. Its extra `accountChoices` entries grant nothing: every admission re-verifies
+  what it opens, and a read is checked only against collaborators whose current access sees the
+  context that made it.
+- The **session-severing restart** is scheduled in the same synchronous step as the sharing
+  mutation, without waiting for the cached-listing refresh, which crosses User-DO round trips
+  that can stall or hang: a revoked collaborator's live sessions must not outlive it. A stale
+  cached workspace listing just yields a denied open.
 
 ### Step 7 — Gatekeeper interface contract (hand-off note)
 
-The per-gatekeeper implementations are out of scope (separate plans), but to keep the Workshop
-and gatekeeper teams aligned, document the contract the Workshop relies on. Most of this is
-already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than duplicating:
+The contract the Workshop relies on is the JSDoc in `gatekeeper.ts`; add anything missing there
+rather than duplicating it. In summary:
 
 - `getVerifier()` returns a persistent service stub representing the calling user's account; the
   Workshop only ever passes it back to the *same vendor* that minted it.
-- `addObserver(observerId, verifier)` MUST throw if the user represented by `verifier` is not
-  allowed to observe everything read through this gatekeeper so far. The Workshop calls it on
-  every open of every authorized observer (re-verification); gatekeepers should cache as needed.
-- `removeObserver(observerId)` MUST be idempotent.
-- A gatekeeper that wants to restrict a future observation to a subset of observers sets
-  `excludeObservers` (the opaque ids it was given) on the `ObservationDescription`; the Workshop
-  will block the observation unless every named observer has already lost access.
+- Every `ObservationDescription` reports `subresources`: the IDs of everything the disclosure
+  depends on that might restrict who may see it, the bound resource's own ID included where
+  access to it (its ACL, or tenant membership) governs the data; `[]` when nothing does. The
+  field is required, and an observation without it is refused.
+- `verifyObserverAccess(observers, subresources)`, required of a gatekeeper that reports or
+  exports any ID, returns the observers whose account can read every ID now, and throws when
+  access cannot be determined. The Workshop calls it before authorizing a read and at every
+  admission, and does not say which.
+- `getHistoricalSubresources()` is required of every gatekeeper that shipped while gatekeepers
+  tracked observers themselves, and of no other: it exports the IDs of what a connection
+  observed under that protocol and never reported (§10, "Legacy history"). A gatekeeper written
+  since is never asked and omits it.
+- A gatekeeper keeps no observer roster and is never told who the observers are outside a
+  `verifyObserverAccess()` call.
 
 ---
 
@@ -815,18 +747,19 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    `getVerifier(accountId, bindingVendorId)` returns null; treat the affected binding as uncovered
    and re-prompt via the modal. A mismatched-vendor account (only reachable by bypassing the UI)
    throws and denies the open.
-3. **Underlying resource access revoked** — caught at the next open because `addObserver`
-   re-runs the live check and throws; the open is denied. Consistent with the lazy-revocation
+3. **Underlying resource access revoked** — caught at the next open because
+   `verifyObserverAccess()` checks the recorded requirements again, live; the open is denied.
+   Consistent with the lazy-revocation
    model in `sharing.ts`, and the residual under that model is the same one: only the open being
    attempted is denied, so a collaborator who never opens again is never asked, nothing detects
    their revocation, and the sessions they already hold keep the access their own opens verified.
    The persisted `accountChoices` are left alone — an entry records the account the user picked so
    they are not asked again, and never asserted that the gatekeeper still admits them. An
-   operational failure (vendor outage, expired credential) is treated the same way — the overseer
-   cannot tell it from a settled denial — and the collaborator gets back in as soon as a repaired
-   open re-verifies them.
-4. **`containsRestrictedData` interaction** — coverage is enforced at *admission*, not per
-   observation: `ensureObserver` re-verifies `build` collaborators at workspace `open()`, and `use`
+   operational failure (vendor outage, expired credential) denies the open the same way, and the
+   collaborator gets back in as soon as a repaired open re-verifies them.
+4. **`containsRestrictedData` interaction** — coverage is enforced per read for collaborators
+   holding a live session who can see the reading context (§10), and at *admission* for everyone:
+   `ensureObserver` re-verifies `build` collaborators at workspace `open()`, and `use`
    collaborators at each gadget's `getGadget()`, against the connections and requirements in scope
    for that admission. Scope widening restarts live sessions (see "Restarting when verification
    scope widens"). Setting `containsRestrictedData` also
@@ -839,9 +772,10 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    Verification is held to what each collaborator opened, because `ensureObserver` can never
    verify beyond it: a `use` collaborator can't be covered for a gatekeeper their gadget doesn't
    reach (one it doesn't bind, no enabled hook feeds, and none of its agent spawners
-   bind — see `#gadgetReach`). Unbinding shrinks a gadget's scope silently, so a formerly-bound
-   producer's later restricted reads that omit `subresources` are not covered for `use`
-   collaborators added after the unbind. Accepted because `use` sessions cannot read chat history
+   bind — see `#gadgetReach`). Requirements are recorded only on the context that made the read
+   (§10, "Direct contexts only"), so a formerly-bound producer's later restricted reads, made in a
+   chat after the unbind, are not checked against `use` collaborators even if the agent persists
+   their data into the gadget. Accepted because `use` sessions cannot read chat history
    or the action log, and a rebind restores coverage at the next open. (A producer stays in the
    gadget's scope through the subresource requirements the gadget recorded through it.)
    The *never*-bound flavor of the same skip is broader: a producer reachable only through
@@ -866,17 +800,27 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    against the new scope. The residual is the ~100 ms window itself — during which the new
    connection is unreachable anyway (`#gatekeepersPendingRestart`) — and it is inside the
    revocation window the sharing model already accepts.
-6. **Performance** — `ensureObserver` does one `getVerifier` + one `addObserver` per in-scope
-   gatekeeper per open. Parallelize with `Promise.all` and pipe the verifier promise straight into
-   `addObserver`. Expensive gatekeepers cache on their side.
-7. **`use`-role observers and `excludeObservers`** — `use` observers are only configured against
-   connections a gadget they opened reaches, so they never appear in `excludeObservers` from a
-   connection that was never in such a scope (the gatekeeper doesn't know their id). The Step 5
-   logic handles this naturally (unknown id → ignored). A connection that *was* in scope and has
-   since left every gadget their access includes (unbound, with no enabled hook keeping it
-   reachable) is the different case Step 5's scope test handles: the gatekeeper still knows the
-   id, but the observer can no longer reach what it produces, so they are de-registered from it
-   instead of blocking.
+6. **Performance** — `ensureObserver` does one `getVerifier` per in-scope connection per open,
+   and calls `verifyObserverAccess()` only for connections with recorded requirements the grant
+   reaches, at most 10,000 IDs a call, all connections in parallel. Expensive gatekeepers cache
+   provider answers on their side.
+7. **`use`-role observers and per-read checks** — a gadget's read is checked against a `use`
+   collaborator only when their access includes a gadget that reaches the reading gadget
+   (`gadgetsReaching`), a workspace-attributed read against anyone with access, and a chat's read
+   against no `use` collaborator. Either way only observers with an account chosen for the
+   connection are checked: one who was never admitted with that connection in scope has no choice
+   for it, and meets its requirements at their next admission instead.
+   **Known gap: a binding loopback retained across an unbind.** A binding loopback's props name
+   the gatekeeper id — never the (gadget, binding) edge — and every call re-resolves a session
+   without revalidating any edge, so a loopback retained across the unbind (returned by a gadget
+   method to a browser client, persisted in the gadget's own facet storage, or parked in
+   `agentCallbackArgs` and re-injected later) keeps opening sessions until `removeGatekeeper`.
+   Its reads are still attributed to the gadget and record their requirements there, which keeps
+   the connection in that gadget's admission scope; but a `use` collaborator admitted between the
+   unbind and such a read has no account chosen for the connection, so the read is not checked
+   against them. The required fix is a per-call edge check (`#assertBindingEdgeLive`, matching on
+   binding *target* for gadget callers) in `startGatekeeperSession`'s gatekeeper branch, beside
+   `openGatekeeperSession`'s quarantine check.
 8. **Removing a connection that read restricted data** — by design, `GatekeeperClient.remove()`
    lets any `build` member delete a connection without owner approval, even when the workspace
    has read restricted data from it. Deleting the connection removes its observer check, including
@@ -899,26 +843,28 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
 ## 7. Testing
 
 - **Observer record / sharing accessors:** unit-test any new `SharingManager` accessor and the
-  `observers` collection indexes (lookup by `profileId` and by `observerId`).
-- **`ensureObserver`:** with a mock gatekeeper facet that records `addObserver`/`removeObserver`
-  calls and can be configured to throw, and a mock `clientUser.getVerifier`:
-  - build = all gatekeepers in scope; use = named bindings only.
+  `observers` collection (lookup by `profileId`).
+- **`ensureObserver`:** with a mock gatekeeper facet whose `verifyObserverAccess` can be
+  configured to deny or throw, and a mock `clientUser.getVerifier`:
+  - build = all gatekeepers in scope; use = what the gadget reaches.
   - first open invokes the `configure` callback with all account-requiring bindings; subsequent
-    opens do not (record covers them) but still re-run `addObserver`.
-  - a thrown `addObserver` denies the open without publishing its choices, and keeps every
-    registration, a first open's included.
+    opens do not (record covers them) but still re-verify.
+  - a denied or failed check denies the open without publishing its choices; a connection with
+    no recorded requirement is never asked.
   - concurrent admissions by one profile share its `observerId` and keep each other's choices.
   - missing account → binding reported as a need to the callback; callback rejection denies open
     with its access-confirmation code (`disconnected` if it carried none).
-- **`authorizeObservation` exclusion:** observation naming a still-authorized observer throws;
-  observation naming an observer who lost access proceeds and deletes that observer record (+
-  `removeObserver`); unknown id is ignored.
+  - pending legacy history is imported before anything is verified, and a failed or missing
+    export denies the open.
+- **`authorizeObservation`:** a read whose `subresources` an observer in its audience is denied
+  is refused and records nothing; `[]` checks nothing; an observation without `subresources` is
+  refused.
 - **Sharing-change teardown:** removing a collaborator / revoking a key deletes their observer
-  record and calls `removeObserver` on all gatekeepers.
+  record.
 - **Frontend:** the config modal lists accounts from `subscribeConnectedAccounts()` filtered by
   vendor, defaults to one, supports changing it, and routes to the connect flow when none match.
-- Per-gatekeeper integration tests of real `addObserver`/`getVerifier` belong to the separate
-  per-gatekeeper plans.
+- Per-gatekeeper integration tests of real `verifyObserverAccess`/`getVerifier` belong to the
+  separate per-gatekeeper plans.
 
 ---
 
@@ -932,21 +878,20 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    tested before the UI exists.
 4. **Frontend modal** — implement `ObserverConfigCallback` (Step 4), turning denials into a usable
    configuration flow.
-5. **Forward exclusion + teardown** — `excludeObservers` handling (Step 5) and observer removal on
-   sharing changes (Step 6).
-6. **Per-gatekeeper plans (separate docs)** — implement real `addObserver` / `getVerifier` /
-   `removeObserver` for each gatekeeper, and document the verifier pattern in the
-   `write-gatekeeper` skill. **Must be completed before deploying the feature to prod.** The
-   per-gatekeeper strategy decisions that feed those plans are recorded in §9.
+5. **Per-read checks + teardown** — checking reported `subresources` in `authorizeObservation()`
+   (Step 5, §10) and observer-record removal on sharing changes (Step 6).
+6. **Per-gatekeeper plans (separate docs)** — report `subresources` on every read and implement
+   real `verifyObserverAccess` / `getVerifier` for each gatekeeper, and document the verifier
+   pattern in the `write-gatekeeper` skill. **Must be completed before deploying the feature to
+   prod.** The per-gatekeeper strategy decisions that feed those plans are recorded in §9.
 
 ---
 
 ## 9. Per-gatekeeper observer-tracking strategy
 
 This section records the **strategy decision** for each existing gatekeeper — i.e. *how* each one
-should satisfy the `addObserver` / `removeObserver` / `getVerifier` contract from §7. The actual
-implementation of each is still a separate follow-up plan (sequencing step 6 above); this section
-fixes the approach so those plans can proceed consistently.
+satisfies the contract from §7: what its reads report as `subresources`, and what its
+`verifyObserverAccess()` checks.
 
 ### 9.1 Strategies
 
@@ -954,46 +899,52 @@ Strategy is chosen **per resource type** (per `Gatekeeper` DO class / binding), 
 gatekeeper package — a single package (e.g. `gatekeeper-google`) may use several strategies across
 its resource types.
 
-- **A — Private-only.** Non-owner observers are refused: `addObserver()` unconditionally throws,
-  or admits only an observer whose verifier stands for the very account the binding reads with,
-  whose holder sees nothing new (MCP Server Portals).
+- **A — Private-only.** Non-owner observers are refused: every read reports an ID that
+  `verifyObserverAccess()` grants to nobody, or only to an observer whose verifier stands for the
+  very account the binding reads with, whose holder sees nothing new (MCP Server Portals).
   For data that must additionally never leak back out, the `containsRestrictedData` restricted
   mode (web fetches reach only admin-trusted hosts or user-approved URLs, and every action requires
   manual approval —
   a chat in Auto is treated as in Review — the approver checking the action text for restricted data) is
   available separately; combined with strategy A it makes the workspace effectively private once
   sensitive data is observed.
-  `getVerifier()` must still exist (the overseer mints one on every open) but is never consulted,
-  except to name the account in that variant.
+  `getVerifier()` must still exist (the overseer mints one on every open) but tells the
+  gatekeeper nothing, except to name the account in that variant.
 
-- **B — ACL check (single unit).** The resource is treated as one atomic unit.
+- **B — ACL check (single unit).** The resource is treated as one atomic unit, and every read
+  reports its one ID.
   `getVerifier()` mints a verifier exposing the observer's vendor identity (via the
   "non-standard method on the verifier" pattern; see `GatekeeperUserVerifier` in `gatekeeper.ts`).
-  `addObserver()` resolves that identity and checks it against the bound resource's ACL, throwing
-  on failure. Gatekeepers should cache per-open to bound cost (see the note on `addObserver()`).
-  No `excludeObservers` is needed:
-  the whole unit is covered up front, so nothing read later could be invisible to a verified
-  observer.
+  `verifyObserverAccess()` resolves that identity and checks it against the resource's ACL,
+  leaving out an observer who fails. One ID covers the whole unit, so nothing read later could be
+  invisible to an observer who passed it.
 
-- **C — Data-set tracking.** The `Gatekeeper` DO maintains its own log of the **data sets** it has
-  actually observed (e.g. BigQuery dataset, Linear team, Notion page/database, Supabase project),
-  plus the set of current observers. `addObserver()` verifies the observer against **every** logged
-  set so far. When a later observation first touches a **new** set, the gatekeeper re-verifies all
-  current observers and sets `excludeObservers` for any who fail (the overseer then blocks the
-  observation per the `excludeObservers` contract). `removeObserver()` drops the observer from
-  the tracked set. Each per-set check reuses the same ACL primitive the corresponding narrow (B)
-  binding uses.
+- **C — Data-set tracking.** The binding spans **data sets** with their own ACLs (e.g. BigQuery
+  dataset, Linear team, Notion page/database, Supabase project). Each read reports the sets it
+  actually revealed, and the Workshop records them (§10): the gatekeeper keeps no log of its own
+  and no set of observers. `verifyObserverAccess()` checks the observer against every ID it is
+  asked about, reusing for each the ACL primitive the corresponding narrow (B) binding uses. A
+  read that first touches a new set is refused if anyone in its audience cannot read that set.
 
-- **D — Low-stakes.** No information-flow tracking. `addObserver()` / `removeObserver()` are
-  no-ops; any collaborator may observe. `getVerifier()` returns a trivial verifier (the overseer
-  still calls it, so it must exist and not throw).
+- **D — Low-stakes.** No information-flow tracking: every read reports `subresources: []`, so
+  any collaborator may observe. `verifyObserverAccess()` is never called for such reads.
+  `getVerifier()` returns a trivial verifier (the overseer still calls it, so it must exist and
+  not throw).
 
 - **N — N/A.** The gatekeeper exposes no resources, so it is never an in-scope binding; nothing to
   implement.
 
 ### 9.2 Decision table
 
-| Gatekeeper | Resource type / binding | Strategy | `addObserver` behavior |
+Every gatekeeper in this table predates the removal of the legacy protocol (§10, "Legacy
+history"). Where a row says a gatekeeper's `addObserver()` still enforces, refuses or does nothing
+for earlier or legacy reads, it describes code the Workshop no longer calls. Those reads are
+covered by the connection's `getHistoricalSubresources()` export instead, which the Workshop
+imports and then checks like any other requirement. A row that names no export, or says the
+gatekeeper has none, describes a gatekeeper that must gain a complete one: until it does,
+admission through its pre-existing connections is refused.
+
+| Gatekeeper | Resource type / binding | Strategy | Reported subresources and checks |
 |---|---|---|---|
 | **cloudflare** | Workers Observability (account / one Worker) | **B**, kernel-checked (§10) | Every read, through either binding, reports the account it queried as `account/<accountId>`; no Worker is a subresource. `verifyObserverAccess` allows an observer only if an account-wide telemetry read through their own connection succeeds in that account: 400/401/403/404 deny, anything else fails the call. The observer's `UserAccount` reuses an allowed answer for up to 15 minutes and a denial for up to 15 seconds, counted from when it asked Cloudflare and only until its credentials are next installed; a connection with no usable credentials, or whose grant lacks `workers-observability.read`, is denied without asking, and a check a reconnect overtakes fails. `addObserver` still checks live, for reads made before reads reported a subresource, the same read for an account binding and one filtered to the Worker's name for a Worker binding. |
 | **email** | Email Mailbox | **D**, kernel-checked (§10) | Every hook delivery reports explicit `subresources: []`: the mailbox is a synthetic per-gadget inbound address, so the gadget's collaborators are the intended audience. `verifyObserverAccess` allows every observer; `addObserver` stays a no-op. `getHistoricalSubresources` returns `[]`, since `addObserver` never restricted anyone. |
@@ -1071,13 +1022,12 @@ This is why the broad bindings split the way they do:
 
 ## 10. Kernel-checked subresources (per observation)
 
-An observation may report the IDs it depends on as `ObservationDescription.subresources`, and the
-Workshop then checks and records them itself (`src/observer-ledger.ts`). There is no
-per-connection protocol, flag, or switch: each call to `authorizeObservation()` decides.
+Every observation reports the IDs it depends on as `ObservationDescription.subresources`, and the
+Workshop checks and records them itself (`src/observer-ledger.ts`). This is the only observer
+protocol: the field is required, an observation without it is refused, and there is no
+per-connection protocol, flag, or switch.
 
-- **Absent:** the Workshop checks nothing for that read and records no requirement; the
-  gatekeeper's own `addObserver()` / `excludeObservers` must cover it, exactly as above.
-- **Present:** the read is attributed to its caller's context, every collaborator who can see
+- **Non-empty:** the read is attributed to its caller's context, every collaborator who can see
   that context and holds a live session is checked through the connection's
   `verifyObserverAccess()`, and the IDs are recorded as requirements on the audit record; the
   others are checked against them at their next admission. A denial or failed check refuses the
@@ -1088,15 +1038,16 @@ per-connection protocol, flag, or switch: each call to `authorizeObservation()` 
   Worker's configuration fixes. The kernel treats it as an ordinary requirement. See the kit's
   [connection-only recipe](../packages/gatekeeper-kit/USAGE.md#connection-only-access-global).
 
-`excludeObservers` and `subresources` may appear together; both are enforced (the exclusion check
-runs first).
+Nothing outside `subresources` restricts who may see a read, at admission or per read. Where
+access to the bound resource itself governs the data (its ACL, or tenant membership), the read
+reports that resource's ID.
 
 MCP Server Portals bindings report `server/<upstreamServerId>` on every read, which their
 `verifyObserverAccess()` grants only to the account the binding reads with; bare MCP bindings
 report `server/<serverId>`, which theirs grants to nobody. Slack bindings report
 `workspace/<teamId>` and `workspace/<teamId>/conversation/<conversationId>` (§9.2).
-The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAccess()` answers, what
-`addObserver()` must still enforce) is documented on those members in
+The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAccess()` answers, the
+history export) is documented on those members in
 `workshop-shared/src/gatekeeper.ts`, and
 `plans/kernel-observer-tracking.md` records why it is shaped this way.
 
@@ -1121,13 +1072,16 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   drop its checks.
   Client action-log entries omit `subresources`. The record, its action ID and the read's
   workspace policy flags commit in one transaction, so a failed write latches nothing.
-- **Admission is additive.** For every in-scope connection the overseer mints the chosen
-  account's verifier once and calls `addObserver()`, as above. Then, only if requirements were
-  recorded through that connection that the role reaches, it asks `verifyObserverAccess()` about
-  them. A collaborator must pass both; a connection with no recorded requirements is never asked
-  `verifyObserverAccess()` at admission. `addObserver()` therefore keeps enforcing whatever the
-  gatekeeper tracks itself: any binding-wide requirement its reads rely on, reads that omit
-  `subresources`, and everything it recorded before it began reporting them.
+- **Admission.** For every in-scope connection the overseer mints the chosen account's verifier
+  once, which refuses a disconnected or wrong-vendor account. Then, only if requirements were
+  recorded through that connection that the grant reaches, it asks `verifyObserverAccess()` about
+  them. Nothing else is checked: a connection that has recorded nothing admits anyone whose
+  chosen account exists and belongs to its vendor, and a requirement that applies to the whole
+  binding exists only once a read has reported it. The one exception is the built-in admin
+  connection, whose verifier the Workshop mints: it always requires `global`, read or not, so
+  only deployment admins are admitted to what reaches it. Nothing is registered with a
+  gatekeeper, so a refused admission leaves nothing to undo. A connection still marked
+  `observerHistoryPending` is imported first (see "Legacy history").
 - **Checks.** Account choices stay in `observers.accountChoices`, keyed by connection id.
   Connections enter "build" scope at creation, and a gadget's scope while it reaches them through
   bindings, enabled hooks waking it, or spawners — and also while a reached gadget has recorded
@@ -1136,7 +1090,7 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   workspace context and the contexts of the gadgets it reaches
   (`ObserverLedger.observerScope`), never an unrelated gadget's. Two gadgets
   reporting different subresources through one connection have those requirements checked
-  independently, but must still pass the connection-wide `addObserver()` check above.
+  independently.
   Each observation checks its IDs for every configured observer the data reaches who holds a live
   session (a client interface, a capability minted into one, or an admission in flight):
   for a gadget's read, "build" collaborators and those whose access includes a gadget that
@@ -1209,16 +1163,13 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   the chats begun meanwhile. Every later handoff withholds, calling nothing, until a workspace
   admission re-verifies the choice and clears the mark, or an admission replaces the account;
   either write sends the part again, now empty. An admission refused by
-  a definitive denial (the account gone, or `addObserver()` or `verifyObserverAccess()` refusing
-  it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage)
+  a definitive denial (the account gone, or `verifyObserverAccess()` refusing it)
   marks a choice with a watermark `denied` the same way, unless another admission published the
   choice while the refused pass verified (the pass then runs again; see Races); a success that
   landed earlier, as while the call waited on an account prompt, does not shield the refusal,
   and a background check's progress does not stop it, since it verified only what was
-  recorded since, not what the admission was refused. An observation whose `excludeObservers`
-  names a collaborator it cannot reach de-registers them from that connection and marks their
-  choice for it `denied` the same way: the read records nothing for them to check, so a stale
-  registration grants nothing. Any other operational failure marks nothing. A hook's title and
+  recorded since, not what the admission was refused. Any other operational failure marks
+  nothing. A hook's title and
   description are free text an agent may have written from a protected read, so the hooks a
   workspace lists for a collaborator (`subscribeToWorkspaceHooks()`) are handed over under the
   same rule; one refused keeps the hooks they hold until their next admitted open, whose resync
@@ -1234,16 +1185,16 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   than by a background check's progress (a background check denied one, or another admission of
   theirs published one), which also drops every check made so far, so nothing is published or
   denied over the change; reads through connections outside its scope don't count. A re-run
-  calls every connection's `addObserver()` again, since what the gatekeeper tracks itself may
-  have grown, but asks `verifyObserverAccess()` only about requirements no earlier pass checked;
+  mints every connection's verifier again, but asks `verifyObserverAccess()` only about
+  requirements no earlier pass checked;
   after a configuration prompt it checks them all again. Requirements that keep landing faster
   than a pass completes can still exhaust the budget. An observation recomputes who it reaches
   after its checks and, if it gained anyone, checks that whole audience again (at most three
   times). Both decisions are confirmed in the same synchronous block that publishes them (the
   observer record; the audit record), so neither can miss the other.
 - **Pending creations.** While a `createExternalResource` creation is pending, its simulated
-  reads are audited and enforce workspace policy but record no requirements, even if they report
-  subresources.
+  reads are audited and enforce workspace policy but record no requirements, whatever they
+  report.
 - **Removal.** A disconnected connection's audit records stay, but admission ignores them: its
   checks go with it, even when data it read survives (edge case 8).
   `GatekeeperClient.remove()` throws, keeping the connection, while a chat that recorded
@@ -1263,8 +1214,7 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   content a chat queued in an action that is not yet approved, or is later rejected.
   Attribution follows the original authorizer, not wherever its capability is passed.
 - **Execution fence.** Agent gatekeeper loopbacks carry their `executionId`; a session that
-  outlives its executeCode call cannot authorize an observation that reports subresources. Reads
-  that omit them are unaffected, as before.
+  outlives its executeCode call cannot authorize any observation, one reporting `[]` included.
 - **Hooks.** A firing's observations are attributed to the gadget the hook wakes, recorded as
   `{from: "hook", gadgetId}` from the hook record's `gadgetId` (or `defaultGadgetId`), and to the
   workspace when neither names one.
@@ -1282,8 +1232,51 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   "use" collaborators for gadgets that still reach the connection or recorded requirements
   through it, which includes the hook's own gadget.
 
-The integration fixture's "reports subresources" mode exercises this end to end in
+The integration fixture exercises this end to end in
 `packages/integration-tests/__tests__/observer-tracking.test.ts`.
+
+### Legacy history
+
+Gatekeepers once tracked observers themselves: the Workshop registered each observer with
+`Gatekeeper.addObserver()` at every admission and de-registered them with `removeObserver()`, a
+gatekeeper blocked a new read by naming observers in `ObservationDescription.excludeObservers`,
+and `subresources` was optional. Those members are gone from the interface, and the Workshop
+never calls or reads them; a gatekeeper class may still carry the methods as dead code. What a
+connection observed under that protocol is imported once instead:
+
+- **Mark.** Storage version 13 (`migrateToKernelObserverTracking` in
+  `storage-schema/overseer-migrations.ts`) sets `GatekeeperRecord.observerHistoryPending` on every
+  connection to a vendor that existed before it. Model connections, agent spawners and the admin
+  connection tracked nothing and are not marked. A connection created since, and every connection
+  of a workspace created since, is never marked and never asked for an export.
+- **Import.** `ObserverLedger.importHistory()` is single-flight per connection. It calls the
+  connection's `Gatekeeper.getHistoricalSubresources()`, validates each ID as for an observation
+  (the export itself has no count or total limit), drops duplicates, and in one storage
+  transaction writes the IDs as observation records titled "Imported earlier reads" and clears
+  the mark. The export can't say which chat or gadget read what, so the records are attributed to
+  the workspace context (`caller: {from: "user"}`), which every grant reaches. A large export is
+  split into records of at most 10,000 IDs and 500,000 code units, never truncated. An empty
+  export writes no record and still clears the mark; a connection removed meanwhile is left
+  alone. Once an import commits, the export is never asked for again.
+- **When.** As the Overseer wakes (unless the workspace is being deleted),
+  `importPendingHistory()` starts the import of every marked connection whose creation is not
+  pending, in the background. Any admission whose scope includes a marked connection waits for
+  that connection's import before verifying anything, then recomputes its scope. Reads never
+  wait: they record their own requirements meanwhile, and the import only adds to them. The
+  imported records land after every existing watermark, so background reads check them like any
+  other new requirement.
+- **Failure.** A thrown export, a gatekeeper with no such method, or a malformed result commits
+  nothing, logs `observer.ledger.import.failed`, and refuses the admission that waited for it with
+  a retryable error. The next admission or wake exports again. A failed or missing export is
+  never read as empty: that would admit collaborators to data nothing checked them against.
+
+`getHistoricalSubresources()` is therefore optional in the interface but required of every
+gatekeeper that shipped under the legacy protocol, which is every gatekeeper that existed at the
+cutover, even one that only returns `[]`. A gatekeeper written since has no marked connection,
+is never asked, and omits it. The export lists what was actually observed and never reported, not
+a requirement that merely came with the binding; it is read-only and repeatable, and throws
+rather than return an incomplete list. A gatekeeper with a complete export may delete its legacy
+admission code, but must keep the history the export reads for as long as the method exists.
 
 ---
 
@@ -1292,14 +1285,6 @@ The integration fixture's "reports subresources" mode exercises this end to end 
 Revocations and role changes take effect within seconds -- the revocation restart lands in
 ~100ms -- and read-side races inside that envelope are accepted by design: a guard earns its
 place here only if its failure mode is *persistent* wrong state that outlives the window.
-
-Concurrent admissions by one collaborator that choose different accounts for the same connection
-keep the choice of whichever finishes last, while the connection keeps the verifier of whichever
-registered last, which may come from an admission whose requirement check then failed. Until the
-next admission re-registers the remembered account, the connection's `excludeObservers` answers
-for a different account than the kernel's checks. Each check uses an account of the
-collaborator's that the connection accepted in `addObserver`, so the mismatch can deny reads the
-remembered account could see but admits none against an account the connection refused.
 
 A reported subresource is checked at read time only against collaborators holding a live session
 (§10), and only the overseer's own leases count as one; background reads check it before they

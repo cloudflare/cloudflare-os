@@ -978,20 +978,20 @@ returning it: fetch, authorize, return. That includes provider data (anything th
 provider's API, fetched now or cached earlier), values derived from it, and simulated state.
 Report all access dependencies as explicit `subresources`, and keep observer authorization in
 `verifyObserverAccess()`. [Simulated reads](#simulation-and-subresources) report the same IDs.
-Do not build observer rosters, observed-set logs, `excludeObservers`, or legacy trackers for new code.
+Do not build observer rosters, observed-set logs, or trackers: the Workshop records every
+requirement itself.
 
-The shared `ObservationDescription.subresources` property is still optional for compatibility.
-Require it locally with a typed helper:
+`ObservationDescription.subresources` is required by the shared type, and the Workshop refuses an
+observation without it. Route reads through one session helper so every path reports it the same
+way:
 
 ```ts
 import type { ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { escapeObservationValue } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
-type ExplicitObservation = ObservationDescription & { subresources: string[] };
-
 // Session helper; this session owns its approval-queue stub.
-async #authorizeObservation(description: ExplicitObservation): Promise<void> {
+async #authorizeObservation(description: ObservationDescription): Promise<void> {
   await this.#queue.authorizeObservation(description);
 }
 
@@ -1061,25 +1061,25 @@ approval gates what reaches the provider, not what other contexts in the workspa
 
 ### New-gatekeeper observer contract
 
-New gatekeepers follow these rules, although the current interface and its JSDoc still describe the
-legacy observer methods:
+New gatekeepers follow these rules:
 
 - Every read that returns information to its caller explicitly reports all its dependencies, even
   ones an earlier read already reported, simulated reads included. Workshop records requirements
   per chat or gadget, not per binding.
 - `[]` adds **no requirement**; requirements already recorded stay in force. It never means a
-  binding/admission baseline was already checked. Report membership requirements explicitly; when
+  binding/admission baseline was already checked: the Workshop checks nothing at admission for a
+  connection that has reported nothing. Report membership requirements explicitly; when
   any account on a deployment-fixed service instance may read everything returned, use
   [`GLOBAL_SUBRESOURCE_ID`](#connection-only-access-global), not `[]`.
 - Private-only reads report the actual mailbox, account, document, or other resource ID;
   `verifyObserverAccess()` denies observers who may not read it. Neither `[]` nor a synthetic
   `private` policy marker expresses that requirement.
-- Implement `getHistoricalSubresources(): Promise<string[]>` returning `[]`, read-only and with no
-  tracker. It is required even though the current interface does not declare it, so type-checking
-  will not catch its absence.
-- Implement `addObserver(id, verifier)` and `removeObserver(id)`, which the current interface
-  requires, as compatibility-only no-ops. Keep `getVerifier()` so Workshop can obtain each
-  observer's provider-side verifier.
+- Do not implement `getHistoricalSubresources()`. The interface declares it as optional because
+  only gatekeepers that shipped under the removed legacy observer protocol are ever asked for it;
+  a new gatekeeper has no such history.
+- Do not implement `addObserver()` or `removeObserver()`. They are no longer part of the interface
+  and the Workshop never calls them. Keep `getVerifier()` so Workshop can obtain each observer's
+  provider-side verifier.
 
 Use `observerAccessVerifier` without creating a tracker:
 
@@ -1096,10 +1096,6 @@ async verifyObserverAccess(
 ) {
   return this.#verify(observers, subresources);
 }
-
-async getHistoricalSubresources(): Promise<string[]> { return []; }
-async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {}
-async removeObserver(_id: string): Promise<void> {}
 ```
 
 `hasCollectionAccess` is the helper's existing option name; its IDs are subresource requirements,
@@ -1111,8 +1107,8 @@ since an observer may reconnect with another account.
 
 Size the oracle for up to **10,000 subresource IDs per verifier call**, not the legacy tracker's
 `maxTrackedCollections`. Split IDs to fit the provider's per-request caps while staying within the
-Worker's subrequest limit. A shared tracker oracle must also handle all persisted history: lowering
-`maxTrackedCollections` does not shrink previously recorded sets.
+Worker's subrequest limit. An existing gatekeeper's oracle must also handle everything its history
+export returns: lowering `maxTrackedCollections` does not shrink previously recorded sets.
 
 `ObservationGate` is an optional wrapper over the same call. Its constructor takes only the
 authorizer stub, and `gate.authorize(description, { kind: "subresources", ids })` is its only scope:
@@ -1124,9 +1120,9 @@ gate.
 There is one new-authoring protocol, but several **strategies for choosing requirements and checks**.
 Keep the [`write-gatekeeper` skill's](../../.agents/skills/write-gatekeeper/SKILL.md#choosing-a-strategy-per-resource-type--binding)
 A–D framing; choose per disclosure, not once for an entire provider or even a session. These letters
-are not the legacy admission strategies of the same letters in
-[`docs/observers.md` §9.1](../../docs/observers.md#91-strategies) (where C is data-set tracking and D
-is a no-op), which existing code comments may still cite.
+are not the legacy admission strategies that
+[`docs/observers.md` §9.1](../../docs/observers.md#91-strategies) once described under the same
+letters (where C kept a data-set log and D was a no-op), which existing code comments may still cite.
 
 | Strategy | Report | Verify |
 | --- | --- | --- |
@@ -1241,7 +1237,8 @@ These examples were audited against the merged migration PRs, including their im
 review discussions. They highlight design lessons; the per-binding decision table in
 [`docs/observers.md` §9.2](../../docs/observers.md#92-decision-table) is authoritative for each
 binding's current IDs and checks. IDs below are schematic: use `formatSubresourceId()` to escape
-provider IDs, not string interpolation.
+provider IDs, not string interpolation. Where a row describes what a binding's `addObserver()` or
+legacy admission does, it describes code the Workshop no longer calls.
 
 | Resource / disclosure | Strategy and requirements | Observer oracle / important boundary |
 | --- | --- | --- |
@@ -1288,22 +1285,29 @@ Several details prevent overly broad recipes:
   as a substitute for complete dependencies on each page, or eagerly seed requirements merely because
   a binding exists.
 
-The Google migrations retain legacy admission/history checks but do **not** implement the
-required `getHistoricalSubresources()` export. They illustrate reporting and oracle design, not a
-complete history migration or permission to use empty history in an existing gatekeeper. Follow the
-new-authoring contract or the existing-code migration rules below, as appropriate.
+Some Google resource types still lack a complete `getHistoricalSubresources()` export, which every
+gatekeeper that predates the Workshop's own tracking must have. They illustrate reporting and
+oracle design, not a complete history migration or permission to use empty history in an existing
+gatekeeper. Follow the new-authoring contract or the existing-code rules below, as appropriate.
 
-### Existing-code migration only: preserve historical enforcement
+### Existing gatekeepers only: export legacy history
 
-Do not apply the new-gatekeeper empty-history/no-op admission recipe to an existing binding.
-Preserve old binding-wide checks, private restrictions, observed sets, stored verifiers, and
-admission enforcement until every affected read is converted **and a shipped kernel importer has
-committed all actual historical access requirements to the observer ledger**. Export those real
-requirements through `getHistoricalSubresources(): Promise<string[]>` as a complete, conservative
-array. The current kernel does not
-call this export; the importer is still deferred in
-[`plans/kernel-observer-tracking.md`](../../plans/kernel-observer-tracking.md#deferred). Implementing
-a complete exporter alone does not protect past disclosures or justify retiring legacy checks.
+A gatekeeper that shipped while gatekeepers tracked observers themselves must implement
+`getHistoricalSubresources(): Promise<string[]>`, even if it only returns `[]`. The Workshop no
+longer calls `addObserver()` or `removeObserver()` and ignores `excludeObservers`, so the old
+binding-wide checks, private restrictions, observed sets and stored verifiers protect nothing. What
+a connection read under that protocol is protected only by this export: the Workshop imports it
+once for every connection that predates its own tracking, as requirements on the workspace, and
+admits no collaborator through such a connection until the import commits. A missing method or a
+failed export refuses admission and is retried; it is never read as empty. See
+[`docs/observers.md` §10](../../docs/observers.md#legacy-history).
+
+Export the real requirements as a complete, conservative array: every resource whose data was
+actually observed through the connection and that no observation reported as `subresources`,
+including a baseline that legacy admission enforced if its data was observed. Do not add a binding
+requirement merely because the connection exists. A connection created since the Workshop began
+tracking has no such history and must export `[]`. `verifyObserverAccess()` must accept and check
+every exported ID.
 
 The exporter must return a valid subresource array for every supported legacy state. Missing granular
 history is not an intentional error path: return broader real resource IDs whose verifier checks
@@ -1315,19 +1319,18 @@ never truncate history. Return `[]` only when no historical access requirement a
 history is unknown. Unexpected storage or runtime failures must propagate rather than be converted
 to an empty or incomplete export.
 
-Legacy `privateObservers`, `aclObservers`, `trackedCollectionObservers`, and `openObservers` exist
-for existing code's `addObserver()` and history export, **not as alternate strategies for a new
-gatekeeper**. The gate takes none of them: every read reports `subresources` with all requirements,
+Once the export is complete, the gatekeeper's legacy admission code (`addObserver()`,
+`removeObserver()`, `excludeObservers` handling) is dead and may be deleted. Keep the records the
+export reads, under their existing keys, for as long as the method exists.
+
+`privateObservers`, `aclObservers`, `trackedCollectionObservers`, and `openObservers` remain for
+existing gatekeepers whose export reads a tracker's records, **not as strategies for a new
+gatekeeper**. The gate takes none of them: every read uses `subresources` with all requirements,
 including any baseline previously enforced at admission.
 
-Useful legacy operational constraints:
-
-- `verifyBaseline` and `aclObservers.hasAccess` run at admission, not on every read, and check
-  nothing a read reports. Never translate a baseline into `subresources: []` when the read actually
-  depends on membership or another ACL.
-- Persisted verifier stubs require `allow_irrevocable_stub_storage`; without it, a legacy tracker's
-  first `addObserver()` fails with `DataCloneError`. Preserve existing keys and verifier lifetimes
-  while historical enforcement still needs them; do not introduce that storage for new gatekeepers.
+- No binding-wide check runs at admission any more. A requirement a legacy `verifyBaseline` or
+  `aclObservers.hasAccess` checked there is checked only if reads report it: never translate it
+  into `subresources: []` when the read actually depends on membership or another ACL.
 - A gate owns its duplicated authorizer stub and must be disposed. A session holding an
   action queue and a gate over `queue.dup()` releases both; a gate lease owns an independent dup.
 
@@ -1341,7 +1344,7 @@ exact page it is about to return:
 ```ts
 // The walk owns a duplicate so it can outlive the session's approval-queue stub.
 const walk = this.#queue.dup();
-const authorizePage = (description: ExplicitObservation) => walk.authorizeObservation(description);
+const authorizePage = (description: ObservationDescription) => walk.authorizeObservation(description);
 const workspaceResource = formatSubresourceId({
   fragments: [{ name: "workspace", id: this.#workspaceId }],
 });

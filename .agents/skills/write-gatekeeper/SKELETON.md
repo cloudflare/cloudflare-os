@@ -6,19 +6,18 @@ Replace all `My`/`my`/`MY` prefixes with the service name.
 
 This template is for a **new gatekeeper with no historical observations**. Explicitly report **all
 access dependencies** on every observation and authorize observers only in
-`verifyObserverAccess()`. The shared `subresources` field is currently optional, so the local typed
-helper below makes it required for reads and hook deliveries. Implement
-`getHistoricalSubresources()` returning `[]`: it is required even though the current `Gatekeeper`
-interface does not declare it, so type-checking will not catch its absence. Implement
-`addObserver(id, verifier)` / `removeObserver(id)`, which the current interface requires, as
-compatibility-only no-ops.
+`verifyObserverAccess()`. The shared `subresources` field is required, and the Workshop refuses an
+observation without it; the helper below gives reads and hook deliveries one place to report it.
+Implement neither `getHistoricalSubresources()` nor `addObserver()` / `removeObserver()`: the
+first is declared optional because only gatekeepers that shipped under the removed legacy observer
+protocol are ever asked for it, and the other two are no longer part of the interface.
 
-**Do not copy the empty history export or no-op admission methods into an existing gatekeeper.**
-An existing migration must export its actual historical access requirements through
-`getHistoricalSubresources()`, not a blind `[]`, and preserve its old checks until all affected reads
-report complete requirements and a shipped kernel importer has committed the history to the
-observer ledger. The current kernel does not consume the export yet. This template needs no
-observer roster, observed-set log, `excludeObservers`, or legacy tracker.
+**An existing gatekeeper is different.** One that shipped while gatekeepers tracked observers
+themselves must export its actual historical access requirements through
+`getHistoricalSubresources()`, never omit it or return a blind `[]`: the Workshop imports that
+export once and refuses admission through a pre-existing connection whose export is missing or
+fails (SKILL.md, "Existing-code migration and legacy history"). This template needs no observer
+roster, observed-set log, or tracker.
 
 `subresources: []` means **no observer-access restriction**, never "the binding already checked".
 Private-only reads must still report a real resource ID and deny collaborators in
@@ -136,10 +135,10 @@ function resourceApiUrl(resourceId: string): string {
   return `https://example.com/api/resources/${encodeURIComponent(resourceId)}`;
 }
 
-// The shared type still makes subresources optional; new observation paths must not omit them.
+// The one place reads and hook deliveries report what they depend on.
 function authorizeResourceObservation(
     queue: Pick<RpcStub<ApprovalQueue>, "authorizeObservation">,
-    description: ObservationDescription & { subresources: string[] }): Promise<void> {
+    description: ObservationDescription): Promise<void> {
   return queue.authorizeObservation(description);
 }
 
@@ -558,12 +557,6 @@ export class MyGatekeeperImpl extends DurableObject<Env, MyGatekeeperImplProps>
     },
   });
 
-  // Required, though the current Gatekeeper interface does not declare it. A new gatekeeper
-  // observed nothing under the legacy observer protocol, so the export is empty and reads no state.
-  async getHistoricalSubresources(): Promise<string[]> {
-    return [];
-  }
-
   async verifyObserverAccess(
       observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
       subresources: string[]): Promise<{ allowedObserverIds: string[] }> {
@@ -574,13 +567,6 @@ export class MyGatekeeperImpl extends DurableObject<Env, MyGatekeeperImplProps>
     }
     return this.#verifyObserverAccess(observers, subresources);
   }
-
-  // Compatibility only: the current interface requires these. All access dependencies are
-  // explicit on observations; observer authorization is above, never here.
-  async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {}
-
-  // Compatibility only; there is no observer state to remove.
-  async removeObserver(_id: string): Promise<void> {}
 }
 
 // ---------------------------------------------------------------------------

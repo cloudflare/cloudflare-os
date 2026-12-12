@@ -631,7 +631,6 @@ describe("background reads of an offline builder", () => {
       impl.storage.gatekeepers.put({id: 7, resourceTitle: "Docs", class: {} as never,
         creationSpec: {type: "gatekeeper", vendorId: "testvendor", resourceUrl: "https://example.com/7", typeUrlPattern: "https://*"}});
       impl.getGatekeeperFacet = async () => ({
-        addObserver: async () => {},
         verifyObserverAccess: async (observers: {id: string}[], ids: string[]) => {
           state.checks.push(ids);
           await state.park;

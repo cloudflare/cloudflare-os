@@ -13,8 +13,8 @@
 //
 // The version-3 action-index backfill, the version-4 workpiece-type stamp, the version-5
 // blueprint-upstream backfill, the version-6 spawner-bindings move, the version-7 gadget-grant
-// freeze and the version-12 removal of connections with no creation spec ride the same
-// constructor trigger, so their tests live here too.
+// freeze, the version-12 removal of connections with no creation spec and the version-13 legacy
+// observer-history mark ride the same constructor trigger, so their tests live here too.
 
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
@@ -25,6 +25,7 @@ import { makeUserStorage } from "../src/storage-schema/user-storage.js";
 import { HISTORY_COMMIT_GAP_MS } from "../src/storage-schema/overseer-git-migration";
 import {
   OVERSEER_STORAGE_VERSION, UPSTREAM_BACKFILL_MESSAGE_LIMIT, migrateToBlueprintUpstreams,
+  migrateToKernelObserverTracking,
 } from "../src/storage-schema/overseer-migrations";
 import {
   LegacyWorkspace, MINUTE, T0, USER, expectHeadsMatchDoc, readDocFiles, setFile,
@@ -536,6 +537,33 @@ describe("the removal of connections with no creation spec via the Overseer cons
       expect(impl.storage.boundHooks.get(5)).toBeUndefined();
       expect(impl.storage.actions.get(3)).toMatchObject({ enabled: false });
       expect(impl.storage.actions.get(3)).not.toHaveProperty("hookId");
+    });
+  });
+});
+
+// Called directly rather than through the constructor, which then starts importing each marked
+// connection's history in the background.
+describe("the legacy observer-history mark", () => {
+  it("marks only vendor connections for import, and stamps version 13", async () => {
+    await inOverseer("observer-history-mark", async impl => {
+      expect(impl.storage.version.get()).toBe(0);
+      let specs = [
+        { ...CONNECTION_SPEC, resourceUrl: "https://example.com/1" },
+        { type: "ambient", vendorId: "testvendor" },
+        { type: "aiModel", modelId: "m", provider: "anthropic", modelName: "claude" },
+        { type: "agentSpawner", config: { displayName: "S", modelId: null } },
+        { type: "admin" },
+      ];
+      specs.forEach((creationSpec, i) => impl.storage.gatekeepers.put(
+          { id: i + 1, resourceTitle: `Connection ${i + 1}`, class: {}, creationSpec }));
+      impl.storage.version.put(12);
+
+      migrateToKernelObserverTracking(impl);
+
+      expect(impl.storage.version.get()).toBe(13);
+      expect(Array.from(impl.storage.gatekeepers.list(),
+          (record: { observerHistoryPending?: true }) => record.observerHistoryPending))
+          .toEqual([true, true, undefined, undefined, undefined]);
     });
   });
 });
