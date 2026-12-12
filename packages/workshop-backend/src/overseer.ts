@@ -2764,6 +2764,17 @@ class OverseerImpl implements AgentHooks {
     });
 
     this.ctx.blockConcurrencyWhile(async () => {
+      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot). They
+      // go before any migration writes, which an actor over its storage limit refuses while the
+      // copies hold the space (see deleteGadgetSnapshots). The limit sees that space as free only
+      // once this database learns the deletions committed, so a write that grows it in the same
+      // turn is still refused, resetting the actor; awaiting the current bookmark waits for that.
+      let leftoverSnapshots =
+          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+      if (leftoverSnapshots.length > 0) {
+        this.deleteGadgetSnapshots(leftoverSnapshots);
+        await this.ctx.storage.getCurrentBookmark();
+      }
       if (this.storage.version.get() === 1) await migrateToGitStorage(this);
       migrateToActionIndexes(this);
       migrateToWorkpieceTypes(this);
@@ -2774,11 +2785,8 @@ class OverseerImpl implements AgentHooks {
       migrateToBranchIndex(this);
       migrateToRejectedOrphans(this);
       migrateToHeldStaging(this);
-      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot).
-      for (let {facetName} of Array.from(this.storage.gadgetSnapshots.list())) {
-        this.deleteGadgetSnapshot(facetName);
-      }
-      // So does the result of an apply it had in flight, whose actions still carry the mark.
+      // The result of an apply the previous instance had in flight dies with it too, and its
+      // actions still carry the mark.
       this.#recordLostApply(
           Array.from(this.storage.actions.byHistoryFilter.get("pending"))
               .flatMap(record => record.type === "action" && record.applying ? [record.id] : []),
@@ -3525,9 +3533,8 @@ class OverseerImpl implements AgentHooks {
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
-    for (let snapshot of Array.from(this.storage.gadgetSnapshots.list())) {
-      if (snapshot.gadgetId === id) this.deleteGadgetSnapshot(snapshot.facetName);
-    }
+    this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
+        .flatMap(snapshot => snapshot.gadgetId === id ? [snapshot.facetName] : []));
     // An agent spawner may bind the gadget (see GatekeeperRecord.bindings).
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
       affectedChats.add(chatId);
@@ -6771,8 +6778,8 @@ class OverseerImpl implements AgentHooks {
   // was cloned at, and reaching nothing the gadget can: its worker has no env, no network and no
   // tail (see #loadSnapshotWorker), and no stub to it was minted by ctx.restore(), so it can't
   // mint persistent stubs either. Each is recorded in `gadgetSnapshots` before it is cloned, and
-  // deleted when its session disposes it or its gadget is deleted; the next instance deletes any
-  // this one leaves behind.
+  // deleted when its session disposes it or its gadget is deleted, its storage before its record;
+  // the next instance deletes any this one leaves behind.
 
   // Throw unless the deployment allows sharing gadgets to view only (see
   // AdminConfig.snapshotSharingEnabled). Opening or refreshing a snapshot checks it, as does
@@ -6799,9 +6806,12 @@ class OverseerImpl implements AgentHooks {
     return snapshot;
   }
 
-  deleteGadgetSnapshot(facetName: string): void {
-    this.storage.gadgetSnapshots.delete(facetName);
-    this.ctx.facets.delete(facetName);
+  // Every facet goes before any record: deleting a facet frees its storage without committing in
+  // the Overseer's database, while deleting a record is a commit that an actor over its storage
+  // limit refuses. A record left behind is deleted by the next instance.
+  deleteGadgetSnapshots(facetNames: string[]): void {
+    for (let facetName of facetNames) this.ctx.facets.delete(facetName);
+    for (let facetName of facetNames) this.storage.gadgetSnapshots.delete(facetName);
   }
 
   // Throw unless `snapshot` is still recorded: it is gone once disposed, or deleted with its gadget.
@@ -19055,7 +19065,7 @@ class GadgetSnapshotClientImpl extends RpcTarget implements GadgetSnapshotClient
   }
 
   [Symbol.dispose]() {
-    this.impl.deleteGadgetSnapshot(this.#snapshot.facetName);
+    this.impl.deleteGadgetSnapshots([this.#snapshot.facetName]);
   }
 
   #deny(): never {
@@ -19087,7 +19097,7 @@ class GadgetSnapshotClientImpl extends RpcTarget implements GadgetSnapshotClient
     // snapshot still held.
     let previous = this.#current.facetName;
     this.#snapshot = this.impl.createGadgetSnapshot(gadgetId);
-    this.impl.deleteGadgetSnapshot(previous);
+    this.impl.deleteGadgetSnapshots([previous]);
     return this.#snapshot.refreshedAt;
   }
 
