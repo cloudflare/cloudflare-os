@@ -15,6 +15,7 @@ vi.mock("@gadgets/configurator-ui", () => ({
   }),
   Autocomplete: "Autocomplete",
   Button: "Button",
+  MultiAutocomplete: "MultiAutocomplete",
   Field: "Field",
   Fragment: "Fragment",
   Notice: "Notice",
@@ -402,31 +403,309 @@ describe("Google Chat thread configurator URLs", () => {
   });
 });
 
-const botValues = (resourceUrl: string) => chatAppSpaceConfigurator.initialValuesFromResourceUrl!({
-  resourceUrl, resourceUrlPattern: GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern, ui: noUi,
+/**
+ * The Chat bot picker's `ui`, finding `appDm` (a bare id) as the person's DM with the app when set,
+ * the person as `owner`, and refusing to list the members where `rosterUnavailable`.
+ */
+const botUi = (appDm?: string, { owner = "999", rosterUnavailable = false } = {}) => ({
+  asked: [] as string[],
+  async findAppDm() {
+    this.asked.push("findAppDm");
+    return appDm ? [{ value: `dm:${appDm}`, title: "Direct message with Cloudflare OS" }] : [];
+  },
+  async listChatSpaces(query: string) { this.asked.push(`listChatSpaces ${query}`); return []; },
+  async searchChatSpaceMembers(spaceId: string, query: string) {
+    this.asked.push(`searchChatSpaceMembers ${spaceId} ${query}`);
+    return rosterUnavailable ? { members: [], rosterUnavailable } : { members: [{ value: "111", title: "Alice" }] };
+  },
+  async resolveChatSpaceMembers(spaceId: string, userIds: string[]) {
+    this.asked.push(`resolveChatSpaceMembers ${spaceId} ${userIds.join(",")}`);
+    return [{ value: "111", title: "Alice" }];
+  },
+  async connectedUserId() { this.asked.push("connectedUserId"); return owner; },
 });
+const botValues = (resourceUrl: string, ui: unknown = botUi()) => chatAppSpaceConfigurator.initialValuesFromResourceUrl!({
+  resourceUrl, resourceUrlPattern: GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern, ui: ui as never,
+});
+/** What a URL prefills, less what is kept only for editing. */
+const botPolicy = async (resourceUrl: string, ui?: unknown) => {
+  const { originalUrl: _url, originalCanonicalUrl: _canonical, askersSpaceId: _askersSpace, ...values } =
+    await botValues(resourceUrl, ui) as Record<string, unknown>;
+  return values;
+};
+/**
+ * `values` after picking each of `spaceIds` in the conversation picker in turn, with whether the
+ * picker was ready after each.
+ */
+const botPicks = (values: Record<string, unknown>, ...spaceIds: (string | null)[]) => {
+  let current = values;
+  const ready: boolean[] = [];
+  for (const spaceId of spaceIds) {
+    const rendered = botRender(current);
+    rendered.of("Autocomplete")[0].props.onChange(spaceId);
+    current = { ...current, ...rendered.set[0] };
+    ready.push(botReady(current));
+  }
+  return { values: current, ready };
+};
 const botReady = (values: Record<string, unknown>) =>
   chatAppSpaceConfigurator.isReady!({ values, ui: noUi } as never);
+/** The bot picker rendered with `values`: its nodes, its text, and each setValues() it was given. */
+const botRender = (values: Record<string, unknown>, ui: unknown = noUi) => {
+  const set: Record<string, unknown>[] = [];
+  const tree = chatAppSpaceConfigurator.render!({ values, setValues: (next: Record<string, unknown>) => set.push(next), ui } as never);
+  const all = nodes(tree);
+  return { set, copy: JSON.stringify(tree), of: (component: string) => all.filter(node => node.component === component) };
+};
+/**
+ * Search the allowed-people list shown for `values`, as the frame does, past a refusal it shows in
+ * the dropdown: the values it set.
+ */
+const loadMembers = async (values: Record<string, unknown>, ui: unknown) => {
+  const rendered = botRender(values, ui);
+  await rendered.of("MultiAutocomplete")[0].props.loadOptions("").catch(() => []);
+  return Object.assign({}, ...rendered.set) as Record<string, unknown>;
+};
+/** The allowed-people field's description for `values`. */
+const allowedPeople = (values: Record<string, unknown>, ui: unknown) =>
+  botRender(values, ui).of("Field").find(node => node.props.label === "Allowed people")?.props.description;
+const appPattern = new URLPattern(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern);
+/** `count` distinct bare Chat user IDs, comma-separated. */
+const ids = (count: number) => Array.from({ length: count }, (_, index) => String(1000 + index)).join(",");
 
 describe("Google Chat bot configurator URLs", () => {
   it("mints a URL the server parses back, with the name as typed less its edges", () => {
-    const url = configurableUrl(chatAppSpaceConfigurator, { spaceId: "AAAA1234", displayName: " Deploy Status " });
+    const url = configurableUrl(chatAppSpaceConfigurator, { spaceId: "room:AAAA1234", displayName: " Deploy Status " });
     expect(url).toBe("https://chat.google.com/app/room/AAAA1234/Deploy%20Status");
     expect(parseResourceUrl(url)).toEqual({ kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Deploy Status" });
+    // A bare id, as values from before the kind was named hold, is a room.
+    expect(configurableUrl(chatAppSpaceConfigurator, { spaceId: "AAAA1234", displayName: "Deploy Status" })).toBe(url);
   });
 
-  it("round-trips its own URL back to the same values", () => {
-    const values = { spaceId: "AAAA1234", displayName: "Ping-Bot 2" };
-    expect(botValues(configurableUrl(chatAppSpaceConfigurator, values))).toEqual(values);
-    expect(botValues("https://chat.google.com/app/dm/AAAA1234/Ping%20Bot")).toEqual({ spaceId: "AAAA1234", displayName: "Ping Bot" });
+  it("round-trips its own URL back to the same values, keeping the URL to tell an unchanged edit", async () => {
+    const values = { spaceId: "room:AAAA1234", displayName: "Ping-Bot 2", askerMode: "everyone", askers: null };
+    const url = configurableUrl(chatAppSpaceConfigurator, values);
+    await expect(botValues(url)).resolves.toEqual(
+      { ...values, askersSpaceId: "AAAA1234", originalUrl: url, originalCanonicalUrl: url });
+    await expect(botPolicy("https://chat.google.com/app/dm/AAAA1234/Ping%20Bot", botUi("AAAA1234"))).resolves
+      .toEqual({ spaceId: "dm:AAAA1234", displayName: "Ping Bot", askerMode: "everyone", askers: null });
+  });
+
+  it.for([
+    ["only the owner", "owner", null, "?askers=", []],
+    ["two people", "selected", "222,111,222", "?askers=111,222", ["users/111", "users/222"]],
+  ] as const)("mints and reads back a URL letting %s prompt", async ([, askerMode, askers, query, allowed]) => {
+    const values = { spaceId: "room:AAAA1234", displayName: "Ping Bot", askerMode, askers };
+    const url = configurableUrl(chatAppSpaceConfigurator, values);
+    expect(url).toBe(`https://chat.google.com/app/room/AAAA1234/Ping%20Bot${query}`);
+    expect(appPattern.test(url)).toBe(true);
+    expect(parseResourceUrl(url)).toEqual(
+      { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Ping Bot", allowedAskers: allowed });
+    await expect(botPolicy(url)).resolves.toEqual({ ...values, askers: askers && "111,222" });
+  });
+
+  it("never limits who may prompt in the person's DM with the app", () => {
+    const url = configurableUrl(chatAppSpaceConfigurator,
+      { spaceId: "dm:AAAA1234", displayName: "Ping Bot", askerMode: "selected", askers: "111" });
+    expect(url).toBe("https://chat.google.com/app/dm/AAAA1234/Ping%20Bot");
+    expect(appPattern.test(url)).toBe(true);
+    expect(parseResourceUrl(url)).toEqual({ kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Ping Bot" });
   });
 
   it.for([
     "https://chat.google.com/room/AAAA1234",
     "https://chat.google.com/app/room/AAAA1234",
     "https://chat.google.com/app/room/AAAA1234/%E0%A4",
-  ])("prefills nothing from %s", url => {
-    expect(botValues(url)).toEqual({});
+    "https://chat.google.com/app/room/AAAA1234/Bot?askers=111&askers=222",
+    "https://chat.google.com/app/room/AAAA1234/Bot?askers=alice@example.com",
+    "https://chat.google.com/app/room/AAAA1234/Bot?askers=111,,222",
+    `https://chat.google.com/app/room/AAAA1234/Bot?askers=${Array.from({ length: 51 }, () => "111").join(",")}`,
+    "https://chat.google.com/app/room/AAAA1234/Bot?other=1",
+    "https://chat.google.com/app/room/AAAA1234/Bot#frag",
+  ])("prefills nothing from %s, which the server takes for no Chat bot", async url => {
+    await expect(botValues(url)).resolves.toEqual({});
+    let kind: string | undefined;
+    try {
+      kind = parseResourceUrl(url).kind;
+    } catch {
+      kind = undefined;
+    }
+    expect(kind).not.toBe("chatAppSpace");
+  });
+
+  it("prefills nothing from a URL carrying credentials, nor keeps it", async () => {
+    await expect(botValues("https://user:pass@chat.google.com/app/room/AAAA1234/Ping%20Bot")).resolves.toEqual({});
+  });
+
+  it("reads a room URL naming the person's DM with the app as that DM, which allows no one", async () => {
+    const ui = botUi("DM1");
+    const values = await botPolicy("https://chat.google.com/app/room/DM1/Ping%20Bot?askers=111", ui);
+    expect(values).toEqual({ spaceId: "dm:DM1", displayName: "Ping Bot", askerMode: "everyone", askers: null });
+    expect(ui.asked).toEqual(["findAppDm"]);
+    const rendered = botRender(values);
+    expect(rendered.of("RadioCards")).toEqual([]);
+    expect(rendered.of("MultiAutocomplete")).toEqual([]);
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe("https://chat.google.com/app/dm/DM1/Ping%20Bot");
+    // Not when that can't be told.
+    await expect(botPolicy("https://chat.google.com/app/room/DM1/Ping%20Bot", noUi)).resolves
+      .toEqual({ spaceId: "room:DM1", displayName: "Ping Bot", askerMode: "everyone", askers: null });
+  });
+
+  // The server limits who may prompt wherever Google says the conversation is a room.
+  it("keeps who may prompt from a /dm/ URL naming a room, whatever its spelling", async () => {
+    await expect(botPolicy("https://chat.google.com/app/dm/ROOM1/Bot?askers=111", botUi("DM1"))).resolves
+      .toEqual({ spaceId: "room:ROOM1", displayName: "Bot", askerMode: "selected", askers: "111" });
+    // Unknown, a /dm/ URL is taken for the DM only when it lets anyone prompt.
+    await expect(botPolicy("https://chat.google.com/app/dm/ROOM1/Bot?askers=", noUi)).resolves
+      .toEqual({ spaceId: "room:ROOM1", displayName: "Bot", askerMode: "owner", askers: null });
+    await expect(botPolicy("https://chat.google.com/app/dm/DM1/Bot", noUi)).resolves
+      .toEqual({ spaceId: "dm:DM1", displayName: "Bot", askerMode: "everyone", askers: null });
+  });
+
+  it.for([
+    ["an unchanged legacy DM", "https://chat.google.com/app/room/DM1/Bot", {}, null],
+    ["a renamed legacy DM", "https://chat.google.com/app/room/DM1/Bot", { displayName: "Other" },
+      "https://chat.google.com/app/dm/DM1/Other"],
+    ["unchanged unsorted askers", "https://chat.google.com/app/room/ROOM1/Bot?askers=222,111&cls=1", {}, null],
+    ["askers changed and changed back", "https://chat.google.com/app/room/ROOM1/Bot?askers=222,111",
+      { askers: "111,222" }, null],
+    ["another person chosen", "https://chat.google.com/app/room/ROOM1/Bot?askers=222,111",
+      { askers: "111,222,333" }, "https://chat.google.com/app/room/ROOM1/Bot?askers=111,222,333"],
+    ["the owner alone chosen instead", "https://chat.google.com/app/room/ROOM1/Bot?askers=222,111",
+      { askerMode: "owner" }, "https://chat.google.com/app/room/ROOM1/Bot?askers="],
+  ] as const)("saves %s as %s", async ([, url, change, saved]) => {
+    const values = { ...await botValues(url, botUi("DM1")), ...change };
+    // An unchanged edit saves the URL as it was, so that it rebinds nothing.
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe(saved ?? url);
+  });
+
+  it.for([
+    ["through a search", ["room:ROOM2", null, "room:ROOM1"], "room:ROOM1"],
+    ["in a search that moves on", ["room:ROOM2", null, "room:ROOM2"], "room:ROOM2"],
+  ] as const)("never keeps a name the server refuses, saving it trimmed, %s", async ([, picks, spaceId]) => {
+    const values = await botValues("https://chat.google.com/app/room/ROOM1/Bot%20?askers=");
+    expect(values).not.toHaveProperty("originalUrl");
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe("https://chat.google.com/app/room/ROOM1/Bot?askers=");
+    const picked = botPicks(values, ...picks).values;
+    expect(configurableUrl(chatAppSpaceConfigurator, picked))
+      .toBe(`https://chat.google.com/app/room/${spaceId.slice("room:".length)}/Bot?askers=`);
+  });
+
+  // The person may prompt in any case, so naming them too must not count against the 50.
+  it.for([
+    ["alone", "?askers=OWNER", { askerMode: "owner", askers: null }],
+    ["beside someone", "?askers=OWNER,111", { askerMode: "selected", askers: "111" }],
+  ] as const)("prefills an allowlist naming the person %s as without them", async ([, query, expected]) => {
+    const url = `https://chat.google.com/app/room/ROOM1/Bot${query}`;
+    const values = await botValues(url, botUi(undefined, { owner: "OWNER" }));
+    expect(values).toMatchObject(expected);
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe(url);
+    if (expected.askers) {
+      expect(configurableUrl(chatAppSpaceConfigurator, { ...values, askers: "111,222" }))
+        .toBe("https://chat.google.com/app/room/ROOM1/Bot?askers=111,222");
+    }
+  });
+
+  it("keeps who was chosen when a search picks their room again, and forgets them on another", async () => {
+    const values = await botValues("https://chat.google.com/app/room/ROOM1/Bot?askers=111");
+    const again = botPicks(values, null, "room:ROOM1");
+    // Not ready while searching.
+    expect(again.ready).toEqual([false, true]);
+    expect(again.values).toMatchObject({ spaceId: "room:ROOM1", askerMode: "selected", askers: "111" });
+    expect(configurableUrl(chatAppSpaceConfigurator, again.values)).toBe("https://chat.google.com/app/room/ROOM1/Bot?askers=111");
+
+    const moved = botPicks(values, null, "room:ROOM2");
+    expect(moved.ready).toEqual([false, false]);
+    expect(moved.values).toMatchObject({ spaceId: "room:ROOM2", askerMode: "selected", askers: null, askersSpaceId: "ROOM2" });
+  });
+
+  it.for([
+    ["the owner alone", "?askers=", "owner", null],
+    ["the owner and selected people", "?askers=111,222", "selected", "111,222"],
+  ] as const)("keeps a room limited to %s after picking the DM and back, and the limit in another room", async ([, query, askerMode, askers]) => {
+    const url = `https://chat.google.com/app/room/AAAA1234/Ping%20Bot${query}`;
+    const dm = botPicks(await botValues(url), "dm:DM1");
+    expect(dm.ready).toEqual([true]);
+    expect(configurableUrl(chatAppSpaceConfigurator, dm.values)).toBe("https://chat.google.com/app/dm/DM1/Ping%20Bot");
+
+    const back = botPicks(dm.values, "room:AAAA1234");
+    expect(back.ready).toEqual([true]);
+    expect(back.values).toMatchObject({ spaceId: "room:AAAA1234", askerMode, askers });
+    expect(configurableUrl(chatAppSpaceConfigurator, back.values)).toBe(url);
+
+    const other = botPicks(back.values, "room:BBBB5678");
+    expect(other.values).toMatchObject({ spaceId: "room:BBBB5678", askerMode, askers: null, askersSpaceId: "BBBB5678" });
+  });
+
+  it("lets a saved allowlist be kept or cut where Google Chat refuses to list the members", async () => {
+    const ui = botUi(undefined, { rosterUnavailable: true });
+    const values = await botValues("https://chat.google.com/app/room/ROOM1/Bot?askers=111,222", ui);
+    const loading = botRender(values, ui);
+    // Told in the dropdown, while the chips stay.
+    await expect(loading.of("MultiAutocomplete")[0].props.loadOptions("al")).rejects
+      .toThrow("Google Chat did not allow reading this conversation's member list.");
+    expect(loading.set).toEqual([{ rosterUnavailableSpaces: "ROOM1", rosterTruncatedSpaces: null }]);
+
+    const refused = { ...values, rosterUnavailableSpaces: "ROOM1" };
+    const [field] = botRender(refused, ui).of("Field").filter(node => node.props.label === "Allowed people");
+    expect(field.props.description).toBe("Google Chat did not allow reading this conversation's member list. " +
+      "2 chosen; you can keep or remove them, or change access above.");
+    const cut = botRender(refused, ui);
+    cut.of("MultiAutocomplete")[0].props.onChange("111");
+    expect(cut.set).toEqual([{ askers: "111", askersSpaceId: "ROOM1" }]);
+    expect(botReady({ ...refused, askers: "111" })).toBe(true);
+    expect(configurableUrl(chatAppSpaceConfigurator, { ...refused, askers: "111" }))
+      .toBe("https://chat.google.com/app/room/ROOM1/Bot?askers=111");
+
+    const none = { ...refused, askers: null };
+    expect(botReady(none)).toBe(false);
+    expect(botRender(none, ui).copy).toContain("Choose Only you or Anyone instead.");
+  });
+
+  it("keeps telling a room whose member list Chat refused, after another room and back", async () => {
+    const ui = { ...botUi(), async searchChatSpaceMembers(spaceId: string) {
+      return spaceId === "ROOMA" ? { members: [], rosterUnavailable: true } : { members: [] };
+    } };
+    let values: Record<string, unknown> = { spaceId: "room:ROOMA", displayName: "Bot", askerMode: "selected", askersSpaceId: "ROOMA" };
+    values = { ...values, ...await loadMembers(values, ui) };
+    values = botPicks(values, "room:ROOMB").values;
+    expect(await loadMembers(values, ui)).toEqual({});
+    expect(allowedPeople(values, ui)).toBe("Choose at least one person, or choose Only you.");
+    values = botPicks(values, "room:ROOMA").values;
+    expect(allowedPeople(values, ui)).toBe(
+      "Google Chat did not allow reading this conversation's member list. Choose Only you or Anyone instead.");
+  });
+
+  it("marks only the room whose member list Chat refused, however late it says so", async () => {
+    const refusingA = Promise.withResolvers<{ members: never[]; rosterUnavailable: boolean }>();
+    const ui = { ...botUi(), searchChatSpaceMembers(spaceId: string) {
+      return spaceId === "ROOMA" ? refusingA.promise : Promise.resolve({ members: [] });
+    } };
+    let values: Record<string, unknown> = { spaceId: "room:ROOMA", displayName: "Bot", askerMode: "selected", askersSpaceId: "ROOMA" };
+    const lateA = loadMembers(values, ui);
+    values = botPicks(values, "room:ROOMB").values;
+    values = { ...values, ...await loadMembers(values, ui) };
+    refusingA.resolve({ members: [], rosterUnavailable: true });
+    values = { ...values, ...await lateA };
+
+    expect(allowedPeople(values, ui)).toBe("Choose at least one person, or choose Only you.");
+    expect(allowedPeople(botPicks(values, "room:ROOMA").values, ui)).toContain("did not allow reading");
+  });
+
+  it("says search may miss people only in a room with more members than were read", async () => {
+    const ui = { ...botUi(), async searchChatSpaceMembers(spaceId: string) {
+      return spaceId === "ROOMA" ? { members: [], rosterTruncated: true } : { members: [] };
+    } };
+    const note = "Search may not include everyone in this conversation.";
+    let values: Record<string, unknown> = { spaceId: "room:ROOMA", displayName: "Bot", askerMode: "selected", askersSpaceId: "ROOMA" };
+    expect(allowedPeople(values, ui)).not.toContain(note);
+    values = { ...values, ...await loadMembers(values, ui) };
+    expect(values.rosterTruncatedSpaces).toBe("ROOMA");
+    expect(allowedPeople(values, ui)).toBe(`Choose at least one person, or choose Only you. ${note}`);
+    expect(allowedPeople({ ...values, askers: "111" }, ui)).toBe(`1 chosen. They and you can prompt this gadget. ${note}`);
+    values = botPicks(values, "room:ROOMB").values;
+    expect(await loadMembers(values, ui)).toEqual({});
+    expect(allowedPeople(values, ui)).toBe("Choose at least one person, or choose Only you.");
   });
 
   // Ready exactly when the server would accept the URL it mints, so a name it refuses is caught
@@ -435,7 +714,7 @@ describe("Google Chat bot configurator URLs", () => {
     "Deploy Status", "Ping-Bot 2", "x".repeat(40), "Name ", "help", "Ask", "APPROVE", "Help-", "a*b", "",
     "  ", "-lead", "x".repeat(41), "Ünicode",
   ])("is ready for the name %j exactly when the server accepts it", displayName => {
-    const values = { spaceId: "AAAA1234", displayName };
+    const values = { spaceId: "room:AAAA1234", displayName };
     let accepted = true;
     try {
       parseResourceUrl(configurableUrl(chatAppSpaceConfigurator, values));
@@ -443,6 +722,19 @@ describe("Google Chat bot configurator URLs", () => {
       accepted = false;
     }
     expect(botReady(values)).toBe(accepted);
+  });
+
+  it.for([
+    ["only the owner", "room:AAAA1234", "owner", null, true],
+    ["nobody chosen", "room:AAAA1234", "selected", null, false],
+    ["50 chosen", "room:AAAA1234", "selected", ids(50), true],
+    ["51 chosen", "room:AAAA1234", "selected", ids(51), false],
+    ["an email chosen", "room:AAAA1234", "selected", "alice@example.com", false],
+    ["51 chosen in the DM, where none count", "dm:AAAA1234", "selected", ids(51), true],
+  ] as const)("is ready with %s exactly when it means what was asked", ([, spaceId, askerMode, askers, ready]) => {
+    const values = { spaceId, displayName: "Ping Bot", askerMode, askers };
+    expect(botReady(values)).toBe(ready);
+    if (ready) expect(() => parseResourceUrl(configurableUrl(chatAppSpaceConfigurator, values))).not.toThrow();
   });
 
   it("is not ready without a conversation", () => {
@@ -454,6 +746,80 @@ describe("Google Chat bot configurator URLs", () => {
       "Anyone in this conversation can @mention Cloudflare OS to prompt this gadget, and everyone there sees its replies.");
   });
 
+  it("says changing who can prompt, or the name, needs the old hook turned off before editing", () => {
+    expect(renderedCopy(chatAppSpaceConfigurator)).toContain(
+      "To change who can prompt it, or its name, later: turn off its hook before you edit this connection, then turn on its new hook.");
+    const [who] = botRender({ spaceId: "room:AAAA1234" }).of("Field").filter(field => field.props.label === "Who can prompt this gadget");
+    expect(who.props.description).toBe(
+      "You are always allowed. Changing this later requires disabling the existing hook before editing this connection, then enabling the new hook.");
+  });
+
+  it("offers to limit who can prompt in a room, listing its members only to choose from", async () => {
+    expect(botRender({}).of("RadioCards")).toEqual([]);
+    const everyone = botRender({ spaceId: "room:AAAA1234" });
+    const [cards] = everyone.of("RadioCards");
+    expect(cards.props.value).toBe("everyone");
+    expect(cards.props.options.map((option: { value: string; title: string }) => [option.value, option.title])).toEqual([
+      ["everyone", "Anyone in this conversation"], ["owner", "Only you"], ["selected", "Only you and selected people"],
+    ]);
+    expect(cards.props.options[2].description).toBe(
+      "Only you and up to 50 people you pick below can prompt this gadget. Replies remain visible to the whole conversation.");
+    expect(everyone.of("MultiAutocomplete")).toEqual([]);
+    cards.props.onChange("selected");
+    expect(everyone.set).toEqual([{ askerMode: "selected" }]);
+
+    // The owner alone needs no one listed, so it works where the members can't be.
+    const owner = botRender({ spaceId: "room:AAAA1234", askerMode: "owner" });
+    expect(owner.of("MultiAutocomplete")).toEqual([]);
+    expect(owner.copy).toContain("Only you can @mention Cloudflare OS to prompt this gadget");
+
+    const ui = botUi();
+    const selected = botRender({ spaceId: "room:AAAA1234", askerMode: "selected" }, ui);
+    expect(selected.copy).toContain("everyone in this conversation sees its replies and status messages");
+    expect(selected.copy).toContain("Choose at least one person, or choose Only you.");
+    const [list] = selected.of("MultiAutocomplete");
+    expect(list.props).toMatchObject({ name: "members:AAAA1234", placeholder: "Search people in this conversation..." });
+    await expect(list.props.loadOptions("ali")).resolves.toEqual([{ value: "111", title: "Alice" }]);
+    await expect(list.props.resolveOptions(["111", "222"])).resolves.toEqual([{ value: "111", title: "Alice" }]);
+    expect(ui.asked).toEqual(["searchChatSpaceMembers AAAA1234 ali", "resolveChatSpaceMembers AAAA1234 111,222"]);
+    expect(selected.set).toEqual([]);
+    expect(botRender({ spaceId: "room:AAAA1234", askerMode: "selected", askers: ids(51) }).copy)
+      .toContain("51 chosen. Choose at most 50.");
+  });
+
+  it("offers no limit in the person's DM with the app", () => {
+    const dm = botRender({ spaceId: "dm:AAAA1234", askerMode: "selected", askers: "111" });
+    expect(dm.of("RadioCards")).toEqual([]);
+    expect(dm.of("MultiAutocomplete")).toEqual([]);
+    expect(dm.copy).toContain("Anyone in this conversation can @mention Cloudflare OS");
+  });
+
+  it("forgets who was chosen on picking another room, but not on picking the DM, which allows anyone", () => {
+    const rendered = botRender({ spaceId: "room:AAAA1234", askerMode: "selected", askers: "111", askersSpaceId: "AAAA1234" });
+    const [picker] = rendered.of("Autocomplete");
+    picker.props.onChange("room:AAAA1234");
+    picker.props.onChange("room:BBBB5678");
+    picker.props.onChange("dm:DM1");
+    expect(rendered.set).toEqual([
+      {},
+      { spaceId: "room:BBBB5678", askers: null, askersSpaceId: "BBBB5678" },
+      { spaceId: "dm:DM1" },
+    ]);
+  });
+
+  it("lists the person's DM with the app once, when a search finds it too", async () => {
+    const dm = { value: "dm:DM1", title: "Direct message with Cloudflare OS" };
+    const space = { value: "room:SPACE1", title: "Project" };
+    const ui = { async findAppDm() { return [dm]; }, async listChatSpaces() { return [dm, space]; } };
+    await expect(botRender({}, ui).of("Autocomplete")[0].props.loadOptions("")).resolves.toEqual([dm, space]);
+  });
+
+  it("still lists the rooms when the person's DM with the app can't be looked up", async () => {
+    const space = { value: "room:SPACE1", title: "Project" };
+    const ui = { async findAppDm() { throw new Error("no app token"); }, async listChatSpaces() { return [space]; } };
+    await expect(botRender({}, ui).of("Autocomplete")[0].props.loadOptions("")).resolves.toEqual([space]);
+  });
+
   // The app answers only in conversations it was added to, and in the person's own DM with it.
   it.for([
     ["", true],
@@ -463,14 +829,13 @@ describe("Google Chat bot configurator URLs", () => {
     ["Project", false],
   ] as const)("offers the person's DM with the app for the search %j: %s", async ([query, offered]) => {
     const asked: string[] = [];
-    const dm = { value: "DM1", title: "Direct message with Cloudflare OS" };
-    const space = { value: "SPACE1", title: "Project" };
+    const dm = { value: "dm:DM1", title: "Direct message with Cloudflare OS" };
+    const space = { value: "room:SPACE1", title: "Project" };
     const ui = {
       async findAppDm() { asked.push("findAppDm"); return [dm]; },
       async listChatSpaces(search: string) { asked.push(`listChatSpaces ${search}`); return [space]; },
     };
-    const tree = chatAppSpaceConfigurator.render!({ values: {}, setValues() {}, ui } as never);
-    const picker = nodes(tree).find(node => node.component === "Autocomplete")!;
+    const [picker] = botRender({}, ui).of("Autocomplete");
 
     expect(picker.props.placeholder).toBe("Search by name, or paste a Chat URL or spaces/ID...");
     await expect(picker.props.loadOptions(query)).resolves.toEqual(offered ? [dm, space] : [space]);

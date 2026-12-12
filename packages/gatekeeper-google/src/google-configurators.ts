@@ -6,7 +6,7 @@ import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery
 import { GoogleCalendarApi, hasCalendarReadRole, hasCalendarWriteRole } from "./calendar-api";
 import type { GoogleCalendarInfo } from "./calendar-types";
 import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
-import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
+import { ChatApi, ChatApiError, chatSpaceIdFromReference, isChatNoAccessError, validateChatSpaceId } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleAccountProfile, getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
 import { CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup } from "./cloud-identity-api";
@@ -38,7 +38,7 @@ import type {
   ChatAccountConfiguratorRpc,
 } from "./configurator/chat-account-configurator-types";
 import type { ChatSpaceConfiguratorRpc } from "./configurator/chat-space-configurator-types";
-import type { ChatAppSpaceConfiguratorRpc } from "./configurator/chat-app-space-configurator-types";
+import type { ChatAppSpaceConfiguratorRpc, ChatSpaceMembersResult } from "./configurator/chat-app-space-configurator-types";
 import type { ChatThreadConfiguratorRpc } from "./configurator/chat-thread-configurator-types";
 import type {
   DriveConfiguratorRpc, DriveNode, DriveNodeAncestor, DriveNodePage, DriveWriteAccess,
@@ -48,6 +48,10 @@ import {
   BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GROUP_MAIL_GRANT, OFFICE_IMPORT_GRANT,
   parseResourceUrl, SHARED_DRIVES_GRANT, type ResourceTarget,
 } from "./resources";
+import { obsContext } from "./observability";
+import { CHAT_ASKER_ID_RE, MAX_CHAT_BOT_ASKERS } from "./chat-names";
+
+const logger = obsContext.createLogger({ component: "gatekeeper.google.configurators", vendorId: "google" });
 
 /**
  * Mints an access token for a configurator, forwarding `AccessTokenRequest` to the `UserAccount`
@@ -168,13 +172,18 @@ function optionMatches(parts: (string | undefined)[], query: string): boolean {
   return lowerQuery.split(/\s+/).every(term => corpus.includes(term));
 }
 
+/** `text` as the configurator runtime shows it, folded to compare: no controls or invisible marks, single spaces, lowercase. */
+function foldedText(text: string): string {
+  return (displayText(text) ?? "").normalize("NFKC").replace(/\p{C}/gu, "").replace(/\p{Z}+/gu, " ").trim().toLowerCase();
+}
+
 /**
  * When two names would look the same in the picker. First the name as the configurator runtime
  * shows it, so any two the runtime shows identically match; then folded further, past what the
  * runtime strips, because a false match costs only an ID tail.
  */
 function sameNameKey(title: string): string {
-  return (displayText(title) ?? "").normalize("NFKC").replace(/[\p{C}\p{Z}]/gu, "").toLowerCase();
+  return foldedText(title).replaceAll(" ", "");
 }
 
 /** Whether each title looks like another's among `titles` (see `sameNameKey`). */
@@ -799,33 +808,363 @@ export async function listChatSpaceOptions(
 /** The Chat app's tokens for each Chat bot picker, beside the person's own in googleTokenGetters. */
 const chatAppTokenProviders = new WeakMap<object, AccessTokenProvider>();
 
+/**
+ * Membership pages, of MEMBER_PICKER_PAGE_SIZE joined people each, read for the allowed-people
+ * picker within MEMBER_PICKER_DEADLINE_MS: up to 8,000 people.
+ */
+const MEMBER_PICKER_PAGES = 8;
+const MEMBER_PICKER_PAGE_SIZE = 1000;
+const MEMBER_PICKER_DEADLINE_MS = 4_000;
+/** The most people Chat leaves unnamed whose profiles are read, in one request, within PEOPLE_ENRICH_DEADLINE_MS. */
+const PEOPLE_ENRICH_CAP = 200;
+const PEOPLE_ENRICH_DEADLINE_MS = 1_000;
+/** The most people one search of the allowed-people picker offers. */
+const MAX_SEARCH_MEMBER_OPTIONS = 50;
+
+/** What the picker knows of one person in a room, from Chat and, where it named them not, their profile. */
+type RoomPerson = { name?: string; email?: string };
+type ProfileDetails = Map<string, RoomPerson>;
+/**
+ * A room's members as read: refused by Google Chat, or each joined person besides the person
+ * themself by `users/{id}`, whether pages were left unread, and the options they make.
+ */
+type RoomRoster =
+  | { unavailable: true }
+  | { unavailable?: false; people: Map<string, RoomPerson>; pagesIncomplete: boolean; members: ConfiguratorOption[] };
+
+/** The picker's options for `people`, by name: two alike show their emails, else their ids. */
+function formatRoomMembers(people: ReadonlyMap<string, RoomPerson>): ConfiguratorOption[] {
+  const options = [...people].map(([user, person]) => {
+    const bareId = user.slice("users/".length);
+    return { value: bareId, title: person.name ?? bareId, email: person.email };
+  });
+  const collides = sameNamed(options.map(option => option.title));
+  return options.map(({ email, ...option }, index) => ({
+    ...option,
+    ...(email ? { subtitle: email } : collides[index] ? { subtitle: option.value } : {}),
+  })).toSorted((a, b) => a.title.localeCompare(b.title));
+}
+
+const TIMED_OUT = "Timed out reading conversation members.";
+
+/** `promise`, or a rejection with `signal`'s reason once it aborts. */
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  const { promise: aborted, reject } = Promise.withResolvers<never>();
+  const stop = () => reject(signal.reason ?? new Error(TIMED_OUT));
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/** `person` with what `profile` adds, keeping what Chat already said. */
+const withProfile = (person: RoomPerson, profile: RoomPerson): RoomPerson =>
+  ({ name: person.name ?? profile.name, email: person.email ?? profile.email });
+
+/** `run`, given a signal that aborts after `ms`. */
+async function withDeadline<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), ms);
+  try {
+    return await run(abort.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The People profiles of `users` (`users/{id}`, at most 200), or undefined where they can't be
+ * read: names and emails only make the picker easier to read.
+ */
+async function memberProfiles(api: ChatApi, users: readonly string[], options: { retries?: number } = {},
+): Promise<ProfileDetails | undefined> {
+  try {
+    return await api.profileDetails(users, options);
+  } catch (error) {
+    logger.warn("failed to read the profiles of a Google Chat conversation's members",
+      { event: "chat.app.members.profiles.failed", error });
+    return undefined;
+  }
+}
+
+/**
+ * How closely an option's folded name, email and id `fields` match the folded search `term`: 0
+ * where one is the term, 1 where one starts with it or each of its words starts one of those or a
+ * word of the name, else 2.
+ */
+function matchTier(fields: readonly string[], term: string): number {
+  if (fields.includes(term)) return 0;
+  const titleWords = fields[0].split(" ");
+  const starts = (token: string) => fields.some(field => field.startsWith(token)) || titleWords.some(word => word.startsWith(token));
+  return fields.some(field => field.startsWith(term)) || term.split(" ").every(starts) ? 1 : 2;
+}
+
+/** A picked conversation as the Chat bot picker names it, or a bare Chat space id. */
+const SPACE_CHOICE_RE = /^(?:(dm|room):)?([A-Za-z0-9_-]{1,128})$/;
+
+/**
+ * The options of both lookups, or, where one failed, those of the other if it found any, so that a
+ * broken lookup hides nothing the other found; otherwise the failure, the second's first.
+ */
+async function eitherOptions(first: Promise<ConfiguratorOption[]>, second: Promise<ConfiguratorOption[]>,
+): Promise<ConfiguratorOption[]> {
+  const settled = await Promise.allSettled([first, second]);
+  const [a, b] = settled;
+  if (a.status === "fulfilled" && b.status === "fulfilled") return [...a.value, ...b.value];
+  const failure = (b.status === "rejected" ? b : a as PromiseRejectedResult).reason;
+  for (const result of settled) {
+    if (result.status === "fulfilled" && result.value.length > 0) {
+      logger.warn("one of two Google Chat conversation lookups failed",
+        { event: "chat.app.spaces.lookup.partial_failed", error: failure });
+      return result.value;
+    }
+  }
+  throw failure;
+}
+
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class ChatAppSpaceConfiguratorUI extends RpcTarget implements ChatAppSpaceConfiguratorRpc {
-  constructor(getToken: () => Promise<GoogleAccessToken>, appTokens: AccessTokenProvider) {
+  /** Each room's members, read once per frame and account; a failed read, other than a refusal, is read again. */
+  #memberRosters = new Map<string, Promise<RoomRoster>>();
+  /** The person's bare Chat user ID, once found. */
+  #ownerId?: string;
+  #getCredentialsId?: () => Promise<string | undefined>;
+  /** The credentials the caches above were filled with. */
+  #credentialsId?: string;
+
+  constructor(getToken: () => Promise<GoogleAccessToken>, appTokens: AccessTokenProvider,
+    getCredentialsId?: () => Promise<string | undefined>) {
     super();
     googleTokenGetters.set(this, getToken);
     chatAppTokenProviders.set(this, appTokens);
+    this.#getCredentialsId = getCredentialsId;
+  }
+
+  /**
+   * The account's credentials now, forgetting what was read with others: Allow access may reconnect
+   * the account as someone else. Undefined where they can't be told. Asked until `signal` aborts,
+   * else for PEOPLE_ENRICH_DEADLINE_MS.
+   */
+  async #currentCredentialsId(signal?: AbortSignal): Promise<string | undefined> {
+    if (!this.#getCredentialsId) return undefined;
+    if (!signal) return withDeadline(PEOPLE_ENRICH_DEADLINE_MS, deadline => this.#currentCredentialsId(deadline));
+    const current = await untilAborted(this.#getCredentialsId(), signal);
+    if (this.#credentialsId !== undefined && this.#credentialsId !== current) {
+      this.#ownerId = undefined;
+      this.#memberRosters.clear();
+    }
+    this.#credentialsId = current;
+    return current;
+  }
+
+  /** Throws if the account's credentials are no longer `expected`, so nothing read with them is used. */
+  async #assertCredentialsCurrent(expected: string | undefined, signal?: AbortSignal): Promise<void> {
+    if (!this.#getCredentialsId) return;
+    if (await this.#currentCredentialsId(signal) !== expected) throw new Error("Google account changed; please retry.");
   }
 
   /**
    * The person's own conversations, as the conversation picker lists them, less their direct
-   * messages with other people, where the app can't answer. Their direct message with the app,
-   * pasted, is found as findAppDm() finds it.
+   * messages with other people, where the app can't answer, each as `room:{id}`, after their direct
+   * message with the app if the query names it, as findAppDm() finds it, by link, id or `dm:{id}`.
+   * A `room:{id}`, as a pre-filled picker searches for its value, finds that conversation alone.
    */
   async listChatSpaces(query: string): Promise<ConfiguratorOption[]> {
-    const spaces = await listChatSpaceOptions(new ChatApi(googleTokenProvider(this)), query, { includeDirectMessages: false });
-    const exact = spaces.length === 0 ? chatSpaceIdFromReference(query) : undefined;
-    return exact === undefined ? spaces : (await this.findAppDm()).filter(option => option.value === exact);
+    const [, kind, id] = SPACE_CHOICE_RE.exec(query.trim()) ?? [];
+    const dmId = kind === "room" ? undefined : chatSpaceIdFromReference(query) ?? id;
+    const dm = dmId === undefined ? undefined
+      : this.findAppDm().then(options => options.filter(option => option.value === `dm:${dmId}`));
+    const spaces = kind === "dm" ? undefined
+      : listChatSpaceOptions(new ChatApi(googleTokenProvider(this)), kind === "room" ? `spaces/${id}` : query,
+        { includeDirectMessages: false }).then(options => options.map(option => ({ ...option, value: `room:${option.value}` })));
+    return dm && spaces ? eitherOptions(dm, spaces) : (dm ?? spaces)!;
   }
 
-  /** The person's direct message with the Chat app, which only the app can look up. */
+  /**
+   * The person's direct message with the Chat app, as `dm:{id}`, which only the app can look up:
+   * the frame tells it apart by that, since nobody else is there to allow to prompt a gadget.
+   */
   async findAppDm(): Promise<ConfiguratorOption[]> {
     const appTokens = chatAppTokenProviders.get(this);
     if (!appTokens) throw new Error("Google configurator is not initialized.");
-    const { sub } = await getGoogleAccountProfile(googleTokenProvider(this));
+    const expected = await this.#currentCredentialsId();
+    const sub = await this.connectedUserId();
     const dm = await new ChatApi(appTokens).findDirectMessage(`users/${sub}`);
-    return dm ? [{ ...chatSpaceOption(dm), title: "Direct message with Cloudflare OS" }] : [];
+    // Not the direct message of whom the account was connected as before.
+    await this.#assertCredentialsCurrent(expected);
+    if (!dm) return [];
+    const option = chatSpaceOption(dm);
+    return [{ ...option, value: `dm:${option.value}`, title: "Direct message with Cloudflare OS" }];
+  }
+
+  /** The person's bare Chat user ID. */
+  connectedUserId(): Promise<string> {
+    return this.#ownerIdWithin();
+  }
+
+  /**
+   * The person's bare Chat user ID, asked once found; aborting `signal` ends the asking. Rejected
+   * where the account reconnects as someone else meanwhile.
+   */
+  async #ownerIdWithin(signal?: AbortSignal): Promise<string> {
+    const expected = await this.#currentCredentialsId(signal);
+    if (this.#ownerId !== undefined) return this.#ownerId;
+    const { sub } = await getGoogleAccountProfile(googleTokenProvider(this), signal ? { signal } : {});
+    await this.#assertCredentialsCurrent(expected, signal);
+    this.#ownerId = sub;
+    return sub;
+  }
+
+  /**
+   * Up to MAX_SEARCH_MEMBER_OPTIONS people besides this person who have joined the conversation
+   * `spaceId` (no `spaces/`) and match `query`, as bare Chat user IDs, by name, to choose who else
+   * may prompt a gadget (see #loadRoomMembers()): exact matches first, then prefixes, then the rest,
+   * each by name. `rosterTruncated` where some may be missing, or unnamed so a search by name
+   * misses them.
+   */
+  async searchChatSpaceMembers(spaceId: string, query: string): Promise<ChatSpaceMembersResult> {
+    const roster = await this.#loadRoomMembers(spaceId);
+    if (roster.unavailable) return { members: [], rosterUnavailable: true };
+    // As people see names and emails, past invisible marks.
+    const term = foldedText(query);
+    const matches = roster.members.flatMap(option => {
+      const fields = [foldedText(option.title), foldedText(option.subtitle ?? ""), option.value.toLowerCase()];
+      return optionMatches(fields, term) ? [[fields, option] as const] : [];
+    });
+    const ranked = term
+      ? matches.map(([fields, option]) => [matchTier(fields, term), option] as const).toSorted(([a], [b]) => a - b)
+      : matches;
+    const members = ranked.slice(0, MAX_SEARCH_MEMBER_OPTIONS).map(([, option]) => option);
+    const truncated = roster.pagesIncomplete || [...roster.people.values()].some(person => !person.name);
+    return truncated ? { members, rosterTruncated: true } : { members };
+  }
+
+  /**
+   * The people `userIds` (bare Chat user IDs, at most MAX_CHAT_BOT_ASKERS) name, as the picker shows
+   * them: from the room's members where Chat names them, else from their profiles, read once within
+   * PEOPLE_ENRICH_DEADLINE_MS, as for someone who has left. What a profile adds to a member is kept
+   * for later searches. Anyone found in neither is left out.
+   */
+  async resolveChatSpaceMembers(spaceId: string, userIds: string[]): Promise<ConfiguratorOption[]> {
+    validateChatSpaceId(spaceId);
+    const ids = [...new Set(userIds)].filter(id => CHAT_ASKER_ID_RE.test(id)).slice(0, MAX_CHAT_BOT_ASKERS);
+    if (ids.length === 0) return [];
+    const expected = await this.#currentCredentialsId();
+    // Without the member list, profiles still name people.
+    const roster: RoomRoster = await this.#loadRoomMembers(spaceId).catch((error: unknown) => {
+      logger.warn("failed to list a Google Chat conversation's members", { event: "chat.app.members.list.failed", error });
+      return { unavailable: true };
+    });
+    const needsProfile = ids.filter(id => roster.unavailable || !roster.people.get(`users/${id}`)?.name);
+    const profiles: ProfileDetails = await withDeadline(PEOPLE_ENRICH_DEADLINE_MS, signal => memberProfiles(
+      new ChatApi(googleTokenProvider(this), signal), needsProfile.map(id => `users/${id}`), { retries: 1 })) ?? new Map();
+    // Nothing another account read is kept, or shown.
+    await this.#assertCredentialsCurrent(expected);
+    // By id, as others may have changed the roster meanwhile.
+    if (!roster.unavailable) {
+      let changed = false;
+      for (const [user, profile] of profiles) {
+        const person = roster.people.get(user);
+        if (!person) continue;
+        const merged = withProfile(person, profile);
+        if (merged.name === person.name && merged.email === person.email) continue;
+        roster.people.set(user, merged);
+        changed = true;
+      }
+      if (changed) roster.members = formatRoomMembers(roster.people);
+    }
+    const listed = new Map(roster.unavailable ? [] : roster.members.map(option => [option.value, option]));
+    return ids.flatMap(id => {
+      const option = listed.get(id);
+      if (option) return [option];
+      const profile = profiles.get(`users/${id}`);
+      return profile ? [{ value: id, title: profile.name ?? id, ...(profile.email ? { subtitle: profile.email } : {}) }] : [];
+    });
+  }
+
+  /**
+   * The people besides this person who have joined the conversation `spaceId`, from up to
+   * MEMBER_PICKER_PAGES pages read within MEMBER_PICKER_DEADLINE_MS (`pagesIncomplete` where more
+   * remained, or time or quota ran out), or `unavailable` where Google Chat refuses to list them.
+   * Names come from Chat, else from the profiles of up to PEOPLE_ENRICH_CAP people it leaves
+   * unnamed, or names like another's without an email. Read once per frame and account; rejected
+   * where the account reconnects as someone else meanwhile.
+   */
+  async #loadRoomMembers(spaceId: string): Promise<RoomRoster> {
+    const id = validateChatSpaceId(spaceId);
+    const expected = await this.#currentCredentialsId();
+    const cached = this.#memberRosters.get(id);
+    if (cached) return cached;
+    const loading = this.#readRoomMembers(`spaces/${id}`, expected);
+    this.#memberRosters.set(id, loading);
+    loading.catch(() => {
+      if (this.#memberRosters.get(id) === loading) this.#memberRosters.delete(id);
+    });
+    return loading;
+  }
+
+  async #readRoomMembers(spaceName: string, expected: string | undefined): Promise<RoomRoster> {
+    const people = new Map<string, RoomPerson>();
+    // A token left over is a page not read.
+    let pageToken: string | undefined;
+    try {
+      await withDeadline(MEMBER_PICKER_DEADLINE_MS, async signal => {
+        const self = `users/${await this.#ownerIdWithin(signal)}`;
+        await this.#assertCredentialsCurrent(expected, signal);
+        const api = new ChatApi(googleTokenProvider(this), signal);
+        let pagesRead = 0;
+        for (let page = 0; page < MEMBER_PICKER_PAGES && !signal.aborted; page++) {
+          let result;
+          try {
+            result = await api.listRawMembers(spaceName, {
+              pageSize: MEMBER_PICKER_PAGE_SIZE, filter: 'member.type = "HUMAN"', showGroups: false, showInvited: false,
+              ...(pageToken ? { pageToken } : {}),
+            });
+          } catch (error) {
+            // Out of time or quota after the first page, offer the people read so far; a refusal is still one.
+            const refused = error instanceof ChatApiError && error.status === 403;
+            if (page > 0 && !refused && (signal.aborted || error instanceof ChatApiError && error.status === 429)) return;
+            throw error;
+          }
+          pagesRead++;
+          for (const { state, member } of result.items) {
+            if (state === "JOINED" && member?.type === "HUMAN" && member.name?.startsWith("users/") && member.name !== self) {
+              people.set(member.name, { name: member.displayName || undefined, email: member.email || undefined });
+            }
+          }
+          pageToken = result.nextPageToken;
+          if (!pageToken) return;
+        }
+        // Out of time before a page: not an empty room.
+        if (pagesRead === 0 && signal.aborted) throw signal.reason ?? new Error(TIMED_OUT);
+      });
+    } catch (error) {
+      // Some conversations keep their member list from their members.
+      if (!(error instanceof ChatApiError && error.status === 403)) throw error;
+      await this.#assertCredentialsCurrent(expected);
+      return { unavailable: true };
+    }
+    // Those unnamed first, then namesakes an email would tell apart; once, briefly: without, people show their ids.
+    const entries = [...people];
+    const collides = sameNamed(entries.map(([, person]) => person.name ?? ""));
+    const unnamed = entries.flatMap(([user, person]) => person.name ? [] : [user]);
+    const namesakes = entries.flatMap(([user, person], index) => person.name && !person.email && collides[index] ? [user] : []);
+    const wanted = [...unnamed, ...namesakes].slice(0, PEOPLE_ENRICH_CAP);
+    if (wanted.length > 0) {
+      const profiles = await withDeadline(PEOPLE_ENRICH_DEADLINE_MS, signal => memberProfiles(
+        new ChatApi(googleTokenProvider(this), signal), wanted, { retries: 1 }));
+      for (const [user, profile] of profiles ?? []) {
+        const person = people.get(user);
+        if (person) people.set(user, withProfile(person, profile));
+      }
+    }
+    // Not another account's members, nor this one's less the other account's person.
+    await this.#assertCredentialsCurrent(expected);
+    return { people, pagesIncomplete: Boolean(pageToken), members: formatRoomMembers(people) };
   }
 }
 

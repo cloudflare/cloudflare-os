@@ -226,10 +226,14 @@ export type GoogleAccountProfile = {
   picture?: string;
 };
 
-export async function getGoogleAccountProfile(accessToken: string | AccessTokenProvider): Promise<GoogleAccountProfile> {
+/** The account behind `accessToken`; aborting `options.signal` ends the request. */
+export async function getGoogleAccountProfile(
+  accessToken: string | AccessTokenProvider, options: { signal?: AbortSignal } = {},
+): Promise<GoogleAccountProfile> {
   const response = await fetchWithAuthRetry('https://www.googleapis.com/oauth2/v3/userinfo', {
     method: 'GET',
     headers: { 'Accept': 'application/json' },
+    ...(options.signal ? { signal: options.signal } : {}),
   }, typeof accessToken === "string" ? async () => accessToken : accessToken);
 
   if (!response.ok) {

@@ -373,6 +373,21 @@ export function gadgetPickerResolvedCard(text: string): Pick<ChatAppCard, "cards
   };
 }
 
+/**
+ * Tell an asker that they may not prompt the gadget their message was for (`gadget`), or any gadget
+ * here (`none`), naming none, so that it says nothing of who may.
+ */
+export function accessDeniedCard(scope: "none" | "gadget"): ChatAppCard {
+  const text = scope === "none"
+    ? "You don't have access to any gadgets in this conversation."
+    : "You can't prompt that gadget.";
+  return {
+    // Fixed text with nothing HTML would read as markup.
+    cardsV2: [{ cardId: "access-denied", card: { sections: [{ widgets: [{ textParagraph: { text } }] }] } }],
+    fallbackText: text,
+  };
+}
+
 const ADDRESSEE_FOOTER = "Mention me and start your message with one of these.";
 
 /**
