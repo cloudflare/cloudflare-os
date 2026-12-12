@@ -340,6 +340,8 @@ export class ChatSession {
   #answering = 0
   #held: { run: number; chat: AiChatMetadata } | undefined
   #reading: Promise<void> = Promise.resolve()
+  // Settles once the chat's pending actions are listed for this connection (`#readPendingActions`).
+  #actionsListed: Promise<unknown> = Promise.resolve()
   // What the user is asked to keep, and the wait before asking, from when the turn ended.
   #keep: KeepAsk | undefined
   // The epoch it is asked over, to say again what it is as more is written into it.
@@ -1226,7 +1228,7 @@ export class ChatSession {
         (chat) => this.#live(run, () => this.#applyReadChat(run, chat)),
         (error) => this.#lost(run, error),
       )
-      this.#readPendingActions(run, overseer).then(
+      this.#actionsListed = this.#readPendingActions(run, overseer).then(
         (pending) => this.#live(run, () => {
           // The records that changed while the pages were read, over them: one decided goes, one
           // still pending keeps its place, and one newly pending is added.
@@ -1391,6 +1393,9 @@ export class ChatSession {
       // What is asked about is what has been loaded, should the start of the epoch be out of reach.
       // Actions alone are counted by the metadata, with nothing to read back for.
       if (workpieces !== '') await this.#loadedSince(run, epoch)
+      // Nor before every action that waits is listed: one from before the loaded messages is shown
+      // only then, and keeping applies it with the rest.
+      if (actions > 0) await this.#actionsListed
       if (run === this.#run && !this.#agentActive) this.#askToKeep(epoch)
     })
   }

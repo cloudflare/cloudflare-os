@@ -31,6 +31,8 @@ export type ConnectionPreviewOptions = {
   chatId?: number
   /** Escape was pressed in the page, which keeps its keys from the app. */
   onEscape?: () => void
+  /** Where the pointer is over the page, as far down its frame: a frame keeps its pointer from the window. */
+  onPointerAt?: (y: number) => void
 }
 
 // Not a latency budget: past this, the reply is taken to be never coming, and a retry is offered.
@@ -222,7 +224,7 @@ export class ConnectionPreview {
     const root = new GadgetFrameRoot(server, host, {
       reportConsole: () => {},
       escape: () => this.options.onEscape?.(),
-      pointerAt: () => {},
+      pointerAt: (y) => this.options.onPointerAt?.(y),
     })
     this.#link = { server, session: newMessagePortRpcSession(port, root) }
     // The page reads through the session, which can go without the rest. One that never connected

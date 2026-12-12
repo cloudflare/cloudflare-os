@@ -149,9 +149,11 @@ export type ActionItem = Row & {
   kept: boolean
   /**
    * Why it could not be applied when last tried (`ActionLogEntry.applyError`), in words to show,
-   * with that it may have gone through all the same where nobody can tell: only while pending.
+   * with that it may have gone through all the same where nobody can tell, and whether trying
+   * again could work: only while pending. It is answered on its own card, as keeping the chat's
+   * changes would only fail on it again.
    */
-  failure?: string
+  failure?: { message: string; retryable: boolean }
   /**
    * The item of its connection it changes, as the connection's own code names it
    * (`ActionDescription.location`), which that code draws where it draws its resource.
@@ -482,8 +484,11 @@ const resolutionOf = ({ state, autoApproved, resolvedBy }: ActionLog): string | 
 }
 
 // As the old Workshop says it. Whether it went through is the provider's to say, so it is checked there.
-const failureOf = ({ message, outcomeUnknown }: NonNullable<ActionLog['applyError']>) =>
-  `Couldn’t apply this: ${message}${/[.!?]$/.test(message) ? '' : '.'}${outcomeUnknown ? ' It may have gone through anyway, so check before you deny it or try again.' : ''}`
+const failureOf = ({ message, retryable, outcomeUnknown }: NonNullable<ActionLog['applyError']>) => ({
+  message: `Couldn’t apply this: ${message}${/[.!?]$/.test(message) ? '' : '.'}${
+    outcomeUnknown ? ' It may have gone through anyway, so check before you deny it or try again.' : retryable ? '' : ' It can only be denied.'}`,
+  retryable,
+})
 
 const actionItem = (id: number, log: ActionLog, automatic = false, awaited = false): Omit<ActionItem, 'key'> => {
   const { description, gatekeeperId } = log

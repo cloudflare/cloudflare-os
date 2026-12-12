@@ -1168,6 +1168,21 @@ describe('ChatSession', () => {
       })
     })
 
+    it('does not ask about actions before every one that waits is listed, as one from further back shows only then', async () => {
+      const acting: AiChatMetadata = { ...chat(0, 'Chat', 1), pendingActions: 2 }
+      const fake = fakeOverseer(Promise.resolve([acting]))
+      const listed = deferred<Awaited<ReturnType<Overseer['listActions']>>>()
+      fake.listActions.mockReturnValueOnce(listed.promise)
+      const session = await started(fake)
+      vi.useFakeTimers()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBeUndefined()
+
+      listed.resolve({ entries: [] })
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toMatchObject({ actions: 2 })
+    })
+
     it('asks about the actions waiting in a chat that changes no code, saying how many', async () => {
       const acting = (activeAgent?: AiChatAuthorInfo): AiChatMetadata => ({ ...chat(0, 'Chat', 1, activeAgent), pendingActions: 2 })
       const fake = fakeOverseer(Promise.resolve([acting(agentAuthor)]))

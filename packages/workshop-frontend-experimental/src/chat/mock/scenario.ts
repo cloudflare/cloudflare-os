@@ -114,6 +114,8 @@ export type ActionOptions = {
   gatekeeperId?: number
   /** Applying it was tried and failed, with this to say (`ActionLogEntry.applyError`). */
   applyError?: string
+  /** Applying it again cannot work (`applyError.retryable` is false). */
+  final?: true
   /** Kept while what it changes was still to be created (`ActionLogEntry.accepted`). */
   accepted?: true
 }
@@ -132,6 +134,7 @@ export const action = ({
   creation,
   gatekeeperId,
   applyError,
+  final,
   accepted,
 }: ActionOptions): Authored<'action'> => {
   const resolver = autoApprovedBy ?? resolvedBy ?? (state === 'pending' ? undefined : VIEWER)
@@ -152,7 +155,7 @@ export const action = ({
     autoApproved: autoApprovedBy ? true : undefined,
     appliedAt: resolver ? new Date(0) : undefined,
     creation,
-    applyError: applyError === undefined ? undefined : { message: applyError, retryable: true },
+    applyError: applyError === undefined ? undefined : { message: applyError, retryable: !final },
     accepted: accepted && { by: VIEWER, at: new Date(0), autoApproved: false },
   })
 }

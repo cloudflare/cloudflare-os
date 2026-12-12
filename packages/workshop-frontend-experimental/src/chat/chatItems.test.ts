@@ -455,8 +455,10 @@ describe('toChatFeed', () => {
 
     it('says why one could not be applied, while it still waits', () => {
       const [failed, fine] = only(feed(action({ title: 'Relabel', applyError: 'The board is read-only' }), action({ title: 'Label' })), 'action')
-      expect(failed.failure).toBe('Couldn’t apply this: The board is read-only.')
+      expect(failed.failure).toEqual({ message: 'Couldn’t apply this: The board is read-only.', retryable: true })
       expect(fine.failure).toBeUndefined()
+      expect(only(feed(action({ title: 'Edit cells', applyError: 'The cells changed', final: true })), 'action')[0].failure)
+        .toEqual({ message: 'Couldn’t apply this: The cells changed. It can only be denied.', retryable: false })
       expect(only(feed(action({ title: 'Relabel', state: 'denied', applyError: 'The board is read-only.' })), 'action')[0].failure).toBeUndefined()
     })
 

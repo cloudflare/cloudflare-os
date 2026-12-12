@@ -234,7 +234,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   }
 
   // The model, and how thinking is shown, before the send button.
-  const modelPicker = <ComposerMenu mode={{ mode: restricted ? 'review' : mode, restricted, onChange: setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
+  const modelPicker = <ComposerMenu mode={{ mode: restricted && mode === 'auto' ? 'review' : mode, restricted, onChange: setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
   const composerProblem = problem === undefined ? undefined : { message: problem, onDismiss: () => setProblem(undefined) }
 
   // Once something is said, it is shown as the conversation it becomes; if it could not be sent,

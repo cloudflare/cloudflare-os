@@ -199,11 +199,13 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }
       // Kept already, and waiting only for what it changes to be created: nothing is asked.
-      if (item.kept) return <ActionCard {...request} state="queued" incomplete={item.incomplete} failure={item.failure} />
+      if (item.kept) return <ActionCard {...request} state="queued" incomplete={item.incomplete} failure={item.failure?.message} />
       // Applied by the chat itself, in Auto: nothing is asked, by it or about it.
       if (item.goesAhead) return <ActionCard {...request} state="queued" automatic incomplete={item.incomplete} />
-      // Kept with the chat's changes, which the end of the conversation asks about once.
-      if (item.waitsForKeep) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} failure={item.failure} />
+      // Kept with the chat's changes, which the end of the conversation asks about once. One that
+      // could not be applied is answered here, on its own: keeping would only fail on it again, and
+      // denying it leaves the rest to be kept.
+      if (item.waitsForKeep && !item.failure) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} />
       const { rule } = item
       const { onAlwaysApprove } = handlers
       return (
@@ -212,10 +214,10 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           state="pending"
           incomplete={item.incomplete}
           restricted={restricted}
-          failure={item.failure}
-          onApprove={() => handlers.onApprove(item)}
+          failure={item.failure?.message}
+          onApprove={item.failure?.retryable === false ? undefined : () => handlers.onApprove(item)}
           onDeny={() => handlers.onDeny(item.actionId)}
-          onAlwaysApprove={rule && onAlwaysApprove && (() => onAlwaysApprove(rule))}
+          onAlwaysApprove={rule && !item.failure && onAlwaysApprove ? () => onAlwaysApprove(rule) : undefined}
         />
       )
     }

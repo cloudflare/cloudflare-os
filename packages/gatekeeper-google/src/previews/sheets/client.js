@@ -915,6 +915,13 @@ function peekFocused() {
   else document.activeElement.blur();
 }
 
+// What a cell holds as the strip over the grid says it: what a change enters as entered, and what
+// one clears as the spreadsheet still has it.
+const holds = cell => cell?.change !== undefined && cell.entered !== null ? String(cell.entered) : showing(cell).text;
+// Whether a cell is one a change clears, in the view with nothing marked, which draws it as it
+// will be: empty, in the strip and where it is copied as in the grid.
+const clears = cell => !marking.on() && showing(cell).look === 'cut';
+
 // Rings the cells named as Google Sheets rings them, and says them in the strip above the grid.
 // Of a range that is its first cell, and the rest are tinted.
 function showPick(name) {
@@ -931,7 +938,7 @@ function showPick(name) {
     const { row, column, cell } = node.at;
     shown.head.row[trackOf(shown.rows, row)]?.classList.add('on');
     shown.head.column[trackOf(shown.columns, column)]?.classList.add('on');
-    stripText.textContent = cell?.change !== undefined && cell.entered !== null ? String(cell.entered) : showing(cell).text;
+    stripText.textContent = clears(cell) ? '' : holds(cell);
   }
 }
 
@@ -973,7 +980,7 @@ function pickedLines(write) {
 // drawn, as a merge is that starts in a hidden row or column.
 function pickedText(pending) {
   if (!picked || !shown) return undefined;
-  if (!picked.includes(':')) return shown.nodes.has(picked) ? stripText.textContent : undefined;
+  if (!picked.includes(':')) return shown.nodes.has(picked) ? holds(shown.nodes.get(picked).at.cell) : undefined;
   const { text, whole } = pickedLines(({ text, look }) => pending && look === 'cut' ? '' : text.replace(/[\t\r\n]+/g, ' '));
   return whole ? text : undefined;
 }
@@ -987,8 +994,9 @@ function pickedCopy() {
   if (!picked || !shown) return undefined;
   const write = held => /[\t\r\n]|^"/.test(held) ? `"${held.replaceAll('"', '""')}"` : held;
   const alone = shown.nodes.get(picked);
-  if (alone) return write(showing(alone.at.cell).text);
-  const { text, any } = pickedLines(held => write(held.text));
+  const drawn = ({ text, look }) => look === 'cut' && !marking.on() ? '' : text;
+  if (alone) return write(drawn(showing(alone.at.cell)));
+  const { text, any } = pickedLines(held => write(drawn(held)));
   return any ? text : undefined;
 }
 
@@ -1637,7 +1645,11 @@ export default {
     gadget = session;
     build();
     // Marked or not, the sheet is drawn the same: its styles leave the marks off.
-    marking = markChanges(() => saySpot());
+    marking = markChanges(() => {
+      // The strip says the cell picked as the view now draws it.
+      showPick(picked);
+      saySpot();
+    });
     saySpot = reportSpot(host, here, UNSAVED, '#grid', '.picked, .ranged');
     loadOnRefresh(load);
     // The host sends this to the sheet the reader left, if there is one, before anything is read:

@@ -150,7 +150,10 @@ export const AsidePane = (props: AsidePaneProps) => {
   })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
   // What a connection reaches, as its service's own code draws it, read-only, its waiting changes marked.
-  const { preview, ui: previewUi } = useConnectionPreview(item.kind === 'connection' ? item.connection : undefined, () => onFullScreenChange(false))
+  const { preview, ui: previewUi } = useConnectionPreview(item.kind === 'connection' ? item.connection : undefined, {
+    onEscape: () => onFullScreenChange(false),
+    onPointerAt: (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
+  })
   useEffect(() => preview?.showIn(() => frame.current?.contentWindow), [preview])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.

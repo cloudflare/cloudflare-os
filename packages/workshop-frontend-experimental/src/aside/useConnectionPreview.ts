@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useHandler } from '@/hooks/useHandler'
 import { useApi } from '@/rpc/ApiContext'
 import type { AsideConnection } from './asideItems'
 import { ConnectionPreview, type ConnectionUi } from './ConnectionPreview'
@@ -9,12 +10,13 @@ const loading = () => LOADING
 
 /**
  * The preview of a connection, live, while it is the one shown; nothing for anything else. A new
- * API, from a new connection to the backend, starts it again. `onEscape` is the one it was first
- * given for the connection, so it must not need to change.
+ * API, from a new connection to the backend, starts it again. Escape pressed in its page, and where
+ * the pointer is over it, are told to whichever handlers it was last given.
  */
-export const useConnectionPreview = (connection: AsideConnection | undefined, onEscape: () => void) => {
+export const useConnectionPreview = (connection: AsideConnection | undefined, { onEscape, onPointerAt }: { onEscape: () => void; onPointerAt: (y: number) => void }) => {
   const { api } = useApi()
-  const escape = useRef(onEscape)
+  const escape = useHandler(onEscape)
+  const pointerAt = useHandler(onPointerAt)
   const workspaceId = connection?.workspaceId
   const gatekeeperId = connection?.gatekeeperId
   const item = connection?.item
@@ -22,8 +24,8 @@ export const useConnectionPreview = (connection: AsideConnection | undefined, on
   const preview = useMemo(
     () => workspaceId === undefined || gatekeeperId === undefined
       ? undefined
-      : new ConnectionPreview(() => api.openWorkspace(workspaceId), gatekeeperId, { item, chatId, onEscape: () => escape.current() }),
-    [api, workspaceId, gatekeeperId, item, chatId],
+      : new ConnectionPreview(() => api.openWorkspace(workspaceId), gatekeeperId, { item, chatId, onEscape: escape, onPointerAt: pointerAt }),
+    [api, workspaceId, gatekeeperId, item, chatId, escape, pointerAt],
   )
   useEffect(() => {
     preview?.start()

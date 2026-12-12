@@ -35,7 +35,8 @@ export type ActionCardProps = Request & {
       restricted?: boolean
       /** Why it could not be applied when last tried, in a sentence or two. */
       failure?: string
-      onApprove: () => ActionResult
+      /** Left out for one that cannot be applied, which can only be denied. */
+      onApprove?: () => ActionResult
       onDeny: () => ActionResult
       /** Approve this kind of action from now on. Not offered in a restricted workspace. */
       onAlwaysApprove?: () => ActionResult
@@ -214,6 +215,6 @@ const Answers = ({ onApprove, onDeny, onAlwaysApprove, restricted, pending, run,
       </Button>
     )}
     <Button disabled={pending} aria-describedby={describedBy} onClick={() => run(onDeny)}>Deny</Button>
-    <Button variant="primary" disabled={pending} aria-describedby={describedBy} onClick={() => run(onApprove)}>Approve</Button>
+    {onApprove && <Button variant="primary" disabled={pending} aria-describedby={describedBy} onClick={() => run(onApprove)}>Approve</Button>}
   </div>
 )

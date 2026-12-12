@@ -542,9 +542,14 @@ it('offers to show its changes, on at first, and draws the sheet clean as it wil
   expect(look(cell('A3')).color).toBe('rgba(0, 0, 0, 0)')
   expect(look(cell('A2')).backgroundColor).not.toBe(tint)
   expect(cell('A2').textContent).toBe('West')
+  // What the changes clear is empty in the strip and where it is copied too, as it is in the grid.
+  cell('A3').click()
+  expect([doc.querySelector('#strip .fx')?.textContent, copied(doc)]).toEqual(['', [true, '']])
 
   toggle.click()
   expect([doc.body.classList.contains('clean'), look(doc.getElementById('marks')!).display === 'none']).toEqual([false, false])
+  // Marked again, it is what the spreadsheet still holds, struck through.
+  expect([doc.querySelector('#strip .fx')?.textContent, copied(doc)]).toEqual(['APAC', [true, 'APAC']])
 })
 
 it('offers no switch for a spreadsheet with no changes', async () => {

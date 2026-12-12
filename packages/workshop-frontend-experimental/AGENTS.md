@@ -379,7 +379,10 @@ about (`askedActions`). Actions that do the same to the same thing are one row, 
 to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
 still says Waiting, and no later question lists it or denies it. One that could not be applied
 says why on its card while it waits (`ActionItem.failure`), and that it may have gone through
-anyway where nobody can tell.
+anyway where nobody can tell, and is answered there on its own (Deny, and Approve to try again
+unless that cannot work): keeping would only fail on it again, and denying it leaves the rest to
+be kept. The question waits until every action that waits is listed (`#actionsListed`), as one
+from before the loaded messages shows only then.
 
 A card asking about an action comes in once and stays where it is, in every mode. One that waits
 for Keep (it does not hold the agent up, `awaitDecision`, and is no creation) is in the conversation
