@@ -364,42 +364,45 @@ describe("env.GIT presence", () => {
         .toEqual({ GIT: { type: "gatekeeper", id: 1, executionId: "exec-1" } });
   }));
 
-  it("reserves the name for new gadget bindings", () => withImpl(async impl => {
+  // The name the file tools read a chat's earlier messages under is reserved the same way.
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s for new gadget bindings",
+      name => withImpl(async impl => {
     impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     seedGadget(impl, 100, { CONN: { target: 1 } });
-    expect(() => impl.bindWorkpiece(100, "GIT", 1)).toThrow(/`GIT` is reserved/);
-    expect(() => impl.renameBinding(100, "CONN", "GIT")).toThrow(/`GIT` is reserved/);
+    expect(() => impl.bindWorkpiece(100, name, 1)).toThrow(`\`${name}\` is reserved`);
+    expect(() => impl.renameBinding(100, "CONN", name)).toThrow(`\`${name}\` is reserved`);
   }));
 
-  it("reserves the name in new chat seeds, renaming legacy entries",
-      () => withImpl(async impl => {
-    // A legacy gadget binding named GIT (in the default binding list), and an ambient resource
-    // whose gatekeeper suggests the name.
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in new chat seeds, renaming legacy entries",
+      name => withImpl(async impl => {
+    // A legacy gadget binding of that name (in the default binding list), and an ambient
+    // resource whose gatekeeper suggests the name.
     impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     impl.storage.gatekeepers.put({ id: 2, resourceTitle: "Ambient", class: {} as any,
                                    creationSpec: { type: "ambient", vendorId: "v" } });
     impl.getGatekeeperFacet = () => ({
       describe: async () =>
-          ({ title: "T", url: "https://example.com", suggestedBindingName: "GIT" }),
+          ({ title: "T", url: "https://example.com", suggestedBindingName: name }),
       getAgentCatalog: async () => null,
     });
-    seedGadget(impl, 100, { GIT: { target: 1 } });
+    seedGadget(impl, 100, { [name]: { target: 1 } });
     for (let id of [1, 2]) {
       impl.storage.chatMeta.put(
           { id, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(id) });
     }
 
     await impl.prepareChatBindings(1, []);
-    expect(impl.getChatAgentContext(1).bindings).toEqual({ G100: 100, GIT_2: 1, GIT_3: 2 });
-    expect(impl.chatScopeNames(1)).toContain("GIT");
+    expect(impl.getChatAgentContext(1).bindings)
+        .toEqual({ G100: 100, [`${name}_2`]: 1, [`${name}_3`]: 2 });
+    expect(impl.chatScopeNames(1)).toContain(name);
 
-    // A chat seeded before the reservation keeps its GIT binding.
-    impl.storage.chatContext.put({ chatId: 2, bindings: { GIT: 1 } });
+    // A chat seeded before the reservation keeps its binding.
+    impl.storage.chatContext.put({ chatId: 2, bindings: { [name]: 1 } });
     await impl.prepareChatBindings(2, []);
-    expect(impl.getChatAgentContext(2).bindings).toMatchObject({ GIT: 1 });
+    expect(impl.getChatAgentContext(2).bindings).toMatchObject({ [name]: 1 });
   }));
 
-  it("reserves the name in agent spawner envs", async () => {
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in agent spawner envs", async name => {
     let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = (instance as unknown as { impl: any }).impl;
@@ -411,8 +414,8 @@ describe("env.GIT presence", () => {
           ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
       seedGadget(impl, 100);
       await expect(client.newAgentSpawnerGatekeeper(
-          { displayName: "Spawner", modelId: "m", env: { GIT: 100 } }))
-          .rejects.toThrow(/`GIT` is reserved/);
+          { displayName: "Spawner", modelId: "m", env: { [name]: 100 } }))
+          .rejects.toThrow(`\`${name}\` is reserved`);
     });
   });
 

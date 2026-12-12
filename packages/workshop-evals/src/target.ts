@@ -59,7 +59,26 @@ const GATEWAY_ROUTES: Readonly<Partial<Record<AiModelProvider, string>>> = {
   google: "google-ai-studio",
 };
 
-export type LocalEvalTarget = AsyncDisposable & { session: WorkshopAgentSession };
+// The events with which agent.ts logs a compaction that failed, and one that could not keep the
+// messages it summarized as files.
+const COMPACTION_FAILURE_EVENTS =
+    ["agent.compaction.failed", "agent.compaction.earlier.messages.failed"];
+// The two things agent.ts itself says of a compaction that got no summary, where the logged
+// error's text begins with one. Any other error's text can be a provider's response body, which
+// a trial's uploaded result must not hold, and such a body can quote either sentence.
+const WORKSHOP_REASON =
+    /^Compaction produced (?:no summary \(stop reason \w+\)|an empty summary)\./;
+
+export type LocalEvalTarget = AsyncDisposable & {
+  session: WorkshopAgentSession;
+  /**
+   * Each time the Workshop logged that a compaction in the session's workspace failed, or could
+   * not keep the messages it summarized as files: the event, with the HTTP status of a refused
+   * request or what the Workshop itself said of the failure. The chat records neither, so the
+   * log alone says why. The error's own text is left out (see WORKSHOP_REASON).
+   */
+  compactionFailures(): string[];
+};
 
 // Workshops started and not yet confirmed stopped, whether still running or refusing to shut down.
 // Such a workerd may still run model-authored code whose requests route through this process's
@@ -296,7 +315,23 @@ export async function openLocalEvalTarget(
     },
   };
   const session = await openAgentSession(workshop.url, options);
-  return { session, [Symbol.asyncDispose]: () => session.close() };
+  return {
+    session,
+    // Trials of one model share a Workshop and its log. Match `gadgetId` and `event` as fields
+    // before `error:` so an error quoting another trial's ID or an event name never misattributes.
+    compactionFailures: () => workshop.server.getLogs().flatMap(({ message }) => {
+      const at = message.search(/\berror: /);
+      const [fields, error] = at < 0 ? [message, ""] : [message.slice(0, at), message.slice(at)];
+      const event = COMPACTION_FAILURE_EVENTS.find(name => fields.includes(`event: '${name}'`));
+      if (event === undefined || !fields.includes(`gadgetId: '${session.workspaceId}'`)) return [];
+      const status = /\bstatusCode: (\d{3})\b/.exec(fields)?.[1];
+      const text = /^error: ['"`](?:\w+: )?(.*)/s.exec(error)?.[1] ?? "";
+      const reason = WORKSHOP_REASON.exec(text)?.[0];
+      return [reason !== undefined ? `${event}: ${reason}`
+        : status !== undefined ? `${event} (HTTP ${status})` : event];
+    }),
+    [Symbol.asyncDispose]: () => session.close(),
+  };
 }
 
 /**

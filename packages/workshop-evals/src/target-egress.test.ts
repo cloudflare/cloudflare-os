@@ -14,12 +14,15 @@ type StartOptions = {
 
 const fakes = vi.hoisted(() => {
   const configs: CapturedConfig[] = [];
-  const session = { close: vi.fn(() => Promise.resolve()) };
+  const session = { workspaceId: "workspace", close: vi.fn(() => Promise.resolve()) };
   return {
     configs,
     session,
     openSession: vi.fn(() => Promise.resolve(session)),
-    server: { close: vi.fn(() => Promise.resolve()) },
+    server: {
+      close: vi.fn(() => Promise.resolve()),
+      getLogs: vi.fn((): { message: string }[] => []),
+    },
   };
 });
 
@@ -174,8 +177,8 @@ it("leaves the Workshop config alone for direct access", async () => {
 });
 
 it("gives a model's concurrent trials one Workshop with a session each", async () => {
-  const first = { close: vi.fn(() => Promise.resolve()) };
-  const second = { close: vi.fn(() => Promise.resolve()) };
+  const first = { ...fakes.session, close: vi.fn(() => Promise.resolve()) };
+  const second = { ...fakes.session, close: vi.fn(() => Promise.resolve()) };
   fakes.openSession.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
 
   const [opened] = await Promise.all([
@@ -190,6 +193,57 @@ it("gives a model's concurrent trials one Workshop with a session each", async (
   expect(fakes.server.close).not.toHaveBeenCalled();
   await closeLocalEvalRuntimes();
   expect(fakes.server.close).toHaveBeenCalledOnce();
+});
+
+/** A log line as the Workshop's logger prints it, for a failure whose error reads `error`. */
+function logged(workspaceId: string, event: string, statusCode: number | undefined, error: string)
+    : { message: string } {
+  return { message: `{ gadgetId: '${workspaceId}', chatId: 0, event: '${event}', ` +
+    `statusCode: ${statusCode}, error: '${error}', errorStack: '${error}\\n    at runAgentPass' }` };
+}
+
+// Trials of one model share a Workshop, and so its log. A trial's result is uploaded, and an
+// error's text can be a provider's response body.
+it("lists a trial's own compaction failures by event, status and the Workshop's own words", async () => {
+  fakes.openSession
+    .mockResolvedValueOnce({ ...fakes.session, workspaceId: "workspace-a" })
+    .mockResolvedValueOnce({ ...fakes.session, workspaceId: "workspace-b" });
+  const [first, second] = await Promise.all([
+    openLocalEvalTarget(DIRECT, WORKERS_AI_MODEL, 25),
+    openLocalEvalTarget(DIRECT, WORKERS_AI_MODEL, 25),
+  ]);
+  fakes.server.getLogs.mockReturnValue([
+    logged("workspace-a", "agent.compaction.failed", 400,
+        `Error: 400 {"error":{"message":"PROVIDER-BODY"}}`),
+    logged("workspace-a", "agent.compaction.failed", undefined,
+        "Error: Compaction produced no summary (stop reason tool_use)."),
+    logged("workspace-b", "agent.compaction.earlier.messages.failed", undefined,
+        "Error: PROVIDER-BODY"),
+    // A provider's text that holds the Workshop's sentence, or a status, supplies neither.
+    logged("workspace-b", "agent.compaction.failed", 400,
+        `Error: 400 {"message":"Compaction produced no summary (stop reason PROVIDER)."}`),
+    logged("workspace-b", "agent.compaction.failed", undefined,
+        "Error: upstream said statusCode: 500"),
+    logged("workspace-a", "agent.compaction.started", undefined, ""),
+    logged("workspace-a", "agent.run.finished", undefined, ""),
+    // Another workspace's failure whose error mentions workspace-a, and an unrelated event whose
+    // error quotes a compaction failure event name, must not be attributed to workspace-a.
+    logged("workspace-b", "agent.compaction.failed", 500,
+        "Error: upstream error mentioning 'workspace-a'"),
+    logged("workspace-a", "agent.run.failed", 500,
+        "Error: saw 'agent.compaction.failed' in upstream message"),
+  ]);
+
+  expect(first.compactionFailures()).toEqual([
+    "agent.compaction.failed (HTTP 400)",
+    "agent.compaction.failed: Compaction produced no summary (stop reason tool_use).",
+  ]);
+  expect(second.compactionFailures()).toEqual([
+    "agent.compaction.earlier.messages.failed",
+    "agent.compaction.failed (HTTP 400)",
+    "agent.compaction.failed",
+    "agent.compaction.failed (HTTP 500)",
+  ]);
 });
 
 it("keeps counting a Workshop that failed to stop", async () => {

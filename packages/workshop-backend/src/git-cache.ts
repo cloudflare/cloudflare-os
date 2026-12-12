@@ -44,7 +44,9 @@
 //   them), and the `observedOid` blob stamps (and legacy `observedCommit` stamps) on chats'
 //   readFile tool calls, attachment originals, whole-file `setBytes` references in live chat
 //   changes, and the blob OIDs in chat messages' `embeds` (a pin of an unaccepted text file writes
-//   a blob that only its message names once the change is reverted). A future GC must root read
+//   a blob that only its message names once the change is reverted). Each live chat's newest
+//   `CompactionCheckpoint.earlierMessagesCommit` is a root too: readFile and grep read it, and
+//   its tree holds the files of the commits before it. A future GC must root read
 //   stamps or let agent replay tolerate a missing object by
 //   eliding the read. Objects pulled from remotes are re-pullable through their metadata. A
 //   chunked blob's index row keeps its chunk rows alive: a chunk is live iff it is reachable

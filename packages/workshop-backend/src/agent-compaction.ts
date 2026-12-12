@@ -1,11 +1,14 @@
 import {
-  COMPACTION_TRIGGER_RATIO, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage,
-  type AiModelConfig, type ChatGadgetPinRecord,
+  COMPACTION_TRIGGER_RATIO, isTextLikeAttachmentMimeType, SUGGESTED_MODELS,
+  WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage, type AiModelConfig, type AiToolCall,
+  type ChatAttachmentRef, type ChatGadgetPinRecord,
 } from "@gadgets/workshop-shared/api";
 import {composeEpochChanges, type CodeChange} from "@gadgets/workshop-shared/code-change";
 import type {Api, Message, Model} from "@earendil-works/pi-ai";
 import type {ChatBindingEntry, CompactionCheckpoint} from "./storage-schema/overseer-storage";
 import {zeroUsage} from "./ai-invoke";
+import {PDF_MIME_TYPE} from "./chat-attachment-pdf";
+import {isAllowedChatAttachmentImageMimeType} from "./chat-attachment-validation";
 
 // Context compaction keeps long chats within the model's limit. It summarizes the messages before a
 // boundary and stores their replay state in a checkpoint. Canonical history keeps every message, so
@@ -301,6 +304,219 @@ export function buildSummaryPrompt(
           timestamp,
         }
       : {role: "user", content: turn.text, timestamp});
+}
+
+/**
+ * The name readFile and grep take in place of a workpiece's to read the messages a chat's
+ * compactions summarized, one file per compaction (see
+ * CompactionCheckpoint.earlierMessagesCommit). No other tool accepts it, so the files cannot be
+ * written. It is reserved as GIT_BINDING_NAME is (see RESERVED_BINDING_NAMES).
+ */
+export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+
+/**
+ * The name of the `ordinal`th file a chat's compactions keep, counted from 1, so that the names
+ * sort in the order the files were written.
+ */
+export const earlierMessagesFileName = (ordinal: number) =>
+    `${String(ordinal).padStart(4, "0")}.md`;
+
+// An earlier-messages file is a list of elements, and every element's name starts with one of
+// these words: `message`, `callback`, `tool` and, inside a tool, `tool-arg`, `tool-result` and
+// `tool-error`. Stored text that could be read as one of their tags gets a backslash after its
+// `<`, so a tool result or a pasted page can neither end its element nor pass for something a
+// person said. Matched loosely, as the summary's delimiter is (see runAgentPass): a near miss
+// such as `</tool_result>` reads as the real one. A longer word such as `<Tooltip>` does not.
+// Blanks are read a second time only after a slash: two readings of one run of blanks would
+// take time quadratic in its length where no tag follows.
+const EARLIER_TAG = /<(?=\s*(?:\/\s*)?(?:message|callback|tool)(?![a-z0-9]))/gi;
+
+// pi appends `Received arguments:\n<json>` to schema-validation and JSON-parse failures, which
+// for writeFile and editFile echoes the entire file payload into `call.error`. The pattern
+// starts at the echo's own line, and the blank lines before it are trimmed after the cut: a
+// pattern that matched them too would read one run of newlines twice, as above.
+const RECEIVED_ARGUMENTS = /^Received arguments:[\s\S]*/m;
+
+// Physical line cap for earlier-messages files. Well below MAX_TOOL_RESULT_CHARS (32 KiB) so
+// grep never drops a matching line for exceeding the result budget and readFile never cuts a
+// line to its prefix.
+const EARLIER_MESSAGE_MAX_LINE_CHARS = 4_000;
+
+// How far back from the cap a wrap looks for a space to break at.
+const EARLIER_MESSAGE_WRAP_WINDOW = 200;
+
+// How much of a name an attribute keeps. A tool's, an argument's or a method's name is far
+// shorter, and whatever one holds, the line it is on must stay one that grep and readFile show.
+const EARLIER_MESSAGE_MAX_NAME_CHARS = 200;
+
+// Wraps lines longer than the cap so the tail of a pasted single-line message stays reachable by
+// grep and readFile. Prefers a nearby space so ordinary prose does not split mid-word, and never
+// splits a UTF-16 surrogate pair.
+function wrapLongLines(text: string): string {
+  let out: string[] = [];
+  for (let line of text.split("\n")) {
+    let pos = 0;
+    while (line.length - pos > EARLIER_MESSAGE_MAX_LINE_CHARS) {
+      let end = pos + EARLIER_MESSAGE_MAX_LINE_CHARS;
+      let space = line.slice(end - EARLIER_MESSAGE_WRAP_WINDOW, end).lastIndexOf(" ");
+      if (space >= 0) {
+        end += space + 1 - EARLIER_MESSAGE_WRAP_WINDOW;
+      } else {
+        let code = line.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) --end;
+      }
+      out.push(line.slice(pos, end));
+      pos = end;
+    }
+    out.push(line.slice(pos));
+  }
+  return out.join("\n");
+}
+
+// Stored text as an earlier-messages file holds it: with no tag of the file's own (see
+// EARLIER_TAG), no NUL, which would make the file binary, so that grep skips it and readFile
+// refuses to show it, and no line longer than the cap.
+const earlierText = (text: string) =>
+    wrapLongLines(text.replaceAll("\0", "\\0").replace(EARLIER_TAG, "<\\"));
+
+// One element of an earlier-messages file. A body of one line stays on the tag's line, so a
+// search hit on it shows what it is. An attribute holds a name, which is stored text too: a
+// model names a call's arguments, and a gadget the method it calls. So it is cut to its limit,
+// escaped as a body is, and written as a JSON string, which no line break in it can split.
+function earlierElement(tag: string, attributes: Record<string, string>, body: string): string {
+  let open = `<${tag}${Object.entries(attributes).map(([name, value]) => ` ${name}=` +
+      JSON.stringify(value.slice(0, EARLIER_MESSAGE_MAX_NAME_CHARS).replace(EARLIER_TAG, "<\\")))
+      .join("")}>`;
+  return body.includes("\n") ? `${open}\n${body}\n</${tag}>` : `${open}${body}</${tag}>`;
+}
+
+// One tool call of an earlier message: its name, each argument and the stored result or error.
+// The text writeFile or editFile put in a file is left out (including from validation errors):
+// the file is in the workspace, and a copy here would still describe it after a revert. A search
+// of these files is written as its name and workpiece alone: the next search for the same words
+// would find its query and its result beside the messages that hold them.
+function formatEarlierToolCall(call: AiToolCall): string {
+  // A call its tool's schema refused is stored with the arguments the model sent, so `input` can
+  // be any JSON value, and a field of it of any type. Rendering must not throw on one: that
+  // would cost the whole span its files.
+  let input = typeof call.input === "object" && call.input !== null ? call.input : {};
+  let workpiece = "workpiece" in input ? input.workpiece : undefined;
+  let isFileWrite = call.toolName === "writeFile" || call.toolName === "editFile";
+  let searchedThese = call.toolName === "grep" && typeof workpiece === "string" &&
+      workpiece.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
+  let shown = isFileWrite ? ["workpiece", "filename"]
+      : searchedThese ? ["workpiece"] : undefined;
+  // (A call recorded before tools took a workpiece has none to show.)
+  let parts = Object.entries(input)
+      .filter(([name, value]) =>
+          value !== undefined && (shown === undefined || shown.includes(name)))
+      .map(([name, value]) => earlierElement("tool-arg", {name},
+          earlierText(typeof value === "string" ? value : JSON.stringify(value))));
+  if (!searchedThese) {
+    if (call.error !== undefined) {
+      parts.push(earlierElement("tool-error", {}, earlierText(
+          isFileWrite ? call.error.replace(RECEIVED_ARGUMENTS, "").trimEnd() : call.error)));
+    } else if ("output" in call && call.output !== undefined) {
+      parts.push(earlierElement("tool-result", {}, earlierText(
+          typeof call.output === "string" ? call.output : JSON.stringify(call.output))));
+    }
+  }
+  return earlierElement("tool", {name: call.toolName}, parts.join("\n"));
+}
+
+/**
+ * A chat message's text with each pasted resource's placeholder replaced by the link the model
+ * is shown, `[<title>](env.<name>)`, where <name> is the binding name stamped onto the message
+ * at the turn-start naming chokepoint (see prepareChatBindings).
+ */
+export function messageTextWithCapsules(
+    {message, capsules}: Extract<AiChatMessage, {type: "message"}>): string {
+  if (!capsules) return message;
+  let parts: string[] = [];
+  let pos = 0;
+  for (let capsule of capsules.toSorted((a, b) => a.position - b.position)) {
+    parts.push(message.slice(pos, capsule.position));
+    // A missing name should be impossible (the chokepoint stamps before replay), but never let
+    // it break the whole turn: degrade to a plain title.
+    parts.push(capsule.bindingName !== undefined
+        ? `[${capsule.description.title}](env.${capsule.bindingName})`
+        : `[${capsule.description.title}]`);
+    pos = capsule.position + capsule.length;
+  }
+  parts.push(message.slice(pos));
+  return parts.join("");
+}
+
+/**
+ * What an attachment's note calls it. A `file` is one the model is not shown as an image, a PDF
+ * or text, so its note gives its type.
+ */
+export type AttachmentKind = "image" | "PDF file" | "text file" | "file";
+
+/**
+ * The note a message carries for an attachment: what it is, its name and, once it is a file of
+ * the chat's scratch worktree, whose env name is `scratch`, where the agent can read it. `detail`
+ * is what replay adds about its contents.
+ */
+export function attachmentNote(kind: AttachmentKind, attachment: ChatAttachmentRef,
+                               scratch: string | undefined, detail = ""): string {
+  let name = attachment.name ? ` (${attachment.name})` : "";
+  let type = kind === "file" ? ` (${attachment.mimeType})` : "";
+  let place = attachment.workspacePath && scratch !== undefined
+      ? `; workspace file env.${scratch}/${attachment.workspacePath}` : "";
+  return `[Attached ${kind}${name}${type}${place}${detail}]`;
+}
+
+// What the note of an attachment of this type calls it where the model is shown it. Replay
+// also looks at the model and at the bytes, which a file kept of the chat cannot.
+function attachmentKind(mimeType: string): AttachmentKind {
+  return isAllowedChatAttachmentImageMimeType(mimeType) ? "image"
+      : mimeType === PDF_MIME_TYPE ? "PDF file"
+      : isTextLikeAttachmentMimeType(mimeType) ? "text file" : "file";
+}
+
+/**
+ * The text of the file a compaction keeps of the messages it summarizes, or undefined if they
+ * hold nothing that was said. Each record below `compactedTo` that does is one element, in
+ * order: `<message from="user">` (or `gadget`, or `assistant`) for a message, an agent step's
+ * tool calls inside it as `<tool>` elements, and `<callback method="...">` for a call delivered
+ * to the agent. A message's pasted resources are the links replay shows the model (see
+ * messageTextWithCapsules), and it ends with the block `focusBlock` gives for what its sender
+ * was focused on. An attachment is the note replay gives it (see attachmentNote), which says
+ * where in the chat's scratch worktree, named `scratch` in its env, the agent can read the file
+ * again. Its contents, which replay can show the model, are left out: these files outlive their
+ * chat. Every other record is left out: code changes, and reverts, merges and a person's own
+ * edits, so the file does not say which steps still stand. It holds no text that writeFile or
+ * editFile wrote. The code executeCode ran is kept, as is each stored result, and either can
+ * hold a file's text.
+ */
+export function renderEarlierMessages(
+    messages: AiChatMessage[], compactedTo: number,
+    focusBlock: (focus: Extract<AiChatMessage, {type: "message"}>["focus"]) => string,
+    scratch: string | undefined): string | undefined {
+  let records: string[] = [];
+  for (let message of messages) {
+    if (message.sequence >= compactedTo) continue;
+    if (message.type === "message") {
+      let said = [
+        messageTextWithCapsules(message),
+        ...(message.attachments ?? []).map(attachment =>
+            attachmentNote(attachmentKind(attachment.mimeType), attachment, scratch)),
+        focusBlock(message.focus).trim(),
+      ].filter(part => part !== "").join("\n\n");
+      let body = [
+        ...(said === "" ? [] : [earlierText(said)]),
+        ...(message.toolCalls ?? []).map(formatEarlierToolCall),
+      ].join("\n\n");
+      if (body === "") continue;
+      records.push(earlierElement("message",
+          {from: message.author.type === "agent" ? "assistant" : message.author.type}, body));
+    } else if (message.type === "agentCallback") {
+      records.push(earlierElement("callback", {method: message.methodName},
+          earlierText(message.argsSummary)));
+    }
+  }
+  return records.length === 0 ? undefined : `${records.join("\n\n")}\n`;
 }
 
 /**

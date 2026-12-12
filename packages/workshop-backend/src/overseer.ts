@@ -79,7 +79,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME, RESERVED_BINDING_NAMES } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -116,7 +116,8 @@ import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
 import { isDeploymentAdmin, isSuperAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
-  chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
+  chatChangeStatuses, earlierMessagesFileName, foldCompactedCode, isCompactionTurn,
+  isDecisionBoundary, isTurnPrompt,
 } from "./agent-compaction";
 import type { CachedRequest } from "./ai-models";
 import { ADMIN_CONNECTION_OFF, type AdminGatekeeperProps } from "./admin-gatekeeper";
@@ -3274,7 +3275,7 @@ class OverseerImpl implements AgentHooks {
   bindWorkpiece(gadgetId: WorkpieceId, name: string, target: WorkpieceId,
                 chatId?: number): void {
     validateBindingName(name);
-    if (name === "GADGET" || name === GIT_BINDING_NAME) {
+    if (name === "GADGET" || RESERVED_BINDING_NAMES.includes(name)) {
       throw new Error(`The binding name \`${name}\` is reserved.`);
     }
     let gadget = this.getGadgetRecord(gadgetId);
@@ -3331,7 +3332,7 @@ class OverseerImpl implements AgentHooks {
   #assertValidNewBindingName(gadget: GadgetRecord, oldName: string, newName: string): void {
     if (oldName === newName) return;
     validateBindingName(newName);
-    if (newName === "GADGET" || newName === GIT_BINDING_NAME) {
+    if (newName === "GADGET" || RESERVED_BINDING_NAMES.includes(newName)) {
       throw new Error(`The binding name \`${newName}\` is reserved.`);
     }
     if (gadget.bindings[newName]) {
@@ -3782,8 +3783,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks implementation: the grep tool's scan (see scanWorkpieceForGrep).
-  grepWorkpiece(turn: WorktreeTurnAccess, workpieceId: WorkpieceId, base: string | undefined,
-                pattern: RegExp, path: string | undefined, maxChars: number): Promise<GrepScan> {
+  grepWorkpiece(turn: WorktreeTurnAccess, workpieceId: WorkpieceId | undefined,
+                base: string | undefined, pattern: RegExp, path: string | undefined,
+                maxChars: number): Promise<GrepScan> {
     return scanWorkpieceForGrep(this.gitCache, turn, workpieceId, base, path, pattern, maxChars);
   }
 
@@ -10722,8 +10724,9 @@ class OverseerImpl implements AgentHooks {
   // given: each agent the spawner starts gets it as `env.<name>` (see GatekeeperRecord.bindings).
   validateSpawnerBinding(name: string, target: WorkpieceId, chatId?: number): void {
     validateBindingName(name);
-    if (name === GIT_BINDING_NAME) {
-      // The spawned chat's env already has the automatic env.GIT, which this would shadow.
+    if (RESERVED_BINDING_NAMES.includes(name)) {
+      // The spawned chat's env already has the automatic env.GIT, which this would shadow, and
+      // its file tools read the other name.
       throw new Error(`The binding name \`${name}\` is reserved.`);
     }
     let gadget = this.storage.gadgets.get(target);
@@ -10785,6 +10788,26 @@ class OverseerImpl implements AgentHooks {
       })],
       measuredTokens: this.getChatMetaOrThrow(chatId).totalTokens ?? 0,
     };
+  }
+
+  // AgentHooks implementation: the commit a checkpoint keeps its summarized messages in (see
+  // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with one file added, so a
+  // compaction writes one file and the tree has one entry for each compaction that kept one. The
+  // file is named by its place among them, which is the order the tree lists them in. Only the
+  // checkpoint names the commit. It is no worktree's head, so nothing writes to it.
+  async commitEarlierMessages(text: string, parent: string | undefined, author: AiChatAuthorInfo)
+      : Promise<string> {
+    let kept = parent === undefined ? 0 : (await this.gitCache.listTreeEntries(parent)).length;
+    let files = new Map([[earlierMessagesFileName(kept + 1), text]]);
+    let options = {
+      author: commitIdentityForAuthor(author),
+      message: "Store earlier chat messages",
+      timestamp: new Date(),
+    };
+    return parent === undefined
+        ? await this.gitCache.writeFilesAsCommit(files, {...options, parents: []})
+        : await this.gitCache.writeChangedFilesAsCommit(
+            files, {...options, parents: [parent], treeBase: parent});
   }
 
   // Publishes a checkpoint: stores it and points the chat at it. `runAgent` produces the checkpoint,
@@ -11427,7 +11450,8 @@ class OverseerImpl implements AgentHooks {
   // was focused on, live connection requests, created gadgets, the arguments of delivered agent
   // calls). Every name is stamped on its message when it is claimed, so this is a plain scan.
   // Callers that already hold the chat's messages may pass them to skip the listing. Always
-  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it.
+  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it, and
+  // the name the file tools read the chat's earlier messages under.
   chatScopeNames(chatId: number, chatMessages?: Iterable<AiChatMessage>): Set<string> {
     let context = this.getChatAgentContext(chatId);
     let taken: Set<string>;
@@ -11446,7 +11470,7 @@ class OverseerImpl implements AgentHooks {
       taken = new Set(Object.keys(this.defaultBindingList()));
     }
     if (context.scratch !== undefined) taken.add(context.scratch.bindingName);
-    taken.add(GIT_BINDING_NAME);
+    for (let name of RESERVED_BINDING_NAMES) taken.add(name);
     for (let msg of chatMessages ?? this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
       if (msg.type === "message") {
         for (let capsule of msg.capsules ?? []) {
@@ -11620,15 +11644,19 @@ class OverseerImpl implements AgentHooks {
       }
 
       // A new seed never takes the automatic env.GIT's name, which a chat binding would shadow
-      // (see getEnvForAgent). The name can still arrive from before it was reserved -- a legacy
-      // gadget binding in the default list, or an old spawner's frozen env -- so such an entry is
-      // renamed rather than dropped, keeping its target reachable. (A chat seeded before the
-      // reservation keeps its GIT binding: a seed entry is never renamed.)
-      let isSeedNameTaken = (name: string) => name in seed || name === GIT_BINDING_NAME;
-      if (GIT_BINDING_NAME in seed) {
-        let target = seed[GIT_BINDING_NAME];
-        delete seed[GIT_BINDING_NAME];
-        seed[fallbackBindingName(GIT_BINDING_NAME, isSeedNameTaken)] = target;
+      // (see getEnvForAgent), nor the name the file tools read the chat's earlier messages under.
+      // Either can still arrive from before it was reserved -- a legacy gadget binding in the
+      // default list, or an old spawner's frozen env -- so such an entry is renamed rather than
+      // dropped, keeping its target reachable. (A chat seeded before the reservation keeps its
+      // binding: a seed entry is never renamed.)
+      let isSeedNameTaken = (name: string) =>
+          name in seed || RESERVED_BINDING_NAMES.includes(name);
+      for (let name of RESERVED_BINDING_NAMES) {
+        if (name in seed) {
+          let target = seed[name];
+          delete seed[name];
+          seed[fallbackBindingName(name, isSeedNameTaken)] = target;
+        }
       }
 
       // Fold the ambient resources into the seed, each named by its gatekeeper's suggested
@@ -11659,7 +11687,7 @@ class OverseerImpl implements AgentHooks {
     //   logic into one place. Ideally, there shouldn't be logic outside of agent.ts that is
     //   interpreting tool semantics at all (though making that true will require more refactoring
     //   than just this).
-    let taken = new Set([...Object.keys(seedMap), GIT_BINDING_NAME]);  // (see chatScopeNames)
+    let taken = new Set([...Object.keys(seedMap), ...RESERVED_BINDING_NAMES]);  // (see chatScopeNames)
     let nameByTarget = new Map<WorkpieceId, string>();
     for (let [name, target] of Object.entries(seedMap)) {
       if (!nameByTarget.has(target)) nameByTarget.set(target, name);
@@ -17298,6 +17326,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
     // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
+    // The copies of messages that compactions kept as files stay in the git store (see
+    // CompactionCheckpoint.earlierMessagesCommit). Nothing names their commit once the checkpoints
+    // above are gone, so they cannot be listed. A build client that kept a readFile call's
+    // `observedOid` can still fetch that one file with readBlob(), as it can a committed file an
+    // agent read or an attachment.
     this.impl.ctx.storage.transactionSync(() => {
       for (let msg of this.impl.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
         if (msg.type === "message") {

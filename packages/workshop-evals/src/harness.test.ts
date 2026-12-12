@@ -29,6 +29,7 @@ const fakes = vi.hoisted(() => {
   const result: AgentTurnResult = { outcome, history, compactions: [], workpieces, usage: {} };
   const session: WorkshopAgentSession = {
     username: "agent",
+    workspaceId: "workspace",
     connectionDrops: 0,
     runTurn: async () => result,
     approveActionsAndWait: async () => result,
@@ -52,6 +53,7 @@ const fakes = vi.hoisted(() => {
   };
   const target: LocalEvalTarget = {
     session,
+    compactionFailures: vi.fn(() => []),
     [Symbol.asyncDispose]: async () => {},
   };
   return { target, setPhaseDelay: (ms: number) => { phaseDelayMs = ms; } };
@@ -125,4 +127,22 @@ it("does not accept changes after a failed verification", async () => {
 
   expect(result.output.success).toBe(false);
   expect(fakes.target.session.acceptChanges).not.toHaveBeenCalled();
+});
+
+it("lists why the Workshop could not compact among the run's errors, each reason once", async () => {
+  const reason = "agent.compaction.failed (HTTP 400)";
+  vi.mocked(fakes.target.compactionFailures).mockReturnValueOnce([reason, reason]);
+  const task: EvalTask = {
+    id: "compaction-failed",
+    turns: [{ prompt: "Go on", verify: async () => {} }],
+  };
+  const harness = createWorkshopHarness(task, ACCESS, IDENTITY);
+
+  const result = await harness.run({ model: MODEL, trial: 1 }, {
+    signal: undefined,
+    artifacts: {},
+    setArtifact: () => {},
+  });
+
+  expect(result.errors).toEqual([{ name: "CompactionFailure", message: reason }]);
 });

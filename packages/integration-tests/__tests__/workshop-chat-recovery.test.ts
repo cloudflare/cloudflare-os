@@ -326,6 +326,37 @@ it.concurrent("a chat over its context budget compacts, and history pages across
     .toEqual(["First question", "First reply.", secondPrompt, "Second reply."]);
 });
 
+// The compaction keeps the messages it summarizes as files, which the agent's grep reads under a
+// name that is no workpiece's.
+it.concurrent("after a chat compacts, the agent can search the messages that were summarized",
+    async () => {
+  const model = models.script([
+    { text: "First reply.", usage: { prompt_tokens: 195_000, completion_tokens: 1, total_tokens: 195_001 } },
+    { text: "Summary of the first turn." },
+    { toolCall: { id: "search", name: "grep",
+                  arguments: { workpiece: "EARLIER_MESSAGES", pattern: "First" } } },
+    { text: "Second reply." },
+  ]);
+  const [owner] = nextUsernames("earlierowner");
+  using publicApi = connect(harness.url);
+  using api = await signUp(publicApi, owner);
+  await api.addModel(model.userModel.profile, model.userModel.config);
+  using ws = await api.newWorkspace();
+
+  const chatId = await ws.newChat("First question", SCRIPTED_MODEL_ID, "auto");
+  await waitFor("the first model request", async () => model.requests.length === 1 || null);
+  await waitForIdleChat(ws, chatId);
+  await ws.sendChatMessage(chatId, "Second question.", SCRIPTED_MODEL_ID);
+  await waitFor("the summary, the search and the reply",
+      async () => model.requests.length === 4 || null);
+  await waitForIdleChat(ws, chatId);
+
+  const [, , resumed, afterSearch] = model.requests.map(request => JSON.stringify(request));
+  expect(resumed).not.toContain("First question");
+  expect(afterSearch).toContain("First question");
+  expect(afterSearch).toContain("First reply.");
+});
+
 // "Discard pending changes" reverts from sequence 0, below any compaction boundary. The chat keeps
 // its summary, so the next turn does not replay the whole conversation.
 it.concurrent("discarding a compacted chat's changes keeps its summary", async () => {
