@@ -12,6 +12,7 @@
 // user could reach in the Chat UI.
 
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import type { ChatCardV2 } from "./chat-app-cards";
 import { chatButtonsFromRaw, chatCardsFromRaw } from "./chat-cards";
 import { readGoogleJson } from "./google-response";
 import type {
@@ -373,6 +374,8 @@ export type ChatMessageRaw = {
   cardsV2?: { cardId?: string; card?: unknown }[];
   /** The legacy card format, which older Chat apps still send. */
   cards?: unknown[];
+  /** The plain text a Chat app gave for its cards, shown where they can't be (notifications). */
+  fallbackText?: string;
   /** Buttons a Chat app put under the message: as untrusted as cards, so read only by `chatButtonsFromRaw`. */
   accessoryWidgets?: unknown[];
   /** The message this one quotes or forwards, with the copy of it Chat took at that moment. */
@@ -392,6 +395,16 @@ export type ChatMessageRaw = {
    */
   clientAssignedMessageId?: string;
   annotations?: { type?: string; userMention?: { user?: ChatUserRaw; type?: string } }[];
+};
+
+/** A message to create: `text`, attachments, or a Chat app's `cardsV2` with their `fallbackText`. */
+export type ChatMessageWrite = {
+  text?: string;
+  cardsV2?: ChatCardV2[];
+  fallbackText?: string;
+  attachments?: readonly ChatAttachmentDataRef[];
+  threadName?: string;
+  privateMessageViewer?: string;
 };
 
 export type ChatMembershipRaw = {
@@ -1025,7 +1038,17 @@ export class ChatApi {
   }
 
   /**
-   * Create a message as the connected user.
+   * A message the Chat app posted, as Chat stores it, read with the app's credentials: one
+   * private to a person too, which the app may read back.
+   */
+  async getAppRawMessage(messageName: string): Promise<ChatMessageRaw> {
+    const { spaceId, messageId } = chatMessageParts(messageName);
+    return await this.#request<ChatMessageRaw>("messages.get", `/spaces/${spaceId}/messages/${messageId}`);
+  }
+
+  /**
+   * Create a message as the connected user, or as the Chat app with `cardsV2` (only an app may
+   * send cards), which `fallbackText` stands in for where cards can't be shown.
    *
    * `requestId` makes the write idempotent, so a retry after a lost response returns the message
    * the first attempt created rather than posting a second one. `messageId` names the message,
@@ -1033,7 +1056,7 @@ export class ChatApi {
    */
   async createMessage(
     spaceName: string,
-    message: { text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[] },
+    message: Omit<ChatMessageWrite, "privateMessageViewer">,
     options: {
       requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
     } = {},
@@ -1048,13 +1071,14 @@ export class ChatApi {
    */
   async createRawMessage(
     spaceName: string,
-    message: {
-      text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[]; privateMessageViewer?: string;
-    },
+    message: ChatMessageWrite,
     options: {
       requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
     } = {},
   ): Promise<ChatMessageRaw> {
+    if (message.text === undefined && message.cardsV2 === undefined && !message.attachments?.length) {
+      throw new Error("A message needs text, cards, or attachments.");
+    }
     const spaceId = chatSpaceId(spaceName);
     const params = new URLSearchParams();
     if (options.requestId) params.set("requestId", options.requestId);
@@ -1064,9 +1088,13 @@ export class ChatApi {
       params.set("messageReplyOption", "REPLY_MESSAGE_OR_FAIL");
     }
     const query = params.toString();
-    // A message needs text or an attachment; one with only attachments sends no text at all.
-    const body: Record<string, unknown> = message.text === "" && message.attachments?.length
-      ? {} : { text: message.text };
+    const body: Record<string, unknown> = {};
+    // A message with only attachments sends no text at all; a Chat app card message sends cardsV2.
+    if (message.text !== undefined && !(message.text === "" && message.attachments?.length && message.cardsV2 === undefined)) {
+      body.text = message.text;
+    }
+    if (message.cardsV2 !== undefined) body.cardsV2 = message.cardsV2;
+    if (message.fallbackText !== undefined) body.fallbackText = message.fallbackText;
     if (message.attachments?.length) {
       body.attachment = message.attachments.map(attachmentDataRef => ({ attachmentDataRef }));
     }
@@ -1091,21 +1119,25 @@ export class ChatApi {
 
   /** Returns the text as Chat stored it, in the `formattedText` form a later read compares against. */
   async updateMessageText(messageName: string, text: string): Promise<string> {
-    const updated = await this.updateRawMessageText(messageName, text);
+    const { spaceId, messageId } = chatMessageParts(messageName);
+    const updated = await this.#request<ChatMessageRaw>(
+      "messages.patch",
+      `/spaces/${spaceId}/messages/${messageId}?updateMask=text`,
+      { method: "PATCH", body: JSON.stringify({ text }), idempotent: true });
     // The plain `text` is no substitute: undo and queued edits compare this with `formattedText`.
     return updated.formattedText ?? (await this.getMessage(messageName)).formattedText;
   }
 
   /**
-   * Replace a message's text, answering with the message as Google returned it. Unlike
-   * `updateMessageText`, it reads nothing back, so it also updates a Chat app's private message.
+   * Replace a Chat app's message's cards, answering with the message as Google returned it. It
+   * reads nothing back, so it also updates the app's private messages.
    */
-  async updateRawMessageText(messageName: string, text: string): Promise<ChatMessageRaw> {
+  async updateRawMessageCards(messageName: string, cardsV2: ChatCardV2[]): Promise<ChatMessageRaw> {
     const { spaceId, messageId } = chatMessageParts(messageName);
     return await this.#request<ChatMessageRaw>(
       "messages.patch",
-      `/spaces/${spaceId}/messages/${messageId}?updateMask=text`,
-      { method: "PATCH", body: JSON.stringify({ text }), idempotent: true });
+      `/spaces/${spaceId}/messages/${messageId}?updateMask=cardsV2`,
+      { method: "PATCH", body: JSON.stringify({ cardsV2 }), idempotent: true });
   }
 
   async deleteMessage(messageName: string): Promise<void> {

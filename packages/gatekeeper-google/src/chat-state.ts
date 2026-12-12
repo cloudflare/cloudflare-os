@@ -13,10 +13,10 @@
 // Durable Object and keeps a page's result independent of what earlier pages returned.
 
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
-import type {
-  ChatListMessagesOptions, ChatMessageInfo, ChatReaction, ChatUser,
-} from "./chat-types";
+import type { ChatListMessagesOptions, ChatMessageInfo, ChatReaction, ChatUser } from "./chat-types";
 import { chatTimeInWindow } from "./chat-api";
+import { botReplyCard, type ChatCardPostOptions } from "./chat-app-cards";
+import { chatCardsFromRaw } from "./chat-cards";
 
 type ChatActionBase = { submittedAt: number };
 
@@ -45,6 +45,12 @@ export type ChatSendMessageAction = ChatActionBase & {
   recipients?: string[];
   /** Files to upload and attach, whose bytes wait in the gatekeeper's own storage. */
   attachments?: ChatQueuedAttachment[];
+  /**
+   * Set for, and only for, a Chat bot connection's post, which is sent as a card (see
+   * botReplyCard()) headed by the gadget's name and its owner's, `text` its Markdown body, with
+   * the gadget's card options as validatePostOptions() normalized them.
+   */
+  card?: { displayName: string; ownerName?: string } & ChatCardPostOptions;
 };
 
 /** A file a queued send attaches: what the caller named it, and where its exact bytes are kept. */
@@ -136,13 +142,18 @@ export function pendingMessageInfo(
   self: ChatUser,
 ): ChatMessageInfo {
   const threadName = action.threadName ?? (action.startsThread ? pendingThreadName(id) : undefined);
+  // A card post reads back as Google returns it: no text of its own, its content in `cards` as
+  // chatCardsFromRaw() reads the card it will send.
+  const { card } = action;
+  const text = card ? "" : action.text;
+  const cards = card ? chatCardsFromRaw(botReplyCard({ ...card, text: action.text })) : [];
   return {
     id: pendingMessageName(id),
     spaceId: action.spaceName,
     ...(threadName !== undefined ? { threadId: threadName } : {}),
     sender: self,
-    text: action.text,
-    formattedText: action.text,
+    text,
+    formattedText: text,
     mentions: [],
     createdAt: new Date(action.submittedAt),
     isReply: action.threadName !== undefined,
@@ -151,7 +162,7 @@ export function pendingMessageInfo(
       id: `${pendingMessageName(id)}/attachments/${index + 1}`,
       filename, mimeType, source: "uploaded" as const, readable: false,
     })),
-    cards: [],
+    cards,
     buttons: [],
     reactions: [],
     pending: true,

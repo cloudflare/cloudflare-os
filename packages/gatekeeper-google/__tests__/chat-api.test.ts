@@ -476,6 +476,8 @@ describe("Chat response mapping", () => {
               { chipList: { chips: [
                 { label: "Docs", onClick: { openLink: { url: "https://example.com/docs" } } },
                 { label: "Archive", disabled: true, onClick: { openLink: { url: "https://example.com/archive" } } },
+                // Does nothing on a click: text the card shows, as a Chat bot reply's notice is.
+                { label: "As of 10:00", disabled: true },
               ] } },
               { columns: { columnItems: [{ widgets: [
                 { textParagraph: { text: "left" } },
@@ -493,7 +495,7 @@ describe("Chat response mapping", () => {
       }],
     });
     expect(info.cards).toEqual([{
-      text: "Hosts\nhost-1\nup\nleft\nslide",
+      text: "Hosts\nhost-1\nup\nAs of 10:00\nleft\nslide",
       links: [
         { label: "Docs", url: "https://example.com/docs" },
         { label: "Next", url: "https://example.com/next" },

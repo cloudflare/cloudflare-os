@@ -10,6 +10,7 @@ import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import {chatAppTokens, handleChatAppEvent, type ChatAppEnv} from "../../src/chat-app";
 import type {ChatMessageRaw, ChatSpaceRaw, ChatUserRaw} from "../../src/chat-api";
+import type {ChatCardButton, ChatCardV2} from "../../src/chat-app-cards";
 import type {ChatMessageInfo} from "../../src/chat-types";
 import type {ChatHookDriver} from "../../src/chat-hooks";
 import type {TestHooks} from "./worker";
@@ -28,21 +29,22 @@ const EVENTS_URL = "http://localhost:8787/gatekeeper/google/chat/events";
 const APP_ACCOUNT = "service-1234567890@gcp-sa-gsuiteaddons.iam.gserviceaccount.com";
 const PUSH_URL = "http://localhost:8787/gatekeeper/google/pubsub";
 const PUSH_ACCOUNT = "push@test.iam.gserviceaccount.com";
-const NOT_CONNECTED = "No gadget is connected to this conversation yet. " +
-  "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
+// What the app says where nothing is connected, as its cards' fallback text.
+const HOW_TO_CONNECT = "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
+const NOT_CONNECTED = `No gadget is connected to this conversation yet. ${HOW_TO_CONNECT}`;
 const HELLO = `Hi, I'm Cloudflare OS. ${NOT_CONNECTED}`;
-// A question's status message, headed by its gadget's name.
+// A question's status message, headed by its gadget's name, as asText() renders its card.
 const THINKING = "*Ping Bot*\nThinking...";
 const STILL_WORKING = "*Ping Bot*\nStill working...";
-const WAITING_APPROVAL = "*Ping Bot*\nFinished. Waiting for owner approval to post";
+const WAITING_APPROVAL = "*Ping Bot*\nFinished. Waiting for owner approval to post\n[Waiting for approval]";
 const NOT_ALLOWED = "*Ping Bot*\nThis bot was not allowed to post its response.";
 const NO_ANSWER = "*Ping Bot*\nNo answer is coming for this question.";
-const STATUS = /^\*[^*\n]+\*\n(?:Thinking\.\.\.|Still working\.\.\.|Finished\. Waiting for owner approval to post|This bot was not allowed to post its response\.|No answer is coming for this question\.)$/;
+const STATUS = /^\*[^*\n]+\*\n(?:Thinking\.\.\.|Still working\.\.\.|Finished\. Waiting for owner approval to post\n\[Waiting for approval\]|This bot was not allowed to post its response\.|No answer is coming for this question\.)$/;
 const ANOTHER_OWNER = "Someone else's gadget already answers as the Cloudflare OS app in this conversation. " +
   "Only one person's gadgets can answer in a conversation.";
 const NOT_CONFIGURED = "The Cloudflare OS Chat app is not configured on this deployment.";
-/** The Google profile names of the test accounts. */
-const NAMES: Record<string, string> = {ada: "Ada Lovelace", bob: "Bob Builder"};
+/** The Google profile names of the test accounts; `ops`'s has Markdown punctuation. */
+const NAMES: Record<string, string> = {ada: "Ada Lovelace", bob: "Bob Builder", ops: "Ada *Ops*"};
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
@@ -69,19 +71,48 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** A message as the app sends it to `messages.create`. */
+type SentBody = {
+  text?: string; cardsV2?: ChatCardV2[]; fallbackText?: string;
+  thread?: {name: string}; privateMessageViewer?: {name: string};
+};
+
 type Posted = {
   bearer: string | null;
   requestId: string | null;
   /** The client-assigned ID the post asked for, if any. */
   messageId?: string;
   replyOption: string | null;
+  /** The post with its cards as asText() renders them, in `text`; `cardsOf` has them as sent. */
   body: {text: string; thread?: {name: string}; privateMessageViewer?: {name: string}};
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/**
+ * A message as one block of text: its text, or its cards' header title as `*title*`, subtitle,
+ * text paragraphs, decorated texts' labels below them, and chips as `[label]`, one per line.
+ */
+function asText(body: {text?: string; cardsV2?: ChatCardV2[]}): string {
+  if (body.text !== undefined) return body.text;
+  return (body.cardsV2 ?? []).flatMap(({card}) => [
+    ...(card.header ? [`*${card.header.title}*`, ...(card.header.subtitle ? [card.header.subtitle] : [])] : []),
+    ...card.sections.flatMap(section => section.widgets.flatMap(widget =>
+      "textParagraph" in widget ? [widget.textParagraph.text]
+        : "decoratedText" in widget ? [widget.decoratedText.bottomLabel ?? ""]
+          : "chipList" in widget ? widget.chipList.chips.map(chip => `[${chip.label}]`) : [])),
+  ]).join("\n");
+}
+
 /** What the app posted, besides questions' status messages. */
 const said = (google: {posted: Posted[]}) => google.posted.filter(posted => !STATUS.test(posted.body.text));
+
+/** The gadget buttons of a "Which gadget is this for?" picker the app posted. */
+function pickerButtons(google: {cardsOf: WeakMap<Posted, {cardsV2: ChatCardV2[]}>}, posted: Posted): ChatCardButton[] {
+  const [card] = google.cardsOf.get(posted)!.cardsV2;
+  expect(card.cardId).toBe("gadget-picker");
+  return card.card.sections[0].widgets.flatMap(widget => "buttonList" in widget ? widget.buttonList.buttons : []);
+}
 
 /**
  * Google: its token endpoint minting `app-token` for the app's key, its user info answering as
@@ -106,6 +137,12 @@ function mockGoogle() {
     /** The message texts replaced, and the messages deleted, with the bearer each was asked with. */
     patched: [] as {bearer: string | null; name: string; text: string}[],
     deleted: [] as {bearer: string | null; name: string}[],
+    /** The cards of each post that had any, as sent. */
+    cardsOf: new WeakMap<Posted, {cardsV2: ChatCardV2[]; fallbackText?: string}>(),
+    /** The message each request ID created, which Google answers a repeat of that request with. */
+    createdBy: new Map<string, string>(),
+    /** The cards of each status message patched, in order. */
+    patchedCards: [] as {name: string; cardsV2: ChatCardV2[]}[],
     /**
      * How the next posts fail, in order: each is still listed in `posted`, as sent, and one that
      * `lands` is stored all the same, as when its response is lost.
@@ -250,26 +287,38 @@ function mockGoogle() {
         .filter(message => message.thread?.name !== undefined && filter.includes(`thread.name = ${message.thread.name}`))});
     }
     if (url.pathname === `/v1/${SPACE}/messages` && method === "POST") {
-      const body = JSON.parse(init.body as string) as Posted["body"];
+      const sent = JSON.parse(init.body as string) as SentBody;
+      const {cardsV2, fallbackText, ...rest} = sent;
+      const body = {...rest, text: asText(sent)};
       if (google.holdPostOf === body.text) {
         google.heldPosts++;
         // Held until released or, as a fetch is, aborted.
         while (google.holdPostOf === body.text && !init.signal?.aborted) await scheduler.wait(5);
         init.signal?.throwIfAborted();
       }
-      google.posted.push({
+      const record: Posted = {
         bearer, requestId: url.searchParams.get("requestId"), messageId: url.searchParams.get("messageId") ?? undefined,
         replyOption: url.searchParams.get("messageReplyOption"), body,
-      });
+      };
+      google.posted.push(record);
+      if (cardsV2 !== undefined) google.cardsOf.set(record, {cardsV2, fallbackText});
       const failure = google.failPosts.shift();
       if (failure && !failure.lands) return chatError(failure.status, "UNAVAILABLE");
+      const requestId = url.searchParams.get("requestId");
+      const created = requestId === null ? undefined : google.messages.get(google.createdBy.get(requestId) ?? "");
+      // A replayed create answers with the message it created, but echoes this request's body, as
+      // Google does; only reading the message back shows what was stored.
+      if (created) {
+        return failure ? chatError(failure.status, "UNAVAILABLE") : json({...created, ...sent, name: created.name});
+      }
       // A post outside a thread starts its own, as in a threaded space.
       const posted: ChatMessageRaw = {
         name: `${SPACE}/messages/app-${google.posted.length}`, sender: {name: "users/app", type: "BOT"},
         space: {name: SPACE}, createTime: new Date().toISOString(),
-        thread: {name: `${SPACE}/threads/app-${google.posted.length}`}, ...body,
+        thread: {name: `${SPACE}/threads/app-${google.posted.length}`}, ...sent,
       };
       google.messages.set(posted.name!, posted);
+      if (requestId !== null) google.createdBy.set(requestId, posted.name!);
       // Also read by the name the request gave it.
       const messageId = url.searchParams.get("messageId");
       if (messageId) google.messages.set(`${SPACE}/messages/${messageId}`, posted);
@@ -283,6 +332,17 @@ function mockGoogle() {
       const {text} = JSON.parse(init.body as string) as {text: string};
       google.patched.push({bearer, name: named, text});
       const updated = {...existing, text};
+      google.messages.set(named, updated);
+      return json(updated);
+    }
+    if (named.startsWith(`${SPACE}/messages/`) && method === "PATCH" && url.searchParams.get("updateMask") === "cardsV2") {
+      if (google.throttlePatches) return transient(429, "RESOURCE_EXHAUSTED");
+      const existing = google.messages.get(named);
+      if (!existing) return chatError(404, "NOT_FOUND");
+      const {cardsV2} = JSON.parse(init.body as string) as {cardsV2: ChatCardV2[]};
+      google.patched.push({bearer, name: named, text: asText({cardsV2})});
+      google.patchedCards.push({name: named, cardsV2});
+      const updated = {...existing, cardsV2};
       google.messages.set(named, updated);
       return json(updated);
     }
@@ -400,7 +460,7 @@ async function later(ms: number): Promise<void> {
   await vi.waitFor(async () => {
     const {entries, alarm} = await driverState();
     // Each of these keeps an alarm armed, so none means the runtime is running it.
-    const scheduled = entries.some(([key]) => /^(note|route|seenAt|msg):/.test(key));
+    const scheduled = entries.some(([key]) => /^(note|route|seenAt|msg|pick):/.test(key));
     if (scheduled && (alarm === null || alarm <= Date.now())) throw new Error("The driver's own alarm is due.");
   });
   vi.setSystemTime(Date.now() + ms);
@@ -503,7 +563,7 @@ it("sends one request ID for each delivery of a message, so that Google posts it
   expect(other).not.toBe(first);
 });
 
-it("says hello as the app when added to a conversation, once for each time it is added", async () => {
+it("says hello as the app when added to a conversation, to whoever added it, once for each time it is added", async () => {
   const google = mockGoogle();
 
   expect((await send(added("2026-12-07T10:00:00.000000Z"))).status).toBe(200);
@@ -511,12 +571,52 @@ it("says hello as the app when added to a conversation, once for each time it is
   await send(added("2026-12-07T11:00:00.000000Z"));
 
   expect(google.posted).toEqual(Array.from({length: 3}, () => ({
-    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), replyOption: null, body: {text: HELLO},
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), replyOption: null,
+    body: {text: HELLO, privateMessageViewer: {name: "users/ada"}},
   })));
+  // With no Workshop address on this deployment, no button to it.
+  expect(google.cardsOf.get(google.posted[0])).toEqual({
+    cardsV2: [{cardId: "connect-space", card: {sections: [{widgets: [{decoratedText: {
+      startIcon: {materialIcon: {name: "link"}}, text: "<b>Connect this space</b>", bottomLabel: HELLO, wrapText: true,
+    }}]}]}}],
+    fallbackText: HELLO,
+  });
   const [first, again, readded] = google.posted.map(posted => posted.requestId);
   expect(again).toBe(first);
   expect(readded).not.toBe(first);
   expect(await driverState()).toEqual({entries: [], alarm: null});
+});
+
+it("says hello to the whole conversation when no person added it, with a button to the Workshop", async () => {
+  const google = mockGoogle();
+  const {user: _user, ...chat} = added("2026-12-07T10:00:00.000000Z").chat;
+  testEnv.WORKSHOP_URL = "https://workshop.example.com";
+  try {
+    await send({chat});
+  } finally {
+    delete testEnv.WORKSHOP_URL;
+  }
+
+  expect(google.posted).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), replyOption: null, body: {text: HELLO},
+  }]);
+  expect(google.cardsOf.get(google.posted[0])!.cardsV2[0].card.sections[0].widgets[1]).toEqual({buttonList: {buttons: [{
+    text: "Connect a gadget", type: "FILLED", color: {red: 0.043, green: 0.341, blue: 0.816},
+    onClick: {openLink: {url: "https://workshop.example.com/"}},
+  }]}});
+});
+
+it("offers no button to a Workshop served over http, which Chat would open as https", async () => {
+  const google = mockGoogle();
+  testEnv.WORKSHOP_URL = "http://localhost:3000";
+  try {
+    await send(added("2026-12-07T10:00:00.000000Z"));
+  } finally {
+    delete testEnv.WORKSHOP_URL;
+  }
+
+  expect(google.cardsOf.get(google.posted[0])!.cardsV2[0].card.sections[0].widgets.map(Object.keys))
+    .toEqual([["decoratedText"]]);
 });
 
 it.each([
@@ -589,7 +689,7 @@ it("delivers a mention to the conversation's one gadget once, with the question 
   }]);
 });
 
-it("sends a gadget's reply as the app, signed with its name and its owner's, in the question's thread", async () => {
+it("sends a gadget's reply as the app, as a card headed by its name and its owner's, in the question's thread", async () => {
   const google = mockGoogle();
   const ada = await enabled("ada");
   await ada.hooks.setHookBehavior({reply: "hi", post: "hello all"});
@@ -603,8 +703,252 @@ it("sends a gadget's reply as the app, signed with its name and its owner's, in 
   expect(said(google)).toEqual([{
     bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), messageId: expect.stringMatching(/^client-/),
     replyOption: "REPLY_MESSAGE_OR_FAIL",
-    body: {text: "*Ping Bot* · Ada Lovelace's gadget\nhi", thread: {name: THREAD}},
+    body: {text: "*Ping Bot*\nAda Lovelace's gadget\nhi", thread: {name: THREAD}},
   }]);
+  // No icon in the header, and no notice or links where the gadget gave none.
+  expect(google.cardsOf.get(said(google)[0])).toEqual({
+    cardsV2: [{cardId: "bot-reply", card: {
+      header: {title: "Ping Bot", subtitle: "Ada Lovelace's gadget"},
+      sections: [{widgets: [{textParagraph: {text: "hi", textSyntax: "MARKDOWN"}}]}],
+    }}],
+    fallbackText: "Ping Bot: hi",
+  });
+});
+
+it("shows a reply's notice and links to its approver, and sends them on its card", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "**Deploy** done", options: {
+    notice: " Data as of 10:00 ", links: [{label: "Dashboard", url: "https://dash.example.com/d?x=1"}],
+  }});
+
+  await ask(google);
+  await deliver();
+
+  const [submission] = (await ada.hooks.readHook()).submissions as
+    (Submission & {description: {description: string; fields: unknown[]}})[];
+  // Everything the card will show: the gadget's name, its owner's under it, and the rest.
+  expect(submission.description.description).toContain(`signed "Ping Bot"`);
+  expect(submission.description.fields).toEqual(expect.arrayContaining([
+    {label: "Subtitle", kind: "inline", value: "Ada Lovelace's gadget"},
+    {label: "Notice", kind: "text", value: "Data as of 10:00"},
+    {label: "Links", kind: "json", value: JSON.stringify([{label: "Dashboard", url: "https://dash.example.com/d?x=1"}], null, 2)},
+  ]));
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submission.actionId);
+  expect(google.cardsOf.get(said(google)[0])!.cardsV2).toEqual([{cardId: "bot-reply", card: {
+    header: {title: "Ping Bot", subtitle: "Ada Lovelace's gadget"},
+    sections: [{widgets: [
+      {textParagraph: {text: "**Deploy** done", textSyntax: "MARKDOWN"}},
+      {chipList: {chips: [{label: "Data as of 10:00", icon: {materialIcon: {name: "schedule"}}, disabled: true}]}},
+      {buttonList: {buttons: [{
+        text: "Dashboard", icon: {materialIcon: {name: "open_in_new"}}, type: "OUTLINED",
+        onClick: {openLink: {url: "https://dash.example.com/d?x=1"}},
+      }]}},
+    ]}],
+  }}]);
+});
+
+it("shows its owner's profile name to the approver of a reply as it is, Markdown punctuation and all", async () => {
+  const google = mockGoogle();
+  google.members.add("ops");
+  const ops = await enabled("ops");
+  await ops.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+
+  const [submission] = (await ops.hooks.readHook()).submissions as (Submission & {description: {fields: unknown[]}})[];
+  expect(submission.description.fields).toEqual(expect.arrayContaining([
+    {label: "Subtitle", kind: "inline", value: "Ada *Ops*'s gadget"},
+  ]));
+});
+
+it("refuses a reply whose card options are invalid, queueing nothing", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi", options: {links: [{label: "Bad", url: "javascript:alert(1)"}]}});
+
+  await ask(google);
+  await deliver();
+
+  expect((await ada.hooks.readHook()).submissions).toEqual([]);
+});
+
+type DescribedSubmission = Submission & {description: {fields: {label: string; kind: string; value?: string; items?: string[]}[]}};
+
+it("sends a reply with a notice and links, one with a calendar icon, as its approver saw it", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  const text = "**Spec review** moved to Thursday.\n- Bring notes";
+  await ada.hooks.setHookBehavior({reply: text, options: {notice: "As of 10:00", links: [
+    {label: "Open spec", url: "https://docs.example.com/spec"},
+    {label: "Open event", url: "https://calendar.example.com/e?id=1", icon: "calendar"},
+  ]}});
+  await ask(google);
+  await deliver();
+
+  const [submission] = (await ada.hooks.readHook()).submissions as DescribedSubmission[];
+  expect(submission.description.actionKind.tag).toBe("chatAppReply");
+  expect(submission.description.fields).toEqual([
+    {label: "Subtitle", kind: "inline", value: "Ada Lovelace's gadget"},
+    {label: "Message", kind: "text", value: text},
+    {label: "Notice", kind: "text", value: "As of 10:00"},
+    {label: "Links", kind: "json", value: JSON.stringify([
+      {label: "Open spec", url: "https://docs.example.com/spec"},
+      {label: "Open event", url: "https://calendar.example.com/e?id=1", icon: "calendar"},
+    ], null, 2)},
+  ]);
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submission.actionId);
+  const [sent] = said(google);
+  expect(sent).toMatchObject({bearer: "Bearer app-token", body: {thread: {name: THREAD}}});
+  expect(google.cardsOf.get(sent)).toEqual({
+    cardsV2: [{cardId: "bot-reply", card: {
+      header: {title: "Ping Bot", subtitle: "Ada Lovelace's gadget"},
+      sections: [{widgets: [
+        {textParagraph: {text, textSyntax: "MARKDOWN"}},
+        {chipList: {chips: [{label: "As of 10:00", icon: {materialIcon: {name: "schedule"}}, disabled: true}]}},
+        {buttonList: {buttons: [
+          {text: "Open spec", icon: {materialIcon: {name: "open_in_new"}}, type: "OUTLINED",
+            onClick: {openLink: {url: "https://docs.example.com/spec"}}},
+          {text: "Open event", icon: {materialIcon: {name: "calendar_today"}}, type: "OUTLINED",
+            onClick: {openLink: {url: "https://calendar.example.com/e?id=1"}}},
+        ]}},
+      ]}],
+    }}],
+    fallbackText: `Ping Bot: ${text}`,
+  });
+
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  const [stored] = [...new Set(google.messages.values())].filter(message => message.cardsV2?.[0]?.cardId === "bot-reply");
+  const committed = await ada.hooks.runChatOperation(
+    ada.facetName, ada.id, ada.props, queueId, "space.getMessage", [stored.name]) as ChatMessageInfo;
+  expect(committed.cards).toEqual([{
+    title: "Ping Bot", subtitle: "Ada Lovelace's gadget", text: `${text}\nAs of 10:00`,
+    links: [
+      {label: "Open spec", url: "https://docs.example.com/spec"},
+      {label: "Open event", url: "https://calendar.example.com/e?id=1"},
+    ],
+  }]);
+});
+
+it("posts a heading, fields, a borderless link and collapsed details with no text, read alike pending and posted", async () => {
+  const google = mockGoogle();
+  const ada = await connection("ada");
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  const details = "    SELECT 1\n    FROM t";
+  const pending = await ada.hooks.runChatOperation(ada.facetName, ada.id, ada.props, queueId, "space.post", ["", {
+    heading: {title: "Deploy <prod> finished", subtitle: "api-worker v42 - 3 min", icon: "check"},
+    fields: [
+      {label: "Commit", value: "a1b2c3d fix: retry <timeouts>", icon: "code"},
+      {label: "Checks", value: "Unit: passed\r\nE2E: passed"},
+    ],
+    links: [{label: "View logs", url: "https://ci.example.com/run/42", style: "borderless"}],
+    details: {title: "Changed files", text: details},
+  }]) as ChatMessageInfo;
+
+  const [submission] = (await ada.hooks.readQueue(queueId) as {submissions: DescribedSubmission[]}).submissions;
+  expect(submission.description.actionKind.tag).toBe("chatAppPost");
+  // No message, its text being blank; every part apart, icons and styles included.
+  expect(submission.description.fields).toEqual([
+    {label: "Subtitle", kind: "inline", value: "Ada Lovelace's gadget"},
+    {label: "Heading", kind: "inline", value: "Deploy <prod> finished"},
+    {label: "Heading subtitle", kind: "inline", value: "api-worker v42 - 3 min"},
+    {label: "Heading icon", kind: "inline", value: "check"},
+    {label: "Fields", kind: "json", value: JSON.stringify([
+      {label: "Commit", value: "a1b2c3d fix: retry <timeouts>", icon: "code"},
+      {label: "Checks", value: "Unit: passed\nE2E: passed"},
+    ], null, 2)},
+    {label: "Details title", kind: "inline", value: "Changed files"},
+    {label: "Details", kind: "text", value: details},
+    {label: "Links", kind: "json", value: JSON.stringify(
+      [{label: "View logs", url: "https://ci.example.com/run/42", style: "borderless"}], null, 2)},
+  ]);
+
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submission.actionId);
+  const [sent] = google.posted;
+  expect(sent.bearer).toBe("Bearer app-token");
+  expect(google.cardsOf.get(sent)).toEqual({
+    cardsV2: [{cardId: "bot-reply", card: {
+      header: {title: "Ping Bot", subtitle: "Ada Lovelace's gadget"},
+      sections: [
+        {widgets: [
+          {decoratedText: {
+            startIcon: {materialIcon: {name: "check_circle"}}, text: "<b>Deploy &lt;prod&gt; finished</b>",
+            bottomLabel: "api-worker v42 - 3 min", wrapText: true,
+          }},
+          {decoratedText: {
+            startIcon: {materialIcon: {name: "code"}}, topLabel: "Commit",
+            text: "a1b2c3d fix: retry &lt;timeouts&gt;", wrapText: true,
+          }},
+          {decoratedText: {topLabel: "Checks", text: "Unit: passed<br>E2E: passed", wrapText: true}},
+          {buttonList: {buttons: [
+            {text: "View logs", type: "BORDERLESS", onClick: {openLink: {url: "https://ci.example.com/run/42"}}},
+          ]}},
+        ]},
+        {
+          header: "Changed files", collapsible: true, uncollapsibleWidgetsCount: 0,
+          widgets: [{textParagraph: {text: details, textSyntax: "MARKDOWN"}}],
+        },
+      ],
+    }}],
+    fallbackText: "Ping Bot: Deploy <prod> finished - api-worker v42 - 3 min",
+  });
+
+  const cards = [{
+    title: "Ping Bot", subtitle: "Ada Lovelace's gadget",
+    text: [
+      "<b>Deploy &lt;prod&gt; finished</b>", "api-worker v42 - 3 min", "Commit", "a1b2c3d fix: retry &lt;timeouts&gt;",
+      "Checks", "Unit: passed<br>E2E: passed", "Changed files", details,
+    ].join("\n"),
+    links: [{label: "View logs", url: "https://ci.example.com/run/42"}],
+  }];
+  expect(pending).toMatchObject({text: "", cards});
+  const [stored] = [...new Set(google.messages.values())];
+  const committed = await ada.hooks.runChatOperation(
+    ada.facetName, ada.id, ada.props, queueId, "space.getMessage", [stored.name]) as ChatMessageInfo;
+  expect(committed).toMatchObject({text: "", cards});
+});
+
+it("shows an approver what sets apart posts differing only in an icon, a style, or where a field's label ends", async () => {
+  mockGoogle();
+  const ada = await connection("ada");
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  const base = {
+    heading: {title: "Deploy", icon: "check"},
+    fields: [{label: "Status", value: "ok"}],
+    links: [{label: "Logs", url: "https://ci.example.com/"}],
+  };
+  const variants = [
+    base,
+    {...base, heading: {title: "Deploy", icon: "alert"}},
+    {...base, fields: [{label: "Status", value: "ok", icon: "check"}]},
+    {...base, links: [{label: "Logs", url: "https://ci.example.com/", style: "filled"}]},
+    {...base, fields: [{label: "A: B", value: "C"}]},
+    {...base, fields: [{label: "A", value: "B: C"}]},
+  ];
+  for (const options of variants) {
+    await ada.hooks.runChatOperation(ada.facetName, ada.id, ada.props, queueId, "space.post", ["", options]);
+  }
+
+  const {submissions} = await ada.hooks.readQueue(queueId) as {submissions: DescribedSubmission[]};
+  const shown = submissions.map(submission => JSON.stringify(submission.description.fields));
+  expect(new Set(shown).size).toBe(variants.length);
+});
+
+it("refuses a Chat bot post with blank text and nothing in its place, queueing nothing", async () => {
+  mockGoogle();
+  const ada = await connection("ada");
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  for (const options of [undefined, {notice: "As of 10:00"}, {links: [{label: "Open", url: "https://example.com/"}]},
+    {details: {text: "More"}}, {fields: []}]) {
+    await expect(Promise.resolve(ada.hooks.runChatOperation(
+      ada.facetName, ada.id, ada.props, queueId, "space.post", [" \n", options])))
+      .rejects.toThrow("A message needs some text.");
+  }
+  expect((await ada.hooks.readQueue(queueId) as {submissions: unknown[]}).submissions).toEqual([]);
 });
 
 it("routes a message to the gadget it names, lists them privately when it names none, and follows the thread", async () => {
@@ -625,17 +969,366 @@ it("routes a message to the gadget it names, lists them privately when it names 
   expect(said(google)).toHaveLength(1);
   const [list] = said(google);
   expect(list).toMatchObject({
-    bearer: "Bearer app-token", body: {thread: {name: elsewhere}, privateMessageViewer: {name: "users/bob"}},
+    bearer: "Bearer app-token",
+    body: {text: "Which gadget is this for?", thread: {name: elsewhere}, privateMessageViewer: {name: "users/bob"}},
   });
-  const lines = list.body.text.split("\n");
-  expect(lines[0]).toBe("Which gadget is this for?");
-  expect(lines.slice(1, 3).toSorted()).toEqual(["• `echo-two:` Echo Two", "• `ping-bot:` Ping Bot"]);
-  expect(lines[3]).toBe("Mention me and start your message with one of these.");
+  const buttons = pickerButtons(google, list);
+  expect(buttons.map(button => button.text).toSorted()).toEqual(["Echo Two", "Ping Bot"]);
+  for (const button of buttons) {
+    expect(button).toMatchObject({type: "OUTLINED", onClick: {action: {function: EVENTS_URL, parameters: [
+      {key: "action", value: "pickBot"}, {key: "pickId", value: expect.any(String)},
+      {key: "connectionId", value: expect.any(String)},
+    ]}}});
+  }
 
   await ask(google, {name: `${SPACE}/messages/followup`, argumentText: " and then?"});
   await deliver();
   expect((await ping.hooks.readHook()).received).toEqual([]);
   expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["hi", "and then?"]);
+});
+
+/** The answer to a click that replaces the picker's cards with `text`. */
+const pickerSays = (text: string) => ({hostAppDataAction: {chatDataAction: {updateMessageAction: {message: {cardsV2: [
+  {cardId: "gadget-picker", card: {sections: [{widgets: [{textParagraph: {text, textSyntax: "MARKDOWN"}}]}]}},
+]}}}}});
+
+/**
+ * `clicker` (Bob, the asker, unless set) clicks `button` of a picker at `eventTime`, as Google
+ * sends the click.
+ */
+async function click(button: ChatCardButton, clicker = "bob", eventTime?: string): Promise<unknown> {
+  if (!("action" in button.onClick)) throw new Error("Not a picker button.");
+  const parameters = Object.fromEntries((button.onClick.action.parameters ?? []).map(({key, value}) => [key, value]));
+  const response = await send({
+    commonEventObject: {parameters},
+    chat: {
+      user: {name: `users/${clicker}`, type: "HUMAN"}, ...(eventTime ? {eventTime} : {}),
+      buttonClickedPayload: {
+        space: {name: SPACE, spaceType: "SPACE", spaceThreadingState: "THREADED_MESSAGES"},
+        message: {name: `${SPACE}/messages/picker`},
+      },
+    },
+  });
+  expect(response.status).toBe(200);
+  return await response.json();
+}
+
+// Per test, as the space is.
+const pickedThread = () => `${SPACE}/threads/T2`;
+const bare = () => ({name: `${SPACE}/messages/bare`, argumentText: " status?", thread: {name: pickedThread()}});
+
+/** Ping Bot and Echo Two answer in the space; Bob asks a question naming neither, and is asked which. */
+async function picking(google: ReturnType<typeof mockGoogle>) {
+  const ping = await enabled("ada", "Ping Bot");
+  const echo = await enabled("ada", "Echo Two");
+  await ask(google, bare());
+  const [picker] = said(google);
+  const buttons = pickerButtons(google, picker);
+  return {ping, echo, picker, button: (text: string) => buttons.find(button => button.text === text)!};
+}
+
+const pickRows = async () => (await driverState()).entries.filter(([key]) => key.startsWith("pick:"));
+
+it("queues a question for the gadget its asker picks, once however often anyone clicks", async () => {
+  const google = mockGoogle();
+  const {ping, echo, picker, button} = await picking(google);
+  expect(await pickRows()).toHaveLength(1);
+
+  // Google sending the question again offers the same pick, which Google posts once.
+  await ask(google, bare());
+  expect(said(google).map(posted => posted.requestId)).toEqual([picker.requestId, picker.requestId]);
+  expect(await pickRows()).toHaveLength(1);
+
+  // Someone else's click changes nothing.
+  expect(await click(button("Echo Two"), "carol")).toEqual({});
+  expect(await click(button("Echo Two"))).toEqual(pickerSays("Sent to **Echo Two**."));
+  await deliver();
+  expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["status?"]);
+  expect(google.posted.filter(posted => posted.body.text === "*Echo Two*\nThinking...").map(posted => posted.body.thread))
+    .toEqual([{name: pickedThread()}]);
+
+  // Clicked again, either button, or the question sent again: nothing more is queued.
+  expect(await click(button("Echo Two"))).toEqual(pickerSays("Sent to **Echo Two**."));
+  expect(await click(button("Ping Bot"))).toEqual(pickerSays("Sent to **Echo Two**."));
+  await ask(google, bare());
+  await deliver();
+  expect((await echo.hooks.readHook()).received).toHaveLength(1);
+  expect((await ping.hooks.readHook()).received).toEqual([]);
+
+  // The thread now follows the gadget picked.
+  await ask(google, {name: `${SPACE}/messages/followup`, argumentText: " and then?", thread: {name: pickedThread()}});
+  await deliver();
+  expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["status?", "and then?"]);
+});
+
+it("arms the alarm again for a pick's question when the click is sent again", async () => {
+  const google = mockGoogle();
+  const {echo, button} = await picking(google);
+  await echo.hooks.setHookBehavior({failures: 1});
+  await click(button("Echo Two"));
+  await deliver();
+  // The failed delivery is due again later; lose the alarm write that would deliver it.
+  await runInDurableObject(driver(), (_instance: unknown, state: DurableObjectState) => state.storage.deleteAlarm());
+
+  await click(button("Echo Two"));
+
+  expect((await driverState()).alarm).not.toBeNull();
+});
+
+it("forgets a pick 15 minutes on, and says so when it is clicked after", async () => {
+  const google = mockGoogle();
+  const {echo, button} = await picking(google);
+
+  await later(15 * MINUTE + 1_000);
+  expect(await pickRows()).toEqual([]);
+
+  expect(await click(button("Echo Two"))).toEqual(
+    pickerSays("That prompt expired. Mention me again or use `slug:` to pick a gadget."));
+  await deliver();
+  expect((await echo.hooks.readHook()).received).toEqual([]);
+});
+
+it("says a picked gadget is gone once its hook is turned off, queueing nothing", async () => {
+  const google = mockGoogle();
+  const {echo, button} = await picking(google);
+  await echo.hooks.chatDisableHook();
+
+  expect(await click(button("Echo Two"))).toEqual(pickerSays("That gadget is no longer connected to this conversation."));
+  expect((await echo.hooks.readHook()).received).toEqual([]);
+});
+
+it("says a picked gadget is gone once its owner has left the conversation, and stops its owner's gadgets", async () => {
+  const google = mockGoogle();
+  const {ping, echo, button} = await picking(google);
+  google.members.delete("ada");
+
+  expect(await pastOwnerCheck(() => click(button("Echo Two"))))
+    .toEqual(pickerSays("That gadget is no longer connected to this conversation."));
+  await ask(google, {name: `${SPACE}/messages/m3`, argumentText: " echo-two: hi"});
+  await deliver();
+  expect((await echo.hooks.readHook()).received).toEqual([]);
+  expect((await ping.hooks.readHook()).received).toEqual([]);
+  expect(said(google).at(-1)!.body.text).toBe(NOT_CONNECTED);
+});
+
+it("lists the conversation's gadgets privately when asked for help", async () => {
+  const google = mockGoogle();
+  await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+
+  await ask(google, {argumentText: " help"});
+
+  expect(said(google)).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), replyOption: "REPLY_MESSAGE_OR_FAIL",
+    body: {text: expect.any(String), thread: {name: THREAD}, privateMessageViewer: {name: "users/bob"}},
+  }]);
+  const lines = said(google)[0].body.text.split("\n");
+  expect(lines[0]).toBe("*Gadgets in this conversation*");
+  expect(lines.slice(1, -1).toSorted()).toEqual(["- `echo-two:` Echo Two", "- `ping-bot:` Ping Bot"]);
+  expect(lines.at(-1)).toBe("Mention me and start your message with one of these.");
+  expect(google.cardsOf.get(said(google)[0])!.cardsV2[0].cardId).toBe("gadget-help");
+});
+
+it("lists more than 10 gadgets by name instead of offering a button for each", async () => {
+  const google = mockGoogle();
+  for (let i = 1; i <= 11; i++) await enabled("ada", `Bot ${i}`);
+
+  await ask(google);
+
+  const [list] = said(google);
+  expect(google.cardsOf.get(list)!.cardsV2[0].cardId).toBe("gadget-help");
+  expect(list.body.text.split("\n")[0]).toBe("*Which gadget is this for?*");
+  expect(list.body.text).toContain("- `bot-11:` Bot 11");
+  // Kept, with nothing to click, so that the question sent again draws the list again.
+  expect((await pickRows()).map(([, pick]) => pick)).toEqual([{staticList: true, createdAt: expect.any(Number)}]);
+});
+
+it.each([
+  {posted: "landed", failPosts: []},
+  {posted: "landed with its response lost", failPosts: [{status: 503, lands: true}, {status: 503}, {status: 503}]},
+])("lists the gadgets again, routing nothing, for a question sent again once its list $posted, though the thread was routed and a gadget turned off", async ({failPosts}) => {
+  const google = mockGoogle();
+  const ping = await enabled("ada", "Ping Bot");
+  const echo = await enabled("ada", "Echo Two");
+  const extra = [];
+  for (let i = 3; i <= 11; i++) extra.push(await enabled("ada", `Bot ${i}`));
+  google.failPosts = [...failPosts];
+  expect((await ask(google, bare())).status).toBe(failPosts.length > 0 ? 500 : 200);
+  await ask(google, {name: `${SPACE}/messages/carol`, argumentText: " echo-two: hi", thread: {name: pickedThread()}}, "carol");
+  await deliver();
+  // Ten left, which would fit as buttons.
+  await extra[0].hooks.chatDisableHook();
+
+  expect((await ask(google, bare())).status).toBe(200);
+  await deliver();
+
+  expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["hi"]);
+  expect((await ping.hooks.readHook()).received).toEqual([]);
+  const answers = said(google);
+  expect(new Set(answers.map(posted => posted.requestId)).size).toBe(1);
+  expect(answers.map(posted => google.cardsOf.get(posted)!.cardsV2[0].cardId)).toEqual(answers.map(() => "gadget-help"));
+  const lists = [...new Set(google.messages.values())].filter(message => message.cardsV2?.[0]?.cardId === "gadget-help");
+  expect(lists).toHaveLength(1);
+  expect((await pickRows()).map(([, pick]) => pick)).toEqual([{staticList: true, createdAt: expect.any(Number)}]);
+});
+
+it("keeps a question's open pick when it is sent again after another question routed its thread", async () => {
+  const google = mockGoogle();
+  const {ping, echo, picker, button} = await picking(google);
+  await ask(google, {name: `${SPACE}/messages/carol`, argumentText: " echo-two: hi", thread: {name: pickedThread()}}, "carol");
+  await deliver();
+
+  // Bob's question, sent again, is offered the same pick rather than following the thread to Echo Two.
+  await ask(google, bare());
+  await deliver();
+  expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["hi"]);
+  expect(said(google).map(posted => posted.requestId)).toEqual([picker.requestId, picker.requestId]);
+
+  expect(await click(button("Ping Bot"))).toEqual(pickerSays("Sent to **Ping Bot**."));
+  await deliver();
+  expect((await ping.hooks.readHook()).received.map(info => info.prompt)).toEqual(["status?"]);
+  expect((await echo.hooks.readHook()).received).toHaveLength(1);
+});
+
+it("answers 500 when the picker can't be posted, so that Google sends the question again, offering the same pick", async () => {
+  const google = mockGoogle();
+  await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+  // Through every retry.
+  google.failPosts = [{status: 503}, {status: 503}, {status: 503}];
+
+  expect((await ask(google, bare())).status).toBe(500);
+  expect(google.failPosts).toEqual([]);
+  expect((await ask(google, bare())).status).toBe(200);
+
+  const attempts = said(google);
+  expect(attempts).toHaveLength(4);
+  expect(new Set(attempts.map(posted => posted.requestId)).size).toBe(1);
+  const pickers = new Set([...google.messages.values()].filter(message => message.sender?.type === "BOT"));
+  expect(pickers.size).toBe(1);
+  expect(await pickRows()).toHaveLength(1);
+});
+
+it("routes a thread to the gadget picked as of the click, after a question named another meanwhile", async () => {
+  const google = mockGoogle();
+  const start = Date.now() - 60_000;
+  const at = (second: number) => new Date(start + second * 1_000).toISOString();
+  const ping = await enabled("ada", "Ping Bot");
+  const echo = await enabled("ada", "Echo Two");
+  await ask(google, {...bare(), createTime: at(1)});
+  const pingButton = pickerButtons(google, said(google)[0]).find(button => button.text === "Ping Bot")!;
+  await ask(google, {
+    name: `${SPACE}/messages/carol`, argumentText: " echo-two: hi", thread: {name: pickedThread()}, createTime: at(2),
+  }, "carol");
+  await deliver();
+
+  expect(await click(pingButton, "bob", at(3))).toEqual(pickerSays("Sent to **Ping Bot**."));
+  await ask(google, {
+    name: `${SPACE}/messages/followup`, argumentText: " and then?", thread: {name: pickedThread()}, createTime: at(4),
+  });
+  await deliver();
+
+  expect((await ping.hooks.readHook()).received.map(info => info.prompt)).toEqual(["status?", "and then?"]);
+  expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["hi"]);
+});
+
+it.each([
+  {change: "every gadget turned off", act: async (gadgets: Awaited<ReturnType<typeof picking>>) => {
+    await gadgets.ping.hooks.chatDisableHook();
+    await gadgets.echo.hooks.chatDisableHook();
+  }},
+  {change: "more gadgets added than fit as buttons", act: async () => {
+    for (let i = 3; i <= 11; i++) await enabled("ada", `Bot ${i}`);
+  }},
+])("answers a question sent again once its picker was posted with that picker, though $change", async ({act}) => {
+  const google = mockGoogle();
+  const gadgets = await picking(google);
+  await act(gadgets);
+
+  expect((await ask(google, bare())).status).toBe(200);
+
+  // Asked under the same request ID, which Google answers with the picker it posted.
+  expect(said(google).map(posted => posted.requestId)).toEqual([gadgets.picker.requestId, gadgets.picker.requestId]);
+  const appMessages = new Set([...google.messages.values()].filter(message => message.sender?.type === "BOT"));
+  expect(appMessages.size).toBe(1);
+});
+
+it("lists the gadgets by name for a question sent again once its picker never posted and more gadgets were added, and keeps listing them", async () => {
+  const google = mockGoogle();
+  const ping = await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+  // Through every retry.
+  google.failPosts = [{status: 503}, {status: 503}, {status: 503}];
+  expect((await ask(google, bare())).status).toBe(500);
+  const extra = [];
+  for (let i = 3; i <= 11; i++) extra.push(await enabled("ada", `Bot ${i}`));
+
+  expect((await ask(google, bare())).status).toBe(200);
+  // The pick is a list now, as Google holds it, though ten gadgets would fit as buttons again.
+  expect((await pickRows()).map(([, pick]) => pick)).toEqual([{staticList: true, createdAt: expect.any(Number)}]);
+  await extra[0].hooks.chatDisableHook();
+  expect((await ask(google, bare())).status).toBe(200);
+  await deliver();
+
+  const attempts = said(google);
+  expect(new Set(attempts.map(posted => posted.requestId)).size).toBe(1);
+  expect(attempts.map(posted => google.cardsOf.get(posted)!.cardsV2[0].cardId))
+    .toEqual(["gadget-picker", "gadget-picker", "gadget-picker", "gadget-help", "gadget-help"]);
+  const stored = [...new Set([...google.messages.values()].filter(posted => posted.sender?.type === "BOT"))];
+  expect(stored.map(message => message.cardsV2?.[0])).toEqual([
+    expect.objectContaining({cardId: "gadget-help", card: expect.objectContaining({header: {title: "Which gadget is this for?"}})}),
+  ]);
+  expect((await pickRows()).map(([, pick]) => pick)).toEqual([{staticList: true, createdAt: expect.any(Number)}]);
+  expect((await ping.hooks.readHook()).received).toEqual([]);
+});
+
+it("offers no picker for a question first answered that nothing was connected, once gadgets are", async () => {
+  const google = mockGoogle();
+  // Answered, storing nothing; Google sends the message again, its acknowledgement lost.
+  await ask(google, bare());
+  expect((await driverState()).entries).toEqual([]);
+  const ping = await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+
+  // Asked under the same request ID, which Google answers with what it posted first, echoing the
+  // picker it was sent; reading that back shows it is no picker, so the pick has nothing to click.
+  expect((await ask(google, bare())).status).toBe(200);
+  expect((await pickRows()).map(([, pick]) => pick)).toEqual([{staticList: true, createdAt: expect.any(Number)}]);
+  expect((await ask(google, bare())).status).toBe(200);
+  await deliver();
+
+  const attempts = said(google);
+  expect(new Set(attempts.map(posted => posted.requestId)).size).toBe(1);
+  expect(attempts.map(posted => google.cardsOf.get(posted)!.cardsV2[0].cardId))
+    .toEqual(["connect-space", "gadget-picker", "gadget-help"]);
+  const stored = [...new Set([...google.messages.values()].filter(posted => posted.sender?.type === "BOT"))];
+  expect(stored.map(message => message.cardsV2?.[0]?.cardId)).toEqual(["connect-space"]);
+  expect((await ping.hooks.readHook()).received).toEqual([]);
+});
+
+it("says a pick expired when it ran out while its owner check awaited, queueing nothing", async () => {
+  const google = mockGoogle();
+  const {echo, button} = await picking(google);
+  const start = Date.now();
+  google.holdJoined = "ada";
+  try {
+    // Just within the pick's 15 minutes, long past the owner check's trust; then past them,
+    // within the 10 s the owner check has to answer.
+    vi.setSystemTime(start + 15 * MINUTE - 3_000);
+    const clicked = click(button("Echo Two"));
+    await vi.waitFor(() => expect(google.heldJoined).toBe(1));
+    vi.setSystemTime(start + 15 * MINUTE + 2_000);
+    google.holdJoined = undefined;
+
+    expect(await clicked).toEqual(pickerSays("That prompt expired. Mention me again or use `slug:` to pick a gadget."));
+  } finally {
+    google.holdJoined = undefined;
+    vi.useRealTimers();
+  }
+
+  const {entries} = await driverState();
+  expect(entries.filter(([key]) => /^(pick|route|seen|msg):/.test(key))).toEqual([]);
+  expect((await echo.hooks.readHook()).received).toEqual([]);
 });
 
 it("sends a resent question to the gadget it first went to, though its thread has moved on to another", async () => {
@@ -1327,6 +2020,22 @@ it("shows a pending post of a Chat bot connection as the app's in the conversati
   expect(pages.flat()).toEqual([expect.objectContaining({sender: {id: "users/app", name: "Cloudflare OS", type: "app"}})]);
 });
 
+it("shows a pending Chat bot post's notice and links in the conversation's messages, as its card will", async () => {
+  mockGoogle();
+  const ada = await connection("ada");
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  await ada.hooks.runChatOperation(ada.facetName, ada.id, ada.props, queueId, "space.post",
+    ["hello all", {notice: "As of 10:00", links: [{label: "Open", url: "https://example.com/"}]}]);
+
+  const pages = await ada.hooks.runChatOperation(
+    ada.facetName, ada.id, ada.props, queueId, "space.listMessages", [{}]) as ChatMessageInfo[][];
+  expect(pages.flat().map(info => info.cards)).toEqual([[{
+    title: "Ping Bot", subtitle: "Ada Lovelace's gadget", text: "hello all\nAs of 10:00",
+    links: [{label: "Open", url: "https://example.com/"}],
+  }]]);
+});
+
 it("does not post for an account disconnected while the send was being checked", async () => {
   const google = mockGoogle();
   const ada = await connection("ada");
@@ -1632,6 +2341,18 @@ it("says a question still being worked on waits for approval 2 s after its reply
   const [status] = postedNames(google, THINKING);
   expect(google.patched).toEqual([STILL_WORKING, WAITING_APPROVAL, NOT_ALLOWED]
     .map(text => ({bearer: "Bearer app-token", name: status, text})));
+  // Public cards headed by the gadget's name alone: no icon, and no owner's name.
+  expect(google.patchedCards.slice(1).map(patched => patched.cardsV2)).toEqual([
+    [{cardId: "bot-status", card: {header: {title: "Ping Bot"}, sections: [{widgets: [
+      {textParagraph: {text: "Finished. Waiting for owner approval to post"}},
+      {chipList: {chips: [{label: "Waiting for approval", icon: {materialIcon: {name: "schedule"}}, disabled: true}]}},
+    ]}]}}],
+    [{cardId: "bot-status", card: {header: {title: "Ping Bot"}, sections: [{widgets: [
+      {textParagraph: {text: "This bot was not allowed to post its response."}},
+    ]}]}}],
+  ]);
+  // Its fallback, which the edits leave as posted, names no stage, so stays true once denied.
+  expect(google.messages.get(status)?.fallbackText).toBe("Ping Bot: Open Google Chat for question status");
   expect(await noteRows()).toEqual([]);
 });
 
@@ -1644,7 +2365,7 @@ it("says nothing of approval while an approved reply is slow to send, and delete
     await tick(0);
     const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
 
-    google.holdPostOf = "*Ping Bot* · Ada Lovelace's gadget\nhi";
+    google.holdPostOf = "*Ping Bot*\nAda Lovelace's gadget\nhi";
     const applied = Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId));
     try {
       await vi.waitFor(() => expect(google.heldPosts).toBe(1));
@@ -1720,7 +2441,7 @@ it("posts no second status message for a question sent again after it was answer
   await deliver();
   await later(MINUTE + 1_000);
 
-  expect(google.posted.map(posted => posted.body.text)).toEqual([THINKING, "*Ping Bot* · Ada Lovelace's gadget\nhi"]);
+  expect(google.posted.map(posted => posted.body.text)).toEqual([THINKING, "*Ping Bot*\nAda Lovelace's gadget\nhi"]);
   expect(google.deleted.map(deleted => deleted.name)).toEqual(postedNames(google, THINKING));
   expect((await ada.hooks.readHook()).received).toHaveLength(1);
 });
@@ -1862,7 +2583,7 @@ it("says nothing of approval when a reply's sending began while a membership che
   const google = mockGoogle();
   const ada = await enabled("ada");
   await ada.hooks.setHookBehavior({reply: "hi"});
-  const replyText = "*Ping Bot* · Ada Lovelace's gadget\nhi";
+  const replyText = "*Ping Bot*\nAda Lovelace's gadget\nhi";
   await aheadOfRuntime(async tick => {
     await ask(google);
     await tick(0);
@@ -1901,7 +2622,7 @@ it.each([
   const google = mockGoogle();
   const ada = await enabled("ada");
   await ada.hooks.setHookBehavior({reply: "hi"});
-  const replyText = "*Ping Bot* · Ada Lovelace's gadget\nhi";
+  const replyText = "*Ping Bot*\nAda Lovelace's gadget\nhi";
   await aheadOfRuntime(async tick => {
     await ask(google);
     await ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});

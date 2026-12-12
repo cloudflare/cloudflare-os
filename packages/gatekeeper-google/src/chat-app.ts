@@ -1,7 +1,8 @@
 // The deployment's one Google Chat app ("Cloudflare OS"): its own service-account credentials, and
 // the endpoint, `POST {BASE_URL}/chat/events`, where Google sends it the conversation events of a
-// Google Workspace add-on. Each event goes to the `ChatHookDriver` of its space. Nothing here
-// happens unless the deployment sets both the app's key and its Cloud project number.
+// Google Workspace add-on, and the clicks on its cards' buttons. Each event goes to the
+// `ChatHookDriver` of its space. Nothing here happens unless the deployment sets both the app's
+// key and its Cloud project number.
 
 import { SignJWT, importPKCS8, jwtVerify } from "jose";
 import type { AccessTokenProvider } from "./auth-retry";
@@ -19,6 +20,8 @@ export type ChatAppEnv = {
   CHAT_APP_SERVICE_ACCOUNT_JSON?: string;
   /** The number of the Cloud project the Chat app is configured in, which names the account Google sends its events as. */
   CHAT_APP_PROJECT_NUMBER?: string;
+  /** Where people open Cloudflare OS, which the app's "Connect a gadget" button links to; optional. */
+  WORKSHOP_URL?: string;
 };
 
 /** Whether this deployment has configured the Chat app, without which its endpoint answers 404. */
@@ -100,6 +103,11 @@ async function mintAppToken(key: { client_email: string; private_key: string }, 
 
 /** The part of a Google Workspace add-on event for Chat that the app acts on. */
 type ChatAppEvent = {
+  /**
+   * For a click, the parameters of the button's action (see gadgetPickerCard()), which say what
+   * it does: an HTTP add-on's actions all call this one endpoint.
+   */
+  commonEventObject?: { parameters?: Record<string, string> };
   chat?: {
     user?: ChatUserRaw;
     /** When the event happened. */
@@ -107,13 +115,14 @@ type ChatAppEvent = {
     messagePayload?: { space?: ChatSpaceRaw; message?: ChatMessageRaw };
     addedToSpacePayload?: { space?: ChatSpaceRaw };
     removedFromSpacePayload?: { space?: ChatSpaceRaw };
+    buttonClickedPayload?: { space?: ChatSpaceRaw; isDialogEvent?: boolean };
   };
 };
 
 /**
- * Handle one event Google sends the Chat app: a message to it, or its being added to or removed
- * from a conversation, goes to that conversation's driver; everything else is acknowledged and
- * ignored. A 5xx makes Chat send the event again.
+ * Handle one event Google sends the Chat app: a message to it, its being added to or removed
+ * from a conversation, or a click on one of its cards' buttons, goes to that conversation's
+ * driver; everything else is acknowledged and ignored. A 5xx makes Chat send the event again.
  */
 export async function handleChatAppEvent(request: Request, env: Cloudflare.Env & GoogleOAuthEnv & ChatAppEnv,
                                          exports: Cloudflare.Exports): Promise<Response> {
@@ -132,14 +141,15 @@ export async function handleChatAppEvent(request: Request, env: Cloudflare.Env &
     return new Response("Unauthorized", { status: 401 });
   }
 
-  let chat: ChatAppEvent["chat"];
+  let event: ChatAppEvent | null;
   try {
-    chat = (await request.json<ChatAppEvent | null>())?.chat;
+    event = await request.json<ChatAppEvent | null>();
   } catch {
     // Acknowledged: sending it again would only repeat it.
     return Response.json({});
   }
-  const { messagePayload, addedToSpacePayload, removedFromSpacePayload } = chat ?? {};
+  const chat = event?.chat;
+  const { messagePayload, addedToSpacePayload, removedFromSpacePayload, buttonClickedPayload } = chat ?? {};
   try {
     if (messagePayload?.space?.name && messagePayload.message?.name) {
       const { space, message } = messagePayload;
@@ -147,9 +157,18 @@ export async function handleChatAppEvent(request: Request, env: Cloudflare.Env &
         .ingestAppMessage({ space, message, user: chat?.user });
     } else if (addedToSpacePayload?.space?.name) {
       await exports.ChatHookDriver.getByName(addedToSpacePayload.space.name)
-        .greet(addedToSpacePayload.space, chat?.eventTime);
+        .greet(addedToSpacePayload.space, chat?.eventTime, chat?.user);
     } else if (removedFromSpacePayload?.space?.name) {
       await exports.ChatHookDriver.getByName(removedFromSpacePayload.space.name).appRemoved();
+    } else if (buttonClickedPayload?.space?.name && !buttonClickedPayload.isDialogEvent) {
+      const update = await exports.ChatHookDriver.getByName(buttonClickedPayload.space.name).handleButtonClick({
+        space: buttonClickedPayload.space, user: chat?.user, parameters: event?.commonEventObject?.parameters,
+        eventTime: chat?.eventTime,
+      });
+      // Replaces the clicked message's cards.
+      if (update) {
+        return Response.json({ hostAppDataAction: { chatDataAction: { updateMessageAction: { message: update } } } });
+      }
     }
   } catch (error) {
     logger.error("failed to handle a Chat app event", { event: "chat.app.event.failed", error });
