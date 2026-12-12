@@ -365,7 +365,7 @@ and what its answer takes off its card (the buttons, the notes) folds shut.
 
 In Review, the question has "Keep and switch to Auto" under it ("Approve and…" where it asks about
 actions), quieter than the answers, which does both at once, with no second question
-(`ChatSession.keepAlways`, which switches only once they are kept): the prompt to go
+(`ChatSession.keepAlways`, which switches only once they are kept, and not over a mode chosen meanwhile): the prompt to go
 to Auto comes where the user is keeping changes, not before. A chat in Auto keeps its changes itself
 at the end of each turn, so where it asks, it is for a reason. Most often an action the organization
 requires approval for (`ActionItem.needsApproval`: not `autoApprovable`): the card asks about that
@@ -404,7 +404,8 @@ keyboard over the conversation.
 
 What Auto does by itself never moves. The server applies an Auto turn's actions as the turn ends,
 while the agent still counts as working, so an action the chat will apply (`ActionItem.goesAhead`:
-pending, auto-approvable, not a creation, not tried and failed, and not one the agent waits on that
+pending while the agent is at work, as one still waiting once the turn is over says Waiting,
+auto-approvable, not a creation, not tried and failed, and not one the agent waits on that
 Auto left to a person, `FeedContext.awaited`, which keeps its Approve and Deny as nothing else would
 ask) is in the conversation where it was
 made from the start, saying Auto, and that word becomes "Auto-approved" on the same card once it is

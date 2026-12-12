@@ -167,8 +167,9 @@ export type ActionItem = Row & {
   /** The connection it goes through (`ActionLogEntry.gatekeeperId`), where it says. */
   gatekeeperId?: number
   /**
-   * The chat applies it by itself, being in Auto (`FeedContext.automatic`): as it is made, where
-   * the agent waits on it, else as the turn ends. Pending, with nothing a person is required for
+   * The chat applies it by itself, being in Auto (`FeedContext.automatic`) and at work
+   * (`agentActive`): as it is made, where the agent waits on it, else as the turn ends; one still
+   * waiting after that waits on a person. Pending, with nothing a person is required for
    * (`needsApproval`, a creation), and not tried and failed. Nor one the agent waits on that Auto
    * left to a person (`FeedContext.awaited`), as it does behind another on its connection that
    * needs approval: its row asks, or nothing would. It asks nothing, and is in the conversation
@@ -674,7 +675,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // On the last of several waiting, the others, so all can be approved at once.
   const othersWaiting = (requestId: string) =>
     waitingFetches.length > 1 && waitingFetches.at(-1) === requestId ? waitingFetches.slice(0, -1) : undefined
-  const { viewerId, compactedTo, automatic = false, awaited = false } = context
+  const { viewerId, compactedTo, awaited = false } = context
+  // In Auto the chat applies what it queues as its turn goes, and ends. What still waits once the
+  // turn is over was left for a person, as all of it is behind one action that needs approval.
+  const automatic = context.automatic === true && context.agentActive === true
   const actor = ({ id, name }: AiChatAuthorInfo) => (id === viewerId ? 'You' : name)
 
   const items: ChatItem[] = []

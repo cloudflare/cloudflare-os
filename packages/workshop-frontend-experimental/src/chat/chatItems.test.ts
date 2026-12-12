@@ -463,7 +463,13 @@ describe('toChatFeed', () => {
     })
 
     describe('in Auto', () => {
-      const auto = { ...viewer, automatic: true }
+      const auto = { ...viewer, automatic: true, agentActive: true }
+
+      it('says an action still waiting once the turn is over waits, as one left behind another that needs approval does', () => {
+        const left = history([action({ title: 'Label', kind: LABEL })])
+        expect(only(toChatFeed(left, auto), 'action')).toMatchObject([{ goesAhead: true, waitsForKeep: true }])
+        expect(only(toChatFeed(left, { ...auto, agentActive: false }), 'action')).toMatchObject([{ goesAhead: false, waitsForKeep: true }])
+      })
 
       it('keeps an action the chat applies by itself where it was made, before and after it is applied', () => {
         const before = toChatFeed(history([agent({ text: 'Labelling' }), action({ title: 'Label', kind: LABEL }), agent({ text: 'Labelled' })]), auto)

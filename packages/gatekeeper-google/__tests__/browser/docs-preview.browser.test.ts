@@ -1943,6 +1943,10 @@ it('says how many changes no longer fit, and keeps what floats over its corner i
   const edges = ['#bar', '#stale', '.switch'].map(found => doc.querySelector(found)!.getBoundingClientRect())
 
   expect(edges.every(({ left, right, width }) => width > 0 && left >= 0 && right <= doc.documentElement.clientWidth)).toBe(true)
+  // It still says so there, in fewer words: the count, and what is the matter.
+  const words = [...doc.querySelector('#stale > span')!.childNodes].filter(node => node.nodeType !== 1 || doc.defaultView!.getComputedStyle(node as Element).display !== 'none')
+  expect(words.map(node => node.textContent).join('')).toBe('2 out of date')
+  expect(doc.querySelector('#stale > span')!.getBoundingClientRect().width).toBeGreaterThan(40)
 })
 
 it('starts a section on the next sheet when the sheet it starts on has no line left for it', async () => {

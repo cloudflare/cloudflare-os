@@ -275,6 +275,8 @@ export class ChatSession {
   #mode: ChatMode | undefined
   // The mode last asked for, shown in place of the metadata's until the ask is answered.
   #modeAsked: { mode: ChatMode } | undefined
+  // How many times a mode was chosen (`setMode`), for an answer that would choose one after another.
+  #modesChosen = 0
   // Set once a live metadata update was applied, so the metadata read on loading cannot overwrite it.
   #liveMetadata = false
   #messages = new Map<number, AiChatMessage>()
@@ -654,9 +656,11 @@ export class ChatSession {
    */
   keepAlways = () => {
     const through = this.#shownThrough()
+    const chosen = this.#modesChosen
     return this.#answer(async (overseer) => {
       await this.#merge(overseer, through)
-      await overseer.setChatMode(this.chatId, 'auto')
+      // Not over a mode chosen while they were being kept, which is the one last asked for.
+      if (this.#modesChosen === chosen) await overseer.setChatMode(this.chatId, 'auto')
     })
   }
 
@@ -688,6 +692,7 @@ export class ChatSession {
     // Not before it has loaded, or while it reconnects: nothing would be asked of the workspace.
     if (!this.#loaded || mode === (this.#modeAsked?.mode ?? this.#mode)) return Promise.resolve()
     const asked = (this.#modeAsked = { mode })
+    this.#modesChosen++
     this.#publishReady()
     return this.#ask(async (overseer) => {
       await overseer.setChatMode(this.chatId, mode)

@@ -75,8 +75,8 @@ styleSheet.textContent = `
   #stale { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 4px; color: var(--ink);
     white-space: nowrap; cursor: help; }
   #stale > svg { flex: none; color: var(--gone-ink); }
-  /* In a narrow pane only its sign is left, which says the rest to whoever points at it or hears it. */
-  @media (max-width: 520px) { #stale { padding: 0 6px; } #stale > span { display: none; }
+  /* In a narrow pane it says so in fewer words, and the rest to whoever points at it or hears it. */
+  @media (max-width: 520px) { #stale > span > span { display: none; }
     #bar > span:not(:empty) { gap: 0; padding: 0 7px; font-size: 0; } }
   .nav { display: flex; align-items: center; gap: 2px; height: 32px; box-sizing: border-box;
     padding: 3px 3px 3px 12px; border-radius: 999px; background: var(--page); box-shadow: var(--float);
@@ -623,7 +623,8 @@ parent.postMessage({ type: 'foot' }, '*');
  */
 export function showStale(count, resource) {
   staleNote.hidden = count === 0;
-  staleLabel.textContent = count === 1 ? '1 change is out of date' : `${count} changes are out of date`;
+  // The words between are the ones a narrow pane leaves out: "2 out of date".
+  staleLabel.replaceChildren(String(count), make('span', '', count === 1 ? ' change is' : ' changes are'), ' out of date');
   staleNote.title = count === 1
     ? `1 change no longer fits this ${resource} and is not shown.`
     : `${count} changes no longer fit this ${resource} and are not shown.`;

@@ -86,6 +86,8 @@ describe('NewChanges', () => {
     const since = changes([queued(1, 7, { state: 'approved', waitsForKeep: false }), queued(2, 8, { state: 'denied', waitsForKeep: false })])
     expect(queuedNow.take(since, () => draws)?.actionId).toBe(1)
     expect(queuedNow.take(since, () => draws)).toBeUndefined()
+    // What the denied one would have changed is shown when something does change it.
+    expect(queuedNow.take(changes([...since.pinned, queued(3, 8)]), () => draws)?.actionId).toBe(3)
   })
 
   it('takes no action the agent waits on, which its own card asks about', () => {

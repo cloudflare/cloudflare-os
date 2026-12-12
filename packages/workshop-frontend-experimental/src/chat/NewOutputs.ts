@@ -49,13 +49,14 @@ export class NewChanges {
     // Wherever it is: one that waits to be kept is in the conversation, where it was made.
     for (const action of [...items, ...pinned].filter(isAction)) {
       const changed = where(action)
-      if (action.gatekeeperId === undefined || this.#seen.has(changed) || !(action.waitsForKeep || this.#asked.has(changed))) continue
+      // One denied changes nothing: what it would have changed is still to be shown, when something does.
+      if (action.state === 'denied' || action.gatekeeperId === undefined || this.#seen.has(changed) || !(action.waitsForKeep || this.#asked.has(changed))) continue
       if (!draws(action)) {
         this.#asked.add(changed)
         continue
       }
       this.#seen.add(changed)
-      if (action.state !== 'denied') shown = action
+      shown = action
     }
     return shown
   }

@@ -1337,6 +1337,17 @@ describe('ChatSession', () => {
       expect(fake.setChatMode).toHaveBeenCalledExactlyOnceWith(0, 'auto')
     })
 
+    it('leaves a mode chosen while they were being kept as it was chosen', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      let kept = () => {}
+      fake.mergeChanges.mockReturnValueOnce(new Promise((resolve) => { kept = () => resolve({ outcome: 'merged' }) }))
+      const keeping = session.keepAlways()
+      await session.setMode('fork')
+      kept()
+      await keeping
+      expect(fake.setChatMode).toHaveBeenCalledExactlyOnceWith(0, 'fork')
+    })
+
     it('stays in Review where they could not be kept', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       fake.mergeChanges.mockResolvedValueOnce({ outcome: 'failed' })
