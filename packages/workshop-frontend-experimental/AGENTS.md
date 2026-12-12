@@ -1395,7 +1395,7 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   adoption (a funnel from active to building what others use, and how often people came), activity
   and spend by source by day (`components/DailyChart`, SVG from Kumo's tokens, stacked where it
   has several bar series, the days before recording shaded, today drawn as so far), and spend by
-  model, by source and by workspace (spend is known by workspace, never by gadget). People and
+  model and by source. People and
   Gadgets: ordered both ways from a heading, searched and paged by the server (`usage/UsageList`);
   the columns are chosen in `components/ColumnPicker` and kept on this device
   (`prefs/insightsColumns.ts`, as choices, so a new column shows by default); a person opens a

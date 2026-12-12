@@ -102,7 +102,7 @@ const TIERS = [
  * The deployment's use over a window, at a glance: who used it, what it cost and how far what was
  * built reached, each against the window before where that was recorded all through; how people
  * came to build and how often they came; activity, and spend by source, by day; and where the
- * spend went, by model, by source and by workspace.
+ * spend went, by model and by source.
  */
 export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) => {
   const { days, from, trackingSince, people, spend, gadgets, byDay } = overview
@@ -114,7 +114,6 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
   const dayNames = byDay.map(({ day }) => formatLongDay(day))
   const topModel = Math.max(0, ...spend.byModel.map(({ cost }) => cost))
   const topPurpose = Math.max(0, ...spend.byPurpose.map(({ cost }) => cost))
-  const topWorkspace = Math.max(0, ...spend.topWorkspaces.map(({ cost }) => cost))
   const purposes = spend.byPurpose.map(({ purpose }) => purpose)
   const leaders = spend.topPeopleShare.people
 
@@ -258,8 +257,6 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
                     </ul>
                   )}
             </SettingsCard>
-            {/* The second column holds the two shorter lists, one over the other, as long as the first. */}
-            <div className="flex flex-col gap-3">
             <SettingsCard>
               <CardTitle>By source</CardTitle>
               <ul aria-label="Spend by source" className="flex flex-col">
@@ -278,29 +275,6 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
                 ))}
               </ul>
             </SettingsCard>
-            {spend.topWorkspaces.length > 0 && (
-              <SettingsCard>
-                <CardTitle>
-                  <UsageHint hint="Spend is known by workspace: a gadget’s model is its workspace’s">Top workspaces</UsageHint>
-                </CardTitle>
-                <ul aria-label="Most spent-on workspaces" className="flex flex-col">
-                  {/* Titles need not be unique, nor set, so the rows are keyed by place. */}
-                  {spend.topWorkspaces.map(({ title, owner, cost, gadgets: count }, place) => (
-                    <li key={place} className="border-t border-kumo-line py-3 first:border-t-0">
-                      <div className="flex items-baseline justify-between gap-4">
-                        <span className={cn('min-w-0 truncate', title ? 'text-kumo-default' : 'text-kumo-subtle')}>{title || 'Untitled workspace'}</span>
-                        <span className="shrink-0 text-kumo-default tabular-nums">{formatMoney(cost)}</span>
-                      </div>
-                      <Meter part={cost} whole={topWorkspace} tone={MONEY_TONE} />
-                      <p className="mt-1.5 text-sm text-kumo-subtle">
-                        {[owner?.name, `${formatCount(count)} ${count === 1 ? 'gadget' : 'gadgets'}`].filter(Boolean).join(' · ')}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              </SettingsCard>
-            )}
-            </div>
           </div>
         </div>
       </SettingsGroup>
