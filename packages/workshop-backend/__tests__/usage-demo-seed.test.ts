@@ -13,7 +13,30 @@ declare module "cloudflare:workers" {
 }
 
 // Dev only, with usage-demo-seed.ts.
+// Seeds a fresh directory and reads back what the Usage pages show of it.
+function seededReads(now: number) {
+  const stub = env.TEST_USER_DIRECTORY.getByName(`seed-${crypto.randomUUID()}`);
+  return runInDurableObject(stub, (instance, state) => {
+    let store = new UsageStore(state.storage.sql);
+    seedUsageDemo({
+      syncUser: (record, rev, activity) => instance.syncUser(record, rev, activity),
+      syncWorkspace: (entry, rev) => instance.syncWorkspace(entry, rev),
+      store, sql: state.storage.sql,
+    }, now);
+    // `updatedAt` is when it was read, the one figure that should differ.
+    let { updatedAt: _, ...overview } = store.overview(90, now);
+    return JSON.stringify([overview,
+      store.people({ days: 90, sort: "spend", query: "", offset: 0, limit: 200 }, now),
+      store.blueprints(90, now)]);
+  });
+}
+
 describe("seedUsageDemo", () => {
+  it("writes the same history every time, whenever on the day it runs", async () => {
+    const day = Date.UTC(2026, 11, 12);
+    expect(await seededReads(day + 3_600_000)).toBe(await seededReads(day + 20 * 3_600_000));
+  });
+
   it("writes a plausible quarter of usage", async () => {
     const stub = env.TEST_USER_DIRECTORY.getByName(`seed-${crypto.randomUUID()}`);
     const now = Date.UTC(2026, 11, 12, 12);
