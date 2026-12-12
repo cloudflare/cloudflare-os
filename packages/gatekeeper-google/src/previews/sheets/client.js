@@ -11,7 +11,7 @@
 // followed only by a click, in a new browser tab, from a cell Google Sheets has saved.
 
 import {
-  flash, fontReader, fontStack, leaveOutline, lift, lineIcon, linkOriginal, linkOut, loadOnRefresh, make, markChanges, miss, outlineList, page,
+  flash, fontReader, fontStack, leaveOutline, lift, lineIcon, linkOut, loadOnRefresh, make, markChanges, miss, outlineList, page,
   reportSpot, setOutline, showError, showLoading, showPage, showStale, status, touch, ITSELF, WEB,
 } from './ui/chrome.js';
 import { MAX_CELLS, inView, laidOut, learnt, lines, readOn, smaller, starts, windowOf } from './window.js';
@@ -1402,8 +1402,7 @@ async function readChanges(of) {
   let title = of?.title;
   let asked;
   if (title === undefined) {
-    const { id, sheets } = await gadget.getSpreadsheet();
-    linkOriginal('spreadsheets', id);
+    const { sheets } = await gadget.getSpreadsheet();
     asked = sheets.find(listed => String(listed.id) === sent && listed.rowCount);
     title = (asked ?? firstOf(sheets)).title;
   }

@@ -260,11 +260,71 @@ export const chatAsideItems = (
 }
 
 /**
+ * How many connections a chat has seen made, as far as it is loaded: one sent with a message, and
+ * one the agent asked for that was set up. Nothing says when a workspace gains a connection, so
+ * more of these is the reason to read its connections again.
+ */
+export const connectionsSeen = (chat: ChatOutline): number => {
+  if (chat.status !== 'ready') return 0
+  let seen = 0
+  for (const row of chat.items) {
+    if (row.kind === 'user') seen += row.parts.filter(({ type }) => type === 'capsule').length
+    else if (row.kind === 'connection' && row.state === 'connected') seen++
+  }
+  return seen
+}
+
+/** A connection of a workspace to one of its services, as what is needed to list it. */
+export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: number; title: string }
+
+/**
+ * One connection for each thing reached. What is sent in several chats is a connection in each,
+ * all to one address, and the first made stands for them, so that the same one is listed, and
+ * asked whether it draws what it reaches, from then on. One with no address is only itself.
+ */
+export const distinctConnections = <T extends Pick<ListedConnection, 'id' | 'url'>>(connections: readonly T[]): T[] => {
+  const found = new Map<string | number, T>()
+  for (const connection of connections) {
+    const reached = connection.url ?? connection.id
+    if (!found.has(reached)) found.set(reached, connection)
+  }
+  return [...found.values()]
+}
+
+/**
+ * What a chat has to show (`chatAsideItems`), then each of its workspace's connections that draws
+ * what it reaches (`describe().hasGadgetUi`), as a whole: a connected document is there to open
+ * whether or not the chat has changed it, or has that change loaded. Each thing is listed once,
+ * by its address, however many connections reach it: as the chat last changed it, which says
+ * when, or else by the connection given. `branch` is the chat, where it holds its changes on a
+ * branch of its own (`AsideConnection.chatId`).
+ */
+export const withConnections = (workspaceId: string, chat: AsideItem[], connections: readonly ListedConnection[], branch?: number): AsideItem[] => {
+  const keys = new Set<string>()
+  const reached = new Set<string>()
+  const listed = [...chat, ...connections.map(({ id, title, url, service }): AsideItem => ({
+    key: formatAsideRef({ kind: 'connection', gatekeeperId: id }),
+    title: title || 'Connection',
+    kind: 'connection',
+    connection: { workspaceId, gatekeeperId: id, url, service, chatId: branch },
+  }))]
+  return listed.filter((item) => {
+    // One item of a connection is not the whole of it, whatever address it shares.
+    const address = item.kind === 'connection' && item.connection.item === undefined ? item.connection.url : undefined
+    if (keys.has(item.key) || (address !== undefined && reached.has(address))) return false
+    keys.add(item.key)
+    if (address !== undefined) reached.add(address)
+    return true
+  })
+}
+
+/**
  * What a workspace has made, to list beside one of its chats, most recent first: its outputs as
  * the library has them, and what the chat has made that the library does not have yet (a gadget
  * whose changes are still to be accepted, a worktree). Each is as recent as it was made, or as
  * the chat last worked on it if later, and is shown with the changes proposed in `chatId`. The
- * library's title is the current one.
+ * library's title is the current one. What has no time, as a connection the chat has not changed,
+ * comes after all that has.
  */
 export const workspaceAsideItems = (workspaceId: string, chatId: number | undefined, library: OutputSummary[], chat: AsideItem[]): AsideItem[] => {
   // The chat's first, which are in the order it worked on them, for that to hold between equals:

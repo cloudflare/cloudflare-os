@@ -10,7 +10,7 @@
 // saved: text of a pending change is not yet approved.
 
 import {
-  dataUrl, flash, fontReader, leaveOutline, lift, lineIcon, linkOriginal, loadOnRefresh, make, markChanges, miss, motion, onReaderMove,
+  dataUrl, flash, fontReader, leaveOutline, lift, lineIcon, loadOnRefresh, make, markChanges, miss, motion, onReaderMove,
   outline, outlineList, outOfView, page, partNavigator, picking, press, quote, reportSpot, segmented, setOutline,
   showError, showLoading, showPage, showStale, status, takesIn, SYSTEM_FONT,
 } from './ui/chrome.js';
@@ -1168,7 +1168,6 @@ async function load() {
     const pending = await gadget.getPendingChanges();
     if (now !== generation) return;
     const { savedPresentation, presentation } = pending;
-    linkOriginal('presentation', presentation.id);
     const { width } = size;
     size = presentation.pageSize ?? size;
     // A stage is scaled by the slide's width, which no box changes size with.

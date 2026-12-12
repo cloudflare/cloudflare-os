@@ -575,16 +575,6 @@ it('lists slides that are added, deleted, moved and skipped where they belong, e
   expect(all('#outline [data-touched]')).toEqual([])
 })
 
-it('offers the presentation itself in Google Slides, in a tab of its own', async () => {
-  const { doc } = await draw({ saved: listed('One'), drawings: {} })
-  const original = doc.getElementById('original')!
-
-  expect(original.hidden).toBe(false)
-  expect(['href', 'target', 'rel', 'title', 'aria-label'].map(name => original.getAttribute(name))).toEqual([
-    'https://docs.google.com/presentation/d/deck/edit', '_blank', 'noopener noreferrer', 'Open in Google Slides', 'Open in Google Slides',
-  ])
-})
-
 it('steps from slide to slide with a navigator at the foot of the frame, counting the slides there will be', async () => {
   const deck: Deck = { saved: listed('One', 'Two', 'Three', 'Four'), drawings: {} }
   const { doc, film, refresh } = await draw(deck)

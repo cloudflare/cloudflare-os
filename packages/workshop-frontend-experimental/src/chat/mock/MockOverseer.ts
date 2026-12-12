@@ -19,6 +19,7 @@ import {
   type CollaboratorInfo,
   type CommitInfo,
   type FileAtCommit,
+  type ObserverBindingNeed,
   type PreApprovableAction,
   type PresenceSubscriber,
   type SlashCommandRequest,
@@ -611,6 +612,11 @@ export class MockOverseer {
       .filter(({ id }) => beforeId === undefined || id < beforeId)
       .toSorted((a, b) => b.id - a.id)
     return limit === undefined ? listed : listed.slice(0, limit)
+  }
+
+  /** The workspace's connections: the scenario's doc, where it has one. */
+  async listObserverRequirements(): Promise<ObserverBindingNeed[]> {
+    return this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google-docs', resourceTitle: this.#doc.title }] : []
   }
 
   /** The workspace's agent spawners, as the scenario has them; none waits in a chat here. */

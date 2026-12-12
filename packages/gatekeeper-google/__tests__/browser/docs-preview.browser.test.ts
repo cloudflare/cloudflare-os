@@ -939,27 +939,11 @@ it('starts a new sheet after a paragraph that ends in a page break, however many
   expect(text(sheets().at(-1)!.querySelector('.area')!)).toBe('After')
 })
 
-it('offers the document itself in Google Docs, in a tab of its own, and nothing for one still to be created', async () => {
-  // Its ID is asked until it is answered: a read that failed is made again with the next.
+it('offers no way out of its own to the document, which the Workshop offers beside the frame, and asks nothing for one', async () => {
   let asked = 0
-  const { page, refresh } = await draw({}, {
-    getMetadata: async () => asked++ ? { id: 'doc/1' } : Promise.reject(new Error('Google is away')),
-  })
-  const original = frame!.contentDocument!.getElementById('original')!
-  expect(original.hidden).toBe(true)
-  await refresh({})
-  await expect.poll(() => original.hidden).toBe(false)
-  expect(['href', 'target', 'rel', 'title', 'aria-label'].map(name => original.getAttribute(name))).toEqual([
-    'https://docs.google.com/document/d/doc%2F1/edit', '_blank', 'noopener noreferrer', 'Open in Google Docs', 'Open in Google Docs',
-  ])
-  expect(original.parentElement!.lastElementChild).toBe(original)
-  await refresh({ drawing: drawing([paragraph('Read again')]), version: 'v2' })
-  await expect.poll(() => page.textContent).toContain('Read again')
-  expect(asked).toBe(2)
-
-  frame!.remove()
-  await draw({}, { getMetadata: async () => ({ id: '' }) })
-  expect(frame!.contentDocument!.getElementById('original')!.hidden).toBe(true)
+  const { page } = await draw({}, { getMetadata: async () => ({ id: `doc-${asked++}` }) })
+  expect(page.ownerDocument.querySelector('#bar a')).toBeNull()
+  expect(asked).toBe(0)
 })
 
 it('steps from page to page with a navigator at the foot of the frame, where there are pages', async () => {
@@ -1956,7 +1940,7 @@ it('says how many changes no longer fit, and keeps what floats over its corner i
 
   frame!.style.width = '399px'
   await expect.poll(() => doc.documentElement.clientWidth).toBeLessThan(400)
-  const edges = ['#bar', '#stale', '.switch', '#original'].map(found => doc.querySelector(found)!.getBoundingClientRect())
+  const edges = ['#bar', '#stale', '.switch'].map(found => doc.querySelector(found)!.getBoundingClientRect())
 
   expect(edges.every(({ left, right, width }) => width > 0 && left >= 0 && right <= doc.documentElement.clientWidth)).toBe(true)
 })
@@ -3398,8 +3382,6 @@ it('lets go of what its host answers each time it says where the reader is', asy
   }))
   await expect.poll(() => through.said.length).toBeGreaterThan(0)
   expect(through.held()).toBe(0)
-  // The way out is the file's own, by the ID its session gives.
-  expect(frame!.contentDocument!.getElementById('original')!.getAttribute('href')).toBe('https://docs.google.com/document/d/doc-1/edit')
 })
 
 it('cuts the long name of a file of Google Drive at 40 characters before a short spot in it', async () => {

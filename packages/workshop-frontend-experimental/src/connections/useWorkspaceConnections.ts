@@ -6,9 +6,10 @@ import { readWorkspaceConnections, type WorkspaceConnection } from './workspaceC
  * The connections a workspace has (`readWorkspaceConnections`), read while `open` and again each
  * time it opens, as a dialog that stays mounted is: undefined until they are read, and none where
  * they could not be, as whatever offers them goes on without. The workspace is opened for the
- * read alone, and let go after.
+ * read alone, and let go after. Nothing says when a connection is made, so what stays open while
+ * one may be reads them again whenever `revision` changes, and has the last until the new are in.
  */
-export const useWorkspaceConnections = (workspaceId: string, open = true): WorkspaceConnection[] | undefined => {
+export const useWorkspaceConnections = (workspaceId: string, open = true, revision = 0): WorkspaceConnection[] | undefined => {
   const { api, reconnecting } = useApi()
   const [read, setRead] = useState<{ workspaceId: string; connections: WorkspaceConnection[] }>()
 
@@ -23,15 +24,19 @@ export const useWorkspaceConnections = (workspaceId: string, open = true): Works
         if (current) setRead({ workspaceId, connections })
       },
       () => {
-        if (current) setRead({ workspaceId, connections: [] })
+        // What was read before stands where reading again could not.
+        if (current) setRead((was) => (was?.workspaceId === workspaceId ? was : { workspaceId, connections: [] }))
       },
     ).finally(() => overseer[Symbol.dispose]())
     return () => {
       current = false
-      // The next opening's are read anew: one may have been made or deleted meanwhile.
-      setRead(undefined)
     }
-  }, [api, reconnecting, workspaceId, open])
+  }, [api, reconnecting, workspaceId, open, revision])
+  // The next opening's are read anew: one may have been made or deleted meanwhile.
+  useEffect(() => {
+    if (!open) return
+    return () => setRead(undefined)
+  }, [workspaceId, open])
 
   return read?.workspaceId === workspaceId ? read.connections : undefined
 }

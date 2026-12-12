@@ -1,7 +1,7 @@
 // What every preview of this gatekeeper shares: its colors, and the parts around the resource it
 // draws. Those are the page the resource is drawn on, the status, the note on changes that no
-// longer fit, the part navigator, the way out to the file itself, the
-// outline sheet and the dot it puts on what holds a change, and the loading and error states. A
+// longer fit, the part navigator, the outline sheet and the dot it puts on what holds a change,
+// and the loading and error states. A
 // preview imports this as ./ui/chrome.js and draws its resource into `page`.
 //
 // Importing it builds those parts into the frame's document, which holds one preview.
@@ -31,8 +31,8 @@ styleSheet.textContent = `
   :is(#bar, #pager, #missed, #outline, #error) { font-family: var(--ui); -webkit-font-smoothing: antialiased;
     font-feature-settings: 'cv11', 'ss01'; letter-spacing: -.003em; }
   button { font: inherit; color: inherit; cursor: pointer; }
-  :is(button, #original):focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
-  :is(.nav button, #outline-toggle, #original, .fold, .views button, .switch > i):active { transform: scale(.94); }
+  button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+  :is(.nav button, #outline-toggle, .fold, .views button, .switch > i):active { transform: scale(.94); }
   [hidden] { display: none !important; }
 
   /* What has just arrived, what is being pointed out, and what is still being read. */
@@ -52,7 +52,8 @@ styleSheet.textContent = `
   @keyframes shimmer { to { background-position: -200% 0; } }
 
   /* The controls over the page's corner are one island: what is being done, what could not be
-     shown, the copy shown and the way out, side by side, parted by a hairline. In a pane too
+     shown and the copy shown, side by side, parted by a hairline. The way out to the file itself is
+     the Workshop's to offer, beside the frame, not the frame's. In a pane too
      narrow for it the island keeps to its corner and its labels shorten. */
   #bar { position: fixed; z-index: 1; top: 8px; right: 10px; max-width: calc(100% - 64px); display: flex;
     align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--page);
@@ -123,12 +124,6 @@ styleSheet.textContent = `
     border-radius: 50%; background: none; color: var(--dim); transition: background .12s, color .12s, opacity .12s; }
   .nav button:hover { background: var(--press); color: var(--ink); }
   .nav button:disabled { opacity: .3; pointer-events: none; }
-  /* The way out to the file itself, last on the island. */
-  #original { display: flex; align-items: center; flex: none; height: 26px; border-radius: 999px; color: var(--dim);
-    text-decoration: none; }
-  #original > svg { box-sizing: content-box; padding: 0 5px; transition: color .15s; }
-  #original:hover > svg { color: var(--ink); }
-  #original:focus-visible { outline-offset: -2px; }
   /* In a narrow frame a Workshop may lay its card for a change waiting across the foot, and what
      stands there stands above it: as far as the Workshop says it covers, or 120px where it says
      nothing (lift(), coverOfFoot()). */
@@ -490,7 +485,7 @@ export function press(group, name) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The status, the way out to the file itself, and the part navigator, which steps through the
+// The status and the part navigator, which steps through the
 // parts the resource is read in
 
 // The controls that float over the page's corner.
@@ -527,25 +522,8 @@ export const WEB = /^https?:\/\//i;
 /** Has `link`, an `<a>`, lead to `href` in a browser tab of its own, which is not told where it was opened from. */
 export const linkOut = (link, href) => Object.assign(link, { href, target: '_blank', rel: 'noopener noreferrer' });
 
-// The way out to the file itself, last among the controls. A link, which a click opens in a tab
-// of its own: the frame may open no window.
-const original = bar.appendChild(Object.assign(make('a'), { id: 'original', hidden: true }));
-original.append(lineIcon('M12 4h4v4M16 4l-7 7M9 5H5.5A1.5 1.5 0 004 6.5v8A1.5 1.5 0 005.5 16h8a1.5 1.5 0 001.5-1.5V11', 16));
-// What Google calls the editor of each kind of file, by the kind as its address has it.
-const EDITORS = { document: 'Google Docs', spreadsheets: 'Google Sheets', presentation: 'Google Slides' };
-
-/**
- * Offers the file itself in Google's editor of its `kind`, by the `id` its session gives it. One
- * still to be created has none, and nothing is offered.
- */
-export function linkOriginal(kind, id) {
-  original.hidden = !id;
-  linkOut(original, `https://docs.google.com/${kind}/d/${encodeURIComponent(id)}/edit`);
-  original.title = `Open in ${EDITORS[kind]}`;
-  original.setAttribute('aria-label', original.title);
-}
-/** Puts a control of a preview's own among those that float over the page, before the way out. */
-export const addControl = control => bar.insertBefore(control, original);
+/** Puts a control of a preview's own last among those that float over the page. */
+export const addControl = control => bar.appendChild(control);
 
 // Whether the changes are marked, which every preview asks the same way, with the same switch in
 // the same place: on until the reader turns it off, and as they left it for every file and every

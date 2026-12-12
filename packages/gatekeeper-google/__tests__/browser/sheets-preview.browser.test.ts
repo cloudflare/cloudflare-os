@@ -358,16 +358,6 @@ it('ends the read of a font whose bytes stop coming, so that no more of it arriv
   await expect.poll(() => ended).toHaveLength(1)
 })
 
-it('offers the spreadsheet itself in Google Sheets, in a tab of its own', async () => {
-  const { doc } = await draw({ sheets: [SALES] })
-  const original = doc.getElementById('original')!
-
-  expect(original.hidden).toBe(false)
-  expect(['href', 'target', 'rel', 'title', 'aria-label'].map(name => original.getAttribute(name))).toEqual([
-    'https://docs.google.com/spreadsheets/d/book/edit', '_blank', 'noopener noreferrer', 'Open in Google Sheets', 'Open in Google Sheets',
-  ])
-})
-
 it('stops text that runs on at a cell that holds something and shows nothing, as a formula can', async () => {
   const label = 'A long label that runs on over the empty cell beside it'
   const { cell } = await draw({ sheets: [{
@@ -890,7 +880,7 @@ it('lets the keyboard reach a value too long for its card, which stays while the
   await userEvent.keyboard('{Escape}')
   expect([doc.activeElement, peek.hidden]).toEqual([cell('A1'), true])
   // Shift+Tab goes back to the cell, and Tab from the last value on as from the cell: to the link
-  // after it, or out of the grid and past the card where there is none.
+  // after it, or out of the grid and past the card where there is none, as after the last cell.
   cell('A1').blur()
   cell('A1').focus()
   await userEvent.keyboard('{Tab}{Shift>}{Tab}{/Shift}')
@@ -899,7 +889,7 @@ it('lets the keyboard reach a value too long for its card, which stays while the
   expect([doc.activeElement?.localName, peek.hidden]).toEqual(['a', true])
   cell('A2').focus()
   await userEvent.keyboard('{Tab}{Tab}')
-  expect([doc.activeElement?.id, peek.hidden]).toEqual(['original', true])
+  expect([peek.contains(doc.activeElement), doc.activeElement?.closest('#grid'), peek.hidden]).toEqual([false, null, true])
 })
 
 it('lets go of a card the focus is in once the change it tells of is gone', async () => {

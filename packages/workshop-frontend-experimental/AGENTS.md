@@ -2466,13 +2466,23 @@ sandbox (`ConnectionPreview`, `getUiBundle()`), read-only, through a session to 
 marked, and told to read again (`{ type: 'refresh' }`) as the actions on what it draws change. So
 whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
-opens it at its service. Ways in: an action card's resource, a request's row in the Keep card, the
+opens it at its service, and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
 library's picker beside the chat, and, once for each thing a chat changes while it is open, by
 itself as the change is queued, on the terms new gadgets open on, and only where the keep asks
 about it (in Auto, what the organization requires approval for) (`useOpenNewChanges`). Answers stay
 in the chat: the Keep card is the one place a change is approved or denied. What an applied change
 did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
 The `doc-edit` scenario has one.
+
+The library beside a chat lists every such connection of the workspace, not only those the chat
+changed: a connected document is there to open from the start, and after a reload, when the action
+that changed it may be further back than is loaded (`useChatLibrary`, `withConnections`). The
+workspace's connections are read beside a chat alone (`useWorkspaceConnections`), and again when
+the chat has seen another made (`connectionsSeen`: sent with a message, or asked for and set up),
+as nothing says when one is. What is sent in several chats is a connection in each, all to one
+address (`ObserverBindingNeed.resourceUrl`), so each address is listed once, and one connection
+asked whether it draws it (`distinctConnections`): as the chat last changed it, or else by the
+first made. One the chat has not changed has no time, and comes after what does.
 
 ## On a narrow screen
 

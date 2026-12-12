@@ -14,7 +14,7 @@
 // or a heading, and out to the web, in a new browser tab, from text Google Docs has saved.
 
 import {
-  dataUrl, fitLabel, flash, foldArrow, fontReader, ghostLines, leaveOutline, lift, lineIcon, linkOriginal, linkOut,
+  dataUrl, fitLabel, flash, foldArrow, fontReader, ghostLines, leaveOutline, lift, lineIcon, linkOut,
   loadOnRefresh, make, miss, motion, outline, outlineList, page, partNavigator, picking, quote, reportSpot, markChanges,
   setOutline, showError, showPage, showStale, status, takesIn, touch, ITSELF, LONGEST_LABEL, WEB,
 } from './ui/chrome.js';
@@ -156,13 +156,6 @@ let tabId = null;
 let chosen;
 let loaded = false;
 let generation = 0;
-// The way out to the document, asked until it answers, as no read of a tab gives its ID. A
-// document still to be created has none, and its frame is started anew on the one that is.
-let linked;
-function link() {
-  linked ??= Promise.resolve(gadget.getMetadata())
-    .then(({ id }) => linkOriginal('document', id), () => { linked = undefined; });
-}
 // What the last drawing showed as changed, so the next one can tell what is new.
 let shown = new Set();
 // The tab shown: its drawing, the rows its pending changes make of its blocks, and the lists
@@ -957,7 +950,6 @@ async function load() {
   const current = ++generation;
   for (const key of unread) pictures.delete(key);
   unread.clear();
-  link();
   if (loaded) status('Updating…');
   else showSkeleton();
   try {
