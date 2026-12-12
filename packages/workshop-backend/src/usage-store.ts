@@ -449,8 +449,7 @@ export class UsageStore {
        spent AS (
          SELECT user_id, sum(cost) AS spend,
            sum(CASE WHEN purpose = 'chat' THEN turns ELSE 0 END) AS turns,
-           count(DISTINCT CASE WHEN purpose = 'chat' AND turns > 0 THEN workspace END)
-             AS workspaces
+           count(DISTINCT workspace) AS workspaces
          FROM usage_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY user_id)
        SELECT users.id AS id, users.name AS name, user_activity.last_login AS last_login,
          coalesce(active.days, 0) AS active_days, coalesce(spent.spend, 0) AS spend,

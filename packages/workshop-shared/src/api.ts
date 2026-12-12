@@ -2913,7 +2913,7 @@ export type AdminUsagePerson = {
   lastActive?: number;
   /** UTC days in the window with a session. */
   activeDays: number;
-  /** Workspaces they started an agent turn in. */
+  /** Workspaces where model spend was charged to them, for any purpose. */
   workspaces: number;
   /** Agent turns they started. */
   turns: number;
@@ -2927,7 +2927,8 @@ export type AdminUsagePerson = {
 /** A page of AdminApi.getUsagePeople(). */
 export type AdminUsagePeoplePage = {
   people: AdminUsagePerson[];
-  /** People matching the query. */
+  /** Accounts in the directory matching the query, whether or not they were active in the
+   * window (inactive ones are listed with zeros). */
   total: number;
   /** The `offset` of the next page, or none on the last. */
   next?: number;

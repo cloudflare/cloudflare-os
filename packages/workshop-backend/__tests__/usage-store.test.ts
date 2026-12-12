@@ -156,8 +156,9 @@ describe("UsageStore", () => {
     let page = await withStore(stub, store => store.people(
         { days: 7, sort: "spend", query: "", offset: 0, limit: 2 }, NOW));
     expect(page).toEqual({ total: 3, next: 2, people: [
+      // Workspaces count any spend charged to them (w2's is an automation); turns, chat turns.
       { id: "bob@example.com", name: "bob", lastActive: Date.UTC(2026, 11, 7, 9), activeDays: 1,
-        workspaces: 1, turns: 2, spend: 4.5, topModel: "gpt-5.2" },
+        workspaces: 2, turns: 2, spend: 4.5, topModel: "gpt-5.2" },
       { id: "ada@example.com", name: "Ada", lastActive: Date.UTC(2026, 11, 12, 9),
         activeDays: 2, workspaces: 1, turns: 1, spend: 1, topModel: "claude-sonnet-5-5" },
     ] });
