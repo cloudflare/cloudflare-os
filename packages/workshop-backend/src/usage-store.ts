@@ -7,7 +7,7 @@ import {
   type AdminUsageGadgetPage, type AdminUsageGadgetSort,
 } from "@gadgets/workshop-shared/api";
 import type { UsageMetricInput } from "@gadgets/observability/metrics";
-import type { ConnectionDetail, GadgetDetail } from "./usage-analytics.js";
+import type { ConnectionCalls } from "./usage-analytics.js";
 
 // The deployment's usage, as UsageDurableObject keeps it: compact rollups written on arrival,
 // never raw, each answering one view:
@@ -38,10 +38,10 @@ import type { ConnectionDetail, GadgetDetail } from "./usage-analytics.js";
 // it covers, whole; every window up to 90 days, and the one before it, is exact. Measured at
 // 10,000 accounts over a year: see __tests__/usage-load.test.ts.
 //
-// Where the deployment records usage to Analytics Engine too, the detail tables (connection_daily,
-// gadget_stats, gadget_services, gadget_use_days and connection's people and workspaces) are left
-// empty, and that detail is read from there instead (see UsageDetail); the rest, money and every
-// headline count among it, is kept here all the same.
+// Where the deployment records usage to Analytics Engine too, connection_daily (calls by vendor,
+// source, resource type and action kind, the one breakdown nothing sorts or counts distinct by)
+// is left empty and read from there instead (see connections()); everything else, money, distinct
+// counts and every sort key among it, is kept here all the same.
 //
 // People are known by canonical id, workspaces by Overseer id and gadgets by workspace and
 // WorkpieceId. A blueprint is known by a surrogate integer `ref`, which stands for its id: the id
@@ -138,18 +138,6 @@ export type UsageBatch = {
   /** Blueprints first published from this workspace, whose build cost is its spend so far.
    * `workspaceCreated` (YYYY-MM-DD) says whether the store can have seen all of that spend. */
   published?: { blueprintId: string; title: string; author: NamedUser; workspaceCreated?: string }[];
-};
-
-/**
- * The detail of a window that Analytics Engine answers where the deployment records usage there
- * (see usage-analytics.ts), and the store then keeps none of (see UsageStore.record()'s `detail`):
- * people by canonical id, gadgets by `<workspace>/<gadget>` (a workspace's Overseer id and its
- * WorkpieceId).
- */
-export type UsageDetail = {
-  people?: { gadgetsUsed: ReadonlyMap<string, number>; peopleReached: ReadonlyMap<string, number> };
-  gadgets?: ReadonlyMap<string, GadgetDetail>;
-  connections?: ConnectionDetail;
 };
 
 /** A blueprint as the store names it, from what a caller reported or what its metadata says. */
@@ -607,10 +595,11 @@ export class UsageStore {
   /**
    * Add `batch` to the rollups. `known` names blueprints by what their metadata says (see
    * unknownBlueprints()), which wins over what the batch says of one the store has not seen.
-   * Synchronous, so that a caller can apply a batch whole or not at all. Without `detail`, the
-   * detail tables are left as they are (see UsageDetail), the batch's detail recorded elsewhere.
+   * Synchronous, so that a caller can apply a batch whole or not at all. Without
+   * `connectionDetail`, connection_daily is left as it is, the batch's calls recorded elsewhere.
    */
-  record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map(), detail = true): void {
+  record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map(),
+         connectionDetail = true): void {
     this.#setMeta("data_through", String(Date.now()));
     let ws = this.#ref("workspace_refs", batch.workspaceId);
     let users = new Map<string, number>();
@@ -677,7 +666,7 @@ export class UsageStore {
     for (let open of batch.gadgetOpens ?? []) {
       let person = user(open.userId);
       let gadget = this.#gadget(ws, open.gadgetId);
-      if (detail && this.#mark("gadget_use_days", { user: person, gadget }, open.day)) {
+      if (this.#mark("gadget_use_days", { user: person, gadget }, open.day)) {
         this.#addToUserDay(open.day, person, { gadget_opens: 1 });
         this.#addGadgetDay(open.day, gadget, { opens: 1 });
       }
@@ -685,25 +674,23 @@ export class UsageStore {
       if (open.other) this.#mark("gadget_days", { gadget, kind: "others" }, open.day);
       if (this.#mark("person_days", { user: person, kind: "gadgets" }, open.day)) {
         this.#addToDay(open.day, { gadget_users: 1 });
-        // Read as whether the person opened any that day.
-        if (!detail) this.#addToUserDay(open.day, person, { gadget_opens: 1 });
       }
       this.#track(open.day);
     }
     for (let call of batch.connectionCalls ?? []) {
       let vendor = clampText(call.vendor, MAX_NAME_LENGTH);
+      if (connectionDetail) {
+        this.sql.exec(
+          `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
+           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
+          call.day, vendor, call.source, clampText(call.resource ?? "", MAX_NAME_LENGTH),
+          clampText(call.action ?? "", MAX_NAME_LENGTH), call.calls);
+      }
       this.sql.exec(
         `INSERT INTO connection_vendor_daily (day, vendor, calls, actions) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
            actions = actions + excluded.actions`,
         call.day, vendor, call.calls, call.action ? call.calls : 0);
-      this.#track(call.day);
-      if (!detail) continue;
-      this.sql.exec(
-        `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
-        call.day, vendor, call.source, clampText(call.resource ?? "", MAX_NAME_LENGTH),
-        clampText(call.action ?? "", MAX_NAME_LENGTH), call.calls);
       this.#mark("connection_people_days", { vendor, user: user(call.userId) }, call.day);
       this.#mark("connection_workspace_days", { vendor, ws }, call.day);
       if (call.gadgetId !== undefined) {
@@ -712,8 +699,9 @@ export class UsageStore {
            ON CONFLICT DO UPDATE SET last = max(last, excluded.last)`,
           this.#gadget(ws, call.gadgetId), vendor, dayNumber(call.day));
       }
+      this.#track(call.day);
     }
-    for (let run of detail ? batch.gadgetRuns ?? [] : []) {
+    for (let run of batch.gadgetRuns ?? []) {
       this.#addGadgetDay(run.day, this.#gadget(ws, run.gadgetId), { runs: run.runs });
       this.#track(run.day);
     }
@@ -1112,8 +1100,7 @@ export class UsageStore {
   people(options: {
     days: number; sort: AdminUsagePeopleSort; direction: AdminUsageSortDirection; offset: number;
     limit: number;
-  }, now: number, directory: DirectoryPerson[], detail?: UsageDetail["people"]):
-      AdminUsagePeoplePage {
+  }, now: number, directory: DirectoryPerson[]): AdminUsagePeoplePage {
     let window = usageWindow(options.days, now);
     let bindings = this.#bindings(window.from, window.to);
     type Totals = {
@@ -1170,17 +1157,12 @@ export class UsageStore {
       return {
         ...person, activeDays: 0, turns: 0, spend: 0, gadgetsBuilt: 0, gadgetDays: 0, ...sums,
         blueprintCopies: copies.get(person.id) ?? 0,
-        ...detail && {
-          gadgetsUsed: detail.gadgetsUsed.get(person.id) ?? 0,
-          peopleReached: detail.peopleReached.get(person.id) ?? 0,
-        },
         active: sums !== undefined && (sums.activeDays > 0 || sums.turns > 0 || sums.spend > 0 ||
           sums.gadgetsBuilt > 0 || sums.gadgetDays > 0),
       };
     });
     let sort = options.sort;
-    if ((sort === "workspaces" || sort === "gadgetsUsed" || sort === "peopleReached") &&
-        rows.some(row => row[sort] === undefined)) {
+    if (sort === "workspaces" || sort === "gadgetsUsed" || sort === "peopleReached") {
       let all = counts[sort].all();
       for (let row of rows) row[sort] = row.ref === undefined ? 0 : all.get(row.ref) ?? 0;
     }
@@ -1305,8 +1287,7 @@ export class UsageStore {
   gadgets(options: {
     days: number; sort: AdminUsageGadgetSort; direction: AdminUsageSortDirection; query: string;
     offset: number; limit: number;
-  }, now: number, names: ReadonlyMap<string, string> = new Map(),
-  detail?: UsageDetail["gadgets"]): AdminUsageGadgetPage {
+  }, now: number, names: ReadonlyMap<string, string> = new Map()): AdminUsageGadgetPage {
     let window = usageWindow(options.days, now);
     let bindings = this.#bindings(window.from, window.to);
     let from = dayNumber(window.from);
@@ -1339,26 +1320,15 @@ export class UsageStore {
          GROUP BY ws`, ...bindings).toArray().map(row => [row.ws, dollars(row.spend)])),
     };
 
-    let services = (refs: number[]) => {
-      let found = new Map<number, string[]>();
-      for (let row of this.sql.exec<{ gadget: number; vendor: string }>(
-          `SELECT gadget, vendor FROM gadget_services WHERE last >= ? AND ${only("gadget", refs)}
-           ORDER BY vendor`, from)) {
-        found.set(row.gadget, [...found.get(row.gadget) ?? [], row.vendor]);
-      }
-      return found;
-    };
-
     type Listed = {
       ref: number; title: string; output: string | null; created: string | null;
-      workspaceTitle: string | null; ws: number; owner?: NamedUser; key: string;
+      workspaceTitle: string | null; ws: number; owner?: NamedUser;
     };
     let query = options.query.toLowerCase();
     let listed: Listed[] = [];
     for (let row of this.sql.exec<Omit<Listed, "owner"> & { owner: string | null }>(
         `SELECT gadget_refs.ref AS ref, gadget_refs.title AS title, output, created,
-           workspace_refs.title AS workspaceTitle, ws, user_id AS owner,
-           workspace || '/' || gadget AS key
+           workspace_refs.title AS workspaceTitle, ws, user_id AS owner
          FROM gadget_refs JOIN workspace_refs ON workspace_refs.ref = gadget_refs.ws
          LEFT JOIN user_refs ON user_refs.ref = workspace_refs.owner
          WHERE live = 1 AND gadget_refs.title IS NOT NULL`)) {
@@ -1368,21 +1338,6 @@ export class UsageStore {
           .some(text => text?.toLowerCase().includes(query))) {
         listed.push({ ...row, owner });
       }
-    }
-
-    if (detail) {
-      // Analytics Engine's counts, by the store's refs.
-      let byRef = new Map(listed.flatMap(row => {
-        let found = detail.get(row.key);
-        return found ? [[row.ref, found] as const] : [];
-      }));
-      let of = (refs?: number[]) =>
-        [...byRef].filter(([ref]) => !refs || refs.includes(ref));
-      counts.stats = refs => new Map(of(refs).map(([ref, { opens, runs }]) =>
-        [ref, { gadget: ref, opens, runs }]));
-      counts.users = refs => new Map(of(refs).map(([ref, { users, others }]) =>
-        [ref, { gadget: ref, users, others }]));
-      services = refs => new Map(of(refs).map(([ref, found]) => [ref, found.services]));
     }
 
     // What the sort orders by, for every gadget listed.
@@ -1425,7 +1380,12 @@ export class UsageStore {
     let users = counts.users(refs);
     let lastUsed = counts.lastUsed(refs);
     let spend = counts.spend(page.map(row => row.ws));
-    let pageServices = services(refs);
+    let services = new Map<number, string[]>();
+    for (let row of this.sql.exec<{ gadget: number; vendor: string }>(
+        `SELECT gadget, vendor FROM gadget_services WHERE last >= ? AND ${only("gadget", refs)}
+         ORDER BY vendor`, from)) {
+      services.set(row.gadget, [...services.get(row.gadget) ?? [], row.vendor]);
+    }
     let gadgets = page.map((row): AdminUsageGadget => ({
       ref: row.ref,
       title: row.title,
@@ -1439,7 +1399,7 @@ export class UsageStore {
       usersBesidesOwner: users.get(row.ref)?.others ?? 0,
       runs: stats.get(row.ref)?.runs ?? 0,
       workspaceSpend: spend.get(row.ws) ?? 0,
-      services: pageServices.get(row.ref) ?? [],
+      services: services.get(row.ref) ?? [],
     }));
     let next = options.offset + gadgets.length;
     return next < listed.length && gadgets.length > 0
@@ -1447,8 +1407,10 @@ export class UsageStore {
   }
 
   /** AdminUsageConnection, less the vendor's name, for every vendor called in the window or the
-   * one before, most called first (validated by the caller). */
-  connections(days: number, now: number, detail?: UsageDetail["connections"]):
+   * one before, most called first (validated by the caller). `calls`, where given, is the
+   * window's calls by vendor, source, resource type and action kind from Analytics Engine, in
+   * place of connection_daily's. */
+  connections(days: number, now: number, calls?: ConnectionCalls):
       Omit<AdminUsageConnection, "name">[] {
     let window = usageWindow(days, now);
     let bindings = this.#bindings(window.from, window.to);
@@ -1482,7 +1444,7 @@ export class UsageStore {
     }
     let add = (map: Map<string, number>, key: string, calls: number) =>
       map.set(key, (map.get(key) ?? 0) + calls);
-    for (let row of detail?.calls ?? this.sql.exec<{
+    for (let row of calls ?? this.sql.exec<{
         vendor: string; source: string; resource: string; action: string; calls: number;
       }>(
         `SELECT vendor, source, resource, action, sum(calls) AS calls FROM ${this.#span(
@@ -1494,16 +1456,10 @@ export class UsageStore {
       if (row.resource !== "") add(entry.resources, row.resource, row.calls);
       if (row.action !== "") add(entry.kinds, row.action, row.calls);
     }
-    if (detail) {
-      for (let [id, reach] of detail.reach) Object.assign(vendor(id), reach);
-    } else {
-      let [from, to] = [dayNumber(window.from), dayNumber(window.to)];
-      for (let [field, table] of [["people", "connection_people_days"],
-          ["workspaces", "connection_workspace_days"]] as const) {
-        for (let [id, n] of this.#countRows(table, "vendor", from, to)) {
-          vendor(String(id))[field] = n;
-        }
-      }
+    let [from, to] = [dayNumber(window.from), dayNumber(window.to)];
+    for (let [field, table] of [["people", "connection_people_days"],
+        ["workspaces", "connection_workspace_days"]] as const) {
+      for (let [id, n] of this.#countRows(table, "vendor", from, to)) vendor(String(id))[field] = n;
     }
     let named = (map: Map<string, number>) =>
       top([...map].map(([name, calls]) => ({ name, calls })));

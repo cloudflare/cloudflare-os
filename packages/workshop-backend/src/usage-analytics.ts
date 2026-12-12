@@ -1,24 +1,14 @@
 import type { UsageMetricInput } from "@gadgets/observability/metrics";
-import {
-  METRIC_DATASET, USAGE_V1_DISCRIMINATOR, type UsageEventType,
-} from "@gadgets/observability/metrics-schema";
+import { METRIC_DATASET, USAGE_V1_DISCRIMINATOR } from "@gadgets/observability/metrics-schema";
 import { createWorkshopLogger } from "./observability.js";
 import type { UsageBatch } from "./usage-store.js";
 
 const logger = createWorkshopLogger("workshop.usage");
 
-/** What people did with one gadget over a window, from `usage/v1` (see UsageAnalytics.gadgets). */
-export type GadgetDetail = {
-  opens: number; users: number; others: number; runs: number; services: string[];
-};
-
-/** Connection calls over a window, from `usage/v1` (see UsageAnalytics.connections). */
-export type ConnectionDetail = {
-  /** Calls by vendor, source, resource type and action kind (`""` for none). */
-  calls: { vendor: string; source: string; resource: string; action: string; calls: number }[];
-  /** People and workspaces that called each vendor. */
-  reach: Map<string, { people: number; workspaces: number }>;
-};
+/** Connection calls over a window by vendor, source, resource type and action kind (`""` for
+ * none), from `usage/v1` (see UsageAnalytics.connectionCalls). */
+export type ConnectionCalls =
+  { vendor: string; source: string; resource: string; action: string; calls: number }[];
 
 /**
  * The `usage/v1` points (see USAGE_EVENT_TYPES) that stand for `batch`, its people named by
@@ -62,130 +52,39 @@ export function usagePoints(batch: UsageBatch, userRef: (userId: string) => stri
 }
 
 /**
- * The detail of the admin usage views, read from the `usage/v1` points the usage store writes to
- * Analytics Engine (see recordUsage() in @gadgets/observability/metrics) through the Analytics SQL
- * binding: what each gadget, person and connection did over a window of whole UTC days, `from` to
- * `to` (YYYY-MM-DD, inclusive). People are their user Durable Objects' hex ids, gadgets
- * `<workspace>/<gadget>`, for the caller to name.
+ * The sums of the admin usage views that Analytics Engine answers where the deployment binds it,
+ * read from the `usage/v1` points the usage store writes (see recordUsage() in
+ * @gadgets/observability/metrics) through the Analytics SQL binding, over a window of whole UTC
+ * days, `from` to `to` (YYYY-MM-DD, inclusive).
  *
- * The binding weights `count()` and `sum()` by each point's sample interval itself, so sums
- * estimate what was written however Analytics Engine sampled it. Counts of distinct people,
- * gadgets and workspaces cannot be weighted, and fall short wherever points were sampled at write,
- * which on a real account began at a few points per person per second. Analytics Engine keeps
- * three months, so a window reaching further back counts what is left of it.
+ * Only sums: the binding weights `count()` and `sum()` by each point's sample interval itself,
+ * so they estimate what was written however Analytics Engine sampled it, while counts of distinct
+ * values cannot be weighted and fell far short on a real account, where points were sampled at
+ * write from a few a person a second. Those, and everything the views sort by, the usage store
+ * keeps exactly. Analytics Engine keeps three months, so a window reaching further back counts
+ * what is left of it.
  */
 export class UsageAnalytics {
   constructor(private binding: AnalyticsSQLBinding, private dataset = METRIC_DATASET) {}
 
-  /** For each person, the gadgets they opened, and the other people who opened theirs. */
-  async people(from: string, to: string): Promise<{
-    gadgetsUsed: Map<string, number>; peopleReached: Map<string, number>;
-  }> {
-    let [used, reached] = await Promise.all([
-      this.#query<{ person: string; n: number }>("people.gadgets_used", "gadget.open", from, to,
-        "SELECT blob4 AS person, count(DISTINCT blob11) AS n",
-        "GROUP BY person"),
-      this.#query<{ owner: string; n: number }>("people.reached", "gadget.open", from, to,
-        "SELECT blob5 AS owner, count(DISTINCT blob4) AS n",
-        "GROUP BY owner", "blob5 != '' AND blob4 != blob5"),
-    ]);
-    return {
-      gadgetsUsed: new Map(used.flatMap(row => person(row.person, row.n))),
-      peopleReached: new Map(reached.flatMap(row => person(row.owner, row.n))),
-    };
-  }
-
-  /** For each gadget opened, woken or calling a connection: its opens (one a person a day), the
-   * people who opened it and how many of them were not its workspace's owner, the hook firings
-   * that woke it, and the vendors its calls reached. */
-  async gadgets(from: string, to: string): Promise<Map<string, GadgetDetail>> {
-    let [opens, others, runs, services] = await Promise.all([
-      this.#query<{ gadget: string; opens: number; users: number }>(
-        "gadgets.opens", "gadget.open", from, to,
-        "SELECT blob11 AS gadget, sum(double3) AS opens, count(DISTINCT blob4) AS users",
-        "GROUP BY gadget"),
-      this.#query<{ gadget: string; n: number }>("gadgets.others", "gadget.open", from, to,
-        "SELECT blob11 AS gadget, count(DISTINCT blob4) AS n",
-        "GROUP BY gadget", "blob4 != blob5"),
-      this.#query<{ gadget: string; n: number }>("gadgets.runs", "gadget.run", from, to,
-        "SELECT blob11 AS gadget, sum(double3) AS n",
-        "GROUP BY gadget"),
-      this.#query<{ gadget: string; vendor: string }>(
-        "gadgets.services", "connection.call", from, to,
-        "SELECT blob11 AS gadget, blob12 AS vendor",
-        "GROUP BY gadget, vendor", "blob11 != ''"),
-    ]);
-    let gadgets = new Map<string, GadgetDetail>();
-    let gadget = (ref: string) => {
-      let key = gadgetKey(ref);
-      if (key === undefined) return undefined;
-      let entry = gadgets.get(key);
-      if (!entry) {
-        gadgets.set(key, entry = { opens: 0, users: 0, others: 0, runs: 0, services: [] });
-      }
-      return entry;
-    };
-    for (let row of opens) {
-      let entry = gadget(row.gadget);
-      if (entry) [entry.opens, entry.users] = [Math.round(Number(row.opens)), Number(row.users)];
-    }
-    for (let row of others) {
-      let entry = gadget(row.gadget);
-      if (entry) entry.others = Number(row.n);
-    }
-    for (let row of runs) {
-      let entry = gadget(row.gadget);
-      if (entry) entry.runs = Math.round(Number(row.n));
-    }
-    for (let row of services.toSorted((a, b) => a.vendor < b.vendor ? -1 : 1)) {
-      gadget(row.gadget)?.services.push(row.vendor);
-    }
-    return gadgets;
-  }
-
-  /** Connection calls by vendor, source, resource type and action kind, and the people and
-   * workspaces that made them. */
-  async connections(from: string, to: string): Promise<ConnectionDetail> {
-    let [calls, reach] = await Promise.all([
-      this.#query<{ vendor: string; source: string; resource: string; action: string;
-                    calls: number }>("connections.calls", "connection.call", from, to,
-        "SELECT blob12 AS vendor, blob9 AS source, blob13 AS resource, blob14 AS action, " +
-          "sum(double3) AS calls",
-        "GROUP BY vendor, source, resource, action"),
-      this.#query<{ vendor: string; people: number; workspaces: number }>(
-        "connections.reach", "connection.call", from, to,
-        "SELECT blob12 AS vendor, count(DISTINCT blob4) AS people, " +
-          "count(DISTINCT blob6) AS workspaces",
-        "GROUP BY vendor"),
-    ]);
-    return {
-      calls: calls.map(row => ({ ...row, calls: Math.round(Number(row.calls)) })),
-      reach: new Map(reach.map(row =>
-        [row.vendor, { people: Number(row.people), workspaces: Number(row.workspaces) }])),
-    };
-  }
-
-  // `select` over the dataset's `eventType` points for days `from` to `to` (YYYY-MM-DD, checked)
-  // where `where` holds too, grouped by `groupBy`, with its values as parameters. Points are
-  // written within a day of their day, so a timestamp bound a day before `from` (which the SQL
-  // insists on) lets Analytics Engine skip older data without missing any.
-  async #query<T extends Record<string, unknown>>(name: string, eventType: UsageEventType,
-      from: string, to: string, select: string, groupBy: string, where = "1 = 1"): Promise<T[]> {
+  /** Connection calls by vendor, source, resource type and action kind. Points are written
+   * within a day of their day, so a timestamp bound (which the SQL insists on) a day before
+   * `from` lets Analytics Engine skip older data without missing any. */
+  async connectionCalls(from: string, to: string): Promise<ConnectionCalls> {
     if (!DAY.test(from) || !DAY.test(to)) throw new Error("usage window days must be YYYY-MM-DD");
     let days = Math.round((Date.now() - Date.parse(from)) / DAY_MS) + 2;
-    let query = `${select}
+    let query = `SELECT blob12 AS vendor, blob9 AS source, blob13 AS resource, blob14 AS action,
+        sum(double3) AS calls
       FROM events.analyticsEngine."${this.dataset}"
-      WHERE blob1 = :family AND blob2 = :type AND blob8 >= :from AND blob8 <= :to
-        AND timestamp >= NOW() - INTERVAL '${days}' DAY AND ${where}
-      ${groupBy}`;
+      WHERE blob1 = :family AND blob2 = 'connection.call' AND blob8 >= :from AND blob8 <= :to
+        AND timestamp >= NOW() - INTERVAL '${days}' DAY
+      GROUP BY vendor, source, resource, action`;
     try {
-      return (await this.binding.query<T>({
-        query, params: { family: USAGE_V1_DISCRIMINATOR, type: eventType, from, to },
-      })).data;
+      let { data } = await this.binding.query<ConnectionCalls[number]>(
+        { query, params: { family: USAGE_V1_DISCRIMINATOR, from, to } });
+      return data.map(row => ({ ...row, calls: Math.round(Number(row.calls)) }));
     } catch (error) {
-      logger.warn("usage analytics query failed", {
-        event: "usage.analytics.query.failed", operation: name, error,
-      });
+      logger.warn("usage analytics query failed", { event: "usage.analytics.query.failed", error });
       throw error;
     }
   }
@@ -193,13 +92,3 @@ export class UsageAnalytics {
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60_000;
-
-// `[hexId, n]` for a `usr_<hex>` ref, or nothing for an unattributed or invalid one.
-function person(ref: string, n: unknown): [string, number][] {
-  return ref.startsWith("usr_") ? [[ref.slice(4), Number(n)]] : [];
-}
-
-// `<workspace>/<gadget>` for a `ws_<workspace>/<gadget>` ref.
-function gadgetKey(ref: string): string | undefined {
-  return ref.startsWith("ws_") && ref.includes("/") ? ref.slice(3) : undefined;
-}

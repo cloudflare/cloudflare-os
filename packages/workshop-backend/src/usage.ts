@@ -36,9 +36,10 @@ const FOLDS_PER_ALARM = 12;
  * people when an answer is computed, at most once a minute per question.
  *
  * Where the deployment binds both Analytics Engine's `METRICS` dataset and the Analytics SQL
- * binding `USAGE_ANALYTICS`, each batch's detail (who opened, woke and called what) is written
- * there as `usage/v1` points instead of to the store, and read back from there (UsageAnalytics),
- * named here; everything else, money first, the store keeps exactly as it does without them.
+ * binding `USAGE_ANALYTICS`, each batch is also written there as `usage/v1` points, and connection
+ * calls by source, resource type and action kind are read back from there (UsageAnalytics) instead
+ * of kept here; everything else, money, distinct counts and sort keys among it, the store keeps
+ * exactly as it does without them.
  */
 export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   #store: UsageStore;
@@ -134,15 +135,8 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     return await this.#answer(["people", days, sort, direction, query, offset, limit],
         async now => {
-          let { from, to } = usageWindow(days, now);
-          let [people, detail] = await Promise.all([this.#directory.usagePeople(query),
-            this.#analytics?.people(from, to)]);
-          let byId = (counts: Map<string, number>) => new Map(people.map(person =>
-            [person.id, counts.get(this.#userRef(person.id)) ?? 0]));
-          return this.#store.people({ days, sort, direction, offset, limit }, now, people,
-              detail && {
-                gadgetsUsed: byId(detail.gadgetsUsed), peopleReached: byId(detail.peopleReached),
-              });
+          let people = await this.#directory.usagePeople(query);
+          return this.#store.people({ days, sort, direction, offset, limit }, now, people);
         });
   }
 
@@ -155,13 +149,8 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     let { days, sort, direction, query, offset, limit } = options;
     return await this.#answer(["gadgets", days, sort, direction, query, offset, limit],
-        async now => {
-          let { from, to } = usageWindow(days, now);
-          let [names, detail] = await Promise.all([this.#names(),
-            this.#analytics?.gadgets(from, to)]);
-          return this.#store.gadgets(
-              { days, sort, direction, query, offset, limit }, now, names, detail);
-        });
+        async now => this.#store.gadgets(
+            { days, sort, direction, query, offset, limit }, now, await this.#names()));
   }
 
   // Every account's display name, by canonical id, for owners the store knows by id alone.
@@ -180,7 +169,7 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     return await this.#answer(["connections", days], async now => {
       let { from, to } = usageWindow(days, now);
-      return this.#store.connections(days, now, await this.#analytics?.connections(from, to));
+      return this.#store.connections(days, now, await this.#analytics?.connectionCalls(from, to));
     });
   }
 

@@ -92,134 +92,84 @@ describe("usagePoints", () => {
 });
 
 describe("UsageAnalytics", () => {
-  it("reads only usage/v1 points of the window's days, from the dataset it names", async () => {
-    let { binding, queries, params } = fakeSql({});
-    await new UsageAnalytics(binding, "gadgets_usage_verify").connections("2026-12-06", "2026-12-12");
-    expect(queries).toHaveLength(2);
-    for (let query of queries) {
-      expect(query).toContain(`FROM events.analyticsEngine."gadgets_usage_verify"`);
-      expect(query).toContain("blob1 = :family AND blob2 = :type AND blob8 >= :from AND blob8 <= :to");
-      expect(query).toMatch(/timestamp >= NOW\(\) - INTERVAL '\d+' DAY/);
-      // The SQL refuses ORDER BY on a column it has aliased, and weights sums itself.
-      expect(query).not.toContain("ORDER BY");
-      expect(query).not.toMatch(/sample_?interval/i);
-    }
-    let window = { family: "usage/v1", type: "connection.call", from: "2026-12-06", to: "2026-12-12" };
-    expect(params).toEqual([window, window]);
+  it("sums one window's connection calls with parameters, from the dataset it names", async () => {
+    let { binding, queries, params } = fakeSql({ "AS calls": [{ vendor: "google",
+      source: "gadget", resource: "drive-folder", action: "Send email", calls: 2.4 }] });
+    expect(await new UsageAnalytics(binding, "gadgets_usage_verify")
+        .connectionCalls("2026-12-06", "2026-12-12")).toEqual([{ vendor: "google",
+      source: "gadget", resource: "drive-folder", action: "Send email", calls: 2 }]);
+    let [query] = queries;
+    expect(query).toContain(`FROM events.analyticsEngine."gadgets_usage_verify"`);
+    expect(query).toContain("blob1 = :family AND blob2 = 'connection.call'");
+    expect(query).toContain("blob8 >= :from AND blob8 <= :to");
+    expect(query).toMatch(/timestamp >= NOW\(\) - INTERVAL '\d+' DAY/);
+    // The binding weights sums itself, and refuses ORDER BY on a column it has aliased.
+    expect(query).not.toMatch(/sample_?interval|ORDER BY|DISTINCT/i);
+    expect(params).toEqual([{ family: "usage/v1", from: "2026-12-06", to: "2026-12-12" }]);
   });
 
   it("refuses a day that is not one, rather than put it in a query", async () => {
-    let { binding } = fakeSql({});
-    await expect(new UsageAnalytics(binding).people("2026-12-06' OR '1", "2026-12-12"))
+    let { binding, queries } = fakeSql({});
+    await expect(new UsageAnalytics(binding).connectionCalls("2026-12-06' OR '1", "2026-12-12"))
         .rejects.toThrow("YYYY-MM-DD");
-  });
-
-  it("counts gadgets' opens, people, runs and services, by workspace and gadget", async () => {
-    let { binding, queries } = fakeSql({
-      "sum(double3) AS opens": [
-        { gadget: `ws_${WS}/4`, opens: 6.0, users: "3" },
-        { gadget: "invalid", opens: 1, users: "1" },
-      ],
-      "blob4 != blob5": [{ gadget: `ws_${WS}/4`, n: "2" }],
-      "sum(double3) AS n": [{ gadget: `ws_${WS}/4`, n: 10 }, { gadget: `ws_${WS}/9`, n: 2 }],
-      "blob11 != ''": [
-        { gadget: `ws_${WS}/4`, vendor: "github" }, { gadget: `ws_${WS}/4`, vendor: "google" },
-      ],
-    });
-    let gadgets = await new UsageAnalytics(binding).gadgets("2026-12-06", "2026-12-12");
-    expect(queries.join("\n")).toContain("count(DISTINCT blob4) AS users");
-    expect([...gadgets]).toEqual([
-      [`${WS}/4`, { opens: 6, users: 3, others: 2, runs: 10, services: ["github", "google"] }],
-      [`${WS}/9`, { opens: 0, users: 0, others: 0, runs: 2, services: [] }],
-    ]);
-  });
-
-  it("counts each person's gadgets used and people reached, by user id", async () => {
-    let { binding } = fakeSql({
-      "count(DISTINCT blob11)": [{ person: `usr_${ADA}`, n: "2" }, { person: "unattributed", n: 1 }],
-      "blob5 AS owner": [{ owner: `usr_${GRACE}`, n: "4" }],
-    });
-    let people = await new UsageAnalytics(binding).people("2026-12-06", "2026-12-12");
-    expect([...people.gadgetsUsed]).toEqual([[ADA, 2]]);
-    expect([...people.peopleReached]).toEqual([[GRACE, 4]]);
-  });
-
-  it("sums connection calls and counts their people and workspaces by vendor", async () => {
-    let { binding } = fakeSql({
-      "AS calls": [{ vendor: "google", source: "gadget", resource: "drive-folder",
-        action: "Send email", calls: 2.4 }],
-      "AS workspaces": [{ vendor: "google", people: "1", workspaces: "1" }],
-    });
-    expect(await new UsageAnalytics(binding).connections("2026-12-06", "2026-12-12")).toEqual({
-      calls: [{ vendor: "google", source: "gadget", resource: "drive-folder", action: "Send email",
-        calls: 2 }],
-      reach: new Map([["google", { people: 1, workspaces: 1 }]]),
-    });
+    expect(queries).toEqual([]);
   });
 
   it("passes a failed query's error on", async () => {
     let binding: AnalyticsSQLBinding = { query: () => Promise.reject(new Error("refused")) };
-    await expect(new UsageAnalytics(binding).gadgets("2026-12-06", "2026-12-12"))
+    await expect(new UsageAnalytics(binding).connectionCalls("2026-12-06", "2026-12-12"))
         .rejects.toThrow("refused");
   });
 });
 
-describe("UsageStore without detail", () => {
-  it("keeps headline counts and no detail, and reads the detail it is given", async () => {
+describe("UsageStore without connection detail", () => {
+  it("keeps everything but calls by resource and action, and reads those it is given", async () => {
     let result = await runInDurableObject(env.TEST_USAGE.getByName(crypto.randomUUID()),
         (_instance, state) => {
           let store = new UsageStore(state.storage.sql);
-          store.record({ ...BATCH, workspaceId: "w1", usage: [] }, new Map(), false);
-          let sql = state.storage.sql;
-          let rows = (table: string) =>
-            sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
+          store.record({ ...BATCH, workspaceId: "w1" }, new Map(), false);
+          let rows = (table: string) => state.storage.sql
+              .exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
           return {
-            detail: ["gadget_use_days", "gadget_stats_daily", "gadget_services", "connection_daily",
+            tables: ["connection_daily", "gadget_use_days", "gadget_stats_daily", "gadget_services",
               "connection_people_days", "connection_workspace_days"].map(rows),
             overview: store.overview(7, NOW, NO_DIRECTORY),
-            people: store.people({ days: 7, sort: "gadgetsUsed", direction: "desc", offset: 0,
+            people: store.people({ days: 7, sort: "peopleReached", direction: "desc", offset: 0,
               limit: 10 }, NOW, [{ id: "ada@example.com", name: "Ada" },
-              { id: "grace@example.com", name: "Grace" }], {
-              gadgetsUsed: new Map([["grace@example.com", 3]]),
-              peopleReached: new Map([["ada@example.com", 1]]),
-            }),
-            gadgets: store.gadgets({ days: 7, sort: "opens", direction: "desc", query: "",
-              offset: 0, limit: 10 }, NOW, new Map(), new Map([["w1/4",
-              { opens: 7, users: 2, others: 1, runs: 5, services: ["google"] }]])),
-            connections: store.connections(7, NOW, {
-              calls: [{ vendor: "google", source: "gadget", resource: "drive-folder",
-                action: "Send email", calls: 2 }],
-              reach: new Map([["google", { people: 1, workspaces: 1 }]]),
-            }),
+              { id: "grace@example.com", name: "Grace" }]),
+            gadgets: store.gadgets({ days: 7, sort: "users", direction: "desc", query: "",
+              offset: 0, limit: 10 }, NOW),
+            connections: store.connections(7, NOW, [{ vendor: "google", source: "gadget",
+              resource: "drive-folder", action: "Send email", calls: 2 }]),
           };
         });
-    expect(result.detail).toEqual([0, 0, 0, 0, 0, 0]);
+    // Only connection_daily is left to Analytics Engine; distinct counts and sort keys stay.
+    expect(result.tables).toEqual([0, 1, 1, 1, 2, 2]);
     expect(result.overview.connections).toEqual({ calls: { value: 3, previous: 0 },
       actionsTaken: { value: 2, previous: 0 } });
-    expect(result.overview.byDay.at(-1)).toMatchObject({ gadgetUsers: 1, connectionCalls: 3 });
     expect(result.people.people.map(person =>
       [person.id, person.gadgetsUsed, person.peopleReached])).toEqual([
-      ["grace@example.com", 3, 0], ["ada@example.com", 0, 1],
+      ["ada@example.com", 0, 1], ["grace@example.com", 1, 0],
     ]);
-    expect(result.gadgets.gadgets).toMatchObject([{ title: "Planner", opens: 7, users: 2,
+    expect(result.gadgets.gadgets).toMatchObject([{ title: "Planner", opens: 1, users: 1,
       usersBesidesOwner: 1, runs: 5, services: ["google"], lastUsed: "2026-12-12" }]);
     expect(result.connections).toMatchObject([
       { vendorId: "google", calls: { value: 2 }, actions: 2, people: 1, workspaces: 1,
+        bySource: expect.arrayContaining([{ source: "gadget", calls: 2 }]),
+        topResourceTypes: [{ name: "drive-folder", calls: 2 }],
         topActions: [{ name: "Send email", calls: 2 }] },
-      { vendorId: "github", calls: { value: 1 }, people: 0 },
+      // Called, and counted from the store, though Analytics Engine had none of its calls yet.
+      { vendorId: "github", calls: { value: 1 }, people: 1, topActions: [] },
     ]);
   });
 });
 
 describe("UsageDurableObject with Analytics Engine", () => {
-  it("writes each batch's points, keeps what one invocation may not write, and names AE's people",
+  it("writes each batch's points, keeps what one invocation may not write, and reads calls back",
       async () => {
         let written: AnalyticsEngineDataPoint[] = [];
-        let answers: Record<string, Record<string, unknown>[]> = {};
-        let { binding } = fakeSql(answers);
-        let directory = env.TEST_USER_DIRECTORY.getByName("");
-        await directory.syncUser({ id: "lin@example.com", name: "Lin" }, 0,
-            { lastLogin: new Date() });
+        let { binding, queries } = fakeSql({ "AS calls": [{ vendor: "google", source: "agent",
+          resource: "drive-folder", action: "", calls: 7 }] });
         let today = new Date().toISOString().slice(0, 10);
         await runInDurableObject(env.TEST_USAGE.getByName(crypto.randomUUID()),
             async (_instance, state) => {
@@ -230,7 +180,6 @@ describe("UsageDurableObject with Analytics Engine", () => {
               let usage = new UsageDurableObject(state,
                   { ...env, METRICS: metrics, USAGE_ANALYTICS: binding });
               let lin = state.exports.UserDurableObject.idFromName("lin@example.com").toString();
-              answers["count(DISTINCT blob11)"] = [{ person: `usr_${lin}`, n: 2 }];
               let opens = Array.from({ length: 250 }, (_, i) =>
                 ({ day: today, gadgetId: String(i), userId: "lin@example.com", other: false }));
               await usage.record({ workspaceId: WS, gadgetOpens: opens });
@@ -239,17 +188,21 @@ describe("UsageDurableObject with Analytics Engine", () => {
                 actorId: lin, workspaceId: WS, day: today, gadgetId: 0 }));
               let rows = (table: string) => state.storage.sql
                   .exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
-              expect(rows("gadget_use_days")).toBe(0);
+              // Opens stay in the store, whose distinct counts the views sort by.
+              expect(rows("gadget_use_days")).toBe(250);
               expect(rows("queued_points")).toBe(50);
               // The next batch writes what waited first.
-              await usage.record({ workspaceId: WS, gadgetRuns: [{ day: today, gadgetId: "1",
-                runs: 1 }] });
+              await usage.record({ workspaceId: WS, connectionCalls: [{ day: today,
+                vendor: "google", source: "agent", userId: "lin@example.com",
+                resource: "drive-folder", calls: 7 }] });
               expect(written).toHaveLength(251);
               expect(rows("queued_points")).toBe(0);
+              expect(rows("connection_daily")).toBe(0);
 
-              let page = await usage.people({ days: 30, sort: "gadgetsUsed", direction: "desc",
-                query: "lin", offset: 0, limit: 10 });
-              expect(page.people).toMatchObject([{ id: "lin@example.com", gadgetsUsed: 2 }]);
+              expect(await usage.connections(30)).toMatchObject([{ vendorId: "google",
+                calls: { value: 7 }, people: 1, topResourceTypes: [{ name: "drive-folder",
+                  calls: 7 }] }]);
+              expect(queries).toHaveLength(1);
             }).finally(() => delete (env as { METRICS?: AnalyticsEngineDataset }).METRICS);
       });
 });
