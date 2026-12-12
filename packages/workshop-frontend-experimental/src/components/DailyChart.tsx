@@ -1,13 +1,9 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { dayAfterKey, dayAt, labelledDays, niceTicks } from './chartScale'
+import { TONE_BG as SWATCH, TONE_FILL as FILL, TONE_STROKE as STROKE, type ChartTone } from './chartTones'
 
-/** A series' colour: one accent each, from Kumo's tokens, so it holds in light and dark. */
-export type ChartTone = 'info' | 'teal' | 'purple' | 'neutral'
-
-const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', teal: 'stroke-kumo-badge-teal', purple: 'stroke-kumo-badge-purple', neutral: 'stroke-kumo-contrast/60' }
-const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', teal: 'fill-kumo-badge-teal', purple: 'fill-kumo-badge-purple', neutral: 'fill-kumo-contrast/60' }
-const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', teal: 'bg-kumo-badge-teal', purple: 'bg-kumo-badge-purple', neutral: 'bg-kumo-contrast/60' }
+export type { ChartTone } from './chartTones'
 
 export type DailySeries = {
   label: string
@@ -23,13 +19,13 @@ export type DailyChartProps = {
   days: string[]
   /** Each day as its readout names it ("Thu, Dec 3"). */
   dayNames: string[]
-  /** Lines, of which the first is the main one, or one series of bars. */
+  /** Lines, of which the first is the main one, or bars, stacked where there are several, the first at the bottom. */
   series: DailySeries[]
   kind: 'line' | 'bar'
   /** A value as the readout says it. */
   formatValue: (value: number) => string
-  /** A value as the axis says it, where that is shorter. */
-  formatTick?: (value: number) => string
+  /** A value as the axis says it, where that is shorter, given how far apart the ticks are so that every tick can be said alike. */
+  formatTick?: (value: number, step: number) => string
   /** The values are counts, so the axis steps by whole numbers. */
   integer?: boolean
   /**
@@ -69,7 +65,12 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
   }, [])
 
   const count = days.length
-  const ticks = niceTicks(Math.max(0, ...series.flatMap(({ values }) => values)), { integer })
+  // Stacked bars reach as high as each day's sum.
+  const stacked = kind === 'bar' && series.length > 1
+  const totals = days.map((_, index) => series.reduce((sum, { values }) => sum + (values[index] ?? 0), 0))
+  const ticks = niceTicks(Math.max(0, ...(stacked ? totals : series.flatMap(({ values }) => values))), { integer })
+  // Nothing in any recorded day: said over the plot, rather than drawn as a line along the bottom.
+  const empty = count > firstKnown && totals.slice(firstKnown).every((total) => total === 0)
   const top = ticks.at(-1)!
   const plotWidth = Math.max(0, width - AXIS_WIDTH)
   const plotHeight = height - AXIS_HEIGHT - TOP
@@ -101,6 +102,12 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
     <>
       <span className="block font-medium text-kumo-default">{nameOf(active)}</span>
       {unknown && <span className="text-kumo-subtle">Not recorded yet</span>}
+      {!unknown && stacked && (
+        <span className="flex items-center gap-1.5">
+          <span className="text-kumo-subtle">Total</span>
+          <span className="ms-auto ps-3 font-medium text-kumo-default tabular-nums">{formatValue(totals[active] ?? 0)}</span>
+        </span>
+      )}
       {!unknown && series.map(({ label: name, values, tone }) => (
         <span key={name} className="flex items-center gap-1.5">
           {series.length > 1 && <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', SWATCH[tone])} />}
@@ -139,7 +146,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
             {ticks.map((tick) => (
               <g key={tick}>
                 <line x1={AXIS_WIDTH} x2={width} y1={yOf(tick)} y2={yOf(tick)} className={tick === 0 ? 'stroke-kumo-contrast/20' : 'stroke-kumo-contrast/8'} shapeRendering="crispEdges" />
-                <text x={AXIS_WIDTH - 8} y={yOf(tick)} dy="0.32em" textAnchor="end" fill="currentColor" className="tabular-nums">{formatTick(tick)}</text>
+                <text x={AXIS_WIDTH - 8} y={yOf(tick)} dy="0.32em" textAnchor="end" fill="currentColor" className="tabular-nums">{formatTick(tick, ticks[1] ?? 1)}</text>
               </g>
             ))}
             {firstKnown > 0 && (
@@ -158,28 +165,35 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
             {active !== undefined && kind === 'line' && (
               <line x1={xOf(active)} x2={xOf(active)} y1={TOP} y2={TOP + plotHeight} className="stroke-kumo-contrast/20" shapeRendering="crispEdges" />
             )}
-            {kind === 'bar' && series[0] && series[0].values.map((value, index) => {
-              if (index < firstKnown) return null
-              const y = yOf(value)
-              const barHeight = TOP + plotHeight - y
-              if (barHeight <= 0) return null
-              // Rounded at the top only: the bar stands on the baseline.
-              const r = Math.min(3, barWidth / 2, barHeight)
+            {empty && (
+              <text x={AXIS_WIDTH + (band * (count + firstKnown)) / 2} y={TOP + plotHeight / 2} dy="0.32em" textAnchor="middle" fill="currentColor">Nothing in this time</text>
+            )}
+            {kind === 'bar' && days.map((_, index) => {
+              if (index < firstKnown || (totals[index] ?? 0) <= 0) return null
               const x = xOf(index) - barWidth / 2
+              // The one pointed at stands out; until one is, today's is fainter, as it is not over.
+              const faded = active === undefined ? partialLast && index === last && 'opacity-45' : active !== index && 'opacity-40'
+              // Each series on the ones before it; the top one rounded at the top, standing on the rest.
+              let base = 0
+              const parts = series.map(({ values, tone }) => ({ from: base, to: (base += values[index] ?? 0), tone })).filter(({ from, to }) => to > from)
               return (
-                <path
-                  key={index}
-                  d={`M${x},${y + barHeight}V${y + r}Q${x},${y} ${x + r},${y}H${x + barWidth - r}Q${x + barWidth},${y} ${x + barWidth},${y + r}V${y + barHeight}Z`}
-                  className={cn(
-                    FILL[series[0]!.tone],
-                    'transition-opacity duration-150 motion-reduce:transition-none',
-                    // The one pointed at stands out; until one is, today's is fainter, as it is not over.
-                    active === undefined ? partialLast && index === last && 'opacity-45' : active !== index && 'opacity-40',
-                  )}
-                />
+                <g key={index} className={cn('transition-opacity duration-150 motion-reduce:transition-none', faded)}>
+                  {parts.map(({ from, to, tone }, at) => {
+                    const y = yOf(to)
+                    const barHeight = yOf(from) - y
+                    const r = at === parts.length - 1 ? Math.min(3, barWidth / 2, barHeight) : 0
+                    return (
+                      <path
+                        key={tone + at}
+                        d={`M${x},${y + barHeight}V${y + r}Q${x},${y} ${x + r},${y}H${x + barWidth - r}Q${x + barWidth},${y} ${x + barWidth},${y + r}V${y + barHeight}Z`}
+                        className={FILL[tone]}
+                      />
+                    )
+                  })}
+                </g>
               )
             })}
-            {kind === 'line' && series.map(({ label: name, values, tone }) => {
+            {kind === 'line' && !empty && series.map(({ label: name, values, tone }) => {
               // Today's step is dashed, as it is not over.
               const whole = partialLast ? values.slice(0, last) : values
               return (
@@ -228,7 +242,9 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
           {active !== undefined ? unknown ? `${dayNames[active]}: not recorded yet` : `${nameOf(active)}: ${series.map(({ label: name, values }) => `${name} ${said(values, active)}`).join(', ')}` : ''}
         </p>
       </div>
-      <table className="sr-only">
+      {/* In a box of its own: a table's layout would keep it its full width, and the page would scroll sideways. */}
+      <div className="sr-only">
+      <table>
         <caption>{label}</caption>
         <thead>
           <tr>
@@ -245,6 +261,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   )
 }

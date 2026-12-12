@@ -107,7 +107,7 @@ export const AdminUsagePreview = () => {
               kind="line"
               days={WEEK}
               dayNames={WEEK_NAMES}
-              series={[{ label: 'Active', values: [8, 31, 28, 35, 33, 29, 10], tone: 'neutral' }, { label: 'Builders', values: [3, 14, 16, 19, 15, 12, 4], tone: 'info' }]}
+              series={[{ label: 'Active', values: [8, 31, 28, 35, 33, 29, 10], tone: 'strong' }, { label: 'Builders', values: [3, 14, 16, 19, 15, 12, 4], tone: 'blue' }]}
               formatValue={String}
               integer
               partialLast
@@ -123,8 +123,8 @@ export const AdminUsagePreview = () => {
       </Section>
       <Section title="SegmentBar (a whole split into parts, as wide as its share of the largest: whole, two thirds, one part alone, and nothing)">
         <div className="flex w-full max-w-md flex-col gap-3 rounded-3xl bg-kumo-tint px-5 py-4">
-          <SegmentBar segments={[{ id: 'a', value: 5, tone: 'info' }, { id: 'b', value: 1, tone: 'teal' }, { id: 'c', value: 2, tone: 'orange' }, { id: 'd', value: 3, tone: 'purple' }]} />
-          <SegmentBar segments={[{ id: 'a', value: 2, tone: 'info' }, { id: 'd', value: 1, tone: 'purple' }]} scale={2 / 3} />
+          <SegmentBar segments={[{ id: 'a', value: 5, tone: 'blue' }, { id: 'b', value: 1, tone: 'pink' }, { id: 'c', value: 2, tone: 'orange' }, { id: 'd', value: 3, tone: 'purple' }]} />
+          <SegmentBar segments={[{ id: 'a', value: 2, tone: 'blue' }, { id: 'd', value: 1, tone: 'purple' }]} scale={2 / 3} />
           <SegmentBar segments={[{ id: 'c', value: 1, tone: 'orange' }]} scale={0.2} />
           <SegmentBar segments={[]} />
         </div>

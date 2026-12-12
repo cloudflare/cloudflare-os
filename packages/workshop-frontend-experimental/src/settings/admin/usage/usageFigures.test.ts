@@ -1,22 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, binnedRanges, callsBySource, changeOf, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  binned, binnedRanges, callsBySource, changeOf, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
 describe('formatMoney', () => {
-  it('keeps cents below a thousand, whole dollars below ten thousand, and three figures from there', () => {
+  it('keeps cents below ten thousand, whole dollars below a million, and three figures from there', () => {
     expect(formatMoney(0)).toBe('$0')
     expect(formatMoney(0.004)).toBe('<$0.01')
     expect(formatMoney(0.42)).toBe('$0.42')
     expect(formatMoney(12.3)).toBe('$12.30')
     expect(formatMoney(999.99)).toBe('$999.99')
-    expect(formatMoney(999.996)).toBe('$1,000')
-    expect(formatMoney(1042.4)).toBe('$1,042')
-    expect(formatMoney(9999.4)).toBe('$9,999')
-    expect(formatMoney(12_340)).toBe('$12.3k')
-    expect(formatMoney(142_000)).toBe('$142k')
+    expect(formatMoney(999.996)).toBe('$1,000.00')
+    expect(formatMoney(1042.4)).toBe('$1,042.40')
+    expect(formatMoney(9999.4)).toBe('$9,999.40')
+    expect(formatMoney(12_340)).toBe('$12,340')
+    expect(formatMoney(142_000)).toBe('$142,000')
     expect(formatMoney(1_234_000)).toBe('$1.23M')
   })
 
@@ -26,12 +26,12 @@ describe('formatMoney', () => {
 })
 
 describe('formatAxisMoney', () => {
-  it('drops the zeros a round tick has', () => {
-    expect(formatAxisMoney(0)).toBe('$0')
-    expect(formatAxisMoney(0.25)).toBe('$0.25')
-    expect(formatAxisMoney(5)).toBe('$5')
-    expect(formatAxisMoney(2.5)).toBe('$2.5')
-    expect(formatAxisMoney(2000)).toBe('$2,000')
+  it('gives every tick of an axis the same decimals', () => {
+    expect(formatAxisMoney(0, 0.25)).toBe('$0.00')
+    expect(formatAxisMoney(0.25, 0.25)).toBe('$0.25')
+    expect(formatAxisMoney(5, 5)).toBe('$5')
+    expect(formatAxisMoney(2.5, 2.5)).toBe('$2.50')
+    expect(formatAxisMoney(2000, 500)).toBe('$2,000')
   })
 })
 
@@ -39,7 +39,7 @@ describe('changeOf and formatChange', () => {
   it('gives a rounded percentage against the window before', () => {
     expect(formatChange(changeOf({ value: 112, previous: 100 }))).toBe('+12%')
     expect(formatChange(changeOf({ value: 96, previous: 100 }))).toBe('−4%')
-    expect(formatChange(changeOf({ value: 5, previous: 5 }))).toBe('0%')
+    expect(formatChange(changeOf({ value: 50, previous: 50 }))).toBe('0%')
   })
 
   it('has no percentage where there was nothing before', () => {
@@ -49,7 +49,7 @@ describe('changeOf and formatChange', () => {
 
   it('says the change in words for a screen reader', () => {
     expect(describeChange(changeOf({ value: 112, previous: 100 }), 30)).toBe('up 12% on the previous 30 days')
-    expect(describeChange(changeOf({ value: 1, previous: 2 }), 7)).toBe('down 50% on the previous 7 days')
+    expect(describeChange(changeOf({ value: 10, previous: 20 }), 7)).toBe('down 50% on the previous 7 days')
     expect(describeChange(changeOf({ value: 3, previous: 0 }), 7)).toBe('none in the previous 7 days')
   })
 })
@@ -70,8 +70,8 @@ describe('modelName', () => {
   })
 
   it('names one it does not know by its id after any provider, and the rest as Other', () => {
-    expect(modelName('workers-ai/@cf/meta/llama-4-scout')).toBe('llama-4-scout')
-    expect(modelName('my-model')).toBe('my-model')
+    expect(modelName('workers-ai/@cf/meta/llama-4-scout')).toBe('Llama 4 Scout')
+    expect(modelName('my-model')).toBe('My Model')
     expect(modelName('other')).toBe('Other')
   })
 })
@@ -153,7 +153,7 @@ describe('windowDays and binnedRanges', () => {
   })
 })
 
-const idlePerson = (gadgetsUsed: number): AdminUsagePerson => ({ id: 'a', name: 'A', activeDays: 0, workspaces: 0, turns: 0, spend: 0, gadgetsBuilt: 0, gadgetsUsed })
+const idlePerson = (gadgetsUsed: number): AdminUsagePerson => ({ id: 'a', name: 'A', activeDays: 0, workspaces: 0, turns: 0, spend: 0, gadgetsBuilt: 0, gadgetsUsed, peopleReached: 0, blueprintCopies: 0 })
 
 describe('isInactive', () => {
   it('is someone with nothing at all in the window', () => {
@@ -183,5 +183,29 @@ describe('callsBySource', () => {
     const one = { bySource: [{ source: 'chat' as const, calls: 3 }, { source: 'gadget' as const, calls: 1 }] }
     const two = { bySource: [{ source: 'chat' as const, calls: 2 }, { source: 'gadget' as const, calls: 0 }] }
     expect(callsBySource([one, two])).toEqual([{ source: 'chat', calls: 5 }, { source: 'gadget', calls: 1 }])
+  })
+})
+
+describe('tidyModelId', () => {
+  it('names a model the catalog does not', () => {
+    expect(tidyModelId('gpt-5.2')).toBe('GPT-5.2')
+    expect(tidyModelId('gpt-oss-120b')).toBe('GPT OSS 120B')
+    expect(tidyModelId('llama-4-scout-17b-16e-instruct')).toBe('Llama 4 Scout 17B 16E Instruct')
+    expect(tidyModelId('gemini-3-pro')).toBe('Gemini 3 Pro')
+  })
+})
+
+describe('small bases', () => {
+  it('gives counts rather than a percentage from fewer than ten', () => {
+    expect(formatChange(changeOf({ value: 7, previous: 4 }))).toBe('4 → 7')
+  })
+})
+
+describe('sentenceCase', () => {
+  it('writes a label in sentence case, keeping names in capitals as they are', () => {
+    expect(sentenceCase('Outlook Calendar')).toBe('Outlook calendar')
+    expect(sentenceCase('Page or Database')).toBe('Page or database')
+    expect(sentenceCase('Pull Request')).toBe('Pull request')
+    expect(sentenceCase('SharePoint file')).toBe('SharePoint file')
   })
 })

@@ -16,7 +16,8 @@ export type ColumnPickerProps = {
  * while it shows, and staying open so that several can be set; then a way back to the defaults.
  */
 export const ColumnPicker = ({ columns, shown, onShownChange, onReset }: ColumnPickerProps) => (
-  <DropdownMenu icon={LayoutThreeColumnIcon} aria-label="Columns" side="bottom" align="end" inPlace>
+  // Below its button, as other menus open, rather than over it; it scrolls where the room is short.
+  <DropdownMenu icon={LayoutThreeColumnIcon} aria-label="Columns" side="bottom" align="end">
     <DropdownMenu.Label>Show columns</DropdownMenu.Label>
     {columns.map(({ id, label }) => (
       <DropdownMenu.CheckboxItem key={id} checked={shown.has(id)} onCheckedChange={(on) => onShownChange(id, on)}>{label}</DropdownMenu.CheckboxItem>

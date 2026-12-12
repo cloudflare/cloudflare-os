@@ -4,18 +4,18 @@ import { ADMIN_USAGE_CONNECTION_SOURCES } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, SettingsCard, SettingsGroup } from '@gadgets/ui'
 import { DailyChart } from '@/components/DailyChart'
-import { SEGMENT_SWATCH, SegmentBar, type SegmentTone } from '@/components/SegmentBar'
+import { TONE_BG } from '@/components/chartTones'
+import { SegmentBar } from '@/components/SegmentBar'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { ApiContext } from '@/rpc/ApiContext'
 import {
   callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, SOURCE_DETAILS, SOURCE_NAMES,
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
+import { SOURCE_TONES } from './usagePalette'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
 import { useUsageRead } from './useUsageRead'
 
-// Each source's colour, the same in every bar and legend; gadgets as they are in the activity chart.
-const SOURCE_TONES: Record<AdminUsageConnectionSource, SegmentTone> = { chat: 'info', agent: 'teal', automation: 'orange', gadget: 'purple' }
 
 /**
  * The services the deployment offers, as listed to the viewer, for their names, logos and resource
@@ -43,7 +43,7 @@ const Legend = ({ shares }: { shares?: Map<AdminUsageConnectionSource, string> }
   <ul aria-label="Sources" className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-kumo-subtle">
     {ADMIN_USAGE_CONNECTION_SOURCES.map((source) => (
       <li key={source} className="flex items-center gap-1.5">
-        <span aria-hidden="true" className={cn('size-2 rounded-full', SEGMENT_SWATCH[SOURCE_TONES[source]])} />
+        <span aria-hidden="true" className={cn('size-2 rounded-full', TONE_BG[SOURCE_TONES[source]])} />
         <UsageHint hint={SOURCE_DETAILS[source]}>{SOURCE_NAMES[source]}</UsageHint>
         {shares && <span className="text-kumo-default tabular-nums">{shares.get(source)}</span>}
       </li>
@@ -133,7 +133,7 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
                 kind="bar"
                 days={byDay.map(({ day }) => formatDay(day))}
                 dayNames={byDay.map(({ day }) => formatLongDay(day))}
-                series={[{ label: 'Calls', values: byDay.map(({ connectionCalls }) => connectionCalls), tone: 'neutral' }]}
+                series={[{ label: 'Calls', values: byDay.map(({ connectionCalls }) => connectionCalls), tone: 'strong' }]}
                 formatValue={formatCount}
                 formatTick={formatCompactCount}
                 integer

@@ -1,5 +1,5 @@
 import {
-  SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsagePerson, type AdminUsagePurpose,
+  SUGGESTED_MODELS, type AdminUsageCount, type AdminUsagePerson, type AdminUsagePurpose,
 } from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
@@ -15,33 +15,31 @@ export const formatCount = (value: number) => COUNT.format(value)
 export const formatCompactCount = (value: number) => COMPACT.format(value)
 
 /**
- * Dollars to the precision they are read at: $0 for nothing, <$0.01 for less than a cent, cents
- * below a thousand ($0.42, $12.30, $812.05), whole dollars below ten thousand ($1,042), and three
- * figures from there ($12.3k, $142k, $1.23M).
+ * Dollars, by one rule everywhere: cents below ten thousand ($0.42, $1,029.12), whole dollars from
+ * there ($12,345), and three figures from a million ($1.23M).
  */
 export const formatMoney = (dollars: number) => {
   if (dollars === 0) return '$0'
   const sign = dollars < 0 ? '−' : ''
   const size = Math.abs(dollars)
   if (size < 0.01) return `${sign}<$0.01`
-  if (size < 999.995) return `${sign}$${size.toFixed(2)}`
-  if (size < 9999.5) return `${sign}$${COUNT.format(Math.round(size))}`
-  if (size < 999_500) return `${sign}$${threeFigures(size / 1000)}k`
-  return `${sign}$${threeFigures(size / 1_000_000)}M`
+  if (size < 9999.995) return `${sign}$${CENTS.format(size)}`
+  if (size < 999_999.5) return `${sign}$${COUNT.format(Math.round(size))}`
+  return `${sign}$${String(Number((size / 1_000_000).toPrecision(3)))}M`
 }
 
-// Three significant figures, without trailing zeros: 12.3, 142, 1.23.
-const threeFigures = (value: number) => String(Number(value.toPrecision(3)))
+const CENTS = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 /** `formatMoney`, or `UNKNOWN` for none. */
 export const formatMaybeMoney = (dollars: number | undefined) => (dollars === undefined ? UNKNOWN : formatMoney(dollars))
 
-/** Dollars for an axis, where the ticks are round: $0, $5, $2.5, $1k. */
-export const formatAxisMoney = (dollars: number) => {
-  if (dollars === 0) return '$0'
-  if (dollars < 1) return `$${Number(dollars.toFixed(2))}`
-  if (dollars < 1000) return `$${Number(dollars.toFixed(1))}`
-  return formatMoney(dollars)
+/**
+ * Dollars for an axis whose ticks are `step` apart, every tick alike: whole dollars where the step
+ * is whole ($0, $20, $1,500), cents where it is not ($0.00, $0.25), and thousands from $10k.
+ */
+export const formatAxisMoney = (dollars: number, step: number) => {
+  if (step >= 10_000) return `$${COMPACT.format(dollars)}`
+  return Number.isInteger(step) ? `$${COUNT.format(dollars)}` : `$${CENTS.format(dollars)}`
 }
 
 /** How a count moved from the window before, said without judging it. */
@@ -49,18 +47,25 @@ export type Change =
   | { kind: 'none' }
   /** Nothing before, something now: there is no percentage to give. */
   | { kind: 'new' }
+  /** From few before: the counts say more than a percentage would. */
+  | { kind: 'counts'; previous: number; value: number }
   | { kind: 'percent'; percent: number }
 
-/** How `count` moved from the window before: none where neither had any. */
+// Below this many before, a percentage overstates a small change: 4 to 7 is not a surge.
+const SMALL_BASE = 10
+
+/** How `count` moved from the window before: none where neither had any, counts from a small base. */
 export const changeOf = ({ value, previous }: AdminUsageCount): Change => {
   if (previous === 0) return value === 0 ? { kind: 'none' } : { kind: 'new' }
+  if (previous < SMALL_BASE) return { kind: 'counts', previous, value }
   return { kind: 'percent', percent: Math.round(((value - previous) / previous) * 100) }
 }
 
-/** A change in a few characters: +12%, −4%, 0%, New, or `UNKNOWN` where there was nothing either time. */
+/** A change in a few characters: +12%, −14%, 0%, 4 → 7, New, or `UNKNOWN` where there was nothing either time. */
 export const formatChange = (change: Change) => {
   if (change.kind === 'none') return UNKNOWN
   if (change.kind === 'new') return 'New'
+  if (change.kind === 'counts') return `${formatCount(change.previous)} → ${formatCount(change.value)}`
   const { percent } = change
   return percent > 0 ? `+${formatCount(percent)}%` : percent < 0 ? `−${formatCount(-percent)}%` : '0%'
 }
@@ -70,6 +75,7 @@ export const describeChange = (change: Change, days: number) => {
   const before = `the previous ${days} ${days === 1 ? 'day' : 'days'}`
   if (change.kind === 'none') return `none in ${before} either`
   if (change.kind === 'new') return `none in ${before}`
+  if (change.kind === 'counts') return `${formatCount(change.previous)} in ${before}`
   if (change.percent === 0) return `the same as ${before}`
   return `${change.percent > 0 ? 'up' : 'down'} ${formatCount(Math.abs(change.percent))}% on ${before}`
 }
@@ -81,37 +87,35 @@ export const formatShare = (part: number, whole: number) => {
   return percent === 0 && part > 0 ? '<1%' : `${percent}%`
 }
 
-/** What each purpose of spend is called. */
-export const PURPOSE_NAMES: Record<AdminUsagePurpose, string> = {
+/**
+ * Where activity came from, the same on every view, for spend and connection calls alike: what each
+ * is called.
+ */
+export const SOURCE_NAMES: Record<AdminUsagePurpose, string> = {
   chat: 'Chats',
+  agent: 'Agents',
   automation: 'Automations',
   gadget: 'Gadgets',
   housekeeping: 'Housekeeping',
 }
 
-/** Where a connection's calls came from, as a person says it. */
-export const SOURCE_NAMES: Record<AdminUsageConnectionSource, string> = {
-  chat: 'Chats',
-  agent: 'Agents',
-  automation: 'Automations',
-  gadget: 'Gadgets',
-}
-
-/** What each source of connection calls is, in a few words. */
-export const SOURCE_DETAILS: Record<AdminUsageConnectionSource, string> = {
+/** What each source is, in a few words. */
+export const SOURCE_DETAILS: Record<AdminUsagePurpose, string> = {
   chat: 'Agent turns in chats people started',
-  agent: 'Agents other agents spawned',
-  automation: 'Hooks, schedules and callbacks',
-  gadget: 'Gadgets’ own code',
-}
-
-/** What each purpose of spend is, in a few words. */
-export const PURPOSE_DETAILS: Record<AdminUsagePurpose, string> = {
-  chat: 'Agent turns people started',
-  automation: 'Hooks, schedules and spawned agents',
-  gadget: 'Gadgets calling a model',
+  agent: 'Agents that other agents spawned',
+  automation: 'Turns no one started by hand: hooks, schedules, gadget prompts and callbacks',
+  gadget: 'Gadgets\u2019 own code',
   housekeeping: 'Titles and keeping chats warm',
 }
+
+/** A resource type's or action's label in sentence case, as the app writes labels: "Outlook Calendar" is "Outlook calendar". */
+export const sentenceCase = (label: string) =>
+  label.split(' ').map((word, index) => (index === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : /^[A-Z][a-z]+$/.test(word) ? word.toLowerCase() : word)).join(' ')
+
+const CLOCK = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' })
+
+/** A moment as the time of day it was, in the viewer's own time: 10:42 AM. */
+export const formatClock = (ms: number) => CLOCK.format(new Date(ms))
 
 // Every model the Workshop knows by name, by its id: what the model pickers call it.
 const KNOWN_MODELS = new Map(Object.values(SUGGESTED_MODELS).flatMap((models) => Object.entries(models).map(([id, { name }]) => [id, name])))
@@ -124,7 +128,27 @@ const KNOWN_MODELS = new Map(Object.values(SUGGESTED_MODELS).flatMap((models) =>
 export const modelName = (model: string) => {
   if (model === 'other') return 'Other'
   const known = KNOWN_MODELS.get(model) ?? KNOWN_MODELS.get(model.slice(model.indexOf('/') + 1))
-  return known ?? (model.split('/').at(-1) || model)
+  return known ?? tidyModelId(model.split('/').at(-1) || model)
+}
+
+// Words in a model's id that are written in capitals, and families named with a hyphen before their number.
+const CAPITALS = new Set(['gpt', 'oss', 'ai', 'llm', 'vl'])
+const HYPHENED = new Set(['gpt'])
+
+/**
+ * A model id with no catalog name, tidied into one: words capitalised, sizes such as 17b in
+ * capitals, and a family written with a hyphen kept so ("gpt-5.2" is "GPT-5.2").
+ */
+export const tidyModelId = (id: string) => {
+  const words = id.split(/[-_\s]+/).filter(Boolean)
+  const out: string[] = []
+  for (const [index, word] of words.entries()) {
+    const shown = CAPITALS.has(word.toLowerCase()) || /^\d+(\.\d+)?[bkmte]$/i.test(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)
+    const previous = words[index - 1]?.toLowerCase()
+    if (previous && HYPHENED.has(previous) && /^\d/.test(word)) out[out.length - 1] += `-${shown}`
+    else out.push(shown)
+  }
+  return out.join(' ')
 }
 
 // A UTC day (YYYY-MM-DD) as a date. The usage counts UTC days, so it is read in UTC.
@@ -273,8 +297,16 @@ export const nameOfId = (id: string) => {
 }
 
 /** Every connection's calls added up by where they came from, in the sources' order. */
-export const callsBySource = (connections: { bySource: { source: AdminUsageConnectionSource; calls: number }[] }[]) => {
-  const totals = new Map<AdminUsageConnectionSource, number>()
+export const callsBySource = <Source extends AdminUsagePurpose>(connections: { bySource: { source: Source; calls: number }[] }[]) => {
+  const totals = new Map<Source, number>()
   for (const { bySource } of connections) for (const { source, calls } of bySource) totals.set(source, (totals.get(source) ?? 0) + calls)
   return [...totals].map(([source, calls]) => ({ source, calls }))
+}
+
+const MONTH = new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' })
+
+/** A calendar month (YYYY-MM) by its name: December. */
+export const formatMonthName = (month: string) => {
+  const date = new Date(`${month}-01T00:00:00Z`)
+  return Number.isNaN(date.getTime()) ? month : MONTH.format(date)
 }

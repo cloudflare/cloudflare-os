@@ -1,6 +1,7 @@
 import {
-  ADMIN_USAGE_CONNECTION_SOURCES, type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageDay, type AdminUsageOverview, type AdminUsagePeoplePage,
-  type AdminUsagePeopleQuery, type AdminUsagePerson, type AdminUsageQuery,
+  ADMIN_USAGE_CONNECTION_SOURCES, ADMIN_USAGE_PURPOSES, type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageDay, type AdminUsageGadget,
+  type AdminUsageGadgetPage, type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePeopleQuery, type AdminUsagePerson,
+  type AdminUsageQuery,
 } from '@gadgets/workshop-shared/api'
 
 // The last day of every window the previews show, so that they look the same whenever they are opened.
@@ -15,20 +16,41 @@ const seeded = (seed: number) => () => {
   return seed / 2_147_483_648
 }
 
+const round2 = (value: number) => Number(value.toFixed(2))
+const total = <T,>(list: T[], of: (item: T) => number) => list.reduce((sum, item) => sum + of(item), 0)
+const count = <T,>(list: T[], test: (item: T) => boolean) => list.filter(test).length
+
 /** How the fake deployment has been used: busy, recording only since partway into the window, or not at all. */
 export type UsageFake = 'busy' | 'recent' | 'quiet' | 'none'
+
+// How many days back the fake has recorded.
+const recordedBackFor = (fake: UsageFake) => (fake === 'recent' ? 11 : 400)
+
+// Each purpose's share of a day's spend, in ADMIN_USAGE_PURPOSES order.
+const PURPOSE_SHARES = [0.66, 0.07, 0.15, 0.09, 0.03]
 
 // Usage on each day `daysBack` before today: busier on weekdays, and growing a little.
 const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay, 'day'> => {
   const weekday = new Date(TODAY - daysBack * DAY_MS).getUTCDay()
   const weekend = weekday === 0 || weekday === 6
-  const base = (weekend ? 9 : 26) + (90 - daysBack) * 0.12
+  const base = (weekend ? 6 : 17) + (90 - daysBack) * 0.08
   const active = Math.round(base * (0.8 + random() * 0.4))
-  const builders = Math.round(active * (0.45 + random() * 0.2))
-  const spend = Number((builders * (1.1 + random() * 1.6)).toFixed(2))
-  const gadgetUsers = Math.round(active * (0.5 + random() * 0.25))
-  const connectionCalls = Math.round(active * (28 + random() * 30))
-  return { active, builders, gadgetUsers, spend, connectionCalls }
+  const chatters = Math.round(active * (0.7 + random() * 0.2))
+  const builders = Math.round(active * (0.2 + random() * 0.15))
+  const spend = round2(chatters * (1.1 + random() * 1.6))
+  return {
+    active,
+    builders,
+    chatters,
+    gadgetUsers: Math.round(active * (0.5 + random() * 0.25)),
+    spend,
+    spendBySource: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: round2(spend * PURPOSE_SHARES[index]!) })),
+    connectionCalls: Math.round(active * (4 + random() * 4)),
+  }
+}
+
+const NOTHING: Omit<AdminUsageDay, 'day'> = {
+  active: 0, builders: 0, chatters: 0, gadgetUsers: 0, spend: 0, spendBySource: ADMIN_USAGE_PURPOSES.map((purpose) => ({ purpose, cost: 0 })), connectionCalls: 0,
 }
 
 // The days of a window `days` long ending `endBack` days before today, oldest first. Days before
@@ -36,78 +58,9 @@ const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay,
 const windowDays = (days: number, endBack: number, recordedBack: number, fake: UsageFake): AdminUsageDay[] =>
   Array.from({ length: days }, (_, index) => {
     const back = endBack + days - 1 - index
-    const random = seeded(back * 7919 + 17)
     const none = fake === 'quiet' || fake === 'none' || back > recordedBack
-    return { day: dayOf(TODAY - back * DAY_MS), ...(none ? { active: 0, builders: 0, gadgetUsers: 0, spend: 0, connectionCalls: 0 } : dayFigures(back, random)) }
+    return { day: dayOf(TODAY - back * DAY_MS), ...(none ? NOTHING : dayFigures(back, seeded(back * 7919 + 17))) }
   })
-
-const sum = (days: AdminUsageDay[], key: 'active' | 'builders' | 'gadgetUsers' | 'spend' | 'connectionCalls') => days.reduce((total, day) => total + day[key], 0)
-
-// How many days back the fake has recorded.
-const recordedBackFor = (fake: UsageFake) => (fake === 'recent' ? 11 : 400)
-
-/** The fake deployment's overview, as `AdminApi.getUsageOverview()` gives it. */
-export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuery = {}): AdminUsageOverview => {
-  const recordedBack = recordedBackFor(fake)
-  const byDay = windowDays(days, 0, recordedBack, fake)
-  const before = windowDays(days, days, recordedBack, fake)
-  // People come back on several days, so those active in the window are fewer than the days' sum.
-  const people = (list: AdminUsageDay[], key: 'active' | 'builders' | 'gadgetUsers') => Math.round(Math.min(64, sum(list, key) / Math.max(1.6, list.length / 3.2)))
-  const spend = Number(sum(byDay, 'spend').toFixed(2))
-  const spendBefore = Number(sum(before, 'spend').toFixed(2))
-  const toDate = Number(sum(windowDays(12, 0, recordedBack, fake), 'spend').toFixed(2))
-  const share = (part: number) => Number((spend * part).toFixed(2))
-  const saved = fake === 'busy' ? Number((days * 4.37).toFixed(2)) : fake === 'recent' ? 18.6 : 0
-  const made = fake === 'busy' ? Math.round(days * 1.4) : fake === 'recent' ? 9 : 0
-  return {
-    days,
-    from: byDay[0]!.day,
-    to: byDay.at(-1)!.day,
-    trackingSince: fake === 'none' ? undefined : fake === 'recent' ? dayOf(TODAY - recordedBack * DAY_MS) : '2025-10-02',
-    updatedAt: Date.now() - 2 * 60_000,
-    people: {
-      total: fake === 'none' ? 0 : 71,
-      active: { value: people(byDay, 'active'), previous: people(before, 'active') },
-      builders: { value: people(byDay, 'builders'), previous: people(before, 'builders') },
-      created: { value: fake === 'busy' ? Math.round(days / 6) : fake === 'recent' ? 3 : 0, previous: fake === 'busy' ? Math.round(days / 7) : 0 },
-    },
-    workspaces: {
-      total: fake === 'none' ? 0 : 214,
-      active: { value: fake === 'busy' ? 96 : fake === 'recent' ? 31 : 0, previous: fake === 'busy' ? 88 : 0 },
-      created: { value: fake === 'busy' ? 40 : fake === 'recent' ? 12 : 0, previous: fake === 'busy' ? 35 : 0 },
-    },
-    gadgets: {
-      total: fake === 'none' ? 0 : 312,
-      created: { value: fake === 'busy' ? Math.round(days * 1.2) : fake === 'recent' ? 8 : 0, previous: fake === 'busy' ? Math.round(days * 1.05) : 0 },
-      used: { value: fake === 'busy' ? Math.round(days * 3.1) : fake === 'recent' ? 26 : 0, previous: fake === 'busy' ? Math.round(days * 2.6) : 0 },
-      usedByOthers: { value: fake === 'busy' ? Math.round(days * 1.3) : fake === 'recent' ? 9 : 0, previous: fake === 'busy' ? Math.round(days * 0.9) : 0 },
-      users: { value: people(byDay, 'gadgetUsers'), previous: people(before, 'gadgetUsers') },
-    },
-    spend: {
-      total: { value: spend, previous: spendBefore },
-      confirmed: share(0.86),
-      month: { month: '2026-12', toDate, projected: Number(((toDate / 12) * 31).toFixed(2)) },
-      byModel: spend === 0
-        ? []
-        : [
-            { model: 'anthropic/claude-sonnet-4-5', cost: share(0.52), calls: Math.round(spend * 9), inputTokens: Math.round(spend * 210_000), outputTokens: Math.round(spend * 9_800) },
-            { model: 'anthropic/claude-opus-4-1', cost: share(0.21), calls: Math.round(spend * 1.2), inputTokens: Math.round(spend * 28_000), outputTokens: Math.round(spend * 1_900) },
-            { model: 'openai/gpt-5', cost: share(0.12), calls: Math.round(spend * 3.1), inputTokens: Math.round(spend * 61_000), outputTokens: Math.round(spend * 4_400) },
-            { model: 'google/gemini-2.5-pro', cost: share(0.08), calls: Math.round(spend * 2.4), inputTokens: Math.round(spend * 52_000), outputTokens: Math.round(spend * 2_100) },
-            { model: 'anthropic/claude-haiku-4-5', cost: share(0.05), calls: Math.round(spend * 22), inputTokens: Math.round(spend * 300_000), outputTokens: Math.round(spend * 6_000) },
-            { model: 'other', cost: share(0.02), calls: Math.round(spend * 0.8), inputTokens: Math.round(spend * 9_000), outputTokens: Math.round(spend * 500) },
-          ],
-      byPurpose: [
-        { purpose: 'chat', cost: share(0.71) },
-        { purpose: 'automation', cost: share(0.17) },
-        { purpose: 'gadget', cost: share(0.09) },
-        { purpose: 'housekeeping', cost: share(0.03) },
-      ],
-    },
-    blueprints: { instantiations: { value: made, previous: fake === 'busy' ? Math.round(days * 1.1) : 0 }, saved },
-    byDay,
-  }
-}
 
 const NAMES = [
   'Ada Lovelace', 'Grace Hopper', 'Margaret Hamilton', 'Linus Torvalds', 'Katherine Johnson', 'Alan Turing', 'Barbara Liskov',
@@ -118,44 +71,35 @@ const NAMES = [
   'an-account-with-a-long-name-that-has-to-be-cut@example.com', 'Carol Shaw', 'Fernando Corbató', 'Ida Rhodes', 'Ivan Sutherland',
   'Elizabeth Feinler', 'Yukihiro Matsumoto', 'Roberta Williams', 'Larry Tesler', 'Dorothy Vaughan', 'Rob Pike',
 ]
-const MODELS = ['anthropic/claude-sonnet-4-5', 'anthropic/claude-opus-4-1', 'openai/gpt-5', 'google/gemini-2.5-pro']
+const MODELS = ['anthropic/claude-sonnet-5-5', 'anthropic/claude-opus-5-5', 'openai/gpt-5.2', 'workers-ai/@cf/meta/llama-4-scout-17b-16e-instruct']
+const idOf = (name: string) => name.toLowerCase().replace(/[^a-z]+/g, '.')
 
-// Everyone the fake deployment has, with what they did over a window `days` long.
+// Everyone the fake deployment has, with what they did over a window `days` long. The last few did
+// nothing in it.
 const peopleFor = (fake: UsageFake, days: number): AdminUsagePerson[] => {
-  if (fake === 'quiet' || fake === 'none') return []
+  if (fake === 'none') return []
   const reach = fake === 'recent' ? Math.min(days, 11) : days
   return NAMES.map((name, index) => {
     const random = seeded(index * 131 + 7)
-    const activeDays = Math.max(1, Math.round(reach * random() * (index < 12 ? 0.9 : 0.4)))
+    const idle = fake === 'quiet' || index >= NAMES.length - 3
+    const activeDays = idle ? 0 : Math.max(1, Math.round(reach * random() * (index < 12 ? 0.9 : 0.4)))
     const turns = Math.round(activeDays * (2 + random() * 9))
-    const lastBack = Math.floor(random() * Math.min(reach, 9))
+    const lastBack = Math.floor(random() * Math.min(reach, 9)) + (idle ? days + 3 : 0)
     return {
-      id: index === 34 ? name : name.toLowerCase().replace(/[^a-z]+/g, '.'),
+      id: index === 34 ? name : idOf(name),
       name,
       lastActive: TODAY + 15 * 3_600_000 - lastBack * DAY_MS - Math.floor(random() * 8) * 3_600_000,
       activeDays,
-      workspaces: Math.max(1, Math.round(activeDays / (2 + random() * 4))),
+      workspaces: idle ? 0 : Math.max(1, Math.round(activeDays / (2 + random() * 4))),
       turns,
-      spend: Number((turns * (0.06 + random() * 0.5)).toFixed(2)),
-      gadgetsBuilt: Math.round(activeDays * random() * 0.6),
-      gadgetsUsed: Math.round(activeDays * (0.3 + random() * 0.9)),
-      topModel: index % 9 === 8 ? undefined : MODELS[Math.floor(random() * MODELS.length)],
+      spend: round2(turns * (0.06 + random() * 0.5)),
+      gadgetsBuilt: Math.round(activeDays * random() * 0.4),
+      gadgetsUsed: Math.round(activeDays * (0.3 + random() * 0.6)),
+      peopleReached: idle ? 0 : index < 8 ? Math.round(random() * 9) : index < 16 && random() > 0.6 ? 1 : 0,
+      blueprintCopies: idle ? 0 : index < 6 ? Math.round(random() * 4) : 0,
+      topModel: idle || index % 9 === 8 ? undefined : MODELS[Math.floor(random() * MODELS.length)],
     }
   })
-}
-
-/** A page of the fake deployment's people, ordered, searched and paged as the server does. */
-export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', query, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
-  const needle = query?.toLowerCase()
-  const matching = peopleFor(fake, days)
-    .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
-    .toSorted((a, b) => {
-      if (sort === 'name') return a.name.localeCompare(b.name)
-      if (sort === 'lastActive') return (b.lastActive ?? 0) - (a.lastActive ?? 0)
-      return b[sort] - a[sort]
-    })
-  const people = matching.slice(offset, offset + limit)
-  return { people, total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
 }
 
 const BLUEPRINTS: { title: string; author?: string; build?: number; adapt?: number; weight: number }[] = [
@@ -175,19 +119,19 @@ export const fakeUsageBlueprints = (fake: UsageFake, { days = 30 }: AdminUsageQu
   const reach = fake === 'recent' ? 11 : days
   return BLUEPRINTS.map(({ title, author, build, adapt, weight }, ref) => {
     const random = seeded(ref * 977 + 3)
-    const byDay = Array.from({ length: days }, (_, index) => (days - index > reach ? 0 : Math.round(random() * 3 * weight)))
-    const value = byDay.reduce((total, count) => total + count, 0)
-    const lastIndex = byDay.findLastIndex((count) => count > 0)
+    const byDay = Array.from({ length: days }, (_, index) => (days - index > reach ? 0 : random() < 0.25 * weight ? 1 : 0))
+    const value = total(byDay, (each) => each)
+    const lastIndex = byDay.findLastIndex((each) => each > 0)
     return {
       ref,
       title,
-      author: author ? { id: author.toLowerCase().replace(/[^a-z]+/g, '.'), name: author } : undefined,
+      author: author ? { id: idOf(author), name: author } : undefined,
       bundled: !author,
       instantiations: { value, previous: fake === 'busy' ? Math.round(value * (0.6 + random() * 0.7)) : 0 },
       adopters: Math.max(value > 0 ? 1 : 0, Math.round(value * 0.7)),
       buildCost: build,
       adaptCost: adapt,
-      saved: build === undefined ? undefined : Number((build * value).toFixed(2)),
+      saved: build === undefined ? undefined : round2(build * value),
       lastUsed: lastIndex < 0 ? undefined : dayOf(TODAY - (days - 1 - lastIndex) * DAY_MS),
       byDay,
     }
@@ -195,37 +139,200 @@ export const fakeUsageBlueprints = (fake: UsageFake, { days = 30 }: AdminUsageQu
     .toSorted((a, b) => b.instantiations.value - a.instantiations.value)
 }
 
-const CONNECTIONS: { vendorId: string; weight: number; sources: [number, number, number, number]; types: string[]; actions: string[] }[] = [
-  { vendorId: 'github', weight: 1, sources: [0.58, 0.12, 0.18, 0.12], types: ['repository', 'pull_request', 'issue'], actions: ['Comment', 'Create issue', 'Merge'] },
-  { vendorId: 'google', weight: 0.8, sources: [0.41, 0.04, 0.15, 0.4], types: ['sheets', 'docs', 'slides'], actions: ['Edit cells', 'Append rows'] },
-  { vendorId: 'slack', weight: 0.55, sources: [0.22, 0.08, 0.6, 0.1], types: ['channel'], actions: ['Post message'] },
-  { vendorId: 'jira', weight: 0.3, sources: [0.7, 0.1, 0.1, 0.1], types: ['project'], actions: ['Transition', 'Comment'] },
-  { vendorId: 'notion', weight: 0.12, sources: [0.5, 0, 0, 0.5], types: ['page'], actions: [] },
-  { vendorId: 'websearch', weight: 0.08, sources: [0.9, 0.1, 0, 0], types: [], actions: [] },
+const CONNECTIONS: { vendorId: string; weight: number; sources: [number, number, number, number]; types: string[]; actions: string[]; write: number }[] = [
+  { vendorId: 'github', weight: 1, sources: [0.58, 0.12, 0.18, 0.12], types: ['repository', 'pull_request', 'issue'], actions: ['Comment', 'Create issue', 'Merge'], write: 0.12 },
+  { vendorId: 'google', weight: 0.8, sources: [0.41, 0.04, 0.15, 0.4], types: ['sheets', 'docs', 'slides'], actions: ['Edit cells', 'Append rows'], write: 0.18 },
+  { vendorId: 'slack', weight: 0.55, sources: [0.22, 0.08, 0.6, 0.1], types: ['channel'], actions: ['Post message'], write: 0.3 },
+  { vendorId: 'jira', weight: 0.3, sources: [0.7, 0.1, 0.1, 0.1], types: ['project'], actions: ['Transition', 'Comment'], write: 0.2 },
+  { vendorId: 'notion', weight: 0.12, sources: [0.5, 0, 0, 0.5], types: ['page'], actions: [], write: 0 },
+  { vendorId: 'websearch', weight: 0.08, sources: [0.9, 0.1, 0, 0], types: [], actions: [], write: 0 },
 ]
 
 /** The fake deployment's connection calls, most called first, as `AdminApi.getUsageConnections()` gives them. */
 export const fakeUsageConnections = (fake: UsageFake, { days = 30 }: AdminUsageQuery = {}): AdminUsageConnection[] => {
   if (fake === 'quiet' || fake === 'none') return []
   const recordedBack = recordedBackFor(fake)
-  const calls = sum(windowDays(days, 0, recordedBack, fake), 'connectionCalls')
-  const callsBefore = sum(windowDays(days, days, recordedBack, fake), 'connectionCalls')
-  const weights = CONNECTIONS.reduce((total, { weight }) => total + weight, 0)
   const byDay = windowDays(days, 0, recordedBack, fake)
-  return CONNECTIONS.map(({ vendorId, weight, sources, types, actions }, index) => {
+  const calls = total(byDay, ({ connectionCalls }) => connectionCalls)
+  const callsBefore = total(windowDays(days, days, recordedBack, fake), ({ connectionCalls }) => connectionCalls)
+  const weights = total(CONNECTIONS, ({ weight }) => weight)
+  return CONNECTIONS.map(({ vendorId, weight, sources, types, actions, write }, index) => {
     const random = seeded(index * 389 + 11)
     const share = weight / weights
     const value = Math.round(calls * share)
+    const taken = Math.round(value * write)
     return {
       vendorId,
       name: vendorId === 'websearch' ? 'Web Search' : undefined,
       calls: { value, previous: Math.round(callsBefore * share * (0.7 + random() * 0.5)) },
+      actions: taken,
+      reads: value - taken,
       bySource: ADMIN_USAGE_CONNECTION_SOURCES.map((source, at) => ({ source, calls: Math.round(value * sources[at]!) })),
-      people: Math.max(1, Math.round(38 * Math.sqrt(share))),
-      workspaces: Math.max(1, Math.round(60 * share + 2)),
-      topResourceTypes: types.map((name, at) => ({ name, calls: Math.round(value * 0.6 / (at + 1)) })),
-      topActions: actions.map((name, at) => ({ name, calls: Math.round(value * 0.08 / (at + 1)) })),
+      people: Math.max(1, Math.round(30 * Math.sqrt(share))),
+      workspaces: Math.max(1, Math.round(40 * share + 2)),
+      topResourceTypes: types.map((name, at) => ({ name, calls: Math.round((value * 0.6) / (at + 1)) })),
+      topActions: actions.map((name, at) => ({ name, calls: Math.round((taken * 0.6) / (at + 1)) })),
       byDay: byDay.map(({ connectionCalls }) => Math.round(connectionCalls * share)),
     }
   })
+}
+
+const GADGETS: { title: string; output?: string; owner: string; workspace: string; reach: number; services: string[]; hooks?: boolean }[] = [
+  { title: 'Team standup board', output: 'board', owner: 'Grace Hopper', workspace: 'Platform team', reach: 9, services: ['github', 'slack'], hooks: true },
+  { title: 'Customer feedback triage', owner: 'Margaret Hamilton', workspace: 'Support', reach: 6, services: ['google', 'jira'] },
+  { title: 'Release notes', output: 'document', owner: 'Ada Lovelace', workspace: 'Platform team', reach: 4, services: ['github'] },
+  { title: 'Hiring tracker', output: 'sheet', owner: 'Barbara Liskov', workspace: 'People ops', reach: 3, services: ['google'] },
+  { title: 'On-call digest', owner: 'Linus Torvalds', workspace: 'Infra', reach: 2, services: ['slack'], hooks: true },
+  { title: 'Expense tracker', output: 'sheet', owner: 'Ken Thompson', workspace: 'Personal', reach: 0, services: [] },
+  { title: 'Reading list', owner: 'Donald Knuth', workspace: 'Personal', reach: 0, services: ['notion'] },
+  { title: 'Weekly status report', output: 'document', owner: 'Hedy Lamarr', workspace: 'Marketing', reach: 1, services: ['google'] },
+  { title: 'Bug bash leaderboard', owner: 'Dennis Ritchie', workspace: 'Platform team', reach: 0, services: ['github'] },
+  { title: 'Trip planner', owner: 'Annie Easley', workspace: 'Personal', reach: 0, services: [] },
+]
+
+const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
+  if (fake === 'none') return []
+  const quiet = fake === 'quiet'
+  const scale = fake === 'recent' ? Math.min(days, 11) / 30 : days / 30
+  return GADGETS.map(({ title, output, owner, workspace, reach, services, hooks }, ref) => {
+    const random = seeded(ref * 53 + 5)
+    const usersBesidesOwner = quiet ? 0 : reach
+    const users = quiet ? 0 : usersBesidesOwner + (random() > 0.2 ? 1 : 0)
+    return {
+      ref,
+      title,
+      output,
+      workspaceTitle: workspace,
+      owner: { id: idOf(owner), name: owner },
+      created: dayOf(TODAY - Math.round(5 + random() * 120) * DAY_MS),
+      lastUsed: users === 0 ? undefined : dayOf(TODAY - Math.floor(random() * 6) * DAY_MS),
+      opens: Math.round(users * (2 + random() * 6) * scale),
+      users,
+      usersBesidesOwner,
+      runs: hooks && !quiet ? Math.round(days * (1 + random() * 3)) : 0,
+      workspaceSpend: quiet ? 0 : round2((5 + random() * 60) * scale),
+      services: quiet ? [] : services,
+    }
+  })
+}
+
+const direct = (desc: number, direction: 'asc' | 'desc' | undefined) => (direction === 'asc' ? -desc : desc)
+
+/** A page of the fake deployment's gadgets, ordered, searched and paged as the server does. */
+export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesidesOwner', direction = 'desc', query, offset = 0, limit = 50 }: AdminUsageGadgetQuery = {}): AdminUsageGadgetPage => {
+  const needle = query?.toLowerCase()
+  const date = (day?: string) => (day ? Date.parse(day) : 0)
+  const matching = gadgetsFor(fake, days)
+    .filter(({ title, workspaceTitle, owner }) => !needle || [title, workspaceTitle, owner?.name, owner?.id].some((text) => text?.toLowerCase().includes(needle)))
+    .toSorted((a, b) => direct(
+      sort === 'lastUsed' ? date(b.lastUsed) - date(a.lastUsed)
+        : sort === 'created' ? date(b.created) - date(a.created)
+          : sort === 'spend' ? b.workspaceSpend - a.workspaceSpend
+            : b[sort] - a[sort],
+      direction,
+    ) || a.ref - b.ref)
+  return { gadgets: matching.slice(offset, offset + limit), total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
+}
+
+/** A page of the fake deployment's people, ordered, searched and paged as the server does: the active first. */
+export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
+  const needle = query?.toLowerCase()
+  const way = direction ?? (sort === 'name' ? 'asc' : 'desc')
+  const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
+  const matching = peopleFor(fake, days)
+    .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
+    .toSorted((a, b) => Number(idle(a)) - Number(idle(b)) || direct(
+      sort === 'name' ? a.name.localeCompare(b.name) * -1 : sort === 'lastActive' ? (b.lastActive ?? 0) - (a.lastActive ?? 0) : b[sort] - a[sort],
+      way,
+    ) || a.id.localeCompare(b.id))
+  const people = matching.slice(offset, offset + limit)
+  return { people, total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
+}
+
+/** The fake deployment's overview, as `AdminApi.getUsageOverview()` gives it: its totals from the rows the other reads give. */
+export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuery = {}): AdminUsageOverview => {
+  const recordedBack = recordedBackFor(fake)
+  const byDay = windowDays(days, 0, recordedBack, fake)
+  const before = windowDays(days, days, recordedBack, fake)
+  const people = peopleFor(fake, days)
+  const active = people.filter(({ activeDays }) => activeDays > 0)
+  const builders = count(active, ({ gadgetsBuilt }) => gadgetsBuilt > 0)
+  const spend = round2(total(byDay, (day) => day.spend))
+  const spendBefore = round2(total(before, (day) => day.spend))
+  const toDate = round2(total(windowDays(12, 0, recordedBack, fake), (day) => day.spend))
+  const share = (part: number) => round2(spend * part)
+  const blueprints = fakeUsageBlueprints(fake, { days })
+  const gadgets = gadgetsFor(fake, days)
+  const connections = fakeUsageConnections(fake, { days })
+  const peopleSpend = total(people, (person) => person.spend)
+  const top3 = total(people.toSorted((a, b) => b.spend - a.spend).slice(0, 3), (person) => person.spend)
+  const tier = (min: number, max: number) => count(people, ({ activeDays }) => activeDays >= min && activeDays < max)
+  const weekly = days / 7
+  const engaged = tier(2 * weekly, Infinity)
+  const actions = total(connections, (each) => each.actions)
+  return {
+    days,
+    from: byDay[0]!.day,
+    to: byDay.at(-1)!.day,
+    trackingSince: fake === 'none' ? undefined : fake === 'recent' ? dayOf(TODAY - recordedBack * DAY_MS) : '2025-10-02',
+    updatedAt: Date.now() - 2 * 60_000,
+    dataThrough: fake === 'none' ? undefined : Date.now() - 3 * 60_000,
+    people: {
+      total: people.length,
+      active: { value: active.length, previous: Math.round(active.length * 0.8) },
+      builders: { value: builders, previous: Math.max(0, builders - 3) },
+      chattedOnly: { value: count(active, ({ gadgetsBuilt, turns }) => gadgetsBuilt === 0 && turns > 0), previous: 12 },
+      reachBuilders: { value: count(active, ({ peopleReached }) => peopleReached > 0), previous: 4 },
+      engaged: { value: engaged, previous: Math.round(engaged * 0.85) },
+      tiers: { daily: tier(4 * weekly, Infinity), weekly: tier(weekly, 4 * weekly), occasional: tier(1, weekly), inactive: tier(0, 1) },
+      droppedOff: fake === 'busy' ? 2 : 0,
+      created: { value: fake === 'busy' ? Math.round(days / 6) : fake === 'recent' ? 3 : 0, previous: fake === 'busy' ? Math.round(days / 7) : 0 },
+    },
+    workspaces: {
+      total: fake === 'none' ? 0 : 214,
+      active: { value: fake === 'busy' ? 96 : fake === 'recent' ? 31 : 0, previous: fake === 'busy' ? 88 : 0 },
+      created: { value: fake === 'busy' ? 40 : fake === 'recent' ? 12 : 0, previous: fake === 'busy' ? 35 : 0 },
+    },
+    gadgets: {
+      total: gadgets.length,
+      created: { value: fake === 'busy' ? 4 : fake === 'recent' ? 2 : 0, previous: fake === 'busy' ? 3 : 0 },
+      used: { value: count(gadgets, ({ users }) => users > 0), previous: 6 },
+      usedByOthers: { value: count(gadgets, ({ usersBesidesOwner }) => usersBesidesOwner > 0), previous: 4 },
+      users: { value: Math.round(active.length * 0.7), previous: Math.round(active.length * 0.6) },
+    },
+    spend: {
+      total: { value: spend, previous: spendBefore },
+      confirmed: share(0.86),
+      month: { month: '2026-12', toDate, projected: round2((toDate / 12) * 31) },
+      byModel: spend === 0
+        ? []
+        : [
+            { model: MODELS[0]!, cost: share(0.55), calls: Math.round(spend * 9), inputTokens: Math.round(spend * 210_000), outputTokens: Math.round(spend * 9_800) },
+            { model: MODELS[1]!, cost: share(0.25), calls: Math.round(spend * 1.2), inputTokens: Math.round(spend * 28_000), outputTokens: Math.round(spend * 1_900) },
+            { model: MODELS[2]!, cost: share(0.14), calls: Math.round(spend * 3.1), inputTokens: Math.round(spend * 61_000), outputTokens: Math.round(spend * 4_400) },
+            { model: MODELS[3]!, cost: share(0.06), calls: Math.round(spend * 22), inputTokens: Math.round(spend * 300_000), outputTokens: Math.round(spend * 6_000) },
+          ],
+      byPurpose: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: share(PURPOSE_SHARES[index]!) })),
+      perActivePerson: active.length > 0 ? round2(spend / active.length) : 0,
+      topPeopleShare: { people: Math.min(3, count(people, (person) => person.spend > 0)), share: peopleSpend > 0 ? top3 / peopleSpend : 0 },
+      topWorkspaces: spend === 0
+        ? []
+        : [
+            { title: 'Platform team', owner: { id: 'grace.hopper', name: 'Grace Hopper' }, cost: share(0.31), gadgets: 3 },
+            { title: 'Support', owner: { id: 'margaret.hamilton', name: 'Margaret Hamilton' }, cost: share(0.18), gadgets: 1 },
+            { title: 'Infra', owner: { id: 'linus.torvalds', name: 'Linus Torvalds' }, cost: share(0.11), gadgets: 1 },
+            { title: 'Marketing', owner: { id: 'hedy.lamarr', name: 'Hedy Lamarr' }, cost: share(0.07), gadgets: 1 },
+            { title: 'Personal', owner: { id: 'ken.thompson', name: 'Ken Thompson' }, cost: share(0.04), gadgets: 1 },
+          ],
+    },
+    blueprints: {
+      instantiations: { value: total(blueprints, ({ instantiations }) => instantiations.value), previous: total(blueprints, ({ instantiations }) => instantiations.previous) },
+      saved: round2(total(blueprints, ({ saved }) => saved ?? 0)),
+    },
+    connections: {
+      calls: { value: total(connections, ({ calls }) => calls.value), previous: total(connections, ({ calls }) => calls.previous) },
+      actionsTaken: { value: actions, previous: Math.round(actions * 0.7) },
+    },
+    byDay,
+  }
 }
