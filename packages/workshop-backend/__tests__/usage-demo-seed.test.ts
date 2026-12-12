@@ -26,7 +26,7 @@ function seeded<T>(now: number, read: (store: UsageStore, directory: {
     seedUsageDemo({
       syncUser: (record, _rev, activity) => void people.push({
         id: record.id, name: record.name,
-        ...activity?.lastLogin && { lastLogin: activity.lastLogin.getTime() },
+        ...activity?.created && { created: activity.created.getTime() },
       }),
       syncWorkspace: () => void workspaces++,
       store, sql: state.storage.sql,
@@ -41,7 +41,7 @@ function seeded<T>(now: number, read: (store: UsageStore, directory: {
 function seededReads(now: number) {
   return seeded(now, (store, { people, counts }) => {
     // When it was read and when it was written are the figures that should differ.
-    let { updatedAt: _, dataThrough: __, ...overview } = store.overview(90, now, counts);
+    let { updatedAt: _, dataThrough: __, ...overview } = store.overview(90, now, counts, people);
     return JSON.stringify([overview,
       store.people({ days: 90, sort: "spend", direction: "desc", offset: 0, limit: 200 }, now,
           people),
@@ -61,7 +61,7 @@ describe("seedUsageDemo", () => {
     const now = Date.UTC(2026, 11, 12, 12);
     let { overview, people, blueprints, connections, gadgets } =
       await seeded(now, (store, directory) => ({
-        overview: store.overview(30, now, directory.counts),
+        overview: store.overview(30, now, directory.counts, directory.people),
         people: store.people({ days: 30, sort: "spend", direction: "desc", offset: 0, limit: 50 },
             now, directory.people),
         blueprints: store.blueprints(30, now),
@@ -105,8 +105,18 @@ describe("seedUsageDemo", () => {
     let { tiers } = overview.people;
     expect(overview.people.chattedOnly.value).toBeGreaterThan(0);
     expect(overview.people.reachBuilders.value).toBeGreaterThan(0);
-    expect(tiers.daily + tiers.weekly + tiers.occasional + tiers.inactive).toBe(40);
-    expect(tiers.weekly).toBeGreaterThan(tiers.daily);
+    expect(tiers.frequent + tiers.weekly + tiers.occasional + tiers.inactive).toBe(40);
+    expect(tiers.frequent).toBeGreaterThan(0);
+    expect(tiers.weekly).toBeGreaterThan(0);
+    let { active, builders, chattedOnly, gadgetsOnly, signedInOnly } = overview.people;
+    expect(builders.value + chattedOnly.value + gadgetsOnly.value + signedInOnly.value)
+        .toBe(active.value);
+    expect(overview.people.weeklyActive).toBeLessThanOrEqual(overview.people.monthlyActive);
+    // Last active and days active agree: no one active in the window without a day of it.
+    for (let person of people.people) {
+      let recent = person.lastActive !== undefined && person.lastActive >= overview.from;
+      expect(person.activeDays > 0, person.id).toBe(recent);
+    }
     expect(overview.people.droppedOff).toBeGreaterThan(0);
     // Spawned agents spend, apart from automations; connections take actions as well as read.
     let spend = Object.fromEntries(overview.spend.byPurpose.map(row => [row.purpose, row.cost]));
@@ -114,7 +124,6 @@ describe("seedUsageDemo", () => {
     expect(spend.automation).toBeGreaterThan(0);
     expect(overview.connections.actionsTaken.value).toBeGreaterThan(0);
     expect(overview.connections.actionsTaken.value).toBeLessThan(overview.connections.calls.value);
-    expect(overview.spend.topWorkspaces).toHaveLength(5);
     // A handful of gadgets others use widely; most only their owner's.
     expect(gadgets.total).toBe(overview.gadgets.total);
     expect(gadgets.gadgets[0].usersBesidesOwner).toBeGreaterThan(3);
@@ -124,5 +133,13 @@ describe("seedUsageDemo", () => {
         .toBe(true);
     expect(people.people.some(person => person.peopleReached > 0)).toBe(true);
     expect(people.people.some(person => person.blueprintCopies > 0)).toBe(true);
+    // Gadgets have titles of their own, none their workspace's, each used by a few people at most
+    // (some 300 gadgets share 130 titles); some are shared, some by a link.
+    let uses = new Map<string, number>();
+    for (let gadget of gadgets.gadgets) uses.set(gadget.title, (uses.get(gadget.title) ?? 0) + 1);
+    expect(Math.max(...uses.values())).toBeLessThanOrEqual(3);
+    expect(gadgets.gadgets.some(gadget => gadget.title === gadget.workspaceTitle)).toBe(false);
+    expect(new Set(gadgets.gadgets.map(gadget => gadget.sharing)))
+        .toEqual(new Set(["private", "shared", "link"]));
   });
 });

@@ -76,10 +76,38 @@ const WORKSPACE_TITLES = [
   "Meeting Notes", "Lunch Roulette", "Laptop Inventory", "Campaign Tracker",
 ];
 
-// What people call the gadgets they make, by workspace and order made.
+// What people call the gadgets they make, each its own thing, handed out in turn (see
+// gadgetTitles()).
 const GADGET_TITLES = [
-  "Dashboard", "Tracker", "Inbox", "Board", "Report", "Planner", "Checklist", "Digest", "Form",
-  "Calendar", "Notifier", "Summary",
+  "Receipt Scanner", "Mileage Log", "Who's Out Today", "Standup Roulette", "PR Review Nudger",
+  "Deploy Freeze Calendar", "Quote Calculator", "Renewal Reminders", "Interview Debrief Form",
+  "Candidate Pipeline", "Pager Rotation", "Postmortem Writer", "Snack Requests",
+  "Desk Booking", "Visitor Sign-in", "Okta Access Requests", "Shipping Label Printer",
+  "Churn Watchlist", "NPS Comments", "Weekly Wins", "Board Deck Numbers", "Invoice Chaser",
+  "Contract Redliner", "SOC 2 Evidence", "Phishing Reports", "Laptop Returns",
+  "Release Notes Draft", "Changelog Feed", "Roadmap Voting", "Bug Triage Queue",
+  "Flaky Test Finder", "Cloud Bill Breakdown", "Domain Expiry Watch", "Status Page Updater",
+  "Customer Call Prep", "Account Health", "Lead Router", "Webinar Signups", "Event Budget",
+  "Swag Orders", "Brand Asset Finder", "Blog Ideas", "SEO Keyword Notes", "Social Post Queue",
+  "Press Mentions", "Translation Requests", "Glossary", "Team Birthdays", "Kudos Wall",
+  "1:1 Agenda", "Goal Check-ins", "Training Tracker", "Policy Lookup", "Benefits FAQ",
+  "Offer Letter Builder", "Referral Bonuses", "Commission Calculator", "Price Book",
+  "Discount Approvals", "RFP Answers", "Security Questionnaire", "Partner Leads",
+  "Support Macros", "Refund Approvals", "Escalation Log", "Ticket Heatmap", "SLA Timer",
+  "Warranty Claims", "Inventory Counts", "Purchase Orders", "Supplier Scorecard",
+  "Fleet Maintenance", "Room Thermostat Log", "Parking Passes", "Mail Room Pickup",
+  "Coffee Order", "Book Club Picks", "Running Club Miles", "Volunteer Days", "Carbon Footprint",
+  "Grant Deadlines", "Board Minutes", "Cap Table View", "Runway Model", "Burn Chart",
+  "Headcount Plan", "Org Chart", "Seating Map", "IT Asset Register", "License Seats",
+  "Password Rotation", "Onboarding Buddy Match", "Exit Interviews", "Survey Results",
+  "Feature Request Inbox", "Beta Tester List", "App Store Reviews", "Crash Digest",
+  "Uptime Report", "Latency Alerts", "Query Cost Watch", "Data Request Form", "KPI Glossary",
+  "Experiment Results", "Pricing Page Tests", "Sprint Retro", "Story Points", "Demo Day Signups",
+  "Hackathon Teams", "Office Hours", "Mentor Matching", "Reading List", "Meeting Cost Meter",
+  "Focus Time Blocker", "Timezone Planner", "Travel Per Diem", "Visa Tracker",
+  "Conference Talks", "Speaker Bios", "Patent Ideas", "Legal Holds", "NDA Tracker",
+  "Trademark Watch", "Customer Logos", "Case Study Drafts", "Win/Loss Notes",
+  "Competitor Pricing", "Territory Map", "Quota Attainment", "Forecast Call Notes",
 ];
 
 // The output format a bundled blueprint's gadgets are built as (BlueprintOutput.id).
@@ -134,9 +162,18 @@ const VENDORS: [string, number, [string, number][], [string, number][]][] = [
   ["x", 1, [["account", 1]], [["Post", 1]]],
 ];
 
-// The `n`th gadget made in a workspace titled `workspace`.
-function gadgetTitle(workspace: string, n: number): string {
-  return n === 0 ? workspace : `${workspace} ${GADGET_TITLES[(n - 1) % GADGET_TITLES.length]}`;
+// Hands out GADGET_TITLES in a fixed scattered order, skipping one the workspace already has or
+// that is its own title, so that no title is reused until all have been.
+function gadgetTitles(): (workspace: { title: string; gadgets: { title: string }[] }) => string {
+  let n = 0;
+  return workspace => {
+    for (;;) {
+      let title = GADGET_TITLES[(n++ * 37) % GADGET_TITLES.length];
+      if (title !== workspace.title && !workspace.gadgets.some(gadget => gadget.title === title)) {
+        return title;
+      }
+    }
+  };
 }
 
 // A deterministic generator, so the seed is the same each time.
@@ -170,6 +207,7 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   };
   let today = Math.floor(now / DAY_MS) * DAY_MS;
   let first = today - (HISTORY_DAYS - 1) * DAY_MS;
+  let gadgetTitle = gadgetTitles();
 
   // Rows by workspace, rolled up by key as the store rolls them up.
   let rows = new Map<string, Map<string, UsageRow>>();
@@ -213,12 +251,14 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
         (_, n): DemoWorkspace => {
           let title = WORKSPACE_TITLES[(i * 7 + n * 3) % WORKSPACE_TITLES.length];
           let created = Math.max(joined, first - 30 * DAY_MS) + n * between(1, 12) * DAY_MS;
-          return {
-            id: `demo-${i}-${n}`.padEnd(64, "0"), title, created, lastActive: 0,
-            // Gadgets it held before the seed's history, the first of them for a builder.
-            gadgets: Array.from({ length: persona === "user" ? 0 : between(0, 2) },
-                (_, g) => ({ title: gadgetTitle(title, g), created })),
+          let workspace: DemoWorkspace = {
+            id: `demo-${i}-${n}`.padEnd(64, "0"), title, created, lastActive: 0, gadgets: [],
           };
+          // Gadgets it held before the seed's history, the first of them for a builder.
+          for (let g = persona === "user" ? 0 : between(0, 2); g > 0; g--) {
+            workspace.gadgets.push({ title: gadgetTitle(workspace), created });
+          }
+          return workspace;
         });
     // A few stopped coming a month or so in.
     let left = i % 10 === 9 ? first + between(25, 50) * DAY_MS : Infinity;
@@ -230,15 +270,14 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       .map(person => {
         let workspace = person.workspaces[0];
         if (workspace.gadgets.length === 0) {
-          workspace.gadgets.push(
-              { title: gadgetTitle(workspace.title, 0), created: workspace.created });
+          workspace.gadgets.push({ title: gadgetTitle(workspace), created: workspace.created });
         }
         return { owner: person.id, workspace };
       });
   // Makes a gadget in `workspace` on `day`, made permanent by `userId`.
   let makeGadget = (workspace: DemoWorkspace, day: number, userId: string, output?: string) => {
-    workspace.gadgets.push({ title: gadgetTitle(workspace.title, workspace.gadgets.length),
-      created: day, ...output && { output } });
+    workspace.gadgets.push(
+        { title: gadgetTitle(workspace), created: day, ...output && { output } });
     target.store.record({ workspaceId: workspace.id,
       gadgetsCreated: [{ day: usageDay(day), userId, count: 1 }] });
   };
@@ -412,17 +451,27 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   for (let [workspaceId, byKey] of rows) {
     target.store.record({ workspaceId, usage: [...byKey.values()] });
   }
-  for (let person of people) {
-    for (let workspace of person.workspaces) {
+  // Who can reach each gadget: the shared tools by a link or their collaborators, a few others
+  // shared with a teammate or two, the rest private.
+  let tools = new Set(shared.map(tool => tool.workspace));
+  people.forEach((person, i) => {
+    for (let [w, workspace] of person.workspaces.entries()) {
       target.store.record({ workspaceId: workspace.id, about: {
         title: workspace.title, owner: person.id,
-        gadgets: workspace.gadgets.map((gadget, n) => ({
-          gadgetId: String(n + 1), title: gadget.title, created: usageDay(gadget.created),
-          ...gadget.output && { output: gadget.output },
-        })),
+        gadgets: workspace.gadgets.map((gadget, n) => {
+          let tool = n === 0 && tools.has(workspace);
+          let collaborators = tool ? 2 + (i * 3) % 7 : (i + w + n) % 5 === 0 ? 1 + (i + n) % 2 : 0;
+          return {
+            gadgetId: String(n + 1), title: gadget.title, created: usageDay(gadget.created),
+            ...gadget.output && { output: gadget.output },
+            sharing: tool && i % 3 !== 1 ? "link" as const
+              : collaborators > 0 ? "shared" as const : "private" as const,
+            collaborators,
+          };
+        }),
       } });
     }
-  }
+  });
   for (let person of people) {
     target.syncUser({ id: person.id, name: person.name }, 0, {
       created: new Date(person.joined),
