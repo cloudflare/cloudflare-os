@@ -2845,6 +2845,9 @@ export type AdminUsageDay = {
   spendBySource: { purpose: AdminUsagePurpose; cost: number }[];
   /** Calls to connections that day (see AdminUsageConnection.calls). */
   connectionCalls: number;
+  /** Those calls by where they came from, every source listed, in
+   * ADMIN_USAGE_CONNECTION_SOURCES order. */
+  connectionCallsBySource: { source: AdminUsageConnectionSource; calls: number }[];
 };
 
 /** Model spend on one model over a usage window. */
@@ -2953,6 +2956,9 @@ export type AdminUsageOverview = {
     usedByOthers: AdminUsageCount;
     /** People who opened any gadget in the window. */
     users: AdminUsageCount;
+    /** Automation runs in the window: hook firings (schedules, events, callbacks) that woke a
+     * gadget, as AdminUsageGadget.runs counts them. */
+    runs: AdminUsageCount;
   };
   spend: {
     /** Model spend in the window, in US dollars. */
@@ -3003,7 +3009,7 @@ export type AdminUsagePeopleSort = typeof ADMIN_USAGE_PEOPLE_SORTS[number];
 export type AdminUsagePeopleQuery = AdminUsageQuery & {
   /** By this ("spend" by default), in `direction`. Whatever the sort and direction, people active
    * in the window (see AdminUsagePerson.activeDays) come before the rest, and ties are ordered by
-   * id. "lastActive" orders by AdminUsagePerson.lastActive. */
+   * id. "lastActive" orders by AdminUsagePerson.lastActive, those with none last either way. */
   sort?: AdminUsagePeopleSort;
   /** "desc" by default, except for "name", A to Z ("asc") by default. */
   direction?: AdminUsageSortDirection;
@@ -3149,10 +3155,7 @@ export type AdminUsageNamedCount = {
 /**
  * One vendor's connection calls over a window, from AdminApi.getUsageConnections(). A call is a
  * read (an observation) or an action that the workspace mediated for one of the vendor's
- * connections. Counts only. Where the deployment records usage to Workers Analytics Engine,
- * `bySource`, `topResourceTypes` and `topActions` are estimated from there: they cover at most its
- * last 90 days (a longer window counts those) and may be off where it sampled. Every other figure,
- * distinct counts and every sort key among them, is exact however usage is recorded.
+ * connections. Counts only.
  */
 export type AdminUsageConnection = {
   /** The vendor (gatekeeper) id. */
@@ -3223,7 +3226,8 @@ export type AdminUsageVendor = {
 export type AdminUsageGadgetQuery = AdminUsageQuery & {
   /** Only those this says (see ADMIN_USAGE_GADGET_FILTERS); all by default. */
   filter?: AdminUsageGadgetFilter;
-  /** By this ("usersBesidesOwner" by default), in `direction`; ties by `ref`. */
+  /** By this ("usersBesidesOwner" by default), in `direction`; ties by `ref`. By "lastUsed" or
+   * "created", a gadget with no such day comes last either way. */
   sort?: AdminUsageGadgetSort;
   /** "desc" by default. */
   direction?: AdminUsageSortDirection;
