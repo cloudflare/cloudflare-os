@@ -4,7 +4,7 @@ import { EditableTitle, LinkButton } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { WaitingBadge } from './WaitingBadge'
 
 export type FileListItemProps = {
@@ -24,7 +24,7 @@ export type FileListItemProps = {
   more?: LibraryMoreActions
   /** How many things it, a gadget, asks of the user, which its own pane asks when it is opened. */
   waiting?: number
-  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there from its more menu. */
   sidebar?: SidebarPinning
   /** What dragging it to the sidebar pins (`appPinSource`): nothing, without it. */
   pin?: Omit<PinSource, 'from'>
@@ -46,7 +46,6 @@ export const FileListItem = ({ title, icon, time, href, onSelect, more, waiting 
     <>
       <span data-pin-icon className="flex shrink-0 text-kumo-default [&>svg]:size-5">{icon}</span>
       {name}
-      {sidebar?.pinned && <SidebarPinMark />}
       {waiting > 0 && <WaitingBadge count={waiting} />}
       {time && <span className={cn('shrink-0 text-kumo-subtle', waiting > 0 && 'max-md:hidden')}>{time}</span>}
     </>

@@ -26,13 +26,6 @@ const lineOf = (
   const sizes = setHeld && windowSizes(modelOptionsOf(modelId).contextWindow, sizing.held)
   const measured = usage?.context
   return {
-    model: state.status === 'ready'
-      ? {
-          value: modelId,
-          options: state.models.map(({ id, name }) => ({ id, label: name })),
-          onChange: (id) => void attempt('change the model', () => settings.setPreferred(id)),
-        }
-      : undefined,
     context: {
       // The server's figure, against the budget of the model the step ran on, which need not be the one answering next.
       measured: measured && { ...measured, model: (state.status === 'ready' && state.models.find(({ id }) => id === measured.model)?.name) || measured.model },
@@ -66,9 +59,9 @@ export type ChatStatusLineProps = {
 }
 
 /**
- * Under a chat's composer, in developer mode: the model that answers, changed here for every chat
- * as it is in the settings, and what the chat has used and cost (`ComposerStatusLine`). The user's
- * models are read only while it is shown.
+ * Under a chat's composer, in developer mode: what the chat has used and cost
+ * (`ComposerStatusLine`), with the context size of the model that answers changed here where it is
+ * the user's own. The user's models are read only while it is shown.
  */
 export const ChatStatusLine = ({ usage, modelId }: ChatStatusLineProps) => {
   const devMode = useDevMode()
