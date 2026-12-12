@@ -453,6 +453,11 @@ describe('toChatFeed', () => {
         .toMatchObject([{ kept: true, goesAhead: false }])
     })
 
+    it('goes on asking about a creation kept with the rest, which still waits to be saved', () => {
+      const [made] = only(feed(action({ title: 'Create Document', creation: true, accepted: true })), 'action')
+      expect(made).toMatchObject({ kept: false, waitsForKeep: false, needsApproval: true, creation: { gatekeeperId: expect.any(Number) } })
+    })
+
     it('says why one could not be applied, while it still waits', () => {
       const [failed, fine] = only(feed(action({ title: 'Relabel', applyError: 'The board is read-only' }), action({ title: 'Label' })), 'action')
       expect(failed.failure).toEqual({ message: 'Couldn’t apply this: The board is read-only.', retryable: true })

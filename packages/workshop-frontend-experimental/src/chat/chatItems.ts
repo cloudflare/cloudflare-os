@@ -144,7 +144,8 @@ export type ActionItem = Row & {
   /**
    * Kept already, while what it changes was still to be created (`ActionLogEntry.accepted`): it
    * has left the chat's changes and applies once that is created, so it still waits, but no keep
-   * asks about it, and none denies it.
+   * asks about it, and none denies it. Never the creation itself, which is accepted with them
+   * and still asks where it is to be saved.
    */
   kept: boolean
   /**
@@ -495,7 +496,9 @@ const actionItem = (id: number, log: ActionLog, automatic = false, awaited = fal
   const { description, gatekeeperId } = log
   const state = log.state === 'rejected' ? 'denied' : log.state
   const { actionKind } = description
-  const kept = state === 'pending' && log.accepted !== undefined
+  // Not the creation itself, which keeping accepts with the rest while it still waits to be
+  // saved: its card goes on asking where, or nothing would.
+  const kept = state === 'pending' && log.accepted !== undefined && !log.creation
   return {
     kind: 'action',
     id,

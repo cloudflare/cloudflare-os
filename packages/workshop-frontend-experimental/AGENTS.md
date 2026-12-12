@@ -385,7 +385,8 @@ among them once it no longer does, left unanswered while the user wrote on inste
 refuses it too rather than keeping apply it unasked.
 In a narrow card a row says where it goes under what it does. An action kept while what it changes was still
 to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
-still says Waiting, and no later question lists it or denies it. One that could not be applied
+still says Waiting, and no later question lists it or denies it; the creation itself, accepted
+with them, goes on asking on its card, where it is saved or denied. One that could not be applied
 says why on its card while it waits (`ActionItem.failure`), and that it may have gone through
 anyway where nobody can tell, and is answered there on its own (Deny, and Approve to try again
 unless that cannot work), so its row in the Keep card has no Deny, nor has a row it is counted
