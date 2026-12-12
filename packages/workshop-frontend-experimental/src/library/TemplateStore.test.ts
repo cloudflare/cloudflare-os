@@ -167,7 +167,11 @@ describe('TemplateStore keeping the user’s own', () => {
     await Promise.resolve()
     expect(reads()).toBe(before)
     store.setStars(['a', 'theirs'])
+    // Taken off again before the read is back: the stars stay as last chosen, not as it read them.
+    store.setStars(['a'])
     await vi.waitFor(() => expect(reads()).toBe(before + 1))
+    await Promise.resolve()
+    expect(ready(store).stars).toEqual(['a'])
   })
 
   it('subscribes again over a new connection, letting go of the old, and ignores what the old is told', async () => {

@@ -131,8 +131,11 @@ export class TemplateStore {
     void this.reload()
   }
 
-  /** Reads the featured, the saved and the services again; the user's own are live. */
-  reload = async () => {
+  /**
+   * Reads the featured, the saved and the services again; the user's own are live. The stars are
+   * as read too, unless they are to stay as shown (`readStars` false), which may be ahead of it.
+   */
+  reload = async (readStars = true) => {
     const api = this.#api
     if (!api) return
     const run = ++this.#run
@@ -145,7 +148,7 @@ export class TemplateStore {
       ])
       if (run !== this.#run) return
       this.#read = { featured, library, vendors }
-      this.#derive(true)
+      this.#derive(readStars)
     } catch (error) {
       // What was read stays up when reading it again fails.
       if (run === this.#run && this.#state.status !== 'ready') this.#publish({ status: 'failed', message: messageOf(error) })
@@ -174,10 +177,11 @@ export class TemplateStore {
     const changed = [...new Set([...before, ...after])].filter((id) => before.has(id) !== after.has(id))
     this.#publish({ ...current, stars })
     const api = this.#api
-    // Someone else's, starred from its link, is saved by that: the saved are read again to have it.
+    // Someone else's, starred from its link, is saved by that: the saved are read again to have
+    // it, with the stars left as shown, as one may be taken off again before the read is back.
     const saves = changed.some((id) => after.has(id) && !current.templates.some((template) => template.id === id))
     Promise.all(changed.map((id) => api.setBlueprintPinned(id, after.has(id)))).then(() => {
-      if (saves) void this.reload()
+      if (saves) void this.reload(false)
     }, () => {
       // Put back, rather than shown as kept.
       const now = this.#state
