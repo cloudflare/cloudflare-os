@@ -33,6 +33,7 @@ import { AdminModelsPreview } from '@/gallery/AdminModelsPreview'
 import { AdminReportsPreview } from '@/gallery/AdminReportsPreview'
 import { AdminSettingsPreview } from '@/gallery/AdminSettingsPreview'
 import { AdminUpdatesPreview } from '@/gallery/AdminUpdatesPreview'
+import { AdminUsagePreview } from '@/gallery/AdminUsagePreview'
 import { AssistantPresencePreview } from '@/gallery/AssistantPresencePreview'
 import { AgentsPreview } from '@/gallery/AgentsPreview'
 import { HistoryPreview, WorkspaceChatsPreview } from '@/gallery/WorkspaceChatsPreview'
@@ -797,6 +798,7 @@ const PAGES: GalleryPage[] = [
 
   { id: 'settings', group: 'Settings', name: 'Settings', Page: SettingsPreview },
   { id: 'admin', group: 'Settings', name: 'Admin', Page: AdminSettingsPreview },
+  { id: 'admin-usage', group: 'Settings', name: 'Admin usage', Page: AdminUsagePreview },
   { id: 'admin-formats', group: 'Settings', name: 'Admin formats', Page: AdminFormatsPreview },
   { id: 'admin-models', group: 'Settings', name: 'Admin models', Page: AdminModelsPreview },
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },
