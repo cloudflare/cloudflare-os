@@ -222,6 +222,14 @@ class TestApprovalQueue extends RpcTarget {
       this.#releasePausedSubmission = undefined;
     }
     if (this.#rejection) throw new Error(this.#rejection);
+    if (this.#failing.delete(actionId)) throw new Error("The test's submitAction() call failed.");
+  }
+
+  /** Actions whose `submitAction()` call fails, once each, as though the Workshop never got it. */
+  #failing = new Set<number>();
+
+  failSubmissionOf(actionId: number): void {
+    this.#failing.add(actionId);
   }
 
   read() {
@@ -296,8 +304,54 @@ class TestApprovalQueue extends RpcTarget {
     return { branch: null };
   }
 
-  async holdsAction(): Promise<boolean> {
-    return false;
+  /** Actions this queue answers `holdsAction()` for, as though the Workshop had recorded them. */
+  #holding = new Set<number>();
+
+  holdActions(ids: number[]): void {
+    for (const id of ids) this.#holding.add(id);
+  }
+
+  /** A `holdsAction()` call to hold until the test fails it. */
+  #pausedHolds?: {
+    reached: Promise<void>; markReached: () => void;
+    decided: Promise<boolean>; decide: (fail: boolean) => void; taken?: true;
+  };
+
+  /** Hold the next `holdsAction()` call until `failPausedHoldsAction()`, which makes it throw. */
+  pauseHoldsAction(): void {
+    const reached = Promise.withResolvers<void>();
+    const decided = Promise.withResolvers<boolean>();
+    this.#pausedHolds = {
+      reached: reached.promise, markReached: reached.resolve, decided: decided.promise, decide: decided.resolve,
+    };
+  }
+
+  waitForPausedHoldsAction(): Promise<void> {
+    if (!this.#pausedHolds) throw new Error("No test holdsAction() call is configured to pause.");
+    return this.#pausedHolds.reached;
+  }
+
+  failPausedHoldsAction(): void {
+    if (!this.#pausedHolds) throw new Error("No test holdsAction() call is paused.");
+    this.#pausedHolds.decide(true);
+  }
+
+  /** Let the paused `holdsAction()` call answer as it would have. */
+  answerPausedHoldsAction(): void {
+    if (!this.#pausedHolds) throw new Error("No test holdsAction() call is paused.");
+    this.#pausedHolds.decide(false);
+  }
+
+  async holdsAction(action: number): Promise<boolean> {
+    const paused = this.#pausedHolds;
+    if (paused && !paused.taken) {
+      paused.taken = true;
+      paused.markReached();
+      const fail = await paused.decided;
+      this.#pausedHolds = undefined;
+      if (fail) throw new Error("The test's holdsAction() call failed.");
+    }
+    return this.#holding.has(action);
   }
 
   // No test here fetches through the session's caller's policy.
@@ -643,6 +697,42 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     queue.releasePausedActionSubmission();
+  }
+
+  holdActions(queueId: string, ids: number[]): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.holdActions(ids);
+  }
+
+  failSubmissionOf(queueId: string, actionId: number): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.failSubmissionOf(actionId);
+  }
+
+  pauseHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.pauseHoldsAction();
+  }
+
+  waitForPausedHoldsAction(queueId: string): Promise<void> {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    return queue.waitForPausedHoldsAction();
+  }
+
+  failPausedHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.failPausedHoldsAction();
+  }
+
+  answerPausedHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.answerPausedHoldsAction();
   }
 
   async applyStorage(
