@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button, DropdownMenu } from '@gadgets/ui'
 import { AgentCrew, type CrewAgent } from '@/blocks/AgentCrew'
 import { AgentCrewRow } from '@/blocks/AgentCrewRow'
+import { AgentInvite } from '@/blocks/AgentInvite'
 import { WRITING } from '@/chat/statusWords'
 import { useReport } from './previewState'
 import { Section } from './Section'
@@ -85,6 +86,9 @@ export const AgentCrewPreview = () => {
           <Button variant="secondary" onClick={() => setStarted(performance.now())} disabled={started !== undefined}>Play</Button>
           <span className="ms-auto flex h-10 items-center">{crew(playedAt(started === undefined ? 0 : t))}</span>
         </div>
+      </Section>
+      <Section title="AgentInvite (an app that starts no agents: an outlined cloud where they would be, whose menu says what one is and asks for one in a new chat about the gadget)">
+        <div className="flex h-10 w-full items-center justify-end"><AgentInvite onAsk={() => say('asked for an agent')} /></div>
       </Section>
       {STATES.map(({ title, agents }) => (
         <Section key={title} title={`AgentCrew: ${title.charAt(0).toLowerCase()}${title.slice(1)}`}>

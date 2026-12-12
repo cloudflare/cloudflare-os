@@ -1711,7 +1711,11 @@ snapshot): the agents bound to it (`crewOf` in `automations/gadgetCrew.ts`, plai
 over `useWorkspaceAgents`), drawn by `AgentCrew`. A cloud for each with something to say, three at
 most and a count of the rest: billowing while a run works, a dot in the colour of what wants the
 user while one waits on them or failed, a smile for a moment once one is done; with none, one
-cloud at rest, and nothing at all for a gadget that starts no agent. As a run starts the header
+cloud at rest. An app that starts no agent has an outlined cloud with a plus in its place
+(`AgentInvite`, `OutlinedCloud`), once the workspace's agents are read, whose menu says what an
+agent is in a line and asks for one: a new chat about the gadget, beside it, with "Give “<title>”
+an agent that " begun in its composer, as making anything is a chat. A document, which starts
+none, has nothing there. As a run starts the header
 names its agent and what it is doing for a moment, and says "Needs you" for as long as one
 waits. The clouds are the button of a menu (`DropdownMenu`, by a click, as the header's others
 are), which lists those with something to say, what wants the user first, then those at rest, a
