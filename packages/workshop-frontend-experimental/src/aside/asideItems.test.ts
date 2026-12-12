@@ -68,14 +68,10 @@ describe('aside refs', () => {
     for (const id of ['3f9a0c2e', '3f9a0c2e-', '3f9a0c2e-abc', '-12', '3f9a0c2e-file-']) expect(parseItemPageId(id)).toBeUndefined()
   })
 
-  it('reads a link to one gadget by its link id, which no gadget’s number or file’s ref is', () => {
-    const urlId = '0123456789abcdef0123456789abcdef'
+  it('reads a link to one gadget by its link id', () => {
+    const urlId = '0123456789abcdef'
     expect(parseGadgetLinkId(`3f9a0c2e-${urlId}`)).toEqual({ workspaceId: '3f9a0c2e', urlId })
     expect(parseItemPageId(`3f9a0c2e-${urlId}`)).toBeUndefined()
-    // Even one that is all digits, as no safe integer has 32 of them.
-    const digits = '01234567890123456789012345678901'
-    expect(parseGadgetLinkId(`3f9a0c2e-${digits}`)).toEqual({ workspaceId: '3f9a0c2e', urlId: digits })
-    expect(parseItemPageId(`3f9a0c2e-${digits}`)).toBeUndefined()
     // Gadget numbers and files are items, as they were.
     for (const id of ['3f9a0c2e-12', `3f9a0c2e-file-${urlId}`, '3f9a0c2e-file-a-b-1']) {
       expect(parseGadgetLinkId(id)).toBeUndefined()

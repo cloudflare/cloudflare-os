@@ -1947,8 +1947,8 @@ by the server as it turns it off (`revokeShareLink(linkId, "everyone")`).
 
 A link to one gadget opens it alone, at its link page, `/gadget/<workspace>-<urlId>`, the same
 address as the old UI's (`routes/_app/gadget.$linkId.tsx`, which takes only ids
-`parseGadgetLinkId` reads: 32 lowercase hex digits, never a gadget's number or a file's ref, so
-`/app/` and `/library/` take none; any other `/gadget/<id>` is the old UI's workspace, which the
+`parseGadgetLinkId` reads: 16 lowercase hex digits; `/app/` and `/library/` take item ids only,
+never a link id; any other `/gadget/<id>` is the old UI's workspace, which the
 root's `beforeLoad` takes to `/workspace/<id>`, `routes/-legacy.ts`), so that someone later given the
 whole workspace still opens a gadget shared with them however much the rest of the workspace would
 ask of them (an unrelated Google Drive connection, say). The frame shows it in an app's place

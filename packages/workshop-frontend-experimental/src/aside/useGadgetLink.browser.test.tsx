@@ -8,7 +8,7 @@ import type { WorkpieceSummary, WorkpiecesSubscriber, WorkspaceMetadata } from '
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { useGadgetLink, type GadgetLinkState } from './useGadgetLink'
 
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdef'
 const BUDGET: WorkpieceSummary = { id: 7, urlId: URL_ID, type: 'gadget', title: 'Budget', commitId: 'c' }
 
 let container: HTMLDivElement
@@ -57,7 +57,7 @@ describe('a link page', () => {
   })
 
   it('is the owner’s where the link gave them the whole workspace, for the page to send them to its own', async () => {
-    await mount({}, [{ ...BUDGET, id: 3, urlId: 'f'.repeat(32) }, BUDGET])
+    await mount({}, [{ ...BUDGET, id: 3, urlId: 'f'.repeat(16) }, BUDGET])
     expect(seen()).toEqual({ status: 'owned', gadget: BUDGET })
   })
 

@@ -38,7 +38,7 @@ const BUILD: CollaboratorAccess = { role: 'build' }
 const uses = (...gadgetIds: number[]): CollaboratorAccess => ({ role: 'use', gadgetIds })
 const collaborator = (id: string, access: CollaboratorAccess = BUILD, addedBy: PermissionEdge[] = [by('ada')]): CollaboratorInfo => ({ profile: person(id), addedBy, access })
 const WHOLE: ShareTarget = { kind: 'workspace' }
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdef'
 const gadget = (gadgetId: number, title = 'Budget'): ShareTarget => ({ kind: 'gadget', gadgetId, title })
 const metadata = (change: Partial<WorkspaceMetadata> = {}): WorkspaceMetadata => ({ id: 'ws', title: 'Engineering', ...change })
 const ada = person('ada', 'Ada Lovelace')

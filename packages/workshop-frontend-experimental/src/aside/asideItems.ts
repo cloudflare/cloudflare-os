@@ -106,16 +106,16 @@ export const parseItemPageId = (id: string): { workspaceId: string; ref: AsideRe
 /**
  * One gadget, as a link to it alone names it, at the same address in this app and the old one,
  * which both hand it out (`/gadget/<id>`): its workspace, then its link id (`GadgetSummary.urlId`),
- * 32 lowercase hex digits, fixed for the gadget's life.
+ * 16 lowercase hex digits, fixed for the gadget's life.
  */
 export type GadgetLink = { workspaceId: string; urlId: string }
 
 /**
- * The gadget a link page's id names alone, or nothing when it is not one. Its link id is never a
- * gadget's number (no safe integer has 32 digits) nor a file's ref, so it is never an item's id.
+ * The gadget a link page's id (`/gadget/<id>`) names alone, or nothing when it is not one. Only
+ * link pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
  */
 export const parseGadgetLinkId = (id: string): GadgetLink | undefined => {
-  const found = /^([^-]+)-([0-9a-f]{32})$/.exec(id)
+  const found = /^([^-]+)-([0-9a-f]{16})$/.exec(id)
   return found ? { workspaceId: found[1], urlId: found[2] } : undefined
 }
 

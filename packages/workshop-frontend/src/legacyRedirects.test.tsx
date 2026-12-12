@@ -21,7 +21,7 @@ import { Route as GadgetRouteImport } from "./routes/gadget.$id";
 // jsdom doesn't implement scrolling; the router's hash scroll restoration calls it on mount.
 window.scrollTo = () => {};
 
-const URL_ID = "0123456789abcdef0123456789abcdef";
+const URL_ID = "0123456789abcdef";
 
 // Exercises the real route module (routes/gadget.$id.tsx) against a stub /workspace/$id target,
 // the same way routeTree.gen.ts wires it into the app's router. Its component is stubbed to
