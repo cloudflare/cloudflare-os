@@ -1,8 +1,24 @@
 import { defineConfig } from 'vitest/config'
+import type { BrowserCommand } from 'vitest/node'
 import { playwright } from '@vitest/browser-playwright'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import tsconfigPaths from 'vite-tsconfig-paths'
+
+/**
+ * A gatekeeper's configurator frame, built from a module's source as a gatekeeper's build builds
+ * one (`scripts/build-gatekeeper-configurator.ts`), for a test of the Workshop's side of it. The
+ * build is `@gadgets/configurator-ui`'s Node code, outside this app, so it is loaded by path once
+ * called rather than imported.
+ */
+const configuratorFrame: BrowserCommand<[source: string]> = async (_context, source) => {
+  const [{ buildConfiguratorRuntime }, { transpileConfiguratorModule }, { configuratorHtml }] = await Promise.all(
+    ['runtime', 'module', 'html'].map((name) => import(new URL(`../configurator-ui/build/${name}.ts`, import.meta.url).href)),
+  )
+  const sourceBase = 'app:///gatekeeper/test/configurator'
+  const runtime = await buildConfiguratorRuntime({ frontendReporting: false, sourceUrl: `${sourceBase}/runtime.js` })
+  return configuratorHtml(runtime, transpileConfiguratorModule(source, { fileName: 'test-ui.tsx', sourceBase, frontendReporting: false }))
+}
 
 /**
  * The browser suite, `src/**\/*.browser.test.tsx`: what only a real browser runs -- a sandboxed
@@ -22,6 +38,7 @@ export default defineConfig({
       headless: true,
       instances: [{ browser: 'chromium' }],
       screenshotDirectory: 'node_modules/.vite/vitest-browser/screenshots',
+      commands: { configuratorFrame },
     },
   },
 })
