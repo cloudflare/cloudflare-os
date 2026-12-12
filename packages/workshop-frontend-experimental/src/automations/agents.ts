@@ -40,6 +40,8 @@ export type AgentSetup = {
  */
 export type Agent = AgentSetup & {
   key: string
+  /** Its spawner is listed. One known only by its runs is not: it is gone, or what the agents are is not read yet. */
+  setUp: boolean
   runs: AgentRun[]
   /** Its runs waiting on a person. */
   waiting: number
@@ -106,16 +108,16 @@ const latestFirst = (a: { lastActive: Date }, b: { lastActive: Date }) => b.last
  */
 export const agentsOf = (chats: readonly AiChatMetadata[], signals: RunSignals = NO_SIGNALS, setups: readonly AgentSetup[] = []): Agent[] => {
   const agents = new Map<string, Agent>()
-  const add = (setup: AgentSetup) => {
-    const made: Agent = { ...setup, key: agentKeyOf(setup.spawnerId), runs: [], waiting: 0, running: 0, failed: false }
+  const add = (setup: AgentSetup, setUp: boolean) => {
+    const made: Agent = { ...setup, key: agentKeyOf(setup.spawnerId), setUp, runs: [], waiting: 0, running: 0, failed: false }
     agents.set(made.key, made)
     return made
   }
-  for (const setup of setups) if (!agents.has(agentKeyOf(setup.spawnerId))) add(setup)
+  for (const setup of setups) if (!agents.has(agentKeyOf(setup.spawnerId))) add(setup, true)
   for (const chat of chats.filter(isAgentRun).toSorted(latestFirst)) {
     const { spawnerId } = chat
     if (spawnerId === undefined) continue
-    const agent = agents.get(agentKeyOf(spawnerId)) ?? add({ spawnerId, name: chat.spawnerName || 'Agent', gadgets: [] })
+    const agent = agents.get(agentKeyOf(spawnerId)) ?? add({ spawnerId, name: chat.spawnerName || 'Agent', gadgets: [] }, false)
     const status = runStatus(chat, signals)
     if (agent.runs.length === 0) agent.failed = status === 'failed'
     agent.runs.push({

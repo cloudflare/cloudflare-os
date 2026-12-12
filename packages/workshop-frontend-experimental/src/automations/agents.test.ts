@@ -47,6 +47,11 @@ describe('setupsOf', () => {
 })
 
 describe('agentsOf', () => {
+  it('says which are set up, and which are known only by their runs, as one deleted is', () => {
+    const agents = agentsOf([chat(1, 5, { spawnerId: 4, spawnerName: 'Inbox helper' }), chat(2, 9, { spawnerId: 6, spawnerName: 'Deleted' })], undefined, [{ spawnerId: 4, name: 'Inbox helper', gadgets: [] }])
+    expect(agents.map(({ key, setUp }) => [key, setUp])).toEqual([['6', false], ['4', true]])
+  })
+
   it('gives each agent its runs, latest first, keyed by its spawner, and leaves people’s chats out', () => {
     const chats = [
       chat(1, 5, { spawnerId: 4, spawnerName: 'Inbox helper' }),

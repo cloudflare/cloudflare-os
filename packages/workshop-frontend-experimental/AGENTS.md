@@ -44,7 +44,7 @@ src/
                 one is shown on (`GatekeeperAppPane`) and what it may ask of the Workshop
   automations/  What runs by itself in a workspace (`useAutomations`), the tab that lists it
                 (`AutomationsTab`) and the page of every workspace's (`AutomationsPane`); its agents (`WorkspaceAgents`), their tab (`AgentsTab`) and
-                one agent's page (`AgentPane`)
+                one agent's page (`AgentPane`), and a gadget's agents in its header (`GadgetAgents`)
   gadgets/      One gadget's settings page (`GadgetSettingsPane`): what it is bound to, its code,
                 and what can be done to it
   notifications/ What is unread (`UnreadSummary`), the notices of the viewer's tasks
@@ -1705,6 +1705,27 @@ run's message that names it (`actionsWaiting`, of people's chats as much as runs
 known only by runs older than that first page is not listed on the tab (its page still finds
 it by its id), and what the tab says of an agent's runs is of those read (`allRuns`).
 
+A gadget's agents are in its header, wherever it is shown, as the people looking at it are
+(`GadgetAgents` in `SidePane`'s `agents`, for whoever builds in its workspace; not on a
+snapshot): the agents bound to it (`crewOf` in `automations/gadgetCrew.ts`, plain and tested,
+over `useWorkspaceAgents`), drawn by `AgentCrew`. A cloud for each with something to say, three at
+most and a count of the rest: billowing while a run works, a dot in the colour of what wants the
+user while one waits on them or failed, a smile for a moment once one is done; with none, one
+cloud at rest, and nothing at all for a gadget that starts no agent. As a run starts the header
+names its agent and what it is doing for a moment, and says "Needs you" for as long as one
+waits. The clouds are the button of a menu (`DropdownMenu`, by a click, as the header's others
+are), which lists those with something to say, what wants the user first, then those at rest, a
+line each (`AgentCrewRow`). One at work says what it is doing as its conversation does, in
+miniature: its run's chat is held while it works (`LiveRuns`, plain and tested, over
+`ChatSessions`, through `useLiveRuns`), the first three at work only, as each is a connection.
+Choosing an agent goes to its run (the one that waits, works or failed, or its latest) with the
+gadget kept beside it, or to the page of one that has not run. Nothing is answered or stopped in
+the menu: answers stay in the chat. A run is its agent's, not a gadget's, so an agent two
+gadgets start is in both headers. What a workspace made stays beside an agent's page as beside
+the workspace's own (`?open=`), carried from the workspace's page or a run to its agent's page
+and back (`carryAside`), and a gadget bound to the agent opens beside its page, not in its place.
+The gallery has every state, and a morning played through (`AgentCrewPreview`).
+
 A run is never among the sidebar's chats, which are people's. The account leaves runs out of
 its recent chats (the `"recent"` scope, by `ChatTimelineHead.agentRun`, which the workspace
 sets), so that they do not take the places of people's chats there. A run whose head the
@@ -1712,6 +1733,17 @@ account recorded before runs were marked is still among them, and the chat being
 there to be told by, so what learns that a chat is a run also notes it on the device
 (`prefs/agentRuns.ts`: a run's own page, and `useWorkspaceAgents` for every run it reads), and
 `recentChatsOf` and the open chat's row (`useGhostChats`) leave those out.
+
+An agent is edited from its own page as well as from the settings of a gadget that starts it:
+it is its workspace's, whichever gadgets are bound to it. Edit, under its name, for whoever
+builds in the workspace (`EditAgent`, in `AgentView`'s `actions`), opens the same dialog
+(`EditAgentDialog`) once the agent is read as it is now, with what it can be given being the
+workspace's (`agentEditRows` in `automations/agentEdit.ts`, plain and tested: what it has, on,
+then the gadgets that start it and the workspace's other connections, off), where a gadget's
+settings offer what that gadget is bound to. Saved in place (`updateAgentSpawner`), after which
+what the agents are is read again wherever they are shown (`readSetUp` of `useWorkspaceAgents`:
+the page and a gadget's header beside it read them apart). One known only by its runs
+(`Agent.setUp` false) is gone, or not read yet, and has no Edit.
 
 An agent is made with what its runs can use (`AgentSpawnerConfig.env`; `MakeAgent`,
 `SetUpAgentDialog`'s `access`, and `connections/agentAccess.ts`, plain and tested): each of its

@@ -13,6 +13,7 @@ import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { activityWords, agentsOf, attentionWords, foldRuns, gadgetsOf, gadgetTitles, runFilterCounts, runsMatching, runsWords, STATUS_WORDS, type Agent, type AgentRun, type RunEntry, type RunFilter } from './agents'
+import { EditAgent } from './EditAgent'
 import { useAgentRunList } from './useAgentRunList'
 import { useWorkspaceAgents } from './useWorkspaceAgents'
 
@@ -40,12 +41,12 @@ export type AgentPaneProps = {
  */
 export const AgentPane = (props: AgentPaneProps) => {
   const { workspaceId, agentKey } = props
-  const { state, retry } = useWorkspaceAgents(workspaceId)
+  const { state, retry, readSetUp } = useWorkspaceAgents(workspaceId)
   const now = useNow()
   const spawnerId = /^\d+$/.test(agentKey) ? Number(agentKey) : undefined
   if (state.status === 'ready' && spawnerId !== undefined) {
-    const listed = state.agents.find(({ key }) => key === agentKey)
-    return <AgentPage key={spawnerId} {...props} spawnerId={spawnerId} listed={listed} pending={state.actionsWaiting} now={now} />
+    const listed = state.agents.find(({ key, setUp }) => setUp && key === agentKey)
+    return <AgentPage key={spawnerId} {...props} spawnerId={spawnerId} listed={listed} pending={state.actionsWaiting} now={now} onEdited={readSetUp} />
   }
   const view: AgentViewProps['state'] =
     state.status === 'failed' ? { status: 'failed', message: state.message, onRetry: retry }
@@ -60,16 +61,22 @@ export const AgentPane = (props: AgentPaneProps) => {
 
 type AgentPageProps = AgentPaneProps & {
   spawnerId: number
-  /** The agent as the workspace lists it, with what it is; absent for one known only by its runs. */
+  /** The agent as the workspace has it set up, with what it is; absent for one known only by its runs. */
   listed?: Agent
   /** The runs with an action waiting to be approved. */
   pending: ReadonlySet<number>
   now: number
+  /** It was edited: the workspace's agents are read again. */
+  onEdited: () => void
 }
 
 /** An agent found, with its own runs. */
-const AgentPage = ({ spawnerId, listed, pending, now, ...props }: AgentPageProps) => {
+const AgentPage = ({ spawnerId, listed, pending, now, onEdited, ...props }: AgentPageProps) => {
   const { state, more, retry } = useAgentRunList(props.workspaceId, spawnerId)
+  // Whoever builds in its workspace may edit it, where it is still set up: one known only by its runs is gone.
+  const workspaces = useWorkspaces()
+  const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === props.workspaceId) : undefined
+  const edit = listed && workspace && workspace.role !== 'use' && <EditAgent workspaceId={props.workspaceId} spawnerId={spawnerId} gadgets={gadgetsOf(listed)} onSaved={onEdited} />
   const agent = state.status === 'ready' ? agentsOf(state.runs, { pending }, listed ? [listed] : [])[0] : undefined
   const view: AgentViewProps['state'] =
     state.status === 'loading' ? { status: 'loading' }
@@ -78,7 +85,7 @@ const AgentPage = ({ spawnerId, listed, pending, now, ...props }: AgentPageProps
           : { status: 'gone' }
   return (
     <AgentFrame {...props} agent={agent}>
-      <AgentView state={view} now={now} notice={<AgentStorage workspaceId={props.workspaceId} />} {...props} />
+      <AgentView state={view} now={now} actions={edit} notice={<AgentStorage workspaceId={props.workspaceId} />} {...props} />
     </AgentFrame>
   )
 }
@@ -123,6 +130,8 @@ export type AgentViewProps = {
     | { status: 'ready'; agent: Agent; all: boolean; more?: MoreRuns }
   /** The clock it is shown by, which moves on while it is shown. */
   now: number
+  /** What can be done with it, under what it is: the way to edit it, for whoever may. */
+  actions?: ReactNode
   /** Something to say under what it is, such as how full its workspace is, which keeps its runs from starting once it is full. */
   notice?: ReactNode
   onOpenRun: (run: AgentRun) => void
@@ -158,7 +167,7 @@ const FILTERS: { value: RunFilter; label: string }[] = [
  * as the one after it, with the same title, is folded under that one, said once with how often,
  * there to open out. Under All, what wants the user is on top, apart from the rest.
  */
-export const AgentView = ({ state, now, notice, onOpenRun, runHref, onOpenGadget, gadgetHref }: AgentViewProps) => {
+export const AgentView = ({ state, now, actions, notice, onOpenRun, runHref, onOpenGadget, gadgetHref }: AgentViewProps) => {
   if (state.status === 'loading') return <p role="status" className="appears-late px-4 pt-16 text-center text-base text-kumo-subtle">Loading the agent…</p>
   if (state.status === 'failed') {
     return (
@@ -184,6 +193,7 @@ export const AgentView = ({ state, now, notice, onOpenRun, runHref, onOpenGadget
         <p className="max-w-md text-base text-pretty text-kumo-subtle">
           {gadgets.length > 0 ? `${gadgetTitles(gadgets)} ${gadgets.length === 1 ? 'starts' : 'start'} it with a task.` : 'A gadget starts it with a task.'} Each run is a conversation of its own, there to open to see what it did.
         </p>
+        {actions && <div className="mt-1 flex flex-col items-center gap-2">{actions}</div>}
         {notice}
       </div>
       {attention && wanting && (
