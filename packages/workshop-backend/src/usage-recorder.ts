@@ -108,7 +108,8 @@ export class UsageRecorder {
   #schedule(): void {
     if (this.#scheduled) return;
     this.#scheduled = true;
-    this.waitUntil(scheduler.wait(FLUSH_DELAY_MS).then(() => this.flush()));
+    // Only the send is waited for: waiting out the delay too would hold the object up for it.
+    setTimeout(() => this.waitUntil(this.flush()), FLUSH_DELAY_MS);
   }
 
   /** Send what has gathered now. Logs a failure, losing that batch, and never throws. */
