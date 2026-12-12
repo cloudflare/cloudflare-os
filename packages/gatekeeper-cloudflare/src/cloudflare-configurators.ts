@@ -7,6 +7,8 @@ import { createCloudflareClient, scopeTo, type AccessTokenOptions } from "./clou
 import type { ConfiguratorUIOption } from "@gadgets/configurator-ui";
 import type {
   CloudflareAccountConfiguratorRpc,
+  CloudflarePlatformConfiguratorRpc,
+  CloudflareWorkerCreationConfiguratorRpc,
   CloudflareWorkerConfiguratorRpc,
 } from "./configurator/cloudflare-configurator-types.js";
 
@@ -19,6 +21,7 @@ const tokenGetters = new WeakMap<
   object,
   (options?: AccessTokenOptions) => Promise<string | null>
 >();
+const adminAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
 
 function tokenFor(target: object, options?: AccessTokenOptions): Promise<string | null> {
   const getToken = tokenGetters.get(target);
@@ -58,6 +61,26 @@ export class CloudflareAccountConfiguratorUI
         title: account.accountName,
         subtitle: account.accountId,
       }));
+  }
+}
+
+@validateRpc()
+export class CloudflareWorkerCreationConfiguratorUI
+  extends CloudflareAccountConfiguratorUI
+  implements CloudflareWorkerCreationConfiguratorRpc
+{
+  constructor(
+    getToken: (options?: AccessTokenOptions) => Promise<string | null>,
+    hasWorkerAdminAccess: () => Promise<boolean>,
+  ) {
+    super(getToken);
+    adminAccessCheckers.set(this, hasWorkerAdminAccess);
+  }
+
+  async hasWorkerAdminAccess(): Promise<boolean> {
+    const checker = adminAccessCheckers.get(this);
+    if (!checker) throw new Error("Cloudflare configurator is not initialized.");
+    return checker();
   }
 }
 
@@ -118,5 +141,51 @@ export class CloudflareWorkerConfiguratorUI
     return [...byName.values()]
       .filter((opt) => !needle || opt.value.toLowerCase().includes(needle))
       .slice(0, OPTION_LIMIT);
+  }
+}
+
+/**
+ * RPC handler for the Cloudflare Worker Script configurator UI.
+ * Upstream 403/10000 errors surface structured Layer-2 remediation messages via createCloudflareClient.
+ */
+@validateRpc()
+ export class CloudflarePlatformConfiguratorUI
+   extends CloudflareAccountConfiguratorUI
+   implements CloudflarePlatformConfiguratorRpc
+ {
+   constructor(
+     getToken: (options?: AccessTokenOptions) => Promise<string | null>,
+     hasWorkerAdminAccess?: () => Promise<boolean>,
+   ) {
+     super(getToken);
+     if (hasWorkerAdminAccess) {
+       adminAccessCheckers.set(this, hasWorkerAdminAccess);
+     }
+   }
+
+   async hasWorkerAdminAccess(): Promise<boolean> {
+     const checker = adminAccessCheckers.get(this);
+     return checker ? checker() : false;
+   }
+
+   async listWorkerScripts(accountId: string, query: string): Promise<ConfiguratorUIOption[]> {
+    const client = scopeTo(
+      createCloudflareClient((opts) => requireTokenFor(this, opts), {
+        slice: CF_SLICES["worker-script"],
+        boundValues: { account_id: accountId },
+      }),
+      { "/accounts/{account_id}": { account_id: accountId } },
+    );
+    const { data: raw } = await client.get("/accounts/{account_id}/workers/scripts");
+    const list = Array.isArray(raw?.result) ? raw.result : [];
+    const needle = query.trim().toLowerCase();
+    return list
+      .filter((s): s is typeof s & { id: string } => typeof s.id === "string")
+      .filter((s) => !needle || s.id.toLowerCase().includes(needle))
+      .slice(0, OPTION_LIMIT)
+      .map((s) => {
+        const modifiedOn = s.modified_on;
+        return { value: s.id, title: s.id, ...(modifiedOn ? { subtitle: modifiedOn } : {}) };
+      });
   }
 }

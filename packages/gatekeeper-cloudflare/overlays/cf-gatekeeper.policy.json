@@ -290,7 +290,7 @@
             "summary": "Cloudflare rejected the Worker deployment request because one or more target version IDs or deployment parameters are invalid (code 10210).",
             "steps": [
               "Call listVersions to verify every target versionId exists for this Worker script and is deployable.",
-              "Confirm version split percentages are each greater than 0 and sum to 100, then retry deployVersion or rollbackDeployment."
+              "Confirm version split percentages are each between 0 and 100 (inclusive) and sum to 100, then retry deployVersion or rollbackDeployment."
             ],
             "dashboardPath": "/{account_id}/workers-and-pages"
           }

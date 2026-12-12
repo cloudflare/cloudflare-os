@@ -35,9 +35,8 @@ export const OBSERVABILITY_SCOPES: readonly string[] = [
 ];
 export const WORKER_SCRIPT_SCOPES = WORKER_SCRIPT_LIFECYCLE.baselineOAuthScopes;
 export const WORKER_ADMIN_SCOPE =
-  WORKER_SCRIPT_LIFECYCLE.incrementalGrant?.scopes.find(
-    (s) => !WORKER_SCRIPT_SCOPES.includes(s),
-  ) ?? "workers-scripts.admin";
+  WORKER_SCRIPT_LIFECYCLE.incrementalGrant?.scopes.find((s) => !WORKER_SCRIPT_SCOPES.includes(s)) ??
+  "workers-scripts.admin";
 export const WORKER_CREATION_SCOPES = [
   ...new Set([
     ...WORKER_SCRIPT_SCOPES,
@@ -59,14 +58,14 @@ export function isPrivateCloudflareGrant(pattern: string): boolean {
   return pattern === WORKER_ADMIN_GRANT;
 }
 
-
 /** Canonical format validators for Cloudflare resource identifiers. */
 export const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/i;
 export const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/;
 export const WORKER_SCRIPT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/i;
+/** Canonical Worker subresource reference (immutable Worker UUID/ID or script name). */
+export const CANONICAL_WORKER_REF_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 /** Stricter lowercase Worker name pattern accepted when creating a brand-new Worker via `POST /workers/workers`. */
 export const CREATABLE_WORKER_SCRIPT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-// ---------------------------------------------------------------------------
 // SupportedResource definitions
 // Existing `id` values (`account-observability`, `worker-observability`,
 // `worker-script`) are stable and must never be renamed.
@@ -140,6 +139,14 @@ export function assertWorkerScriptName(scriptName: string): string {
   return scriptName;
 }
 
+/** Validates an immutable Worker ID or Worker script name used in a subresource ID. */
+export function assertWorkerSubresourceRef(workerRef: string): string {
+  const trimmed = workerRef.trim();
+  if (!CANONICAL_WORKER_REF_PATTERN.test(trimmed)) {
+    throw new Error(`Invalid Cloudflare Worker identifier "${workerRef}"`);
+  }
+  return trimmed;
+}
 /** Validates a brand-new Cloudflare Worker script name passed to `createResource`. */
 export function assertCreatableWorkerScriptName(title: string): string {
   const trimmed = title.trim();
@@ -213,21 +220,37 @@ export function accountSubresourceId(accountId: string): string {
   });
 }
 
-export function workerScriptSubresourceId(accountId: string, scriptName: string): string {
+export function workerScriptSubresourceId(accountId: string, workerRef: string): string {
   return formatSubresourceId({
     fragments: [
       { name: ACCOUNT_FRAGMENT, id: assertCloudflareAccountId(accountId) },
-      { name: "worker", id: assertWorkerScriptName(scriptName) },
+      { name: "worker", id: assertWorkerSubresourceRef(workerRef) },
     ],
   });
 }
 
-/** Whether `id` names a Worker script (`account/<accountId>/worker/<scriptName>`). */
+export function workerContentSubresourceId(accountId: string, workerRef: string): string {
+  return formatSubresourceId({
+    fragments: [
+      { name: ACCOUNT_FRAGMENT, id: assertCloudflareAccountId(accountId) },
+      { name: "worker-content", id: assertWorkerSubresourceRef(workerRef) },
+    ],
+  });
+}
+
+/** Whether `id` names a Worker metadata subresource (`account/<accountId>/worker/<workerRef>`). */
 export function isWorkerScriptSubresourceId(id: string): boolean {
   const { namespace, fragments } = parseSubresourceId(id);
   return namespace === undefined && fragments.length === 2 && fragments[1]?.name === "worker";
 }
 
+/** Whether `id` names a Worker source-content subresource (`account/<accountId>/worker-content/<workerRef>`). */
+export function isWorkerContentSubresourceId(id: string): boolean {
+  const { namespace, fragments } = parseSubresourceId(id);
+  return (
+    namespace === undefined && fragments.length === 2 && fragments[1]?.name === "worker-content"
+  );
+}
 // ---------------------------------------------------------------------------
 // Strict URL parsers
 // ---------------------------------------------------------------------------
@@ -356,16 +379,14 @@ export function oauthScopesForResources(resourceUrlPatterns?: string[]): string[
   ) {
     throw new Error("Unsupported Cloudflare resource type.");
   }
-  if (resourceUrlPatterns === undefined) {
-    // Only observability resources are advertised before Worker-script support ships.
-    return [...OBSERVABILITY_SCOPES];
-  }
-  const scopes = computeOAuthScopesForResourcePatterns(CF_SLICES, resourceUrlPatterns, {
+  const effectivePatterns =
+    resourceUrlPatterns ?? ALL_CLOUDFLARE_RESOURCES.map((resource) => resource.urlPattern);
+  const scopes = computeOAuthScopesForResourcePatterns(CF_SLICES, effectivePatterns, {
     includePrivateGrants: true,
   });
   // Fresh consent for either observability granularity requests both scopes so
   // per-Worker IAM users work immediately and binding a Worker later needs no second consent.
-  if (resourceUrlPatterns.some((pattern) => OBSERVABILITY_PATTERNS.has(pattern))) {
+  if (effectivePatterns.some((pattern) => OBSERVABILITY_PATTERNS.has(pattern))) {
     return [...new Set([...OBSERVABILITY_SCOPES, ...scopes])];
   }
   return scopes;

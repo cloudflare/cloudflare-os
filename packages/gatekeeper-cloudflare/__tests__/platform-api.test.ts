@@ -258,7 +258,7 @@ describe("platform-api helpers", () => {
       `https://api.cloudflare.com/client/v4/accounts/${acct}/workers/scripts/billing-worker`,
     ]);
 
-    // 3. 0-version Worker: Worker lookup succeeds, Download Worker Script returns 404 -> deny
+    // 3. 0-version Worker: Worker lookup succeeds, Download Worker Script and /versions/latest both return 404 -> deny
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -269,7 +269,10 @@ describe("platform-api helpers", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (url.endsWith("/workers/scripts/zero-ver")) {
+        if (
+          url.endsWith("/workers/scripts/zero-ver") ||
+          url.endsWith(`/workers/workers/${workerId}/versions/latest`)
+        ) {
           return new Response(
             JSON.stringify({ success: false, errors: [{ code: 10007, message: "Not found" }] }),
             { status: 404, headers: { "content-type": "application/json" } },
@@ -280,6 +283,61 @@ describe("platform-api helpers", () => {
     );
     expect(await probeCloudflareSubresourceAccess("tok", contentSub)).toBe(false);
 
+    // 3b. 1+-version / 0-deployment Worker: Download Worker Script returns 404, /versions/latest returns 200 -> allow
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${workerId}`)) {
+          return new Response(
+            JSON.stringify({ success: true, result: { id: workerId, name: "undeployed-ver" } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/workers/scripts/undeployed-ver")) {
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ code: 10007, message: "Not found" }] }),
+            { status: 404, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+          return new Response(
+            JSON.stringify({ success: true, result: { id: "ver-1", number: 1 } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("Unexpected", { status: 500 });
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", contentSub)).toBe(true);
+
+    // 3c. 1+-version / 0-deployment Worker with metadata-only token: Download Worker Script returns 404, /versions/latest returns 403 -> deny
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${workerId}`)) {
+          return new Response(
+            JSON.stringify({ success: true, result: { id: workerId, name: "undeployed-ver" } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/workers/scripts/undeployed-ver")) {
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ code: 10007, message: "Not found" }] }),
+            { status: 404, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ code: 10000, message: "Forbidden" }] }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("Unexpected", { status: 500 });
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", contentSub)).toBe(false);
     // 4. Confirmed 401 code 10023 on Download Worker Script -> deny without force-refresh
     const tokenCalls: Array<{ forceRefresh?: boolean } | undefined> = [];
     vi.stubGlobal(

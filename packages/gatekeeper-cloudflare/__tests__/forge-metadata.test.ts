@@ -317,6 +317,17 @@ describe("Forge metadata compiler & runtime safety policy", () => {
         expect(action.forgeConfirmationText, tag).toBeTruthy();
       }
     }
+
+    // 1399.6: PUT/DELETE Worker secrets create & deploy a new Worker version, so both must be non-idempotent.
+    for (const opKey of [
+      "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+      "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+    ] as const) {
+      const outcome = CF_OPERATIONS[opKey].executionOutcome;
+      expect(outcome?.claimBeforeApply, opKey).toBe(true);
+      expect(outcome?.retry5xx, opKey).toBe(false);
+      expect(outcome?.unknownOnPostDispatchTransportError, opKey).toBe(true);
+    }
   });
 
   it("invokes real @cloudflare/forge parse() for x-gatekeeper delivery, x-forge-require-confirmation clamping, x-forge-sensitive extraction, and ASCII-only codegen", () => {
@@ -1985,6 +1996,58 @@ describe("Forge metadata compiler & runtime safety policy", () => {
     expect(invalidOverride.autoApprovable).toBe(false);
     expect(invalidOverride.delivery).toBe("await-decision");
     expect(invalidOverride.escalationReason).toContain("not compiled on operation");
+
+    // #1399.2: Inherited runtime changes (e.g. undeployed predecessor cleared compatibility_flags or changed limits)
+    // must escalate even when the caller omits those fields from the payload.
+    const inheritedFlagsClear = evaluateCompiledOperationPolicy(multipartUploadOp, {
+      keepBindings: true,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: ["compatibility_flags"],
+      clearedRuntimeKeys: ["compatibility_flags"],
+      effectiveRuntimeSettings: { compatibility_flags: [] },
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(inheritedFlagsClear.autoApprovable).toBe(false);
+    expect(inheritedFlagsClear.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(inheritedFlagsClear.escalationReason).toContain("clears compatibility_flags");
+
+    const inheritedCompatChange = evaluateCompiledOperationPolicy(multipartUploadOp, {
+      keepBindings: true,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: ["compatibility_date", "limits"],
+      clearedRuntimeKeys: [],
+      effectiveRuntimeSettings: { compatibility_date: "2026-06-01", limits: { cpu_ms: 50 } },
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(inheritedCompatChange.autoApprovable).toBe(false);
+    expect(inheritedCompatChange.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(inheritedCompatChange.escalationReason).toContain("inherits compatibility_date (2026-06-01)");
+    expect(inheritedCompatChange.escalationReason).toContain("inherits limits change");
+
+    // #1399.6: Inherited binding removals or changes with keepBindings: true and no explicit bindings escalate.
+    const inheritedBindingDrop = evaluateCompiledOperationPolicy(multipartUploadOp, {
+      keepBindings: true,
+      liveRuntimeKnown: true,
+      removedInheritedBindingCount: 1,
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(inheritedBindingDrop.autoApprovable).toBe(false);
+    expect(inheritedBindingDrop.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(inheritedBindingDrop.escalationReason).toContain("inherits removal of 1 live Worker binding");
+
+    const inheritedBindingChange = evaluateCompiledOperationPolicy(multipartUploadOp, {
+      keepBindings: true,
+      liveRuntimeKnown: true,
+      changedInheritedBindingCount: 1,
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(inheritedBindingChange.autoApprovable).toBe(false);
+    expect(inheritedBindingChange.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(inheritedBindingChange.escalationReason).toContain("inherits 1 live Worker binding change");
   });
   it("detects drift between overlays/cf-gatekeeper.policy.json, cf-catalog.ts, and generated configurator UIs", () => {
     const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");

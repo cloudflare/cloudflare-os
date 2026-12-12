@@ -415,7 +415,6 @@ export async function cfApiFetch<T>(
 }
 
 export const MAX_SCRIPT_CONTENT_BYTES = DOWNLOAD_BLOB_SPEC.maxBytes;
-
 export interface CfApiRawBytesResult {
   bytes: Uint8Array;
   contentType: string | null;
@@ -1042,11 +1041,35 @@ export async function probeCloudflareSubresourceAccess(
       // buffering the script bundle.
       const scriptName = typeof worker?.name === "string" ? worker.name : "";
       if (!CANONICAL_WORKER_NAME_PATTERN.test(scriptName)) return false;
-      await probeWorkerScriptSourceAccess({
-        accountId: target.accountId,
-        scriptName,
-        tokenOrGetter: typeof tokenOrGetter === "string" ? tokenOrGetter : tokenGetter,
-      });
+      try {
+        await probeWorkerScriptSourceAccess({
+          accountId: target.accountId,
+          scriptName,
+          tokenOrGetter: typeof tokenOrGetter === "string" ? tokenOrGetter : tokenGetter,
+        });
+      } catch (sourceErr) {
+        if (
+          sourceErr instanceof CloudflareUpstreamError &&
+          sourceErr.classification.kind === "resource_not_found"
+        ) {
+          // Undeployed (0-deployment) Workers return 404 on Download Worker Script even when
+          // uploaded versions exist. Fall back to the modern version endpoint for `latest`,
+          // whose API token groups exclude metadata-only tokens (`Workers Metadata Read-Only`);
+          // OAuth grants are already restricted to `workers-scripts.edit` in `UserAccount`.
+          await client.get(
+            "/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+            {
+              path: {
+                account_id: target.accountId,
+                worker_id: target.workerId,
+                version_id: "latest",
+              },
+            },
+          );
+        } else {
+          throw sourceErr;
+        }
+      }
       return true;
     }
     return false;
