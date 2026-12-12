@@ -3201,10 +3201,11 @@ export const ADMIN_USAGE_GADGET_FILTERS = ["used", "unused", "ownerInactive"] as
 export type AdminUsageGadgetFilter = typeof ADMIN_USAGE_GADGET_FILTERS[number];
 
 /**
- * Who can reach a gadget, from its workspace as it last reported (see AdminUsageGadget.sharing):
- *   - "private": its owner alone;
- *   - "shared":  collaborators the owner added, and no active share link;
- *   - "link":    an active share link (whether or not there are collaborators too).
+ * Who can reach a gadget, as its workspace last reported (see AdminUsageGadget.sharing):
+ *   - "private": its workspace's owner alone;
+ *   - "shared":  collaborators with access to it, and no share link to it that can be redeemed;
+ *   - "link":    a share link to it (or to the whole workspace) that can be redeemed, whether or
+ *                not there are collaborators too.
  */
 export const ADMIN_USAGE_SHARING = ["private", "shared", "link"] as const;
 
@@ -3267,9 +3268,9 @@ export type AdminUsageGadget = {
   workspaceSpend: number;
   /** The vendors of the connections its own code, UI or hooks called in the window, by id. */
   services: AdminUsageVendor[];
-  /** Who can reach it: its workspace's sharing (see AdminUsageSharing). */
+  /** Who can reach it (see AdminUsageSharing). */
   sharing: AdminUsageSharing;
-  /** People its workspace's owner added as collaborators, of any role. */
+  /** Collaborators with access to it: to the whole workspace, or to it alone. */
   collaborators: number;
 };
 
