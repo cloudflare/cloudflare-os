@@ -1334,4 +1334,14 @@ describe("ExportHandler", () => {
     expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
     await expect(handler.export(exporting(gadget), "pdf")).rejects.toThrow("Unsupported document export format: pdf");
   });
+
+  it("refuses Markdown download of a ragged table before padding blowup", async () => {
+    const { gadget } = inMemoryGadget();
+    const html = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(100_000)}</tbody></table>`;
+    await gadget.initializeBlocks({ blocks: [{ id: "ragged", html }], title: "Doc", senderId: "c1" });
+    await expect(handler.export(exporting(gadget), "markdown")).rejects.toMatchObject({
+      code: "read_too_large",
+      message: "The document's tables are too large to export as Markdown.",
+    });
+  }, 20_000);
 });

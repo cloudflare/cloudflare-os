@@ -39,8 +39,10 @@ interface OpenTable {
   rows: OpenRow[];
   /** Whether the rows being read are in a <thead>. */
   inHead: boolean;
-  /** Where the open cell's Markdown begins, or null between cells. */
-  cellStart: number | null;
+  /** The enclosing Markdown saved while reading a cell, or null between cells. */
+  cellOuter: string | null;
+  /** Cumulative `tableChars` when this table opened, so ancestors replace rather than add to their descendants. */
+  startChars: number;
 }
 interface OpenRow {
   cells: string[];
@@ -99,7 +101,9 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
   const frames: Emphasis[] = [];
   const written: EmphasisMarker[] = [];
   let markdown = "";
+  let outerLen = 0;
   let tableChars = 0;
+  const mdPos = () => outerLen + markdown.length;
   // The current block's inline content and where its emphasis changes,
   // spelled out when the block ends.
   let inline = "";
@@ -112,13 +116,13 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
   // follows: an empty line is a lone <br>, and a break that ends a block
   // breaks nothing.
   let space = false, breaks = 0;
-  const inCell = () => tables.at(-1)?.cellStart != null;
+  const inCell = () => tables.at(-1)?.cellOuter != null;
   // A paragraph or heading inside a list item (`<li><p>…</p></li>`) is a line
   // of the item, not a block after it: the first runs on from the marker, and
   // a line break comes between it and any content before or after it in the
   // item. (Not in a quote the item holds.)
   const inItem = () => { const item = lists.at(-1)?.item; return item !== undefined && (blockquotes.at(-1) ?? -1) < item; };
-  const itemLine = () => { if (markdown.length > lists.at(-1)!.item!) breaks = 1; };
+  const itemLine = () => { if (mdPos() > lists.at(-1)!.item!) breaks = 1; };
   const closeTo = (depth: number) => {
     for (const marker of written.splice(depth).reverse()) changes.push({ at: inline.length, marker, open: false });
   };
@@ -217,9 +221,10 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           else markdown += "\n\n";
           break;
         case "blockquote": {
-          const start = blockquotes.pop() ?? markdown.length;
+          const offset = blockquotes.pop() ?? mdPos();
           // An indent (the editor's <blockquote style="margin…">) is not a quote.
-          if (start < 0) { markdown += "\n\n"; break; }
+          if (offset < 0) { markdown += "\n\n"; break; }
+          const start = Math.max(0, offset - outerLen);
           const content = markdown.slice(start).trim().replace(/\n{3,}/g, "\n\n");
           const quoted = content ? content.split("\n").map((line) => line ? "> " + line : ">").join("\n") : ">";
           markdown = markdown.slice(0, start) + quoted + "\n\n";
@@ -252,7 +257,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           break;
         case "ul": case "ol":
           lists.pop();
-          if (!lists.length) { markdown += "\n\n"; lastList.end = markdown.length; }
+          if (!lists.length) { markdown += "\n\n"; lastList.end = mdPos(); }
           break;
         case "thead": {
           const table = tables.at(-1);
@@ -262,15 +267,18 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         case "td": case "th": {
           // A cell's Markdown is cut out of the stream and kept for its row.
           const table = tables.at(-1);
-          if (!table || table.cellStart === null) break;
-          const text = markdown.slice(table.cellStart).trim().replace(/\s*\n+\s*/g, "<br>").replace(/(?<!\\)(<br>)+$/, "").replace(/\|/g, "\\|");
-          markdown = markdown.slice(0, table.cellStart);
-          table.cellStart = null;
+          if (!table || table.cellOuter === null) break;
+          const text = markdown.trim().replace(/\s*\n+\s*/g, "<br>").replace(/(?<!\\)(<br>)+$/, "").replace(/\|/g, "\\|");
+          outerLen -= table.cellOuter.length;
+          markdown = table.cellOuter;
+          table.cellOuter = null;
           table.rows.at(-1)!.cells.push(text);
           break;
         }
         case "table": {
-          const rows = tables.pop()?.rows.filter((r) => r.cells.length) ?? [];
+          const table = tables.pop();
+          if (table && table.cellOuter !== null) { outerLen -= table.cellOuter.length; markdown = table.cellOuter + markdown; }
+          const rows = table?.rows.filter((r) => r.cells.length) ?? [];
           if (!rows.length) break;
           // GFM has no table without a header row: one without gets an empty
           // header row, which is how it reads back, so an empty header row of
@@ -292,8 +300,9 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           let rowMin = 1;
           for (const w of widths) rowMin += w + 3;
           const minChars = (cells.length + 1) * (rowMin + 1) - 1;
-          if (tableChars + minChars > maxChars) throw new MarkdownLimitError(tableChars + minChars);
-          if (!tables.length) tableChars += minChars;
+          const nextChars = Math.max(tableChars, table!.startChars + minChars);
+          if (nextChars > maxChars) throw new MarkdownLimitError(nextChars);
+          tableChars = nextChars;
           const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";
           // Markdown aligns whole columns: a column takes an alignment its cells all share.
           const delimiter = (w: number, i: number) => {
@@ -344,13 +353,13 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         break;
       case "blockquote":
         markdown += "\n\n";
-        blockquotes.push(/margin/.test(readHtmlAttribute(attributes, "style")) ? -1 : markdown.length);
+        blockquotes.push(/margin/.test(readHtmlAttribute(attributes, "style")) ? -1 : mdPos());
         break;
       case "hr":
         markdown += "\n\n---\n\n";
         break;
       case "table":
-        tables.push({ rows: [], inHead: false, cellStart: null });
+        tables.push({ rows: [], inHead: false, cellOuter: null, startChars: tableChars });
         break;
       case "thead": {
         const table = tables.at(-1);
@@ -363,7 +372,10 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
       case "td": case "th": {
         const table = tables.at(-1);
         if (table) {
-          table.cellStart = markdown.length;
+          if (table.cellOuter !== null) { outerLen -= table.cellOuter.length; markdown = table.cellOuter + markdown; }
+          table.cellOuter = markdown;
+          outerLen += markdown.length;
+          markdown = "";
           const align = (/text-align:\s*(center|right)/i.exec(readHtmlAttribute(attributes, "style"))?.[1] ?? readHtmlAttribute(attributes, "align")).toLowerCase();
           if (!table.rows.length) table.rows.push({ cells: [], aligns: [], head: true });
           const row = table.rows.at(-1)!;
@@ -379,7 +391,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         // "1." -> "1)").
         let bullet: Bullet = tag === "ol" ? "." : "-";
         if (!lists.length) {
-          if (lastList.bullet !== null && lastList.end === markdown.length && (tag === "ol") === (lastList.bullet === "." || lastList.bullet === ")")) bullet = OTHER_BULLET[lastList.bullet];
+          if (lastList.bullet !== null && lastList.end === mdPos() && (tag === "ol") === (lastList.bullet === "." || lastList.bullet === ")")) bullet = OTHER_BULLET[lastList.bullet];
           lastList.bullet = bullet;
         }
         // A numbered list may start past 1 (`<ol start="3">`).
@@ -397,7 +409,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         // A to-do's "[ ] " is its content, and four spaces past that would be code.
         list.nest = lead + " ".repeat(list.type === "check" ? b.length + 1 : marker.length);
         markdown += (markdown.endsWith("\n") ? "" : "\n") + lead + marker;
-        list.item = markdown.length;
+        list.item = mdPos();
         break;
       }
       case "a": {
@@ -427,6 +439,10 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
     }
   }
   endBlock();
+  while (tables.length) {
+    const open = tables.pop()!;
+    if (open.cellOuter !== null) { outerLen -= open.cellOuter.length; markdown = open.cellOuter + markdown; }
+  }
   const clean = markdown.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/\u0001/g, "").trim();
   return clean ? clean + "\n" : "";
 }

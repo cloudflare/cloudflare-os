@@ -306,11 +306,21 @@ describe("tall tables", () => {
     expect(() => htmlToMarkdown(html, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
   });
 
-  // A nested table is folded into its outer cell, so its size must not be counted twice against maxChars.
-  it("does not double-count a nested table against maxChars", () => {
-    const html = "<table><tbody><tr><th>Outer</th></tr><tr><td><table><tbody><tr><th>In</th></tr><tr><td>1</td></tr></tbody></table></td></tr></tbody></table>";
-    const md = htmlToMarkdown(html);
-    expect(htmlToMarkdown(html, { maxChars: md.length })).toBe(md);
+  // Nested tables (even 3 deep) are not double-counted when folded into an ancestor cell, while
+  // sibling nested tables accumulate against maxChars so they cannot bypass the budget.
+  it("tracks nested and sibling nested tables accurately against maxChars", () => {
+    const deep = "<table><tbody><tr><th>Outer</th></tr><tr><td><table><tbody><tr><th>Mid</th></tr><tr><td><table><tbody><tr><th>Leaf</th></tr><tr><td>1</td></tr></tbody></table></td></tr></tbody></table></td></tr></tbody></table>";
+    const md = htmlToMarkdown(deep);
+    expect(htmlToMarkdown(deep, { maxChars: md.length })).toBe(md);
+    // Each sibling pads to ~6M chars (well under 24 MiB alone), but 6 siblings total ~36M chars.
+    const sibling = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(1_000)}</tbody></table>`;
+    const siblings = `<table><tbody><tr><th>Outer</th></tr><tr><td>${sibling.repeat(6)}</td></tr></tbody></table>`;
+    expect(() => htmlToMarkdown(siblings, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
+  });
+
+  it("keeps paragraph breaks and blockquotes inside a table cell nested in a list item", () => {
+    expect(htmlToMarkdown("<ul><li><table><tr><td><p>A</p><p>B</p></td></tr></table></li></ul>")).toContain("| A<br>B |");
+    expect(htmlToMarkdown("<ul><li><table><tr><td><blockquote><p>A</p></blockquote></td></tr></table></li></ul>")).toContain("| > A |");
   });
 });
 

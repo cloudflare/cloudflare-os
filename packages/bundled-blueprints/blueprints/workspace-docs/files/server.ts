@@ -726,6 +726,13 @@ export class ExportHandler extends WorkerEntrypoint {
     }
     const document = await gadget.getDocument();
     const html = document.blocks ? document.blocks.map((block) => block.html).join("") : document.legacyContent || "";
-    return new Response(htmlToMarkdown(html)).body!;
+    try {
+      return new Response(htmlToMarkdown(html, { maxChars: 64 * 1024 * 1024 })).body!;
+    } catch (error) {
+      if (error instanceof MarkdownLimitError) {
+        throw new DocumentLimitError("read_too_large", "The document's tables are too large to export as Markdown.");
+      }
+      throw error;
+    }
   }
 }
