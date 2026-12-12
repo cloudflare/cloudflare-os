@@ -8,6 +8,7 @@ import { isBundledBlueprint } from "./bundled-blueprints.js";
 import { createWorkshopLogger } from "./observability.js";
 import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
 import { UsageStore, usageDay, type BlueprintRefInfo, type UsageBatch } from "./usage-store.js";
+import { seedUsageDemo } from "./usage-demo-seed.js";
 
 const logger = createWorkshopLogger("workshop.directory");
 
@@ -238,8 +239,24 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
     this.#usage.record(batch, known);
   }
 
+  // Dev only: under `pnpm dev-server` with USAGE_DEMO_SEED set, fill the usage tables with
+  // synthetic history once (see usage-demo-seed.ts) before the first usage query.
+  #seedUsageDemoOnce(): void {
+    if (this.env.WORKSHOP_ENVIRONMENT !== "development" || !this.env.USAGE_DEMO_SEED) return;
+    if (this.ctx.storage.kv.get("usageDemoSeeded")) return;
+    this.ctx.storage.transactionSync(() => {
+      seedUsageDemo({
+        syncUser: (record, rev, activity) => this.syncUser(record, rev, activity),
+        syncWorkspace: (entry, rev) => this.syncWorkspace(entry, rev),
+        store: this.#usage, sql: this.ctx.storage.sql,
+      }, Date.now());
+      this.ctx.storage.kv.put("usageDemoSeeded", true);
+    });
+  }
+
   /** AdminApi.getUsageOverview() for a validated `days`. */
   usageOverview(days: number): AdminUsageOverview {
+    this.#seedUsageDemoOnce();
     return this.#usage.overview(days, Date.now());
   }
 
@@ -248,11 +265,13 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
     days: number; sort: AdminUsagePeopleSort; query: string; offset: number; limit: number;
   }): AdminUsagePeoplePage {
     validateQuery(options.query);
+    this.#seedUsageDemoOnce();
     return this.#usage.people(options, Date.now());
   }
 
   /** AdminApi.getUsageBlueprints() for a validated `days`. */
   usageBlueprints(days: number): AdminUsageBlueprint[] {
+    this.#seedUsageDemoOnce();
     return this.#usage.blueprints(days, Date.now());
   }
 

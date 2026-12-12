@@ -20,6 +20,10 @@ declare global {
       // any other value is a deployment. A local instance lifts the limit on what `cf-os api` may do
       // (see the /api route in server.ts).
       WORKSHOP_ENVIRONMENT?: "development" | "test";
+      // Dev only: when set under `pnpm dev-server`, the directory fills the admin usage tables with
+      // synthetic history once (see usage-demo-seed.ts). Read only where WORKSHOP_ENVIRONMENT is
+      // "development"; no deployment sets it.
+      USAGE_DEMO_SEED?: string;
       // The bounds on admin access to workspaces and to users' accounts (see admin-access.ts, and
       // docs/admin-access.md, which also says where each kind of deployment sets them). Admins
       // choose an access level and an audit retention within them in the admin panel. They are

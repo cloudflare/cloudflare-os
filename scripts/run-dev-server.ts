@@ -626,6 +626,9 @@ for (const gk of gatekeepers) {
     // The fewest days feedback reports are kept (see packages/workshop-backend/src/env.d.ts), and
     // whether they are taken at all: on unless `FEEDBACK_REPORTS=off pnpm dev-server`.
     "FEEDBACK_REPORT_RETENTION_MIN_DAYS", "FEEDBACK_REPORTS",
+    // Dev only: `USAGE_DEMO_SEED=1 pnpm dev-server` fills the admin Usage pages with synthetic
+    // history (see packages/workshop-backend/src/usage-demo-seed.ts).
+    "USAGE_DEMO_SEED",
   ];
   // OAuth app credentials (GOOGLE_/GITHUB_/CLOUDFLARE_OAUTH_*) are NOT passed to the backend anymore;
   // they are injected into the gatekeeper Workers (see SHARED_GATEKEEPER_CREDS below).
