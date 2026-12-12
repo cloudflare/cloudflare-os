@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import type { AdminUsageBlueprint, AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, changeOf, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  binned, binnedRanges, changeOf, isInactive, savedPerCopy, sortPeople, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -63,9 +64,14 @@ describe('formatShare', () => {
 })
 
 describe('modelName', () => {
-  it('names a model without its provider, and the rest as Other', () => {
-    expect(modelName('anthropic/claude-sonnet-4-5')).toBe('claude-sonnet-4-5')
-    expect(modelName('gpt-5')).toBe('gpt-5')
+  it('names a model as the model pickers do, with or without its provider', () => {
+    expect(modelName('claude-sonnet-5-5')).toBe('Claude Sonnet 5.5')
+    expect(modelName('anthropic/claude-opus-5-5')).toBe('Claude Opus 5.5')
+  })
+
+  it('names one it does not know by its id after any provider, and the rest as Other', () => {
+    expect(modelName('workers-ai/@cf/meta/llama-4-scout')).toBe('llama-4-scout')
+    expect(modelName('my-model')).toBe('my-model')
     expect(modelName('other')).toBe('Other')
   })
 })
@@ -135,5 +141,36 @@ describe('binned', () => {
     expect(binned([1, 0, 0, 1, 1, 0, 2], 3)).toEqual([1, 1, 3])
     expect(binned(Array(90).fill(1), 15)).toEqual(Array(15).fill(6))
     expect(binned([], 15)).toEqual([])
+  })
+})
+
+describe('windowDays and binnedRanges', () => {
+  it('lists a window’s days, and says what each run is of', () => {
+    const days = windowDays('2026-11-28', 7)
+    expect(days).toEqual(['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'])
+    expect(binnedRanges(days, 7)[6]).toBe('Dec 4')
+    expect(binnedRanges(days, 3)).toEqual(['Nov 28', 'Nov 29 – Dec 1', 'Dec 2 – 4'])
+  })
+})
+
+const blueprint = (instantiations: number, buildCost?: number, saved?: number): AdminUsageBlueprint => ({
+  ref: instantiations, title: 'A', bundled: buildCost === undefined, instantiations: { value: instantiations, previous: 0 }, adopters: 1, buildCost, saved, byDay: [],
+})
+
+describe('savedPerCopy', () => {
+  it('averages over copies of blueprints with a build cost alone', () => {
+    expect(savedPerCopy([blueprint(4, 10, 36), blueprint(27), blueprint(2, 5, 8)])).toBeCloseTo(44 / 6)
+    expect(savedPerCopy([blueprint(27)])).toBeUndefined()
+  })
+})
+
+const person = (name: string, spend: number, activeDays = 1, turns = 1): AdminUsagePerson => ({ id: name, name, activeDays, workspaces: 1, turns, spend })
+
+describe('sortPeople', () => {
+  it('puts those who did nothing in the window last, whatever the order', () => {
+    const people = [person('Zed', 0, 0, 0), person('Amy', 2), person('Bob', 9), person('Al', 0, 0, 0)]
+    expect(sortPeople(people, 'spend').map(({ name }) => name)).toEqual(['Bob', 'Amy', 'Al', 'Zed'])
+    expect(sortPeople(people, 'name').map(({ name }) => name)).toEqual(['Amy', 'Bob', 'Al', 'Zed'])
+    expect(isInactive(people[0]!)).toBe(true)
   })
 })

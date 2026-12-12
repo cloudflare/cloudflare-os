@@ -798,7 +798,7 @@ const PAGES: GalleryPage[] = [
 
   { id: 'settings', group: 'Settings', name: 'Settings', Page: SettingsPreview },
   { id: 'admin', group: 'Settings', name: 'Admin', Page: AdminSettingsPreview },
-  { id: 'admin-usage', group: 'Settings', name: 'Admin usage', Page: AdminUsagePreview },
+  { id: 'admin-insights', group: 'Settings', name: 'Admin insights', Page: AdminUsagePreview },
   { id: 'admin-formats', group: 'Settings', name: 'Admin formats', Page: AdminFormatsPreview },
   { id: 'admin-models', group: 'Settings', name: 'Admin models', Page: AdminModelsPreview },
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },

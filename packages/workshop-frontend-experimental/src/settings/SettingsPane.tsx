@@ -77,7 +77,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, usa
     models: <ModelSettings />,
     preferences: <PreferenceSettings />,
     notifications: <NotificationSettings />,
-    'admin-usage': <AdminUsageSettings {...usage} />,
+    'admin-insights': <AdminUsageSettings {...usage} />,
     'admin-general': <AdminGeneralSettings />,
     'admin-services': <AdminServiceSettings />,
     'admin-formats': <AdminFormatSettings />,

@@ -1,5 +1,5 @@
 import {
-  Analytics01Icon, Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
+  Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, DashboardSquare01Icon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
   RefreshCwIcon, SearchList01Icon, Settings02Icon, UserAdd01Icon, UserIcon, type Icon,
 } from '@/components/icons'
 
@@ -10,7 +10,7 @@ export const SETTINGS_SECTION_IDS = [
   'notifications',
   'models',
   'usage',
-  'admin-usage',
+  'admin-insights',
   'admin-general',
   'admin-services',
   'admin-formats',
@@ -64,7 +64,7 @@ export const SETTINGS_GROUP: SectionGroup = {
 export const ADMIN_GROUP: SectionGroup = {
   label: 'Admin',
   sections: [
-    { id: 'admin-usage', label: 'Usage', summary: 'People, spend and blueprints', icon: Analytics01Icon },
+    { id: 'admin-insights', label: 'Insights', summary: 'People, spend and blueprints', icon: DashboardSquare01Icon },
     { id: 'admin-general', label: 'General', summary: 'Name, logo, notices and agent instructions', icon: Settings02Icon },
     { id: 'admin-services', label: 'Services', summary: 'Which services and resources are offered', icon: ConnectIcon },
     { id: 'admin-formats', label: 'Formats', summary: 'The kinds of thing offered to be made', icon: FileTextIcon },

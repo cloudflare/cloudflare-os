@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button } from '@gadgets/ui'
 import { DailyChart } from '@/components/DailyChart'
-import { Sparkline } from '@/components/Sparkline'
+import { MiniBars } from '@/components/MiniBars'
 import { AdminCapabilityProvider } from '@/settings/admin/AdminContext'
 import { AdminUsageSettings } from '@/settings/admin/AdminUsageSettings'
 import type { UsageShown } from '@/settings/admin/usage/usageFigures'
@@ -79,22 +79,22 @@ export const AdminUsagePreview = () => {
               series={[{ label: 'Active', values: [8, 31, 28, 35, 33, 29, 10], tone: 'neutral' }, { label: 'Builders', values: [3, 14, 16, 19, 15, 12, 4], tone: 'info' }]}
               formatValue={String}
               integer
+              partialLast
             />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
-            <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'brand' }]} formatValue={money} />
+            <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'teal' }]} formatValue={money} partialLast />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
-            <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'brand' }]} formatValue={money} />
+            <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'teal' }]} formatValue={money} partialLast />
           </div>
         </div>
       </Section>
-      <Section title="Sparkline (how a count went over a window, its last day marked: rising, falling, flat at nothing, and a single day)">
-        <div className="flex items-center gap-6 rounded-3xl bg-kumo-tint px-5 py-4">
-          <Sparkline values={[0, 1, 0, 2, 1, 3, 2, 4, 3, 5]} />
-          <Sparkline values={[5, 4, 4, 3, 2, 2, 1, 1, 0, 0]} />
-          <Sparkline values={[0, 0, 0, 0, 0, 0, 0]} />
-          <Sparkline values={[2]} />
+      <Section title="MiniBars (copies made over a window, on one scale across rows: rising, falling, none, and one bucket; the last is today, so far)">
+        <div className="flex items-center gap-6 rounded-3xl bg-kumo-tint px-5 pt-12 pb-4">
+          {[[0, 1, 0, 2, 1, 3, 2, 4, 3, 5], [5, 4, 4, 3, 2, 2, 1, 1, 0, 0], [0, 0, 0, 0, 0, 0, 0], [2]].map((values, row) => (
+            <MiniBars key={row} aria-label={`Row ${row + 1}`} values={values} max={5} labels={values.map((_, index) => `Week ${index + 1}`)} formatValue={(value) => `${value} made`} partialLast />
+          ))}
         </div>
       </Section>
     </>

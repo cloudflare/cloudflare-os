@@ -20,7 +20,7 @@ export const Route = createFileRoute('/_app/settings')({
       section,
       ...(section === 'admin-reports' && openReportOf(search)),
       ...(section === 'admin-audit' && auditFilterOf(search)),
-      ...(section === 'admin-usage' && usageShownOf(search)),
+      ...(section === 'admin-insights' && usageShownOf(search)),
     }
   },
   component: Settings,
@@ -32,7 +32,7 @@ function Settings() {
   // Read again rather than taken as what is left beside the part: whatever else an address says
   // is passed on to here too, malformed or not.
   const auditFilter = section === 'admin-audit' ? auditFilterOf(search) : {}
-  const usageShown = section === 'admin-usage' ? usageShownOf(search) : {}
+  const usageShown = section === 'admin-insights' ? usageShownOf(search) : {}
   const navigate = useNavigate()
   const router = useRouter()
 
@@ -58,7 +58,7 @@ function Settings() {
       usage={{
         shown: usageShown,
         // In place, as the audit log's filters are.
-        onShownChange: (shown) => void navigate({ to: '/settings', search: { section: 'admin-usage', ...shown }, replace: true, state: true }),
+        onShownChange: (shown) => void navigate({ to: '/settings', search: { section: 'admin-insights', ...shown }, replace: true, state: true }),
       }}
       reportHref={(id) => router.buildLocation({ to: '/settings', search: { section: 'admin-reports', report: id } }).href}
       report={report}

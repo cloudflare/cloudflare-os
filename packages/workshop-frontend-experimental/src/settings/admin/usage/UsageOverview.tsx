@@ -1,13 +1,14 @@
 import type { ReactNode } from 'react'
-import type { AdminUsageCount, AdminUsageOverview } from '@gadgets/workshop-shared/api'
+import type { AdminUsageBlueprint, AdminUsageCount, AdminUsageOverview } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { SettingsCard, SettingsGroup } from '@gadgets/ui'
 import { DailyChart } from '@/components/DailyChart'
 import { formatTokenCount } from '@/components/usageFormat'
 import {
   changeOf, comparesWithBefore, describeChange, firstRecordedDay, formatAxisMoney, formatChange, formatCompactCount, formatCount, formatDay, formatLongDay,
-  formatMoney, formatMonth, formatShare, modelName, PURPOSE_DETAILS, PURPOSE_NAMES, UNKNOWN,
+  formatMoney, formatShare, modelName, PURPOSE_DETAILS, PURPOSE_NAMES, savedPerCopy, UNKNOWN,
 } from './usageFigures'
+import { UsageHint } from './UsageHint'
 
 // How a count moved, in a few characters, with the same in words for whatever reads it out.
 const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
@@ -21,7 +22,7 @@ const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: 
 }
 
 // A figure under a tile's headline, with its value at the line's end, as the audit's stats have them.
-const Line = ({ label, children }: { label: string; children: ReactNode }) => (
+const Line = ({ label, children }: { label: ReactNode; children: ReactNode }) => (
   <div className="flex items-baseline justify-between gap-4 border-t border-kumo-line py-3 first:border-t-0">
     <dt className="min-w-0 text-kumo-subtle">{label}</dt>
     <dd className="flex shrink-0 items-baseline gap-2 text-kumo-default tabular-nums">{children}</dd>
@@ -36,12 +37,14 @@ type TileProps = {
   unit?: string
   /** How it moved from the window before, under it. */
   change?: AdminUsageCount
+  /** What the figure is, in a line under it, where its title does not say. */
+  note?: string
   days: number
   children: ReactNode
 }
 
 // One of the headline figures, on a surface of its own, with what goes with it under it.
-const Tile = ({ title, value, unit, change, days, children }: TileProps) => (
+const Tile = ({ title, value, unit, change, note, days, children }: TileProps) => (
   <SettingsCard>
     <section aria-label={title} className="flex flex-col border-b border-kumo-line py-4">
       <h3 className="text-sm text-kumo-subtle">{title}</h3>
@@ -54,6 +57,7 @@ const Tile = ({ title, value, unit, change, days, children }: TileProps) => (
           <ChangeNote count={change} days={days} /> <span aria-hidden="true">vs previous {days} days</span>
         </p>
       )}
+      {note && <p className="mt-0.5 text-sm text-kumo-subtle">{note}</p>}
     </section>
     <dl className="flex flex-col">{children}</dl>
   </SettingsCard>
@@ -62,7 +66,7 @@ const Tile = ({ title, value, unit, change, days, children }: TileProps) => (
 // A share of the largest, as a bar under a row's name: the largest fills the row.
 const Meter = ({ part, whole }: { part: number; whole: number }) => (
   <span aria-hidden="true" className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-kumo-contrast/6">
-    <span className="block h-full rounded-full bg-kumo-brand/60" style={{ width: `${whole > 0 ? Math.max(part > 0 ? 1.5 : 0, (part / whole) * 100) : 0}%` }} />
+    <span className="block h-full rounded-full bg-kumo-badge-teal" style={{ width: `${whole > 0 ? Math.max(part > 0 ? 1.5 : 0, (part / whole) * 100) : 0}%` }} />
   </span>
 )
 
@@ -76,13 +80,13 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
  * blueprints saved, each against the window before, then active people and spend by day, and
  * where the spend went, by model and by purpose.
  */
-export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) => {
+export const UsageOverview = ({ overview, blueprintList }: { overview: AdminUsageOverview; blueprintList?: AdminUsageBlueprint[] }) => {
   const { days, from, trackingSince, people, spend, blueprints, byDay } = overview
   // Against a window before that was not recorded all through, every change would read as growth.
   const compare = comparesWithBefore(from, days, trackingSince)
   const firstKnown = firstRecordedDay(byDay.map(({ day }) => day), trackingSince)
   const against = (count: AdminUsageCount) => (compare ? count : undefined)
-  const month = formatMonth(spend.month.month)
+  const perCopy = blueprintList && savedPerCopy(blueprintList)
   const dayLabels = byDay.map(({ day }) => formatDay(day))
   const dayNames = byDay.map(({ day }) => formatLongDay(day))
   const topModel = Math.max(0, ...spend.byModel.map(({ cost }) => cost))
@@ -94,7 +98,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
       <div className="@container">
         <div className="grid gap-3 @2xl:grid-cols-3">
           <Tile title="People" value={formatCount(people.active.value)} unit="active" change={against(people.active)} days={days}>
-            <Line label="Builders">
+            <Line label={<UsageHint hint="Started an agent turn">Builders</UsageHint>}>
               {compare && <ChangeNote count={people.builders} days={days} className="text-sm text-kumo-subtle" />}
               {formatCount(people.builders.value)}
             </Line>
@@ -102,17 +106,22 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
             <Line label="All accounts">{formatCount(people.total)}</Line>
           </Tile>
           <Tile title="Spend" value={formatMoney(spend.total.value)} change={against(spend.total)} days={days}>
-            <Line label={`${month} to date`}>{formatMoney(spend.month.toDate)}</Line>
-            <Line label={`${month} projected`}>{formatMoney(spend.month.projected)}</Line>
-            <Line label="From AI Gateway">{formatShare(spend.confirmed, spend.total.value)}</Line>
+            <Line label="This month so far">{formatMoney(spend.month.toDate)}</Line>
+            <Line label="This month, projected">{formatMoney(spend.month.projected)}</Line>
+            {spend.confirmed > 0 && (
+              <Line label={<UsageHint hint="The rest is estimated from list prices">Priced by AI Gateway</UsageHint>}>{formatShare(spend.confirmed, spend.total.value)}</Line>
+            )}
           </Tile>
-          <Tile title="Blueprint value" value={formatMoney(blueprints.saved)} unit="saved" days={days}>
-            <Line label="Gadgets made">
+          <Tile title="Blueprint savings" value={formatMoney(blueprints.saved)} unit="est." note="Build cost avoided, less adapting" days={days}>
+            <Line label="Copies made">
               {compare && <ChangeNote count={blueprints.instantiations} days={days} className="text-sm text-kumo-subtle" />}
               {formatCount(blueprints.instantiations.value)}
             </Line>
-            <Line label="Saved per gadget">
-              {blueprints.instantiations.value > 0 ? formatMoney(blueprints.saved / blueprints.instantiations.value) : UNKNOWN}
+            <Line label={<UsageHint hint="Over copies of blueprints whose build cost is known">Saved per copy</UsageHint>}>
+              {perCopy === undefined ? UNKNOWN : formatMoney(perCopy)}
+            </Line>
+            <Line label="Blueprints used">
+              {blueprintList ? formatCount(blueprintList.filter(({ instantiations }) => instantiations.value > 0).length) : UNKNOWN}
             </Line>
           </Tile>
         </div>
@@ -133,6 +142,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               formatTick={formatCompactCount}
               integer
               firstKnown={firstKnown}
+              partialLast
             />
           </div>
         </SettingsCard>
@@ -145,14 +155,16 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               kind="bar"
               days={dayLabels}
               dayNames={dayNames}
-              series={[{ label: 'Spend', values: byDay.map(({ spend: cost }) => cost), tone: 'brand' }]}
+              series={[{ label: 'Spend', values: byDay.map(({ spend: cost }) => cost), tone: 'teal' }]}
               formatValue={formatMoney}
               formatTick={formatAxisMoney}
               firstKnown={firstKnown}
+              partialLast
             />
           </div>
         </SettingsCard>
-        <div className="@container">
+        {/* Apart from the chart by a little more than the group's own gap, as the tiles are from the charts. */}
+        <div className="mt-2 @container">
           <div className="grid items-start gap-3 @2xl:grid-cols-2">
             <SettingsCard>
               <CardTitle>By model</CardTitle>

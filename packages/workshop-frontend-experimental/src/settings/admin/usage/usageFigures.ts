@@ -1,4 +1,7 @@
-import type { AdminUsageCount, AdminUsagePurpose } from '@gadgets/workshop-shared/api'
+import {
+  ADMIN_USAGE_PEOPLE_SORTS, SUGGESTED_MODELS, type AdminUsageBlueprint, type AdminUsageCount, type AdminUsagePeopleSort, type AdminUsagePerson,
+  type AdminUsagePurpose,
+} from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
 export const UNKNOWN = '—'
@@ -95,8 +98,19 @@ export const PURPOSE_DETAILS: Record<AdminUsagePurpose, string> = {
   housekeeping: 'Titles and keeping chats warm',
 }
 
-/** A model's id as a row names it: the part after its provider. The rest bucket is "Other". */
-export const modelName = (model: string) => (model === 'other' ? 'Other' : (model.split('/').at(-1) || model))
+// Every model the Workshop knows by name, by its id: what the model pickers call it.
+const KNOWN_MODELS = new Map(Object.values(SUGGESTED_MODELS).flatMap((models) => Object.entries(models).map(([id, { name }]) => [id, name])))
+
+/**
+ * A model as the model pickers name it ("Claude Sonnet 5.5"), from its id, with or without its
+ * provider before it; one the Workshop does not know by its id after any provider. The rest of
+ * the spend, summed, is "Other".
+ */
+export const modelName = (model: string) => {
+  if (model === 'other') return 'Other'
+  const known = KNOWN_MODELS.get(model) ?? KNOWN_MODELS.get(model.slice(model.indexOf('/') + 1))
+  return known ?? (model.split('/').at(-1) || model)
+}
 
 // A UTC day (YYYY-MM-DD) as a date. The usage counts UTC days, so it is read in UTC.
 const asDate = (day: string) => {
@@ -126,13 +140,6 @@ export const formatDayWithYear = (day: string) => {
   return date ? LONG_DAY_YEAR.format(date) : day
 }
 
-const MONTH = new Intl.DateTimeFormat('en', { month: 'short', timeZone: 'UTC' })
-
-/** A month given as YYYY-MM, by its short name: Dec. */
-export const formatMonth = (month: string) => {
-  const date = asDate(`${month}-01`)
-  return date ? MONTH.format(date) : month
-}
 
 /** The windows usage can be read over, in days, and the one shown first. */
 export const USAGE_WINDOWS = [7, 30, 90] as const
@@ -145,7 +152,7 @@ export type UsageView = (typeof USAGE_VIEWS)[number]
 
 /**
  * What the Usage part shows, kept in the settings' address beside it
- * (`?section=admin-usage&view=people&days=7`) so that it lasts a reload and can be linked. The
+ * (`?section=admin-insights&view=people&days=7`) so that it lasts a reload and can be linked. The
  * first view and the default window are left out of it.
  */
 export type UsageShown = { view?: Exclude<UsageView, 'overview'>; days?: Exclude<UsageWindow, typeof DEFAULT_USAGE_WINDOW> }
@@ -209,3 +216,66 @@ export const binned = (values: number[], points = 15) => {
   }
   return runs
 }
+
+/** The UTC days (YYYY-MM-DD) of a window `days` long from `from`, oldest first. */
+export const windowDays = (from: string, days: number) => {
+  const start = asDate(from)
+  if (!start) return []
+  return Array.from({ length: days }, (_, index) => new Date(start.getTime() + index * 86_400_000).toISOString().slice(0, 10))
+}
+
+/**
+ * What each run `binned` sums is of, said as days: "Dec 12", or "Dec 6 – 12" within a month and
+ * "Nov 28 – Dec 4" across one.
+ */
+export const binnedRanges = (days: string[], points = 15) => {
+  const size = Math.max(1, Math.ceil(days.length / points))
+  const ranges: string[] = []
+  for (let end = days.length; end > 0; end -= size) {
+    const first = days[Math.max(0, end - size)]!
+    const last = days[end - 1]!
+    const [firstMonth] = formatDay(first).split(' ')
+    const [lastMonth, lastDate] = formatDay(last).split(' ')
+    ranges.unshift(first === last ? formatDay(last) : `${formatDay(first)} – ${firstMonth === lastMonth ? lastDate : formatDay(last)}`)
+  }
+  return ranges
+}
+
+/**
+ * The estimated saving per copy over the blueprints that have a build cost, as the others save
+ * nothing that can be said: none where no copy of one was made.
+ */
+export const savedPerCopy = (blueprints: AdminUsageBlueprint[]) => {
+  const costed = blueprints.filter(({ buildCost }) => buildCost !== undefined)
+  const copies = costed.reduce((total, { instantiations }) => total + instantiations.value, 0)
+  const saved = costed.reduce((total, { saved: each }) => total + (each ?? 0), 0)
+  return copies > 0 ? saved / copies : undefined
+}
+
+/** How the People list can be ordered: the server's orders, and two more it orders by itself. */
+export type PeopleSort = AdminUsagePeopleSort | 'workspaces' | 'turns'
+
+/** Whether the server can order by `sort`, so that a list longer than one read can be. */
+export const serverSorts = (sort: PeopleSort): sort is AdminUsagePeopleSort => (ADMIN_USAGE_PEOPLE_SORTS as readonly string[]).includes(sort)
+
+/** Whether someone did nothing in the window: no session, no turn, no spend. */
+export const isInactive = ({ activeDays, turns, spend }: AdminUsagePerson) => activeDays === 0 && turns === 0 && spend === 0
+
+const PEOPLE_ORDER: Record<PeopleSort, (a: AdminUsagePerson, b: AdminUsagePerson) => number> = {
+  spend: (a, b) => b.spend - a.spend,
+  activeDays: (a, b) => b.activeDays - a.activeDays,
+  lastActive: (a, b) => (b.lastActive ?? 0) - (a.lastActive ?? 0),
+  workspaces: (a, b) => b.workspaces - a.workspaces,
+  turns: (a, b) => b.turns - a.turns,
+  name: () => 0,
+}
+
+/**
+ * Everyone, ordered as `sort` says, most first but for the name, A to Z, the name settling ties;
+ * those who did nothing in the window after everyone who did, whatever the order.
+ */
+export const sortPeople = (people: AdminUsagePerson[], sort: PeopleSort) =>
+  people.toSorted((a, b) =>
+    Number(isInactive(a)) - Number(isInactive(b))
+    || PEOPLE_ORDER[sort](a, b)
+    || a.name.localeCompare(b.name))
