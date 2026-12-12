@@ -15,7 +15,7 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "b6f8bfae629d52d6de25cdc9d498678f3e592603ed164b2695ed50c5935f42af",
+  "overlaySha256": "2845f67a97d08e84dbc91f3180507df43eae7d7bbfb221beaddc6f5f90e6633f",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -119,10 +119,12 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       "scopeParam": "account_id",
       "idParam": "worker_name",
       "oauthScopes": [
-        "workers-observability.read"
+        "workers-observability.read",
+        "workers-scripts.metadata_read"
       ],
       "apiTokenGroups": [
-        "Account: Workers Observability: Read"
+        "Account: Workers Observability: Read",
+        "Account: Workers Scripts: Read"
       ],
       "supportsResourceScopedGrants": true
     },
@@ -174,7 +176,8 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
         }
       ],
       "baselineOAuthScopes": [
-        "workers-observability.read"
+        "workers-observability.read",
+        "workers-scripts.metadata_read"
       ],
       "creatable": false
     },

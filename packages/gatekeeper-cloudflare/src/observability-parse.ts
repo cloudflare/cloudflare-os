@@ -6,6 +6,7 @@
 // out of a security check instead of producing the typed 502 the rest of the module returns, so
 // every element is narrowed here before any caller — or any filter — touches it.
 
+import type { ClassifiedCloudflareError } from "./metadata/remediation.js";
 import type {
   CloudflareObservabilityAggregate,
   CloudflareObservabilityCalculationSeries,
@@ -16,7 +17,6 @@ import type {
   CloudflareObservabilityValue,
   CloudflareObservabilityValueType,
 } from "./types.js";
-
 /**
  * A Workers Observability failure, carrying the status callers switch on.
  *
@@ -38,6 +38,11 @@ export class CloudflareObservabilityApiError extends Error {
      * set this; our own messages are safe to log in full.
      */
     readonly fromProvider: boolean = false,
+    /**
+     * Full-envelope upstream classification computed before `codes` is trimmed for diagnostic
+     * logging, preserving nested `error_chain` codes and codes beyond the 3-code summary cap.
+     */
+    readonly classification?: ClassifiedCloudflareError,
   ) {
     super(message);
   }

@@ -8,8 +8,12 @@
 
 import { RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
+import { summarizeConfinementFilter } from "./confinement.js";
 import type { ApprovalQueue, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
-import type { CloudflareObservabilityApi } from "./observability-api.js";
+import {
+  parseObservabilityTimeframe,
+  type CloudflareObservabilityApi,
+} from "./observability-api.js";
 import type {
   CloudflareObservabilityCalculationQuery,
   CloudflareObservabilityCalculationResult,
@@ -38,27 +42,14 @@ const MAX_TARGET_LENGTH = 120;
 
 /** A bounded, value-free description of a filter, for an approval-queue entry. */
 export function summarizeFilter(filter?: CloudflareObservabilityFilter): string {
-  if (!filter) return "none";
-  const conditions: string[] = [];
-  const pending = [filter];
-  let combination = "";
-  while (pending.length > 0 && conditions.length <= MAX_SUMMARIZED_CONDITIONS) {
-    const current = pending.shift()!;
-    if (current.kind === "group") {
-      combination = current.filterCombination;
-      pending.push(...current.filters);
-    } else {
-      conditions.push(`${current.key} ${current.operation}`);
-    }
-  }
-  const shown = conditions.slice(0, MAX_SUMMARIZED_CONDITIONS);
-  const overflow = conditions.length > shown.length || pending.length > 0;
-  return `${shown.join(combination === "or" ? " or " : ", ")}${overflow ? ", ..." : ""}`;
+  return summarizeConfinementFilter(filter, MAX_SUMMARIZED_CONDITIONS);
 }
 
 @validateRpc()
-export class CloudflareObservabilitySessionImpl extends RpcTarget
-    implements CloudflareObservabilitySession {
+export class CloudflareObservabilitySessionImpl
+  extends RpcTarget
+  implements CloudflareObservabilitySession
+{
   readonly #api: CloudflareObservabilityApi;
   readonly #queue: RpcStub<ApprovalQueue>;
   readonly #target: string;
@@ -81,14 +72,19 @@ export class CloudflareObservabilitySessionImpl extends RpcTarget
     this.#subresource = subresource;
   }
 
-  [Symbol.dispose](): void { this.#queue[Symbol.dispose](); }
-
-  #queryDescription(options?: CloudflareObservabilityDiscoveryOptions): string {
-    const timeframe = options?.timeframe
-      ? `${options.timeframe.from.toISOString()} to ${options.timeframe.to.toISOString()}`
+  [Symbol.dispose](): void {
+    this.#queue[Symbol.dispose]();
+  }
+  #queryDescription(
+    options?: CloudflareObservabilityDiscoveryOptions,
+    parsedTimeframe?: { from: number; to: number },
+  ): string {
+    const timeframe = parsedTimeframe
+      ? `${new Date(parsedTimeframe.from).toISOString()} to ${new Date(parsedTimeframe.to).toISOString()}`
       : "the last hour";
-    return `${this.#target}; timeframe ${timeframe}; ` +
-      `filter ${summarizeFilter(options?.filter)}; search ${options?.search ? "yes" : "no"}`;
+    const filter = summarizeFilter(options?.filter);
+    const search = options?.search ? "yes" : "no";
+    return `${this.#target}; timeframe=${timeframe}; filter=${filter}; search=${search}`;
   }
 
   #resultDescription(
@@ -96,70 +92,127 @@ export class CloudflareObservabilitySessionImpl extends RpcTarget
     noun: string,
     statistics?: CloudflareObservabilityStatistics,
   ): string {
-    return `returned ${count} ${noun}` +
-      (statistics ? `; ${statistics.rowsRead} rows and ${statistics.bytesRead} bytes scanned` : "");
+    const base = `returned ${count} ${noun}`;
+    if (!statistics) return base;
+    return `${base} (${statistics.rowsRead} rows and ${statistics.bytesRead} bytes scanned)`;
   }
 
   // Every read authorizes through here, which makes `subresources` required: a read that omitted
-  // them would be checked by nothing but addObserver().
+  // them would be checked by nothing but `addObserver()`.
   #authorizeObservation(
     description: ObservationDescription & { subresources: string[] },
   ): Promise<void> {
     return this.#queue.authorizeObservation(description);
   }
 
-  async #observe<T>(
+  async #observe<T, O extends CloudflareObservabilityDiscoveryOptions | undefined>(
     title: string,
-    options: CloudflareObservabilityDiscoveryOptions | undefined,
-    read: () => Promise<T>,
+    options: O,
+    read: (normalizedOptions: O) => Promise<T>,
     description: (result: T) => string,
   ): Promise<T> {
-    const result = await read();
+    const parsedTimeframe = options?.timeframe
+      ? parseObservabilityTimeframe(options.timeframe)
+      : undefined;
+    const normalizedOptions = (
+      parsedTimeframe ? { ...options, timeframe: parsedTimeframe } : options
+    ) as O;
+    const result = await read(normalizedOptions);
     await this.#authorizeObservation({
       title,
-      description: `${this.#queryDescription(options)}; ${description(result)}.`,
+      description: `${this.#queryDescription(normalizedOptions, parsedTimeframe)}; ${description(result)}`,
       subresources: [this.#subresource],
     });
     return result;
   }
 
-  async listKeys(options?: CloudflareObservabilityDiscoveryOptions): Promise<CloudflareObservabilityKey[]> {
-    return this.#observe("Discover Workers telemetry fields", options,
-      () => this.#api.listKeys(options),
-      result => this.#resultDescription(result.length, "fields"));
+  async listKeys(
+    options?: CloudflareObservabilityDiscoveryOptions,
+  ): Promise<CloudflareObservabilityKey[]> {
+    return this.#observe(
+      "Discover Workers telemetry fields",
+      options,
+      (normalizedOptions) => this.#api.listKeys(normalizedOptions),
+      (result) => this.#resultDescription(result.length, "fields"),
+    );
   }
 
-  async listValues(key: string, type: CloudflareObservabilityValueType,
-                   options?: CloudflareObservabilityDiscoveryOptions): Promise<CloudflareObservabilityValue[]> {
-    return this.#observe("Discover Workers telemetry values", options,
-      () => this.#api.listValues(key, type, options),
-      result => this.#resultDescription(result.length, "values"));
+  async listValues(
+    key: string,
+    type: CloudflareObservabilityValueType,
+    options?: CloudflareObservabilityDiscoveryOptions,
+  ): Promise<CloudflareObservabilityValue[]> {
+    return this.#observe(
+      "Discover Workers telemetry values",
+      options,
+      (normalizedOptions) => this.#api.listValues(key, type, normalizedOptions),
+      (result) => this.#resultDescription(result.length, "values"),
+    );
   }
 
-  async listEvents(query?: CloudflareObservabilityEventsQuery): Promise<CloudflareObservabilityEventsPage> {
-    return this.#observe("Read Workers events", query, () => this.#api.listEvents(query), result =>
-      this.#resultDescription(result.events.length, "events", result.statistics));
+  async listEvents(
+    query?: CloudflareObservabilityEventsQuery,
+  ): Promise<CloudflareObservabilityEventsPage> {
+    return this.#observe(
+      "Read Workers events",
+      query,
+      (normalizedQuery) => this.#api.listEvents(normalizedQuery),
+      (result) => this.#resultDescription(result.events.length, "events", result.statistics),
+    );
   }
 
-  async listInvocations(query?: CloudflareObservabilityInvocationsQuery): Promise<CloudflareObservabilityInvocationsPage> {
-    return this.#observe("Read Worker invocations", query, () => this.#api.listInvocations(query), result =>
-      this.#resultDescription(result.invocations.length, "invocations", result.statistics));
+  async listInvocations(
+    query?: CloudflareObservabilityInvocationsQuery,
+  ): Promise<CloudflareObservabilityInvocationsPage> {
+    return this.#observe(
+      "Read Worker invocations",
+      query,
+      (normalizedQuery) => this.#api.listInvocations(normalizedQuery),
+      (result) =>
+        this.#resultDescription(result.invocations.length, "invocations", result.statistics),
+    );
   }
 
-  async listTraces(query?: CloudflareObservabilityTracesQuery): Promise<CloudflareObservabilityTracesPage> {
-    return this.#observe("Read Worker traces", query, () => this.#api.listTraces(query), result =>
-      this.#resultDescription(result.traces.length, "trace summaries", result.statistics));
+  async listTraces(
+    query?: CloudflareObservabilityTracesQuery,
+  ): Promise<CloudflareObservabilityTracesPage> {
+    return this.#observe(
+      "Read Worker traces",
+      query,
+      (normalizedQuery) => this.#api.listTraces(normalizedQuery),
+      (result) =>
+        this.#resultDescription(result.traces.length, "trace summaries", result.statistics),
+    );
   }
 
-  async getTrace(traceId: string, options?: CloudflareObservabilityTraceOptions): Promise<CloudflareObservabilityTrace> {
-    return this.#observe("Read Worker trace", options, () => this.#api.getTrace(traceId, options), result =>
-      this.#resultDescription(
-        result.count, `trace events${result.truncated ? " (truncated)" : ""}`, result.statistics,
-      ));
+  async getTrace(
+    traceId: string,
+    options?: CloudflareObservabilityTraceOptions,
+  ): Promise<CloudflareObservabilityTrace> {
+    const traceOptions =
+      options?.timeframe !== undefined ? { timeframe: options.timeframe } : undefined;
+    return this.#observe(
+      "Read Worker trace",
+      traceOptions,
+      (normalizedOptions) => this.#api.getTrace(traceId, normalizedOptions),
+      (result) =>
+        this.#resultDescription(
+          result.count,
+          `trace events${result.truncated ? " (truncated)" : ""}`,
+          result.statistics,
+        ),
+    );
   }
 
-  async calculate(query: CloudflareObservabilityCalculationQuery): Promise<CloudflareObservabilityCalculationResult> {
-    return this.#observe("Calculate Workers metrics", query, () => this.#api.calculate(query), result =>
-      this.#resultDescription(result.calculations.length, "calculations", result.statistics));
+  async calculate(
+    query: CloudflareObservabilityCalculationQuery,
+  ): Promise<CloudflareObservabilityCalculationResult> {
+    return this.#observe(
+      "Calculate Workers metrics",
+      query,
+      (normalizedQuery) => this.#api.calculate(normalizedQuery),
+      (result) =>
+        this.#resultDescription(result.calculations.length, "calculations", result.statistics),
+    );
   }
 }

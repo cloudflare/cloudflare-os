@@ -153,13 +153,12 @@ describe("Cloudflare OAuth", () => {
 });
 
 describe("isGrantDeath", () => {
-  // How Cloudflare rejects a revoked grant is unverified, so every OAuth error in a 4xx but 429
-  // still expires the account; only failures that say nothing about the grant, the client's own
-  // included, leave it connected.
+  // Strictly RFC 6749 `invalid_grant` below HTTP 500 (excluding 429) expires the account;
+  // other OAuth errors, non-error 200 responses, WAF challenges, rate limits, and 5xx/transport failures leave it alive.
   it.each<[string, boolean, () => Response]>([
-    ["invalid_grant", true, () => Response.json({ error: "invalid_grant" }, { status: 400 })],
+    ["invalid_grant (400)", true, () => Response.json({ error: "invalid_grant" }, { status: 400 })],
+    ["invalid_grant (401)", true, () => Response.json({ error: "invalid_grant" }, { status: 401 })],
     ["a 200 invalid_grant", true, () => Response.json({ error: "invalid_grant" })],
-    ["another OAuth error", true, () => Response.json({ error: "invalid_request" }, { status: 400 })],
     ["invalid_client", false, () => Response.json({ error: "invalid_client" }, { status: 401 })],
     ["a bare 400", false, () => new Response("nope", { status: 400 })],
     ["a WAF challenge", false, () => new Response("<html></html>", {

@@ -76,8 +76,8 @@
       "dualScope": {
         "scopeParam": "account_id",
         "idParam": "worker_name",
-        "oauthScopes": ["workers-observability.read"],
-        "apiTokenGroups": ["Account: Workers Observability: Read"],
+        "oauthScopes": ["workers-observability.read", "workers-scripts.metadata_read"],
+        "apiTokenGroups": ["Account: Workers Observability: Read", "Account: Workers Scripts: Read"],
         "supportsResourceScopedGrants": true
       },
       "subresourceFragments": [{ "name": "account", "param": "account_id" }],
@@ -117,7 +117,7 @@
           },
           { "name": "workerName", "pattern": "^.+$" }
         ],
-        "baselineOAuthScopes": ["workers-observability.read"],
+        "baselineOAuthScopes": ["workers-observability.read", "workers-scripts.metadata_read"],
         "creatable": false
       },
       "configurator": {
