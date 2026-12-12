@@ -92,8 +92,10 @@ export type GoogleChatGatekeeperImplProps = {
   /**
    * Present for a Chat app binding, always with `spaceId`: the conversation's messages to the app
    * that address this gadget reach its hook, and its posts are the app's, signed `displayName`.
+   * `allowedAskers` (`users/{id}`), when set, are the only people besides the connected user whose
+   * messages reach it; it has no effect in the user's direct message with the app.
    */
-  app?: { displayName: string };
+  app?: { displayName: string; allowedAskers?: readonly string[] };
 };
 
 /** The namespace of the subresource IDs Chat reads report. */
@@ -185,6 +187,15 @@ function spaceLabel(info: ChatSpaceInfo): string {
 
 function userLabel(user: ChatUser | undefined): string {
   return user?.name ? plainInline(user.name) : user?.id ?? "an unknown user";
+}
+
+/**
+ * Who a Chat bot connection of `selfId`'s limited to `allowedAskers` lets prompt its gadget: "you and
+ * 2 people you chose". The owner, always allowed, is never counted among them.
+ */
+function appAskers(allowedAskers: readonly string[], selfId: string): string {
+  const count = allowedAskers.filter(id => id !== selfId).length;
+  return count === 0 ? "you" : `you and ${count} ${count === 1 ? "person" : "people"} you chose`;
 }
 
 // ── Storage ─────────────────────────────────────────────────────────
@@ -2100,7 +2111,9 @@ export class GoogleChatGatekeeperImpl
       return {
         url: space.spaceUri ?? `https://chat.google.com/room/${chatSpaceId(boundSpace)}`,
         title: `${spaceTitle} (bot: ${app.displayName})`,
-        snippet: `Answers in Google Chat as the Cloudflare OS app, signed "${app.displayName}".`,
+        snippet: `Answers in Google Chat as the Cloudflare OS app, signed "${app.displayName}".` +
+          (space.spaceType === "DIRECT_MESSAGE" || app.allowedAskers === undefined
+            ? "" : ` Only ${appAskers(app.allowedAskers, self.id)} can prompt it.`),
         suggestedBindingName: "GOOGLE_CHAT_BOT",
         tsType: "ChatSpace",
         hookTsType: "ChatMessageHook",
@@ -2258,6 +2271,8 @@ export class GoogleChatGatekeeperImpl
     }
     const params: ChatHookParams = { spaceName, ...(threadName !== undefined ? { threadName } : {}) };
     using delivery: RpcStub<ChatHookDelivery> = await this.ctx.restore(params);
+    // Its owner's direct message with the app has no one else to allow.
+    const allowedAskers = appSpace?.spaceType === "DIRECT_MESSAGE" ? undefined : app?.allowedAskers;
     const controller = this.ctx.exports.ChatHookController({ props: {
       ...params,
       key: crypto.randomUUID(),
@@ -2268,6 +2283,7 @@ export class GoogleChatGatekeeperImpl
         app: {
           connectionId: this.#connectionId(), slug: chatBotSlug(app.displayName), displayName: app.displayName,
           ...(appSpace?.spaceType === "DIRECT_MESSAGE" ? { dm: true } : {}),
+          ...(allowedAskers !== undefined ? { allowedAskers } : {}),
         },
       } : {}),
       delivery,
@@ -2276,11 +2292,12 @@ export class GoogleChatGatekeeperImpl
       await queue.bindHook(controller, hook, {
         title: "Answer in Google Chat as the Cloudflare OS app",
         description: `Call this hook with each message that @mentions the Cloudflare OS app in ${spaceName}, ` +
-          "or is sent to it directly there, from anyone in that conversation. It can read that conversation " +
-          `as you and queue replies as the app, signed "${app.displayName}", for approval. While a question ` +
-          `waits, the app also posts and updates a public status message there, signed "${app.displayName}", ` +
-          "saying it is thinking, still working, waiting for your approval, or was not allowed to post, " +
-          "without asking you.",
+          `or is sent to it directly there, from ${allowedAskers === undefined
+            ? "anyone in that conversation" : `${appAskers(allowedAskers, self.id)} in that conversation`}. ` +
+          "It can read that conversation as you and queue replies as the app, signed " +
+          `"${app.displayName}", for approval. While a question waits, the app also posts and updates ` +
+          `a public status message there, signed "${app.displayName}", saying it is thinking, still ` +
+          "working, waiting for your approval, or was not allowed to post, without asking you.",
       });
       return;
     }
