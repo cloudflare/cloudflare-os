@@ -5,7 +5,7 @@ import { SettingsCard, SettingsGroup } from '@gadgets/ui'
 import { DailyChart } from '@/components/DailyChart'
 import { formatTokenCount } from '@/components/usageFormat'
 import {
-  changeOf, describeChange, formatAxisMoney, formatChange, formatCompactCount, formatCount, formatDay, formatLongDay,
+  changeOf, comparesWithBefore, describeChange, firstRecordedDay, formatAxisMoney, formatChange, formatCompactCount, formatCount, formatDay, formatLongDay,
   formatMoney, formatMonth, formatShare, modelName, PURPOSE_DETAILS, PURPOSE_NAMES,
 } from './usageFigures'
 
@@ -62,7 +62,7 @@ const Tile = ({ title, value, unit, change, days, children }: TileProps) => (
 // A share of the largest, as a bar under a row's name: the largest fills the row.
 const Meter = ({ part, whole }: { part: number; whole: number }) => (
   <span aria-hidden="true" className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-kumo-contrast/6">
-    <span className="block h-full rounded-full bg-kumo-contrast/70" style={{ width: `${whole > 0 ? Math.max(part > 0 ? 1.5 : 0, (part / whole) * 100) : 0}%` }} />
+    <span className="block h-full rounded-full bg-kumo-contrast/30" style={{ width: `${whole > 0 ? Math.max(part > 0 ? 1.5 : 0, (part / whole) * 100) : 0}%` }} />
   </span>
 )
 
@@ -77,7 +77,11 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
  * where the spend went, by model and by purpose.
  */
 export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) => {
-  const { days, people, spend, blueprints, gadgets, byDay } = overview
+  const { days, from, trackingSince, people, spend, blueprints, gadgets, byDay } = overview
+  // Against a window before that was not recorded all through, every change would read as growth.
+  const compare = comparesWithBefore(from, days, trackingSince)
+  const firstKnown = firstRecordedDay(byDay.map(({ day }) => day), trackingSince)
+  const against = (count: AdminUsageCount) => (compare ? count : undefined)
   const month = formatMonth(spend.month.month)
   const dayLabels = byDay.map(({ day }) => formatDay(day))
   const dayNames = byDay.map(({ day }) => formatLongDay(day))
@@ -89,22 +93,22 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
       {/* Side by side where the part is wide enough for all three. */}
       <div className="@container">
         <div className="grid items-start gap-3 @2xl:grid-cols-3">
-          <Tile title="People" value={formatCount(people.active.value)} unit="active" change={people.active} days={days}>
+          <Tile title="People" value={formatCount(people.active.value)} unit="active" change={against(people.active)} days={days}>
             <Line label="Builders">
-              <ChangeNote count={people.builders} days={days} className="text-sm text-kumo-subtle" />
+              {compare && <ChangeNote count={people.builders} days={days} className="text-sm text-kumo-subtle" />}
               {formatCount(people.builders.value)}
             </Line>
             <Line label="New accounts">{formatCount(people.created.value)}</Line>
             <Line label="All accounts">{formatCount(people.total)}</Line>
           </Tile>
-          <Tile title="Spend" value={formatMoney(spend.total.value)} change={spend.total} days={days}>
+          <Tile title="Spend" value={formatMoney(spend.total.value)} change={against(spend.total)} days={days}>
             <Line label={`${month} to date`}>{formatMoney(spend.month.toDate)}</Line>
             <Line label={`${month} projected`}>{formatMoney(spend.month.projected)}</Line>
             <Line label="From AI Gateway">{formatShare(spend.confirmed, spend.total.value)}</Line>
           </Tile>
           <Tile title="Blueprint value" value={formatMoney(blueprints.saved)} unit="saved" days={days}>
             <Line label="Gadgets made">
-              <ChangeNote count={blueprints.instantiations} days={days} className="text-sm text-kumo-subtle" />
+              {compare && <ChangeNote count={blueprints.instantiations} days={days} className="text-sm text-kumo-subtle" />}
               {formatCount(blueprints.instantiations.value)}
             </Line>
             <Line label="All new gadgets">{formatCount(gadgets.created.value)}</Line>
@@ -126,6 +130,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               formatValue={formatCount}
               formatTick={formatCompactCount}
               integer
+              firstKnown={firstKnown}
             />
           </div>
         </SettingsCard>
@@ -141,6 +146,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               series={[{ label: 'Spend', values: byDay.map(({ spend: cost }) => cost), tone: 'neutral' }]}
               formatValue={formatMoney}
               formatTick={formatAxisMoney}
+              firstKnown={firstKnown}
             />
           </div>
         </SettingsCard>

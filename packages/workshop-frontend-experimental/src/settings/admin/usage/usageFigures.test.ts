@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  changeOf, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  changeOf, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -104,5 +104,23 @@ describe('trackingStartIn', () => {
     expect(trackingStartIn('2026-11-13', '2026-12-01')).toBe('2026-12-01')
     expect(trackingStartIn('2026-11-13', '2026-10-01')).toBeUndefined()
     expect(trackingStartIn('2026-11-13', undefined)).toBeUndefined()
+  })
+})
+
+describe('comparesWithBefore', () => {
+  it('compares only with a window before that was recorded all through', () => {
+    // The window from Nov 13 for 30 days has the 30 days from Oct 14 before it.
+    expect(comparesWithBefore('2026-11-13', 30, '2026-10-14')).toBe(true)
+    expect(comparesWithBefore('2026-11-13', 30, '2026-10-15')).toBe(false)
+    expect(comparesWithBefore('2026-11-13', 30, '2026-12-01')).toBe(false)
+    expect(comparesWithBefore('2026-11-13', 30, undefined)).toBe(false)
+  })
+})
+
+describe('firstRecordedDay', () => {
+  it('finds the first day on or after recording began', () => {
+    expect(firstRecordedDay(['2026-12-01', '2026-12-02', '2026-12-03'], '2026-12-02')).toBe(1)
+    expect(firstRecordedDay(['2026-12-01', '2026-12-02'], '2026-01-01')).toBe(0)
+    expect(firstRecordedDay(['2026-12-01', '2026-12-02'], undefined)).toBe(2)
   })
 })

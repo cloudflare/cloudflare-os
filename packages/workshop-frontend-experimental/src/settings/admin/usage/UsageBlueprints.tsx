@@ -14,11 +14,11 @@ const byline = ({ author, bundled }: AdminUsageBlueprint) => (author ? author.na
 
 /**
  * The blueprints gadgets were made from in the last `days` days, most made first, as the server
- * orders them: how many were made, against the window before, by how many people, what making
+ * orders them: how many were made, against the window before where that was recorded all through (`compare`), by how many people, what making
  * the blueprint cost and what adapting a copy did, the spend that saved, when one was last made,
  * and how many on each day. On a narrow list the columns that do not fit are left out.
  */
-export const UsageBlueprints = ({ days, reloads }: { days: number; reloads: number }) => {
+export const UsageBlueprints = ({ days, reloads, compare }: { days: number; reloads: number; compare: boolean }) => {
   const { value: blueprints, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageBlueprints({ days }))
 
   return (
@@ -66,10 +66,10 @@ export const UsageBlueprints = ({ days, reloads }: { days: number; reloads: numb
                             </td>
                             <td className="py-3 text-right align-top">
                               <span className="block text-kumo-default tabular-nums">{formatCount(blueprint.instantiations.value)}</span>
-                              <span className="block text-sm text-kumo-subtle tabular-nums">
+                              {compare && <span className="block text-sm text-kumo-subtle tabular-nums">
                                 <span aria-hidden="true">{formatChange(change)}</span>
                                 <span className="sr-only">{describeChange(change, days)}</span>
-                              </span>
+                              </span>}
                             </td>
                             <td className={cn(WIDE, 'py-3 text-right align-top tabular-nums')}>{formatCount(blueprint.adopters)}</td>
                             <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.buildCost)}</td>

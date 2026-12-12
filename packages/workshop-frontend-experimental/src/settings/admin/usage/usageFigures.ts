@@ -172,3 +172,21 @@ export const updatedNote = (activity: string) => `Updated ${/^(Just now|Yesterda
  */
 export const trackingStartIn = (from: string, trackingSince: string | undefined) =>
   trackingSince !== undefined && trackingSince > from ? trackingSince : undefined
+
+/**
+ * Whether the window before the one shown, `days` long and ending the day before `from`, was
+ * recorded all through, so that a change against it means something. Where it was not, the counts
+ * before would read low and every change as growth.
+ */
+export const comparesWithBefore = (from: string, days: number, trackingSince: string | undefined) => {
+  if (trackingSince === undefined) return false
+  const start = new Date(`${from}T00:00:00Z`).getTime() - days * 86_400_000
+  return Number.isFinite(start) && trackingSince <= new Date(start).toISOString().slice(0, 10)
+}
+
+/** The index of the first of `days` (YYYY-MM-DD, oldest first) that was recorded, 0 where all were. */
+export const firstRecordedDay = (days: string[], trackingSince: string | undefined) => {
+  if (trackingSince === undefined) return days.length
+  const index = days.findIndex((day) => day >= trackingSince)
+  return index < 0 ? days.length : index
+}

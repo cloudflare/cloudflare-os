@@ -32,6 +32,11 @@ export type DailyChartProps = {
   formatTick?: (value: number) => string
   /** The values are counts, so the axis steps by whole numbers. */
   integer?: boolean
+  /**
+   * The first day anything was recorded on, where the window starts before it: the days before
+   * are shaded and say so, rather than drawn as nothing.
+   */
+  firstKnown?: number
   height?: number
 }
 
@@ -47,7 +52,7 @@ const DAY_LABEL_ROOM = 64
  * series. Pointing at a day, or moving to one with the arrow keys once it has the focus, shows its
  * values beside it. Whatever reads it out has a table of every day instead.
  */
-export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, formatValue, formatTick = formatValue, integer = false, height = 176 }: DailyChartProps) => {
+export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, formatValue, formatTick = formatValue, integer = false, firstKnown = 0, height = 176 }: DailyChartProps) => {
   const frame = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [active, setActive] = useState<number>()
@@ -86,14 +91,17 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
   // Bars are as wide as a band less a gap, and no wider than reads as a bar.
   const barWidth = Math.max(1, Math.min(band - 2, 20))
   const readoutLeft = active === undefined ? 0 : xOf(active)
+  const unknown = active !== undefined && active < firstKnown
+  const said = (values: number[], index: number) => (index < firstKnown ? 'Not recorded' : formatValue(values[index] ?? 0))
   const readout = active !== undefined && (
     <>
       <span className="block font-medium text-kumo-default">{dayNames[active]}</span>
-      {series.map(({ label: name, values, tone }) => (
+      {unknown && <span className="text-kumo-subtle">Not recorded yet</span>}
+      {!unknown && series.map(({ label: name, values, tone }) => (
         <span key={name} className="flex items-center gap-1.5">
           {series.length > 1 && <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', SWATCH[tone])} />}
           <span className="text-kumo-subtle">{name}</span>
-          <span className="ms-auto ps-3 text-kumo-default tabular-nums">{formatValue(values[active] ?? 0)}</span>
+          <span className="ms-auto ps-3 text-kumo-default tabular-nums">{said(values, active)}</span>
         </span>
       ))}
     </>
@@ -130,6 +138,14 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
                 <text x={AXIS_WIDTH - 8} y={yOf(tick)} dy="0.32em" textAnchor="end" className="fill-kumo-subtle tabular-nums">{formatTick(tick)}</text>
               </g>
             ))}
+            {firstKnown > 0 && (
+              <g>
+                <rect x={AXIS_WIDTH} y={TOP} width={band * Math.min(firstKnown, count)} height={plotHeight} className="fill-kumo-contrast/4" />
+                {band * firstKnown >= 96 && (
+                  <text x={AXIS_WIDTH + (band * Math.min(firstKnown, count)) / 2} y={TOP + plotHeight / 2} dy="0.32em" textAnchor="middle" className="fill-kumo-subtle">Not recorded yet</text>
+                )}
+              </g>
+            )}
             {named.map((index) => (
               <text key={index} x={xOf(index)} y={height - 6} textAnchor={index === count - 1 && count > 1 ? 'end' : 'middle'} dx={index === count - 1 && count > 1 ? band / 2 : 0} className="fill-kumo-subtle">
                 {days[index]}
@@ -139,6 +155,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
               <line x1={xOf(active)} x2={xOf(active)} y1={TOP} y2={TOP + plotHeight} className="stroke-kumo-contrast/20" shapeRendering="crispEdges" />
             )}
             {kind === 'bar' && series[0] && series[0].values.map((value, index) => {
+              if (index < firstKnown) return null
               const y = yOf(value)
               const barHeight = TOP + plotHeight - y
               if (barHeight <= 0) return null
@@ -156,7 +173,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
             {kind === 'line' && series.map(({ label: name, values, tone }) => (
               <path
                 key={name}
-                d={values.map((value, index) => `${index === 0 ? 'M' : 'L'}${xOf(index)},${yOf(value)}`).join('')}
+                d={values.slice(firstKnown).map((value, index) => `${index === 0 ? 'M' : 'L'}${xOf(index + firstKnown)},${yOf(value)}`).join('')}
                 fill="none"
                 strokeWidth={2}
                 strokeLinejoin="round"
@@ -164,7 +181,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
                 className={STROKE[tone]}
               />
             ))}
-            {kind === 'line' && active !== undefined && series.map(({ label: name, values, tone }) => (
+            {kind === 'line' && active !== undefined && !unknown && series.map(({ label: name, values, tone }) => (
               <circle key={name} cx={xOf(active)} cy={yOf(values[active] ?? 0)} r={4} strokeWidth={2} className={cn(FILL[tone], 'stroke-kumo-tint')} />
             ))}
             {/* What is pointed at: the whole plot, each day a band of it. */}
@@ -192,7 +209,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
         )}
         {/* The day moved to by key, read out. */}
         <p aria-live="polite" className="sr-only">
-          {active !== undefined ? `${dayNames[active]}: ${series.map(({ label: name, values }) => `${name} ${formatValue(values[active] ?? 0)}`).join(', ')}` : ''}
+          {active !== undefined ? unknown ? `${dayNames[active]}: not recorded yet` : `${dayNames[active]}: ${series.map(({ label: name, values }) => `${name} ${said(values, active)}`).join(', ')}` : ''}
         </p>
       </div>
       <table className="sr-only">
@@ -207,7 +224,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
           {dayNames.map((day, index) => (
             <tr key={day}>
               <th scope="row">{day}</th>
-              {series.map(({ label: name, values }) => <td key={name}>{formatValue(values[index] ?? 0)}</td>)}
+              {series.map(({ label: name, values }) => <td key={name}>{said(values, index)}</td>)}
             </tr>
           ))}
         </tbody>

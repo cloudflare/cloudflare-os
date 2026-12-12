@@ -5,7 +5,7 @@ import { Button, EmptyState, formatActivity, Select, Tabs } from '@gadgets/ui'
 import { useNow } from '@/hooks/useNow'
 import { UsageBlueprints } from './usage/UsageBlueprints'
 import {
-  DEFAULT_USAGE_WINDOW, formatDayWithYear, trackingStartIn, updatedNote, USAGE_WINDOWS, usageShownFor, type UsageShown,
+  comparesWithBefore, DEFAULT_USAGE_WINDOW, formatDayWithYear, trackingStartIn, updatedNote, USAGE_WINDOWS, usageShownFor, type UsageShown,
   type UsageView, type UsageWindow,
 } from './usage/usageFigures'
 import { UsageOverview } from './usage/UsageOverview'
@@ -98,7 +98,7 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
         <UsagePeople days={days} reloads={reloads} />
       </Tabs.Panel>
       <Tabs.Panel value="blueprints" className="flex flex-col gap-12">
-        <UsageBlueprints days={days} reloads={reloads} />
+        <UsageBlueprints days={days} reloads={reloads} compare={comparesWithBefore(overview.from, overview.days, overview.trackingSince)} />
       </Tabs.Panel>
     </Tabs>
   )
