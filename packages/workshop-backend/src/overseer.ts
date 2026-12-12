@@ -2765,9 +2765,15 @@ class OverseerImpl implements AgentHooks {
     this.ctx.blockConcurrencyWhile(async () => {
       // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot). They
       // go before any migration writes, which an actor over its storage limit refuses while the
-      // copies hold the space (see deleteGadgetSnapshots).
-      this.deleteGadgetSnapshots(
-          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName));
+      // copies hold the space (see deleteGadgetSnapshots). The limit sees that space as free only
+      // once this database learns the deletions committed, so a write that grows it in the same
+      // turn is still refused, resetting the actor; awaiting the current bookmark waits for that.
+      let leftoverSnapshots =
+          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+      if (leftoverSnapshots.length > 0) {
+        this.deleteGadgetSnapshots(leftoverSnapshots);
+        await this.ctx.storage.getCurrentBookmark();
+      }
       if (this.storage.version.get() === 1) await migrateToGitStorage(this);
       migrateToActionIndexes(this);
       migrateToWorkpieceTypes(this);
