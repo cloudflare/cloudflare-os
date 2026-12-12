@@ -16,6 +16,8 @@ const PAGES: Record<string, string> = {
 
 // The admin's parts of the settings are the old UI's admin page, a tab each; the rest its profile.
 const ADMIN_TABS: Record<string, string> = {
+  // The old UI has no usage tab, so its admin page opens where it starts.
+  'admin-usage': 'general',
   'admin-general': 'general',
   'admin-services': 'gatekeepers',
   'admin-formats': 'formats',

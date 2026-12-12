@@ -7,6 +7,7 @@ export type { Icon, IconProps, IconWeight } from '@gadgets/ui'
 export const AiMagicIcon = hugeIcon(Hugeicons.AiMagicIcon)
 export const Alert02Icon = hugeIcon(Hugeicons.Alert02Icon)
 export const AlertCircleIcon = hugeIcon(Hugeicons.AlertCircleIcon)
+export const Analytics01Icon = hugeIcon(Hugeicons.Analytics01Icon)
 export const AppWindowIcon = hugeIcon(Hugeicons.AppWindowIcon)
 export const ArrowDown01Icon = hugeIcon(Hugeicons.ArrowDown01Icon)
 export const ArrowDown02Icon = hugeIcon(Hugeicons.ArrowDown02Icon)

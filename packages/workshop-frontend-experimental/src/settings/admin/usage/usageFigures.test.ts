@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest'
+import {
+  changeOf, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  usageShownFor, usageShownOf,
+} from './usageFigures'
+
+describe('formatMoney', () => {
+  it('keeps cents below a thousand and goes short from there', () => {
+    expect(formatMoney(0)).toBe('$0')
+    expect(formatMoney(0.004)).toBe('<$0.01')
+    expect(formatMoney(0.42)).toBe('$0.42')
+    expect(formatMoney(12.3)).toBe('$12.30')
+    expect(formatMoney(999.99)).toBe('$999.99')
+    expect(formatMoney(999.996)).toBe('$1k')
+    expect(formatMoney(1234)).toBe('$1.2k')
+    expect(formatMoney(14_200)).toBe('$14k')
+    expect(formatMoney(1_250_000)).toBe('$1.3M')
+  })
+
+  it('writes a negative amount with a minus sign', () => {
+    expect(formatMoney(-3.5)).toBe('−$3.50')
+  })
+})
+
+describe('formatAxisMoney', () => {
+  it('drops the zeros a round tick has', () => {
+    expect(formatAxisMoney(0)).toBe('$0')
+    expect(formatAxisMoney(0.25)).toBe('$0.25')
+    expect(formatAxisMoney(5)).toBe('$5')
+    expect(formatAxisMoney(2.5)).toBe('$2.5')
+    expect(formatAxisMoney(2000)).toBe('$2k')
+  })
+})
+
+describe('changeOf and formatChange', () => {
+  it('gives a rounded percentage against the window before', () => {
+    expect(formatChange(changeOf({ value: 112, previous: 100 }))).toBe('+12%')
+    expect(formatChange(changeOf({ value: 96, previous: 100 }))).toBe('−4%')
+    expect(formatChange(changeOf({ value: 5, previous: 5 }))).toBe('0%')
+  })
+
+  it('has no percentage where there was nothing before', () => {
+    expect(formatChange(changeOf({ value: 3, previous: 0 }))).toBe('New')
+    expect(formatChange(changeOf({ value: 0, previous: 0 }))).toBe('—')
+  })
+
+  it('says the change in words for a screen reader', () => {
+    expect(describeChange(changeOf({ value: 112, previous: 100 }), 30)).toBe('up 12% on the previous 30 days')
+    expect(describeChange(changeOf({ value: 1, previous: 2 }), 7)).toBe('down 50% on the previous 7 days')
+    expect(describeChange(changeOf({ value: 3, previous: 0 }), 7)).toBe('none in the previous 7 days')
+  })
+})
+
+describe('formatShare', () => {
+  it('is unknown of nothing', () => {
+    expect(formatShare(41, 50)).toBe('82%')
+    expect(formatShare(0, 0)).toBe('—')
+  })
+})
+
+describe('modelName', () => {
+  it('names a model without its provider, and the rest as Other', () => {
+    expect(modelName('anthropic/claude-sonnet-4-5')).toBe('claude-sonnet-4-5')
+    expect(modelName('gpt-5')).toBe('gpt-5')
+    expect(modelName('other')).toBe('Other')
+  })
+})
+
+describe('formatDay', () => {
+  it('reads the day in UTC, and leaves one it cannot read as it is', () => {
+    expect(formatDay('2026-12-01')).toBe('Dec 1')
+    expect(formatDay('soon')).toBe('soon')
+  })
+})
+
+describe('usageShownOf', () => {
+  it('keeps the view and the window the part has', () => {
+    expect(usageShownOf({ view: 'people', days: 7 })).toEqual({ view: 'people', days: 7 })
+    expect(usageShownOf({ view: 'blueprints', days: '90' })).toEqual({ view: 'blueprints', days: 90 })
+  })
+
+  it('leaves out the defaults and whatever it cannot use', () => {
+    expect(usageShownOf({ view: 'overview', days: 30 })).toEqual({})
+    expect(usageShownOf({ view: 'risk', days: 12, kind: 'grant' })).toEqual({})
+  })
+
+  it('writes back what it reads', () => {
+    expect(usageShownFor('overview', 30)).toEqual({})
+    expect(usageShownFor('people', 7)).toEqual({ view: 'people', days: 7 })
+    expect(usageShownOf(usageShownFor('blueprints', 90))).toEqual({ view: 'blueprints', days: 90 })
+  })
+})
+
+describe('updatedNote', () => {
+  it('fits a list’s words into a sentence', () => {
+    expect(updatedNote('Just now')).toBe('Updated just now')
+    expect(updatedNote('5 min ago')).toBe('Updated 5 min ago')
+    expect(updatedNote('Monday')).toBe('Updated Monday')
+  })
+})
+
+describe('trackingStartIn', () => {
+  it('is the day recording began only where the window reaches back before it', () => {
+    expect(trackingStartIn('2026-11-13', '2026-12-01')).toBe('2026-12-01')
+    expect(trackingStartIn('2026-11-13', '2026-10-01')).toBeUndefined()
+    expect(trackingStartIn('2026-11-13', undefined)).toBeUndefined()
+  })
+})

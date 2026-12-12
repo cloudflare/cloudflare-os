@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { auditFilterOf, type AuditFilter } from '@/settings/admin/audit/auditFilter'
 import { openReportOf } from '@/settings/admin/reports/reportFilter'
+import { usageShownOf, type UsageShown } from '@/settings/admin/usage/usageFigures'
 import { SettingsPane } from '@/settings/SettingsPane'
 import { isSettingsSection, type SettingsSection } from '@/settings/settingsSections'
 import { furtherIntoSettings, intoSettingsPart, reportFromList, settingsMenuSteps } from '../-settingsSteps'
@@ -9,15 +10,17 @@ import { furtherIntoSettings, intoSettingsPart, reportFromList, settingsMenuStep
  * The user's settings, in parts: `?section=` names the one showing. Beside a sidebar the parts
  * are chosen there (`_app`); this is how a narrow screen goes into one from the list, and back.
  * The admin's audit log is narrowed by what else its part's address says (`?kind=grant`), which
- * no other part's address keeps, and `?report=` is the feedback report open in the Reports part.
+ * no other part's address keeps, `?report=` is the feedback report open in the Reports part, and
+ * `?view=people&days=7` what the Usage part shows.
  */
 export const Route = createFileRoute('/_app/settings')({
-  validateSearch: (search: Record<string, unknown>): { section?: SettingsSection; report?: string } & AuditFilter => {
+  validateSearch: (search: Record<string, unknown>): { section?: SettingsSection; report?: string } & AuditFilter & UsageShown => {
     const section = isSettingsSection(search.section) ? search.section : undefined
     return {
       section,
       ...(section === 'admin-reports' && openReportOf(search)),
       ...(section === 'admin-audit' && auditFilterOf(search)),
+      ...(section === 'admin-usage' && usageShownOf(search)),
     }
   },
   component: Settings,
@@ -29,6 +32,7 @@ function Settings() {
   // Read again rather than taken as what is left beside the part: whatever else an address says
   // is passed on to here too, malformed or not.
   const auditFilter = section === 'admin-audit' ? auditFilterOf(search) : {}
+  const usageShown = section === 'admin-usage' ? usageShownOf(search) : {}
   const navigate = useNavigate()
   const router = useRouter()
 
@@ -50,6 +54,11 @@ function Settings() {
         filter: auditFilter,
         // In place, as a part is chosen, so that going back leaves the log rather than undoing its filters one at a time.
         onFilterChange: (filter) => void navigate({ to: '/settings', search: { section: 'admin-audit', ...filter }, replace: true, state: true }),
+      }}
+      usage={{
+        shown: usageShown,
+        // In place, as the audit log's filters are.
+        onShownChange: (shown) => void navigate({ to: '/settings', search: { section: 'admin-usage', ...shown }, replace: true, state: true }),
       }}
       reportHref={(id) => router.buildLocation({ to: '/settings', search: { section: 'admin-reports', report: id } }).href}
       report={report}
