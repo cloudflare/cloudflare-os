@@ -309,20 +309,20 @@ export class CloudflareObservabilityApi {
     this.accountId = assertCloudflareAccountId(accountId);
   }
 
-  async #request(path: string, body: unknown): Promise<unknown> {
+  async #request(path: string, body?: unknown): Promise<unknown> {
     const token = await this.getToken();
     if (!token) throw new CloudflareObservabilityApiError(401, "Cloudflare credentials have expired.");
 
     const url = `${API_BASE}/accounts/${encodeURIComponent(this.accountId)}` +
-      `/workers/observability/telemetry/${path}`;
+      `/workers/observability/${path}`;
     for (let attempt = 1; attempt <= 2; attempt++) {
       let response: Response | undefined;
       try {
         response = await fetch(url, {
-          method: "POST",
+          method: body === undefined ? "GET" : "POST",
           headers: {
             "Authorization": `Bearer ${token}`,
-            "Content-Type": "application/json",
+            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
             "Accept": "application/json",
           },
           body: JSON.stringify(body),
@@ -357,7 +357,8 @@ export class CloudflareObservabilityApi {
         // meant to withhold. When a provider error carries no codes, the status is all that is left,
         // and that is the fail-closed answer.
         logger.warn("Workers Observability request failed", {
-          event: "observability.request.failed", path, status: error.status, attempt,
+          event: "observability.request.failed",
+          path: path.replace(/^telemetry\//, ""), status: error.status, attempt,
           ...(error.codes.length > 0 ? { providerCodes: error.codes.join(",") } : {}),
           ...(error.fromProvider ? {} : { error }),
         });
@@ -373,6 +374,14 @@ export class CloudflareObservabilityApi {
       }
     }
     throw new Error("Unreachable Workers Observability retry state.");
+  }
+
+  /** Require account-level permission and confirm a live, unscoped telemetry read. */
+  async assertAccountTelemetryAccess(): Promise<void> {
+    // Telemetry itself can succeed for a credential with access to only one Worker.
+    const result = await this.#request("queries?perPage=5");
+    if (!Array.isArray(result)) throw invalidResponse();
+    await this.#listTelemetryKeys(1);
   }
 
   /**
@@ -412,7 +421,7 @@ export class CloudflareObservabilityApi {
   ): Promise<QueryResult> {
     const limit = validatedLimit(options?.limit);
     const includeSeries = options?.includeSeries ?? options?.granularity !== undefined;
-    const result = await this.#request("query", {
+    const result = await this.#request("telemetry/query", {
       queryId: `gadgets-${view}`,
       view,
       // Keeps this query out of the user's saved-query history; it is a read, not a saved view.
@@ -482,7 +491,13 @@ export class CloudflareObservabilityApi {
     if (this.#requiresDerivedDiscovery(options)) {
       return deriveKeys(await this.#discoverySample(options), limit);
     }
-    return parseKeys(await this.#request("keys", {
+    return this.#listTelemetryKeys(limit, options);
+  }
+
+  async #listTelemetryKeys(
+    limit: number, options?: CloudflareObservabilityDiscoveryOptions,
+  ): Promise<CloudflareObservabilityKey[]> {
+    return parseKeys(await this.#request("telemetry/keys", {
       ...timeframe(options?.timeframe),
       datasets: DATASETS,
       needle: options?.search,
@@ -500,7 +515,7 @@ export class CloudflareObservabilityApi {
     if (this.#requiresDerivedDiscovery(options)) {
       return deriveValues(await this.#discoverySample(options), field, type, limit);
     }
-    return parseValues(await this.#request("values", {
+    return parseValues(await this.#request("telemetry/values", {
       timeframe: timeframe(options?.timeframe),
       datasets: DATASETS,
       needle: options?.search,

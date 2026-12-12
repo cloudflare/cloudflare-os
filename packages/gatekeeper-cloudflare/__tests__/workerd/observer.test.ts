@@ -1,9 +1,11 @@
-// The collaborator ACL: verifyObserverAccess() for the account every read reports, and
-// addObserver(), which still checks each binding as before reads reported one. The deny path, and
-// the refusal to treat an infrastructure failure as a denial, are both asserted here.
+// Both verifyObserverAccess() and addObserver() require account-wide access for either binding:
+// /queries?perPage=5 followed by /telemetry/keys. Only verification uses the observer's cache.
+// These tests cover denials and errors whose outcome cannot be determined.
 
-import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BILLING_SCOPES } from "../../src/oauth";
+import { ACCOUNT_OBSERVABILITY_RESOURCE, WORKER_OBSERVABILITY_RESOURCE } from "../../src/resources";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 const WORKER_PROPS = { userObjectId: "user-1", accountId: ACCOUNT_ID, workerName: "api-worker" };
@@ -13,6 +15,58 @@ const ACCOUNT_SUBRESOURCE = `account/${ACCOUNT_ID}`;
 // Each case gets its own facet name: a facet is cached per name, so reusing one would silently reuse
 // the first case's props.
 const hooks = env.TEST_HOOKS.getByName("hooks");
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("observer checks with connected credentials", () => {
+  const upgradedScopes = ["workers-observability.read", "workers-scripts.metadata_read"];
+
+  it.each([
+    { name: "account binding, account-wide observer", props: ACCOUNT_PROPS, queries: 200, scopes: ["workers-observability.read"] },
+    { name: "Worker binding, account-wide observer", props: WORKER_PROPS, queries: 200, scopes: upgradedScopes },
+    { name: "account binding, Worker-only observer", props: ACCOUNT_PROPS, queries: 403, scopes: upgradedScopes },
+    { name: "Worker binding, Worker-only observer", props: WORKER_PROPS, queries: 403, scopes: upgradedScopes },
+    { name: "Worker binding, billing-only observer", props: WORKER_PROPS, queries: undefined, scopes: [] },
+    { name: "Worker binding, metadata-only observer", props: WORKER_PROPS, queries: undefined, scopes: ["workers-scripts.metadata_read"] },
+  ])("$name", async ({ name, props, queries, scopes }) => {
+    const observer = env.USER_ACCOUNT.getByName(name);
+    await runInDurableObject(observer, async (_account, { storage }) => {
+      storage.kv.put("refreshToken", "refresh");
+      storage.kv.put("accessToken", { token: "observer-token", expires: Date.now() + 3_600_000 });
+      storage.kv.put("grantedScopes", [...BILLING_SCOPES, ...scopes]);
+    });
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = new URL(url).pathname.split("/").at(-1)!;
+      paths.push(path);
+      return path === "queries" && queries === 403
+        ? Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 })
+        : Response.json({ success: true, result: [] });
+    });
+
+    const allowed = queries === 200;
+    expect(await hooks.checkConnectedObserver(name, props, observer.id.toString(), [ACCOUNT_SUBRESOURCE]))
+      .toEqual({ allowedObserverIds: allowed ? ["observer"] : [], admitted: allowed });
+    expect(paths).toEqual(allowed ? ["queries", "keys", "queries", "keys"]
+      : queries === 403 ? ["queries", "queries"] : []);
+  });
+});
+
+it("requests fresh Worker consent without interrupting a legacy account binding", async () => {
+  const account = env.USER_ACCOUNT.getByName("legacy-consent");
+  await runInDurableObject(account, async (_account, { storage }) => {
+    storage.kv.put("grantedScopes", [...BILLING_SCOPES, "workers-observability.read"]);
+  });
+  const id = account.id.toString();
+
+  expect(await hooks.ensureResources(id, [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern])).toEqual({});
+  const { url } = await hooks.ensureResources(id, [WORKER_OBSERVABILITY_RESOURCE.urlPattern]);
+  expect(url).toBeDefined();
+  const nonce = new URL(url!).pathname.split("/").at(-1)!;
+  expect(await account.beginOAuthFlow(nonce)).toMatchObject({
+    scopes: [...BILLING_SCOPES, "workers-observability.read", "workers-scripts.metadata_read"],
+  });
+});
 
 describe("addObserver", () => {
   it("admits a collaborator whose own credentials can read the binding", async () => {

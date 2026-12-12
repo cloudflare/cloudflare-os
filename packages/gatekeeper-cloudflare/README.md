@@ -18,11 +18,12 @@ This package provides Cloudflare OAuth integration for Gadgets. It serves three 
   their names, timing, services, and counts describe the whole cross-service trace; a Worker binding
   can still retrieve its own events for a known trace ID.
 
-Observability connections request `workers-observability.read`. The OAuth client must allow that
-scope or Cloudflare will omit/reject it. Existing billing-only connections can add the grant when the
-user first selects an observability resource. Cloudflare exposes account and Worker resource choices,
-but both map to this one indivisible OAuth scope; resource bindings provide the finer capability
-boundary after connection.
+Observability connections request both `workers-observability.read` and
+`workers-scripts.metadata_read`. The latter grants read-only metadata and analytics access needed
+for per-Worker IAM roles. The Cloudflare dashboard OAuth client allowlist must include both scopes
+before deploying. Billing-only connections prompt for consent when the user first selects an
+observability resource. Legacy `workers-observability.read`-only grants retain account observability
+and prompt for fresh consent when the user selects a Worker observability binding.
 
 Workers telemetry is retained by Cloudflare for at most seven days. Queries default to the last hour,
 and the Worker picker searches the full retention window. Suggested bindings are
@@ -31,22 +32,19 @@ and the Worker picker searches the full retention window. Suggested bindings are
 ### Sharing a gadget that reads telemetry
 
 A binding is not transferable. Every read, through an account or a Worker binding alike, reports the
-account it queried as the subresource `account/<accountId>`, and the Workshop admits a collaborator
-to what was read only if **their own** connected Cloudflare account can read telemetry in that
-account (`verifyObserverAccess` checks their credentials, not the owner's). The check is an
-account-wide telemetry read; no individual Worker is checked. A collaborator without access is
-refused, and a verification that fails for any other reason — a 5xx, a transport error — is also a
-refusal rather than an admission.
+account it queried as the subresource `account/<accountId>`. Both `verifyObserverAccess` and
+`addObserver` use the collaborator's own Cloudflare credentials to require account-wide access for
+either binding. They first call `GET /workers/observability/queries?perPage=5` to check account-level
+permission, then `POST /workers/observability/telemetry/keys` to confirm live telemetry access. A
+denial stops the check; indeterminate failures such as transport errors throw and never admit a
+collaborator. Sharing with per-Worker-only collaborators remains deferred until Cloudflare exposes
+a public, read-only per-Worker telemetry authorization endpoint.
 
-The Workshop may ask about a collaborator on any read, so each collaborator's answers are cached in
-their own connected account and reused across every workspace: an allowed answer for up to 15
-minutes and a denial for up to 15 seconds, until their credentials are next installed. Cloudflare
-does not say when a role changes, so access revoked in Cloudflare can still admit a collaborator for
-up to 15 minutes, and a new grant is noticed within 15 seconds. A connection with no usable
-credentials, or whose grant no longer includes `workers-observability.read`, is refused whatever it
-learned before, a check a reconnect overtakes fails, and a failed check is never reused.
-`addObserver` still checks each binding live on every open, as it did before reads reported a
-subresource: a Worker binding with a telemetry query filtered to its Worker name.
+`addObserver` checks live without caching. For `verifyObserverAccess`, `UserAccount` caches each
+account's verdict across workspaces: up to 15 minutes for an allow and 15 seconds for a denial.
+Installing credentials invalidates the cache, and a reconnect that overtakes a check makes it
+throw. A connection without a usable token or an account observability grant is refused without
+consulting the cache. Indeterminate failures are never cached.
 
 ### What a Worker binding trusts, and what it re-checks
 
@@ -123,9 +121,10 @@ a visible truncation for an invisible one.
 ## Setting Up Cloudflare OAuth Credentials
 
 You need a Cloudflare dashboard OAuth client (client id + secret). The dashboard OAuth endpoints and
-scopes are hardcoded in `src/oauth.ts`, so you only configure the client id/secret and register the
-redirect URI. Ensure the client's scope allowlist includes `workers-observability.read` when this
-deployment offers Workers Observability resources.
+scopes are set by `src/oauth.ts` and `src/resources.ts`. Configure the client id/secret and register
+the redirect URI. For Workers Observability, the client's scope allowlist must include both
+`workers-observability.read` and `workers-scripts.metadata_read`. Enable
+`workers-scripts.metadata_read` on the client before deploying.
 
 ### Step 1: Register the redirect URI
 
