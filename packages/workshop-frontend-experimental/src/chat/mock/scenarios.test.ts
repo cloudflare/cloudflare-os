@@ -84,7 +84,7 @@ describe('scenarios', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const chat = await open(scenario('approval'))
     const { session, overseer, ready, rows } = chat
-    const pending = () => of(ready().pinned, 'action')
+    const pending = () => of(ready().pinned, 'action').filter(({ state }) => state === 'pending')
     const untilWaiting = () => {
       later()
       while (!overseer.player.getSnapshot().waitingFor && overseer.player.getSnapshot().position < overseer.player.getSnapshot().total) overseer.player.step()
@@ -109,10 +109,11 @@ describe('scenarios', () => {
     expect(new Set(whilePending)).toEqual(new Set(['Post to #platform']))
     expect(rows().map(({ kind }) => kind)).toEqual(['user', 'assistant', 'action', 'assistant', 'action', 'action', 'assistant', 'assistant', 'action'])
 
-    // Denied after the agent had written on, the card stays below what was written while it waited.
+    // Denied after the agent had written on, the card stays below what was written while it waited,
+    // where it waited, as nothing has been said since.
     later()
     await session.rejectAction(pending()[0].actionId)
-    expect(ready().pinned).toEqual([])
+    expect(ready().pinned).toMatchObject([{ kind: 'action', title: 'Post to #platform', state: 'denied' }])
     expect(rows().map(({ kind }) => kind).slice(-3)).toEqual(['assistant', 'assistant', 'action'])
     // The two labels were decided by the rule as they were made.
     expect(of(rows(), 'action').map(({ resolution }) => resolution)).toEqual([

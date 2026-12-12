@@ -26,7 +26,7 @@ import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
-import { formatActivity } from '@gadgets/ui'
+import { formatActivity, webUrl } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
 import { asideItemIcon } from './asideItemIcon'
@@ -37,6 +37,7 @@ import { itemChats } from './itemChats'
 import { lastShown } from './lastShown'
 import { useFilePreview, type FileState } from './useFilePreview'
 import { carryAside } from './useAsideNavigation'
+import { useConnectionPreview } from './useConnectionPreview'
 import { useGadgetConnection } from './useGadgetConnection'
 import { useGadgetFocus, type SpotAddress } from './useGadgetFocus'
 import { SINCE_MADE, useWorktree } from './useWorktree'
@@ -147,6 +148,9 @@ export const AsidePane = (props: AsidePaneProps) => {
     }),
   })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
+  // What a connection reaches, as its service's own code draws it, read-only, its waiting changes marked.
+  const { preview, ui: previewUi } = useConnectionPreview(item.kind === 'connection' ? item.connection : undefined, () => onFullScreenChange(false))
+  useEffect(() => preview?.showIn(() => frame.current?.contentWindow), [preview])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
@@ -252,6 +256,8 @@ export const AsidePane = (props: AsidePaneProps) => {
   const { pendingChatId } = snapshot
   const content = item.kind === 'file' ? (
     <FileContent key={item.key} file={item.file} state={fileState} />
+  ) : item.kind === 'connection' ? (
+    <GadgetView key={item.key} title={title} ui={previewUi} frame={frame} onReload={preview?.reload} />
   ) : item.output.type === 'worktree' ? (
     <WorktreeContent key={item.key} worktree={item.output} />
   ) : (
@@ -353,7 +359,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     active: paneItem(item, title),
     people: snapshot.people,
     link,
-    onReload: connection?.reload,
+    onReload: connection?.reload ?? preview?.reload,
     snapshot: connection && snapshot.viewOnly && {
       takenAt: snapshot.viewOnly.refreshedAt && formatActivity(snapshot.viewOnly.refreshedAt),
       onRefresh: () => {
@@ -397,7 +403,7 @@ export const AsidePane = (props: AsidePaneProps) => {
       onExpand={props.onExpand}
       besideChat={props.besideChat}
       // An app has a page of its own, and what else was made is the library's.
-      openPage={props.onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open app' : 'Open in Library', onOpen: props.onOpenPage }}
+      openPage={openPage(item, props.onOpenPage)}
     >
       {content}
       {exported}
@@ -431,6 +437,18 @@ export const AsidePane = (props: AsidePaneProps) => {
       <div className={cn('min-h-0 flex-1 flex-col', viewingSettings ? 'hidden' : 'flex')}>{pane}</div>
     </>
   )
+}
+
+/**
+ * Where the item is on its own, as the pane's menu offers it: an app's page, the library, the file
+ * alone, or a connection's resource at its service, which is where it is edited.
+ */
+const openPage = (item: AsideItem, onOpenPage: (() => void) | undefined) => {
+  if (item.kind === 'connection') {
+    const href = webUrl(item.connection.url)
+    return href ? { label: item.connection.service ? `Open in ${item.connection.service.name}` : 'Open in a new tab', onOpen: () => window.open(href, '_blank', 'noopener,noreferrer') } : undefined
+  }
+  return onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open app' : 'Open in Library', onOpen: onOpenPage }
 }
 
 // How long the Share button shows how copying the template's link went.

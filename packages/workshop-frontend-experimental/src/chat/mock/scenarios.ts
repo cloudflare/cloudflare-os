@@ -827,6 +827,41 @@ const agents: Scenario = {
 }
 
 /** Every scripted chat, in the order the picker lists them. */
+// The decisions doc the workspace is connected to, which its connection draws beside the chat.
+const DECISIONS_DOC = { gatekeeperId: 61, title: 'Platform decisions', paragraphs: [
+  'Decisions the platform team made this quarter, newest last.',
+  'Move the dashboard to the new chart library before Q4 planning.',
+  'Keep the on-call rotation at one week; revisit after the incident review.',
+] }
+const appendDecision = call('executeCode', { code: 'await env.DECISIONS.appendText("Retire the old metrics endpoint by November.")\n' }, { output: 'Queued for approval.\n' })
+
+const docEdit: Scenario = {
+  id: 'doc-edit',
+  title: 'Decisions doc',
+  description:
+    'The agent adds a line to a Google Doc the workspace is connected to. The doc opens beside the chat as its ' +
+    'service draws it, with the line waiting to be kept marked in it; the action card’s resource opens it again. ' +
+    'Keep it, and the doc reads again with the line in it.',
+  history: history([user('Add that we’re retiring the old metrics endpoint by November to the decisions doc.')]),
+  doc: DECISIONS_DOC,
+  script: turn(
+    say(agent({ text: 'I’ll add it at the end of the decisions doc.' })),
+    streamTool(appendDecision),
+    { message: agent({ toolCalls: [appendDecision] }), delay: 300 },
+    {
+      message: action({
+        title: 'Append to Platform decisions',
+        description: 'Adds one paragraph at the end of **Platform decisions**.',
+        gatekeeperId: DECISIONS_DOC.gatekeeperId,
+        resource: { title: 'Platform decisions', url: 'https://docs.google.com/document/d/platform-decisions' },
+        fields: [{ label: 'Text', kind: 'text', value: 'Retire the old metrics endpoint by November.' }],
+      }),
+      delay: 200,
+    },
+    say(agent({ text: 'It’s waiting at the end of the doc. Keep it and it goes in.' })),
+  ),
+}
+
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
@@ -837,6 +872,7 @@ export const SCENARIOS: Scenario[] = [
   observationHook,
   connection,
   output,
+  docEdit,
   gadgetAsks,
   worktree,
   errors,

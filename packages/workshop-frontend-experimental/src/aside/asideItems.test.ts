@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
-import type { ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
+import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -11,7 +11,12 @@ const user = (id: number, sentAt?: Date, files: string[] = []): UserItem => ({
   kind: 'user', id, key: `user:${id}`, text: '', parts: [], sentAt,
   attachments: files.map((name) => ({ id: name, name, mimeType: 'text/plain', size: 1 })),
 })
-const ready = (items: ChatItem[], pinned: OutputItem[] = []): ChatSnapshot => ({
+const action = (id: number, gatekeeperId: number, location?: string): ActionItem => ({
+  kind: 'action', id, key: `action:${id}`, actionId: id, title: `Action ${id}`, description: '', fields: [], state: 'pending', incomplete: false,
+  waitsForKeep: true, needsApproval: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
+  location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
+})
+const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
   sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
 })
@@ -20,6 +25,14 @@ describe('aside refs', () => {
   it('reads back what it writes', () => {
     expect(parseAsideRef(formatAsideRef({ kind: 'output', workpieceId: 0 }))).toEqual({ kind: 'output', workpieceId: 0 })
     expect(parseAsideRef(formatAsideRef({ kind: 'file', fileId: 'a-b:c' }))).toEqual({ kind: 'file', fileId: 'a-b:c' })
+    expect(parseAsideRef(formatAsideRef({ kind: 'connection', gatekeeperId: 7 }))).toEqual({ kind: 'connection', gatekeeperId: 7 })
+    expect(parseAsideRef(formatAsideRef({ kind: 'connection', gatekeeperId: 7, item: 'file:a b/c:d' }))).toEqual({ kind: 'connection', gatekeeperId: 7, item: 'file:a b/c:d' })
+  })
+
+  it('names no item longer than a gadget’s page could be sent to', () => {
+    expect(parseAsideRef(`connection-7:${'a'.repeat(256)}`)).toMatchObject({ item: 'a'.repeat(256) })
+    expect(parseAsideRef(`connection-7:${'a'.repeat(257)}`)).toBeUndefined()
+    expect(parseAsideRef('connection-x')).toBeUndefined()
   })
 
   it('takes a spot only as a gadget’s page could have said it', () => {
@@ -103,6 +116,33 @@ describe('chatAsideItems', () => {
 const summary = (workspaceId: string, workpieceId: number, title: string, created: Date, noun?: string): OutputSummary => ({
   workspaceId, workpieceId, title, created, workspaceTitle: '', lastActive: created,
   output: noun === undefined ? undefined : { id: noun, noun, plural: `${noun}s`, icon: 'fileText' },
+})
+
+describe('connections beside a chat', () => {
+  it('lists what the chat’s actions change through connections that draw it, each once, opened at its service', () => {
+    const items = chatAsideItems('ws', 3, ready([user(0, new Date(1)), action(1, 7), action(2, 7)], [action(3, 8, 'doc-1')]), (gatekeeperId, named) => named || gatekeeperId === 7)
+    expect(items.map(({ key }) => key)).toEqual(['connection-8:doc-1', 'connection-7'])
+    expect(items[0]).toMatchObject({ title: 'File doc-1', connection: { gatekeeperId: 8, item: 'doc-1', url: undefined } })
+    expect(items[1]).toMatchObject({ title: 'Doc 7', connection: { gatekeeperId: 7, url: 'https://docs.example.com/7', chatId: undefined } })
+  })
+
+  it('leaves out a connection that has not said it draws what it reaches, but not an item an action names', () => {
+    expect(chatAsideItems('ws', 3, ready([action(1, 7), action(2, 8, 'doc-1')])).map(({ key }) => key)).toEqual(['connection-8:doc-1'])
+  })
+
+  it('reads on the chat’s branch only where it holds one (Fork)', () => {
+    const forked = { ...ready([action(1, 7, 'doc')]), mode: 'fork' as const }
+    expect(chatAsideItems('ws', 3, forked)[0]).toMatchObject({ connection: { chatId: 3 } })
+  })
+
+  it('names the connections the chat’s actions go through, each once', () => {
+    expect(actedThrough(ready([action(1, 8), action(2, 7)], [action(3, 8)]))).toEqual([7, 8])
+  })
+
+  it('has no page of its own, and is what the ref says where the chat does not have it', () => {
+    expect(asideItemFor('ws', { kind: 'connection', gatekeeperId: 7, item: 'doc' }, 3)).toEqual({ key: 'connection-7:doc', title: 'Connection', kind: 'connection', connection: { workspaceId: 'ws', gatekeeperId: 7, item: 'doc' } })
+    expect(carriedOpen('connection-7')).toBeUndefined()
+  })
 })
 
 describe('workspaceAsideItems', () => {

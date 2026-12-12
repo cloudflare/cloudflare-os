@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { actedThrough } from '@/aside/asideItems'
+import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
 import type { ChatMode } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
@@ -32,7 +34,7 @@ import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
-import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
+import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
 import { keepChangeLines, keepReason } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
@@ -55,7 +57,7 @@ import { canShowFocus, messageFocusOf, offersUpToNow } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
-import { useOpenNewOutputs } from './useOpenNewOutputs'
+import { useOpenNewChanges, useOpenNewOutputs } from './useOpenNewOutputs'
 import { useCapturedLogs } from './useCapturedLogs'
 import { firstMessageOf } from './firstMessage'
 import { CapturedLogsChip } from '@/blocks/CapturedLogsChip'
@@ -80,6 +82,8 @@ export type ChatPaneProps = {
    */
   onOpenAttachment?: ChatItemHandlers['onOpenAttachment']
   onOpenOutput?: ChatItemHandlers['onOpenOutput']
+  /** Shows what a connection reaches beside the chat, or the one item of it, as its service draws it. */
+  onOpenConnection?: (connection: { gatekeeperId: number; item?: string }) => void
   /** Shows the gadget a sent message says its sender was looking at, at the spot in it. Left out, a message's focus only says so. */
   onOpenFocus?: ChatItemHandlers['onOpenFocus']
   outputHref?: ChatItemHandlers['outputHref']
@@ -131,7 +135,7 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
   outputOf(items, gadgetId)
     ?? { kind: 'output', id: 0, key: `keep-${gadgetId}`, workpieceId: gadgetId, title: title ?? 'Untitled', type: 'gadget', draft: changes.created.some((made) => made.gadgetId === gadgetId) }
 
-export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenConnection, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the viewer is looking at in the gadget beside the chat, which the next message can say.
   const viewing = useViewing(workspaceId, chatId)
@@ -161,6 +165,15 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     : []
   // The services they go through, for their logos, read only while there are some.
   const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
+  // What an action changes, shown beside the chat where its connection draws it: one that names
+  // the item it changes always does, and any other connection says whether it draws what it reaches.
+  const acted = useMemo(() => actedThrough(chat), [chat])
+  const previews = useConnectionPreviews(workspaceId, acted)
+  const previewOf = useCallback((action: Pick<ActionItem, 'gatekeeperId' | 'location'>) => {
+    const { gatekeeperId, location } = action
+    if (!onOpenConnection || gatekeeperId === undefined || (!location && !previews.has(gatekeeperId))) return undefined
+    return () => onOpenConnection({ gatekeeperId, item: location?.anchor })
+  }, [onOpenConnection, previews])
 
   const model = useDefaultModel()
   const workspaces = useWorkspaces()
@@ -295,6 +308,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   }, [actions, builds, latestRow])
   const commands = useChatCommands(workspaceId, actions.listCommands, chat.status === 'ready')
   useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput)
+  // What a change it queues does, beside it, as it is asked about: in Auto, only what still asks.
+  const mode = chat.status === 'ready' ? chat.mode : undefined
+  const asks = useCallback((action: ActionItem) => mode !== 'auto' || action.needsApproval, [mode])
+  useOpenNewChanges(chat.status === 'ready' ? chat : undefined, asks, previewOf)
 
   // What a view in an answer suggested, once the viewer clicked Send under it: a message of their
   // own, as from the composer, leaving the draft as it is.
@@ -340,6 +357,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       loadAttachment: actions.attachmentContent,
       messageFiles: (item) => actions.messageFiles(item.id),
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
+      previewOf,
       onOpenFocus: onOpenFocus && openFocus,
       outputHref,
       // What is in the library, which a draft or a worktree is not.
@@ -362,7 +380,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
@@ -540,7 +558,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   reason={keepReason(chat.keep)}
                   automatic={automatic}
                   onKeepAlways={chat.mode === 'review' && !restricted ? actions.keepAlways : undefined}
-                  requests={queued.map(({ title, resource, gatekeeperId, needsApproval }) => ({ title, resource, required: needsApproval, service: queuedServices?.find(({ id }) => id === gatekeeperId)?.service }))}
+                  requests={queued.map((action) => ({ title: action.title, resource: action.resource, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
                   // In Auto, those it asks about alone: what else waits goes ahead, as Auto would have had it.
                   onDenyRequests={() => actions.denyActions(queued.filter(({ needsApproval }) => !automatic || needsApproval).map(({ actionId }) => actionId))}
                   onKeep={actions.keepChanges}

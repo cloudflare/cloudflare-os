@@ -29,6 +29,7 @@ import {
   type WorkspaceMetadata,
   type ChatMode,
 } from '@gadgets/workshop-shared/api'
+import { mockDocConnection, type MockDocRead } from './MockDoc'
 import type { ActionKind, GitOid } from '@gadgets/workshop-shared/gatekeeper'
 import { DISCONNECTED, MockGadget, RESTARTED, UI_CODE, type Handle } from './MockGadget'
 import { ScriptPlayer } from './ScriptPlayer'
@@ -155,6 +156,8 @@ export class MockOverseer {
   #rules = new Map<string, { gatekeeperId: number; actionKind: ActionKind }>()
   // What the gadget asks outside the chat, by id (`Scenario.gadgetAsks`).
   #gadgetAsks: Scenario['gadgetAsks']
+  // The Google Doc the workspace is connected to (`Scenario.doc`).
+  #doc: Scenario['doc']
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
   // The workspace's other chats, by id, and what else was read and set up outside any chat (`Scenario.workspace`).
   #others = new Map<number, MockChat>()
@@ -211,6 +214,7 @@ export class MockOverseer {
     this.#compactionSummary = scenario.compactionSummary ?? 'What was said so far, summed up.'
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
+    this.#doc = scenario.doc
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
     for (const other of scenario.workspace?.chats ?? []) this.#others.set(other.chat.id, { ...other, messages: [...other.messages] })
     this.#automations = (scenario.workspace?.automations ?? []).map((each) => ({ ...each, hooks: each.hooks.map((hook) => ({ ...hook })) }))
@@ -251,6 +255,12 @@ export class MockOverseer {
         if (name === 'onRpcBroken') {
           return (callback: (error: unknown) => void) => (handle.broken ? callback(handle.broken) : handle.onBroken.add(callback))
         }
+        if (name === 'getGatekeeperById') {
+          return (id: number) => {
+            if (id !== this.#doc?.gatekeeperId) throw new Error('No such connection in this scenario.')
+            return mockDocConnection(() => this.#readDoc())
+          }
+        }
         if (name === 'getGadget') {
           return (id: number) => ({
             ...this.#gadget(id).open(handle),
@@ -283,6 +293,22 @@ export class MockOverseer {
         }
       },
     })
+  }
+
+  /** The doc as its connection reads it: each action on it adds its text, once approved, and is marked while it waits. */
+  #readDoc(): MockDocRead {
+    const doc = this.#doc!
+    const actions = this.#messages.flatMap((message) => (message.type === 'action' && message.actionLog?.type === 'action' && message.actionLog.gatekeeperId === doc.gatekeeperId ? [message.actionLog] : []))
+    const text = (log: (typeof actions)[number]) => log.description.fields?.find(({ label }) => label === 'Text')
+    const said = (log: (typeof actions)[number]) => {
+      const field = text(log)
+      return field && 'value' in field ? String(field.value) : log.description.title
+    }
+    return {
+      title: doc.title,
+      paragraphs: [...doc.paragraphs, ...actions.filter(({ state }) => state === 'approved').map(said)],
+      waiting: actions.filter(({ state }) => state === 'pending').map((log) => ({ id: log.id, text: said(log) })),
+    }
   }
 
   /** Waits for a workspace that is restarting to be back. */

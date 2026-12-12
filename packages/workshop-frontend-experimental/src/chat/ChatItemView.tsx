@@ -43,6 +43,11 @@ export type ChatItemHandlers = {
   outputHref?: (output: OutputItem) => string
   /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
   outputPin?: (output: OutputItem) => Omit<PinSource, 'from'> | undefined
+  /**
+   * Shows what an action changes beside the chat, as its connection's own code draws it, where it
+   * draws it (`hasGadgetUi`, or the item the action names); nothing where it does not.
+   */
+  previewOf?: (action: ActionItem) => (() => void) | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -184,7 +189,10 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         />
       )
     case 'action': {
-      const request = { title: item.title, description: item.description, resource: item.resource, fields: item.fields, open: isOpen, onToggle: toggle }
+      // Its resource, or the item of it it changes, opens it beside the chat where that can be drawn.
+      const onPreview = handlers.previewOf?.(item)
+      const resource = item.resource ?? (onPreview && item.location ? { title: item.location.label } : undefined)
+      const request = { title: item.title, description: item.description, resource: resource && { ...resource, onOpen: onPreview }, fields: item.fields, open: isOpen, onToggle: toggle }
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }

@@ -22,7 +22,27 @@ export type AsideItem = {
    * output, when the last message before its latest card was. Unknown for one named by a link alone.
    */
   at?: Date
-} & ({ kind: 'file'; file: AsideFile } | { kind: 'output'; output: AsideOutput })
+} & ({ kind: 'file'; file: AsideFile } | { kind: 'output'; output: AsideOutput } | { kind: 'connection'; connection: AsideConnection })
+
+/**
+ * A connection whose gatekeeper draws what it reaches (`hasGadgetUi`), or one item of it (a file
+ * of a folder), as what is needed to show it: read-only, with the changes waiting on it marked.
+ */
+export type AsideConnection = {
+  workspaceId: string
+  gatekeeperId: number
+  /** The one item drawn, by the anchor its connection's code is sent to (`ActionDescription.location`). */
+  item?: string
+  /** Where it is at its service, to open it there, which is where it is edited. */
+  url?: string
+  /** The service it goes through, as it is drawn, once the workspace's connections are read. */
+  service?: { name: string; logoUrl?: string; color?: string }
+  /**
+   * The chat it is shown beside, where that chat holds its changes on a branch of its own (Fork),
+   * which its reads are then on. Any other chat's waiting changes show without it.
+   */
+  chatId?: number
+}
 
 /** A file, as what is needed to show it: what it is, and where its bytes are. */
 export type AsideFile = ChatAttachment & {
@@ -33,20 +53,41 @@ export type AsideFile = ChatAttachment & {
 
 /**
  * Something within a workspace that can be shown, as the URL names it: `12` for what was made
- * there (an app, a document), `file-<id>` for a file sent there. Beside a chat or the workspace's
- * page that is all of it (`?open=`); on its own page the workspace goes in front (see `itemPageId`).
+ * there (an app, a document), `file-<id>` for a file sent there, `connection-<id>` for what a
+ * connection reaches and `connection-<id>:<anchor>` for one item of it. Beside a chat or the
+ * workspace's page that is all of it (`?open=`); on its own page the workspace goes in front (see
+ * `itemPageId`), which a connection, shown beside a chat alone, has none of.
  */
-export type AsideRef = { kind: 'output'; workpieceId: number } | { kind: 'file'; fileId: string }
+export type AsideRef =
+  | { kind: 'output'; workpieceId: number }
+  | { kind: 'file'; fileId: string }
+  | { kind: 'connection'; gatekeeperId: number; item?: string }
 
 const FILE = 'file-'
+const CONNECTION = /^connection-(\d+)(?::([\s\S]+))?$/
 
-export const formatAsideRef = (ref: AsideRef): string => (ref.kind === 'output' ? String(ref.workpieceId) : `${FILE}${ref.fileId}`)
+export const formatAsideRef = (ref: AsideRef): string => {
+  switch (ref.kind) {
+    case 'output':
+      return String(ref.workpieceId)
+    case 'file':
+      return `${FILE}${ref.fileId}`
+    case 'connection':
+      return `connection-${ref.gatekeeperId}${ref.item === undefined ? '' : `:${ref.item}`}`
+  }
+}
 
 /** The ref `value` writes out, or nothing when it is not one. A number is one read from the URL. */
 export const parseAsideRef = (value: unknown): AsideRef | undefined => {
   const written = typeof value === 'number' ? String(value) : value
   if (typeof written !== 'string') return undefined
   if (written.startsWith(FILE) && written.length > FILE.length) return { kind: 'file', fileId: written.slice(FILE.length) }
+  const connection = CONNECTION.exec(written)
+  if (connection) {
+    const gatekeeperId = Number(connection[1])
+    if (!Number.isSafeInteger(gatekeeperId) || (connection[2] ?? '').length > MAX_FOCUS_ANCHOR_LENGTH) return undefined
+    return connection[2] === undefined ? { kind: 'connection', gatekeeperId } : { kind: 'connection', gatekeeperId, item: connection[2] }
+  }
   if (!/^\d+$/.test(written)) return undefined
   const workpieceId = Number(written)
   return Number.isSafeInteger(workpieceId) ? { kind: 'output', workpieceId } : undefined
@@ -116,9 +157,9 @@ export const outputPage = ({ workspaceId, workpieceId, output }: OutputSummary) 
 export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary) =>
   ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title } }) as const
 
-/** Where a shown item is on its own. */
+/** Where a shown item is on its own: nowhere for a connection, which is shown beside a chat alone. */
 export const pageOf = (workspaceId: string, item: AsideItem) =>
-  itemPage(workspaceId, parseAsideRef(item.key)!, item.kind === 'output' && isApp(item.output))
+  item.kind === 'connection' ? undefined : itemPage(workspaceId, parseAsideRef(item.key)!, item.kind === 'output' && isApp(item.output))
 
 /**
  * What `ref` names, in the workspace `workspaceId`: one of `known` when it is among them, and
@@ -129,9 +170,15 @@ export const asideItemFor = (workspaceId: string, ref: AsideRef, chatId: number 
   const key = formatAsideRef(ref)
   const found = known.find((item) => item.key === key)
   if (found) return found
-  return ref.kind === 'output'
-    ? { key, title: 'Untitled', kind: 'output', output: { workspaceId, workpieceId: ref.workpieceId, type: 'gadget', chatId } }
-    : { key, title: 'File', kind: 'file', file: { id: ref.fileId, name: 'File', mimeType: '', size: 0, workspaceId, chatId } }
+  switch (ref.kind) {
+    case 'output':
+      return { key, title: 'Untitled', kind: 'output', output: { workspaceId, workpieceId: ref.workpieceId, type: 'gadget', chatId } }
+    case 'file':
+      return { key, title: 'File', kind: 'file', file: { id: ref.fileId, name: 'File', mimeType: '', size: 0, workspaceId, chatId } }
+    case 'connection':
+      // Read outside any chat: a chat's branch is known only from the chat, which named it then.
+      return { key, title: 'Connection', kind: 'connection', connection: { workspaceId, gatekeeperId: ref.gatekeeperId, item: ref.item } }
+  }
 }
 
 /**
@@ -141,11 +188,28 @@ export const asideItemFor = (workspaceId: string, ref: AsideRef, chatId: number 
 export const keptVersion = (item: AsideItem): AsideItem =>
   item.kind === 'output' && item.output.chatId !== undefined ? { ...item, output: { ...item.output, chatId: undefined } } : item
 
+const NO_IDS: readonly number[] = []
+
+/** The connections a chat's actions go through, as far as it is loaded, each once, in a stable order. */
+export const actedThrough = (chat: ChatSnapshot): readonly number[] => {
+  if (chat.status !== 'ready') return NO_IDS
+  const ids = new Set<number>()
+  for (const row of [...chat.items, ...chat.pinned]) if (row.kind === 'action' && row.gatekeeperId !== undefined) ids.add(row.gatekeeperId)
+  return ids.size ? [...ids].toSorted((a, b) => a - b) : NO_IDS
+}
+
 /**
  * What a chat has to show beside it, as far as the conversation is loaded, most recently made,
- * changed or sent first: the outputs it made or worked on, and the files sent in it.
+ * changed or sent first: the outputs it made or worked on, the files sent in it, and what its
+ * actions change through connections that draw it (`previews`: by the connection, and whether the
+ * action names the item it changes, which is itself the offer of that item's drawing).
  */
-export const chatAsideItems = (workspaceId: string, chatId: number, chat: ChatSnapshot): AsideItem[] => {
+export const chatAsideItems = (
+  workspaceId: string,
+  chatId: number,
+  chat: ChatSnapshot,
+  previews: (gatekeeperId: number, named: boolean) => boolean = (_, named) => named,
+): AsideItem[] => {
   if (chat.status !== 'ready') return []
   const rows = [...chat.items, ...chat.pinned]
   // Rows have no time of their own but messages, so each is as late as the last message up to it.
@@ -163,6 +227,21 @@ export const chatAsideItems = (workspaceId: string, chatId: number, chat: ChatSn
       for (const attachment of row.attachments) {
         const key = formatAsideRef({ kind: 'file', fileId: attachment.id })
         if (!found.has(key)) found.set(key, { key, title: attachment.name, at: row.sentAt, kind: 'file', file: { ...attachment, workspaceId, chatId } })
+      }
+      continue
+    }
+    if (row.kind === 'action') {
+      // What a change of its waits on, or changed, which its connection's code may draw (`previews`).
+      if (row.gatekeeperId === undefined || !previews(row.gatekeeperId, row.location !== undefined)) continue
+      const key = formatAsideRef({ kind: 'connection', gatekeeperId: row.gatekeeperId, item: row.location?.anchor })
+      if (!found.has(key)) {
+        found.set(key, {
+          key,
+          title: row.location?.label ?? row.resource?.title ?? 'Connection',
+          at: times[index],
+          kind: 'connection',
+          connection: { workspaceId, gatekeeperId: row.gatekeeperId, item: row.location?.anchor, url: row.location ? undefined : row.resource?.url, chatId: chat.mode === 'fork' ? chatId : undefined },
+        })
       }
       continue
     }
@@ -188,8 +267,9 @@ export const chatAsideItems = (workspaceId: string, chatId: number, chat: ChatSn
  * library's title is the current one.
  */
 export const workspaceAsideItems = (workspaceId: string, chatId: number | undefined, library: OutputSummary[], chat: AsideItem[]): AsideItem[] => {
-  // The chat's first, which are in the order it worked on them, for that to hold between equals.
-  const found = new Map(chat.filter(({ kind }) => kind === 'output').map((item) => [item.key, item]))
+  // The chat's first, which are in the order it worked on them, for that to hold between equals:
+  // what it made, and what its actions change through a connection.
+  const found = new Map(chat.filter(({ kind }) => kind !== 'file').map((item) => [item.key, item]))
   for (const summary of library) {
     if (summary.workspaceId !== workspaceId) continue
     const key = formatAsideRef({ kind: 'output', workpieceId: summary.workpieceId })

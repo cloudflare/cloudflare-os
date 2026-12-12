@@ -1,0 +1,212 @@
+import { newMessagePortRpcSession, type RpcStub } from 'capnweb'
+import type { ActionLogEntry, Overseer, UiBundle } from '@gadgets/workshop-shared/api'
+import { ActionUpdates } from '@/chat/ChatSubscriber'
+import type { GadgetUi } from './GadgetConnection'
+import { GadgetFrameRoot, HANDSHAKE_MESSAGE, WorkshopGadgetHost, gadgetPage } from './gadgetSandbox'
+
+/** What a connection's preview shows: never `none`, as a connection that draws nothing offers none. */
+export type ConnectionUi = Exclude<GadgetUi, { status: 'none' | 'unconfirmed' }>
+
+/** A stub, which says when what it reaches can no longer be reached. */
+type Breakable = { onRpcBroken(callback: (error: unknown) => void): void }
+
+/** The part of a connection the preview uses, and the lease that must be disposed. */
+export type PreviewGatekeeper = {
+  /** The code its gatekeeper supplies to draw what it reaches (`Gatekeeper.getGadgetUi()`). */
+  getUiBundle(): Promise<UiBundle | null>
+  /** A session to the connection, for that code to read through: on the chat's branch where one is given. */
+  connectToGadget(chatId?: number): Promise<Disposable & Breakable> & Disposable & Breakable
+} & Disposable
+
+/** The part of a workspace's Overseer the preview uses, and the lease that must be disposed. */
+export type PreviewOverseer = {
+  getGatekeeperById(id: number): PreviewGatekeeper
+  subscribeToActions(subscriber: Parameters<RpcStub<Overseer>['subscribeToActions']>[0], startAfter?: Date): Promise<Disposable>
+} & Disposable
+
+export type ConnectionPreviewOptions = {
+  /** The one item drawn, which the connection's code is sent to once it asks how (`GadgetHost.onNavigate`). */
+  item?: string
+  /** Reads on this chat's branch (Fork), which shows its changes and the user's own there. */
+  chatId?: number
+  /** Escape was pressed in the page, which keeps its keys from the app. */
+  onEscape?: () => void
+}
+
+// Not a latency budget: past this, the reply is taken to be never coming, and a retry is offered.
+const UI_TIMEOUT = 20_000
+// Long enough to fold a burst of queued edits into one redraw.
+const REFRESH_DELAY = 300
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * What a connection reaches, drawn by the code its gatekeeper supplies (`hasGadgetUi`), live:
+ * loaded into a page for a sandboxed frame as a gadget's UI is, and connected, once the page asks,
+ * to a session to the connection, which stands where a gadget's server would. The page only
+ * reads. Its reads show the changes waiting on the connection, marked, and it is told to read again
+ * (`{ type: 'refresh' }`) as the actions on what it draws change. Observable through
+ * `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
+ */
+export class ConnectionPreview {
+  #listeners = new Set<() => void>()
+  #ui: ConnectionUi = { status: 'loading' }
+  #run = 0
+  #loads = 0
+  #overseer: PreviewOverseer | undefined
+  #gatekeeper: PreviewGatekeeper | undefined
+  #actions: Promise<Disposable> | undefined
+  #link: { session: Disposable; server: Disposable } | undefined
+  #frame: () => Window | null | undefined = () => undefined
+  #refresh: ReturnType<typeof setTimeout> | undefined
+
+  /** `open` connects to the connection's workspace; the preview disposes what it returns. */
+  constructor(
+    private readonly open: () => PreviewOverseer,
+    private readonly gatekeeperId: number,
+    private readonly options: ConnectionPreviewOptions = {},
+  ) {}
+
+  subscribe = (listener: () => void) => {
+    this.#listeners.add(listener)
+    return () => {
+      this.#listeners.delete(listener)
+    }
+  }
+
+  getSnapshot = () => this.#ui
+
+  /** Says which window the page is showing in. Only that one is listened to: anything can post to this window. */
+  showIn = (frame: () => Window | null | undefined) => {
+    this.#frame = frame
+  }
+
+  start() {
+    window.addEventListener('message', this.#received)
+    void this.#load(++this.#run)
+  }
+
+  stop() {
+    this.#run++
+    window.removeEventListener('message', this.#received)
+    clearTimeout(this.#refresh)
+    this.#close()
+  }
+
+  /** Loads it again from the start, as after it could not be. */
+  reload = () => {
+    this.#close()
+    void this.#load(++this.#run)
+  }
+
+  #publish(ui: ConnectionUi) {
+    this.#ui = ui
+    for (const listener of this.#listeners) listener()
+  }
+
+  async #load(run: number) {
+    const load = ++this.#loads
+    this.#publish({ status: 'loading' })
+    const overseer = (this.#overseer = this.open())
+    const gatekeeper = (this.#gatekeeper = overseer.getGatekeeperById(this.gatekeeperId))
+    // Entries from before it opened are skipped: its first read already shows them.
+    this.#actions = overseer.subscribeToActions(new ActionUpdates((entry) => {
+      if (run === this.#run && this.#redraws(entry)) this.#refreshSoon()
+    }), new Date())
+    this.#actions.catch(() => {})
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const bundle = await Promise.race([
+        gatekeeper.getUiBundle(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Timed out loading this preview.')), UI_TIMEOUT)
+        }),
+      ])
+      if (run !== this.#run) return
+      if (!bundle) throw new Error('Its service draws nothing for it.')
+      this.#publish({ status: 'ready', page: gadgetPage(bundle).html, load })
+    } catch (error) {
+      if (run !== this.#run) return
+      this.#publish({ status: 'failed', message: messageOf(error) })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Whether an action changes what is drawn: the connection's own, or the one item's. Its own
+   * reads are logged on it as observations, which would never stop it reading again. A change to
+   * the connection as a whole that was carried out, such as a move, may leave an item out of reach,
+   * which its next read says.
+   */
+  #redraws(entry: ActionLogEntry) {
+    if (entry.type !== 'action' || entry.gatekeeperId !== this.gatekeeperId) return false
+    const { item } = this.options
+    const anchor = entry.description.location?.anchor
+    return item === undefined || anchor === item || (anchor === undefined && entry.state === 'approved')
+  }
+
+  #refreshSoon() {
+    clearTimeout(this.#refresh)
+    this.#refresh = setTimeout(() => this.#frame()?.postMessage({ type: 'refresh' }, '*'), REFRESH_DELAY)
+  }
+
+  #received = (event: MessageEvent) => {
+    // The frame has no origin, which reads as "null".
+    if (!event.source || event.source !== this.#frame() || event.origin !== 'null') return
+    if (event.data === HANDSHAKE_MESSAGE && event.ports[0]) this.#connect(event.ports[0])
+    // A preview asks how much of its foot the app covers, to keep what it puts there clear: the
+    // pane lays nothing over it.
+    else if ((event.data as { type?: unknown } | null)?.type === 'foot') this.#frame()?.postMessage({ type: 'foot', covers: 0 }, '*')
+  }
+
+  #connect(port: MessagePort) {
+    const gatekeeper = this.#gatekeeper
+    if (!gatekeeper || this.#ui.status !== 'ready') {
+      port.close()
+      return
+    }
+    this.#unlink()
+    // Not waited for: the page's first calls are pipelined on it.
+    const server = gatekeeper.connectToGadget(this.options.chatId)
+    const run = this.#run
+    server.then(undefined, (error: unknown) => {
+      if (run !== this.#run || this.#link?.server !== server) return
+      this.#unlink()
+      this.#publish({ status: 'failed', message: `Couldn’t connect to it: ${messageOf(error)}` })
+    })
+    const { item } = this.options
+    const host = new WorkshopGadgetHost({
+      // Where the reader is in it is not a message's to name: nothing is offered from here.
+      reportFocus: () => {},
+      // Sent to the one item, once the page asks how.
+      onNavigate: async (navigate) => {
+        if (item !== undefined) await navigate(item)
+      },
+      reportProblem: () => {},
+      openAgentChat: () => Promise.reject(new Error('A preview starts no chats.')),
+    })
+    const root = new GadgetFrameRoot(server, host, {
+      reportConsole: () => {},
+      escape: () => this.options.onEscape?.(),
+      pointerAt: () => {},
+    })
+    this.#link = { server, session: newMessagePortRpcSession(port, root) }
+  }
+
+  #unlink() {
+    this.#link?.session[Symbol.dispose]()
+    this.#link?.server[Symbol.dispose]()
+    this.#link = undefined
+  }
+
+  #close() {
+    this.#unlink()
+    void this.#actions?.then((subscription) => subscription[Symbol.dispose](), () => {})
+    this.#actions = undefined
+    this.#gatekeeper?.[Symbol.dispose]()
+    this.#gatekeeper = undefined
+    this.#overseer?.[Symbol.dispose]()
+    this.#overseer = undefined
+  }
+}

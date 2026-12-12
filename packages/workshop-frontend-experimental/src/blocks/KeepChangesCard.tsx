@@ -1,4 +1,5 @@
 import { useId, useState, type MouseEvent } from 'react'
+import { useIsPresent } from 'motion/react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
@@ -7,6 +8,7 @@ import { Button, ConfirmMenu, DropdownMenu } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
+import { sameRequests } from './sameRequests'
 import { usePending, type ActionResult } from './usePending'
 import '@/components/Disclosure.css'
 
@@ -33,6 +35,8 @@ export type KeepChangesRequest = {
   service?: { name: string; logoUrl?: string }
   /** The organization requires approval for it: what a chat in Auto asks about. */
   required?: boolean
+  /** Shows what it changes beside the chat, with the change marked, where its service draws that. */
+  onOpen?: () => void
 }
 
 export type KeepChangesCardProps = {
@@ -118,18 +122,35 @@ const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: numb
 }
 
 // An action among them, drawn as an app's row is: the logo of the service it goes through, else
-// the shield of an action card, in place of a format's icon, and where it goes, opened from the row where it has a link.
-const RequestRow = ({ request }: { request: KeepChangesRequest }) => {
+// the shield of an action card, in place of a format's icon, and where it goes, opened from the
+// row: beside the chat where its service draws it, its change marked, as an app opens; else at its link.
+// Several alike are one row, with how many beside what they do.
+const RequestRow = ({ request, count }: { request: KeepChangesRequest; count: number }) => {
   const { resource } = request
   const content = (
     <>
       <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-kumo-fill text-kumo-subtle">
         {request.service ? <ServiceLogo bare name={request.service.name} src={request.service.logoUrl} /> : <SecurityCheckIcon aria-hidden="true" className="size-4" />}
       </span>
-      <span className="min-w-0 flex-1 truncate text-kumo-default">{plainTitle(request.title)}</span>
+      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span className="min-w-0 truncate text-kumo-default">{plainTitle(request.title)}</span>
+        {count > 1 && <span className="shrink-0 text-sm text-kumo-subtle tabular-nums" aria-label={`${count} times`}>×{count}</span>}
+      </span>
       {resource && <span className="max-w-[45%] shrink-0 truncate text-sm text-kumo-subtle">{resource.title}</span>}
     </>
   )
+  if (request.onOpen) {
+    return (
+      <button
+        type="button"
+        onClick={request.onOpen}
+        className="group flex w-full cursor-pointer items-center gap-2.5 rounded-xl p-1.5 pe-3 text-left outline-none hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-ring"
+      >
+        {content}
+        <ArrowUpRight01Icon aria-hidden="true" weight="bold" className="size-4 shrink-0 text-kumo-subtle group-hover:text-kumo-default" />
+      </button>
+    )
+  }
   if (!resource?.url) return <span className="flex items-center gap-2.5 p-1.5 pe-3">{content}</span>
   return (
     <a
@@ -154,17 +175,23 @@ const RequestRow = ({ request }: { request: KeepChangesRequest }) => {
  * answers beside it, they come last, under what it opens to. Discarding asks again, as what is
  * discarded cannot be had back.
  */
-export const KeepChangesCard = ({ changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests }: KeepChangesCardProps) => {
+export const KeepChangesCard = (props: KeepChangesCardProps) => {
   const id = useId()
   const [pending, run] = usePending()
-  // Which answer is being carried out, which shows it working.
-  const [pressed, setPressed] = useState<'keep' | 'deny'>()
+  // Which answer is being carried out, which shows it working, and what was asked when it was
+  // given: carrying it out changes what waits (the actions are applied before the code), and the
+  // card says what was answered until it goes, rather than turning into another question meanwhile.
+  const [pressed, setPressed] = useState<{ which: 'keep' | 'deny'; asked: KeepChangesCardProps }>()
   const answer = (which: 'keep' | 'deny', action: () => ActionResult) => {
     if (pending) return
-    setPressed(which)
+    setPressed({ which, asked: props })
     run(action)
   }
-  const working = pending ? pressed : undefined
+  // Also while it leaves once answered, which it goes on drawing as it closes.
+  const leaving = !useIsPresent()
+  const working = pending || leaving ? pressed?.which : undefined
+  const held = working && pressed ? { ...pressed.asked, open: props.open, onToggle: props.onToggle } : props
+  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests } = held
   // What is asked about: the apps others use, not a worktree, which is the chat's own.
   const shared = apps.filter(({ worktree }) => !worktree)
   // In Auto, which keeps the rest by itself, the actions its organization requires approval for
@@ -189,7 +216,9 @@ export const KeepChangesCard = ({ changes, reason, onKeep, sending, onDiscard, a
   return (
     // Beside the question where there is room, else under what it opens to, last, halving the width.
     <div className="@container">
-      <Card className="grid cursor-pointer grid-cols-1 @md:grid-cols-[minmax(0,1fr)_auto] @md:gap-x-6" onClick={(event) => onCard(event) && onToggle()}>
+      {/* As wide as a card gets whatever is in it, as what it opens to is wider than its question:
+          opening it changes its height alone. */}
+      <Card className="grid w-full cursor-pointer grid-cols-1 @md:grid-cols-[minmax(0,1fr)_auto] @md:gap-x-6" onClick={(event) => onCard(event) && onToggle()}>
         <Collapsible.Root open={open} onOpenChange={(next) => next !== open && onToggle()} className="contents">
           <section aria-labelledby={`${id}-title`} className="contents">
             <div className="flex min-w-0 items-center gap-3 self-center">
@@ -271,7 +300,7 @@ export const KeepChangesCard = ({ changes, reason, onKeep, sending, onDiscard, a
                 {(apps.length > 0 || requests.length > 0) && (
                   <ul aria-label="What keeping does" className="-mx-1.5 flex flex-col gap-0.5">
                     {apps.map((app) => <li key={app.gadgetId}><AppRow app={app} onOpen={onOpen} /></li>)}
-                    {requests.map((request, index) => <li key={index}><RequestRow request={request} /></li>)}
+                    {sameRequests(requests).map(({ request, count }, index) => <li key={index}><RequestRow request={request} count={count} /></li>)}
                   </ul>
                 )}
                 {changes.length > 0 && (

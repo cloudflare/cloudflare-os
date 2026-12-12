@@ -76,9 +76,9 @@ let actionCount = 0
 type LogBase = Pick<ActionLogEntry, 'id' | 'gatekeeperId' | 'from' | 'resourceTitle' | 'resourceUrl' | 'createdAt' | 'state'>
 
 // What the chat's agent did.
-const logBase = (resource: { title?: string; url?: string }, state: ActionLogEntry['state']): LogBase => ({
+const logBase = (resource: { title?: string; url?: string }, state: ActionLogEntry['state'], gatekeeperId = 7): LogBase => ({
   id: ++actionCount,
-  gatekeeperId: 7,
+  gatekeeperId,
   from: 'agent',
   resourceTitle: resource.title ?? 'Jira · Platform board',
   resourceUrl: resource.url ?? 'https://jira.example.com/projects/PLAT',
@@ -110,6 +110,8 @@ export type ActionOptions = {
   resource?: { title?: string; url?: string }
   /** It creates something in one of the user's accounts (`ActionLogEntry.creation`). */
   creation?: true
+  /** The connection it goes through, where it is not the Jira board's. */
+  gatekeeperId?: number
 }
 
 export const action = ({
@@ -124,10 +126,11 @@ export const action = ({
   awaitDecision,
   resource = {},
   creation,
+  gatekeeperId,
 }: ActionOptions): Authored<'action'> => {
   const resolver = autoApprovedBy ?? resolvedBy ?? (state === 'pending' ? undefined : VIEWER)
   return actionMessage({
-    ...logBase(resource, autoApprovedBy ? 'approved' : state === 'denied' ? 'rejected' : state),
+    ...logBase(resource, autoApprovedBy ? 'approved' : state === 'denied' ? 'rejected' : state, gatekeeperId),
     type: 'action',
     description: {
       title,
@@ -368,6 +371,12 @@ export type Scenario = {
    * or by someone it was shared with: through the connection it is bound to, those waiting from
    * the start, and one more each time one of its tasks is ticked off.
    */
+  /**
+   * A Google Doc the workspace is connected to, whose connection draws it (`hasGadgetUi`): what it
+   * says, with the text of each action on that connection added once approved, and marked while
+   * it waits.
+   */
+  doc?: { gatekeeperId: number; title: string; paragraphs: string[] }
   gadgetAsks?: { gadgetId: number; connection: { name: string; target: number; resourceTitle: string; vendorId?: string }; waiting: ActionLogEntry[] }
   /**
    * The workspace's other chats, which its overview and lists show and which open to what was

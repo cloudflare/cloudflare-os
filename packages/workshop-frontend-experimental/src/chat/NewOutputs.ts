@@ -1,4 +1,4 @@
-import type { ChatFeed, OutputItem } from './chatItems'
+import type { ActionItem, ChatFeed, OutputItem } from './chatItems'
 
 const isOutput = (item: { kind: string }): item is OutputItem => item.kind === 'output'
 
@@ -19,5 +19,36 @@ export class NewOutputs {
     const made = pinned.filter(isOutput).filter(({ key, type }) => type !== 'worktree' && !seen.has(key))
     for (const { key } of [...items, ...pinned].filter(isOutput)) seen.add(key)
     return first ? undefined : made.at(-1)
+  }
+}
+
+const isAction = (item: { kind: string }): item is ActionItem => item.kind === 'action'
+// What an action changes: its connection, and the item of it it names.
+const where = (action: ActionItem) => `${action.gatekeeperId} ${action.location?.anchor ?? ''}`
+
+/**
+ * Tells the changes a chat queues on its connections while it is open from those it had by then,
+ * as `NewOutputs` does what it makes: an action that waits to be kept (`waitsForKeep`), that the
+ * keep `asks` about, and whose connection draws what it changes (`draws`), once for each thing it
+ * changes, so that what the change does is seen beside the chat as it is asked about. One whose
+ * connection has not said yet whether it draws is looked at again next time.
+ */
+export class NewChanges {
+  #seen?: Set<string>
+
+  /** The latest such action since this was last asked. None the first time, when all of them are what the chat had. */
+  take({ items, pinned }: Pick<ChatFeed, 'items' | 'pinned'>, asks: (action: ActionItem) => boolean, draws: (action: ActionItem) => boolean): ActionItem | undefined {
+    if (this.#seen === undefined) {
+      this.#seen = new Set([...items, ...pinned].filter(isAction).map(where))
+      return undefined
+    }
+    let shown: ActionItem | undefined
+    for (const action of pinned.filter(isAction)) {
+      if (!action.waitsForKeep || action.gatekeeperId === undefined || this.#seen.has(where(action))) continue
+      if (asks(action) && !draws(action)) continue
+      this.#seen.add(where(action))
+      if (asks(action)) shown = action
+    }
+    return shown
   }
 }

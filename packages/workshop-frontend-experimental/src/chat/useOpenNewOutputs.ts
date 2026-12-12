@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { isNarrowScreen } from '@gadgets/ui'
 import { readLayoutPrefs } from '@/prefs/layoutPrefs'
-import type { ChatFeed, OutputItem } from './chatItems'
-import { NewOutputs } from './NewOutputs'
+import type { ActionItem, ChatFeed, OutputItem } from './chatItems'
+import { NewChanges, NewOutputs } from './NewOutputs'
 
 /**
  * Has what the chat makes while it is open shown as it is made (`onOpen`), unless the user has
@@ -20,4 +20,25 @@ export const useOpenNewOutputs = (feed: Pick<ChatFeed, 'items' | 'pinned'> | und
     const made = outputs.take({ items, pinned })
     if (made && onOpen && readLayoutPrefs().opensNewOutputs !== false && !isNarrowScreen()) onOpen(made)
   }, [outputs, items, pinned, onOpen])
+}
+
+/**
+ * Has what a change the chat queues while it is open does shown beside it as the change is made,
+ * where its connection draws that (`preview`, nothing where it does not), as `useOpenNewOutputs`
+ * does what the chat makes, on the same terms: only those the keep `asks` about, so not in Auto
+ * unless the organization requires approval for it.
+ */
+export const useOpenNewChanges = (
+  feed: Pick<ChatFeed, 'items' | 'pinned'> | undefined,
+  asks: (action: ActionItem) => boolean,
+  preview: (action: ActionItem) => (() => void) | undefined,
+) => {
+  const [changes] = useState(() => new NewChanges())
+  const items = feed?.items
+  const pinned = feed?.pinned
+  useEffect(() => {
+    if (!items || !pinned) return
+    const changed = changes.take({ items, pinned }, asks, (action) => preview(action) !== undefined)
+    if (changed && readLayoutPrefs().opensNewOutputs !== false && !isNarrowScreen()) preview(changed)?.()
+  }, [changes, items, pinned, asks, preview])
 }

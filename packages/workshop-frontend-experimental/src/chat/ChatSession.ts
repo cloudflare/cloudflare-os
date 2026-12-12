@@ -331,6 +331,10 @@ export class ChatSession {
   // What they do is read one after another so two never race.
   #proposed = ''
   #proposedActions = 0
+  // Answers to the question about the changes under way (`#answer`), and the chat as last heard of
+  // meanwhile, to look at once they are carried out.
+  #answering = 0
+  #held: { run: number; chat: AiChatMetadata } | undefined
   #reading: Promise<void> = Promise.resolve()
   // What the user is asked to keep, and the wait before asking, from when the turn ended.
   #keep: KeepAsk | undefined
@@ -632,14 +636,14 @@ export class ChatSession {
    * conflicts, which then wait with the rest. An action that could not be carried out is not
    * tried again: nothing kept elsewhere is why.
    */
-  keepChanges = () => this.#ask((overseer) => this.#merge(overseer))
+  keepChanges = () => this.#answer((overseer) => this.#merge(overseer))
 
   /**
    * Keeps the chat's changes, as `keepChanges` does, and once they are kept has it keep what it
    * changes from now on by itself (Auto), which the workspace may refuse with why. Changes nothing
    * where they could not be kept.
    */
-  keepAlways = () => this.#ask(async (overseer) => {
+  keepAlways = () => this.#answer(async (overseer) => {
     await this.#merge(overseer)
     await overseer.setChatMode(this.chatId, 'auto')
   })
@@ -673,7 +677,7 @@ export class ChatSession {
   }
 
   /** Throws away everything the chat proposes, as asked (`keep`). */
-  discardChanges = () => this.#ask((overseer) => overseer.revertChanges(this.chatId, 0))
+  discardChanges = () => this.#answer((overseer) => overseer.revertChanges(this.chatId, 0))
 
   rejectAction = (actionId: number) => this.#ask((overseer) => overseer.rejectAction(actionId))
 
@@ -681,7 +685,7 @@ export class ChatSession {
    * Denies the actions keeping would apply (`actionIds`), and keeps what is left, which is code
    * private to the chat alone (a worktree's), as Review would have kept it but for them.
    */
-  denyActions = (actionIds: readonly number[]) => this.#ask(async (overseer) => {
+  denyActions = (actionIds: readonly number[]) => this.#answer(async (overseer) => {
     for (const actionId of actionIds) await overseer.rejectAction(actionId)
     await this.#merge(overseer)
   })
@@ -745,6 +749,25 @@ export class ChatSession {
       this.#actionError = messageOf(error)
     }
     if (run === this.#run) this.#publishReady()
+  }
+
+  /**
+   * Answers what is asked about the changes (`keep`), which is held as it is until the answer is
+   * carried out: its parts land one by one (the actions, then the code), and each would otherwise
+   * take the question away and ask again about what is left, for a moment, before the next.
+   */
+  #answer(call: (overseer: ChatOverseer) => Promise<unknown>) {
+    const proposed = this.#proposed
+    this.#answering++
+    return this.#ask(call).finally(() => {
+      if (--this.#answering > 0) return
+      const held = this.#held
+      this.#held = undefined
+      if (!held || held.run !== this.#run) return
+      // Against what was asked about, so that what changed meanwhile, all of it, is seen as such.
+      this.#proposed = proposed
+      this.#offerKeep(held.run, held.chat, false)
+    })
   }
 
   /** A message as the server sent it, written out in full, for someone looking into what happened. Nothing for one not loaded. */
@@ -1306,13 +1329,19 @@ export class ChatSession {
    * until it is made.
    */
   #offerKeep(run: number, chat: AiChatMetadata, turnEnded: boolean) {
+    if (turnEnded) this.#turnEndedAt = Date.now()
+    // Being answered: looked at again once the answer is carried out (`#answer`), unless the agent
+    // is at work again, which ends the question at once.
+    if (this.#answering > 0) {
+      this.#held = chat.activeAgent ? undefined : { run, chat }
+      if (this.#held) return
+    }
     const workpieces = (chat.proposedChangeWorkpieces ?? []).join()
     const actions = chat.pendingActions ?? 0
     const proposed = workpieces === '' && actions === 0 ? '' : `${workpieces};${actions};${chat.awaitingDecision === true}`
     const changed = proposed !== this.#proposed
     this.#proposed = proposed
     this.#proposedActions = actions
-    if (turnEnded) this.#turnEndedAt = Date.now()
     // Kept, discarded, or worked on again: what was asked no longer stands.
     if (changed || chat.activeAgent || chat.awaitingDecision) this.#stopAsking()
     if (proposed === '' || chat.activeAgent || chat.awaitingDecision || !(turnEnded || changed)) return

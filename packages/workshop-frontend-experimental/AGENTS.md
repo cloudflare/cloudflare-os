@@ -342,7 +342,12 @@ app it makes says New on its row rather than in a line.
 
 Carrying out what Keep applies can take a moment: the answer pressed keeps its look and size, its
 word giving way to a spinner (`Busy`), takes no second press, and holds the other answers, while a
-status says what is under way to whoever cannot see it.
+status says what is under way to whoever cannot see it. The question stays as it was asked until it
+goes: its answer lands in parts (the actions, then the code), and the session holds the question
+meanwhile rather than dropping it and asking about what is left (`ChatSession`'s `#answer`), and the
+card draws what was answered, as it closes too. An action decided after its turn had nothing more to
+say stays among the turn's cards where it waited (`toChatFeed`), rather than moving up out of them,
+and what its answer takes off its card (the buttons, the notes) folds shut.
 
 In Review, the question has Switch to Auto mode under it, quieter than the answers, which opens to "Keep, and
 switch to Auto" (`ChatSession.keepAlways`, which switches only once they are kept): the prompt to go
@@ -431,7 +436,8 @@ metadata names (`compactedTo`). The `steer-slash` scenario ends on one.
 
 Nothing in the conversation jumps. A row that arrives while the chat is open opens to its height
 as the bubble or card in it grows in (`Arrival.css`; the message list marks the row), and a row of
-the live output that leaves closes (`LiveRows`). Give a new block that can arrive the `arrives`
+the live output opens as it arrives and closes as it leaves (`LiveRows`), so one taking another's
+place, as "You kept changes" takes the question's, moves nothing. Give a new block that can arrive the `arrives`
 class, and put what can come and go in the live output in a `LiveRows.Row`.
 
 The view follows the end of the conversation only for a reader who is at it; one reading further
@@ -2320,8 +2326,8 @@ worker, and each previewer loaded on first use. A file's tile in a message or th
 glimpse of its first page, slide or sheet, or of a PDF (pdf.js) or text, made once the tile nears
 the screen (`useFileThumbnail`); a message's tiles fetch through `ChatSession.attachmentContent`,
 which reads no file over 16 MB for that (its tile keeps its icon) and keeps the last few within a
-budget of 64 MB. Opening a file reads it on its own, whatever its size. Google's own files are not
-drawn here: they open in Google. Anything else offers its download, which the pane's more menu has for every file. The bytes come
+budget of 64 MB. Opening a file reads it on its own, whatever its size. A Google file sent as a file
+is not drawn: it opens in Google (a connection to one is, below). Anything else offers its download, which the pane's more menu has for every file. The bytes come
 inline with the message or are read through the chat it was sent in (`chat/readAttachment.ts`: as
 a stream of its blob, `Overseer.readBlob(oid)`, which has no limit on its size, and only for a file
 from before files had blobs whole, by `getChatAttachmentContent()`, which refuses a large one), so a file's own page
@@ -2373,6 +2379,26 @@ rail down the side of what is scrolled. And they are kept out of sight while the
 while the pointer is in a gap between them (`useScrollbarsAway`): as a pane is resized or slides
 away, what is in it scrolls to keep its place, and the system would show the scrollbar for that,
 as it does for a pointer that is only beside one.
+
+### A connection beside the chat
+
+What a chat's actions change through a connection whose gatekeeper draws what it reaches
+(`describe().hasGadgetUi`, asked once per connection, `useConnectionPreviews`; an action that names
+the item it changes, `ActionDescription.location`, is itself the offer of that item) opens beside
+the chat as a connection item (`connection-<id>`, or `connection-<id>:<anchor>` for one file of a
+folder): a Google Doc, Sheet or Slides deck drawn by its gatekeeper's own code in the gadget
+sandbox (`ConnectionPreview`, `getUiBundle()`), read-only, through a session to the connection
+(`connectToGadget()`, on the chat's branch only in Fork) that shows the changes waiting on it
+marked, and told to read again (`{ type: 'refresh' }`) as the actions on what it draws change. So
+whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
+works on a document sees what it says without another tab. It is not edited here: the pane's menu
+opens it at its service. Ways in: an action card's resource, a request's row in the Keep card, the
+library's picker beside the chat, and, once for each thing a chat changes while it is open, by
+itself as the change is queued, on the terms new gadgets open on, and only where the keep asks
+about it (in Auto, what the organization requires approval for) (`useOpenNewChanges`). Answers stay
+in the chat: the Keep card is the one place a change is approved or denied. What an applied change
+did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
+The `doc-edit` scenario has one.
 
 ## On a narrow screen
 

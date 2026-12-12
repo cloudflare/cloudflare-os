@@ -1,8 +1,10 @@
 import { useMemo } from 'react'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import { useChatBeside } from '@/chat/useChatSession'
+import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
+import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import { useLibrary } from '@/library/OutputsFeedContext'
-import { chatAsideItems, workspaceAsideItems, type AsideItem } from './asideItems'
+import { actedThrough, chatAsideItems, workspaceAsideItems, type AsideItem } from './asideItems'
 import type { BesideRef } from './useAsideNavigation'
 
 export type ChatLibrary = {
@@ -36,10 +38,20 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   const { chat: snapshot } = useChatBeside(workspaceId === undefined || chatId === undefined ? undefined : { workspaceId, chatId })
   const library = useLibrary()
   const outputs = library.status === 'ready' ? library.outputs : undefined
-  const fromChat = useMemo(
-    () => (workspaceId === undefined || chatId === undefined ? [] : chatAsideItems(workspaceId, chatId, snapshot)),
-    [workspaceId, chatId, snapshot],
+  // The connections the chat's actions go through, which may draw what they reach, beside it.
+  const acted = useMemo(() => actedThrough(snapshot), [snapshot])
+  const previews = useConnectionPreviews(workspaceId, acted)
+  const drawn = useMemo(
+    () => (workspaceId === undefined || chatId === undefined ? [] : chatAsideItems(workspaceId, chatId, snapshot, (gatekeeperId, named) => named || previews.has(gatekeeperId))),
+    [workspaceId, chatId, snapshot, previews],
   )
+  // Each drawn with its service's logo, once the workspace's connections are read.
+  const connections = useWorkspaceConnections(workspaceId ?? '', workspaceId !== undefined && drawn.some(({ kind }) => kind === 'connection'))
+  const fromChat = useMemo(() => drawn.map((item) => {
+    if (item.kind !== 'connection') return item
+    const service = connections?.find(({ id }) => id === item.connection.gatekeeperId)?.service
+    return service ? { ...item, connection: { ...item.connection, service } } : item
+  }), [drawn, connections])
   const items = useMemo(
     () => (workspaceId === undefined ? [] : workspaceAsideItems(workspaceId, chatId, outputs ?? [], fromChat)),
     [workspaceId, chatId, outputs, fromChat],

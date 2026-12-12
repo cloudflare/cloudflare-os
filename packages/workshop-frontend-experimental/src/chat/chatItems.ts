@@ -142,6 +142,11 @@ export type ActionItem = Row & {
    */
   waitsForKeep: boolean
   /**
+   * The item of its connection it changes, as the connection's own code names it
+   * (`ActionDescription.location`), which that code draws where it draws its resource.
+   */
+  location?: { anchor: string; label: string }
+  /**
    * Whoever runs the service requires a person's approval for it (`autoApprovable` is not true),
    * so even a chat in Auto asks: only while it is pending.
    */
@@ -463,6 +468,7 @@ const actionItem = (id: number, log: ActionLog): Omit<ActionItem, 'key'> => {
     waitsForKeep: state === 'pending' && description.awaitDecision !== true && !log.creation,
     needsApproval: state === 'pending' && description.autoApprovable !== true,
     gatekeeperId,
+    location: description.location && { anchor: description.location.anchor, label: description.location.label },
   }
 }
 
@@ -519,6 +525,17 @@ type CreationState = 'pending' | 'merged' | 'reverted'
  * Whether each gadget a chat created is still a draft. A creation is recorded by a `changes`
  * message; a later merge accepts it and a revert covering it deletes the gadget.
  */
+// What people do to the changes, which is said after the turn's cards rather than among them.
+const isAct = (message: AiChatMessage) =>
+  message.type === 'merge' || message.type === 'revert' || (message.type === 'changes' && message.author.type === 'user')
+
+// A prompt, which starts the next turn: anything but a steer from a person, a slash command, or the
+// first of the calls delivered to the agent at once (as `closeTurn` is called for below).
+const opensTurn = (message: AiChatMessage, previous: AiChatMessage | undefined) =>
+  message.type === 'slashCommand' ||
+  (message.type === 'message' && message.author.type !== 'agent' && !message.steered) ||
+  (message.type === 'agentCallback' && previous?.type !== 'agentCallback')
+
 const creationStates = (messages: AiChatMessage[]) => {
   const states = new Map<number, CreationState>()
   const merges: number[] = []
@@ -580,7 +597,7 @@ const keptText = (message: Message<'merge'>, actor: string, titles: ReadonlyMap<
   const gadgets = [...new Set(message.commits.map(({ gadgetId }) => gadgetId))]
   const named = gadgets.flatMap((gadgetId) => titles.get(gadgetId) ?? [])
   if (gadgets.length === 0 || (gadgets.length === 1 && named.length === 0)) return `${actor} kept changes`
-  if (gadgets.length > 2 || named.length < gadgets.length) return `${actor} kept changes to ${gadgets.length} apps`
+  if (gadgets.length > 2 || named.length < gadgets.length) return `${actor} kept changes to ${gadgets.length} gadgets`
   return `${actor} kept changes to ${named.map((title) => `“${title}”`).join(' and ')}`
 }
 
@@ -608,7 +625,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
 
   const items: ChatItem[] = []
   let pinned: ArtefactItem[] = []
-  // Approvals someone has decided, until the turn reaches the moment they were decided at.
+  // Approvals someone has decided, until the turn reaches the moment they were decided at. Each waits
+  // among `pinned`, where it was as it waited, meanwhile.
   let decided: { item: ActionItem; at: number }[] = []
   // What people did to the changes since the turn's last row; shown after `pinned` unless more follows.
   let acts: DividerItem[] = []
@@ -620,13 +638,16 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   /**
    * Puts the approvals decided before `time` into the conversation. Each lands after everything
    * that was already there when it was decided, which is where it was on screen as it waited, and
-   * before whatever came next: it is never moved back up among the messages above it.
+   * before whatever came next: it is never moved back up among the messages above it. One that
+   * nothing has followed yet stays among `pinned`, in its place, rather than moving up out of it.
    */
-  const settle = (time = Infinity) => {
+  const settle = (time: number) => {
     // A message stamped at the very moment of a decision followed from it.
     if (decided.every(({ at }) => at > time)) return
-    items.push(...decided.filter(({ at }) => at <= time).map(({ item }) => item))
-    decided = decided.filter(({ at }) => at > time)
+    const due = new Set(decided.filter(({ at }) => at <= time).map(({ item }) => item))
+    items.push(...due)
+    pinned = pinned.filter((item) => !due.has(item as ActionItem))
+    decided = decided.filter(({ item }) => !due.has(item))
   }
   // A message that steers a turn is the same row before and after the agent reads it, so that
   // being read changes how it looks and nothing else. Its key can therefore not come from its
@@ -638,7 +659,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
 
   /** Ends the turn before the message, numbered `opener`, that starts the next. */
   const closeTurn = (opener: number) => {
-    settle()
+    // What was decided after the turn had nothing more to say goes with it, in its place.
+    decided = []
     items.push(...pinned, ...acts)
     pinned = []
     acts = []
@@ -683,7 +705,9 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]
     const id = message.sequence
-    settle(message.timestamp.getTime())
+    // Only what goes on with the turn follows a decision: not keeping or discarding the changes,
+    // said after the turn's cards (`acts`), nor the next turn, which takes them all with it.
+    if (!isAct(message) && !opensTurn(message, messages[index - 1])) settle(message.timestamp.getTime())
 
     // A compaction that ran on its own has nothing to be announced at but the cut, once the
     // messages before it are loaded.
@@ -794,7 +818,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           // A record from before decisions were timed counts as decided at once.
           if (item.state === 'pending') pinned.push(item)
           else if (log.autoApproved) items.push(item)
-          else decided.push({ item, at: log.appliedAt?.getTime() ?? 0 })
+          else {
+            pinned.push(item)
+            decided.push({ item, at: log.appliedAt?.getTime() ?? 0 })
+          }
         }
         break
       }
@@ -885,7 +912,6 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     }
   }
 
-  settle()
   // Last in the conversation, where their messages will be once the agent has read them.
   const after = messages.at(-1)?.sequence ?? 0
   for (const { text, from, unread, focus } of context.steers ?? []) {

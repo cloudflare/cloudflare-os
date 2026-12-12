@@ -1,7 +1,8 @@
-import { useId } from 'react'
+import { useId, type ReactNode } from 'react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { Badge } from '@cloudflare/kumo'
 import { Alert02Icon, SecurityCheckIcon, SecurityWarningIcon } from '@/components/icons'
-import { Button, Markdown } from '@gadgets/ui'
+import { Button, Markdown, useReducedMotion } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { Disclosure } from '@/components/Disclosure'
 import { ActionFields, type ActionField } from './ActionFields'
@@ -105,18 +106,11 @@ export const ActionCard = (props: ActionCardProps) => {
     </div>
   )
 
-  if (props.state !== 'pending' && props.state !== 'queued') {
-    return (
-      <Card>
-        <section aria-labelledby={`${id}-title`} className="contents">
-          {heading}
-          {request}
-        </section>
-      </Card>
-    )
-  }
-
-  const { restricted, incomplete } = props
+  // What an answer takes away (the buttons, the notes on a request that waited) folds shut rather
+  // than vanishing, and the rest of the card is the same, so a request someone opened stays open.
+  const waiting = props.state === 'pending' || props.state === 'queued'
+  const restricted = waiting && props.restricted === true
+  const incomplete = waiting && props.incomplete === true
   // The notices and the request are what the buttons act on, so they describe them: the request
   // while it is there to be read.
   const describedBy = [
@@ -129,11 +123,11 @@ export const ActionCard = (props: ActionCardProps) => {
     <Card>
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
-        {restricted && (
+        <Fold shown={restricted}>
           <Note id={`${id}-restricted`} tone="warning">
             This workspace has read sensitive data. Read the full request before approving: you are responsible for making sure it contains none of that data.
           </Note>
-        )}
+        </Fold>
         {restricted
           ? (
             <div id={`${id}-request`} className="flex flex-col gap-3">
@@ -141,15 +135,33 @@ export const ActionCard = (props: ActionCardProps) => {
             </div>
           )
           : request}
-        {incomplete && (
+        <Fold shown={incomplete}>
           <Note id={`${id}-incomplete`} tone="caution">
             This description is incomplete: part of what this action will send isn’t shown.
           </Note>
-        )}
-        {props.state === 'pending' && <Answers {...props} pending={pending} run={run} describedBy={describedBy} />}
+        </Fold>
+        <Fold shown={props.state === 'pending'}>
+          {props.state === 'pending' && <Answers {...props} pending={pending} run={run} describedBy={describedBy} />}
+        </Fold>
       </section>
     </Card>
   )
+}
+
+const FOLD_TRANSITION = { duration: 0.24, ease: [0.25, 0.1, 0.25, 1] } as const
+// Shut, it gives back the card's `gap-3` too, as a part that was never there would not have it.
+const FOLDED = { height: 0, marginTop: '-0.75rem', opacity: 0 }
+
+/** A part of the card that, once it is no longer `shown`, folds shut. */
+const Fold = ({ shown, children }: { shown: boolean; children: ReactNode }) => (
+  <AnimatePresence initial={false}>{shown && <Folding key="fold">{children}</Folding>}</AnimatePresence>
+)
+
+const Folding = ({ children }: { children: ReactNode }) => {
+  const transition = useReducedMotion() ? { duration: 0 } : FOLD_TRANSITION
+  // Clipped only as it folds, so as not to cut off the focus ring of a button in it.
+  const leaving = !useIsPresent()
+  return <motion.div exit={FOLDED} transition={transition} className={leaving ? 'overflow-y-clip' : undefined}>{children}</motion.div>
 }
 
 // Approve and Deny, and Always approve where a rule may stand in for asking.

@@ -1025,9 +1025,9 @@ describe('ChatSession', () => {
       // Nothing is assumed: the card changes only when the workspace reports the record.
       expect(ready(session).pinned).toMatchObject([{ state: 'pending' }])
 
+      // Where it waited, as nothing has been said since.
       fake.actions().entry(log({ state: 'approved', resolvedBy: userAuthor }))
-      expect(ready(session).pinned).toEqual([])
-      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'approved', resolution: 'Approved by User' })
+      expect(ready(session).pinned).toMatchObject([{ kind: 'action', state: 'approved', resolution: 'Approved by User' }])
     })
 
     it('denies through the workspace', async () => {
@@ -1037,7 +1037,7 @@ describe('ChatSession', () => {
       fake.actions().entry(log({ state: 'rejected', resolvedBy: userAuthor }))
 
       expect(fake.rejectAction).toHaveBeenCalledExactlyOnceWith(7)
-      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'denied' })
+      expect(ready(session).pinned.at(-1)).toMatchObject({ kind: 'action', state: 'denied' })
     })
 
     it('stops asking when a rule approves the action instead', async () => {
@@ -1295,6 +1295,51 @@ describe('ChatSession', () => {
       fake.mergeChanges.mockResolvedValueOnce({ outcome: 'failed' })
       await session.keepAlways()
       expect(fake.setChatMode).not.toHaveBeenCalled()
+      expect(ready(session).actionError).toMatch(/could not be carried out/)
+    })
+
+    it('holds the question as it is while its answer lands piece by piece, then puts it away', async () => {
+      const { fake, session, endTurn } = await workingOn([changes(1, binding)])
+      vi.useFakeTimers()
+      await endTurn()
+      fake.server().metadata({ ...proposing(), pendingActions: 1 })
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      const asked = ready(session).keep
+      expect(asked?.actions).toBe(1)
+
+      let merged: (() => void) | undefined
+      fake.mergeChanges.mockImplementationOnce(() => new Promise((resolve) => { merged = () => resolve({ outcome: 'merged' }) }))
+      const keeping = session.keepChanges()
+      await flush()
+      // The action is carried out first: the code is still to be kept, which is not asked about afresh.
+      fake.server().metadata(proposing())
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBe(asked)
+
+      fake.server().metadata(chat(0, 'Chat', 1))
+      merged?.()
+      await keeping
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBeUndefined()
+    })
+
+    it('asks again about what is left once an answer that could not all be carried out is done', async () => {
+      const { fake, session, endTurn } = await workingOn([changes(1, binding)])
+      vi.useFakeTimers()
+      await endTurn()
+      fake.server().metadata({ ...proposing(), pendingActions: 1 })
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+
+      fake.mergeChanges.mockImplementationOnce(async () => {
+        fake.server().metadata(proposing())
+        return { outcome: 'failed' }
+      })
+      await session.keepChanges()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toMatchObject({ actions: 0 })
       expect(ready(session).actionError).toMatch(/could not be carried out/)
     })
 

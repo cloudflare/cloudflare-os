@@ -352,19 +352,25 @@ describe('toChatFeed', () => {
         agent({ text: 'Written after' }),
         agent({ toolCalls: [createGadget(1)] }),
       ])
-      const decidedAt = (time: number) => {
+      const answeredAt = (time: number) => {
         const waited = messages[2] as Extract<AiChatMessage, { type: 'action' }>
         const answered: AiChatMessage = { ...waited, actionLog: { ...waited.actionLog!, appliedAt: new Date(time) } }
-        return toChatFeed(messages.with(2, answered), viewer)
+        return messages.with(2, answered)
       }
+      const decidedAt = (time: number) => toChatFeed(answeredAt(time), viewer)
 
       const between = decidedAt((messages[3].timestamp.getTime() + messages[4].timestamp.getTime()) / 2)
       expect(kinds(between)).toEqual(['user', 'assistant', 'assistant', 'action', 'assistant', 'output'])
 
-      // Decided after everything said so far, it is the last thing said, above what the turn produced.
+      // Decided after everything said so far, it stays where it waited, among what the turn produced,
+      // rather than moving up out of it, and goes with it once the next turn starts.
       const last = decidedAt(messages[5].timestamp.getTime() + 1)
       expect(kinds(last)).toEqual(['user', 'assistant', 'assistant', 'assistant', 'action', 'output'])
-      expect(last.pinned).toMatchObject([{ kind: 'output' }])
+      expect(last.pinned).toMatchObject([{ kind: 'action', state: 'approved' }, { kind: 'output' }])
+      const [thanks] = history([user('thanks')])
+      const next = toChatFeed([...answeredAt(messages[5].timestamp.getTime() + 1), { ...thanks, sequence: messages.length, timestamp: new Date(messages[5].timestamp.getTime() + 2) }], viewer)
+      expect(kinds(next)).toEqual(['user', 'assistant', 'assistant', 'assistant', 'action', 'output', 'user'])
+      expect(next.pinned).toEqual([])
     })
 
     it('keeps an approval under the answer while it waits, and takes one decided before anything else was said as decided where it was asked', () => {
@@ -494,8 +500,8 @@ describe('toChatFeed', () => {
       const labels = (...messages: MessageSource[]) => only(feed(made, ...messages), 'divider').map(({ label }) => label)
       expect(labels(kept(1))).toEqual(['You kept changes to “Report”'])
       expect(labels(kept(1, 2, 2))).toEqual(['You kept changes to “Report” and “Notes”'])
-      expect(labels(kept(1, 9))).toEqual(['You kept changes to 2 apps'])
-      expect(labels(kept(1, 2, 9))).toEqual(['You kept changes to 3 apps'])
+      expect(labels(kept(1, 9))).toEqual(['You kept changes to 2 gadgets'])
+      expect(labels(kept(1, 2, 9))).toEqual(['You kept changes to 3 gadgets'])
       expect(labels(kept(9))).toEqual(['You kept changes'])
     })
 
