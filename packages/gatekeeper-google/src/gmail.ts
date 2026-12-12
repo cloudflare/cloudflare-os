@@ -62,7 +62,7 @@ import {
 import {formatSubresourceId, parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
 import {AccessTokenCache, AccessTokenRequest} from "./auth-retry";
 import {CursorPager} from "./cursor";
-import {ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue} from "./shared-approval-queue";
+import {ApprovalQueueRpcTarget, RpcCursor, ScopedApprovalQueue} from "./shared-approval-queue";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
 import {
   UNDELIVERED_GMAIL_LABELS, type GmailHookDelivery, type GmailHookParams, type GmailMessageHookTarget,
@@ -2231,7 +2231,7 @@ type GmailReadContext = {
 
 /** What every capability of this binding shares, over one approval queue. */
 type GmailContext = GmailReadContext & {
-  approvalQueue: SharedApprovalQueue;
+  approvalQueue: ScopedApprovalQueue;
   /** Bind `hook` to new mail in `threadId`, or to what the binding lists when undefined. */
   subscribe(threadId: string | undefined, hook: RpcStub<GmailMessageHookTarget>): Promise<void>;
 };
@@ -5472,7 +5472,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   #context(read: GmailReadContext, approvalQueue: RpcStub<ApprovalQueue>): GmailContext {
     const ctx: GmailContext = {
       ...read,
-      approvalQueue: new SharedApprovalQueue(
+      approvalQueue: new ScopedApprovalQueue(
         approvalQueue.dup(), [gmailUserSubresourceId(read.accountSubject)]),
       subscribe: (threadId, hook) => this.#subscribe(ctx, threadId, hook),
     };
@@ -5579,7 +5579,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
 
   #groupContext(read: GmailGroupReadContext, approvalQueue: RpcStub<ApprovalQueue>): GmailGroupContext {
     const attachments: GmailAttachmentContext = {
-      approvalQueue: new SharedApprovalQueue(approvalQueue.dup(), [gmailGroupSubresourceId(read.group)]),
+      approvalQueue: new ScopedApprovalQueue(approvalQueue.dup(), [gmailGroupSubresourceId(read.group)]),
       convertPdf: pdfConverter(this.env, GMAIL_PDF),
     };
     const ctx: GmailGroupContext = {

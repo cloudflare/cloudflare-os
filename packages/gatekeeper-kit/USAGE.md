@@ -1114,10 +1114,10 @@ Size the oracle for up to **10,000 subresource IDs per verifier call**, not the 
 Worker's subrequest limit. A shared tracker oracle must also handle all persisted history: lowering
 `maxTrackedCollections` does not shrink previously recorded sets.
 
-An existing `ObservationGate` converts a read with
-`gate.authorize(description, { kind: "subresources", ids })`. This scope only reports the IDs:
-it prepares no legacy state, exclusions, or fences. New code needs no gate: its constructor demands
-one of the legacy strategies below, and the typed helper above does the same job.
+`ObservationGate` is an optional wrapper over the same call. Its constructor takes only the
+authorizer stub, and `gate.authorize(description, { kind: "subresources", ids })` is its only scope:
+it reports the IDs and keeps no observer state. The typed helper above does the same job without a
+gate.
 
 ### Choosing reporting and verification strategies
 
@@ -1315,24 +1315,20 @@ never truncate history. Return `[]` only when no historical access requirement a
 history is unknown. Unexpected storage or runtime failures must propagate rather than be converted
 to an empty or incomplete export.
 
-Legacy `privateObservers`, `aclObservers`, `trackedCollectionObservers`, and `openObservers`, and
-the `baseline`, `collections`, and `withholdFromObservers` scopes, exist for maintaining and
-migrating existing code, **not as alternate strategies for a new gatekeeper**. A converted read uses
-`subresources` with all requirements, including any baseline previously enforced at admission.
-Unconverted paths must retain their legacy protections.
+Legacy `privateObservers`, `aclObservers`, `trackedCollectionObservers`, and `openObservers` exist
+for existing code's `addObserver()` and history export, **not as alternate strategies for a new
+gatekeeper**. The gate takes none of them: every read reports `subresources` with all requirements,
+including any baseline previously enforced at admission.
 
 Useful legacy operational constraints:
 
-- `verifyBaseline` and `aclObservers.hasAccess` run at admission, not on every read. A legacy
-  `baseline` scope does not recheck provider revocation. Never translate it into `subresources: []`
-  when the read actually depends on membership or another ACL.
-- Only `trackedCollectionObservers` supports per-read collection ACL checks. `collections` is refused
-  with `aclObservers` or `openObservers`; `privateObservers` accepts it because it admits nobody.
-  An empty `collections` list is refused. Do not weaken a read to `baseline` to evade these checks.
+- `verifyBaseline` and `aclObservers.hasAccess` run at admission, not on every read, and check
+  nothing a read reports. Never translate a baseline into `subresources: []` when the read actually
+  depends on membership or another ACL.
 - Persisted verifier stubs require `allow_irrevocable_stub_storage`; without it, a legacy tracker's
   first `addObserver()` fails with `DataCloneError`. Preserve existing keys and verifier lifetimes
   while historical enforcement still needs them; do not introduce that storage for new gatekeepers.
-- An existing gate owns its duplicated authorizer stub and must be disposed. A session holding an
+- A gate owns its duplicated authorizer stub and must be disposed. A session holding an
   action queue and a gate over `queue.dup()` releases both; a gate lease owns an independent dup.
 
 ### A cursor authorizes everything it hands out
@@ -1601,23 +1597,6 @@ What stays the gatekeeper's, because two listings rarely agree on it:
 `inject.items` is fixed when `simulatedList` is called, since a cursor reads it once: a create
 staged after that is not in the walk. `revalidate` answers a stand-in as the last `refresh()`
 left it, and `null` for any row that is not a stand-in.
-
-### Existing-code migration only: refusal and failure
-
-`ObservationGate.authorize()` reclaims prepared state only when an error carries
-`OBSERVATION_REFUSED_CODE`. That mark proves the overseer refused the observation before recording
-anything.
-
-Every other failure has an unknown outcome. The gate releases in-memory bookkeeping but retains
-durable fences because a lost reply may have left an observation record. A tracked-collection marker is
-reclaimed only after every read that disclosed the collection was refused. One unknown result retains it.
-
-The Workshop overseer does not yet add this code: both pre-recording refusal paths — owner-only
-observations in shared workspaces, and collaborator exclusions — still throw plain errors. Until a
-kernel change marks them, every failure takes the fail-closed unknown-outcome path above, and
-`discard()` never runs. For a `withholdFromObservers` read that is not merely a retained marker:
-`abandon` latches the binding unshareable for good, so a refused owner-only read costs the
-workspace its sharing until the kernel distinguishes the two.
 
 ### Subresource IDs name resources
 

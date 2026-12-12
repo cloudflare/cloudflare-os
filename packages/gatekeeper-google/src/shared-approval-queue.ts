@@ -15,19 +15,12 @@ import type { Pager } from "./cursor";
 
 export class SharedApprovalQueue {
   #stub: RpcStub<ApprovalQueue>;
-  #subresources: readonly string[] | undefined;
   // Nothing owns the stub until the first capability is constructed; the session itself is just
   // the first of those. Starting at one would leave the count permanently above zero.
   #references = 0;
 
-  /**
-   * `subresources`, when given, replace each observation's own dependencies: the binding is
-   * private to the connected account, so checking individual resources adds no sharing authority.
-   * Without them, an observation reports only its own.
-   */
-  constructor(stub: RpcStub<ApprovalQueue>, subresources?: readonly string[]) {
+  constructor(stub: RpcStub<ApprovalQueue>) {
     this.#stub = stub;
-    this.#subresources = subresources;
   }
 
   retain(): () => void {
@@ -41,11 +34,7 @@ export class SharedApprovalQueue {
   }
 
   authorizeObservation(description: ObservationDescription): Promise<void> {
-    if (this.#subresources === undefined) return this.#stub.authorizeObservation(description);
-    return this.#stub.authorizeObservation({
-      ...description,
-      subresources: [...this.#subresources],
-    });
+    return this.#stub.authorizeObservation(description);
   }
 
   submitAction(actionId: number, description: ActionDescription): Promise<void> {
@@ -57,6 +46,24 @@ export class SharedApprovalQueue {
   ): Promise<void> {
     // @ts-expect-error Workers currently widens the controller's hook type across bindHook RPC.
     return this.#stub.bindHook(controller, callback, description);
+  }
+}
+
+/**
+ * A shared approval queue whose every observation reports the binding's `subresources` in place
+ * of its own dependencies: the binding is private to the connected account, so checking
+ * individual resources adds no sharing authority.
+ */
+export class ScopedApprovalQueue extends SharedApprovalQueue {
+  #subresources: readonly string[];
+
+  constructor(stub: RpcStub<ApprovalQueue>, subresources: readonly string[]) {
+    super(stub);
+    this.#subresources = subresources;
+  }
+
+  override authorizeObservation(description: Omit<ObservationDescription, "subresources">): Promise<void> {
+    return super.authorizeObservation({ ...description, subresources: [...this.#subresources] });
   }
 }
 

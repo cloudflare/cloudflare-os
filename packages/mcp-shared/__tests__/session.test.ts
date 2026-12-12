@@ -67,6 +67,7 @@ it("searches progressively discovered tools and records the catalog read", async
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: { serverId: "jira" },
+    observationSubresources: [],
     searchTools: async () => [found],
   } as unknown as McpSessionHost;
   const queue = {
@@ -94,6 +95,7 @@ it("calls a tool resolved beyond the initial generated catalog", async () => {
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: { serverId: "jira" },
+    observationSubresources: [],
     tools: async () => [],
     findTool: async () => expanded,
     call: async (fn: (client: never) => Promise<unknown>) => fn({
@@ -121,6 +123,7 @@ it("identifies the tool in a describe observation", async () => {
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: { serverId: "jira" },
+    observationSubresources: [],
     findTool: async () => classifyTool({ name: "jira_search_issues" }, "byo"),
   } as unknown as McpSessionHost;
   const queue = {
@@ -141,6 +144,7 @@ it("names the grant, not the server, when a scoped binding lacks the tool", asyn
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: { serverId: "jira" },
+    observationSubresources: [],
     findTool: async () => undefined,
   } as unknown as McpSessionHost;
   const session = new McpSessionBase(host, { authorizeObservation() {} } as never);
@@ -155,6 +159,7 @@ it("says the server has no such tool when the whole endpoint was granted", async
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: {},
+    observationSubresources: [],
     findTool: async () => undefined,
   } as unknown as McpSessionHost;
   const session = new McpSessionBase(host, { authorizeObservation() {} } as never);
@@ -170,6 +175,7 @@ it("records what was searched, with the agent's text defused", async () => {
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: { serverId: "jira" },
+    observationSubresources: [],
     searchTools: async () => [],
   } as unknown as McpSessionHost;
   const queue = {
@@ -188,6 +194,7 @@ it("returns the same compact summary shape from a complete local catalog", async
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: { serverId: "jira" },
+    observationSubresources: [],
     searchTools: async () => [classifyTool({
       name: "jira_search_issues",
       description: "x".repeat(4000),
@@ -209,6 +216,7 @@ it("refuses an empty or oversized query before calling the endpoint", async () =
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: {},
+    observationSubresources: [],
     searchTools,
   } as unknown as McpSessionHost;
   const session = new McpSessionBase(host, { authorizeObservation() {} } as never);
@@ -223,7 +231,9 @@ it("refuses an empty or oversized query before calling the endpoint", async () =
 });
 
 it("refuses ambiguous progressive list options", async () => {
-  const host = { serverName: "Jira", endpoint: "https://mcp.example.com", scope: {} } as unknown as McpSessionHost;
+  const host = {
+    serverName: "Jira", endpoint: "https://mcp.example.com", scope: {}, observationSubresources: [],
+  } as unknown as McpSessionHost;
   const session = new McpSessionBase(host, { authorizeObservation() {} } as never);
 
   await expect(session.listTools({ name: "jira_search", search: "jira" } as never))
@@ -237,6 +247,7 @@ it("treats optional selectors set to undefined as absent", async () => {
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: {},
+    observationSubresources: [],
     searchTools: async () => [found],
     findTool: async () => found,
   } as unknown as McpSessionHost;
@@ -254,6 +265,7 @@ it("refuses oversized tool names before consulting the host", async () => {
     serverName: "Jira",
     endpoint: "https://mcp.example.com",
     scope: {},
+    observationSubresources: [],
     findTool: async () => { finds++; return undefined; },
   } as unknown as McpSessionHost;
   const session = new McpSessionBase(host, { authorizeObservation() {} } as never);
@@ -269,7 +281,7 @@ it("refuses oversized tool names before consulting the host", async () => {
  * `result`, reporting `subresources` on every observation.
  */
 function disclosingHost(
-  subresources: readonly string[] | undefined,
+  subresources: readonly string[],
   result?: StoredAction["result"],
 ): McpSessionHost {
   const search = classifyTool({ name: "jira_search", annotations: { readOnlyHint: true } }, "byo");
@@ -313,17 +325,6 @@ it("reports the host's subresources on every disclosure, empty and stored result
       expect(observation.subresources, observation.title).toEqual(["server/jira"]);
     }
   }
-});
-
-it("reports no subresources for a host that has none, leaving reads to addObserver", async () => {
-  const observations: object[] = [];
-  const queue = { authorizeObservation: (d: object) => { observations.push(d); } };
-  const session = new McpSessionBase(disclosingHost(undefined), queue as never);
-
-  for (const [, disclose] of DISCLOSURES) await disclose(session);
-
-  expect(observations).toHaveLength(DISCLOSURES.length);
-  for (const observation of observations) expect(observation).not.toHaveProperty("subresources");
 });
 
 it("hands nothing back from a disclosure the Workshop refuses to authorize", async () => {

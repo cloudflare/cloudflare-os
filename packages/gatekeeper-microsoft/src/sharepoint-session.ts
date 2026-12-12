@@ -13,7 +13,7 @@ import { validateRpc } from "capnweb-validate";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import type { ActionSubmitter, JournalEntry } from "@gadgets/gatekeeper-kit/actions";
 import { ArrayCursor, TokenCursor } from "@gadgets/gatekeeper-kit/cursors";
-import { ObservationGate, escapeObservationValue, type ObserverStrategy } from "@gadgets/gatekeeper-kit/observers";
+import { ObservationGate, escapeObservationValue } from "@gadgets/gatekeeper-kit/observers";
 import type { ApprovalQueue, Cursor } from "@gadgets/workshop-shared/gatekeeper";
 import { authorizeRead, isProvisional, type ReadAuthority } from "./binding";
 import { convertToText } from "@gadgets/office-content";
@@ -139,18 +139,16 @@ export class ScopeReader {
 export class SessionContext extends ScopeReader implements Disposable {
   readonly queue: RpcStub<ApprovalQueue>;
   readonly gate: ObservationGate;
-  readonly #observers: ObserverStrategy;
 
-  constructor(host: SessionHost, queue: RpcStub<ApprovalQueue>, observers: ObserverStrategy) {
+  constructor(host: SessionHost, queue: RpcStub<ApprovalQueue>) {
     super(host);
     this.queue = queue;
-    this.#observers = observers;
-    this.gate = new ObservationGate(queue.dup(), observers);
+    this.gate = new ObservationGate(queue.dup());
   }
 
   /** A context of its own for a capability this one hands out, which may outlive it. */
   fork(): SessionContext {
-    return new SessionContext(this.host, this.queue.dup(), this.#observers);
+    return new SessionContext(this.host, this.queue.dup());
   }
 
   [Symbol.dispose](): void {

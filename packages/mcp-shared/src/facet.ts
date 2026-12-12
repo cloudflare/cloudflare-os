@@ -96,7 +96,7 @@ export abstract class McpFacetBase<
   abstract get serverName(): string;
 
   /** See `McpSessionHost.observationSubresources`. */
-  abstract get observationSubresources(): readonly string[] | undefined;
+  abstract get observationSubresources(): readonly string[];
 
   /** Describes the connector-specific resource represented by this facet. */
   abstract describe(): Promise<ResourceDescription>;

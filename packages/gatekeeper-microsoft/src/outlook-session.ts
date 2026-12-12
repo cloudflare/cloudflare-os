@@ -14,7 +14,7 @@ import { validateRpc } from "capnweb-validate";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import type { ActionSubmitter, JournalEntry } from "@gadgets/gatekeeper-kit/actions";
 import { TokenCursor } from "@gadgets/gatekeeper-kit/cursors";
-import { ObservationGate, escapeObservationValue, type ObserverStrategy } from "@gadgets/gatekeeper-kit/observers";
+import { ObservationGate, escapeObservationValue } from "@gadgets/gatekeeper-kit/observers";
 import type { ApprovalQueue, Cursor } from "@gadgets/workshop-shared/gatekeeper";
 import { authorizeRead, isProvisional, OutsideBindingError, type ReadAuthority } from "./binding";
 import { DownloadTooLargeError, GraphApiError, type GraphApi } from "./graph-api";
@@ -179,14 +179,12 @@ export class OutlookContext implements Disposable {
   readonly host: OutlookSessionHost;
   readonly queue: RpcStub<ApprovalQueue>;
   readonly gate: ObservationGate;
-  readonly #observers: ObserverStrategy;
   readonly #mailbox: MailboxGuard;
 
-  constructor(host: OutlookSessionHost, queue: RpcStub<ApprovalQueue>, observers: ObserverStrategy) {
+  constructor(host: OutlookSessionHost, queue: RpcStub<ApprovalQueue>) {
     this.host = host;
     this.queue = queue;
-    this.#observers = observers;
-    this.gate = new ObservationGate(queue.dup(), observers);
+    this.gate = new ObservationGate(queue.dup());
     this.#mailbox = new MailboxGuard(host);
   }
 
@@ -196,7 +194,7 @@ export class OutlookContext implements Disposable {
 
   /** A context for another capability on the same binding, with its own queue stub and gate. */
   fork(): OutlookContext {
-    return new OutlookContext(this.host, this.queue.dup(), this.#observers);
+    return new OutlookContext(this.host, this.queue.dup());
   }
 
   [Symbol.dispose](): void {
