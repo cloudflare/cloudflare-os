@@ -3009,7 +3009,8 @@ export type AdminUsagePerson = {
   topModel?: string;
   /** Gadgets they made in the window (see AdminUsageOverview.gadgets.created). */
   gadgetsBuilt: number;
-  /** Distinct gadgets they opened in the window. */
+  /** Distinct gadgets they opened in the window. Like `peopleReached`, counted as
+   * AdminUsageGadget's counts are where the deployment records usage to Analytics Engine. */
   gadgetsUsed: number;
   /** Distinct other people who opened a gadget they own in the window. */
   peopleReached: number;
@@ -3084,7 +3085,8 @@ export type AdminUsageNamedCount = {
 /**
  * One vendor's connection calls over a window, from AdminApi.getUsageConnections(). A call is a
  * read (an observation) or an action that the workspace mediated for one of the vendor's
- * connections. Counts only.
+ * connections. Counts only. Where the deployment records usage to Workers Analytics Engine, all
+ * but `calls`, `actions`, `reads` and `byDay` are counted as AdminUsageGadget's are there.
  */
 export type AdminUsageConnection = {
   /** The vendor (gatekeeper) id. */
@@ -3139,7 +3141,10 @@ export type AdminUsageGadgetQuery = AdminUsageQuery & {
 /**
  * One gadget's use over a window, from AdminApi.getUsageGadgets(): titles and owner only, as
  * AdminApi.listWorkspaces() shows them, and counts. Agents and automations are not listed apart:
- * a hook's firings count as `runs` of the gadget it wakes.
+ * a hook's firings count as `runs` of the gadget it wakes. Where the deployment records usage to
+ * Workers Analytics Engine, its opens, people, runs and services are read from there: they cover
+ * at most its last 90 days (a longer window counts those), sums are estimates where it sampled,
+ * and distinct counts may then fall short. Everything else, and the overview, stays exact.
  */
 export type AdminUsageGadget = {
   /** Stands for the gadget in this deployment's usage records; not its id. */
