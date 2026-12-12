@@ -1,9 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { ColumnPicker } from '@/components/ColumnPicker'
 import { ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon, ArrowUp01Icon } from '@/components/icons'
+import { readPeopleColumns, writePeopleColumns, type ColumnChoices } from '@/prefs/insightsColumns'
 import { cn } from '@cloudflare/kumo/utils'
-import { ADMIN_LIST_MAX_LIMIT } from '@gadgets/workshop-shared/api'
-import { Button, formatActivity, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
-import { formatCount, formatMoney, isInactive, modelName, serverSorts, sortPeople, UNKNOWN, type PeopleSort } from './usageFigures'
+import type { AdminUsagePeopleSort, AdminUsagePerson } from '@gadgets/workshop-shared/api'
+import { Button, formatActivity, ListToolbar, SettingsCard, Tooltip, useNarrowScreen } from '@gadgets/ui'
+import { formatCount, formatMoney, isInactive, modelName, shownColumns, UNKNOWN } from './usageFigures'
+import { HINTED, UsageHint } from './UsageHint'
 import { useUsageRead } from './useUsageRead'
 
 /** How many people a page of the list has. */
@@ -12,33 +15,65 @@ export const USAGE_PEOPLE_PAGE_SIZE = 25
 // How long typing rests before what is typed is searched for.
 const SEARCH_REST_MS = 250
 
-// What each order is called, the same in a column's heading and in the menu.
-const SORT_NAMES: Record<PeopleSort, string> = {
-  name: 'Name',
-  lastActive: 'Last active',
-  activeDays: 'Active days',
-  workspaces: 'Workspaces',
-  turns: 'Turns',
-  spend: 'Spend',
+type Column = {
+  id: 'lastActive' | 'activeDays' | 'workspaces' | 'turns' | 'gadgetsBuilt' | 'gadgetsUsed' | 'spend' | 'topModel'
+  /** Its heading, which is also its name in the column menu and the sort menu. */
+  label: string
+  /** More about it, on pointing at its heading. */
+  hint?: string
+  /** Shown until the viewer chooses otherwise. */
+  shown: boolean
+  /** Its width on a wide list. */
+  width: string
+  /** A figure, so at the end of its cell. */
+  figure?: boolean
+  /** Ordered by, where it can be. */
+  sort?: AdminUsagePeopleSort
+  /** What its cell says of someone active in the window. */
+  value: (person: AdminUsagePerson, now: Date) => string
+  /** The same, briefly, for the line under the name where the column does not fit. */
+  brief?: (person: AdminUsagePerson, now: Date) => string
 }
 
-// A column's heading, which orders the list by it where it can.
-const Heading = ({ sort, by, onSort, className, children }: { sort: PeopleSort; by?: PeopleSort; onSort: (sort: PeopleSort) => void; className?: string; children: ReactNode }) => (
-  <th
-    scope="col"
-    aria-sort={by && by === sort ? (by === 'name' ? 'ascending' : 'descending') : undefined}
-    className={cn('py-3 text-sm font-normal whitespace-nowrap text-kumo-subtle', className)}
-  >
-    {by
-      ? (
-          <button type="button" onClick={() => onSort(by)} className={cn('inline-flex cursor-pointer items-center gap-1 hover:text-kumo-default', by === sort && 'text-kumo-default')}>
-            {children}
-            {by === sort && (by === 'name' ? <ArrowUp01Icon aria-hidden="true" weight="bold" className="size-3" /> : <ArrowDown01Icon aria-hidden="true" weight="bold" className="size-3" />)}
-          </button>
-        )
-      : children}
-  </th>
-)
+const lastActiveOf = ({ lastActive }: AdminUsagePerson, now: Date) => (lastActive === undefined ? UNKNOWN : formatActivity(new Date(lastActive), now))
+const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
+
+// Every column but the name, which always shows, in the order they are in.
+const COLUMNS: Column[] = [
+  { id: 'lastActive', label: 'Last active', shown: true, width: 'w-24', sort: 'lastActive', value: lastActiveOf },
+  { id: 'activeDays', label: 'Active days', shown: true, width: 'w-22', figure: true, sort: 'activeDays', value: (p) => formatCount(p.activeDays), brief: (p) => plural(p.activeDays, 'day', 'days') + ' active' },
+  { id: 'workspaces', label: 'Workspaces', shown: false, width: 'w-24', figure: true, sort: 'workspaces', value: (p) => formatCount(p.workspaces), brief: (p) => plural(p.workspaces, 'workspace', 'workspaces') },
+  { id: 'turns', label: 'Turns', hint: 'Agent turns they started', shown: false, width: 'w-16', figure: true, sort: 'turns', value: (p) => formatCount(p.turns), brief: (p) => plural(p.turns, 'turn', 'turns') },
+  { id: 'gadgetsBuilt', label: 'Gadgets built', hint: 'Gadgets they made', shown: true, width: 'w-28', figure: true, sort: 'gadgetsBuilt', value: (p) => formatCount(p.gadgetsBuilt), brief: (p) => `${formatCount(p.gadgetsBuilt)} built` },
+  { id: 'gadgetsUsed', label: 'Gadgets used', hint: 'Different gadgets they opened', shown: true, width: 'w-28', figure: true, sort: 'gadgetsUsed', value: (p) => formatCount(p.gadgetsUsed), brief: (p) => `${formatCount(p.gadgetsUsed)} used` },
+  { id: 'spend', label: 'Spend', shown: true, width: 'w-22', figure: true, sort: 'spend', value: (p) => formatMoney(p.spend) },
+  { id: 'topModel', label: 'Top model', hint: 'The model most of their spend went to', shown: false, width: 'w-38', value: (p) => (p.topModel ? modelName(p.topModel) : UNKNOWN), brief: (p) => (p.topModel ? modelName(p.topModel) : '') },
+]
+
+// A column's heading, which orders the list by it where it can, and says more of it on pointing where it has more to say.
+const Heading = ({ sort, by, onSort, hint, className, children }: { sort: AdminUsagePeopleSort; by?: AdminUsagePeopleSort; onSort: (sort: AdminUsagePeopleSort) => void; hint?: string; className?: string; children: ReactNode }) => {
+  const button = (to: AdminUsagePeopleSort) => (
+    <button type="button" onClick={() => onSort(to)} className={cn('cursor-pointer hover:text-kumo-default', to === sort && 'text-kumo-default', hint && HINTED)}>
+      {children}
+    </button>
+  )
+  return (
+    <th
+      scope="col"
+      aria-sort={by && by === sort ? (by === 'name' ? 'ascending' : 'descending') : undefined}
+      className={cn('py-3 text-sm font-normal whitespace-nowrap text-kumo-subtle', className)}
+    >
+      {by
+        ? (
+            <span className="inline-flex items-center gap-1">
+              {hint ? <Tooltip content={hint} delay={200}>{button(by)}</Tooltip> : button(by)}
+              {by === sort && (by === 'name' ? <ArrowUp01Icon aria-hidden="true" weight="bold" className="size-3 text-kumo-default" /> : <ArrowDown01Icon aria-hidden="true" weight="bold" className="size-3 text-kumo-default" />)}
+            </span>
+          )
+        : hint ? <UsageHint hint={hint}>{children}</UsageHint> : children}
+    </th>
+  )
+}
 
 // Shown in a column only where the list is wide enough for it.
 const WIDE = 'hidden @xl:table-cell'
@@ -51,109 +86,129 @@ export type UsagePeopleProps = {
 }
 
 /**
- * Everyone on the deployment, with their use of it in the last `days` days, a page at a time:
+ * Everyone on the deployment, with their use of it in the last `days` days, a page at a time,
+ * ordered and searched by the server, which lists those active in the window first: whichever of
  * when each was last active, on how many days, in how many workspaces, how many agent turns they
- * started, what those cost and on which model most. Up to a server read's worth, everyone is read
- * at once and ordered and paged here, the inactive last, and by workspaces and turns too; past
- * that the server orders and pages, by what it can. Ordered from a column's heading, or the menu
- * on a narrow screen. On a narrow list the columns that do not fit are left out.
+ * started, how many gadgets they made and opened, what they cost and on which model most the
+ * viewer chose to show (kept on this device). Ordered from a column's heading, or the menu on a
+ * narrow screen. On a narrow list only the spend has a column, and the rest chosen are said under
+ * the name.
  */
 export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
   const [typed, setTyped] = useState('')
   const [query, setQuery] = useState('')
-  const [sort, setSort] = useState<PeopleSort>('spend')
+  const [sort, setSort] = useState<AdminUsagePeopleSort>('spend')
+  const [choices, setChoices] = useState<ColumnChoices>(readPeopleColumns)
   const narrow = useNarrowScreen()
   // The page turned to, forgotten once what is listed changes, during that render.
   const under = JSON.stringify([query, sort, days])
   const [turned, setTurned] = useState({ under, offset: 0 })
   if (turned.under !== under) setTurned({ under, offset: 0 })
   const offset = turned.under === under ? turned.offset : 0
-  // Where the server's read that holds the page starts, and the order it is asked for.
-  const readFrom = Math.floor(offset / ADMIN_LIST_MAX_LIMIT) * ADMIN_LIST_MAX_LIMIT
-  const asked = serverSorts(sort) ? sort : 'spend'
 
   useEffect(() => {
     const rest = setTimeout(() => setQuery(typed.trim()), SEARCH_REST_MS)
     return () => clearTimeout(rest)
   }, [typed])
 
-  const { value: read, busy, failed, reload } = useUsageRead(JSON.stringify([query, asked, days, readFrom, reloads]), async (admin) => ({
-    from: readFrom,
-    page: await admin.getUsagePeople({ days, sort: asked, query: query || undefined, offset: readFrom, limit: ADMIN_LIST_MAX_LIMIT }),
-  }))
-  // Everyone listed was read at once, so the order and the pages are this list's own.
-  const whole = read !== undefined && read.from === 0 && read.page.next === undefined
-  const sortable = (by: PeopleSort) => (whole || serverSorts(by) ? by : undefined)
-  const listed = read === undefined ? [] : whole ? sortPeople(read.page.people, sort) : read.page.people
-  const start = offset - (read?.from ?? 0)
-  const people = listed.slice(start, start + USAGE_PEOPLE_PAGE_SIZE)
-  const total = read?.page.total ?? 0
-  const hasNext = offset + USAGE_PEOPLE_PAGE_SIZE < total
+  const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
+    admin.getUsagePeople({ days, sort, query: query || undefined, offset, limit: USAGE_PEOPLE_PAGE_SIZE }))
   const now = new Date()
-  const orders = (Object.keys(SORT_NAMES) as PeopleSort[]).filter((each) => sortable(each)).map((id) => ({ id, label: SORT_NAMES[id] }))
+
+  const shown = shownColumns(COLUMNS, choices)
+  const columns = COLUMNS.filter(({ id }) => shown.has(id))
+  // On a narrow list the spend keeps its column; the others are said under the name.
+  const said = columns.filter(({ id }) => id !== 'spend')
+  const choose = (next: ColumnChoices) => {
+    setChoices(next)
+    writePeopleColumns(next)
+  }
+  const isDefault = COLUMNS.every((column) => shown.has(column.id) === column.shown)
+  const orders = [{ id: 'name' as const, label: 'Name' }, ...COLUMNS.filter((column) => column.sort).map((column) => ({ id: column.sort!, label: column.label }))]
 
   return (
     <section aria-label="People" className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 px-5">
         <p aria-live="polite" className="text-sm text-kumo-subtle tabular-nums">
-          {read && (query
-            ? `${formatCount(total)} matching “${query}”`
-            : `${formatCount(total)} ${total === 1 ? 'account' : 'accounts'} · ${formatCount(active)} active`)}
+          {page && (query
+            ? `${formatCount(page.total)} matching “${query}”`
+            : `${plural(page.total, 'account', 'accounts')} · ${formatCount(active)} active`)}
         </p>
-        {/* The headings order the list where they show; the menu is for where they do not. */}
+        {/* The headings order the list where they show; the sort menu is for where they do not. */}
         <ListToolbar
           noun="people"
           search={{ value: typed, onChange: setTyped }}
-          order={narrow ? { value: sort, options: orders, onChange: (id) => setSort(id as PeopleSort) } : undefined}
+          order={narrow ? { value: sort, options: orders, onChange: (id) => setSort(id as AdminUsagePeopleSort) } : undefined}
+          action={(
+            <ColumnPicker
+              columns={COLUMNS.map(({ id, label }) => ({ id, label }))}
+              shown={shown}
+              onShownChange={(id, on) => choose({ ...choices, [id]: on })}
+              onReset={isDefault ? undefined : () => choose({})}
+            />
+          )}
         />
       </div>
-      {read === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading people…</p>}
+      {page === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading people…</p>}
       {failed !== undefined && (
         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-subtle">
           Couldn’t load people: {failed}
           <Button variant="ghost" onClick={reload}>Try again</Button>
         </p>
       )}
-      {read !== undefined && (
+      {page !== undefined && (
         <>
           <div aria-busy={busy || undefined} className={cn('@container transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
             <SettingsCard>
-              {people.length === 0
+              {page.people.length === 0
                 ? <p className="py-4 text-kumo-subtle">{query ? `No one matches “${query}”.` : offset > 0 ? 'No more people.' : 'No one has an account yet.'}</p>
                 : (
                     <table className="w-full table-fixed border-collapse text-left">
                       <thead className="border-b border-kumo-line">
                         <tr>
-                          <Heading sort={sort} by="name" onSort={setSort} className="w-auto">{SORT_NAMES.name}</Heading>
-                          <Heading sort={sort} by="lastActive" onSort={setSort} className={cn(WIDE, 'w-24')}>{SORT_NAMES.lastActive}</Heading>
-                          <Heading sort={sort} by="activeDays" onSort={setSort} className={cn(WIDE, 'w-22 text-right')}>{SORT_NAMES.activeDays}</Heading>
-                          <Heading sort={sort} by={sortable('workspaces')} onSort={setSort} className={cn(WIDE, 'w-24 text-right')}>{SORT_NAMES.workspaces}</Heading>
-                          <Heading sort={sort} by={sortable('turns')} onSort={setSort} className={cn(WIDE, 'w-16 text-right')}>{SORT_NAMES.turns}</Heading>
-                          <Heading sort={sort} by="spend" onSort={setSort} className="w-22 text-right">{SORT_NAMES.spend}</Heading>
-                          <Heading sort={sort} onSort={setSort} className={cn(WIDE, 'w-38 ps-4')}>Top model</Heading>
+                          <Heading sort={sort} by="name" onSort={setSort} className="w-auto min-w-40">Name</Heading>
+                          {columns.map((column) => (
+                            <Heading
+                              key={column.id}
+                              sort={sort}
+                              by={column.sort}
+                              onSort={setSort}
+                              hint={column.hint}
+                              className={cn(column.id !== 'spend' && WIDE, column.width, column.figure && 'text-right', column.id === 'topModel' && 'ps-4')}
+                            >
+                              {column.label}
+                            </Heading>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
-                        {people.map((person) => {
-                          const lastActive = person.lastActive === undefined ? UNKNOWN : formatActivity(new Date(person.lastActive), now)
+                        {page.people.map((person) => {
                           // Nothing in the window: a dash, not a zero that reads as a figure.
                           const idle = isInactive(person)
-                          const count = (value: number) => (idle ? UNKNOWN : formatCount(value))
+                          const briefs = idle
+                            ? [lastActiveOf(person, now), 'not active in this time']
+                            : said.map((column) => (column.brief ?? column.value)(person, now)).filter(Boolean)
                           return (
                             <tr key={person.id} className="border-t border-kumo-line first:border-t-0">
                               <td className="py-3 pe-3">
                                 <span title={person.id === person.name ? undefined : person.id} className="block truncate text-kumo-default">{person.name}</span>
                                 {/* What the columns left out say, where they are. */}
-                                <span className="block truncate text-sm text-kumo-subtle @xl:hidden">
-                                  {idle ? `${lastActive} · not active in this time` : `${lastActive} · ${formatCount(person.activeDays)} ${person.activeDays === 1 ? 'day' : 'days'} active`}
-                                </span>
+                                {briefs.length > 0 && <span className="block text-sm text-kumo-subtle @xl:hidden">{briefs.join(' · ')}</span>}
                               </td>
-                              <td className={cn(WIDE, 'truncate py-3 text-kumo-subtle')}>{lastActive}</td>
-                              <td className={cn(WIDE, 'py-3 text-right tabular-nums', idle && 'text-kumo-subtle')}>{count(person.activeDays)}</td>
-                              <td className={cn(WIDE, 'py-3 text-right tabular-nums', idle && 'text-kumo-subtle')}>{count(person.workspaces)}</td>
-                              <td className={cn(WIDE, 'py-3 text-right tabular-nums', idle && 'text-kumo-subtle')}>{count(person.turns)}</td>
-                              <td className={cn('py-3 text-right tabular-nums', idle ? 'text-kumo-subtle' : 'text-kumo-default')}>{idle ? UNKNOWN : formatMoney(person.spend)}</td>
-                              <td title={person.topModel} className={cn(WIDE, 'truncate py-3 ps-4 text-kumo-subtle')}>{person.topModel && !idle ? modelName(person.topModel) : UNKNOWN}</td>
+                              {columns.map((column) => (
+                                <td
+                                  key={column.id}
+                                  className={cn(
+                                    column.id !== 'spend' && WIDE,
+                                    'truncate py-3 tabular-nums',
+                                    column.figure && 'text-right',
+                                    column.id === 'topModel' && 'ps-4',
+                                    idle || column.id === 'lastActive' || column.id === 'topModel' ? 'text-kumo-subtle' : 'text-kumo-default',
+                                  )}
+                                >
+                                  {idle && column.id !== 'lastActive' ? UNKNOWN : column.value(person, now)}
+                                </td>
+                              ))}
                             </tr>
                           )
                         })}
@@ -162,13 +217,13 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
                   )}
             </SettingsCard>
           </div>
-          {(offset > 0 || hasNext) && (
+          {(offset > 0 || page.next !== undefined) && (
             <nav aria-label="People pages" className="flex items-center justify-between gap-3 px-5">
               <Button icon={ArrowLeft01Icon} disabled={offset === 0 || busy} onClick={() => setTurned({ under, offset: Math.max(0, offset - USAGE_PEOPLE_PAGE_SIZE) })}>Previous</Button>
               <span aria-live="polite" className="text-sm whitespace-nowrap text-kumo-subtle tabular-nums">
-                {formatCount(offset + 1)}–{formatCount(offset + people.length)} of {formatCount(total)}
+                {formatCount(offset + 1)}–{formatCount(offset + page.people.length)} of {formatCount(page.total)}
               </span>
-              <Button disabled={!hasNext || busy} onClick={() => setTurned({ under, offset: offset + USAGE_PEOPLE_PAGE_SIZE })}>
+              <Button disabled={page.next === undefined || busy} onClick={() => page.next !== undefined && setTurned({ under, offset: page.next })}>
                 Next
                 <ArrowRight01Icon aria-hidden="true" />
               </Button>

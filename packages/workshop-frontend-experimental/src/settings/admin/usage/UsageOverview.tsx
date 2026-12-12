@@ -1,25 +1,14 @@
 import type { ReactNode } from 'react'
-import type { AdminUsageBlueprint, AdminUsageCount, AdminUsageOverview } from '@gadgets/workshop-shared/api'
-import { cn } from '@cloudflare/kumo/utils'
+import type { AdminUsageCount, AdminUsageOverview } from '@gadgets/workshop-shared/api'
 import { SettingsCard, SettingsGroup } from '@gadgets/ui'
 import { DailyChart } from '@/components/DailyChart'
 import { formatTokenCount } from '@/components/usageFormat'
 import {
-  changeOf, comparesWithBefore, describeChange, firstRecordedDay, formatAxisMoney, formatChange, formatCompactCount, formatCount, formatDay, formatLongDay,
-  formatMoney, formatShare, modelName, PURPOSE_DETAILS, PURPOSE_NAMES, savedPerCopy, UNKNOWN,
+  comparesWithBefore, firstRecordedDay, formatAxisMoney, formatCompactCount, formatCount, formatDay, formatLongDay, formatMoney, formatShare, modelName,
+  PURPOSE_DETAILS, PURPOSE_NAMES,
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
-
-// How a count moved, in a few characters, with the same in words for whatever reads it out.
-const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
-  const change = changeOf(count)
-  return (
-    <span className={cn('tabular-nums', className)}>
-      <span aria-hidden="true">{formatChange(change)}</span>
-      <span className="sr-only">{describeChange(change, days)}</span>
-    </span>
-  )
-}
+import { ChangeNote } from './UsageSummary'
 
 // A figure under a tile's headline, with its value at the line's end, as the audit's stats have them.
 const Line = ({ label, children }: { label: ReactNode; children: ReactNode }) => (
@@ -80,13 +69,12 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
  * blueprints saved, each against the window before, then active people and spend by day, and
  * where the spend went, by model and by purpose.
  */
-export const UsageOverview = ({ overview, blueprintList }: { overview: AdminUsageOverview; blueprintList?: AdminUsageBlueprint[] }) => {
-  const { days, from, trackingSince, people, spend, blueprints, byDay } = overview
+export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) => {
+  const { days, from, trackingSince, people, spend, gadgets, byDay } = overview
   // Against a window before that was not recorded all through, every change would read as growth.
   const compare = comparesWithBefore(from, days, trackingSince)
   const firstKnown = firstRecordedDay(byDay.map(({ day }) => day), trackingSince)
   const against = (count: AdminUsageCount) => (compare ? count : undefined)
-  const perCopy = blueprintList && savedPerCopy(blueprintList)
   const dayLabels = byDay.map(({ day }) => formatDay(day))
   const dayNames = byDay.map(({ day }) => formatLongDay(day))
   const topModel = Math.max(0, ...spend.byModel.map(({ cost }) => cost))
@@ -102,8 +90,14 @@ export const UsageOverview = ({ overview, blueprintList }: { overview: AdminUsag
               {compare && <ChangeNote count={people.builders} days={days} className="text-sm text-kumo-subtle" />}
               {formatCount(people.builders.value)}
             </Line>
-            <Line label="New accounts">{formatCount(people.created.value)}</Line>
-            <Line label="All accounts">{formatCount(people.total)}</Line>
+            <Line label={<UsageHint hint="Opened a gadget">Using gadgets</UsageHint>}>
+              {compare && <ChangeNote count={gadgets.users} days={days} className="text-sm text-kumo-subtle" />}
+              {formatCount(gadgets.users.value)}
+            </Line>
+            <Line label="New accounts">
+              <span className="text-sm text-kumo-subtle">of {formatCount(people.total)}</span>
+              {formatCount(people.created.value)}
+            </Line>
           </Tile>
           <Tile title="Spend" value={formatMoney(spend.total.value)} change={against(spend.total)} days={days}>
             <Line label="This month so far">{formatMoney(spend.month.toDate)}</Line>
@@ -112,16 +106,18 @@ export const UsageOverview = ({ overview, blueprintList }: { overview: AdminUsag
               <Line label={<UsageHint hint="The rest is estimated from list prices">Priced by AI Gateway</UsageHint>}>{formatShare(spend.confirmed, spend.total.value)}</Line>
             )}
           </Tile>
-          <Tile title="Blueprint savings" value={formatMoney(blueprints.saved)} unit="est." note="Build cost avoided, less adapting" days={days}>
-            <Line label="Copies made">
-              {compare && <ChangeNote count={blueprints.instantiations} days={days} className="text-sm text-kumo-subtle" />}
-              {formatCount(blueprints.instantiations.value)}
+          <Tile title="Gadgets" value={formatCount(gadgets.total)} unit="in all" days={days}>
+            <Line label="Built">
+              {compare && <ChangeNote count={gadgets.created} days={days} className="text-sm text-kumo-subtle" />}
+              {formatCount(gadgets.created.value)}
             </Line>
-            <Line label={<UsageHint hint="Over copies of blueprints whose build cost is known">Saved per copy</UsageHint>}>
-              {perCopy === undefined ? UNKNOWN : formatMoney(perCopy)}
+            <Line label={<UsageHint hint="Different gadgets opened">Used</UsageHint>}>
+              {compare && <ChangeNote count={gadgets.used} days={days} className="text-sm text-kumo-subtle" />}
+              {formatCount(gadgets.used.value)}
             </Line>
-            <Line label="Blueprints used">
-              {blueprintList ? formatCount(blueprintList.filter(({ instantiations }) => instantiations.value > 0).length) : UNKNOWN}
+            <Line label={<UsageHint hint="Opened by someone other than the workspace’s owner">Used by others</UsageHint>}>
+              {compare && <ChangeNote count={gadgets.usedByOthers} days={days} className="text-sm text-kumo-subtle" />}
+              {formatCount(gadgets.usedByOthers.value)}
             </Line>
           </Tile>
         </div>
@@ -130,13 +126,14 @@ export const UsageOverview = ({ overview, blueprintList }: { overview: AdminUsag
         <SettingsCard>
           <div className="py-4">
             <DailyChart
-              aria-label="Active people and builders by day"
+              aria-label="Active people, builders and people using gadgets by day"
               kind="line"
               days={dayLabels}
               dayNames={dayNames}
               series={[
                 { label: 'Active', values: byDay.map(({ active }) => active), tone: 'neutral' },
                 { label: 'Builders', values: byDay.map(({ builders }) => builders), tone: 'info' },
+                { label: 'Using gadgets', values: byDay.map(({ gadgetUsers }) => gadgetUsers), tone: 'purple' },
               ]}
               formatValue={formatCount}
               formatTick={formatCompactCount}

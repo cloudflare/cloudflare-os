@@ -1,10 +1,11 @@
-import type { AdminUsageBlueprint } from '@gadgets/workshop-shared/api'
+import type { AdminUsageBlueprint, AdminUsageOverview } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, SettingsCard } from '@gadgets/ui'
 import { MiniBars } from '@/components/MiniBars'
-import { binned, binnedRanges, changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, UNKNOWN, windowDays } from './usageFigures'
+import { binned, binnedRanges, changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, formatMoney, savedPerCopy, UNKNOWN, windowDays } from './usageFigures'
 import { UsageHint } from './UsageHint'
-import type { UsageRead } from './useUsageRead'
+import { Figure, Summary } from './UsageSummary'
+import { useUsageRead } from './useUsageRead'
 
 // Shown in a column only where the list is wide enough for it.
 const WIDE = 'hidden @xl:table-cell'
@@ -14,30 +15,47 @@ const HEADING = 'py-3 align-bottom text-sm font-normal text-kumo-subtle'
 const byline = ({ author, bundled }: AdminUsageBlueprint) => (author ? author.name : bundled ? 'Built in' : UNKNOWN)
 
 export type UsageBlueprintsProps = {
-  /** The blueprints, as read for the window. */
-  read: UsageRead<AdminUsageBlueprint[]>
   days: number
+  /** Each Refresh, which reads them again. */
+  reloads: number
   /** The window's first day (YYYY-MM-DD). */
   from: string
   /** The window before was recorded all through, so that changes from it mean something. */
   compare: boolean
+  /** The blueprints' totals, as the overview counts them. */
+  totals: AdminUsageOverview['blueprints']
 }
 
 /**
- * The blueprints gadgets were made from in the last `days` days, most made first, as the server
+ * What blueprints saved in the last `days` days, at a glance: the estimate, the copies made and
+ * what each saved, and what the estimate is. Then the blueprints gadgets were made from, most made first, as the server
  * orders them: how many copies were made, against the window before where that was recorded all
  * through, by how many people, what building the blueprint cost and what adapting a copy did, the
  * spend that saved, and how many were made over the window, on one scale for every row. On a
  * narrow list the columns that do not fit are left out.
  */
-export const UsageBlueprints = ({ read: { value: blueprints, busy, failed, reload }, days, from, compare }: UsageBlueprintsProps) => {
+export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageBlueprintsProps) => {
+  const { value: blueprints, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageBlueprints({ days }))
   const ranges = binnedRanges(windowDays(from, days))
   const runs = blueprints?.map(({ byDay }) => binned(byDay)) ?? []
   const most = Math.max(0, ...runs.flat())
+  const perCopy = blueprints && savedPerCopy(blueprints)
 
   return (
     <section aria-label="Blueprints" className="flex flex-col gap-4">
-      <p className="px-5 text-sm text-kumo-subtle">Saved is an estimate: what building each cost, less what adapting each copy cost.</p>
+      <Summary
+        label="Blueprint savings"
+        footer={<p className="text-sm text-kumo-subtle">An estimate: what building each blueprint cost, less what adapting each copy cost. Built-in blueprints have no build cost, so they aren’t counted.</p>}
+      >
+        <Figure label="Saved (est.)" value={formatMoney(totals.saved)} days={days} />
+        <Figure
+          label={<UsageHint hint="New gadgets made from a blueprint, and blueprints applied to existing ones">Copies made</UsageHint>}
+          value={formatCount(totals.instantiations.value)}
+          change={compare ? totals.instantiations : undefined}
+          days={days}
+        />
+        <Figure label={<UsageHint hint="Over copies of blueprints whose build cost is known">Saved per copy</UsageHint>} value={perCopy === undefined ? UNKNOWN : formatMoney(perCopy)} days={days} />
+      </Summary>
       {blueprints === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading blueprints…</p>}
       {failed !== undefined && (
         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-subtle">
@@ -59,16 +77,16 @@ export const UsageBlueprints = ({ read: { value: blueprints, busy, failed, reloa
                         <th scope="col" className={cn(HEADING, WIDE, 'w-20 text-right')}>
                           <UsageHint hint="People who made a copy">Adopters</UsageHint>
                         </th>
-                        <th scope="col" className={cn(HEADING, WIDE, 'w-20 text-right')}>
+                        <th scope="col" className={cn(HEADING, WIDE, 'w-22 text-right')}>
                           <UsageHint hint="Spent building it, up to when it was published">Build cost</UsageHint>
                         </th>
-                        <th scope="col" className={cn(HEADING, WIDE, 'w-20 text-right')}>
+                        <th scope="col" className={cn(HEADING, WIDE, 'w-24 text-right')}>
                           <UsageHint hint="Spent on average adapting a copy afterwards">Adapt / copy</UsageHint>
                         </th>
                         <th scope="col" className={cn(HEADING, 'w-20 text-right')}>
                           <UsageHint hint="Build cost less adapting, for each copy">Saved (est.)</UsageHint>
                         </th>
-                        <th scope="col" className={cn(HEADING, WIDE, 'w-30 ps-5 text-right')}>
+                        <th scope="col" className={cn(HEADING, WIDE, 'w-26 ps-4 text-right')}>
                           <UsageHint hint="Copies made, on one scale for every row">Last {days} days</UsageHint>
                         </th>
                       </tr>
@@ -81,9 +99,9 @@ export const UsageBlueprints = ({ read: { value: blueprints, busy, failed, reloa
                             <td className="py-3 pe-3">
                               <span className="block truncate text-kumo-default">{blueprint.title}</span>
                               {/* Wrapped between its parts, never within one. */}
-                              <span className="flex flex-wrap gap-x-1 text-sm text-kumo-subtle">
-                                <span className="max-w-full truncate">{byline(blueprint)}</span>
-                                {blueprint.lastUsed && <span className="whitespace-nowrap">· last made {formatDay(blueprint.lastUsed)}</span>}
+                              <span className="block text-sm text-kumo-subtle">
+                                <span className="inline-block max-w-full truncate align-bottom">{byline(blueprint)}{blueprint.lastUsed && ' ·'}</span>
+                                {blueprint.lastUsed && <> <span className="whitespace-nowrap">last made {formatDay(blueprint.lastUsed)}</span></>}
                               </span>
                             </td>
                             <td className="py-3 text-right align-top">
@@ -97,7 +115,7 @@ export const UsageBlueprints = ({ read: { value: blueprints, busy, failed, reloa
                             <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.buildCost)}</td>
                             <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.adaptCost)}</td>
                             <td className="py-3 text-right align-top text-kumo-default tabular-nums">{formatMaybeMoney(blueprint.saved)}</td>
-                            <td className={cn(WIDE, 'py-3 ps-5 text-right align-middle')}>
+                            <td className={cn(WIDE, 'py-3 ps-4 text-right align-middle')}>
                               <MiniBars
                                 aria-label={`Copies made of ${blueprint.title}, last ${days} days`}
                                 values={runs[index]!}
@@ -105,6 +123,7 @@ export const UsageBlueprints = ({ read: { value: blueprints, busy, failed, reloa
                                 labels={ranges}
                                 formatValue={(value) => `${formatCount(value)} made`}
                                 partialLast
+                                width={80}
                               />
                             </td>
                           </tr>

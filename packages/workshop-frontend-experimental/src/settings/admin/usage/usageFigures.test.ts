@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminUsageBlueprint, AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, binnedRanges, changeOf, isInactive, savedPerCopy, sortPeople, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  binned, binnedRanges, callsBySource, changeOf, nameOfId, isInactive, savedPerCopy, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -164,13 +164,35 @@ describe('savedPerCopy', () => {
   })
 })
 
-const person = (name: string, spend: number, activeDays = 1, turns = 1): AdminUsagePerson => ({ id: name, name, activeDays, workspaces: 1, turns, spend })
+const idlePerson = (gadgetsUsed: number): AdminUsagePerson => ({ id: 'a', name: 'A', activeDays: 0, workspaces: 0, turns: 0, spend: 0, gadgetsBuilt: 0, gadgetsUsed })
 
-describe('sortPeople', () => {
-  it('puts those who did nothing in the window last, whatever the order', () => {
-    const people = [person('Zed', 0, 0, 0), person('Amy', 2), person('Bob', 9), person('Al', 0, 0, 0)]
-    expect(sortPeople(people, 'spend').map(({ name }) => name)).toEqual(['Bob', 'Amy', 'Al', 'Zed'])
-    expect(sortPeople(people, 'name').map(({ name }) => name)).toEqual(['Amy', 'Bob', 'Al', 'Zed'])
-    expect(isInactive(people[0]!)).toBe(true)
+describe('isInactive', () => {
+  it('is someone with nothing at all in the window', () => {
+    expect(isInactive(idlePerson(0))).toBe(true)
+    expect(isInactive(idlePerson(1))).toBe(false)
+  })
+})
+
+describe('shownColumns', () => {
+  it('shows each column as chosen, and as by default where it was not', () => {
+    const columns = [{ id: 'a', shown: true }, { id: 'b', shown: false }, { id: 'c', shown: true }]
+    expect([...shownColumns(columns, {})]).toEqual(['a', 'c'])
+    expect([...shownColumns(columns, { b: true, c: false, gone: true })]).toEqual(['a', 'b'])
+  })
+})
+
+describe('nameOfId', () => {
+  it('reads an id as words', () => {
+    expect(nameOfId('pull_request')).toBe('Pull request')
+    expect(nameOfId('mergeRequest')).toBe('Merge request')
+    expect(nameOfId('issue')).toBe('Issue')
+  })
+})
+
+describe('callsBySource', () => {
+  it('adds up every connection’s calls by source', () => {
+    const one = { bySource: [{ source: 'chat' as const, calls: 3 }, { source: 'gadget' as const, calls: 1 }] }
+    const two = { bySource: [{ source: 'chat' as const, calls: 2 }, { source: 'gadget' as const, calls: 0 }] }
+    expect(callsBySource([one, two])).toEqual([{ source: 'chat', calls: 5 }, { source: 'gadget', calls: 1 }])
   })
 })

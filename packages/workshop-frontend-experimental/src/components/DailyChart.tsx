@@ -3,11 +3,11 @@ import { cn } from '@cloudflare/kumo/utils'
 import { dayAfterKey, dayAt, labelledDays, niceTicks } from './chartScale'
 
 /** A series' colour: one accent each, from Kumo's tokens, so it holds in light and dark. */
-export type ChartTone = 'info' | 'teal' | 'neutral'
+export type ChartTone = 'info' | 'teal' | 'purple' | 'neutral'
 
-const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', teal: 'stroke-kumo-badge-teal', neutral: 'stroke-kumo-contrast/60' }
-const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', teal: 'fill-kumo-badge-teal', neutral: 'fill-kumo-contrast/60' }
-const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', teal: 'bg-kumo-badge-teal', neutral: 'bg-kumo-contrast/60' }
+const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', teal: 'stroke-kumo-badge-teal', purple: 'stroke-kumo-badge-purple', neutral: 'stroke-kumo-contrast/60' }
+const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', teal: 'fill-kumo-badge-teal', purple: 'fill-kumo-badge-purple', neutral: 'fill-kumo-contrast/60' }
+const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', teal: 'bg-kumo-badge-teal', purple: 'bg-kumo-badge-purple', neutral: 'bg-kumo-contrast/60' }
 
 export type DailySeries = {
   label: string

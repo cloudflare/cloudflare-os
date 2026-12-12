@@ -1,5 +1,6 @@
-import type {
-  AdminUsageBlueprint, AdminUsageDay, AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleQuery, AdminUsagePerson, AdminUsageQuery,
+import {
+  ADMIN_USAGE_CONNECTION_SOURCES, type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageDay, type AdminUsageOverview, type AdminUsagePeoplePage,
+  type AdminUsagePeopleQuery, type AdminUsagePerson, type AdminUsageQuery,
 } from '@gadgets/workshop-shared/api'
 
 // The last day of every window the previews show, so that they look the same whenever they are opened.
@@ -25,7 +26,9 @@ const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay,
   const active = Math.round(base * (0.8 + random() * 0.4))
   const builders = Math.round(active * (0.45 + random() * 0.2))
   const spend = Number((builders * (1.1 + random() * 1.6)).toFixed(2))
-  return { active, builders, spend }
+  const gadgetUsers = Math.round(active * (0.5 + random() * 0.25))
+  const connectionCalls = Math.round(active * (28 + random() * 30))
+  return { active, builders, gadgetUsers, spend, connectionCalls }
 }
 
 // The days of a window `days` long ending `endBack` days before today, oldest first. Days before
@@ -35,10 +38,10 @@ const windowDays = (days: number, endBack: number, recordedBack: number, fake: U
     const back = endBack + days - 1 - index
     const random = seeded(back * 7919 + 17)
     const none = fake === 'quiet' || fake === 'none' || back > recordedBack
-    return { day: dayOf(TODAY - back * DAY_MS), ...(none ? { active: 0, builders: 0, spend: 0 } : dayFigures(back, random)) }
+    return { day: dayOf(TODAY - back * DAY_MS), ...(none ? { active: 0, builders: 0, gadgetUsers: 0, spend: 0, connectionCalls: 0 } : dayFigures(back, random)) }
   })
 
-const sum = (days: AdminUsageDay[], key: 'active' | 'builders' | 'spend') => days.reduce((total, day) => total + day[key], 0)
+const sum = (days: AdminUsageDay[], key: 'active' | 'builders' | 'gadgetUsers' | 'spend' | 'connectionCalls') => days.reduce((total, day) => total + day[key], 0)
 
 // How many days back the fake has recorded.
 const recordedBackFor = (fake: UsageFake) => (fake === 'recent' ? 11 : 400)
@@ -49,7 +52,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
   const byDay = windowDays(days, 0, recordedBack, fake)
   const before = windowDays(days, days, recordedBack, fake)
   // People come back on several days, so those active in the window are fewer than the days' sum.
-  const people = (list: AdminUsageDay[], key: 'active' | 'builders') => Math.round(Math.min(64, sum(list, key) / Math.max(1.6, list.length / 3.2)))
+  const people = (list: AdminUsageDay[], key: 'active' | 'builders' | 'gadgetUsers') => Math.round(Math.min(64, sum(list, key) / Math.max(1.6, list.length / 3.2)))
   const spend = Number(sum(byDay, 'spend').toFixed(2))
   const spendBefore = Number(sum(before, 'spend').toFixed(2))
   const toDate = Number(sum(windowDays(12, 0, recordedBack, fake), 'spend').toFixed(2))
@@ -73,7 +76,13 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       active: { value: fake === 'busy' ? 96 : fake === 'recent' ? 31 : 0, previous: fake === 'busy' ? 88 : 0 },
       created: { value: fake === 'busy' ? 40 : fake === 'recent' ? 12 : 0, previous: fake === 'busy' ? 35 : 0 },
     },
-    gadgets: { created: { value: fake === 'busy' ? Math.round(days * 2.6) : fake === 'recent' ? 17 : 0, previous: fake === 'busy' ? Math.round(days * 2.2) : 0 } },
+    gadgets: {
+      total: fake === 'none' ? 0 : 312,
+      created: { value: fake === 'busy' ? Math.round(days * 1.2) : fake === 'recent' ? 8 : 0, previous: fake === 'busy' ? Math.round(days * 1.05) : 0 },
+      used: { value: fake === 'busy' ? Math.round(days * 3.1) : fake === 'recent' ? 26 : 0, previous: fake === 'busy' ? Math.round(days * 2.6) : 0 },
+      usedByOthers: { value: fake === 'busy' ? Math.round(days * 1.3) : fake === 'recent' ? 9 : 0, previous: fake === 'busy' ? Math.round(days * 0.9) : 0 },
+      users: { value: people(byDay, 'gadgetUsers'), previous: people(before, 'gadgetUsers') },
+    },
     spend: {
       total: { value: spend, previous: spendBefore },
       confirmed: share(0.86),
@@ -128,6 +137,8 @@ const peopleFor = (fake: UsageFake, days: number): AdminUsagePerson[] => {
       workspaces: Math.max(1, Math.round(activeDays / (2 + random() * 4))),
       turns,
       spend: Number((turns * (0.06 + random() * 0.5)).toFixed(2)),
+      gadgetsBuilt: Math.round(activeDays * random() * 0.6),
+      gadgetsUsed: Math.round(activeDays * (0.3 + random() * 0.9)),
       topModel: index % 9 === 8 ? undefined : MODELS[Math.floor(random() * MODELS.length)],
     }
   })
@@ -140,9 +151,8 @@ export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', qu
     .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
     .toSorted((a, b) => {
       if (sort === 'name') return a.name.localeCompare(b.name)
-      if (sort === 'activeDays') return b.activeDays - a.activeDays
       if (sort === 'lastActive') return (b.lastActive ?? 0) - (a.lastActive ?? 0)
-      return b.spend - a.spend
+      return b[sort] - a[sort]
     })
   const people = matching.slice(offset, offset + limit)
   return { people, total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
@@ -183,4 +193,39 @@ export const fakeUsageBlueprints = (fake: UsageFake, { days = 30 }: AdminUsageQu
     }
   }).filter(({ instantiations }) => instantiations.value > 0 || instantiations.previous > 0)
     .toSorted((a, b) => b.instantiations.value - a.instantiations.value)
+}
+
+const CONNECTIONS: { vendorId: string; weight: number; sources: [number, number, number, number]; types: string[]; actions: string[] }[] = [
+  { vendorId: 'github', weight: 1, sources: [0.58, 0.12, 0.18, 0.12], types: ['repository', 'pull_request', 'issue'], actions: ['Comment', 'Create issue', 'Merge'] },
+  { vendorId: 'google', weight: 0.8, sources: [0.41, 0.04, 0.15, 0.4], types: ['sheets', 'docs', 'slides'], actions: ['Edit cells', 'Append rows'] },
+  { vendorId: 'slack', weight: 0.55, sources: [0.22, 0.08, 0.6, 0.1], types: ['channel'], actions: ['Post message'] },
+  { vendorId: 'jira', weight: 0.3, sources: [0.7, 0.1, 0.1, 0.1], types: ['project'], actions: ['Transition', 'Comment'] },
+  { vendorId: 'notion', weight: 0.12, sources: [0.5, 0, 0, 0.5], types: ['page'], actions: [] },
+  { vendorId: 'websearch', weight: 0.08, sources: [0.9, 0.1, 0, 0], types: [], actions: [] },
+]
+
+/** The fake deployment's connection calls, most called first, as `AdminApi.getUsageConnections()` gives them. */
+export const fakeUsageConnections = (fake: UsageFake, { days = 30 }: AdminUsageQuery = {}): AdminUsageConnection[] => {
+  if (fake === 'quiet' || fake === 'none') return []
+  const recordedBack = recordedBackFor(fake)
+  const calls = sum(windowDays(days, 0, recordedBack, fake), 'connectionCalls')
+  const callsBefore = sum(windowDays(days, days, recordedBack, fake), 'connectionCalls')
+  const weights = CONNECTIONS.reduce((total, { weight }) => total + weight, 0)
+  const byDay = windowDays(days, 0, recordedBack, fake)
+  return CONNECTIONS.map(({ vendorId, weight, sources, types, actions }, index) => {
+    const random = seeded(index * 389 + 11)
+    const share = weight / weights
+    const value = Math.round(calls * share)
+    return {
+      vendorId,
+      name: vendorId === 'websearch' ? 'Web Search' : undefined,
+      calls: { value, previous: Math.round(callsBefore * share * (0.7 + random() * 0.5)) },
+      bySource: ADMIN_USAGE_CONNECTION_SOURCES.map((source, at) => ({ source, calls: Math.round(value * sources[at]!) })),
+      people: Math.max(1, Math.round(38 * Math.sqrt(share))),
+      workspaces: Math.max(1, Math.round(60 * share + 2)),
+      topResourceTypes: types.map((name, at) => ({ name, calls: Math.round(value * 0.6 / (at + 1)) })),
+      topActions: actions.map((name, at) => ({ name, calls: Math.round(value * 0.08 / (at + 1)) })),
+      byDay: byDay.map(({ connectionCalls }) => Math.round(connectionCalls * share)),
+    }
+  })
 }

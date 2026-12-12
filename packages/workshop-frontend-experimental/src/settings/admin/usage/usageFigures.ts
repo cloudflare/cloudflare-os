@@ -1,6 +1,5 @@
 import {
-  ADMIN_USAGE_PEOPLE_SORTS, SUGGESTED_MODELS, type AdminUsageBlueprint, type AdminUsageCount, type AdminUsagePeopleSort, type AdminUsagePerson,
-  type AdminUsagePurpose,
+  SUGGESTED_MODELS, type AdminUsageBlueprint, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsagePerson, type AdminUsagePurpose,
 } from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
@@ -90,6 +89,22 @@ export const PURPOSE_NAMES: Record<AdminUsagePurpose, string> = {
   housekeeping: 'Housekeeping',
 }
 
+/** Where a connection's calls came from, as a person says it. */
+export const SOURCE_NAMES: Record<AdminUsageConnectionSource, string> = {
+  chat: 'Chats',
+  agent: 'Agents',
+  automation: 'Automations',
+  gadget: 'Gadgets',
+}
+
+/** What each source of connection calls is, in a few words. */
+export const SOURCE_DETAILS: Record<AdminUsageConnectionSource, string> = {
+  chat: 'Agent turns in chats people started',
+  agent: 'Agents other agents spawned',
+  automation: 'Hooks, schedules and callbacks',
+  gadget: 'Gadgets’ own code',
+}
+
 /** What each purpose of spend is, in a few words. */
 export const PURPOSE_DETAILS: Record<AdminUsagePurpose, string> = {
   chat: 'Agent turns people started',
@@ -147,7 +162,7 @@ export type UsageWindow = (typeof USAGE_WINDOWS)[number]
 export const DEFAULT_USAGE_WINDOW: UsageWindow = 30
 
 /** The views of the Usage part, and the one shown first. */
-export const USAGE_VIEWS = ['overview', 'people', 'blueprints'] as const
+export const USAGE_VIEWS = ['overview', 'people', 'connections', 'blueprints'] as const
 export type UsageView = (typeof USAGE_VIEWS)[number]
 
 /**
@@ -252,30 +267,25 @@ export const savedPerCopy = (blueprints: AdminUsageBlueprint[]) => {
   return copies > 0 ? saved / copies : undefined
 }
 
-/** How the People list can be ordered: the server's orders, and two more it orders by itself. */
-export type PeopleSort = AdminUsagePeopleSort | 'workspaces' | 'turns'
-
-/** Whether the server can order by `sort`, so that a list longer than one read can be. */
-export const serverSorts = (sort: PeopleSort): sort is AdminUsagePeopleSort => (ADMIN_USAGE_PEOPLE_SORTS as readonly string[]).includes(sort)
-
-/** Whether someone did nothing in the window: no session, no turn, no spend. */
-export const isInactive = ({ activeDays, turns, spend }: AdminUsagePerson) => activeDays === 0 && turns === 0 && spend === 0
-
-const PEOPLE_ORDER: Record<PeopleSort, (a: AdminUsagePerson, b: AdminUsagePerson) => number> = {
-  spend: (a, b) => b.spend - a.spend,
-  activeDays: (a, b) => b.activeDays - a.activeDays,
-  lastActive: (a, b) => (b.lastActive ?? 0) - (a.lastActive ?? 0),
-  workspaces: (a, b) => b.workspaces - a.workspaces,
-  turns: (a, b) => b.turns - a.turns,
-  name: () => 0,
-}
+/** Whether someone did nothing in the window: no session, no turn, no spend, no gadget opened. */
+export const isInactive = ({ activeDays, turns, spend, gadgetsUsed }: AdminUsagePerson) => activeDays === 0 && turns === 0 && spend === 0 && gadgetsUsed === 0
 
 /**
- * Everyone, ordered as `sort` says, most first but for the name, A to Z, the name settling ties;
- * those who did nothing in the window after everyone who did, whatever the order.
+ * Which of a table's columns show: each as chosen (`choices`, by id), or as it does by default
+ * where it was not. Kept in the columns' order.
  */
-export const sortPeople = (people: AdminUsagePerson[], sort: PeopleSort) =>
-  people.toSorted((a, b) =>
-    Number(isInactive(a)) - Number(isInactive(b))
-    || PEOPLE_ORDER[sort](a, b)
-    || a.name.localeCompare(b.name))
+export const shownColumns = <Id extends string>(columns: { id: Id; shown: boolean }[], choices: Record<string, boolean>): Set<Id> =>
+  new Set(columns.filter(({ id, shown }) => choices[id] ?? shown).map(({ id }) => id))
+
+/** An id as a person reads it, where nothing names it better: "pull_request" is "Pull request". */
+export const nameOfId = (id: string) => {
+  const words = id.replaceAll(/[_-]+/g, ' ').replaceAll(/([a-z])([A-Z])/g, '$1 $2').trim().toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** Every connection's calls added up by where they came from, in the sources' order. */
+export const callsBySource = (connections: { bySource: { source: AdminUsageConnectionSource; calls: number }[] }[]) => {
+  const totals = new Map<AdminUsageConnectionSource, number>()
+  for (const { bySource } of connections) for (const { source, calls } of bySource) totals.set(source, (totals.get(source) ?? 0) + calls)
+  return [...totals].map(([source, calls]) => ({ source, calls }))
+}
