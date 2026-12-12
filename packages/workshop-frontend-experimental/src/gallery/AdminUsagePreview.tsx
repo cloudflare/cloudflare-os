@@ -6,7 +6,7 @@ import { SegmentBar } from '@/components/SegmentBar'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { AdminCapabilityProvider } from '@/settings/admin/AdminContext'
 import { AdminUsageSettings } from '@/settings/admin/AdminUsageSettings'
-import type { UsageShown } from '@/settings/admin/usage/usageFigures'
+import { formatAxisMoney, formatMoney, type UsageShown } from '@/settings/admin/usage/usageFigures'
 import { never, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
 import { fakeUsageBlueprints, fakeUsageConnections, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, type UsageFake } from './usagePreviewData'
@@ -26,14 +26,15 @@ type State = keyof typeof STATES
 // A fake deployment for one state, which answers as the server would.
 const fakeFor = (state: State) => {
   const fake: UsageFake = state === 'busy' || state === 'recent' || state === 'quiet' || state === 'none' ? state : 'busy'
-  // Reads of the overview so far, for a refresh that fails after the first.
-  let reads = 0
+  // When the overview was first read, for a refresh that fails after it (a moment later, as the
+  // first read is made twice in development).
+  let firstRead: number | undefined
   return previewAdmin({
     getUsageOverview: async (query) => {
       if (state === 'loading') return never()
       await previewDelay()
-      reads += 1
-      if (state === 'failed' || (state === 'refreshFailed' && reads > 1)) throw new Error('The deployment didn’t answer.')
+      firstRead ??= Date.now()
+      if (state === 'failed' || (state === 'refreshFailed' && Date.now() - firstRead > 1000)) throw new Error('The deployment didn’t answer.')
       return fakeUsageOverview(fake, query)
     },
     getUsagePeople: async (query) => {
@@ -83,7 +84,6 @@ const SESSION: ApiSession = {
 
 const WEEK = ['Dec 6', 'Dec 7', 'Dec 8', 'Dec 9', 'Dec 10', 'Dec 11', 'Dec 12']
 const WEEK_NAMES = ['Sun, Dec 6', 'Mon, Dec 7', 'Tue, Dec 8', 'Wed, Dec 9', 'Thu, Dec 10', 'Fri, Dec 11', 'Sat, Dec 12']
-const money = (value: number) => `$${value.toFixed(2)}`
 
 /** The deployment's Insights part, over a fake deployment, in each of its states, and the charts it is drawn with. */
 export const AdminUsagePreview = () => {
@@ -122,7 +122,7 @@ export const AdminUsagePreview = () => {
             />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
-            <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'teal' }]} formatValue={money} partialLast />
+            <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'teal' }]} formatValue={formatMoney} formatTick={formatAxisMoney} partialLast />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
             <DailyChart
@@ -135,12 +135,13 @@ export const AdminUsagePreview = () => {
                 { label: 'Automations', values: [1.1, 6.4, 6.2, 8.5, 7.6, 6.1, 1.2], tone: 'orange' },
                 { label: 'Gadgets', values: [0, 1.5, 2.0, 2.53, 2.0, 1.2, 0.2], tone: 'purple' },
               ]}
-              formatValue={money}
+              formatValue={formatMoney}
+              formatTick={formatAxisMoney}
               partialLast
             />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
-            <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'teal' }]} formatValue={money} partialLast />
+            <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'teal' }]} formatValue={formatMoney} formatTick={formatAxisMoney} partialLast />
           </div>
         </div>
       </Section>

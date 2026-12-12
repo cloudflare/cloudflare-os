@@ -11,7 +11,7 @@ import {
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
-import { ChangeNote, Figure, Summary } from './UsageSummary'
+import { ChangeBefore, Figure, Summary } from './UsageSummary'
 import { ReadFailed } from './UsageList'
 import { useServices } from './useServices'
 import { useUsageRead } from './useUsageRead'
@@ -141,7 +141,7 @@ export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnow
                           <div className="flex items-baseline justify-between gap-4">
                             <span className="min-w-0 truncate font-medium text-kumo-default">{name}</span>
                             <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
-                              {compare && <ChangeNote count={connection.calls} days={days} className="text-sm text-kumo-subtle" />}
+                              {compare && <ChangeBefore count={connection.calls} days={days} className="text-sm text-kumo-subtle" />}
                               <span className="text-kumo-default">{formatCount(calls)}</span>
                               <span className="text-sm text-kumo-subtle">{calls === 1 ? 'call' : 'calls'}</span>
                             </span>

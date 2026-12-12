@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { AdminUsageCount } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { SettingsCard } from '@gadgets/ui'
-import { changeOf, describeChange, formatChange } from './usageFigures'
+import { changeOf, describeChange, formatChange, formatCount } from './usageFigures'
 
 /** How a count moved, in a few characters, with the same in words for whatever reads it out. */
 export const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
@@ -10,6 +10,21 @@ export const ChangeNote = ({ count, days, className }: { count: AdminUsageCount;
   return (
     <span className={cn('tabular-nums', className)}>
       <span aria-hidden="true">{formatChange(change)}</span>
+      <span className="sr-only">{describeChange(change, days)}</span>
+    </span>
+  )
+}
+
+/**
+ * How a count moved, before the count itself where that follows it: from a small base only the
+ * count before and the arrow ("4 →"), so that the count is not said twice.
+ */
+export const ChangeBefore = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
+  const change = changeOf(count)
+  if (change.kind !== 'counts') return <ChangeNote count={count} days={days} className={className} />
+  return (
+    <span className={cn('tabular-nums', className)}>
+      <span aria-hidden="true">{formatCount(change.previous)} →</span>
       <span className="sr-only">{describeChange(change, days)}</span>
     </span>
   )

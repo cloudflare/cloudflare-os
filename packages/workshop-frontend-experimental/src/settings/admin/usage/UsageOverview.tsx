@@ -12,7 +12,7 @@ import {
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { MONEY_TONE, PEOPLE_TONE, SOURCE_TONES, TIER_TONES } from './usagePalette'
-import { ChangeLine, ChangeNote } from './UsageSummary'
+import { ChangeBefore, ChangeLine } from './UsageSummary'
 
 // A figure under a tile's headline, its value at the line's end; how it moved before the value, and
 // anything that qualifies it, quieter, after.
@@ -20,7 +20,7 @@ const Line = ({ label, change, days, after, children }: { label: ReactNode; chan
   <div className="flex items-baseline justify-between gap-4 border-t border-kumo-line py-3 first:border-t-0">
     <dt className="min-w-0 flex-1 text-kumo-subtle">{label}</dt>
     <dd className="flex shrink-0 items-baseline gap-2 text-kumo-default tabular-nums">
-      {change && <ChangeNote count={change} days={days} className="text-sm text-kumo-subtle" />}
+      {change && <ChangeBefore count={change} days={days} className="text-sm text-kumo-subtle" />}
       {children}
       {after && <span className="text-sm text-kumo-subtle">{after}</span>}
     </dd>
