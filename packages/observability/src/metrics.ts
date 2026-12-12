@@ -36,12 +36,6 @@ import {
   type SubserviceEventType,
   type SubserviceOutcome,
   UNATTRIBUTED_ACTOR,
-  USAGE_CALL_KINDS,
-  USAGE_EVENT_TYPES,
-  USAGE_V1_DISCRIMINATOR,
-  USAGE_V1_SLOTS,
-  usageIndex,
-  type UsageEventType,
 } from "./metrics-schema.js";
 
 export * from "./metrics-schema.js";
@@ -391,120 +385,7 @@ export function recordSharing(input: SharingMetricInput): void {
   }
 }
 
-/**
- * One usage event, or a sum of like ones (see `USAGE_EVENT_TYPES`). Ids are the raw hex Durable
- * Object ids, as for `ActivityMetricInput`. Every string is a closed word: a purpose or source, a
- * model id, a vendor id, a resource type id or an action kind's label, never a name, a title, a
- * URL or an argument.
- */
-export type UsageMetricInput = {
-  eventType: UsageEventType;
-  /** The person it is charged to; without one, its actor is `UNATTRIBUTED_ACTOR`. */
-  actorId?: string;
-  /** The owner of the workspace, for a `gadget.open`. */
-  ownerId?: string;
-  /** The workspace (Overseer Durable Object). */
-  workspaceId?: string;
-  /** The UTC day it happened on, YYYY-MM-DD. */
-  day: string;
-  source?: string;
-  model?: string;
-  /** The gadget workpiece within `workspaceId`. */
-  gadgetId?: number;
-  vendorId?: string;
-  resourceType?: string;
-  /** The action's kind, for a call that was an action. */
-  actionKind?: string;
-  callKind?: (typeof USAGE_CALL_KINDS)[number];
-  /** 1 unless given. */
-  count?: number;
-  cost?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-};
-
-/**
- * Encodes one usage event as its Analytics Engine point: the canonical `actor` point alone,
- * indexed by its actor (see `usageIndex`). A value outside its list, a word, label, model id or
- * day of the wrong shape, and a number that is not a count are written as `invalid` or 0, as for
- * `subservice/v1`.
- */
-export function encodeUsagePoint(input: UsageMetricInput): AnalyticsEngineDataPoint {
-  const actorRef = input.actorId ? `usr_${input.actorId}` : UNATTRIBUTED_ACTOR;
-  const workspaceRef = input.workspaceId ? `ws_${input.workspaceId}` : undefined;
-  const index = usageIndex(actorRef);
-  return {
-    indexes: [index.length <= MAX_INDEX_BYTES ? index : usageIndex()],
-    blobs: columns<BlobSlot, string>({
-      [COMMON_SLOTS.discriminator]: USAGE_V1_DISCRIMINATOR,
-      [COMMON_SLOTS.eventType]: listed(USAGE_EVENT_TYPES, input.eventType),
-      [COMMON_SLOTS.scope]: "actor",
-      [COMMON_SLOTS.actorId]: actorRef,
-      [COMMON_SLOTS.ownerId]: input.ownerId ? `usr_${input.ownerId}` : undefined,
-      [COMMON_SLOTS.workspaceId]: workspaceRef,
-      [COMMON_SLOTS.outcome]: undefined,
-      [USAGE_V1_SLOTS.day]: DAY.test(input.day) ? input.day : "invalid",
-      [USAGE_V1_SLOTS.source]: input.source ? word(input.source) : undefined,
-      [USAGE_V1_SLOTS.model]: input.model ? shaped(MODEL_ID, input.model) : undefined,
-      [USAGE_V1_SLOTS.gadgetRef]: workspaceRef && Number.isSafeInteger(input.gadgetId)
-          && (input.gadgetId ?? -1) >= 0 ? `${workspaceRef}/${input.gadgetId}` : undefined,
-      [USAGE_V1_SLOTS.vendorId]: input.vendorId ? word(input.vendorId) : undefined,
-      [USAGE_V1_SLOTS.resourceType]: input.resourceType ? word(input.resourceType) : undefined,
-      [USAGE_V1_SLOTS.actionKind]: input.actionKind ? shaped(LABEL, input.actionKind) : undefined,
-      [USAGE_V1_SLOTS.callKind]: optionallyListed(USAGE_CALL_KINDS, input.callKind),
-    }, ""),
-    doubles: columns<DoubleSlot, number>({
-      [COMMON_SLOTS.durationMs]: 0,
-      [COMMON_SLOTS.present]: 0,
-      [USAGE_V1_SLOTS.count]: input.count === undefined ? 1 : count(input.count),
-      [USAGE_V1_SLOTS.cost]: count(input.cost),
-      [USAGE_V1_SLOTS.inputTokens]: count(input.inputTokens),
-      [USAGE_V1_SLOTS.outputTokens]: count(input.outputTokens),
-    }, 0),
-  };
-}
-
-/** Points `recordUsage` writes at most in one call, well inside the 250 an invocation may write,
- * leaving room for the other families' points in the same invocation. */
-export const MAX_USAGE_POINTS = 200;
-
-/**
- * Records usage events to the `METRICS` Analytics Engine dataset, at most MAX_USAGE_POINTS of
- * them: a caller sums like events first (a workspace sends its usage as a batch already summed),
- * and what is past the limit is left out and logged. A no-op when the binding is absent; like
- * `recordActivity`, synchronous and fire-and-forget, a failure logged rather than surfaced.
- * Returns how many points were written.
- */
-export function recordUsage(inputs: readonly UsageMetricInput[]): number {
-  try {
-    const dataset = env.METRICS;
-    if (!dataset) return 0;
-    const now = inputs.slice(0, MAX_USAGE_POINTS);
-    for (const input of now) dataset.writeDataPoint(encodeUsagePoint(input));
-    if (inputs.length > now.length) {
-      logger.warn("usage points left out past the limit",
-        { event: "metrics.usage.truncated", family: USAGE_V1_DISCRIMINATOR });
-    }
-    return now.length;
-  } catch (error) {
-    logger.warn("metric write failed",
-      { event: "metrics.write.failed", family: USAGE_V1_DISCRIMINATOR, error });
-    return 0;
-  }
-}
-
 const WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-// An action kind's label, which may hold spaces ("Send email").
-const LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
-// A model id, which may name a provider's path ("@cf/meta/llama-4-scout-17b-16e-instruct"), but
-// never a URL.
-const MODEL_ID = /^(?!.*\/\/)[A-Za-z0-9@][A-Za-z0-9@/:._-]{0,127}$/;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-
-// A value of `shape`, or `invalid` for anything else.
-function shaped(shape: RegExp, value: string): string {
-  return typeof value === "string" && shape.test(value) ? value : "invalid";
-}
 
 // A string column's value: the word given, or `invalid` for anything that is not one.
 function word(value: string): string {
