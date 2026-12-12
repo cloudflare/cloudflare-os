@@ -31,7 +31,7 @@ describe("migrateToGadgetUrlIds", () => {
 
     expect(storage.version.get()).toBe(13);
     let urlIds = [1, 2].map(id => (storage.gadgets.get(id) as GadgetRecord).urlId);
-    for (let urlId of urlIds) expect(urlId).toMatch(/^[0-9a-f]{32}$/);
+    for (let urlId of urlIds) expect(urlId).toMatch(/^[0-9a-f]{16}$/);
     expect(new Set(urlIds).size).toBe(2);
     expect(urlIds.map(urlId => storage.gadgets.byUrlId.get(urlId)?.id)).toEqual([1, 2]);
     expect(storage.gadgets.get(3)).not.toHaveProperty("urlId");
