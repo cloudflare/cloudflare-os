@@ -34,6 +34,9 @@ const action = (gatekeeperId: number, state: ActionLogEntry['state'], anchor?: s
   description: { title: 'Edit', description: '', implementsRevert: false, location: anchor === undefined ? undefined : { anchor, label: anchor } },
 }) as unknown as ActionLogEntry
 
+/** The action that saves what a connection was to create (`ActionLogEntry.creation`). */
+const creation = (gatekeeperId: number, state: ActionLogEntry['state']) => ({ ...action(gatekeeperId, state), creation: true }) as ActionLogEntry
+
 const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ modules: [{ path: 'client.js', code: 'export default { main() {} }' }] }), item }: { bundle?: Promise<UiBundle | null>; item?: string } = {}) => {
   const disposed: string[] = []
   // What each connection to the workspace, and each session to the connection, was to be told on when it goes.
@@ -164,6 +167,24 @@ describe('ConnectionPreview', () => {
     actions().entry(action(61, 'approved'))
     vi.advanceTimersByTime(300)
     expect(frame.postMessage).toHaveBeenCalledTimes(2)
+  })
+
+  it('draws it again once what it was to create is saved, which ends its session without the session saying so', async () => {
+    const { preview, gatekeeper, frame, actions, disposed } = setUp()
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    const shown = preview.getSnapshot()
+    // Still waiting, and another connection's, it is left as it is.
+    actions().entry(creation(61, 'pending'))
+    actions().entry(creation(62, 'approved'))
+    expect(disposed).not.toContain('gatekeeper')
+    actions().entry(creation(61, 'approved'))
+    expect(preview.getSnapshot()).toBe(shown)
+    expect(disposed).toContain('gatekeeper')
+    await vi.waitFor(() => expect(preview.getSnapshot()).not.toBe(shown))
+    expect(preview.getSnapshot()).toMatchObject({ status: 'ready' })
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
+    expect(frame.postMessage).not.toHaveBeenCalled()
   })
 
   it('tells the page it lays nothing over its foot, when the page asks', () => {

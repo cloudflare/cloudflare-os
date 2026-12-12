@@ -129,6 +129,21 @@ export class ConnectionPreview {
     }, delay)
   }
 
+  /**
+   * Whether an action restarted the connection: saving what it was to create moves it onto what
+   * was created, which ends every session to it without the session saying so.
+   */
+  #restarts(entry: ActionLogEntry) {
+    return entry.type === 'action' && entry.gatekeeperId === this.gatekeeperId && entry.creation === true && entry.state === 'approved'
+  }
+
+  /** Run `run`'s connection was restarted: it is loaded again, a page that is shown staying until then. */
+  #restarted(run: number) {
+    if (this.#ui.status !== 'ready') return this.reload()
+    this.#retryDelay = 0
+    this.#lost(run)
+  }
+
   #publish(ui: ConnectionUi) {
     this.#ui = ui
     for (const listener of this.#listeners) listener()
@@ -142,7 +157,9 @@ export class ConnectionPreview {
     const gatekeeper = (this.#gatekeeper = overseer.getGatekeeperById(this.gatekeeperId))
     // Entries from before it opened are skipped: its first read already shows them.
     this.#actions = overseer.subscribeToActions(new ActionUpdates((entry) => {
-      if (run === this.#run && this.#redraws(entry)) this.#refreshSoon()
+      if (run !== this.#run) return
+      if (this.#restarts(entry)) this.#restarted(run)
+      else if (this.#redraws(entry)) this.#refreshSoon()
     }), new Date())
     this.#actions.catch(() => {})
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -2486,7 +2486,10 @@ the chat as a connection item (`connection-<id>`, or `connection-<id>:<anchor>` 
 folder): a Google Doc, Sheet or Slides deck drawn by its gatekeeper's own code in the gadget
 sandbox (`ConnectionPreview`, `getUiBundle()`), read-only, through a session to the connection
 (`connectToGadget()`, on the chat's branch only in Fork) that shows the changes waiting on it
-marked, and told to read again (`{ type: 'refresh' }`) as the actions on what it draws change. So
+marked, and told to read again (`{ type: 'refresh' }`) as the actions on what it draws change.
+Saving what a connection was to create (`ActionLogEntry.creation`, approved) restarts the
+connection, which ends its sessions without them saying so: the preview is loaded again then, the
+page staying until the new one takes its place. So
 whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
 opens it at its service, and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
