@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react'
-import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router'
+import { useParams, useNavigate, useSearch, Link, Navigate } from '@tanstack/react-router'
 import { DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
 import {
   ShareNetwork,
@@ -474,17 +474,26 @@ function NoGadgetPlaceholder({ height }: { height: string }) {
 // ─── component ────────────────────────────────────────────────────────────────
 
 export default function GadgetEditor() {
-  const params = useParams({ strict: false }) as { id?: string }
+  const params = useParams({ strict: false }) as { id?: string; urlId?: string }
   const id = params.id
+  // Set on a link to one gadget (/gadget/<id>-<urlId>; see routes/gadget.$id.tsx), which names it
+  // by its link id (GadgetSummary.urlId) and opens it alone, as a "use" session whatever the
+  // visitor's access (see AuthenticatedApi.openGadget()), so that being given the rest of the
+  // workspace never takes the gadget away.
+  const linkedUrlId = params.urlId ?? null
   const navigate = useNavigate()
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
 
-  const { chat: chatParam, agent: agentParam, w: workpieceParam, at: atParam, showChat: showChatParam } =
-    useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  const search = useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  // A link reads only the spot in its gadget (validated by its route): the workspace's own
+  // parameters would act on the workspace, which the link doesn't open (?showChat= would even
+  // navigate there), and the router passes them through whatever the route validates.
+  const { chat: chatParam, agent: agentParam, w: workpieceParam, showChat: showChatParam } =
+    linkedUrlId === null ? search : {}
+  const atParam = search.at
   const urlChatId = chatParam !== undefined ? chatParam : null
   const agentChatId = agentParam !== undefined ? agentParam : null
-  const urlWorkpieceId = workpieceParam !== undefined ? workpieceParam : null
 
   // ── toasts ─────────────────────────────────────────────────────────────────────
   const toasts = useKumoToastManager()
@@ -494,6 +503,16 @@ export default function GadgetEditor() {
   // subscribeToWorkpieces(). `workpiecesReady` flips once the initial listing has arrived.
   const [workpieces, setWorkpieces] = useState<Map<WorkpieceId, WorkpieceSummary>>(new Map())
   const [workpiecesReady, setWorkpiecesReady] = useState(false)
+  // The gadget a link to one gadget names, once listed. Anyone but the owner is listed that gadget
+  // alone, if their access includes it.
+  const linkedGadgetId = useMemo(() => {
+    if (linkedUrlId === null) return null
+    for (const w of workpieces.values()) {
+      if (w.type === 'gadget' && w.urlId === linkedUrlId) return w.id
+    }
+    return null
+  }, [linkedUrlId, workpieces])
+  const urlWorkpieceId = linkedUrlId === null ? workpieceParam ?? null : linkedGadgetId
   // The workspace the per-workspace state was last reset for.
   const [resetWorkspaceId, setResetWorkspaceId] = useState(id)
   const knownWorkpieceIdsRef = useRef<Set<WorkpieceId> | null>(null)
@@ -527,16 +546,19 @@ export default function GadgetEditor() {
     updateTitle,
   } = useWorkspaceOpen({
     id,
+    gadgetUrlId: linkedUrlId ?? undefined,
     authenticatedApi,
     onMetadata: nextMetadata => {
       if (!isEditingTitleRef.current) setTitleInput(nextMetadata.title)
     },
     onShareKeyConsumed: () => {
-      // Keep the gadget a link to one gadget opens on; drop the rest of the address.
-      if (id) navigate({
-        to: '/workspace/$id',
-        params: { id },
-        search: urlWorkpieceId === null ? {} : { w: urlWorkpieceId, at: atParam },
+      if (!id) return
+      // Stay on the page the link opened, and on its gadget, and where in it; drop the rest of the
+      // address. A link to one gadget names its gadget in its path.
+      navigate({
+        to: '.',
+        search: linkedUrlId !== null ? { at: atParam }
+          : urlWorkpieceId === null ? {} : { w: urlWorkpieceId, at: atParam },
         replace: true,
       })
     },
@@ -555,7 +577,8 @@ export default function GadgetEditor() {
   // interacting with the gadget's deployed UI. We render the minimal use-only view for them (see
   // the early return below). Editor-only RPCs are fired speculatively regardless of role: the
   // restricted overseer denies the ones that matter and returns inert results for the two
-  // telemetry subscriptions this component opens, so no client-side gating is needed here.
+  // telemetry subscriptions this component opens, so no client-side gating is needed here. On a
+  // gadget link everyone but the owner gets that overseer.
   const isUseOnly = metadata?.role === 'use'
 
   // ── layout ───────────────────────────────────────────────────────────────────
@@ -832,9 +855,10 @@ export default function GadgetEditor() {
 
   // Lazily normalize legacy "open" preferences once the accepted app list is known. Draft apps
   // remain session-only until accepted; at that point this effect persists them automatically.
-  // A worktree is never persisted: it is chat-scoped and has no app.
+  // A worktree is never persisted: it is chat-scoped and has no app. A link to one gadget shows
+  // it alone, never the editor, so leaves the editor's saved pane as it was.
   useEffect(() => {
-    if (!id || !workpiecesReady || workspaceView?.mode !== 'app') return
+    if (!id || linkedUrlId !== null || !workpiecesReady || workspaceView?.mode !== 'app') return
 
     if (workspaceView.appId !== undefined) {
       const chosen = workpieces.get(workspaceView.appId)
@@ -857,7 +881,7 @@ export default function GadgetEditor() {
       setWorkspaceView(normalized)
       persistWorkspaceView(id, normalized)
     }
-  }, [id, workpiecesReady, workspaceView, workpieces, allGadgets, metadata?.defaultGadgetId])
+  }, [id, linkedUrlId, workpiecesReady, workspaceView, workpieces, allGadgets, metadata?.defaultGadgetId])
 
   // The stub for the selected gadget arrives via an effect; during a switch it briefly lags the
   // selection, in which case gadget-dependent views render their empty states for a frame.
@@ -1056,15 +1080,16 @@ export default function GadgetEditor() {
   // stored view is what decides whether the pane shows an app at all.
   //
   // Honoured once per workpiece so it doesn't reopen the pane when the user closes it while the
-  // parameter is still in the URL.
+  // parameter is still in the URL. A link to one gadget selects it without opening the editor's
+  // pane, which it doesn't show.
   const openedWorkpieceParamRef = useRef<WorkpieceId | null>(null)
   useEffect(() => {
-    if (!workpiecesReady || urlWorkpieceId === null) return
+    if (linkedUrlId !== null || !workpiecesReady || urlWorkpieceId === null) return
     if (openedWorkpieceParamRef.current === urlWorkpieceId) return
     if (!visibleWorkpieces.some(g => g.id === urlWorkpieceId)) return
     openedWorkpieceParamRef.current = urlWorkpieceId
     setWorkspaceVisibility('open', urlWorkpieceId)
-  }, [workpiecesReady, urlWorkpieceId, visibleWorkpieces, setWorkspaceVisibility])
+  }, [linkedUrlId, workpiecesReady, urlWorkpieceId, visibleWorkpieces, setWorkspaceVisibility])
 
   // ── focus ─────────────────────────────────────────────────────────────────────
   const focusUrl = useFocusUrl({
@@ -1081,10 +1106,11 @@ export default function GadgetEditor() {
       // Writing the selected gadget's `w` is not arriving with it, so it mustn't reopen a pane the
       // user closed.
       if (changes.w !== undefined) openedWorkpieceParamRef.current = changes.w
+      // On the page it is on: a link to one gadget stays one, its gadget named by its path.
+      const written = linkedUrlId === null ? changes : { at: changes.at }
       navigate({
-        to: '/workspace/$id',
-        params: { id: id! },
-        search: (prev: Record<string, unknown>) => ({ ...prev, ...changes }),
+        to: '.',
+        search: (prev: Record<string, unknown>) => ({ ...prev, ...written }),
         // Keeps #fullscreen.
         hash: true,
         replace: true,
@@ -1988,7 +2014,17 @@ export default function GadgetEditor() {
     )
   }
 
-  if (workspaceLoading) {
+  // Only the owner opens a gadget link as "build", and theirs is the editor, opened on the gadget
+  // once this workspace's listing says which the link names (or on none, for a link to no gadget
+  // here), where in it the link was. Until the workspace reset has run, what is loaded may be the
+  // previous workspace's.
+  const ownerOnGadgetLink = linkedUrlId !== null && metadata !== null && !isUseOnly
+  if (ownerOnGadgetLink && workpiecesReady && resetWorkspaceId === id && metadata) {
+    return <Navigate to="/workspace/$id" params={{ id: metadata.id }}
+      search={linkedGadgetId === null ? {} : { w: linkedGadgetId, at: atParam }} replace />
+  }
+
+  if (workspaceLoading || ownerOnGadgetLink) {
     return (
       <div className="flex min-h-full items-center justify-center bg-kumo-base">
         <div className="flex flex-col items-center gap-3">
@@ -2014,6 +2050,9 @@ export default function GadgetEditor() {
           gadgetFocus={gadgetFocus}
           gadgets={visibleGadgets}
           onSelectGadget={handleSelectWorkpiece}
+          emptyMessage={linkedUrlId === null
+            ? 'This workspace has no gadgets yet.'
+            : 'This gadget isn’t available to you.'}
           // A lost connection breaks the stub too; reconnecting reopens the gadget.
           gadgetOpenFailure={!showReconnecting && gadgetOpenFailure?.id === selectedGadgetId
             ? gadgetOpenFailure.message
@@ -2763,7 +2802,7 @@ export default function GadgetEditor() {
               overseer={overseer.stub}
               metadata={metadata}
               target={sharedGadget
-                ? { kind: 'gadget', gadgetId: sharedGadget.id, title: sharedGadget.title }
+                ? { kind: 'gadget', gadgetId: sharedGadget.id, urlId: sharedGadget.urlId, title: sharedGadget.title }
                 : { kind: 'workspace' }}
               currentUser={userInfo}
               authenticatedApi={authenticatedApi}

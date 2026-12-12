@@ -14,6 +14,7 @@ import type {
 import {
   canChange,
   covers,
+  gadgetLinkOfPath,
   grantOf,
   holdsOnlyView,
   invitedBy,
@@ -37,6 +38,7 @@ const BUILD: CollaboratorAccess = { role: 'build' }
 const uses = (...gadgetIds: number[]): CollaboratorAccess => ({ role: 'use', gadgetIds })
 const collaborator = (id: string, access: CollaboratorAccess = BUILD, addedBy: PermissionEdge[] = [by('ada')]): CollaboratorInfo => ({ profile: person(id), addedBy, access })
 const WHOLE: ShareTarget = { kind: 'workspace' }
+const URL_ID = '0123456789abcdef'
 const gadget = (gadgetId: number, title = 'Budget'): ShareTarget => ({ kind: 'gadget', gadgetId, title })
 const metadata = (change: Partial<WorkspaceMetadata> = {}): WorkspaceMetadata => ({ id: 'ws', title: 'Engineering', ...change })
 const ada = person('ada', 'Ada Lovelace')
@@ -127,22 +129,34 @@ describe('links', () => {
     expect(shareKeyOf('#other')).toBeUndefined()
   })
 
-  it('links to a gadget as the old Workshop names it, and to a workspace from where it is shared', () => {
+  it('links to a gadget alone at its page in both apps once its link id is known, and to a workspace from where it is shared', () => {
     const gadget: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-    const page = sharedPage('https://os.example/app/ws1-3?chat=2', 'ws1', gadget)
-    expect(page).toBe('https://os.example/workspace/ws1?w=3')
-    expect(withShareKey(page, 'k3y')).toBe('https://os.example/workspace/ws1?w=3#share=k3y')
-    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget)).toBe('https://os.example/workspace/ws1?w=3')
-    expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' })).toBe('https://os.example/workspace/ws1')
+    const page = sharedPage('https://os.example/app/ws1-3?chat=2', 'ws1', gadget, URL_ID)
+    expect(page).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
+    expect(withShareKey(page!, 'k3y')).toBe(`https://os.example/gadget/ws1-${URL_ID}#share=k3y`)
+    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget, URL_ID)).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
+    expect(sharedPage('https://os.example/app/ws1-3', 'ws1', gadget, undefined)).toBeUndefined()
+    expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' }, undefined)).toBe('https://os.example/workspace/ws1')
   })
 
   it('finds the workspace a shared page is in', () => {
     expect(workspaceOfPath('/workspace/ws1')).toBe('ws1')
     expect(workspaceOfPath('/workspace/ws1/chat/2')).toBe('ws1')
     expect(workspaceOfPath('/app/ws1-3')).toBe('ws1')
+    expect(workspaceOfPath(`/gadget/ws1-${URL_ID}`)).toBe('ws1')
+    expect(workspaceOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
+    expect(workspaceOfPath('/gadget/ws1')).toBeUndefined()
     expect(workspaceOfPath('/library/ws1-file-abc')).toBe('ws1')
     expect(workspaceOfPath('/library')).toBeUndefined()
     expect(workspaceOfPath('/')).toBeUndefined()
+  })
+
+  it('finds the gadget a link page opens alone, and only on a link page', () => {
+    expect(gadgetLinkOfPath(`/gadget/ws1-${URL_ID}`)).toEqual({ workspaceId: 'ws1', urlId: URL_ID })
+    expect(gadgetLinkOfPath('/gadget/ws1')).toBeUndefined()
+    expect(gadgetLinkOfPath('/gadget/ws1-3')).toBeUndefined()
+    expect(gadgetLinkOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/library/ws1-${URL_ID}`)).toBeUndefined()
   })
 })
 

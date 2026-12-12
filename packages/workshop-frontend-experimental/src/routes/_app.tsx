@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
-import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
+import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseGadgetLinkId, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
+import { GadgetLinkPane } from '@/aside/GadgetLinkPane'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
 import { rememberShown } from '@/aside/lastShown'
@@ -135,7 +136,8 @@ const absolute = (href: string) => new URL(href, window.location.origin).href
 /**
  * The frame, laid out for the page the URL names (see `AppShell`): beside a chat or a workspace's
  * page, what it names there (`?open=`); as an item's own page (an app's, or one in the library), the item alone. Both are the same card, so going from
- * one to the other keeps what is in it running.
+ * one to the other keeps what is in it running. A link to one gadget (`/gadget/<workspaceId>-<urlId>`)
+ * is laid out as an app's page, the gadget opened by its link alone (`GadgetLinkPane`).
  *
  * On a narrow screen there is room for one thing at a time (see `NarrowShell`): the sidebar is
  * beneath the page, and what is beside a chat comes over it.
@@ -193,7 +195,14 @@ const AppFrame = () => {
   const inSettings = settingsPage !== undefined
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
-  // The workspace that is open, whose title and the viewer's role in it are kept live.
+  // A link to one gadget (`/gadget/<workspaceId>-<urlId>`), which opens it alone, and nothing else
+  // of its workspace (`GadgetLinkPane`).
+  const linkPage = useMatch({ from: '/_app/gadget/$linkId', shouldThrow: false })
+  const pageLink = linkPage && parseGadgetLinkId(linkPage.params.linkId)
+  // The page is an item, or a linked gadget, on its own.
+  const ownPage = pageItem !== undefined || pageLink !== undefined
+  // The workspace that is open, whose title and the viewer's role in it are kept live. Not a
+  // linked gadget's, which the link page leaves unopened.
   useLiveWorkspace(workspaceId ?? pageItem?.workspaceId)
 
   // Beside a chat, a chat that is still to be made, or a workspace's own page: which is named.
@@ -221,7 +230,7 @@ const AppFrame = () => {
   const [setFullScreen] = useState(() => (on: boolean) => setFullScreenAt(on ? router.state.location.pathname : undefined))
   const pathname = useLocation({ select: (location) => location.pathname })
   // A narrow screen is filled already.
-  const fillable = !narrow && (pageItem !== undefined || (besideOf !== undefined && named !== undefined))
+  const fillable = !narrow && (ownPage || (besideOf !== undefined && named !== undefined))
   if (fullScreenAt !== undefined && (fullScreenAt !== pathname || !fillable)) setFullScreenAt(undefined)
   const fullScreen = fillable && fullScreenAt === pathname
   // What is shown beside a chat or a workspace taking all of the page's room, from the divider
@@ -315,6 +324,28 @@ const AppFrame = () => {
         fromChat={fromChat === undefined ? undefined : { chatId: fromChat, onBack: openedHere ? () => router.history.back() : () => toChat({ id: fromChat }) }}
         onOpenChat={toChat}
         onNewChat={(gadgetTitle) => newChatWith(pageWorkspaceId, open, gadgetTitle)}
+      />
+    )
+  } else if (pageLink) {
+    const linkId = `${pageLink.workspaceId}-${pageLink.urlId}`
+    asideElement = (
+      <GadgetLinkPane
+        // Keyed, so that one link's gadget is never shown as another's.
+        key={linkId}
+        link={pageLink}
+        // Its own address, which the old UI opens too, at the spot it is at.
+        address={absolute(router.buildLocation({ to: '/gadget/$linkId', params: { linkId }, search: { at: spot.anchor } }).href)}
+        spot={spot}
+        fullScreen={fullScreen}
+        onFullScreenChange={setFullScreen}
+        narrow={narrow}
+        onBack={narrow ? () => void navigate({ to: '/' }) : undefined}
+        // The owner's own page, in place, where it was in it.
+        onOwned={(gadget) => void navigate({
+          ...itemPageTo(pageLink.workspaceId, { kind: 'output', workpieceId: gadget.id }, !gadget.output),
+          search: { at: spot.anchor },
+          replace: true,
+        })}
       />
     )
   } else if (besideOf && named) {
@@ -793,9 +824,9 @@ const AppFrame = () => {
           button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, gatekeeperAppPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
-        aside={pageItem ? undefined : asideElement}
+        aside={ownPage ? undefined : asideElement}
       >
-        {asked(pageItem ? asideElement : <Outlet />, true)}
+        {asked(ownPage ? asideElement : <Outlet />, true)}
       </NarrowShell>
       {search}
       </>
@@ -811,14 +842,14 @@ const AppFrame = () => {
       onSidebarChange={(size) => writeLayoutPrefs({ sidebar: size })}
       initialAsideShare={prefs.asideShare}
       onAsideShareChange={(asideShare) => writeLayoutPrefs({ asideShare })}
-      aside={asideElement === null ? null : asked(asideElement, pageItem !== undefined)}
-      asideAlone={pageItem !== undefined || expanded}
+      aside={asideElement === null ? null : asked(asideElement, ownPage)}
+      asideAlone={ownPage || expanded}
       asideFullScreen={fullScreen}
       onCloseAside={closeAside}
       onExpandAside={expandAside}
       asideChoices={asideChoices}
     >
-      {asked(<Outlet />, pageItem === undefined)}
+      {asked(<Outlet />, !ownPage)}
     </AppShell>
     {search}
     </>

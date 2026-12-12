@@ -139,9 +139,10 @@ import ShareModal, { type ShareTarget } from './ShareModal'
 
 const METADATA = { id: 'trip-planner', title: 'Trip planner' } as WorkspaceMetadata
 const WORKSPACE_URL = `${window.location.origin}/workspace/trip-planner`
-// Gadget id 0 catches code that tests the id for truthiness instead of presence.
-const GADGET_TARGET: ShareTarget = { kind: 'gadget', gadgetId: 0, title: 'Itinerary' }
-const GADGET_URL = `${WORKSPACE_URL}?w=0`
+// Gadget id 0 catches code that tests the id for truthiness instead of presence. Links name the
+// gadget by its link id, never its WorkpieceId.
+const GADGET_TARGET: ShareTarget = { kind: 'gadget', gadgetId: 0, urlId: '5f0c2a9e', title: 'Itinerary' }
+const GADGET_URL = `${window.location.origin}/gadget/trip-planner-5f0c2a9e`
 
 const CURRENT_USER: AiChatAuthorInfo = { type: 'user', id: 'dan@cloudflare.com', name: 'Dan' }
 

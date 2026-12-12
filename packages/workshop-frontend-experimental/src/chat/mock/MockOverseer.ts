@@ -307,7 +307,7 @@ export class MockOverseer {
 
   #gadgetSummary(id: number) {
     const upstream = this.#templateUpdate ? { upstream: { blueprintId: TEMPLATE.id, commitId: TEMPLATE_TAKEN } } : {}
-    return { id, type: 'gadget', title: this.#gadgets.get(id)?.title ?? 'Q3 platform review', commitId: this.#head(id), ...upstream } as const
+    return { id, urlId: `mock-${id}`, type: 'gadget', title: this.#gadgets.get(id)?.title ?? 'Q3 platform review', commitId: this.#head(id), ...upstream } as const
   }
 
   // Each time a gadget's code was kept, oldest first: the history every gadget has, then its own.

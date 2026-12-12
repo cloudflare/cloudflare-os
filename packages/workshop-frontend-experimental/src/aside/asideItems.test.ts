@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseGadgetLinkId, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -66,6 +66,18 @@ describe('aside refs', () => {
       expect(parseItemPageId(itemPageId(workspaceId, ref))).toEqual({ workspaceId, ref })
     }
     for (const id of ['3f9a0c2e', '3f9a0c2e-', '3f9a0c2e-abc', '-12', '3f9a0c2e-file-']) expect(parseItemPageId(id)).toBeUndefined()
+  })
+
+  it('reads a link to one gadget by its link id', () => {
+    const urlId = '0123456789abcdef'
+    expect(parseGadgetLinkId(`3f9a0c2e-${urlId}`)).toEqual({ workspaceId: '3f9a0c2e', urlId })
+    expect(parseItemPageId(`3f9a0c2e-${urlId}`)).toBeUndefined()
+    // Gadget numbers and files are items, as they were.
+    for (const id of ['3f9a0c2e-12', `3f9a0c2e-file-${urlId}`, '3f9a0c2e-file-a-b-1']) {
+      expect(parseGadgetLinkId(id)).toBeUndefined()
+      expect(parseItemPageId(id)).toBeDefined()
+    }
+    for (const id of [urlId, `-${urlId}`, `3f9a0c2e-${urlId.toUpperCase()}`, `3f9a0c2e-${urlId}0`, `3f9a0c2e-${urlId.slice(1)}`]) expect(parseGadgetLinkId(id)).toBeUndefined()
   })
 })
 

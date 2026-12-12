@@ -52,6 +52,7 @@ const reportFrom = async (
         gadgetFocus={undefined}
         onRetryGadget={() => {}}
         onSelectGadget={() => {}}
+        emptyMessage="This workspace has no gadgets yet."
         metadata={{ id: 'w1', title: 'Shared plan' } as WorkspaceMetadata}
         authenticatedApi={{} as Props['authenticatedApi']}
         currentUserId="profile-uma"

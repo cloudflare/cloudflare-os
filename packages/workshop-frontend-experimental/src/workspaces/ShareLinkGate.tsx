@@ -4,7 +4,7 @@ import { getAccessConfirmationErrorCode, getOpenWorkspaceErrorCode, OPEN_WORKSPA
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import { useApi } from '@/rpc/ApiContext'
-import { shareKeyOf, workspaceOfPath } from './sharingRules'
+import { gadgetLinkOfPath, shareKeyOf, workspaceOfPath } from './sharingRules'
 
 type Opening =
   | { status: 'opening' }
@@ -29,13 +29,14 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * the page asks for what it gives: until the server has taken the key, nothing beneath is shown,
  * so nothing is refused for want of it. Opened without a key, it is not there at all.
  *
- * The key goes with the one call that opens the workspace (`openWorkspace`), which takes it before
- * anything else, and is forgotten once the server has said what it did. A link that lets no one in
- * says so: the workspace refuses links (`shareLinksDisabled`, with why), or the viewer is refused
- * the workspace even with the key, which an unknown or turned-off one comes to. A confirmation
- * declined (`ACCESS_CONFIRMATION_ERROR_CODES`) is asked only of someone the key has let in, so it
- * is said as that, with the access kept and asked for again as the page opens. Any other failure
- * keeps the key, to try again.
+ * The key goes with the one call that opens the workspace (`openWorkspace`), or, on a link page,
+ * the gadget it links to alone (`openGadget`, which opens nothing else of the workspace), which
+ * takes it before anything else, and is forgotten once the server has said what it did. A link
+ * that lets no one in says so: the workspace refuses links (`shareLinksDisabled`, with why), or
+ * the viewer is refused the workspace even with the key, which an unknown or turned-off one comes
+ * to. A confirmation declined (`ACCESS_CONFIRMATION_ERROR_CODES`) is asked only of someone the key
+ * has let in, so it is said as that, with the access kept and asked for again as the page opens.
+ * Any other failure keeps the key, to try again.
  */
 export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
   const { api, reconnecting } = useApi()
@@ -43,15 +44,17 @@ export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
   // Read once, as the page opened.
   const [link] = useState(() => {
     const key = shareKeyOf(window.location.hash)
-    const workspaceId = key === undefined ? undefined : workspaceOfPath(window.location.pathname)
-    return key !== undefined && workspaceId !== undefined ? { key, workspaceId } : undefined
+    if (key === undefined) return undefined
+    const gadget = gadgetLinkOfPath(window.location.pathname)
+    const workspaceId = gadget?.workspaceId ?? workspaceOfPath(window.location.pathname)
+    return workspaceId !== undefined ? { key, workspaceId, urlId: gadget?.urlId } : undefined
   })
   const [state, setState] = useState<Opening>(link ? { status: 'opening' } : { status: 'done' })
 
   useEffect(() => {
     if (!link || reconnecting || state.status !== 'opening') return
     let cancelled = false
-    const workspace = api.openWorkspace(link.workspaceId, link.key)
+    const workspace = link.urlId === undefined ? api.openWorkspace(link.workspaceId, link.key) : api.openGadget(link.workspaceId, link.urlId, link.key)
     workspace.getMetadata().then(
       () => {
         if (cancelled) return

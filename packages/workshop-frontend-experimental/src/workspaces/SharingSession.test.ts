@@ -46,9 +46,9 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
 const PAGE = 'https://os.example/workspace/ws'
 const WHOLE: ShareTarget = { kind: 'workspace' }
 const BUDGET: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE): SharingSource => ({
+const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE, page = (): string | undefined => PAGE): SharingSource => ({
   open: () => overseer,
-  sharing: { target, page: PAGE, viewerId: 'ada', vendors: async () => [] },
+  sharing: { target, page, viewerId: 'ada', vendors: async () => [] },
 })
 
 const ready = async (session: SharingSession) => {
@@ -188,7 +188,7 @@ describe('SharingSession', () => {
     expect(session.getSnapshot()).toMatchObject({ link: { status: 'off' } })
     await session.setLink('use')
     expect(overseer.createShareLink).toHaveBeenCalledWith({ gadgetId: 3 }, undefined, { default: true })
-    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', url: `${PAGE}#share=fresh` } })
+    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', key: 'fresh' } })
     expect(await session.linkToCopy()).toBe(`${PAGE}#share=fresh`)
     expect(overseer.newShareLinkKey).not.toHaveBeenCalled()
   })
@@ -202,7 +202,21 @@ describe('SharingSession', () => {
     expect(overseer.changeDefaultShareLink).toHaveBeenCalledWith('old', { gadgetId: 3, mode: 'view' }, ['grace'])
     expect(overseer.createShareLink).not.toHaveBeenCalled()
     expect(overseer.revokeShareLink).not.toHaveBeenCalled()
-    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', access: 'view', url: `${PAGE}#share=swapped` } })
+    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', access: 'view', key: 'swapped' } })
+  })
+
+  it('shares, and sets the link, while the page is unknown, and copies the link once it is known', async () => {
+    const { overseer } = fakeOverseer({ own: 'old' })
+    let page: string | undefined
+    const session = new SharingSession(sharing(overseer, BUDGET, () => page))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'old' } }))
+    await session.invite('grace')
+    expect(overseer.addCollaborator).toHaveBeenCalledWith('grace', { gadgetId: 3 })
+    await session.setLink('view')
+    await expect(session.linkToCopy()).rejects.toThrow('not known yet')
+    page = PAGE
+    expect(await session.linkToCopy()).toBe(`${PAGE}#share=swapped`)
   })
 
   it('leaves the old link as it was when the change is refused', async () => {

@@ -343,8 +343,10 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return resolveUiFeatureFlags(this.env, this.#userId.name!);
   }
 
+  // `gadgetUrlId` is set for openGadget(), to the link id of the gadget it opens.
   async #openWorkspaceInternal(id: string, shareKey?: string,
-                            configureObservers?: RpcStub<ObserverConfigCallback>)
+                            configureObservers?: RpcStub<ObserverConfigCallback>,
+                            gadgetUrlId?: string)
       : Promise<NativeRpcStub<Overseer>> {
     let userId = this.#userId.toString();
     let profileId = this.#userId.name!;
@@ -382,7 +384,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
     let result;
     try {
-      result = await overseer.open(userId, profileId, notifyClosed, shareKey, configureObservers);
+      result = await overseer.open(
+          userId, profileId, notifyClosed, shareKey, configureObservers, gadgetUrlId);
     } catch (err) {
       // A denial proves this user's listing for the workspace is stale: revocation tries to drop it
       // (refreshAffectedCollaboratorListings), but that push is best-effort. Only catches entries
@@ -402,6 +405,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
     return this.#openWorkspaceInternal(id, shareKey, configureObservers);
+  }
+
+  async openGadget(id: string, gadgetUrlId: string, shareKey?: string)
+      : Promise<RpcStub<Overseer>> {
+    // @ts-expect-error As for openWorkspace().
+    return this.#openWorkspaceInternal(id, shareKey, undefined, gadgetUrlId);
   }
 
   async newWorkspace(): Promise<RpcStub<Overseer>> {

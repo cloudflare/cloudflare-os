@@ -169,7 +169,7 @@ it('moves focus into the snapshot page and back to its card', async () => {
   const viewLink: ShareLinkInfo = {
     linkId: 'link-view', created: new Date(), createdBy: OWNER, role: 'use', gadgetId: 0, mode: 'view',
   }
-  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, title: 'Packing list' } })
+  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, urlId: 'url-0', title: 'Packing list' } })
   const card = page.getByRole('button', { name: /Viewers can see a snapshot/ })
   await expect.element(card).toBeVisible()
   ;(card.element() as HTMLElement).focus()
@@ -193,7 +193,7 @@ it('covers the window with the full-screen preview, keeps focus inside it, and p
   // A desktop window, where the dialog is centred by a translate that would confine the overlay.
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(1280, 800)
-  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, title: 'Packing list' }, snapshot })
+  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, urlId: 'url-0', title: 'Packing list' }, snapshot })
   await userEvent.click(page.getByRole('button', { name: /Viewers can see a snapshot/ }))
   await userEvent.click(page.getByRole('button', { name: 'Enter full screen' }))
   const overlay = page.getByRole('dialog', { name: 'Snapshot full screen' })

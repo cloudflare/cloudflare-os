@@ -88,6 +88,9 @@ type World = {
   clientUser(profileId: string): any;
   // Collaborators holding no live session (everyone else holds one).
   offline: Set<string>;
+  // What their sessions can open (see OverseerImpl.liveCollaborators), where it is not what a
+  // collaborator's role opens: a "build" session, or a "use" collaborator's workspace shell.
+  holding: Map<string, "workspace" | number[]>;
 };
 
 // `answer` gives the denied IDs from `ids`.
@@ -153,6 +156,7 @@ async function inOverseer(name: string, fn: (world: World) => Promise<void>): Pr
       checks: [],
       restarts: [],
       offline: new Set(),
+      holding: new Map(),
       clientUser: (profileId: string) => ({
         getVerifier: async () => {
           let verifier = world.verifiers.get(profileId);
@@ -165,10 +169,12 @@ async function inOverseer(name: string, fn: (world: World) => Promise<void>): Pr
     };
     world.impl.scheduleAccessRestart = async (reason: string) => { world.restarts.push(reason); };
     // Every collaborator the test names, by role or observer record, is online unless marked not.
-    world.impl.liveCollaborators = () => [...new Set([
+    world.impl.liveCollaborators = () => new Map([...new Set([
       ...world.roles.keys(),
       ...Array.from(world.impl.storage.observers.list(), (record: { profileId: string }) => record.profileId),
-    ])].filter(profileId => !world.offline.has(profileId));
+    ])].filter(profileId => !world.offline.has(profileId))
+        .map(profileId => [profileId, world.holding.get(profileId) ??
+            (world.roles.get(profileId) === "build" ? "build" : "workspace")]));
     fakeFacets(world.impl);
     world.impl.getSharingManager = async () => ({
       getEffectiveAccess: (id: string) => {
@@ -2634,6 +2640,60 @@ describe("direct context authorization", () => {
     // A's reads still answer to her.
     await expect(impl.authorizeObservation(CONN, withSubresources(["a"]),
         { from: "gadget", gadgetId: GADGET })).rejects.toThrow(/could not be confirmed/);
+  }));
+
+  it.each<[string, Access]>([
+    ["build", "build"],
+    ["use", { role: "use", gadgetIds: [GADGET, GADGET + 1] }],
+  ])("checks a %s collaborator holding only gadget-link sessions as one who opens those gadgets",
+      (_, role) => withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    seedGadget(impl, GADGET, { C: CONN });
+    seedGadget(impl, GADGET + 1, { C: CONN });
+    // Bob holds A and B, and was verified once, so he has an account choice; that account now
+    // denies everything. He holds only what a link to A opened (openGadget()).
+    world.roles.set("bob", role);
+    impl.storage.observers.put(
+        { profileId: "bob", observerId: "obs-bob", accountChoices: { [CONN]: { accountId: 20 } } });
+    world.verifiers.set("bob", observerVerifier(() => world, "bob", ids => ids));
+    world.holding.set("bob", [GADGET]);
+
+    // What that session can't show doesn't answer to him: a chat's reads, and another gadget's.
+    impl.isLiveExecution = (chatId: number, id: string) => chatId === 1 && id === "e1";
+    await impl.authorizeObservation(CONN, withSubresources(["chat"]),
+        { from: "agent", chatId: 1 }, "e1");
+    await impl.authorizeObservation(CONN, withSubresources(["b"]),
+        { from: "gadget", gadgetId: GADGET + 1 });
+    expect(world.checks).toEqual([]);
+
+    // A's reads, and the workspace's, which A includes, do.
+    await expect(impl.authorizeObservation(CONN, withSubresources(["a"]),
+        { from: "gadget", gadgetId: GADGET })).rejects.toThrow(/could not be confirmed/);
+    await expect(impl.authorizeObservation(CONN, withSubresources(["w"]), { from: "user" }))
+        .rejects.toThrow(/could not be confirmed/);
+
+    // Holding only the link's shell, before he gets A, he sees no read at all.
+    world.holding.set("bob", []);
+    world.checks = [];
+    await impl.authorizeObservation(CONN, withSubresources(["w2"]), { from: "user" });
+    expect(world.checks).toEqual([]);
+  }));
+
+  it("checks a use collaborator's workspace shell for every gadget they hold, opened or not", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    seedGadget(impl, GADGET, { C: CONN });
+    seedGadget(impl, GADGET + 1, { C: CONN });
+    world.roles.set("carol", { role: "use", gadgetIds: [GADGET, GADGET + 1] });
+    impl.storage.observers.put(
+        { profileId: "carol", observerId: "obs-carol", accountChoices: { [CONN]: { accountId: 20 } } });
+    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
+    // Her shell can get B at any moment, though she holds only A.
+    world.holding.set("carol", "workspace");
+    await expect(impl.authorizeObservation(CONN, withSubresources(["b"]),
+        { from: "gadget", gadgetId: GADGET + 1 })).rejects.toThrow(/could not be confirmed/);
   }));
 
   it("never checks any read against someone who may only view every gadget they hold", () =>

@@ -38,7 +38,7 @@ export type LinkState =
   | { status: 'failed' }
   | { status: 'off' }
   /** `access` is what a gadget's link gives: its use, or only a view of its snapshot. */
-  | { status: 'on'; linkId: string; access: GadgetAccess; url?: string }
+  | { status: 'on'; linkId: string; access: GadgetAccess; key?: string }
 
 export type SharingSnapshot =
   | { status: 'loading' }
@@ -65,11 +65,12 @@ export type SharingSource = {
   /**
    * For a dialog that shares it, rather than a page that lists who has it: what is shared (the
    * workspace, or one of its gadgets), the page a link lets people in to, which its key is added
-   * to, and the services there are, for what its connections ask of whoever it is shared with.
-   * Without it only the people are read. `viewerId` is the viewer's profile id, whose own link is
-   * the one shown.
+   * to (`page`, read at each copy: a gadget's is unknown until its link id is read), and the
+   * services there are, for what its connections ask of whoever it is shared with. Without it
+   * only the people are read. `viewerId` is the viewer's profile id, whose own link is the one
+   * shown.
    */
-  sharing?: { target: ShareTarget; page: string; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
+  sharing?: { target: ShareTarget; page: () => string | undefined; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
 }
 
 const LOADING: SharingSnapshot = { status: 'loading' }
@@ -182,16 +183,18 @@ export class SharingSession {
 
   /**
    * The address Copy link copies: the page while the viewer's own link is off, or else the link
-   * with a key, minted now unless the link was just turned on and came with one.
+   * with a key, minted now unless the link was just turned on and came with one. Refused while
+   * the page is unknown.
    */
   async linkToCopy(): Promise<string> {
     const snapshot = this.#snapshot
     const sharing = this.source.sharing
+    const page = sharing?.page()
+    if (page === undefined) throw new Error('The address to share is not known yet.')
     const link = snapshot.status === 'ready' ? snapshot.link : undefined
-    if (!sharing || link?.status !== 'on') return sharing?.page ?? ''
-    if (link.url) return link.url
-    const { key } = await this.#require().newShareLinkKey(link.linkId)
-    return withShareKey(sharing.page, key)
+    if (link?.status !== 'on') return page
+    const key = link.key ?? (await this.#require().newShareLinkKey(link.linkId)).key
+    return withShareKey(page, key)
   }
 
   /** Reads who it is shared with again, keeping what is shown up meanwhile. */
@@ -288,7 +291,7 @@ export class SharingSession {
     if (link.status !== 'on') {
       if (access === 'off') return
       const { key, linkId } = await overseer.createShareLink(grantOf(sharing.target, access), undefined, { default: true })
-      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, url: withShareKey(sharing.page, key) } })
+      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, key } })
       return
     }
     if (access === 'off') {
@@ -298,7 +301,7 @@ export class SharingSession {
       // The change takes a list, not "everyone": whoever the old link would leave narrower keeps it.
       const keep = (await overseer.previewRevokeShareLink(link.linkId)).map(({ profile }) => profile.id)
       const { key, linkId } = await overseer.changeDefaultShareLink(link.linkId, grantOf(sharing.target, access), keep)
-      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, url: withShareKey(sharing.page, key) } })
+      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, key } })
     }
     await this.#reloadPeople()
   }

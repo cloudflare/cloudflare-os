@@ -105,7 +105,9 @@ The check works as follows:
     connections with the spawner creator's authority), plus every connection through which any
     of those gadgets recorded requirements (§10). See `#gadgetReach`. Opening the workspace shell
     verifies nothing, since it shows nothing a gadget read. Failing to verify
-    for one gadget never affects another the collaborator holds.
+    for one gadget never affects another the collaborator holds. A `build` collaborator who opens
+    one gadget with `openGadget()` (a gadget link; docs/sharing.md, "Gadget links") gets a `use`
+    session, verified the same way, for that gadget alone.
 - **Account selection.** A collaborator must have their own connected account for each vendor the
   Gadget depends on. For ordinary bindings, they choose which account to use (e.g. work or personal
   Google). If an account cannot be selected automatically, the configuration modal prompts them to
@@ -1140,11 +1142,16 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   independently, but must still pass the connection-wide `addObserver()` check above.
   Each observation checks its IDs for every configured observer the data reaches who holds a live
   session (a client interface, a capability minted into one, or an admission in flight):
-  for a gadget's read, "build" collaborators and those whose access includes a gadget that
-  reaches it (`gadgetsReaching`); for a workspace read, anyone with access; for a chat's, "build"
-  collaborators. A collaborator who lost access is skipped. One who holds no session never blocks
-  the read, so an offline collaborator's expired or lapsed account cannot refuse it; the read
-  still records its requirements, which their next admission checks, and which are checked before
+  for a gadget's read, "build" collaborators and those who can open a gadget that reaches it
+  (`gadgetsReaching`); for a workspace read, anyone who can open a live gadget; for a chat's,
+  "build" collaborators. What a collaborator can open is what their sessions can: a "build"
+  session, everything; a "use" collaborator's workspace shell, every gadget their access
+  includes, whether or not they have opened it; any other "use" session, as a link to one gadget
+  opens for "build" collaborators too (`AuthenticatedApi.openGadget()`), only the gadget it holds,
+  and nothing before it gets one. A collaborator who lost access is skipped. One who holds no
+  session never blocks the read, so an offline collaborator's expired or lapsed account cannot
+  refuse it; the read still records its requirements, which their next admission checks, and
+  which are checked before
   a background read reaches them (below). For each observer in the audience, the Workshop looks up
   their verifier for their chosen account (`getVerifier()` refuses a disconnected or wrong-vendor
   account even when there is nothing to check) and asks `verifyObserverAccess()`: one call at a

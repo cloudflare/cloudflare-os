@@ -14,7 +14,7 @@ import { parseItemPageId } from '@/aside/asideItems'
 import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { ApiContext, useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { protectedResources } from '@/workspaces/sharingRules'
+import { gadgetLinkOfPath, protectedResources } from '@/workspaces/sharingRules'
 import { openConnectWindow } from './connectHandoff'
 import { ConnectedAccounts } from './ConnectedAccounts'
 import { accountLabel, type ConnectedAccount } from './connectionList'
@@ -50,12 +50,17 @@ const withGadgetAccess = <Overseer extends object>(overseer: Overseer, workspace
 /**
  * The API, with every workspace it opens, and every gadget got from one, ready to ask the user to
  * confirm their access where the overseer needs that of them (`ObserverConfigCallback`): so that
- * nothing that opens one has to know to.
+ * nothing that opens one has to know to. A gadget's link (`openGadget`) opens nothing to ask
+ * about, and asks only as its gadget is got.
  */
 export const withObserverAccess = (api: RpcStub<AuthenticatedApi>, configure: Configure): RpcStub<AuthenticatedApi> =>
   new Proxy(api, {
     get(target, prop) {
       const value = (target as unknown as Record<PropertyKey, unknown>)[prop]
+      if (prop === 'openGadget') {
+        const open = value as AuthenticatedApi['openGadget']
+        return (id: string, gadgetUrlId: string, shareKey?: string) => withGadgetAccess(open(id, gadgetUrlId, shareKey), id, configure)
+      }
       if (prop !== 'openWorkspace') return value
       const open = value as AuthenticatedApi['openWorkspace']
       return (id: string, shareKey?: string, given?: RpcStub<ObserverConfigCallback>) =>
@@ -78,12 +83,13 @@ type Asking = {
 const askingKey = (workspaceId: string, needs: readonly ObserverBindingNeed[]) =>
   `${workspaceId}:${needs.map(({ gatekeeperId, failure }) => `${gatekeeperId}${failure ? '!' : ''}`).toSorted().join(',')}`
 
-/** The workspace a page shows, by its address: its own pages, or one of its items on a page of its own. */
+/** The workspace a page shows, by its address: its own pages, or one of its items, or a link to one of its gadgets, on a page of its own. */
 export const viewedWorkspace = (pathname: string): string | undefined => {
   const workspace = /^\/workspace\/([^/]+)/.exec(pathname)
   if (workspace) return decodeURIComponent(workspace[1])
   const item = /^\/(?:app|library)\/([^/]+)/.exec(pathname)
-  return item ? parseItemPageId(decodeURIComponent(item[1]))?.workspaceId : undefined
+  if (item) return parseItemPageId(decodeURIComponent(item[1]))?.workspaceId
+  return gadgetLinkOfPath(pathname)?.workspaceId
 }
 
 // Forgets what the user cancelled, so that the next open asks them again.
@@ -177,9 +183,15 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   const newChatIn = useMatch({ from: '/_app/', shouldThrow: false, select: ({ search }) => search.workspace })
   const addressed = useRouterState({ select: ({ location }) => viewedWorkspace(location.pathname) }) ?? newChatIn
   viewing.current = shown ?? addressed
+  // A link page opens its gadget alone (`openGadget`): only what getting that gadget asks is asked
+  // there, and what opens the whole workspace in the background is refused as not asked, as it
+  // would be anywhere else, rather than asked over the gadget it was never needed for.
+  const linked = useRouterState({ select: ({ location }) => gadgetLinkOfPath(location.pathname) !== undefined }) && shown === undefined
+  const alone = useRef(false)
+  alone.current = linked
   const ask = useCallback((what: string, workspaceId: string, gadgetId: number | undefined, needs: ObserverBindingNeed[]) => new Promise<ObserverAccountChoice[]>((resolve, reject) => {
     const key = askingKey(workspaceId, needs)
-    if (workspaceId !== viewing.current || declined.current.has(key)) {
+    if (workspaceId !== viewing.current || (gadgetId === undefined && alone.current) || declined.current.has(key)) {
       return reject(createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.notAsked))
     }
     const same = queue.current.find((each) => each.key === key)
@@ -203,15 +215,16 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   const askAgain = useCallback(() => declined.current.clear(), [])
 
   // Going to another workspace leaves what was asked of this one unanswered, which is not to decline
-  // it: coming back asks again.
+  // it: coming back asks again. So does going to a link page of it, which asks nothing of the whole.
   const onScreen = shown ?? addressed
   useEffect(() => {
-    const left = queue.current.filter(({ workspaceId }) => workspaceId !== onScreen)
+    const stays = ({ workspaceId, gadgetId }: Asking) => workspaceId === onScreen && (gadgetId !== undefined || !linked)
+    const left = queue.current.filter((each) => !stays(each))
     if (left.length === 0) return
-    queue.current = queue.current.filter(({ workspaceId }) => workspaceId === onScreen)
+    queue.current = queue.current.filter(stays)
     for (const { waiting: waitingOn } of left) for (const { reject } of waitingOn) reject(createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.notAsked))
     changed()
-  }, [onScreen])
+  }, [onScreen, linked])
 
   const { api } = session
   const wrapped = useMemo(() => withObserverAccess(api, (what, workspaceId, gadgetId) => new ObserverConfig((needs) => ask(what, workspaceId, gadgetId, needs)) as unknown as RpcStub<ObserverConfigCallback>), [api, ask])

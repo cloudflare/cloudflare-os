@@ -10,6 +10,12 @@ export type AsideOutput = {
   format?: OutputFormat
   /** The chat it is shown from: it is shown with the changes proposed there. */
   chatId?: number
+  /**
+   * Its link id (`GadgetSummary.urlId`), where it was come to by a link to it alone (see
+   * `parseGadgetLinkId`): it is opened through that link (`openGadget`), and nothing of the rest
+   * of its workspace is opened, whatever else of it the viewer holds.
+   */
+  urlId?: string
 }
 
 /** Something that can be shown in the aside, or as a page of its own. */
@@ -95,6 +101,22 @@ export const parseItemPageId = (id: string): { workspaceId: string; ref: AsideRe
   const found = /^(.+?)-(\d+|file-.+)$/.exec(id)
   const ref = found && parseAsideRef(found[2])
   return found && ref ? { workspaceId: found[1], ref } : undefined
+}
+
+/**
+ * One gadget, as a link to it alone names it, at the same address in this app and the old one,
+ * which both hand it out (`/gadget/<id>`): its workspace, then its link id (`GadgetSummary.urlId`),
+ * 16 lowercase hex digits, fixed for the gadget's life.
+ */
+export type GadgetLink = { workspaceId: string; urlId: string }
+
+/**
+ * The gadget a link page's id (`/gadget/<id>`) names alone, or nothing when it is not one. Only
+ * link pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
+ */
+export const parseGadgetLinkId = (id: string): GadgetLink | undefined => {
+  const found = /^([^-]+)-([0-9a-f]{16})$/.exec(id)
+  return found ? { workspaceId: found[1], urlId: found[2] } : undefined
 }
 
 /**

@@ -554,7 +554,7 @@ test("search finds the commands for gadget-worded tasks, by what the API says of
     ["list my gadgets", workpieces, 6],
     ["list gadgets", workpieces, 6],
     ["list the gadgets in a workspace", workpieces, 5],
-    ["gadget id", workpieces, 2],
+    ["gadget id", workpieces, 3],
     ["delete gadget", /^cf-os api open-workspace <id> get-gadget <id> remove$/, 1],
     ["remove a gadget from a workspace", /^cf-os api open-workspace <id> get-gadget <id> remove$/, 1],
     ["rename a gadget", /^cf-os api open-workspace <id> get-gadget <id> set-title <title>$/, 1],
