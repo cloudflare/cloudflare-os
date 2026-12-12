@@ -15,8 +15,9 @@ import type {
   AgentSpawnerConfig, CollaboratorRole, CommitIdentity, GadgetUpstream, WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import {
-  chatKeyPrefix, STAGING_KEY, type AgentSpawnerBindingProps, type BindingRecord,
-  type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig, type OverseerStorage,
+  chatKeyPrefix, connectionVendorId, STAGING_KEY, type AgentSpawnerBindingProps,
+  type BindingRecord, type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig,
+  type OverseerStorage,
 } from "./overseer-storage";
 import { newUrlId } from "./url-ids-kv";
 import { migrateCodeLogToGit } from "./overseer-git-migration";
@@ -30,7 +31,7 @@ import type { UserDurableObject } from "../user";
  * new workspace is born at (so it has nothing to migrate). The migrations themselves name
  * their versions literally, since each one's source and target are fixed for good.
  */
-export const OVERSEER_STORAGE_VERSION = 13;
+export const OVERSEER_STORAGE_VERSION = 14;
 
 /**
  * The most chat messages that migrateToBlueprintUpstreams() reads, over all of a workspace's
@@ -612,5 +613,28 @@ export function migrateToUrlIds(host: OverseerMigrationHost): void {
   });
   host.logger.info("gave the workspace and its gadgets url ids", {
     event: "storage.migration.url-ids.completed",
+  });
+}
+
+/**
+ * Version 13 -> 14: the Workshop tracks every observation itself, so a gatekeeper no longer
+ * enforces what was read through it before. Marks every vendor connection as still holding
+ * history recorded under that legacy protocol, which ObserverLedger.importHistory() then exports
+ * from its gatekeeper into the action log. The connections the Workshop implements itself
+ * (models, agent spawners, the admin connection) tracked nothing themselves, so they have nothing
+ * to import. Synchronous and atomic, like migrateToWorkpieceTypes; the constructor runs it after
+ * migrateToUrlIds().
+ */
+export function migrateToKernelObserverTracking(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 13) return;
+  host.ctx.storage.transactionSync(() => {
+    for (let record of Array.from(host.storage.gatekeepers.list())) {
+      if (connectionVendorId(record) === undefined) continue;
+      host.storage.gatekeepers.put({...record, observerHistoryPending: true});
+    }
+    host.storage.version.put(14);
+  });
+  host.logger.info("marked connections' legacy observer history for import", {
+    event: "storage.migration.kernel-observer-tracking.completed",
   });
 }
