@@ -1,14 +1,13 @@
 // Gmail and Chat hooks enabled under the release before this one, carried across the upgrade to
 // this tree's gatekeeper-google with all of its Durable Object storage, as a deployment upgrades:
 // the real Workshop and both real builds, with only Google faked (google-fake.ts). The release
-// before is main as it was before the hook delivery queue moved into gatekeeper-kit, built by
-// `build:upgrade-base`, and the upgrade is wrangler's storage-preserving `update()`, the one
-// Harness.redeployWorkshop() uses.
+// before is main as it was before the Gmail and Chat hooks moved into gatekeeper-kit's hook
+// registry, built by `build:upgrade-base`, and the upgrade is wrangler's storage-preserving
+// `update()`, the one Harness.redeployWorkshop() uses.
 //
-// The queue's rows, attempt counts included, are read back by gatekeeper-kit's own test of the
-// rows the old queue wrote. What only a real upgrade shows is the rest: that the capabilities the
-// drivers stored, their alarms, the Gmail watch and history cursor and the Chat subscription all
-// carry over, and that a delivery the old release was making when it was replaced resumes.
+// What only a real upgrade shows: that the capabilities the drivers stored, their alarms, the
+// Gmail watch and history cursor and the Chat subscription all carry over, and that a delivery
+// the old release was making when it was replaced resumes.
 
 import type { RpcStub } from "capnweb";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -191,9 +190,8 @@ it("carries Gmail and Chat hooks, their deliveries and their Google state across
   expect(google.requests.filter(request => request === "POST gmail.googleapis.com/gmail/v1/users/me/watch")).toHaveLength(1);
   expect(google.requests.filter(request => request === "POST workspaceevents.googleapis.com/v1/subscriptions")).toHaveLength(1);
 
-  // Disconnecting the account drops its hooks, the Gmail one included, though the old release
-  // never told the account of it: the mailbox's driver did at its first alarm after the upgrade.
-  // A hook left behind would have its driver read the history of a mailbox it no longer can.
+  // Disconnecting the account drops its hooks, the Gmail one included: a hook left behind would
+  // have its driver read the history of a mailbox it no longer can.
   await api.disconnectAccount(account.id);
   expect(google.revokedTokens).toEqual([`refresh-${username}`]);
   harness.server.clearLogs();

@@ -165,7 +165,7 @@ it.concurrent("a chat's read admits only collaborators whose own GitHub token ca
     .toEqual([]);
 
   // A collaborator whose own token can read the repository is admitted, checked with that token by
-  // its id, and, for what reads made by name may have read, by its name.
+  // its id.
   using carol = await gitHubUser("githubobscarol");
   await ws.addCollaborator(carol.username, "workspace");
   const admitted = await opens(carol, workspaceId);
@@ -173,7 +173,7 @@ it.concurrent("a chat's read admits only collaborators whose own GitHub token ca
   expect(admitted.recorder.calls[0]!.map(need => need.gatekeeperId)).toContain(connectionId);
   const carolChecks = repoRequestsWith(carol.token, repo);
   expect(carolChecks.length).toBeGreaterThan(0);
-  expect(new Set(carolChecks)).toEqual(new Set([`GET /repositories/${repo.id}`, `GET /repos/acme/${repo.name}`]));
+  expect(new Set(carolChecks)).toEqual(new Set([`GET /repositories/${repo.id}`]));
 
   // One whose token can't (GitHub answers it 404) is refused, at this connection.
   using dave = await gitHubUser("githubobsdave");
@@ -186,17 +186,17 @@ it.concurrent("a chat's read admits only collaborators whose own GitHub token ca
   ]);
   const daveChecks = repoRequestsWith(dave.token, repo);
   expect(daveChecks.length).toBeGreaterThan(0);
-  expect(new Set(daveChecks)).toEqual(new Set([`GET /repositories/${repo.id}`, `GET /repos/acme/${repo.name}`]));
+  expect(new Set(daveChecks)).toEqual(new Set([`GET /repositories/${repo.id}`]));
 });
 
 it.concurrent("a chat's read is refused only while a collaborator who can't read the repository is online",
     async () => {
   using owner = await gitHubUser("githubobsreadowner");
   using state = await ownerWorkspace(owner, [...readTurn("refused"), ...readTurn("offline")]);
-  const { ws, workspaceId, repo, model } = state;
+  const { ws, workspaceId, connectionId, repo, model } = state;
 
   // Both collaborators are admitted while they can read the repository; nothing has been read
-  // yet, so only the connection's own live check of each token runs.
+  // yet, so there is nothing to check either against.
   using bob = await gitHubUser("githubobsreadbob");
   using carol = await gitHubUser("githubobsreadcarol");
   await ws.addCollaborator(bob.username, "workspace");
@@ -233,8 +233,11 @@ it.concurrent("a chat's read is refused only while a collaborator who can't read
   expectToolResult(model, 3, "offline", `acme/${repo.name}`);
   expect(repoRequestsWith(bob.token, repo)).toHaveLength(bobChecks);
 
-  // When he comes back, his admission checks what was read meanwhile, and refuses him.
+  // When he comes back, his admission checks what was read meanwhile, and refuses him at this
+  // connection (his account may answer from the denial it just cached).
   const refused = await opens(bob, workspaceId);
   expect(refused.error).toBeDefined();
-  expect(repoRequestsWith(bob.token, repo).slice(bobChecks)).toContain(`GET /repositories/${repo.id}`);
+  expect(refused.recorder.calls.at(-1)!.filter(need => need.failure)).toEqual([
+    expect.objectContaining({ gatekeeperId: connectionId }),
+  ]);
 });
