@@ -60,9 +60,9 @@ describe("AdminBinding", () => {
     expect(methods("AdminWorkspaceView")).toEqual([
       "describe", "getChat", "getChatState", "getCommitLog", "getDiagnostics", "listActions",
       "listAutoApprovals", "listBlueprints", "listChangedPaths", "listChatAttachments", "listChats",
-      "listFiles", "listFilesAtCommit", "listGatekeepers", "listObserverRequirements",
-      "listObservers", "listPendingChanges", "listShareLinks", "readChatAttachment", "readFile",
-      "readFileAtCommit", "readPendingFile",
+      "listFiles", "listFilesAtCommit", "listGatekeepers", "listLinkPolicies",
+      "listObserverRequirements", "listObservers", "listPendingChanges", "readChatAttachment",
+      "readFile", "readFileAtCommit", "readPendingFile",
     ]);
     expect(methods("AdminUserView")).toEqual([
       "describe", "getDiagnostics", "listBlueprints", "listConnectedAccounts", "listModels",

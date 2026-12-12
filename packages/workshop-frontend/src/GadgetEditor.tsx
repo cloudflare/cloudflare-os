@@ -562,9 +562,6 @@ export default function GadgetEditor() {
         replace: true,
       })
     },
-    onInvalidShareKey: () => {
-      toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
-    },
   })
   const [userInfo, setUserInfo] = useState<AiChatAuthorInfo | null>(null)
 

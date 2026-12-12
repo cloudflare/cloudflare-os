@@ -84,7 +84,7 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
 
 /**
  * Where `pathname` with `search` goes now. Its fragment (`hash`, without the `#`) goes with it:
- * a shared link's key is there (`#share=<key>`), which the page it lands on lets the viewer in by.
+ * an old shared link's key is there (`#share=<key>`), which the page it lands on still redeems.
  */
 export const legacyTarget = (pathname: string, search: Record<string, unknown>, hash = ''): LegacyTarget | undefined => {
   const page = legacyPage(pathname, search)

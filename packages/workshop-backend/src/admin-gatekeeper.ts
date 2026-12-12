@@ -35,8 +35,9 @@ import {
   type AdminWorkspaceInspectOptions, type AdminWorkspaceView, type AiChatHistoryPage,
   type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
   type CollaboratorGrant,
-  type AdminWriteAction, type AdminWriteArgs, type CommitInfo, type ObserverBindingNeed,
-  type ShareLinkInfo, type TreeNode, type WorkpieceId, FEEDBACK_REPORT_STATUSES,
+  type AdminWriteAction, type AdminWriteArgs, type CommitInfo, type LinkPolicyInfo,
+  type ObserverBindingNeed, type ShareLinkInfo, type TreeNode, type WorkpieceId,
+  FEEDBACK_REPORT_STATUSES,
   type AdminFeedbackReport, type AdminFeedbackReportPage, type AdminFeedbackReportQuery,
   type FeedbackReportEntry, type FeedbackReportEvent, type FeedbackReportStatus, type FeedbackReportWatcher,
   type NamedUser,
@@ -694,8 +695,13 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
         view => view.listObserverRequirements(grant));
   }
 
+  listLinkPolicies(): Promise<LinkPolicyInfo[]> {
+    return this.#read("list link policies", "List the workspace's link policies that are on", {},
+        view => view.listLinkPolicies());
+  }
+
   listShareLinks(): Promise<ShareLinkInfo[]> {
-    return this.#read("list share links", "List the workspace's active share links", {},
+    return this.#read("list share links", "List the workspace's share links that still work", {},
         view => view.listShareLinks());
   }
 

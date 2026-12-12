@@ -1,39 +1,48 @@
-// Collaborator authorization, sharing, and permission-graph logic for a Gadget's Overseer.
+// Collaborator authorization and sharing logic for a workspace's Overseer.
 //
-// This module owns all manipulation of the `collaborators` and `shareKeys` storage collections
-// and the permission graph that links them. It deliberately performs no RPC: anything that
-// requires talking to a User DO (resolving a profile from a username, fetching the owner's
-// profile, notifying a user that a gadget was opened, etc.) stays in the Overseer, which passes
-// resolved values (or, where laziness matters, a callback) into this module.
+// This module owns all manipulation of the `collaborators` and `linkPolicies` storage collections.
+// It deliberately performs no RPC: anything that requires talking to a User DO (resolving a
+// profile from a username, fetching the owner's profile, notifying a user that a workspace was
+// opened, etc.) stays in the Overseer, which passes resolved values into this module.
 //
 // ACCESS: A collaborator holds "build" access to the whole workspace, or "use" access to some of
-// its gadgets, each live or only as a static snapshot ("view"; see CollaboratorAccess). Each
-// permission edge or share link confers its own grant only while its sharer (a link's creator)
-// holds "build". A collaborator holds the union over all their valid edges, in which a live grant
-// of a gadget covers a view of it; "use" access supports no grants.
+// its gadgets, each live or only as a static snapshot ("view"; see CollaboratorAccess). What they
+// hold is the union of their grants (see CollaboratorRecord): invitations, which a sharer gave
+// them, and link grants, which a target's link policy recorded when it admitted them. A live grant
+// of a gadget covers a view of it. Nothing is transitive: a grant counts however its sharer's own
+// access changes later.
 //
-// LAZY REVOCATION MODEL: Access is determined by reachability from the owner in the permission
-// graph, recomputed live at every open() (see `getEffectiveAccess`). Revocation is therefore lazy:
-// removing a collaborator only severs the edges granting *them* access, and revoking a share link
-// only flags the link revoked. Nothing cascades, no records are deleted, and downstream edges are
-// never touched -- users who lose their only path to the owner simply become unreachable and are
-// denied at open() time. Because the graph is never destructively pruned, revocation is reversible:
-// re-adding a removed collaborator with "build" restores their downstream grants (unless
-// `ownerInvitesOnly` is set, when only the owner's direct grants count).
-// (Records and revoked keys accumulate in storage; a future GC could reclaim long-dead entries.)
+// LINK POLICIES: each target -- the workspace, or one gadget -- has at most one link policy, saying
+// what opening its link gives anyone (see LinkPolicyRecord). The link is the target's own URL, so
+// a policy admits whoever opens it: `getAdmissibleAccess` adds what the policies give to what is
+// stored, and the Overseer records a link grant (`recordLinkAdmission`) only once an admission it
+// allowed has succeeded. Policy changes apply to stored link grants at once: turning a policy off
+// deletes them and narrowing it narrows them, while widening it widens nobody until they reopen
+// the link.
+//
+// SHARE LINKS: what sharing made before link policies. Each is a random key (only its hash is
+// stored) giving whoever redeems it a grant of the workspace or of some gadgets, which they keep as
+// link grants naming the link until it is deleted. None can be made anymore; those already shared
+// keep working, and can be copied (another key) or deleted. A link admits nobody while its creator
+// is neither the owner nor a "build" collaborator.
 //
 // NOTE: The sensitive-data (`containsRestrictedData`) policy intentionally does NOT live here; the
-// Overseer enforces it. This module only answers questions about the sharing graph. The one
-// exception is the `ownerInvitesOnly` flag, which the Overseer supplies as a hook: once it is set,
-// only direct grants from the owner count, so it narrows which edges `computeEffectiveAccess`
-// follows and must be checked synchronously with each grant's storage write.
+// Overseer enforces it. The one exception is the `ownerInvitesOnly` flag, which the Overseer
+// supplies as a hook: once it is set, only the owner's invitations count and no policy admits
+// anyone, so it narrows what `computeEffectiveAccess` counts and must be checked synchronously
+// with each grant's storage write.
 
-import { AiChatAuthorInfo, CollaboratorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
-    CollaboratorGrant, AffectedCollaborator, WorkpieceId, createOpenWorkspaceError,
-    OPEN_WORKSPACE_ERROR_CODES } from "@gadgets/workshop-shared/api";
-import { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage";
-import type { CollaboratorRecord, ShareKeyRecord, ShareLinkRecord }
-    from "./storage-schema/overseer-storage";
+import {
+  createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, type AiChatAuthorInfo, type CollaboratorInfo,
+  type CollaboratorGrantInfo, type CollaboratorAccess, type CollaboratorGrant,
+  type AffectedCollaborator, type LinkAccess, type LinkPolicyInfo, type ShareTarget,
+  type WorkpieceId,
+} from "@gadgets/workshop-shared/api";
+import type { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage";
+import {
+  linkPolicyKey, type CollaboratorRecord, type InvitedGrant, type LinkGrant, type LinkPolicyRecord,
+  type ShareKeyRecord, type ShareLinkRecord,
+} from "./storage-schema/overseer-storage";
 
 /**
  * Why a share key granted nothing (see SharingManager.redeemShareKey): no key has its hash, its
@@ -81,55 +90,48 @@ function unionAccess(a: CollaboratorAccess, b: CollaboratorAccess): Collaborator
       id => !accessIncludesLiveGadget(a, id) && !accessIncludesLiveGadget(b, id)));
 }
 
-// What `prior` grants that `now` does not cover (see accessCovers), as access to restore.
-function lostAccess(prior: CollaboratorAccess, now: CollaboratorAccess | undefined)
-    : CollaboratorAccess {
-  if (!now || now.role === "build" || prior.role === "build") return prior;
-  let lost = prior.gadgetIds.filter(id => !accessCovers(now, narrowAccess(prior, id)!));
-  return useAccess(lost, lost.filter(id => !accessIncludesLiveGadget(prior, id)));
+// The grants giving what `prior` gives that `now` does not cover (see accessCovers).
+function lostGrants(prior: CollaboratorAccess, now: CollaboratorAccess | undefined)
+    : CollaboratorGrant[] {
+  if (prior.role === "build") return now?.role === "build" ? [] : ["workspace"];
+  return prior.gadgetIds.flatMap((gadgetId): CollaboratorGrant[] => {
+    let live = accessIncludesLiveGadget(prior, gadgetId);
+    if (now && (live ? accessIncludesLiveGadget(now, gadgetId) : accessIncludesGadget(now, gadgetId))) {
+      return [];
+    }
+    return [live ? {gadgetId} : {gadgetId, mode: "view"}];
+  });
 }
 
-// What `access` grants of gadget `gadgetId` alone, if anything.
-function narrowAccess(access: CollaboratorAccess, gadgetId: WorkpieceId)
-    : CollaboratorAccess | undefined {
-  if (!accessIncludesGadget(access, gadgetId)) return undefined;
-  return useAccess([gadgetId], accessIncludesLiveGadget(access, gadgetId) ? [] : [gadgetId]);
+// What `grant` gives, as access.
+function grantAccess(grant: CollaboratorGrant): CollaboratorAccess {
+  if (grant === "workspace") return BUILD;
+  return useAccess([grant.gadgetId], grant.mode === "view" ? [grant.gadgetId] : []);
 }
 
-// The fields of a permission edge or share link that say what it grants. Only a link names
-// several gadgets.
-type GrantFields = {
-  role?: CollaboratorRole; gadgetId?: WorkpieceId; gadgetIds?: WorkpieceId[]; mode?: "view";
-};
-
-type UserEdge = Extract<PermissionEdge, {type: "user"}>;
-
-// What `record` confers at most: its role (absent on records from before roles, meaning "build"),
-// narrowed to the gadgets it names, as snapshots only for a view grant. A "use" grant naming
-// none confers nothing.
-function ceilingOf(record: GrantFields): CollaboratorAccess {
-  if ((record.role ?? "build") === "build") return BUILD;
-  let gadgetIds = record.gadgetIds ?? (record.gadgetId === undefined ? [] : [record.gadgetId]);
-  return useAccess(gadgetIds, record.mode === "view" ? gadgetIds : []);
+// What `grant` applies to.
+function grantTarget(grant: CollaboratorGrant): ShareTarget {
+  return grant === "workspace" ? "workspace" : {gadgetId: grant.gadgetId};
 }
 
-// The edges conferring `access`: one per gadget, since an edge names at most one.
-function grantFieldsFor(access: CollaboratorAccess): GrantFields[] {
-  if (access.role === "build") return [{role: "build"}];
-  return access.gadgetIds.map(gadgetId => accessIncludesLiveGadget(access, gadgetId)
-      ? {role: "use", gadgetId} : {role: "use", gadgetId, mode: "view"});
+// Whether grants `a` and `b` apply to the same target.
+function sameTarget(a: CollaboratorGrant, b: CollaboratorGrant): boolean {
+  return linkPolicyKey(grantTarget(a)) === linkPolicyKey(grantTarget(b));
 }
 
-// Identifies what an edge or link grants, so what each grant confers is computed once.
-function grantKey(record: GrantFields): string {
-  if ((record.role ?? "build") === "build") return "build";
-  return `${record.mode ?? "use"}:${record.gadgetIds?.join(",") ?? record.gadgetId}`;
+// The grant a policy gives anyone who opens its target's link.
+function policyGrant(policy: Pick<LinkPolicyRecord, "target" | "access">): CollaboratorGrant {
+  let {target, access} = policy;
+  if (target === "workspace") return "workspace";
+  return access === "view" ? {gadgetId: target.gadgetId, mode: "view"} : {gadgetId: target.gadgetId};
 }
 
-// Identifies what an edge or link grants access to: the workspace, or its gadget or gadgets,
-// whether it grants their use or only a view.
-function grantTarget(record: GrantFields): string {
-  return grantKey({...record, mode: undefined});
+// What `grant` gives that `policy`, for the same target, also gives: a gadget's view if either
+// gives only that.
+function narrowToPolicy(grant: CollaboratorGrant, policy: CollaboratorGrant): CollaboratorGrant {
+  if (grant === "workspace" || policy === "workspace") return grant;
+  return grant.mode === "view" || policy.mode === "view"
+      ? {gadgetId: grant.gadgetId, mode: "view"} : {gadgetId: grant.gadgetId};
 }
 
 // Fixed 256-bit key used to domain-separate share key hashes from other hashes in the system.
@@ -158,15 +160,11 @@ async function hashShareKey(rawKey: string): Promise<string> {
  */
 export interface SharingStorage extends TypedStorage {
   collaborators: Collection<CollaboratorRecord>;
+  linkPolicies: Collection<LinkPolicyRecord>;
   shareKeys: Collection<ShareKeyRecord> & {
-    /** A link's copies, keyed by the link they alias. */
+    /** A link's other keys, keyed by the link they are keys for. */
     byAlias: NonUniqueIndex<ShareKeyRecord, string>;
   };
-}
-
-// Narrow a key record to a link, or undefined if it's an alias.
-function asLink(record: ShareKeyRecord | undefined): ShareLinkRecord | undefined {
-  return record !== undefined && record.alias === undefined ? record : undefined;
 }
 
 /**
@@ -176,33 +174,38 @@ function asLink(record: ShareKeyRecord | undefined): ShareLinkRecord | undefined
 export interface SharingCaller {
   /** The caller's profile.id (username/email). */
   profileId: string;
-  /**
-   * True if the caller is the gadget owner. The owner can manage anyone's collaborator edges
-   * and share keys; non-owners are restricted to edges/keys they created themselves.
-   */
+  /** True if the caller is the workspace owner. */
   isOwner: boolean;
 }
 
-// A hypothetical change to the graph, for previews (see computeEffectiveAccess).
-type GraphChange = {
-  /** Edges treated as removed: `target` is the collaborator holding `edge`. */
-  severed?: (target: string, edge: PermissionEdge) => boolean;
-  /** A link treated as revoked. */
-  revokedLinkId?: string;
+/**
+ * Everyone's effective access at one moment, with the profiles to name them by, for diffing
+ * against a later moment (see SharingManager.affectedSince()).
+ */
+export type AccessSnapshot = {
+  access: Map<string, CollaboratorAccess>;
+  profiles: Map<string, AiChatAuthorInfo>;
 };
+
+// A hypothetical change, for previews (see computeEffectiveAccess): `target`'s policy treated as
+// `policy` (null: off), or share link `shareLink` treated as deleted.
+type AccessChange =
+    {target: ShareTarget; policy: Pick<LinkPolicyRecord, "target" | "access"> | null} |
+    {shareLink: string};
 
 export class SharingManager {
   /**
-   * `ownerProfileId` is stable for the lifetime of a gadget, so it's supplied once at
+   * `ownerProfileId` is stable for the lifetime of a workspace, so it's supplied once at
    * construction rather than per call.
    *
    * `ownerInvitesOnly` reports the Overseer's `ownerInvitesOnly` flag (see
-   * `ObservationDescription.ownerInvitesOnly`). `computeEffectiveAccess` reads it to count only
-   * direct owner grants once it is set. Grants call it after their last await, right before the
-   * storage write, so an observation that sets the flag mid-call cannot slip a grant through.
+   * `ObservationDescription.ownerInvitesOnly`). `computeEffectiveAccess` reads it to count only the
+   * owner's invitations once it is set, and `getAdmissibleAccess` to admit nobody by a policy.
+   * Grants call it right before the storage write, so an observation that sets the flag mid-call
+   * cannot slip a grant through.
    *
    * `gadgetExists` reports whether a gadget can be shared: it exists and is no longer provisional
-   * to a chat. A grant naming a gadget that doesn't confers nothing, and none can be made.
+   * to a chat. A grant or policy naming a gadget that doesn't confers nothing, and none can be made.
    */
   constructor(
       private storage: SharingStorage,
@@ -210,695 +213,621 @@ export class SharingManager {
       private ownerInvitesOnly: () => boolean,
       private gadgetExists: (gadgetId: WorkpieceId) => boolean) {}
 
-  // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface
-  // from open(), so they carry the `shareLinksDisabled` open-workspace code; link management throws
-  // the same message uncoded.
-  #requireShareLinksAllowed(opts?: { redeeming: boolean }): void {
-    if (this.ownerInvitesOnly()) {
-      let error = createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled);
-      throw opts?.redeeming ? error : new Error(error.message);
-    }
-  }
-
-  // Every share link, revoked or not. Aliases are skipped.
-  *#listLinks(): Generator<ShareLinkRecord> {
-    for (let record of this.storage.shareKeys.list()) {
-      let link = asLink(record);
-      if (link) yield link;
-    }
-  }
-
-  // What `record` confers now (see ceilingOf): only the gadgets it names that can still be shared,
-  // and nothing if none can.
-  #existingCeiling(record: GrantFields): CollaboratorAccess | undefined {
-    let ceiling = ceilingOf(record);
-    if (ceiling.role === "build") return ceiling;
-    let gadgetIds = ceiling.gadgetIds.filter(id => this.gadgetExists(id));
-    return gadgetIds.length > 0 ? ceilingOf({...record, gadgetIds}) : undefined;
-  }
-
-  // The edge fields recording `grant`, throwing if it names a gadget that can't be shared.
-  #grantFields(grant: CollaboratorGrant): GrantFields {
-    if (grant === "workspace") return {role: "build"};
-    if (!this.gadgetExists(grant.gadgetId)) {
-      throw new Error(`No such gadget: ${grant.gadgetId}`);
-    }
-    let {gadgetId, mode} = grant;
-    return mode ? {role: "use", gadgetId, mode} : {role: "use", gadgetId};
-  }
-
-  // Throw unless `caller` holds "build": only then do the grants they make confer anything (see
-  // computeEffectiveAccess).
-  #requireCanShare(caller: SharingCaller): void {
-    if (!caller.isOwner &&
-        this.computeEffectiveAccess().get(caller.profileId)?.role !== "build") {
-      throw new Error("You do not have permission to share this workspace.");
-    }
-  }
-
-  // The edge fields recording `grant` from `caller`, as addCollaborator() shares it: refused once
-  // `ownerInvitesOnly` is set unless the caller is the owner, for a gadget that can't be shared,
-  // and unless the caller holds "build" (see #requireCanShare).
-  #sharedGrantFields(caller: SharingCaller, grant: CollaboratorGrant): GrantFields {
-    if (this.ownerInvitesOnly() && !caller.isOwner) {
-      throw new Error(
-          "Only the workspace owner can add people to a workspace that contains sensitive data.");
-    }
-    let fields = this.#grantFields(grant);
-    this.#requireCanShare(caller);
-    return fields;
-  }
-
   // ---------------------------------------------------------------------------------------
-  // Authorization (used by Overseer.open())
+  // Authorization
 
   /**
-   * True if `profileId` currently has a collaborator record. This only checks membership; use
-   * `getEffectiveAccess()` to determine the actual access (and whether the record is still
-   * reachable from the owner in the permission graph).
-   */
-  isCollaborator(profileId: string): boolean {
-    return this.storage.collaborators.get(profileId) !== undefined;
-  }
-
-  /**
-   * The effective access of `profileId` -- everything reachable from the owner through valid
-   * permission edges -- or undefined if the user has no access. The owner always has "build".
+   * The effective access `profileId` holds through their stored grants (see
+   * computeEffectiveAccess), or undefined if none. The owner always has "build".
    */
   getEffectiveAccess(profileId: string): CollaboratorAccess | undefined {
     if (profileId === this.ownerProfileId) return BUILD;
-    return this.computeEffectiveAccess().get(profileId);
+    let record = this.storage.collaborators.get(profileId);
+    return record && this.#recordAccess(record);
   }
 
   /**
-   * Redeem a raw share key on behalf of a user opening the gadget. If the key exists, ensures the
-   * user is a collaborator with the `shareKey` edges for its link -- one for the workspace, or one
-   * per gadget it grants -- adding those missing, or creating the collaborator record if they're
-   * new. Does nothing if the key is unknown.
+   * The access `profileId` may be admitted with when they open the workspace's link: their stored
+   * access (see getEffectiveAccess), widened by what every link policy gives anyone (none, once
+   * `ownerInvitesOnly` is set). Only an open may use this: anything acting for them without
+   * their opening a link, such as a resumed agent turn, holds them to their stored access.
+   */
+  getAdmissibleAccess(profileId: string): CollaboratorAccess | undefined {
+    let stored = this.getEffectiveAccess(profileId);
+    let linked = this.#policyAccess();
+    if (!stored || !linked) return stored ?? linked;
+    return unionAccess(stored, linked);
+  }
+
+  /**
+   * What `target`'s link policy gives anyone who opens it, or undefined if it gives nothing: its
+   * policy is off, names a gadget that can't be shared, or `ownerInvitesOnly` is set.
+   */
+  linkGrantFor(target: ShareTarget): CollaboratorGrant | undefined {
+    let key = linkPolicyKey(target);
+    let policy = this.listLinkPolicies().find(record => linkPolicyKey(record.target) === key);
+    return policy && policyGrant(policy);
+  }
+
+  /**
+   * Record that the link policy of `grant`'s target admitted `profile` to what `grant` gives, as a
+   * link grant they keep while the policy stays on. Call only once their admission has succeeded,
+   * after its last await: this re-checks, in the same step as the write, that the policy still
+   * gives `grant`, and throws if it no longer does (it was turned off or narrowed, or
+   * `ownerInvitesOnly` was set, while they were being admitted). Writes nothing if their stored
+   * access already covers `grant`; a link grant they hold is widened to `grant`, as on a reopen
+   * after the policy widened.
+   */
+  recordLinkAdmission(profile: AiChatAuthorInfo, grant: CollaboratorGrant): void {
+    if (profile.id === this.ownerProfileId) return;
+    let offered = this.linkGrantFor(grantTarget(grant));
+    if (!offered || !accessCovers(grantAccess(offered), grantAccess(grant))) {
+      throw new Error(
+          "Your access to this workspace changed while you were being verified. Please try again.");
+    }
+    let stored = this.getEffectiveAccess(profile.id);
+    if (stored && accessCovers(stored, grantAccess(grant))) return;
+    let record = this.storage.collaborators.get(profile.id) ?? {profile, invited: [], link: []};
+    record.profile = profile;
+    record.link = [...record.link.filter(
+        entry => entry.shareLink !== undefined || !sameTarget(entry.grant, grant)),
+      {grant, at: new Date()}];
+    this.storage.collaborators.put(record);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Collaborator management
+
+  /** Currently-active collaborators, with the grants that count toward their access. */
+  listCollaborators(): CollaboratorInfo[] {
+    let result: CollaboratorInfo[] = [];
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let access = this.#recordAccess(record);
+      if (!access) continue;
+      result.push({profile: record.profile, grants: this.#countedGrants(record), access});
+    }
+    return result;
+  }
+
+  /**
+   * A collaborator's display profile, from the collaborator table, or undefined if they have no
+   * record (e.g. the owner).
+   */
+  getCollaboratorProfile(profileId: string): AiChatAuthorInfo | undefined {
+    return this.storage.collaborators.get(profileId)?.profile;
+  }
+
+  /**
+   * Invite `profile` to what `grant` gives, as `caller`, adding them as a collaborator if they
+   * aren't one (see Overseer.addCollaborator()). The caller resolves `profile` (via RPC) and runs
+   * any policy checks it owns, such as the deployment's snapshot-sharing switch.
+   */
+  addCollaborator(opts: {
+    caller: SharingCaller;
+    profile: AiChatAuthorInfo;
+    grant: CollaboratorGrant;
+  }): CollaboratorInfo {
+    if (opts.profile.id === this.ownerProfileId) {
+      throw new Error("Cannot add the workspace owner as a collaborator.");
+    }
+    this.#requireMayInvite(opts.caller);
+    this.#requireGrantable(opts.grant);
+
+    let record = this.storage.collaborators.get(opts.profile.id) ??
+        {profile: opts.profile, invited: [], link: []};
+    record.profile = opts.profile;
+    this.#invite(record, opts.grant, opts.caller.profileId);
+    this.storage.collaborators.put(record);
+    return {
+      profile: record.profile,
+      grants: this.#countedGrants(record),
+      access: this.#recordAccess(record) ?? grantAccess(opts.grant),
+    };
+  }
+
+  /**
+   * Set what collaborator `profileId` holds of gadget `gadgetId` to exactly `mode` (see
+   * Overseer.changeCollaboratorAccess()). Returns the collaborators whose access narrowed.
+   */
+  changeCollaboratorAccess(opts: {
+    caller: SharingCaller;
+    profileId: string;
+    gadgetId: WorkpieceId;
+    mode: "use" | "view";
+  }): AffectedCollaborator[] {
+    this.#requireMayInvite(opts.caller);
+    let grant: CollaboratorGrant = opts.mode === "view"
+        ? {gadgetId: opts.gadgetId, mode: "view"} : {gadgetId: opts.gadgetId};
+    this.#requireGrantable(grant);
+    let record = this.#requireCollaborator(opts.profileId);
+
+    let baseline = this.snapshotAccess();
+    record.invited = [...record.invited.filter(entry => !sameTarget(entry.grant, grant)),
+      {grant, by: opts.caller.profileId, at: new Date()}];
+    record.link = record.link.filter(entry => !sameTarget(entry.grant, grant));
+    this.storage.collaborators.put(record);
+    return this.affectedSince(baseline);
+  }
+
+  /**
+   * Delete every grant collaborator `profileId` holds, or with `gadgetId` only their grants of
+   * that gadget (see Overseer.removeCollaborator()). A record left with no grants is deleted.
+   * Returns the collaborators whose access narrowed.
+   */
+  removeCollaborator(caller: SharingCaller, profileId: string, gadgetId?: WorkpieceId)
+      : AffectedCollaborator[] {
+    this.#requireMayShare(caller);
+    let record = this.#requireCollaborator(profileId);
+
+    let baseline = this.snapshotAccess();
+    let removed = (grant: CollaboratorGrant) =>
+        gadgetId === undefined || (grant !== "workspace" && grant.gadgetId === gadgetId);
+    record.invited = record.invited.filter(entry => !removed(entry.grant));
+    record.link = record.link.filter(entry => !removed(entry.grant));
+    this.#putOrDelete(record);
+    return this.affectedSince(baseline);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Link policies
+
+  /** The link policies that are on, for targets that can still be shared. */
+  listLinkPolicies(): LinkPolicyInfo[] {
+    if (this.ownerInvitesOnly()) return [];
+    return Array.from(this.storage.linkPolicies.list())
+        .filter(({target}) => target === "workspace" || this.gadgetExists(target.gadgetId))
+        .map(({target, access, updated}) => ({target, access, updated}));
+  }
+
+  /** What setLinkPolicy() would narrow, with the same `target` and `access`. */
+  previewSetLinkPolicy(caller: SharingCaller, target: ShareTarget, access: LinkAccess | null)
+      : AffectedCollaborator[] {
+    this.#requireMayShare(caller);
+    let policy = this.#validPolicy(target, access);
+    return this.#diff(this.snapshotAccess(), this.computeEffectiveAccess({target, policy}));
+  }
+
+  /**
+   * Turn `target`'s link policy on, giving `access`, or off, with null (see
+   * Overseer.setLinkPolicy()), applying it to the link grants it recorded in the same step: off
+   * deletes them, and a narrower policy narrows them. Each person in `keepUsers` (everyone, for
+   * `"everyone"`) whose access narrows is given invitations from the caller restoring what they
+   * lost. Returns the collaborators whose access narrowed, kept people excluded.
+   */
+  setLinkPolicy(opts: {
+    caller: SharingCaller;
+    target: ShareTarget;
+    access: LinkAccess | null;
+    keepUsers: string[] | "everyone";
+  }): AffectedCollaborator[] {
+    this.#requireMayShare(opts.caller);
+    let policy = this.#validPolicy(opts.target, opts.access);
+    if (policy && this.ownerInvitesOnly()) {
+      throw new Error(
+          "Link sharing is off for this workspace because it contains sensitive data. " +
+          "The owner must add each person directly.");
+    }
+
+    let baseline = this.snapshotAccess();
+    let key = linkPolicyKey(opts.target);
+    if (policy) {
+      this.storage.linkPolicies.put({...policy, updated: new Date()});
+    } else {
+      this.storage.linkPolicies.delete(key);
+    }
+
+    // Apply the policy to the link grants it recorded: deleted when off, narrowed to it otherwise.
+    let offered = policy && policyGrant(policy);
+    let now = new Date();
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let changed = false;
+      record.link = record.link.flatMap((entry): LinkGrant[] => {
+        if (entry.shareLink !== undefined || linkPolicyKey(grantTarget(entry.grant)) !== key) {
+          return [entry];
+        }
+        if (!offered) {
+          changed = true;
+          return [];
+        }
+        let narrowed = narrowToPolicy(entry.grant, offered);
+        if (accessCovers(grantAccess(narrowed), grantAccess(entry.grant))) return [entry];
+        changed = true;
+        return [{grant: narrowed, at: now}];
+      });
+      if (changed) this.#putOrDelete(record);
+    }
+
+    this.#keepUsers(opts.caller, baseline, opts.keepUsers);
+    return this.affectedSince(baseline);
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Share links
+
+  /**
+   * Redeem a raw share key for `profileId`, who is opening the workspace with it: give them the
+   * grants its link gives, as link grants naming the link, adding them as a collaborator if they
+   * aren't one. `fetchProfile` is invoked (an RPC, in production) only for a new collaborator.
+   * Returns why the key gave nothing (see UnredeemedShareKey), or undefined once its grants are
+   * held. A key whose link was deleted, or whose link's creator is neither the owner nor a "build"
+   * collaborator, gives nothing ("revoked"), as does one whose link gives only gadgets that can no
+   * longer be shared ("unshareable"); a link to several gadgets gives those that still can be.
    *
-   * The raw key is hashed internally; the plaintext is never stored. `fetchProfile` is invoked
-   * (an RPC, in production) only when a brand-new collaborator must be created, so existing
-   * collaborators are redeemed without any RPC.
+   * If the workspace has `ownerInvitesOnly` set, a valid key gives nothing: someone the owner
+   * invited is left as they are (so reopening an old link doesn't fail), and anyone else is refused
+   * with a `shareLinksDisabled` exception.
    *
-   * A key whose link is revoked behaves like an unknown key (it cannot be redeemed), as does one
-   * whose link grants only gadgets that can no longer be shared. A link to several gadgets grants
-   * those of them that still can be. Returns why a key granted nothing (see UnredeemedShareKey),
-   * or undefined once its edges are held. Held edges are not effective access: they confer
-   * nothing while the link's creator lacks "build" access (see computeEffectiveAccess()).
-   *
-   * If the workspace has `ownerInvitesOnly` set, a valid key adds nothing: a collaborator the
-   * owner added directly is left as they are (so reopening an old link doesn't fail), and anyone
-   * else -- including someone who joined through a link before the flag was set -- is refused with
-   * a `shareLinksDisabled` exception.
-   *
-   * TODO: The edge is written before the redeeming open()'s observer verification runs, so a
+   * TODO: The grants are written before the redeeming open()'s observer verification runs, so a
    * recipient whose verification fails lingers in listCollaborators until removed or the link is
-   * revoked.
+   * deleted.
    */
   async redeemShareKey(opts: {
     rawKey: string;
     profileId: string;
     fetchProfile: () => Promise<AiChatAuthorInfo>;
   }): Promise<UnredeemedShareKey | undefined> {
+    if (opts.profileId === this.ownerProfileId) return undefined;
     let hash = await hashShareKey(opts.rawKey);
-    let keyRecord = this.storage.shareKeys.get(hash);
-    if (!keyRecord) return "unknown";
+    let resolved = this.#redeemableLink(hash, opts.profileId);
+    if (typeof resolved === "string") return resolved;
+    if (!resolved) return undefined;
 
-    // Edges point at the link, not the individual key, so a link's keys collapse to one grant.
-    // A copy of a link is an alias; follow it to the link that owns the metadata.
-    let link = keyRecord.alias === undefined
-        ? keyRecord : asLink(this.storage.shareKeys.get(keyRecord.alias));
-    if (!link || link.revoked) return "revoked";
-    let linkId = link.id;
-
-    if (this.ownerInvitesOnly()) {
-      // Only direct owner grants count (see computeEffectiveAccess), so the link can grant nothing.
-      // Let someone who already has access through the owner re-open with it; refuse anyone else.
-      if (!this.getEffectiveAccess(opts.profileId)) {
-        this.#requireShareLinksAllowed({ redeeming: true });
-      }
-      return undefined;
-    }
-
-    let ceiling = this.#existingCeiling(link);
-    if (!ceiling) return "unshareable";
-
-    // One edge per gadget, as direct grants have, so that removing the recipient from one gadget
-    // of a link to several leaves them the others.
-    let created = new Date();
-    let edges: PermissionEdge[] = grantFieldsFor(ceiling).map(fields =>
-        ({type: "shareKey", keyId: linkId, created, ...fields}));
-    let existing = this.storage.collaborators.get(opts.profileId);
-    if (existing) {
-      // User is already a collaborator. Only add the edges they don't already have for this link
-      // (redeeming a second key of the same link is a no-op).
-      let held = existing.addedBy;
-      let missing = edges.filter(edge => !held.some(
-          e => e.type === "shareKey" && e.keyId === linkId && e.gadgetId === edge.gadgetId));
-      if (missing.length > 0) {
-        held.push(...missing);
-        this.storage.collaborators.put(existing);
-      }
-    } else {
-      // New collaborator -- need full profile from their user DO. The RPC may race an observation
-      // setting ownerInvitesOnly, so check again right before the write.
+    let record = this.storage.collaborators.get(opts.profileId);
+    if (!record) {
       let profile = await opts.fetchProfile();
-      this.#requireShareLinksAllowed({ redeeming: true });
-      this.storage.collaborators.put({ profile, addedBy: edges });
+      // Anything may have changed during the RPC: resolve the key again, in the same step as the
+      // write.
+      resolved = this.#redeemableLink(hash, opts.profileId);
+      if (typeof resolved === "string") return resolved;
+      if (!resolved) return undefined;
+      record = this.storage.collaborators.get(opts.profileId) ?? {profile, invited: [], link: []};
     }
+    let {link, grants} = resolved;
+    let at = new Date();
+    let missing = grants.filter(grant => !record.link.some(
+        entry => entry.shareLink === link.id && sameTarget(entry.grant, grant)));
+    if (missing.length === 0) return undefined;
+    record.link = [...record.link, ...missing.map(grant => ({grant, at, shareLink: link.id}))];
+    this.storage.collaborators.put(record);
+    return undefined;
   }
 
-  // ---------------------------------------------------------------------------------------
-  // Collaborator management
+  // The live link the key hashed to `hash` redeems, with the grants it gives now, why it gives
+  // nothing, or undefined when `ownerInvitesOnly` is set and `profileId` already has access.
+  // Throws a `shareLinksDisabled` error when `ownerInvitesOnly` is set and they have none.
+  #redeemableLink(hash: string, profileId: string)
+      : {link: ShareLinkRecord; grants: CollaboratorGrant[]} | UnredeemedShareKey | undefined {
+    let key = this.storage.shareKeys.get(hash);
+    if (!key) return "unknown";
+    let link = this.#liveLink(key.alias ?? key.id);
+    if (!link || !this.#linkAdmits(link)) return "revoked";
+    if (this.ownerInvitesOnly()) {
+      // No link counts then. Let someone the owner invited reopen with it; refuse anyone else.
+      if (!this.getEffectiveAccess(profileId)) this.#requireShareLinksAllowed({redeeming: true});
+      return undefined;
+    }
+    let grants = this.shareLinkGrants(link);
+    return grants.length > 0 ? {link, grants} : "unshareable";
+  }
 
   /**
-   * List currently-active collaborators -- those with a live path from the owner. Under the lazy
-   * revocation model, removed collaborators linger in storage with no reachable access; they are
-   * omitted here (they reappear if re-added).
+   * The share links that still work (see Overseer.listShareLinks()), each with the grants it gives
+   * now: those of its gadgets that can still be shared. A link that gives none is left out.
    */
-  listCollaborators(): CollaboratorInfo[] {
-    let accesses = this.computeEffectiveAccess();
-    let result: CollaboratorInfo[] = [];
-    for (let record of this.storage.collaborators.list()) {
-      let access = accesses.get(record.profile.id);
-      if (!access) continue;  // not currently reachable from the owner
-      result.push({
-        profile: record.profile,
-        addedBy: record.addedBy,
-        access,
-      });
+  listShareLinks(): {link: ShareLinkRecord; grants: CollaboratorGrant[]}[] {
+    let result: {link: ShareLinkRecord; grants: CollaboratorGrant[]}[] = [];
+    for (let record of Array.from(this.storage.shareKeys.list())) {
+      if (record.alias !== undefined || record.revoked) continue;
+      let grants = this.shareLinkGrants(record);
+      if (grants.length > 0) result.push({link: record, grants});
     }
     return result;
   }
 
-  /**
-   * Grant `profile` access with a `user` edge from the caller, adding them as a collaborator if
-   * they aren't one. The caller is responsible for resolving `profile` (via RPC) and for any policy
-   * checks. The caller must hold "build" (see computeEffectiveAccess). Once `ownerInvitesOnly` is
-   * set, only the owner may call this.
-   */
-  addCollaborator(opts: {
-    caller: SharingCaller;
-    profile: AiChatAuthorInfo;
-    grant: CollaboratorGrant;
-    note?: string;
-  }): CollaboratorInfo {
-    // Don't add the owner as a collaborator.
-    if (opts.profile.id === this.ownerProfileId) {
-      throw new Error("Cannot add the workspace owner as a collaborator.");
-    }
-
-    let fields = this.#sharedGrantFields(opts.caller, opts.grant);
-
-    let record = this.storage.collaborators.get(opts.profile.id) ??
-        {profile: opts.profile, addedBy: []};
-    this.#grantEdge(record, opts.caller.profileId, fields, opts.note);
-    this.storage.collaborators.put(record);
-    return {
-      profile: record.profile,
-      addedBy: record.addedBy,
-      access: this.computeEffectiveAccess().get(record.profile.id) ?? ceilingOf(fields),
-    };
-  }
-
-  // Give `record` a user edge from `sharer` conferring `fields`, keeping that sharer's edges to it
-  // minimal. "build" covers every gadget, so anything else from the same sharer would only repeat
-  // it: the one way a sharer holds several edges to one person is several individual gadgets. A
-  // grant one of their edges already covers only updates that edge's note -- granting less never
-  // narrows anyone. A wider grant takes over the first edge it covers (keeping its note unless
-  // given one) and drops the rest.
-  #grantEdge(record: CollaboratorRecord, sharer: string, fields: GrantFields, note?: string): void {
-    let granted = ceilingOf(fields);
-    let own = record.addedBy.filter(
-        (edge): edge is UserEdge => edge.type === "user" && edge.sharer === sharer);
-    let covering = own.find(edge => accessCovers(ceilingOf(edge), granted));
-    if (covering) {
-      if (note !== undefined) covering.note = note;
-      return;
-    }
-    let [kept, ...dropped] = own.filter(edge => accessCovers(granted, ceilingOf(edge)));
-    if (!kept) {
-      record.addedBy.push({type: "user", sharer, created: new Date(), ...fields, note});
-      return;
-    }
-    kept.role = fields.role;
-    if (fields.gadgetId === undefined) delete kept.gadgetId;
-    else kept.gadgetId = fields.gadgetId;
-    if (fields.mode === undefined) delete kept.mode;
-    else kept.mode = fields.mode;
-    if (note !== undefined) kept.note = note;
-    let droppedEdges = new Set<PermissionEdge>(dropped);
-    record.addedBy = record.addedBy.filter(edge => !droppedEdges.has(edge));
-  }
-
-  // The edges a removal by `caller` severs: every edge granting `profileId` access (for the owner)
-  // or the caller's own user edges to them, narrowed to grants of `gadgetId` when given.
-  #severs(caller: SharingCaller, profileId: string, gadgetId?: WorkpieceId)
-      : (target: string, edge: PermissionEdge) => boolean {
-    return (target, edge) => target === profileId &&
-        (caller.isOwner || (edge.type === "user" && edge.sharer === caller.profileId)) &&
-        (gadgetId === undefined || (edge.role === "use" && edge.gadgetId === gadgetId));
-  }
-
-  previewRemoveCollaborator(caller: SharingCaller, profileId: string, gadgetId?: WorkpieceId)
-      : AffectedCollaborator[] {
-    if (!this.storage.collaborators.get(profileId)) return [];
-    return this.#computeAffected(this.computeEffectiveAccess(),
-        this.computeEffectiveAccess({severed: this.#severs(caller, profileId, gadgetId)}));
+  /** The grants share link `link` gives now: nothing of a gadget that can no longer be shared. */
+  shareLinkGrants(link: ShareLinkRecord): CollaboratorGrant[] {
+    if ((link.role ?? "build") === "build") return ["workspace"];
+    let gadgetIds = link.gadgetIds ?? (link.gadgetId === undefined ? [] : [link.gadgetId]);
+    return gadgetIds.filter(gadgetId => this.gadgetExists(gadgetId))
+        .map(gadgetId => link.mode === "view" ? {gadgetId, mode: "view"} : {gadgetId});
   }
 
   /**
-   * Remove a collaborator by severing the edges that grant them access -- with `gadgetId`, only
-   * those granting that gadget. This is a *lazy* removal: nothing cascades and no records are
-   * deleted. The target's record (and crucially, any edges where the target is the *sharer* of
-   * access to others) is left intact, and dependents who lose their only path to the owner simply
-   * become unreachable -- they are denied at open() time, not pruned here. This makes the removal
-   * trivially reversible: re-adding the target with "build" (see addCollaborator) restores their
-   * downstream grants. Re-adding only gadget access leaves those grants inactive.
-   *
-   *   - The owner severs *all* incoming edges to the target (owner-removal means "gone now").
-   *   - A non-owner severs only their own `user` edges to the target; if the target retains other
-   *     edges, they keep the access those grant.
-   *
-   * `keepUsers` is optional re-root sugar: any listed dependent whose access would otherwise narrow
-   * is granted fresh edges from the caller restoring what they lost (see `#reRootKeptUsers`).
-   * `keepView`, with `gadgetId`, then gives the target a view of that gadget from the caller, as
-   * addCollaborator() would, in this same synchronous step.
-   * Returns the collaborators whose access actually narrowed, excluding kept users.
-   */
-  removeCollaborator(caller: SharingCaller, profileId: string, keepUsers: string[],
-                     gadgetId?: WorkpieceId, keepView = false): AffectedCollaborator[] {
-    let target = this.storage.collaborators.get(profileId);
-    if (!target) {
-      throw new Error("User is not a collaborator.");
-    }
-
-    // Permission check: owner can remove anyone; collaborators can only remove users
-    // they themselves added.
-    let severed = this.#severs(caller, profileId, gadgetId);
-    if (!caller.isOwner && !target.addedBy.some(edge => severed(profileId, edge))) {
-      throw new Error("You can only remove users that you added.");
-    }
-
-    // The view is shared as addCollaborator() shares it, so it is refused as that would be, before
-    // anything is severed.
-    let view: GrantFields | undefined;
-    if (keepView) {
-      if (gadgetId === undefined) throw new Error("Only a gadget's grants can keep its view.");
-      view = this.#sharedGrantFields(caller, {gadgetId, mode: "view"});
-    }
-
-    let baseline = this.computeEffectiveAccess();
-
-    // Sever the edges that grant the target access. The record is retained even if it becomes
-    // empty, so the target's own outgoing grants survive and the removal can be undone.
-    target.addedBy = target.addedBy.filter(edge => !severed(profileId, edge));
-    if (view) this.#grantEdge(target, caller.profileId, view);
-    this.storage.collaborators.put(target);
-
-    this.#reRootKeptUsers(caller, baseline, new Set(keepUsers));
-
-    return this.#computeAffected(baseline, this.computeEffectiveAccess());
-  }
-
-  // ---------------------------------------------------------------------------------------
-  // Share link management
-
-  // Enforce that `caller` may manage `link`: the owner can manage any link; a collaborator only
-  // the links they created. `action` is the user-facing verb (e.g. "revoke", "edit", "copy").
-  #requireLinkManager(caller: SharingCaller, link: ShareLinkRecord, action: string): void {
-    if (!caller.isOwner && link.createdBy !== caller.profileId) {
-      throw new Error(`You can only ${action} share links that you created.`);
-    }
-  }
-
-  // Look up a link by id, throwing the caller-facing error if the id is unknown or names an alias..
-  #requireLink(linkId: string): ShareLinkRecord {
-    let link = asLink(this.storage.shareKeys.get(linkId));
-    if (!link) {
-      throw new Error("Share link not found.");
-    }
-    return link;
-  }
-
-  async createShareLink(opts: {
-    caller: SharingCaller;
-    grant: CollaboratorGrant;
-    note?: string;
-    default?: boolean;
-  }): Promise<{ key: string; linkId: string }> {
-    let fields = this.#grantFields(opts.grant);
-    this.#requireCanShare(opts.caller);
-
-    let { key, hash } = await this.#mintKey();
-    this.#requireShareLinksAllowed();
-
-    // Looked up after the await, right before the write, so that concurrent calls cannot both
-    // create the caller's default link: the later one becomes a copy of the earlier.
-    let existing = opts.default
-        ? this.#findDefaultLink(opts.caller.profileId, fields) : undefined;
-    if (existing) {
-      if (grantKey(existing) !== grantKey(fields)) {
-        throw new Error(
-            "You already have a default link to this with different access. Change that link instead.");
-      }
-      this.storage.shareKeys.put({ id: hash, alias: existing.id });
-      return { key, linkId: existing.id };
-    }
-
-    // The link is stored as its first key: the record is keyed by that key's hash.
-    this.storage.shareKeys.put({
-      id: hash,
-      note: opts.note,
-      created: new Date(),
-      createdBy: opts.caller.profileId,
-      ...fields,
-      ...(opts.default ? { default: true } : {}),
-    });
-    return { key, linkId: hash };
-  }
-
-  // `creator`'s live default link to what `fields` grants access to, other than link `exceptId`:
-  // the one giving what `fields` does, if a pair from before each creator had one per target
-  // holds it, else whichever there is.
-  #findDefaultLink(creator: string, fields: GrantFields, exceptId?: string)
-      : ShareLinkRecord | undefined {
-    let target = grantTarget(fields);
-    let grant = grantKey(fields);
-    let found: ShareLinkRecord | undefined;
-    for (let link of this.#listLinks()) {
-      if (link.default && !link.revoked && link.createdBy === creator && link.id !== exceptId &&
-          grantTarget(link) === target) {
-        if (grantKey(link) === grant) return link;
-        found ??= link;
-      }
-    }
-    return found;
-  }
-
-  /**
-   * Replaces `caller`'s default link `linkId` with a default link to the same target giving
-   * `grant`, revoking the old one as revokeShareLink() does (`keepUsers` included). Both happen in
-   * one transaction, so the caller never holds two defaults, or none.
-   */
-  async changeDefaultShareLink(opts: {
-    caller: SharingCaller;
-    linkId: string;
-    grant: CollaboratorGrant;
-    keepUsers: string[];
-  }): Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
-    let fields = this.#grantFields(opts.grant);
-    this.#requireCanShare(opts.caller);
-
-    let { key, hash } = await this.#mintKey();
-    this.#requireShareLinksAllowed();
-
-    let old = this.#requireLink(opts.linkId);
-    this.#requireLinkManager(opts.caller, old, "change");
-    // The new link is the caller's, so only the caller's own default can make way for it.
-    if (!old.default || old.revoked || old.createdBy !== opts.caller.profileId ||
-        grantTarget(old) !== grantTarget(fields)) {
-      throw new Error("Only your own default link to this can be changed.");
-    }
-
-    // A second default, left from before each creator had one per target, takes the new key as
-    // createShareLink() would give it, so the change leaves the caller one default.
-    let other = this.#findDefaultLink(opts.caller.profileId, fields, old.id);
-    if (other && grantKey(other) !== grantKey(fields)) {
-      throw new Error("You have another default link to this. Revoke it first.");
-    }
-
-    return this.storage.transaction(() => {
-      this.storage.shareKeys.put(other ? { id: hash, alias: other.id } : {
-        id: hash,
-        created: new Date(),
-        createdBy: opts.caller.profileId,
-        ...fields,
-        default: true,
-      });
-      let affected = this.#revokeLink(opts.caller, old, opts.keepUsers);
-      return { key, linkId: other?.id ?? hash, affected };
-    });
-  }
-
-  /**
-   * Mints another key for an existing link. `requireViewSharing` throws unless the deployment
-   * allows view grants; it is awaited for a view link once the caller may copy it.
+   * Mint another key for share link `linkId` (see Overseer.newShareLinkKey()).
+   * `requireViewSharing` throws unless the deployment allows view grants; it is awaited for a view
+   * link once the caller may copy it.
    */
   async newShareLinkKey(opts: {
     caller: SharingCaller;
     linkId: string;
     requireViewSharing: () => Promise<void>;
-  }): Promise<{ key: string }> {
+  }): Promise<{key: string}> {
+    this.#requireMayShare(opts.caller);
     let link = this.#requireLink(opts.linkId);
-    let ceiling = this.#existingCeiling(link);
-    if (link.revoked || !ceiling) {
-      throw new Error("Share link not found.");
-    }
-    this.#requireLinkManager(opts.caller, link, "copy");
-
-    // The caller may have lost "build" since creating the link, which left it conferring nothing
-    // (see computeEffectiveAccess): a fresh key must not hand it out.
-    this.#requireCanShare(opts.caller);
     if (link.mode === "view") await opts.requireViewSharing();
 
-    let { key, hash } = await this.#mintKey();
-    this.#requireShareLinksAllowed();
-    this.storage.shareKeys.put({ id: hash, alias: link.id });
-    return { key };
-  }
-
-  // Generate a random 128-bit key, returning it along with the hash it is stored under. The caller
-  // decides whether that hash keys a link or an alias.
-  async #mintKey(): Promise<{ key: string; hash: string }> {
     let rawBytes = new Uint8Array(16);
     crypto.getRandomValues(rawBytes);
     let key = rawBytes.toHex();
-    return { key, hash: await hashShareKey(key) };
+    let hash = await hashShareKey(key);
+    // Check again after the awaits, in the same step as the write.
+    this.#requireLink(opts.linkId);
+    this.#requireShareLinksAllowed();
+    this.storage.shareKeys.put({id: hash, alias: link.id});
+    return {key};
   }
 
-  /**
-   * Active (non-revoked) share links. The Overseer maps each `createdBy` profile.id to a display
-   * profile (which may require RPC) to produce `ShareLinkInfo`s; see `getCreatorProfile`.
-   */
-  listShareLinkRecords(): ShareLinkRecord[] {
-    return [...this.#listLinks()].filter(link => !link.revoked);
-  }
-
-  /**
-   * Resolve the display profile for a share link's creator using only locally-available data
-   * (the collaborator table). Returns undefined if the creator is neither a current collaborator
-   * nor matched here (e.g. the owner), in which case the Overseer resolves it via RPC. The final
-   * fallback (a bare profile from the id) is also the Overseer's responsibility.
-   */
-  getCreatorProfile(createdBy: string): AiChatAuthorInfo | undefined {
-    return this.storage.collaborators.get(createdBy)?.profile;
-  }
-
-  updateShareLink(caller: SharingCaller, linkId: string, note?: string): void {
-    let link = this.#requireLink(linkId);
-    this.#requireLinkManager(caller, link, "edit");
-
-    link.note = note === undefined ? undefined : note.slice(0, 500);
-    this.storage.shareKeys.put(link);
-  }
-
+  /** What revokeShareLink() would narrow, for the same link. */
   previewRevokeShareLink(caller: SharingCaller, linkId: string): AffectedCollaborator[] {
-    let link = asLink(this.storage.shareKeys.get(linkId));
-    if (!link) return [];
-    this.#requireLinkManager(caller, link, "revoke");
-    if (link.revoked) return [];
-
-    return this.#computeAffected(this.computeEffectiveAccess(),
-        this.computeEffectiveAccess({ revokedLinkId: linkId }));
+    this.#requireMayShare(caller);
+    this.#requireLink(linkId);
+    return this.#diff(this.snapshotAccess(), this.computeEffectiveAccess({shareLink: linkId}));
   }
 
   /**
-   * Revoke a share link by soft-revoking it (setting the `revoked` flag) rather than deleting it.
-   * This is the lazy counterpart to removeCollaborator: the link record and every `shareKey` edge
-   * referencing it stay intact (no dangling references), but the link contributes nothing to the
-   * permission graph and its keys can no longer be redeemed. Its copies are deleted outright,
-   * since no edge ever names an alias. Users who relied solely on it become unreachable and
-   * are denied at open() time.
-   *
-   * `keepUsers` is optional re-root sugar, identical to removeCollaborator; `"everyone"` keeps
-   * every collaborator whose access narrows, as of this synchronous step, so no one who joined
-   * since the caller last looked is missed. Returns the collaborators whose access actually
-   * narrowed, excluding kept users.
+   * Delete share link `linkId`, its other keys and the link grants it gave (see
+   * Overseer.revokeShareLink()). Each person in `keepUsers` (everyone, for `"everyone"`) whose
+   * access narrows is given invitations from the caller restoring what they lost. Returns the
+   * collaborators whose access narrowed, kept people excluded.
    */
-  revokeShareLink(caller: SharingCaller, linkId: string, keepUsers: string[] | "everyone")
-      : AffectedCollaborator[] {
-    let link = this.#requireLink(linkId);
-    this.#requireLinkManager(caller, link, "revoke");
-    return this.#revokeLink(caller, link, keepUsers);
+  revokeShareLink(opts: {
+    caller: SharingCaller;
+    linkId: string;
+    keepUsers: string[] | "everyone";
+  }): AffectedCollaborator[] {
+    this.#requireMayShare(opts.caller);
+    let link = this.#requireLink(opts.linkId);
+
+    let baseline = this.snapshotAccess();
+    this.storage.shareKeys.byAlias.delete(link.id);
+    this.storage.shareKeys.deleteRecord(link);
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let kept = record.link.filter(entry => entry.shareLink !== link.id);
+      if (kept.length !== record.link.length) this.#putOrDelete({...record, link: kept});
+    }
+    this.#keepUsers(opts.caller, baseline, opts.keepUsers);
+    return this.affectedSince(baseline);
   }
 
-  // The body of revokeShareLink(), once `caller` is known to manage `link`.
-  #revokeLink(caller: SharingCaller, link: ShareLinkRecord, keepUsers: string[] | "everyone")
-      : AffectedCollaborator[] {
-    let baseline = this.computeEffectiveAccess();
+  // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface from
+  // open(), so they carry the `shareLinksDisabled` open-workspace code; copying throws the same
+  // message uncoded.
+  #requireShareLinksAllowed(opts?: {redeeming: boolean}): void {
+    if (this.ownerInvitesOnly()) {
+      let error = createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled);
+      throw opts?.redeeming ? error : new Error(error.message);
+    }
+  }
 
-    link.revoked = true;
-    this.storage.shareKeys.put(link);
+  // Share link `linkId`, or undefined if there is none: it was deleted, or names a key.
+  #liveLink(linkId: string): ShareLinkRecord | undefined {
+    let record = this.storage.shareKeys.get(linkId);
+    return record && record.alias === undefined && !record.revoked ? record : undefined;
+  }
 
-    // Revoking makes the copies useless, and nothing references them, so delete them.
-    this.storage.shareKeys.byAlias.delete(link.id);
+  // As #liveLink, throwing if there is none.
+  #requireLink(linkId: string): ShareLinkRecord {
+    let link = this.#liveLink(linkId);
+    if (!link) throw new Error("Share link not found.");
+    return link;
+  }
 
-    this.#reRootKeptUsers(caller, baseline,
-        new Set(keepUsers === "everyone" ? baseline.keys() : keepUsers));
+  // Whether share link `link` admits anyone: its creator is the owner or holds "build".
+  #linkAdmits(link: ShareLinkRecord): boolean {
+    return link.createdBy === this.ownerProfileId ||
+        this.getEffectiveAccess(link.createdBy)?.role === "build";
+  }
 
-    return this.#computeAffected(baseline, this.computeEffectiveAccess());
+  // Give each person in `keepUsers` (everyone, for `"everyone"`) whose access narrowed since
+  // `baseline` invitations from `caller` restoring what they lost.
+  #keepUsers(caller: SharingCaller, baseline: AccessSnapshot, keepUsers: string[] | "everyone")
+      : void {
+    let keep = new Set(keepUsers === "everyone" ? baseline.access.keys() : keepUsers);
+    for (let [profileId, prior] of baseline.access) {
+      if (!keep.has(profileId)) continue;
+      let lost = lostGrants(prior, this.getEffectiveAccess(profileId));
+      if (lost.length === 0) continue;
+      let record = this.storage.collaborators.get(profileId) ??
+          {profile: baseline.profiles.get(profileId)!, invited: [], link: []};
+      for (let grant of lost) this.#invite(record, grant, caller.profileId);
+      this.storage.collaborators.put(record);
+    }
+  }
+
+  /**
+   * Apply a just-set `ownerInvitesOnly` flag to storage: delete every link policy and link grant
+   * (share links' included; the links themselves stay, admitting nobody while the flag is set),
+   * and every invitation but the owner's, then delete records left with none. Call in the same
+   * synchronous step as setting the flag, with `baseline` snapshotted before it. Returns the
+   * collaborators whose access narrowed.
+   */
+  applyOwnerInvitesOnly(baseline: AccessSnapshot): AffectedCollaborator[] {
+    for (let policy of Array.from(this.storage.linkPolicies.list())) {
+      this.storage.linkPolicies.deleteRecord(policy);
+    }
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let invited = record.invited.filter(entry => entry.by === this.ownerProfileId);
+      if (invited.length === record.invited.length && record.link.length === 0) continue;
+      this.#putOrDelete({...record, invited, link: []});
+    }
+    return this.affectedSince(baseline);
   }
 
   // ---------------------------------------------------------------------------------------
-  // Permission-graph engine
+  // Access computation
 
   /**
-   * Compute the effective access of every collaborator -- everything reachable from the owner
-   * through valid permission edges. A collaborator absent from the returned map has no access.
+   * Compute the effective access of every collaborator: the union of what their counted grants
+   * give (see #countedGrants). A collaborator absent from the returned map has no access. A grant
+   * naming a gadget that can no longer be shared confers nothing (see `gadgetExists`).
    *
-   * The owner is the implicit root with "build". Each edge confers its grant only while its
-   * sharer holds "build", and a collaborator holds the union of what their valid edges grant:
-   *   - A "user" edge's sharer is the owner or another collaborator.
-   *   - A "shareKey" edge's "sharer" is the link's creator, and what it confers is the link's,
-   *     narrowed to the one gadget the edge names, if any.
-   * A grant naming a gadget that can no longer be shared confers nothing (see `gadgetExists`).
-   * The computation is a least fixed point: access only grows across passes, so it converges,
-   * and a cycle of grants unreachable from the owner supports nothing.
-   *
-   * `change` models a hypothetical change, used by the preview methods.
-   *
-   * Once `ownerInvitesOnly` is set, only direct grants from the owner count: every `shareKey` edge
-   * (even for a link the owner created) and every `user` edge from anyone but the owner is
-   * skipped. People who reached the workspace any other way lose access, and a collaborator whose
-   * owner edges grant less than they reached transitively keeps only what those grant.
+   * `change` models a hypothetical change, for previews: each policy grant of a changed policy's
+   * target counts only as far as the hypothetical policy gives (nothing, when off), as
+   * setLinkPolicy() would leave it, and a deleted share link's grants count for nothing.
    */
-  computeEffectiveAccess(change: GraphChange = {}): Map<string, CollaboratorAccess> {
-    let ownerGrantsOnly = this.ownerInvitesOnly();
-
-    // Listed up front, so that nothing below reads storage while a listing is open.
-    let collaborators = [...this.storage.collaborators.list()];
-    let links = [...this.#listLinks()].filter(
-        link => !link.revoked && link.id !== change.revokedLinkId);
-
-    // A grant's ceiling depends only on the grant, so each is computed once.
-    let ceilings = new Map<string, CollaboratorAccess | undefined>();
-    let ceiling = (record: GrantFields): CollaboratorAccess | undefined => {
-      let key = grantKey(record);
-      if (!ceilings.has(key)) ceilings.set(key, this.#existingCeiling(record));
-      return ceilings.get(key);
-    };
-
-    // Map linkId → what redeeming it grants and who supports it, excluding revoked links (the
-    // persisted `revoked` flag, and the hypothetical `revokedLinkId` used by preview).
-    let linkInfo = new Map<string, { creator: string; ceiling: CollaboratorAccess }>();
-    for (let link of links) {
-      let linkCeiling = ceiling(link);
-      if (linkCeiling) linkInfo.set(link.id, { creator: link.createdBy, ceiling: linkCeiling });
-    }
-
-    // Access known so far.
-    let eff = new Map<string, CollaboratorAccess>();
-
-    // Fixed-point iteration. Access only grows, so this converges.
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (let record of collaborators) {
-        let id = record.profile.id;
-        let known = eff.get(id);
-        let best = known;
-        for (let edge of record.addedBy) {
-          if (change.severed?.(id, edge)) continue;
-          let source: string;
-          let conferred: CollaboratorAccess | undefined;
-          if (edge.type === "shareKey") {
-            if (ownerGrantsOnly) continue;
-            let info = linkInfo.get(edge.keyId);
-            if (!info) continue;  // link revoked or no longer exists
-            source = info.creator;
-            // A link to several gadgets gives one edge per gadget, each conferring its own.
-            conferred = edge.gadgetId === undefined ? info.ceiling
-                : narrowAccess(info.ceiling, edge.gadgetId);
-          } else {
-            if (ownerGrantsOnly && edge.sharer !== this.ownerProfileId) continue;
-            source = edge.sharer;
-            conferred = ceiling(edge);
-          }
-          let upstream = source === this.ownerProfileId ? BUILD : eff.get(source);
-          let granted = upstream?.role === "build" ? conferred : undefined;
-          if (granted) best = best ? unionAccess(best, granted) : granted;
-        }
-        if (best && !(known && accessCovers(known, best))) {
-          eff.set(id, best);
-          changed = true;
-        }
-      }
-    }
-
-    return eff;
-  }
-
-  /**
-   * The collaborators whose access narrowed when `ownerInvitesOnly` was set, given `baseline`,
-   * the effective access computed just before the flag was set.
-   */
-  computeAffectedByOwnerInvitesOnly(
-      baseline: Map<string, CollaboratorAccess>): AffectedCollaborator[] {
-    return this.#computeAffected(baseline, this.computeEffectiveAccess());
-  }
-
-  // Diff two effective-access maps, returning the collaborators whose access narrowed. A user is
-  // affected if they had access in `baseline` and `modified` grants them less: nothing at all
-  // (newAccess null), or not everything they had. Profiles/edges are read from current storage.
-  #computeAffected(
-      baseline: Map<string, CollaboratorAccess>,
-      modified: Map<string, CollaboratorAccess>): AffectedCollaborator[] {
-    let result: AffectedCollaborator[] = [];
-    for (let [id, oldAccess] of baseline) {
-      let newAccess = modified.get(id) ?? null;
-      if (newAccess && accessCovers(newAccess, oldAccess)) {
-        continue;  // unchanged or (shouldn't happen) widened
-      }
-      let record = this.storage.collaborators.get(id);
-      if (!record) continue;
-      result.push({
-        profile: record.profile,
-        addedBy: record.addedBy,
-        oldAccess,
-        newAccess,
-      });
+  computeEffectiveAccess(change?: AccessChange): Map<string, CollaboratorAccess> {
+    let result = new Map<string, CollaboratorAccess>();
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let access = this.#recordAccess(record, change);
+      if (access) result.set(record.profile.id, access);
     }
     return result;
   }
 
-  // Optional re-root sugar for removeCollaborator/revokeShareLink. Must be called *after* the
-  // edge/key has already been severed in storage. `baseline` is the effective-access map from
-  // before the severance. Each kept user whose access narrowed is given fresh `user` edges from the
-  // caller restoring what they lost, so they retain it independently of the severed path; a caller
-  // without "build" keeps no one, since their edges would confer nothing.
-  #reRootKeptUsers(
-      caller: SharingCaller, baseline: Map<string, CollaboratorAccess>,
-      keepSet: Set<string>): void {
-    if (keepSet.size === 0) return;
+  /** Everyone's effective access now, to diff a change against (see affectedSince()). */
+  snapshotAccess(): AccessSnapshot {
+    let access = new Map<string, CollaboratorAccess>();
+    let profiles = new Map<string, AiChatAuthorInfo>();
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let held = this.#recordAccess(record);
+      if (!held) continue;
+      access.set(record.profile.id, held);
+      profiles.set(record.profile.id, record.profile);
+    }
+    return {access, profiles};
+  }
 
-    let afterSever = this.computeEffectiveAccess();
-    if (!caller.isOwner && afterSever.get(caller.profileId)?.role !== "build") return;
+  /** The collaborators whose access narrowed since `baseline` was snapshotted. */
+  affectedSince(baseline: AccessSnapshot): AffectedCollaborator[] {
+    return this.#diff(baseline, this.computeEffectiveAccess());
+  }
 
-    for (let id of keepSet) {
-      let prior = baseline.get(id);
-      if (!prior) continue;  // had no access to begin with -- nothing to keep
+  // The collaborators who had access in `baseline` and get less in `modified`: nothing at all
+  // (newAccess null), or not everything they had.
+  #diff(baseline: AccessSnapshot, modified: Map<string, CollaboratorAccess>)
+      : AffectedCollaborator[] {
+    let result: AffectedCollaborator[] = [];
+    for (let [id, oldAccess] of baseline.access) {
+      let newAccess = modified.get(id) ?? null;
+      if (newAccess && accessCovers(newAccess, oldAccess)) continue;
+      result.push({profile: baseline.profiles.get(id)!, oldAccess, newAccess});
+    }
+    return result;
+  }
 
-      let now = afterSever.get(id);
-      if (now && accessCovers(now, prior)) continue;  // nothing lost -- no edge needed
+  // What `record`'s counted grants give, or undefined if nothing.
+  #recordAccess(record: CollaboratorRecord, change?: AccessChange): CollaboratorAccess | undefined {
+    let result: CollaboratorAccess | undefined;
+    for (let {grant} of this.#countedGrants(record, change)) {
+      let access = this.#existingAccess(grant);
+      if (access) result = result ? unionAccess(result, access) : access;
+    }
+    return result;
+  }
 
-      let record = this.storage.collaborators.get(id);
-      if (!record) continue;
-
-      for (let fields of grantFieldsFor(lostAccess(prior, now))) {
-        this.#grantEdge(record, caller.profileId, fields);
+  // The grants of `record` that count: every invitation, and every link grant, except that once
+  // `ownerInvitesOnly` is set only the owner's invitations count. A policy grant counts only while
+  // its target's policy is on (it is deleted when the policy is turned off), and a share link's
+  // while the link lives; under a hypothetical `change`, only as far as it leaves them.
+  #countedGrants(record: CollaboratorRecord, change?: AccessChange): CollaboratorGrantInfo[] {
+    let ownerOnly = this.ownerInvitesOnly();
+    let result: CollaboratorGrantInfo[] = [];
+    for (let entry of record.invited) {
+      if (ownerOnly && entry.by !== this.ownerProfileId) continue;
+      result.push({grant: entry.grant, created: entry.at, via: "invite", invitedBy: entry.by});
+    }
+    if (ownerOnly) return result;
+    let policyChange = change && "target" in change ? change : undefined;
+    let changedKey = policyChange && linkPolicyKey(policyChange.target);
+    for (let entry of record.link) {
+      if (entry.shareLink !== undefined) {
+        if (change && "shareLink" in change && change.shareLink === entry.shareLink) continue;
+        result.push({grant: entry.grant, created: entry.at, via: "shareLink", linkId: entry.shareLink});
+        continue;
       }
+      let grant = entry.grant;
+      if (linkPolicyKey(grantTarget(grant)) === changedKey) {
+        if (!policyChange!.policy) continue;
+        grant = narrowToPolicy(grant, policyGrant(policyChange!.policy));
+      }
+      result.push({grant, created: entry.at, via: "link"});
+    }
+    return result;
+  }
+
+  // What `grant` confers now: nothing for a gadget that can't be shared.
+  #existingAccess(grant: CollaboratorGrant): CollaboratorAccess | undefined {
+    if (grant !== "workspace" && !this.gadgetExists(grant.gadgetId)) return undefined;
+    return grantAccess(grant);
+  }
+
+  // What every link policy gives anyone, together, or undefined if nothing.
+  #policyAccess(): CollaboratorAccess | undefined {
+    let result: CollaboratorAccess | undefined;
+    for (let policy of this.listLinkPolicies()) {
+      let access = grantAccess(policyGrant(policy));
+      result = result ? unionAccess(result, access) : access;
+    }
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Helpers
+
+  // Give `record` an invitation from `by` to what `grant` gives, unless the invitations it holds
+  // already cover it: sharing never narrows anyone. A wider grant replaces their invitation to the
+  // same target.
+  #invite(record: CollaboratorRecord, grant: CollaboratorGrant, by: string): void {
+    let invited = record.invited
+        .map(entry => grantAccess(entry.grant))
+        .reduce<CollaboratorAccess | undefined>((a, b) => a ? unionAccess(a, b) : b, undefined);
+    if (invited && accessCovers(invited, grantAccess(grant))) return;
+    record.invited = [...record.invited.filter(entry => !sameTarget(entry.grant, grant)),
+      {grant, by, at: new Date()} satisfies InvitedGrant];
+  }
+
+  // Store `record`, or delete it if it holds no grants.
+  #putOrDelete(record: CollaboratorRecord): void {
+    if (record.invited.length === 0 && record.link.length === 0) {
+      this.storage.collaborators.deleteRecord(record);
+    } else {
       this.storage.collaborators.put(record);
     }
+  }
+
+  #requireCollaborator(profileId: string): CollaboratorRecord {
+    let record = this.storage.collaborators.get(profileId);
+    if (!record) throw new Error("User is not a collaborator.");
+    return record;
+  }
+
+  // Throw unless `caller` may manage sharing: the owner, or a collaborator holding "build".
+  #requireMayShare(caller: SharingCaller): void {
+    if (!caller.isOwner && this.getEffectiveAccess(caller.profileId)?.role !== "build") {
+      throw new Error("You do not have permission to share this workspace.");
+    }
+  }
+
+  // As #requireMayShare, and refused once `ownerInvitesOnly` is set unless the caller is the owner,
+  // since only the owner's invitations count then.
+  #requireMayInvite(caller: SharingCaller): void {
+    if (this.ownerInvitesOnly() && !caller.isOwner) {
+      throw new Error(
+          "Only the workspace owner can add people to a workspace that contains sensitive data.");
+    }
+    this.#requireMayShare(caller);
+  }
+
+  // Throw if `grant` names a gadget that can't be shared.
+  #requireGrantable(grant: CollaboratorGrant): void {
+    if (grant !== "workspace" && !this.gadgetExists(grant.gadgetId)) {
+      throw new Error(`No such gadget: ${grant.gadgetId}`);
+    }
+  }
+
+  // The policy record `access` describes for `target`, null for off, throwing if they don't match
+  // ("join" is the workspace's; "use" and "view" a gadget's) or the gadget can't be shared.
+  #validPolicy(target: ShareTarget, access: LinkAccess | null)
+      : Pick<LinkPolicyRecord, "target" | "access"> | null {
+    if (access === null) return null;
+    if ((target === "workspace") !== (access === "join")) {
+      throw new Error(target === "workspace"
+          ? "A workspace's link can only let people join it."
+          : "A gadget's link can only let people use or view it.");
+    }
+    if (target !== "workspace" && !this.gadgetExists(target.gadgetId)) {
+      throw new Error(`No such gadget: ${target.gadgetId}`);
+    }
+    return {target, access};
   }
 }

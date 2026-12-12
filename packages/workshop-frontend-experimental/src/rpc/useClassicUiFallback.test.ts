@@ -39,15 +39,12 @@ describe('switchToClassicUi', () => {
     return { url: replace.mock.calls[0]?.[0], reloaded: reload.mock.calls.length > 0 }
   }
 
-  it('carries a share link’s key to the classic page, which redeems it from there', () => {
-    expect(switchFrom('/workspace/ws1', '?open=0', '#share=k3y')).toEqual({ url: '/workspace/ws1?w=0#share=k3y', reloaded: false })
-  })
-
-  it('leaves any other fragment behind', () => {
+  it('leaves the fragment behind, an old share link’s key included', () => {
+    expect(switchFrom('/workspace/ws1', '?open=0', '#share=k3y')).toEqual({ url: '/workspace/ws1?w=0', reloaded: false })
     expect(switchFrom('/workspace/ws1', '?open=0', '#section')).toEqual({ url: '/workspace/ws1?w=0', reloaded: false })
   })
 
-  it('loads the page again where the classic address is this one, which replacing only moves to its fragment', () => {
-    expect(switchFrom('/workspace/ws1', '', '#share=k3y')).toEqual({ url: '/workspace/ws1#share=k3y', reloaded: true })
+  it('loads the page again where the classic address is this one', () => {
+    expect(switchFrom('/workspace/ws1', '', '')).toEqual({ url: '/workspace/ws1', reloaded: true })
   })
 })

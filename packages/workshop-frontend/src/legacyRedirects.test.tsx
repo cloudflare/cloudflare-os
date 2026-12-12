@@ -6,15 +6,15 @@ import { createRoot, type Root } from "react-dom/client";
 import {
   createMemoryHistory,
   createRootRoute,
-  createRoute,
   createRouter,
   Outlet,
   RouterProvider,
   type AnyRouter,
 } from "@tanstack/react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_FOCUS_ANCHOR_LENGTH } from "@gadgets/workshop-shared/api";
 import { Route as GadgetRouteImport } from "./routes/gadget.$id";
+import { Route as WorkspaceRouteImport } from "./routes/workspace.$id";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,16 +23,18 @@ window.scrollTo = () => {};
 
 const URL_ID = "0123456789abcdef";
 
-// Exercises the real route module (routes/gadget.$id.tsx) against a stub /workspace/$id target,
-// the same way routeTree.gen.ts wires it into the app's router. Its component is stubbed to
-// avoid rendering the heavyweight editor; only which page an address lands on is under test.
+// Only which page an address lands on is under test, not the heavyweight editor.
+vi.mock("./GadgetEditor", () => ({ default: () => null }));
+
+// Exercises the real route modules (routes/gadget.$id.tsx and routes/workspace.$id.tsx), wired
+// the same way routeTree.gen.ts wires them into the app's router.
 function makeRouter(initialEntry: string) {
   const rootRoute = createRootRoute({ component: () => <Outlet /> });
-  const workspaceRoute = createRoute({
-    getParentRoute: () => rootRoute,
+  const workspaceRoute = WorkspaceRouteImport.update({
+    id: "/workspace/$id",
     path: "/workspace/$id",
-    component: () => null,
-  });
+    getParentRoute: () => rootRoute,
+  } as never);
   const gadgetRoute = GadgetRouteImport.update({
     id: "/gadget/$id",
     path: "/gadget/$id",
@@ -65,11 +67,11 @@ describe("/gadget/ addresses", () => {
   }
 
   it("redirects a legacy /gadget/$id to /workspace/$id preserving search and hash", async () => {
-    const router = await renderAt("/gadget/my-workspace?chat=5&other=thing#share=abc123");
+    const router = await renderAt("/gadget/my-workspace?chat=5&w=2#fullscreen");
 
     expect(router.state.location.pathname).toBe("/workspace/my-workspace");
-    expect(router.state.location.search).toEqual({ chat: 5, other: "thing" });
-    expect(router.state.location.hash).toBe("share=abc123");
+    expect(router.state.location.search).toEqual({ chat: 5, w: 2 });
+    expect(router.state.location.hash).toBe("fullscreen");
     // The redirect replaces the legacy entry, so Back doesn't bounce off it.
     expect(router.history.length).toBe(1);
   });
@@ -99,5 +101,12 @@ describe("/gadget/ addresses", () => {
     expect(spotOf(await renderAt(`/gadget/ws1-${URL_ID}?at=42`))).toBeUndefined();
     expect(spotOf(await renderAt(`/gadget/ws1-${URL_ID}?at=${"a".repeat(MAX_FOCUS_ANCHOR_LENGTH + 1)}`)))
       .toBeUndefined();
+  });
+
+  it("keeps an old share link's key on /workspace/$id so it can still be redeemed", async () => {
+    const router = await renderAt("/workspace/my-workspace?w=0#share=abc123");
+
+    expect(router.state.location.pathname).toBe("/workspace/my-workspace");
+    expect(router.state.location.hash).toBe("share=abc123");
   });
 });

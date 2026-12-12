@@ -340,6 +340,7 @@ export const ADMIN_METHOD_ANSWERS = {
   listGatekeepers: "mixed",
   listObservers: "metadata",
   listObserverRequirements: "metadata",
+  listLinkPolicies: "metadata",
   listShareLinks: "metadata",
   listAutoApprovals: "metadata",
   listBlueprints: "mixed",

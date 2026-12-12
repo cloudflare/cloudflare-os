@@ -7,17 +7,20 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcPromise, type RpcStub } from 'capnweb'
 import type {
+  AffectedCollaborator,
   AiChatAuthorInfo,
   AuthenticatedApi,
   CollaboratorAccess,
   CollaboratorGrant,
+  CollaboratorGrantInfo,
   CollaboratorInfo,
+  LinkAccess,
+  LinkPolicyInfo,
   WorkspaceMetadata,
   ObserverBindingNeed,
   Overseer,
-  PermissionEdge,
   ServerConfig,
-  ShareLinkInfo,
+  ShareTarget as LinkTarget,
   UserDirectoryRecord,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
@@ -97,7 +100,16 @@ vi.mock('@cloudflare/kumo', async () => {
     },
   )
   return {
-    Checkbox: ({ label }: { label: ReactNode }) => <label>{label}</label>,
+    Checkbox: ({ label, checked, onCheckedChange }: {
+      label: ReactNode
+      checked: boolean
+      onCheckedChange: (checked: boolean) => void
+    }) => (
+      <label>
+        <input type="checkbox" checked={checked} onChange={event => onCheckedChange(event.target.checked)} />
+        {label}
+      </label>
+    ),
     Dialog,
     DropdownMenu,
     Tooltip: ({ children, content }: { children: ReactNode; content: ReactNode }) => (
@@ -159,29 +171,17 @@ const CRM_REQUIREMENT: ObserverBindingNeed = {
   resourceTitle: 'Pipeline dashboard',
 }
 
-const SHARE_LINK: ShareLinkInfo = {
-  linkId: 'link-1',
-  note: 'Team link',
-  created: new Date('2026-08-01T00:00:00Z'),
-  createdBy: CURRENT_USER,
-  role: 'build',
-}
-
 type OverseerOverrides = {
   requirements?: ObserverBindingNeed[]
   listObserverRequirements?: Overseer['listObserverRequirements']
   collaborators?: CollaboratorInfo[]
   listCollaborators?: () => Promise<CollaboratorInfo[]>
-  shareLinks?: ShareLinkInfo[]
-  updateShareLink?: (linkId: string, note?: string) => Promise<void>
+  linkPolicies?: LinkPolicyInfo[]
   addCollaborator?: Overseer['addCollaborator']
-  createShareLink?: Overseer['createShareLink']
-  newShareLinkKey?: Overseer['newShareLinkKey']
-  previewRemoveCollaborator?: Overseer['previewRemoveCollaborator']
+  changeCollaboratorAccess?: Overseer['changeCollaboratorAccess']
   removeCollaborator?: Overseer['removeCollaborator']
-  previewRevokeShareLink?: Overseer['previewRevokeShareLink']
-  revokeShareLink?: Overseer['revokeShareLink']
-  changeDefaultShareLink?: Overseer['changeDefaultShareLink']
+  previewSetLinkPolicy?: Overseer['previewSetLinkPolicy']
+  setLinkPolicy?: Overseer['setLinkPolicy']
   listModels?: Overseer['listModels']
   newChat?: Overseer['newChat']
   getGatekeeperById?: Overseer['getGatekeeperById']
@@ -191,21 +191,16 @@ type OverseerOverrides = {
 function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
   return {
     listCollaborators: overrides.listCollaborators ?? (async () => overrides.collaborators ?? []),
-    // A fresh array each call, as from the real RPC, so a test may grow the list it passed.
-    listShareLinks: async () => [...overrides.shareLinks ?? []],
+    // A fresh array each call, as from the real RPC, so a test may change the list it passed.
+    listLinkPolicies: async () => [...overrides.linkPolicies ?? []],
     listObserverRequirements:
       overrides.listObserverRequirements ?? (async () => overrides.requirements ?? []),
     addCollaborator: overrides.addCollaborator ??
       (async (userId: string, grant: CollaboratorGrant) => profileFor(userId, grant, 'Ada')),
-    createShareLink: overrides.createShareLink ?? (async () => ({ key: 'secret', linkId: 'link-1' })),
-    newShareLinkKey: overrides.newShareLinkKey ?? (async () => ({ key: 'fresh' })),
-    updateShareLink: overrides.updateShareLink ?? (async () => {}),
-    previewRemoveCollaborator: overrides.previewRemoveCollaborator ?? (async () => []),
+    changeCollaboratorAccess: overrides.changeCollaboratorAccess ?? (async () => []),
     removeCollaborator: overrides.removeCollaborator ?? (async () => []),
-    previewRevokeShareLink: overrides.previewRevokeShareLink ?? (async () => []),
-    revokeShareLink: overrides.revokeShareLink ?? (async () => []),
-    changeDefaultShareLink: overrides.changeDefaultShareLink ??
-      (async () => ({ key: 'secret', linkId: 'link-1', affected: [] })),
+    previewSetLinkPolicy: overrides.previewSetLinkPolicy ?? (async () => []),
+    setLinkPolicy: overrides.setLinkPolicy ?? (async () => []),
     listModels: overrides.listModels ?? (async () => []),
     newChat: overrides.newChat ?? (async () => 1),
     // The snapshot page's preview, which these tests leave taking its snapshot.
@@ -314,21 +309,9 @@ async function invite(rendered: HTMLElement, username: string) {
   await click(button(rendered, 'Invite'))
 }
 
-// Share links live on the dialog's Advanced page; the sharing view stays in the DOM, hidden.
-async function openAdvanced(rendered: HTMLElement) {
-  if (rendered.querySelector('h2')?.textContent === 'Advanced') return
-  await click(button(rendered, 'Advanced settings'))
-}
-
-async function createLink(rendered: HTMLElement) {
-  await openAdvanced(rendered)
-  await click(button(rendered, 'Create a custom share link'))
-  await click(button(rendered, 'Create link'))
-}
-
-// What "Anyone with your link" is set to, as its menu's trigger names it.
-function linkAccess(rendered: HTMLElement): string | undefined {
-  const prefix = 'Anyone with your link: '
+// What general access is set to, as its menu's trigger names it.
+function generalAccess(rendered: HTMLElement): string | undefined {
+  const prefix = 'Anyone with link: '
   return rendered.querySelector(`button[aria-label^="${prefix}"]`)?.getAttribute('aria-label')?.slice(prefix.length)
 }
 
@@ -340,27 +323,28 @@ function accessChoices(rendered: HTMLElement, menu: string): (string | null)[] {
   return [...items ?? []].map(item => item.textContent)
 }
 
-// Picks `label` in the access menu whose trigger's aria-label starts with `menu`, such as a person's
-// row ("Gus: ") or the composer's ("Invite access: "). The mock renders a menu's items beside its
-// trigger.
-async function chooseAccess(rendered: HTMLElement, menu: string, label: string) {
+// The item `label` of the access menu whose trigger's aria-label starts with `menu`, such as a
+// person's row ("Gus: ") or the composer's ("Invite access: "). The mock renders a menu's items
+// beside its trigger.
+function accessChoice(rendered: HTMLElement, menu: string, label: string): HTMLButtonElement {
   const items = rendered.querySelector(`button[aria-label^="${menu}"]`)?.parentElement
-    ?.querySelectorAll('[role="menuitemradio"]') ?? []
+    ?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []
   const item = [...items].find(candidate => candidate.textContent === label)
   if (!item) throw new Error(`No “${label}” choice in the “${menu}” menu`)
-  await click(item)
+  return item
 }
 
-function chooseLinkAccess(rendered: HTMLElement, label: string) {
-  return chooseAccess(rendered, 'Anyone with your link: ', label)
+async function chooseAccess(rendered: HTMLElement, menu: string, label: string) {
+  await click(accessChoice(rendered, menu, label))
 }
 
-// The dialog's own Copy link, in its footer, after any other "Copy link" in the body.
+function chooseGeneralAccess(rendered: HTMLElement, label: string) {
+  return chooseAccess(rendered, 'Anyone with link: ', label)
+}
+
+// The dialog's own Copy link, in its footer.
 function footerCopyLink(rendered: HTMLElement): HTMLButtonElement {
-  const found = [...rendered.querySelectorAll('button')].filter(candidate =>
-    candidate.textContent?.trim() === 'Copy link').at(-1)
-  if (!found) throw new Error('No footer Copy link')
-  return found
+  return button(rendered, 'Copy link')
 }
 
 // Each person row's name in order, with a divider marked as "---".
@@ -395,29 +379,38 @@ function accessFor(grant: CollaboratorGrant): CollaboratorAccess {
 }
 
 function profileFor(userId: string, grant: CollaboratorGrant, name: string): CollaboratorInfo {
-  return { profile: { type: 'user', id: userId, name }, access: accessFor(grant), addedBy: [] }
+  return { profile: { type: 'user', id: userId, name }, access: accessFor(grant), grants: [] }
 }
 
 function collaborator(
   userId: string,
   name: string,
   access: CollaboratorAccess,
-  addedBy: PermissionEdge[] = [],
+  grants: CollaboratorGrantInfo[] = [],
 ): CollaboratorInfo {
-  return { profile: { type: 'user', id: userId, name }, access, addedBy }
+  return { profile: { type: 'user', id: userId, name }, access, grants }
 }
 
 const CREATED = new Date('2026-08-01T00:00:00Z')
+const invitedBy = (sharer: string, grant: CollaboratorGrant): CollaboratorGrantInfo =>
+  ({ grant, created: CREATED, via: 'invite', invitedBy: sharer })
+const viaLink = (grant: CollaboratorGrant): CollaboratorGrantInfo =>
+  ({ grant, created: CREATED, via: 'link' })
+const policy = (target: LinkTarget, access: LinkAccess): LinkPolicyInfo =>
+  ({ target, access, updated: CREATED })
+const affected = (info: CollaboratorInfo, newAccess: CollaboratorAccess | null): AffectedCollaborator =>
+  ({ profile: info.profile, oldAccess: info.access, newAccess })
+
 const BUILD_MEMBER = collaborator('bea@example.com', 'Bea', { role: 'build' }, [
-  { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'build' },
+  invitedBy(CURRENT_USER.id, 'workspace'),
 ])
-// Holds the dialog's gadget (0) directly and another gadget (1) through a link.
+// Holds the dialog's gadget (0) by invitation and another gadget (1) through its link.
 const GADGET_RECIPIENT = collaborator('gus@example.com', 'Gus', { role: 'use', gadgetIds: [0, 1] }, [
-  { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'use', gadgetId: 0 },
-  { type: 'shareKey', keyId: 'link-budget', created: CREATED, role: 'use', gadgetId: 1 },
+  invitedBy(CURRENT_USER.id, { gadgetId: 0 }),
+  viaLink({ gadgetId: 1 }),
 ])
 const OTHER_GADGET_RECIPIENT = collaborator('hal@example.com', 'Hal', { role: 'use', gadgetIds: [1] }, [
-  { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'use', gadgetId: 1 },
+  invitedBy(CURRENT_USER.id, { gadgetId: 1 }),
 ])
 
 // jsdom has no ResizeObserver; the stub records each observer so a test can fire its callback
@@ -524,7 +517,7 @@ describe('ShareModal', () => {
     const existingCollaborator: CollaboratorInfo = {
       profile: { type: 'user', id: 'maximo@cloudflare.com', name: 'maximo' },
       access: { role: 'build' },
-      addedBy: [],
+      grants: [],
     }
     const searchUsers = vi.fn<(
       query: string,
@@ -558,7 +551,7 @@ describe('ShareModal', () => {
     expect(peopleInput(rendered).value).toBe('')
     await click(button(rendered, 'Invite'))
 
-    expect(addCollaborator).toHaveBeenCalledWith('ada@cloudflare.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('ada@cloudflare.com', 'workspace')
     expect(stagedNames(rendered)).toEqual([])
   })
 
@@ -576,7 +569,7 @@ describe('ShareModal', () => {
       .toContain('Ada Lovelace')
     await click(button(rendered, 'Invite'))
 
-    expect(addCollaborator).toHaveBeenCalledWith('ada@cloudflare.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('ada@cloudflare.com', 'workspace')
   })
 
   it('excludes the workspace owner when the caller is a collaborator', async () => {
@@ -599,7 +592,7 @@ describe('ShareModal', () => {
     const existingCollaborator: CollaboratorInfo = {
       profile: { type: 'user', id: 'maximo@cloudflare.com', name: 'Maximo' },
       access: { role: 'build' },
-      addedBy: [],
+      grants: [],
     }
     const searchUsers = vi.fn<NonNullable<AuthenticatedApiOverrides['searchUsers']>>(async () => [])
     const rendered = await render(
@@ -644,7 +637,7 @@ describe('ShareModal', () => {
 
     // Enter on the now-empty field sends everyone staged.
     await pressKey(input, 'Enter')
-    expect(addCollaborator).toHaveBeenCalledWith('dormant@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('dormant@example.com', 'workspace')
   })
 
   it('stages a typed id as a chip and clears the field', async () => {
@@ -688,7 +681,7 @@ describe('ShareModal', () => {
     expect(button(rendered, 'Invite').disabled).toBe(false)
     await click(button(rendered, 'Invite'))
 
-    expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace')
     expect(toastAdd).toHaveBeenCalledWith({ title: 'Added Grace Hopper as a collaborator.', variant: 'success' })
   })
 
@@ -794,7 +787,7 @@ describe('ShareModal', () => {
     await click(exactOption!)
     expect(stagedNames(rendered)).toEqual(['alex'])
     await click(button(rendered, 'Invite'))
-    expect(addCollaborator).toHaveBeenCalledWith('alex', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('alex', 'workspace')
   })
 
   it('falls back to a direct invite when the directory lookup fails', async () => {
@@ -811,7 +804,7 @@ describe('ShareModal', () => {
     const input = peopleInput(rendered)
     await pressKey(input, 'Enter')
     await pressKey(input, 'Enter')
-    expect(addCollaborator).toHaveBeenCalledWith('dormant@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('dormant@example.com', 'workspace')
     consoleError.mockRestore()
   })
 
@@ -854,7 +847,7 @@ describe('ShareModal', () => {
     await pressKey(input, 'Enter')
     expect(stagedNames(rendered)).toEqual(['alex'])
     await pressKey(input, 'Enter')
-    expect(addCollaborator).toHaveBeenCalledWith('alex', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('alex', 'workspace')
 
     // Arrow keys reopen the list instead of moving a hidden highlight.
     await typeDirectorySearch(rendered, 'alex')
@@ -953,8 +946,8 @@ describe('ShareModal', () => {
     await click(button(rendered, 'Invite 2 people'))
 
     expect(addCollaborator).toHaveBeenCalledTimes(2)
-    expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace', undefined)
-    expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace')
+    expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace')
     expect(listCollaborators).toHaveBeenCalledTimes(loadsBefore + 1)
     expect(stagedNames(rendered)).toEqual([])
     expect(toastAdd).toHaveBeenCalledWith({
@@ -978,8 +971,8 @@ describe('ShareModal', () => {
 
     await click(button(rendered, 'Invite 2 people'))
 
-    expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace', undefined)
-    expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace')
+    expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace')
   })
 
   it('keeps a chip staged during a pending batch and blocks removal until it settles', async () => {
@@ -1022,7 +1015,7 @@ describe('ShareModal', () => {
     expect(button(rendered, 'Invite').disabled).toBe(false)
 
     await pressKey(input, 'Enter')
-    expect(addCollaborator).toHaveBeenLastCalledWith('grace@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenLastCalledWith('grace@example.com', 'workspace')
     expect(stagedNames(rendered)).toEqual([])
   })
 
@@ -1100,7 +1093,7 @@ describe('ShareModal', () => {
     await click(button(rendered, 'Invite'))
 
     expect(addCollaborator).toHaveBeenCalledTimes(1)
-    expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace', undefined)
+    expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace')
   })
 
   it('removes a chip with its button or Backspace on an empty field', async () => {
@@ -1240,31 +1233,6 @@ describe('ShareModal', () => {
     expect(input.getAttribute('aria-activedescendant')).toBe(targetId)
     expect(listbox.scrollTop).toBe(150)
     expect(modalScroller.scrollTop).toBe(31)
-  })
-
-  it('keeps share links available while directory search loads or fails', async () => {
-    const offline = deferred<UserDirectoryRecord[]>()
-    const searchUsers = (query: string) => query === 'offline' ? offline.promise : Promise.resolve([])
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const rendered = await render(
-      fakeOverseer(),
-      fakeAuthenticatedApi({ searchUsers }),
-    )
-    await typeDirectorySearch(rendered, 'offline')
-    expect(rendered.textContent).toContain('Searching…')
-    await openAdvanced(rendered)
-    expect(button(rendered, 'Create a custom share link').disabled).toBe(false)
-
-    await act(async () => {
-      offline.reject(new Error('offline'))
-      await Promise.resolve()
-    })
-    expect(rendered.textContent).toContain('User search is temporarily unavailable.')
-    expect(button(rendered, 'Create a custom share link').disabled).toBe(false)
-
-    await typeDirectorySearch(rendered, 'nobody')
-    expect(rendered.textContent).toContain('No users found.')
-    consoleError.mockRestore()
   })
 
   it('lists the resources recipients must verify for the dialog’s grant behind the footer pill', async () => {
@@ -1464,9 +1432,8 @@ describe('ShareModal', () => {
       collaborators: [{
         profile: { type: 'user', id: 'ada@cloudflare.com', name: 'Ada' },
         access: { role: 'build' },
-        addedBy: [],
+        grants: [],
       }],
-      shareLinks: [SHARE_LINK],
     }), fakeAuthenticatedApi(), restrictedMetadata)
 
     // The inline warning replaces the old full-panel "can't be shared" wall: the server allows
@@ -1482,13 +1449,11 @@ describe('ShareModal', () => {
     expect(rendered.textContent).toContain('verify their own access')
     expect(rendered.textContent).not.toContain('the same data')
 
-    // Every management affordance stays reachable: the people list with removal, the share
-    // links with copying and revocation, and the invite composer.
+    // Every management affordance stays reachable: the people list with removal, general access,
+    // and the invite composer.
     expect(rendered.textContent).toContain('People with access')
     expect(button(rendered, 'Remove Ada').disabled).toBe(false)
-    await openAdvanced(rendered)
-    expect(button(rendered, 'Copy Team link').disabled).toBe(false)
-    expect(button(rendered, 'Revoke Team link').disabled).toBe(false)
+    expect(button(rendered, 'Anyone with link: Requires invite').disabled).toBe(false)
     const usernameInput =
       rendered.querySelector<HTMLInputElement>('input[aria-label="Search people"]')!
     expect(usernameInput.disabled).toBe(false)
@@ -1499,13 +1464,12 @@ describe('ShareModal', () => {
     expect(button(rendered, 'Invite').disabled).toBe(false)
   })
 
-  it('drops share-link controls but keeps revocation once the workspace is owner-invites-only', async () => {
+  it('drops general access but keeps direct invites once the workspace is owner-invites-only', async () => {
     const ownerInvitesOnlyMetadata = {
       ...METADATA, containsRestrictedData: true, ownerInvitesOnly: true,
     } as WorkspaceMetadata
     const rendered = await render(fakeOverseer({
       requirements: [CRM_REQUIREMENT],
-      shareLinks: [SHARE_LINK],
     }), fakeAuthenticatedApi(), ownerInvitesOnlyMetadata)
 
     expect(rendered.textContent).toContain('doesn’t allow share links')
@@ -1516,12 +1480,10 @@ describe('ShareModal', () => {
     expect(rendered.textContent).toContain('verify their own access')
     expect(rendered.textContent).toContain('already saved is visible to everyone who can')
 
-    // No way to mint or copy a link; the existing link stays listed so the owner can revoke it.
-    expect(rendered.textContent).not.toContain('Create a custom share link')
-    expect(rendered.querySelector('button[aria-label="Copy Team link"]')).toBeNull()
-    await openAdvanced(rendered)
-    expect(button(rendered, 'Revoke Team link').disabled).toBe(false)
-    expect(rendered.textContent).not.toContain('Create a custom share link')
+    // No link admits anyone, so the card that says so takes general access's place.
+    expect(generalAccess(rendered)).toBeUndefined()
+    expect(rendered.querySelector('[role="note"][aria-label="Share links are off"]')?.textContent)
+      .toContain('Add each person directly')
 
     // The owner still invites people directly, and sees what they will be asked to verify.
     expect(rendered.querySelector('input[aria-label="Search people"]')).not.toBeNull()
@@ -1540,11 +1502,11 @@ describe('ShareModal', () => {
       requirements: [CRM_REQUIREMENT],
     }), fakeAuthenticatedApi(), ownerInvitesOnlyMetadata)
 
-    expect(rendered.textContent).toContain('only the owner can add people')
+    expect(rendered.textContent).toContain('Only the owner can add people')
     expect(rendered.textContent).not.toContain('invite other users')
     expect(rendered.textContent).not.toContain('Invite people')
     expect(rendered.querySelector('input[aria-label="Search people"]')).toBeNull()
-    expect(rendered.textContent).not.toContain('Create a custom share link')
+    expect(generalAccess(rendered)).toBeUndefined()
     expect(rendered.textContent).not.toContain('Protected resources')
     expect(rendered.textContent).toContain('People with access')
   })
@@ -1570,25 +1532,15 @@ describe('ShareModal', () => {
     expect(body().classList).not.toContain('overflow-hidden')
   })
 
-  it('stops offering the default link once share links are disabled, but still lets it be revoked', async () => {
-    const myLink: ShareLinkInfo = {
-      linkId: 'link-mine', created: CREATED, createdBy: CURRENT_USER, role: 'build', default: true,
-    }
-    const previewRevokeShareLink = vi.fn<Overseer['previewRevokeShareLink']>(async () => [])
-    const rendered = await render(fakeOverseer({ shareLinks: [myLink], previewRevokeShareLink }))
-    expect(linkAccess(rendered)).toBe('Can join')
+  it('replaces general access with the links-off card when a live update makes the workspace owner-invites-only', async () => {
+    const rendered = await render(fakeOverseer({ linkPolicies: [policy('workspace', 'join')] }))
+    expect(generalAccess(rendered)).toBe('Can join')
 
-    // Another session reads data that disallows share links: the link now grants nothing.
+    // Another session reads data that disallows share links: the server turns every policy off.
     await updateMetadata({ ...METADATA, containsRestrictedData: true, ownerInvitesOnly: true } as WorkspaceMetadata)
-    expect(linkAccess(rendered)).toBeUndefined()
-    expect(rendered.textContent).not.toContain('Anyone with your link')
-    expect(rendered.textContent).not.toContain('Can join')
+    expect(generalAccess(rendered)).toBeUndefined()
+    expect(rendered.textContent).not.toContain('Anyone with link')
     expect(rendered.querySelector('[role="note"][aria-label="Share links are off"]')).not.toBeNull()
-
-    await openAdvanced(rendered)
-    expect(rendered.querySelector('button[aria-label="Copy Your link"]')).toBeNull()
-    await click(button(rendered, 'Revoke Your link'))
-    expect(previewRevokeShareLink).toHaveBeenCalledWith(myLink.linkId)
   })
 
   it('surfaces the server’s refusal when sharing is no longer allowed', async () => {
@@ -1614,74 +1566,16 @@ describe('ShareModal', () => {
     expect(toastAdd).not.toHaveBeenCalled()
   })
 
-  it('does not rename a share link when its name did not change', async () => {
-    const updateShareLink = vi.fn<(linkId: string, note?: string) => Promise<void>>(async () => {})
-    const rendered = await render(fakeOverseer({ shareLinks: [SHARE_LINK], updateShareLink }))
-
-    await openAdvanced(rendered)
-    await click(button(rendered, 'Rename Team link'))
-    expect(rendered.querySelector<HTMLInputElement>('input[aria-label="Share link name"]')?.value)
-      .toBe('Team link')
-    await click(button(rendered, 'Save'))
-
-    expect(updateShareLink).not.toHaveBeenCalled()
-    expect(rendered.querySelector('input[aria-label="Share link name"]')).toBeNull()
-  })
-
   describe('share targets', () => {
-    const ITINERARY_LINK: ShareLinkInfo = {
-      linkId: 'link-itinerary', note: 'Itinerary link', created: CREATED, createdBy: CURRENT_USER,
-      role: 'use', gadgetId: 0,
-    }
-    const BUDGET_LINK: ShareLinkInfo = {
-      linkId: 'link-budget', note: 'Budget link', created: CREATED, createdBy: CURRENT_USER,
-      role: 'use', gadgetId: 1,
-    }
-    // What a link to every gadget became once frozen to the gadgets its workspace then held.
-    const FROZEN_LINK: ShareLinkInfo = {
-      linkId: 'link-frozen', note: 'Old link', created: CREATED, createdBy: CURRENT_USER, role: 'use',
-      gadgets: [{ id: 0, title: 'Packing list' }, { id: 1, title: 'Budget tracker' }],
-    }
-    const ALL_LINKS = [SHARE_LINK, ITINERARY_LINK, BUDGET_LINK, FROZEN_LINK]
     const EVERYONE = [BUILD_MEMBER, GADGET_RECIPIENT, OTHER_GADGET_RECIPIENT]
 
-    // The created link joins the list, and its first copy hands out the key minted with it.
-    const creatingLink = (grant: ShareLinkInfo['gadgetId']) => {
-      const shareLinks: ShareLinkInfo[] = []
-      const createShareLink = vi.fn<Overseer['createShareLink']>(async () => {
-        shareLinks.push({ ...SHARE_LINK, linkId: 'link-new', note: undefined, ...(grant === undefined ? {} : { role: 'use', gadgetId: grant }) })
-        return { key: 'secret', linkId: 'link-new' }
-      })
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
-      return { shareLinks, createShareLink, newShareLinkKey }
-    }
-
-    it('creates a workspace link from the workspace dialog', async () => {
-      const overrides = creatingLink(undefined)
-      const rendered = await render(fakeOverseer(overrides))
-
-      await createLink(rendered)
-      expect(overrides.createShareLink).toHaveBeenCalledWith('workspace', undefined)
-      // An unnamed link goes by who made it.
-      expect(sectionFor(rendered, 'links-heading').textContent).toContain('Dan’s link')
-      await click(button(rendered, 'Copy Dan’s link'))
-      expect(copyToClipboard).toHaveBeenLastCalledWith(`${WORKSPACE_URL}#share=secret`)
-      expect(overrides.newShareLinkKey).not.toHaveBeenCalled()
-    })
-
-    it('grants only the gadget from its dialog and links straight to it', async () => {
+    it('grants only the gadget from its dialog', async () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(
         async (userId, grant) => profileFor(userId, grant, 'Ada'))
-      const overrides = creatingLink(0)
-      const rendered = await renderGadget(fakeOverseer({ addCollaborator, ...overrides }))
+      const rendered = await renderGadget(fakeOverseer({ addCollaborator }))
 
       await invite(rendered, 'ada')
-      expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', { gadgetId: 0 }, undefined)
-
-      await createLink(rendered)
-      expect(overrides.createShareLink).toHaveBeenCalledWith({ gadgetId: 0 }, undefined)
-      await click(button(rendered, 'Copy Dan’s link'))
-      expect(copyToClipboard).toHaveBeenLastCalledWith(`${GADGET_URL}#share=secret`)
+      expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', { gadgetId: 0 })
     })
 
     it('lists workspace members, not gadget recipients, in the workspace dialog', async () => {
@@ -1699,45 +1593,48 @@ describe('ShareModal', () => {
     })
 
     it('lists the gadget’s own recipients in its dialog', async () => {
-      const rendered = await renderGadget(fakeOverseer({ collaborators: EVERYONE, shareLinks: ALL_LINKS }))
+      const rendered = await renderGadget(fakeOverseer({ collaborators: EVERYONE }))
 
       const people = sectionFor(rendered, 'people-heading')
       // Workspace members, the viewer and the owner among them, are summed up in one row.
-      expect(people.textContent).toContain('Members of this workspace (You)')
+      expect(people.textContent).toContain('Members of this workspace (you and 1 other)')
       expect(people.textContent).toContain('Can edit')
       expect(people.textContent).not.toContain('Created this workspace')
       const gus = personRow(people, 'Gus')
       expect(gus?.textContent).toContain('Can use')
-      // Only the edge granting this gadget counts; the link to gadget 1 is another dialog's business.
+      // Only the grant of this gadget counts; the link to gadget 1 is another dialog's business.
       expect(gus?.textContent).toContain('Invited by you')
+      expect(gus?.textContent).not.toContain('Joined with link')
       expect(gus?.querySelector('button[aria-label="Remove Gus"]')).not.toBeNull()
       expect(personRow(people, 'Bea')).toBeNull()
       expect(personRow(people, 'Hal')).toBeNull()
     })
 
     it('removes only this gadget from a recipient in the gadget dialog', async () => {
-      const affected = {
-        profile: GADGET_RECIPIENT.profile,
-        addedBy: GADGET_RECIPIENT.addedBy,
-        oldAccess: GADGET_RECIPIENT.access,
-        newAccess: { role: 'use' as const, gadgetIds: [1] },
-      }
-      const previewRemoveCollaborator = vi.fn<Overseer['previewRemoveCollaborator']>(async () => [affected])
-      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [affected])
-      const rendered = await renderGadget(fakeOverseer({
-        collaborators: [GADGET_RECIPIENT], previewRemoveCollaborator, removeCollaborator,
-      }))
+      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(
+        async () => [affected(GADGET_RECIPIENT, { role: 'use', gadgetIds: [1] })])
+      const rendered = await renderGadget(fakeOverseer({ collaborators: [GADGET_RECIPIENT], removeCollaborator }))
 
       await click(button(rendered, 'Remove Gus'))
-      await act(async () => { await Promise.resolve() })
-      expect(previewRemoveCollaborator).toHaveBeenCalledWith('gus@example.com', 0)
+      expect(removeCollaborator).not.toHaveBeenCalled()
       await click(button(rendered, 'Remove'))
 
-      expect(removeCollaborator).toHaveBeenCalledWith('gus@example.com', [], 0)
+      expect(removeCollaborator).toHaveBeenCalledExactlyOnceWith('gus@example.com', 0)
       expect(toastAdd).toHaveBeenCalledWith({
         title: 'Removed their access to this gadget.',
         variant: 'success',
       })
+    })
+
+    it('removes a member from the whole workspace in the workspace dialog', async () => {
+      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [affected(BUILD_MEMBER, null)])
+      const rendered = await render(fakeOverseer({ collaborators: [BUILD_MEMBER], removeCollaborator }))
+
+      await click(button(rendered, 'Remove Bea'))
+      await click(button(rendered, 'Remove'))
+
+      expect(removeCollaborator).toHaveBeenCalledExactlyOnceWith('bea@example.com', undefined)
+      expect(toastAdd).toHaveBeenCalledWith({ title: 'Collaborator removed.', variant: 'success' })
     })
 
     it('lets a gadget recipient be found for the workspace but not a member', async () => {
@@ -1757,264 +1654,179 @@ describe('ShareModal', () => {
       expect(searchUsers).toHaveBeenCalledWith('x', [CURRENT_USER.id, 'bea@example.com', 'gus@example.com'])
     })
 
-    it('shows only the gadget’s own links in its dialog and copies them to the gadget', async () => {
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
-      const rendered = await renderGadget(fakeOverseer({ shareLinks: ALL_LINKS, newShareLinkKey }))
+    it('copies the workspace’s page URL, even with nobody else given access', async () => {
+      const rendered = await render(fakeOverseer())
 
-      await openAdvanced(rendered)
-      const links = sectionFor(rendered, 'links-heading')
-      expect(links.textContent).toContain('Itinerary link')
-      expect(links.textContent).not.toContain('Team link')
-      expect(links.textContent).not.toContain('Budget link')
-      expect(links.textContent).not.toContain('Old link')
-
-      await click(button(rendered, 'Copy Itinerary link'))
-      expect(newShareLinkKey).toHaveBeenCalledWith('link-itinerary')
-      expect(copyToClipboard).toHaveBeenCalledWith(`${GADGET_URL}#share=fresh`)
+      expect(footerCopyLink(rendered).disabled).toBe(false)
+      await click(footerCopyLink(rendered))
+      expect(copyToClipboard).toHaveBeenLastCalledWith(WORKSPACE_URL)
     })
 
-    it('lists and copies workspace links and links to several gadgets in the workspace dialog', async () => {
-      const rendered = await render(fakeOverseer({ shareLinks: ALL_LINKS }))
+    it('copies the gadget’s page URL from its dialog', async () => {
+      const rendered = await renderGadget(fakeOverseer({ linkPolicies: [policy({ gadgetId: 0 }, 'use')] }))
 
-      await openAdvanced(rendered)
-      const links = sectionFor(rendered, 'links-heading')
-      expect(links.textContent).toContain('Team link')
-      expect(links.textContent).toContain('Old link')
-      expect(links.textContent).toContain('2 gadgets · Cannot edit')
-      expect([...links.querySelectorAll('[role="tooltip"] li')].map(item => item.textContent))
-        .toEqual(['Packing list', 'Budget tracker'])
-      expect(links.textContent).not.toContain('Itinerary link')
-      expect(links.textContent).not.toContain('Budget link')
-      expect(links.querySelector('button[aria-label="Copy Team link"]')).not.toBeNull()
-      expect(links.querySelector('button[aria-label="Copy Old link"]')).not.toBeNull()
-      expect(links.querySelector('button[aria-label="Revoke Old link"]')).not.toBeNull()
+      await click(footerCopyLink(rendered))
+      expect(copyToClipboard).toHaveBeenLastCalledWith(GADGET_URL)
     })
   })
 
-  describe('anyone with my link', () => {
-    const MY_DEFAULT: ShareLinkInfo = {
-      linkId: 'link-mine', created: CREATED, createdBy: CURRENT_USER, role: 'build', default: true,
-    }
-    const BEA_DEFAULT: ShareLinkInfo = {
-      linkId: 'link-bea', created: CREATED, createdBy: BUILD_MEMBER.profile, role: 'build', default: true,
-    }
-
-    it('starts at no access, then turns on a default link for the gadget and copies it', async () => {
-      const shareLinks: ShareLinkInfo[] = []
-      const createShareLink = vi.fn<Overseer['createShareLink']>(async () => {
-        shareLinks.push({ ...MY_DEFAULT, role: 'use', gadgetId: 0 })
-        return { key: 'secret', linkId: MY_DEFAULT.linkId }
+  describe('general access', () => {
+    it('starts requiring an invite, and lets anyone signed in with the link join once turned on', async () => {
+      const linkPolicies: LinkPolicyInfo[] = []
+      const previewSetLinkPolicy = vi.fn<Overseer['previewSetLinkPolicy']>(async () => [])
+      const setLinkPolicy = vi.fn<Overseer['setLinkPolicy']>(async () => {
+        linkPolicies.push(policy('workspace', 'join'))
+        return []
       })
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
-      const rendered = await renderGadget(fakeOverseer({ shareLinks, createShareLink, newShareLinkKey }))
+      const rendered = await render(fakeOverseer({ linkPolicies, previewSetLinkPolicy, setLinkPolicy }))
 
-      expect(linkAccess(rendered)).toBe('Requires invite')
-      expect(accessChoices(rendered, 'Anyone with your link: ')).toEqual(['Can use', 'Can view', 'Requires invite'])
-      // Nobody else can open the gadget and there is no link to hand out, so there's nothing to copy.
-      expect(footerCopyLink(rendered).disabled).toBe(true)
+      expect(generalAccess(rendered)).toBe('Requires invite')
+      expect(accessChoices(rendered, 'Anyone with link: ')).toEqual(['Requires invite', 'Can join'])
+      expect(rendered.textContent).toContain('Signed in to Cloudflare OS')
 
-      await chooseLinkAccess(rendered, 'Can use')
-      expect(createShareLink).toHaveBeenCalledWith({ gadgetId: 0 }, undefined, { default: true })
-      expect(linkAccess(rendered)).toBe('Can use')
-      // The default link is presented only here, not among the named links.
-      expect(rendered.querySelector('#links-heading')).toBeNull()
-
-      // The key minted on creation is the one copied, so the first copy costs no round trip.
-      await click(footerCopyLink(rendered))
-      expect(copyToClipboard).toHaveBeenLastCalledWith(`${GADGET_URL}#share=secret`)
-      expect(newShareLinkKey).not.toHaveBeenCalled()
+      await chooseGeneralAccess(rendered, 'Can join')
+      expect(previewSetLinkPolicy).toHaveBeenCalledWith('workspace', 'join')
+      // Nobody narrows, so nobody is asked about.
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', 'join', [])
+      expect(generalAccess(rendered)).toBe('Can join')
     })
 
-    it('shows the default another tab made when creating one is refused, then changes it', async () => {
-      const shareLinks: ShareLinkInfo[] = []
-      const refusal = 'You already have a default link to this with different access. Change that link instead.'
-      const createShareLink = vi.fn<Overseer['createShareLink']>(async () => {
-        shareLinks.push({ ...MY_DEFAULT, role: 'use', gadgetId: 0 })
-        throw new Error(refusal)
-      })
-      const changeDefaultShareLink = vi.fn<Overseer['changeDefaultShareLink']>(
-        async () => ({ key: 'secret', linkId: 'link-view', affected: [] }))
-      const rendered = await renderGadget(fakeOverseer({ shareLinks, createShareLink, changeDefaultShareLink }))
+    it('offers a gadget live use or a view of its snapshot, and sets that gadget’s policy', async () => {
+      const setLinkPolicy = vi.fn<Overseer['setLinkPolicy']>(async () => [])
+      const rendered = await renderGadget(fakeOverseer({ setLinkPolicy }))
 
-      await chooseLinkAccess(rendered, 'Can view')
-      expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ title: refusal, variant: 'error' }))
-      expect(linkAccess(rendered)).toBe('Can use')
-
-      // Retrying now changes the link it shows rather than creating another.
-      await chooseLinkAccess(rendered, 'Can view')
-      expect(createShareLink).toHaveBeenCalledTimes(1)
-      expect(changeDefaultShareLink).toHaveBeenCalledWith(MY_DEFAULT.linkId, { gadgetId: 0, mode: 'view' }, [])
+      expect(accessChoices(rendered, 'Anyone with link: ')).toEqual(['Requires invite', 'Can use', 'Can view'])
+      await chooseGeneralAccess(rendered, 'Can view')
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, 'view', [])
     })
 
-    it('copies the plain workspace URL while the link is off and others are in the workspace', async () => {
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
-      const rendered = await render(fakeOverseer({ collaborators: [BUILD_MEMBER], newShareLinkKey }))
-
-      await click(footerCopyLink(rendered))
-      expect(copyToClipboard).toHaveBeenLastCalledWith(WORKSPACE_URL)
-      expect(newShareLinkKey).not.toHaveBeenCalled()
-    })
-
-    it('copies my link while it is on, even with others in the workspace', async () => {
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
+    it('shows the workspace’s own policy, not a gadget’s', async () => {
       const rendered = await render(fakeOverseer({
-        collaborators: [BUILD_MEMBER], shareLinks: [MY_DEFAULT], newShareLinkKey,
+        linkPolicies: [policy('workspace', 'join'), policy({ gadgetId: 0 }, 'view')],
       }))
 
-      await click(footerCopyLink(rendered))
-      expect(newShareLinkKey).toHaveBeenCalledWith(MY_DEFAULT.linkId)
-      expect(copyToClipboard).toHaveBeenLastCalledWith(`${WORKSPACE_URL}#share=fresh`)
+      expect(generalAccess(rendered)).toBe('Can join')
     })
 
-    it('asks whom to keep before turning the workspace link off', async () => {
-      const joined = collaborator('jo@example.com', 'Jo', { role: 'build' }, [
-        { type: 'shareKey', keyId: MY_DEFAULT.linkId, created: CREATED, role: 'build' },
-      ])
-      const previewRevokeShareLink = vi.fn<Overseer['previewRevokeShareLink']>(async () => [{
-        profile: joined.profile, addedBy: joined.addedBy, oldAccess: { role: 'build' }, newAccess: null,
-      }])
-      const revokeShareLink = vi.fn<Overseer['revokeShareLink']>(async () => [])
+    it('asks whom to keep before turning off a link that admitted people', async () => {
+      const joined = collaborator('jo@example.com', 'Jo', { role: 'build' }, [viaLink('workspace')])
+      const previewSetLinkPolicy = vi.fn<Overseer['previewSetLinkPolicy']>(async () => [affected(joined, null)])
+      const setLinkPolicy = vi.fn<Overseer['setLinkPolicy']>(async () => [])
       const rendered = await render(fakeOverseer({
-        collaborators: [joined], shareLinks: [MY_DEFAULT], previewRevokeShareLink, revokeShareLink,
+        collaborators: [joined], linkPolicies: [policy('workspace', 'join')], previewSetLinkPolicy, setLinkPolicy,
       }))
 
-      expect(linkAccess(rendered)).toBe('Can join')
       const people = sectionFor(rendered, 'people-heading')
-      expect(personRow(people, 'Jo')?.textContent).toContain('Joined with your link')
+      expect(personRow(people, 'Jo')?.textContent).toContain('Joined with link')
 
-      await chooseLinkAccess(rendered, 'Requires invite')
-      expect(previewRevokeShareLink).toHaveBeenCalledWith(MY_DEFAULT.linkId)
-      expect(revokeShareLink).not.toHaveBeenCalled()
-      expect(people.textContent).toContain('1 person loses access through your link. Keep anyone?')
+      await chooseGeneralAccess(rendered, 'Requires invite')
+      expect(previewSetLinkPolicy).toHaveBeenCalledWith('workspace', null)
+      expect(setLinkPolicy).not.toHaveBeenCalled()
+      expect(people.textContent).toContain('1 person who joined with the link loses access. Keep anyone?')
 
+      await click(people.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
       await click(button(people, 'Turn off'))
-      expect(revokeShareLink).toHaveBeenCalledWith(MY_DEFAULT.linkId, [])
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', null, ['jo@example.com'])
     })
 
-    it('says when someone joined with my custom link rather than my default one', async () => {
-      const joined = collaborator('jo@example.com', 'Jo', { role: 'build' }, [
-        { type: 'shareKey', keyId: SHARE_LINK.linkId, created: CREATED, role: 'build' },
-      ])
-      const rendered = await render(fakeOverseer({ collaborators: [joined], shareLinks: [MY_DEFAULT, SHARE_LINK] }))
+    it('asks before narrowing a gadget’s link to a view, keeping nobody unless chosen', async () => {
+      const joined = collaborator('jo@example.com', 'Jo', { role: 'use', gadgetIds: [0] }, [viaLink({ gadgetId: 0 })])
+      const previewSetLinkPolicy = vi.fn<Overseer['previewSetLinkPolicy']>(
+        async () => [affected(joined, { role: 'use', gadgetIds: [0], viewOnly: [0] })])
+      const setLinkPolicy = vi.fn<Overseer['setLinkPolicy']>(async () => [])
+      const rendered = await renderGadget(fakeOverseer({
+        collaborators: [joined], linkPolicies: [policy({ gadgetId: 0 }, 'use')], previewSetLinkPolicy, setLinkPolicy,
+      }))
 
+      await chooseGeneralAccess(rendered, 'Can view')
       const people = sectionFor(rendered, 'people-heading')
-      expect(personRow(people, 'Jo')?.textContent).toContain('Joined with your custom share link')
+      expect(people.textContent).toContain('1 person who joined with the link can then only view the snapshot.')
+
+      await click(button(people, 'Change'))
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, 'view', [])
     })
 
-    it('lists other people’s default links with the named links, by their creator', async () => {
-      const rendered = await render(fakeOverseer({ shareLinks: [MY_DEFAULT, BEA_DEFAULT, SHARE_LINK] }))
+    it('changes nothing when the change is cancelled', async () => {
+      const joined = collaborator('jo@example.com', 'Jo', { role: 'build' }, [viaLink('workspace')])
+      const setLinkPolicy = vi.fn<Overseer['setLinkPolicy']>(async () => [])
+      const rendered = await render(fakeOverseer({
+        collaborators: [joined], linkPolicies: [policy('workspace', 'join')], setLinkPolicy,
+        previewSetLinkPolicy: async () => [affected(joined, null)],
+      }))
 
-      await openAdvanced(rendered)
-      const links = sectionFor(rendered, 'links-heading')
-      expect(links.textContent).toContain('Team link')
-      expect(links.textContent).toContain('Bea’s link')
-      expect(links.textContent).not.toContain('Dan’s link')
-      expect(links.querySelector('button[aria-label="Revoke Bea’s link"]')).not.toBeNull()
-      // A default link has no name to edit.
-      expect(links.querySelector('button[aria-label="Rename Bea’s link"]')).toBeNull()
-      expect(linkAccess(rendered)).toBe('Can join')
+      await chooseGeneralAccess(rendered, 'Requires invite')
+      await click(button(sectionFor(rendered, 'people-heading'), 'Cancel'))
+      expect(setLinkPolicy).not.toHaveBeenCalled()
+      expect(generalAccess(rendered)).toBe('Can join')
+    })
+
+    it('surfaces a refused change and shows the policy as it stands', async () => {
+      const refusal = 'This gadget can’t be shared.'
+      const rendered = await renderGadget(fakeOverseer({
+        setLinkPolicy: async () => { throw new Error(refusal) },
+      }))
+
+      await chooseGeneralAccess(rendered, 'Can use')
+      expect(toastAdd).toHaveBeenCalledWith({ title: refusal, variant: 'error' })
+      expect(generalAccess(rendered)).toBe('Requires invite')
     })
   })
 
   describe('people list', () => {
     const OWNER: AiChatAuthorInfo = { type: 'user', id: 'owner@cloudflare.com', name: 'Olive' }
     const COLLABORATOR_METADATA = { ...METADATA, owner: OWNER } as WorkspaceMetadata
-    const MINE = collaborator('bea@example.com', 'Bea', { role: 'build' }, [
-      { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'build' },
-    ])
-    const OWNERS = collaborator('ivy@example.com', 'Ivy', { role: 'build' }, [
-      { type: 'user', sharer: OWNER.id, created: CREATED, role: 'build' },
-    ])
-    const OLIVE_LINK: ShareLinkInfo = {
-      linkId: 'link-olive', created: CREATED, createdBy: OWNER, role: 'build', default: true,
-    }
-    const LINKED = collaborator('lou@example.com', 'Lou', { role: 'build' }, [
-      { type: 'shareKey', keyId: OLIVE_LINK.linkId, created: CREATED, role: 'build' },
-      // A revoked link grants nothing, so it explains nothing.
-      { type: 'shareKey', keyId: 'link-revoked', created: CREATED, role: 'build' },
-    ])
-    const ME = collaborator(CURRENT_USER.id, CURRENT_USER.name, { role: 'build' }, [
-      { type: 'user', sharer: OWNER.id, created: CREATED, role: 'build' },
-    ])
+    const MINE = collaborator('bea@example.com', 'Bea', { role: 'build' }, [invitedBy(CURRENT_USER.id, 'workspace')])
+    const OWNERS = collaborator('ivy@example.com', 'Ivy', { role: 'build' }, [invitedBy(OWNER.id, 'workspace')])
+    const LINKED = collaborator('lou@example.com', 'Lou', { role: 'build' }, [viaLink('workspace')])
+    const ME = collaborator(CURRENT_USER.id, CURRENT_USER.name, { role: 'build' }, [invitedBy(OWNER.id, 'workspace')])
 
-    it('lets a collaborator remove only the people they invited, listed apart from the rest', async () => {
+    it('lets a collaborator manage everyone but the owner, saying how each got in', async () => {
       const rendered = await render(fakeOverseer({
-        collaborators: [ME, OWNERS, MINE, LINKED], shareLinks: [OLIVE_LINK],
+        collaborators: [ME, OWNERS, MINE, LINKED],
       }), fakeAuthenticatedApi(), COLLABORATOR_METADATA)
 
       const people = sectionFor(rendered, 'people-heading')
       expect(rowsInOrder(people)).toEqual([
-        'Dan (You)', 'Anyone with your link', '---', 'Bea', '---', 'Olive', 'Ivy', 'Lou',
+        'Dan (you)', 'Anyone with link', '---',
+        'Olive', 'Ivy', 'Bea', 'Lou',
       ])
       expect(personRow(people, 'Bea')?.textContent).toContain('Invited by you')
       expect(personRow(people, 'Olive')?.textContent).toContain('Owner')
       expect(personRow(people, 'Ivy')?.textContent).toContain('Invited by Olive')
-      expect(personRow(people, 'Dan (You)')?.textContent).toContain('Invited by Olive')
-      expect(personRow(people, 'Lou')?.textContent).toContain('Joined with Olive’s link')
-      expect(personRow(people, 'Lou')?.textContent).not.toContain('·')
+      expect(personRow(people, 'Dan (you)')?.textContent).toContain('Invited by Olive')
+      expect(personRow(people, 'Lou')?.textContent).toContain('Joined with link')
 
-      expect(people.querySelector('button[aria-label="Remove Bea"]')).not.toBeNull()
-      expect(people.querySelector('button[aria-label="Remove Ivy"]')).toBeNull()
-      expect(people.querySelector('button[aria-label="Remove Lou"]')).toBeNull()
-    })
-
-    it('lists to a collaborator only the links they made, which are all they can manage', async () => {
-      const olivesNamed: ShareLinkInfo = { ...SHARE_LINK, linkId: 'link-olive-named', note: 'Partners', createdBy: OWNER }
-      const rendered = await render(fakeOverseer({
-        collaborators: [ME, LINKED], shareLinks: [OLIVE_LINK, olivesNamed, SHARE_LINK],
-      }), fakeAuthenticatedApi(), COLLABORATOR_METADATA)
-
-      await openAdvanced(rendered)
-      const links = sectionFor(rendered, 'links-heading')
-      expect(links.querySelector('button[aria-label="Copy Team link"]')).not.toBeNull()
-      expect(links.querySelectorAll('button[aria-label^="Copy "]')).toHaveLength(1)
-      expect(links.textContent).not.toContain('Olive’s link')
-      expect(links.textContent).not.toContain('Partners')
-      // A link the collaborator can't manage still says how its people joined.
-      expect(personRow(sectionFor(rendered, 'people-heading'), 'Lou')?.textContent)
-        .toContain('Joined with Olive’s link')
-    })
-
-    it('lists everyone in one removable section for the owner', async () => {
-      const rendered = await render(fakeOverseer({
-        collaborators: [MINE, LINKED, { ...OWNERS, addedBy: [
-          { type: 'user', sharer: 'bea@example.com', created: CREATED, role: 'build' },
-        ] }],
-        shareLinks: [{ ...OLIVE_LINK, createdBy: CURRENT_USER }],
-      }))
-
-      const people = sectionFor(rendered, 'people-heading')
-      expect(rowsInOrder(people)).toEqual(['Dan (You)', 'Anyone with your link', '---', 'Bea', 'Lou', 'Ivy'])
-      expect(personRow(people, 'Ivy')?.textContent).toContain('Invited by Bea')
-      for (const name of ['Bea', 'Lou', 'Ivy']) {
+      for (const name of ['Ivy', 'Bea', 'Lou']) {
         expect(people.querySelector(`button[aria-label="Remove ${name}"]`)).not.toBeNull()
       }
+      expect(people.querySelector('button[aria-label="Remove Olive"]')).toBeNull()
     })
 
-    it('leaves out grants from people who have since lost access', async () => {
-      // Ivan was removed, so his invite stays in the graph but grants nothing until he's back;
-      // Judy is here only because Dan kept her.
-      const judy = collaborator('judy@example.com', 'Judy', { role: 'build' }, [
-        { type: 'user', sharer: 'ivan@example.com', created: CREATED, role: 'build' },
-        { type: 'shareKey', keyId: 'link-ivan', created: CREATED, role: 'build' },
-        { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'build' },
+    it('says both ways someone holds the workspace', async () => {
+      const both = collaborator('jo@example.com', 'Jo', { role: 'build' }, [
+        invitedBy(MINE.profile.id, 'workspace'), viaLink('workspace'),
       ])
-      const ivansLink: ShareLinkInfo = {
-        ...SHARE_LINK, linkId: 'link-ivan', createdBy: { type: 'user', id: 'ivan@example.com', name: 'Ivan' },
-      }
-      const rendered = await render(fakeOverseer({ collaborators: [judy], shareLinks: [ivansLink] }))
+      const rendered = await render(fakeOverseer({ collaborators: [MINE, both] }))
 
-      const detail = personRow(sectionFor(rendered, 'people-heading'), 'Judy')?.textContent
-      expect(detail).toContain('Invited by you')
-      expect(detail).not.toContain('ivan')
-      expect(detail).not.toContain('Ivan')
+      expect(personRow(sectionFor(rendered, 'people-heading'), 'Jo')?.textContent)
+        .toContain('Invited by Bea · Joined with link')
+    })
+
+    it('names an inviter who is no longer listed by their id', async () => {
+      const judy = collaborator('judy@example.com', 'Judy', { role: 'build' }, [
+        invitedBy('ivan@example.com', 'workspace'),
+      ])
+      const rendered = await render(fakeOverseer({ collaborators: [judy] }))
+
+      expect(personRow(sectionFor(rendered, 'people-heading'), 'Judy')?.textContent)
+        .toContain('Invited by ivan@example.com')
     })
   })
 
   describe('gadget view access', () => {
     const VIEW_GRANT: CollaboratorGrant = { gadgetId: 0, mode: 'view' }
     const VIEWER = collaborator('vi@example.com', 'Vi', { role: 'use', gadgetIds: [0], viewOnly: [0] }, [
-      { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'use', gadgetId: 0, mode: 'view' },
+      invitedBy(CURRENT_USER.id, VIEW_GRANT),
     ])
 
     it('invites people to view only the snapshot when the composer says Can view', async () => {
@@ -2023,7 +1835,7 @@ describe('ShareModal', () => {
 
       await chooseAccess(rendered, 'Invite access: ', 'Can view')
       await invite(rendered, 'ada')
-      expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', VIEW_GRANT, undefined)
+      expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', VIEW_GRANT)
     })
 
     it('says when a view invite leaves someone the full gadget, which a share never narrows', async () => {
@@ -2037,94 +1849,41 @@ describe('ShareModal', () => {
       }))
     })
 
-    it('narrows someone to a view in one removal that leaves them it', async () => {
-      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [{
-        profile: GADGET_RECIPIENT.profile, addedBy: GADGET_RECIPIENT.addedBy,
-        oldAccess: { role: 'use', gadgetIds: [0] }, newAccess: { role: 'use', gadgetIds: [0], viewOnly: [0] },
-      }])
-      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async () => null)
+    it('narrows someone to a view with one access change', async () => {
+      const changeCollaboratorAccess = vi.fn<Overseer['changeCollaboratorAccess']>(
+        async () => [affected(GADGET_RECIPIENT, { role: 'use', gadgetIds: [0, 1], viewOnly: [0] })])
+      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [])
       const rendered = await renderGadget(fakeOverseer({
-        collaborators: [GADGET_RECIPIENT], removeCollaborator, addCollaborator,
+        collaborators: [GADGET_RECIPIENT], changeCollaboratorAccess, removeCollaborator,
       }))
 
       await chooseAccess(rendered, 'Gus: ', 'Can view')
-      expect(removeCollaborator).toHaveBeenCalledWith(GADGET_RECIPIENT.profile.id, [], 0, true)
-      expect(addCollaborator).not.toHaveBeenCalled()
-      expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ variant: 'success' }))
+      expect(changeCollaboratorAccess).toHaveBeenCalledExactlyOnceWith(GADGET_RECIPIENT.profile.id, 0, 'view')
+      expect(removeCollaborator).not.toHaveBeenCalled()
+      expect(toastAdd).toHaveBeenCalledWith({ title: 'Gus can view this gadget.', variant: 'success' })
     })
 
-    it('reports when someone else’s share keeps a narrowed person on the full gadget', async () => {
-      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [])
-      const rendered = await renderGadget(fakeOverseer({ collaborators: [GADGET_RECIPIENT], removeCollaborator }))
-
-      await chooseAccess(rendered, 'Gus: ', 'Can view')
-      expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({
-        title: 'Gus can still use this gadget through someone else’s share.',
-      }))
-    })
-
-    it('gives a viewer the full gadget without removing anything', async () => {
-      const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [])
+    it('gives a viewer the full gadget with one access change', async () => {
+      const changeCollaboratorAccess = vi.fn<Overseer['changeCollaboratorAccess']>(async () => [])
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Vi'))
-      const rendered = await renderGadget(fakeOverseer({ collaborators: [VIEWER], removeCollaborator, addCollaborator }))
+      const rendered = await renderGadget(fakeOverseer({ collaborators: [VIEWER], changeCollaboratorAccess, addCollaborator }))
 
       const people = sectionFor(rendered, 'people-heading')
       expect(people.querySelector('button[aria-label="Vi: Can view"]')).not.toBeNull()
       await chooseAccess(rendered, 'Vi: ', 'Can use')
-      expect(addCollaborator).toHaveBeenCalledWith(VIEWER.profile.id, { gadgetId: 0 }, undefined)
-      expect(removeCollaborator).not.toHaveBeenCalled()
+      expect(changeCollaboratorAccess).toHaveBeenCalledExactlyOnceWith(VIEWER.profile.id, 0, 'use')
+      expect(addCollaborator).not.toHaveBeenCalled()
     })
 
-    it('switches my link to view in one change, and copies the new link', async () => {
-      const mine: ShareLinkInfo = {
-        linkId: 'link-mine', created: CREATED, createdBy: CURRENT_USER, role: 'use', gadgetId: 0, default: true,
-      }
-      const shareLinks = [mine]
-      const changeDefaultShareLink = vi.fn<Overseer['changeDefaultShareLink']>(async () => {
-        shareLinks.splice(0, 1, { ...mine, linkId: 'link-view', mode: 'view' })
-        return { key: 'secret', linkId: 'link-view', affected: [] }
-      })
-      const createShareLink = vi.fn<Overseer['createShareLink']>(async () => ({ key: 'secret', linkId: 'link-view' }))
-      const revokeShareLink = vi.fn<Overseer['revokeShareLink']>(async () => [])
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
-      const rendered = await renderGadget(fakeOverseer({
-        shareLinks, changeDefaultShareLink, createShareLink, revokeShareLink, newShareLinkKey,
-      }))
+    it('lets a collaborator narrow but not give live use once the workspace is owner-invites-only', async () => {
+      const metadata = {
+        ...METADATA, ownerInvitesOnly: true, owner: { type: 'user', id: 'owner@cloudflare.com', name: 'Olive' },
+      } as WorkspaceMetadata
+      const rendered = await render(fakeOverseer({ collaborators: [VIEWER, GADGET_RECIPIENT] }),
+        fakeAuthenticatedApi(), metadata, { target: GADGET_TARGET })
 
-      expect(linkAccess(rendered)).toBe('Can use')
-      await chooseLinkAccess(rendered, 'Can view')
-      expect(changeDefaultShareLink).toHaveBeenCalledWith(mine.linkId, VIEW_GRANT, [])
-      expect(createShareLink).not.toHaveBeenCalled()
-      expect(revokeShareLink).not.toHaveBeenCalled()
-      expect(linkAccess(rendered)).toBe('Can view')
-
-      // The key minted by the change is the one copied, so the first copy costs no round trip.
-      await click(footerCopyLink(rendered))
-      expect(copyToClipboard).toHaveBeenLastCalledWith(`${GADGET_URL}#share=secret`)
-      expect(newShareLinkKey).not.toHaveBeenCalled()
-    })
-
-    it('asks whom to keep before switching my link when someone joined through it', async () => {
-      const mine: ShareLinkInfo = {
-        linkId: 'link-mine', created: CREATED, createdBy: CURRENT_USER, role: 'use', gadgetId: 0, default: true,
-      }
-      const joined = collaborator('jo@example.com', 'Jo', { role: 'use', gadgetIds: [0] }, [
-        { type: 'shareKey', keyId: mine.linkId, created: CREATED, role: 'use', gadgetId: 0 },
-      ])
-      const previewRevokeShareLink = vi.fn<Overseer['previewRevokeShareLink']>(async () => [{
-        profile: joined.profile, addedBy: joined.addedBy, oldAccess: joined.access, newAccess: null,
-      }])
-      const changeDefaultShareLink = vi.fn<Overseer['changeDefaultShareLink']>(
-        async () => ({ key: 'secret', linkId: 'link-view', affected: [] }))
-      const rendered = await renderGadget(fakeOverseer({
-        collaborators: [joined], shareLinks: [mine], previewRevokeShareLink, changeDefaultShareLink,
-      }))
-
-      await chooseLinkAccess(rendered, 'Can view')
-      expect(changeDefaultShareLink).not.toHaveBeenCalled()
-
-      await click(button(sectionFor(rendered, 'people-heading'), 'Change'))
-      expect(changeDefaultShareLink).toHaveBeenCalledWith(mine.linkId, VIEW_GRANT, [])
+      expect(accessChoice(rendered, 'Vi: ', 'Can use').disabled).toBe(true)
+      expect(accessChoice(rendered, 'Gus: ', 'Can view').disabled).toBe(false)
     })
 
     const snapshotCard = (rendered: HTMLElement) => [...rendered.querySelectorAll('button')]
@@ -2137,84 +1896,56 @@ describe('ShareModal', () => {
       expect(snapshotCard(await renderGadget(fakeOverseer({ collaborators: [VIEWER] })))).toBeDefined()
       act(() => root?.unmount())
       container?.remove()
+      expect(snapshotCard(await renderGadget(fakeOverseer({
+        linkPolicies: [policy({ gadgetId: 0 }, 'view')],
+      })))).toBeDefined()
+      act(() => root?.unmount())
+      container?.remove()
       // People who can use it open it live or not at all, so protected resources alone offer none.
       expect(snapshotCard(await renderGadget(fakeOverseer({ requirements: [DOC_REQUIREMENT] })))).toBeUndefined()
     })
 
     it('shares only for use while the deployment forbids views, leaving existing views to upgrade', async () => {
-      const mine: ShareLinkInfo = {
-        linkId: 'link-mine', created: CREATED, createdBy: CURRENT_USER, role: 'use', gadgetId: 0,
-        default: true, mode: 'view',
-      }
-      const viewerLink: ShareLinkInfo = {
-        linkId: 'link-viewer', note: 'Viewer link', created: CREATED, createdBy: CURRENT_USER,
-        role: 'use', gadgetId: 0, mode: 'view',
-      }
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))
-      const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
       const rendered = await renderGadget(
         fakeOverseer({
-          collaborators: [VIEWER, GADGET_RECIPIENT], shareLinks: [mine, viewerLink], addCollaborator,
-          newShareLinkKey,
+          collaborators: [VIEWER, GADGET_RECIPIENT], linkPolicies: [policy({ gadgetId: 0 }, 'view')], addCollaborator,
         }),
         undefined, { snapshotSharingEnabled: false })
 
       expect(rendered.querySelector('button[aria-label^="Invite access: "]')).toBeNull()
       await invite(rendered, 'ada')
-      expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', { gadgetId: 0 }, undefined)
+      expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', { gadgetId: 0 })
       // Nobody can be narrowed to a view, but a viewer can still be given the full gadget.
       expect(accessChoices(rendered, 'Gus: ')).toEqual([])
       expect(accessChoices(rendered, 'Vi: ')).toEqual(['Can use'])
-      expect(linkAccess(rendered)).toBe('Can view')
-      expect(accessChoices(rendered, 'Anyone with your link: ')).toEqual(['Can use', 'Requires invite'])
+      expect(generalAccess(rendered)).toBe('Can view')
+      expect(accessChoices(rendered, 'Anyone with link: ')).toEqual(['Requires invite', 'Can use'])
       expect(snapshotCard(rendered)).toBeUndefined()
 
-      // A view link mints no URL that someone could join through only to open nothing: the footer
-      // copies the gadget's plain URL instead, and a custom view link can't be copied.
       await click(footerCopyLink(rendered))
       expect(copyToClipboard).toHaveBeenCalledWith(GADGET_URL)
-      await openAdvanced(rendered)
-      expect(button(rendered, 'Copy Viewer link').disabled).toBe(true)
-      expect(newShareLinkKey).not.toHaveBeenCalled()
-    })
-
-    it('disables Copy link when only dormant viewers could use the plain URL', async () => {
-      const rendered = await renderGadget(fakeOverseer({ collaborators: [VIEWER] }))
-      expect(footerCopyLink(rendered).disabled).toBe(false)
-
-      await setSnapshotSharing(false)
-      expect(footerCopyLink(rendered).disabled).toBe(true)
     })
 
     it('sends no view share drafted before views were forbidden until live use is chosen', async () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))
-      const createShareLink = vi.fn<Overseer['createShareLink']>(async () => ({ key: 'k', linkId: 'link-new' }))
-      const rendered = await renderGadget(fakeOverseer({ addCollaborator, createShareLink }))
+      const rendered = await renderGadget(fakeOverseer({ addCollaborator }))
       await chooseAccess(rendered, 'Invite access: ', 'Can view')
-      await openAdvanced(rendered)
-      await click(button(rendered, 'Create a custom share link'))
-      await chooseAccess(rendered, 'Link access: ', 'Can view')
 
       await setSnapshotSharing(false)
-      expect(button(rendered, 'Create link').disabled).toBe(true)
-      await click(button(rendered, 'Create link'))
-      expect(createShareLink).not.toHaveBeenCalled()
-      expect(accessChoices(rendered, 'Link access: ')).toEqual(['Can use'])
-
       await invite(rendered, 'ada')
       expect(addCollaborator).not.toHaveBeenCalled()
       expect(button(rendered, 'Invite').disabled).toBe(true)
       await chooseAccess(rendered, 'Invite access: ', 'Can use')
       await click(button(rendered, 'Invite'))
-      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', { gadgetId: 0 }, undefined)
+      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', { gadgetId: 0 })
     })
 
     describe('asking the agent to fix the snapshot', () => {
       const SONNET: AiChatAuthorInfo = { type: 'agent', id: 'sonnet', name: 'Sonnet' }
       const openSnapshotPage = async (overseer: RpcStub<Overseer>) => {
         const rendered = await renderGadget(overseer)
-        await click([...rendered.querySelectorAll('button')]
-          .find(candidate => candidate.textContent?.startsWith('Viewers can see a snapshot'))!)
+        await click(snapshotCard(rendered)!)
         return rendered
       }
 

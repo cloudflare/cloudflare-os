@@ -57,7 +57,7 @@ const ROOT_READS = [
 const WORKSPACE_READS = [
   "describe", "listChats", "getChat", "getChatState", "listChatAttachments", "readChatAttachment",
   "listActions", "listFiles", "readFile", "getCommitLog", "listFilesAtCommit", "readFileAtCommit",
-  "listChangedPaths", "listPendingChanges", "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements", "listShareLinks",
+  "listChangedPaths", "listPendingChanges", "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements", "listLinkPolicies",
   "listAutoApprovals", "listBlueprints", "getDiagnostics",
 ];
 const USER_READS = [
@@ -90,7 +90,7 @@ const TITLES = {
     "list a gadget's files", "read a gadget's file", "read a commit log", "list files at a commit",
     "read a file at a commit", "list changed paths", "list a chat's pending changes",
     "read a chat's pending file", "list connections", "list observers",
-    "list observer requirements", "list share links", "list auto-approvals", "list blueprints",
+    "list observer requirements", "list link policies", "list auto-approvals", "list blueprints",
     "read diagnostics",
   ].map(phrase => `Admin view: ${phrase}`),
   user: [
@@ -583,7 +583,7 @@ describe("background reads of a workspace holding the admin connection", () => {
     impl.ownerProfileId = "owner@example.test";
     let collaborator = (id: string) => impl.storage.collaborators.put({
       profile: {type: "user", id, name: id},
-      addedBy: [{type: "user", sharer: "owner@example.test", created: new Date(0), role: "build"}],
+      invited: [{grant: "workspace", by: "owner@example.test", at: new Date(0)}], link: [],
     });
     collaborator(ADMIN);
     collaborator("carol@example.test");
@@ -619,7 +619,7 @@ describe("background reads of a workspace holding the admin connection", () => {
     impl.ownerProfileId = "owner@example.test";
     impl.storage.collaborators.put({
       profile: {type: "user", id: ADMIN, name: ADMIN},
-      addedBy: [{type: "user", sharer: "owner@example.test", created: new Date(0), role: "build"}],
+      invited: [{grant: "workspace", by: "owner@example.test", at: new Date(0)}], link: [],
     });
     impl.storage.observers.put({profileId: ADMIN, observerId: "obs", accountChoices: {
       [connection.id]: {accountId: null, verifiedThroughActionId: impl.storage.nextActionId.get() - 1},

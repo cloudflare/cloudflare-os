@@ -73,7 +73,6 @@ type Options = {
   authenticatedApi: RpcStub<AuthenticatedApi>
   onMetadata: (metadata: WorkspaceMetadata) => void
   onShareKeyConsumed: () => void
-  onInvalidShareKey: () => void
 }
 
 export function useWorkspaceOpen({
@@ -82,7 +81,6 @@ export function useWorkspaceOpen({
   authenticatedApi,
   onMetadata,
   onShareKeyConsumed,
-  onInvalidShareKey,
 }: Options) {
   const [overseer, setOverseer] = useState<{ stub: RpcStub<Overseer> } | null>(null)
   const [metadata, setMetadata] = useState<WorkspaceMetadata | null>(null)
@@ -93,8 +91,8 @@ export function useWorkspaceOpen({
   const openWorkspaceIdRef = useRef<string | undefined>(undefined)
   const reopenFailuresRef = useRef(0)
   const pendingObserverRef = useRef<ObserverConfigState | null>(null)
-  const callbacksRef = useRef({ onMetadata, onShareKeyConsumed, onInvalidShareKey })
-  callbacksRef.current = { onMetadata, onShareKeyConsumed, onInvalidShareKey }
+  const callbacksRef = useRef({ onMetadata, onShareKeyConsumed })
+  callbacksRef.current = { onMetadata, onShareKeyConsumed }
 
   useDocumentTitle(error ? '' : metadata?.title)
 
@@ -198,12 +196,8 @@ export function useWorkspaceOpen({
         if (cancelled) return
         console.error('Failed to load gadget:', caught)
 
-        // TODO: Give invalid-share-key and observer failures stable codes so this remaining legacy
-        // message classification can be removed.
-        const message = caught instanceof Error ? caught.message : ''
-        if (message.includes('Invalid or expired share key')) {
-          callbacksRef.current.onInvalidShareKey()
-        }
+        // TODO: Give observer failures stable codes so this remaining legacy message
+        // classification can be removed.
         const observerFailure = observerOpenFailureMessage(caught, 'workspace')
         if (observerFailure !== null) {
           showTerminalError({ kind: 'message', message: observerFailure })

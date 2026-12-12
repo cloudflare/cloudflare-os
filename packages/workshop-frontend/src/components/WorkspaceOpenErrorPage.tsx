@@ -1,4 +1,4 @@
-import { LinkBreak, Lock, MagnifyingGlass, WarningCircle } from '@phosphor-icons/react'
+import { Lock, MagnifyingGlass, WarningCircle } from '@phosphor-icons/react'
 import { useEffect, useId, useRef } from 'react'
 import {
   getOpenWorkspaceErrorCode,
@@ -6,8 +6,7 @@ import {
 } from '@gadgets/workshop-shared/api'
 import { WorkshopButton } from './WorkshopControls'
 
-export type WorkspaceOpenFailureKind =
-  'access-denied' | 'not-found' | 'share-links-disabled' | 'unexpected'
+export type WorkspaceOpenFailureKind = 'access-denied' | 'not-found' | 'unexpected'
 
 const CONTENT = {
   'access-denied': {
@@ -21,12 +20,6 @@ const CONTENT = {
     message: 'The link may be incorrect, or the workspace may have been deleted.',
     Icon: MagnifyingGlass,
     retryable: false,
-  },
-  'share-links-disabled': {
-    title: 'Share links are turned off for this workspace',
-    message: 'Ask the workspace owner to add you directly, then try again.',
-    Icon: LinkBreak,
-    retryable: true,
   },
   unexpected: {
     title: "We couldn't load this workspace",
@@ -42,8 +35,6 @@ export function classifyWorkspaceOpenFailure(error: unknown): WorkspaceOpenFailu
       return 'access-denied'
     case OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound:
       return 'not-found'
-    case OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled:
-      return 'share-links-disabled'
     default:
       return 'unexpected'
   }

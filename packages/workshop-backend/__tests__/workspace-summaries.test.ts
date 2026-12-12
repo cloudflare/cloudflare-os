@@ -93,10 +93,16 @@ const addReader = async (fixture: Fixture, recorded = true) => {
   const reader = env.TEST_USER.getByName(profile.id);
   await runInDurableObject(reader, (_instance, ctx) => makeUserStorage(ctx.storage).profile.put(profile));
   await withImpl(fixture.workspace, impl => impl.storage.collaborators.put({profile,
-    addedBy: [{type: "user", sharer: fixture.owner.id, role: "build", created: new Date()}]}));
+    invited: [{grant: "workspace", by: fixture.owner.id, at: new Date()}], link: []}));
   if (recorded) await reader.recordSharedWorkspaceOpen(fixture.workspaceId, "Workspace", fixture.owner, "build", []);
   return {reader, profile};
 };
+
+// Rolls `profile`'s collaborator record back to the permission graph's shape, for a workspace
+// rolled back below version 12 (see migrateToLinkPolicies()).
+const asLegacyReader = (impl: Impl, fixture: Fixture, profile: AiChatAuthorInfo) =>
+  impl.storage.collaborators.put({profile,
+    addedBy: [{type: "user", sharer: fixture.owner.id, role: "build", created: new Date()}]} as never);
 
 // Records what the workspace sends `userId` of its listing, still delivering it.
 const captureListings = (impl: Impl, userId: string) => {
@@ -527,7 +533,7 @@ describe("a chat's head", () => {
 
   it("sends what a chat waiting at the version-8 upgrade asks, though the workspace resets right after it", async () => {
     const fixture = await setup();
-    const {reader} = await addReader(fixture);
+    const {reader, profile} = await addReader(fixture);
     const readerId = reader.id.toString();
     await withImpl(fixture.workspace, async impl => {
       impl.storage.nextChatSequences.put({chatId: 3, nextSequence: 0, notificationParticipants: []});
@@ -544,6 +550,7 @@ describe("a chat's head", () => {
       impl.storage.nextChatSequences.put(counter);
       impl.storage.dirtyChats.delete(3);
       impl.storage.version.put(7);
+      asLegacyReader(impl, fixture, profile);
       // The migration commits, and the instance resets before startup records what the chat
       // waits on.
       migrateToChatIndexes(impl);
@@ -802,8 +809,8 @@ describe("background reads of an offline builder", () => {
       await impl.deliverUserUpdates();
       const captured = captureListings(impl, readerId);
       // The hook's check of what was read awaits the connection, and the share narrows meanwhile.
-      state.whileChecking = () => impl.storage.collaborators.put({profile, addedBy: [
-        {type: "user", sharer: fixture.owner.id, role: "use", gadgetId: 10, created: new Date()}]});
+      state.whileChecking = () => impl.storage.collaborators.put({profile, invited: [
+        {grant: {gadgetId: 10}, by: fixture.owner.id, at: new Date()}], link: []});
       ask(impl, impl.storage.nextActionId.get(), {from: "gadget", gadgetId: 10});
       impl.storage.boundHooks.put(boundHook(3));
       await impl.userUpdateAttempt(readerId);
@@ -914,7 +921,7 @@ describe("background reads of an offline builder", () => {
     it("hands none over to a collaborator who uses a gadget", async () => {
       const {fixture, reader, profile, state} = await admitReader(false);
       await withImpl(fixture.workspace, impl => impl.storage.collaborators.put({profile,
-        addedBy: [{type: "user", sharer: fixture.owner.id, role: "use", gadgetId: 10, created: new Date()}]}));
+        invited: [{grant: {gadgetId: 10}, by: fixture.owner.id, at: new Date()}], link: []}));
       const {baselines} = await openAcross(fixture, reader, profile, state);
       expect(baselines).toBeNull();
       expect(await reader.getWorkspace(fixture.workspaceId)).toMatchObject({role: "use"});
@@ -1004,6 +1011,7 @@ describe("background reads of an offline builder", () => {
         impl.storage.observers.put({profileId: profile.id, observerId: "obs-r",
           accountChoices: {7: 1} as never});
         impl.storage.version.put(7);
+        asLegacyReader(impl, fixture, profile);
       });
       expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toBeUndefined();
       await expect(runInDurableObject(fixture.workspace, (_instance, ctx) => ctx.abort("Restart")))
@@ -1020,6 +1028,7 @@ describe("background reads of an offline builder", () => {
         impl.storage.observers.put({profileId: profile.id, observerId: "obs-r",
           accountChoices: {7: 1} as never});
         impl.storage.version.put(7);
+        asLegacyReader(impl, fixture, profile);
         // The migration commits, and nothing after it runs: with no owner known, nothing is sent.
         migrateToChatIndexes(impl);
       });

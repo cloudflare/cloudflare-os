@@ -1,8 +1,8 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useId, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
-import { Checkbox, Dialog, DropdownMenu, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
-import { CaretDown, CaretLeft, CaretRight, Check, Copy, Eye, Link, LockSimple, PencilSimple, ShieldWarning, Trash, UserPlus, UsersThree, X } from '@phosphor-icons/react'
+import { Checkbox, Dialog, DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
+import { CaretDown, CaretLeft, CaretRight, Eye, Link, LockSimple, ShieldWarning, Trash, UserPlus, UsersThree, X } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
 import {
   Overseer,
@@ -10,13 +10,14 @@ import {
   CollaboratorAccess,
   CollaboratorInfo,
   AffectedCollaborator,
-  ShareLinkInfo,
   WorkspaceMetadata,
   AiChatAuthorInfo,
   CollaboratorGrant,
+  LinkAccess,
+  LinkPolicyInfo,
   ObserverBindingNeed,
-  PermissionEdge,
   WorkpieceId,
+  type ShareTarget as LinkTarget,
 } from '@gadgets/workshop-shared/api'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
@@ -56,17 +57,22 @@ function holdsOnlyView(access: CollaboratorAccess, gadgetId: WorkpieceId): boole
   return access.role === 'use' && access.viewOnly?.includes(gadgetId) === true
 }
 
-// Where a recipient lands: the workspace, or the shared gadget alone, named by its workspace and
-// link id (GadgetSummary.urlId; see routes/gadget.$id.tsx), which a link to it keeps opening
-// whatever wider access they are given later. A share link carries its key in the fragment, which
-// browsers never send to a server.
-function destinationUrl(workspaceId: string, gadgetUrlId: string | undefined, key?: string): string {
+// The page that opens what a dialog shares: the workspace, or the shared gadget alone, named by its
+// workspace and link id (GadgetSummary.urlId; see routes/gadget.$id.tsx). It is also the link:
+// whether it admits anyone besides the people with access is up to its target's link policy.
+function destinationUrl(workspaceId: string, gadgetUrlId: string | undefined): string {
   const path = gadgetUrlId === undefined
     ? `/workspace/${workspaceId}`
     : `/gadget/${workspaceId}-${gadgetUrlId}`
   const url = new URL(path, window.location.origin)
-  if (key !== undefined) url.hash = `share=${key}`
   return url.href
+}
+
+// The label of each choice of a target's general access: off (null), or its link policy's access.
+function generalAccessLabel(gadgetId: WorkpieceId | undefined, access: LinkAccess | null): string {
+  if (access === null) return 'Requires invite'
+  if (gadgetId === undefined) return 'Can join'
+  return ACCESS_LABELS[access === 'view' ? 'view' : 'use']
 }
 
 // A person queued in the composer but not yet invited. `error` is set when their invite failed so
@@ -99,11 +105,14 @@ function recipientLabel({ id, name }: StagedRecipient): string {
   return name === id ? name : `${name} (${id})`
 }
 
-// A revocation with `replaceWith` set switches "Anyone with your link" to that access: the new
-// default link is created, then the old one revoked.
-type ConfirmationTarget =
-  | { kind: 'remove'; profileId: string; dependents: AffectedCollaborator[]; previewing: boolean; keepSet: Set<string> }
-  | { kind: 'revoke'; linkId: string; dependents: AffectedCollaborator[]; previewing: boolean; keepSet: Set<string>; replaceWith?: GadgetAccess }
+// Changing a target's general access, previewed to list the people it would narrow, who may be
+// kept as invitations.
+type PolicyChange = {
+  access: LinkAccess | null
+  dependents: AffectedCollaborator[]
+  previewing: boolean
+  keepSet: Set<string>
+}
 
 type Props = {
   open: boolean
@@ -117,33 +126,16 @@ type Props = {
   onConnectionDeleted?: (gatekeeperId: WorkpieceId) => void
 }
 
-function formatRelativeTime(date: Date): string {
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffSeconds = Math.floor(diffMs / 1000)
-  const diffMinutes = Math.floor(diffSeconds / 60)
-  const diffHours = Math.floor(diffMinutes / 60)
-  const diffDays = Math.floor(diffHours / 24)
-
-  if (diffSeconds < 60) return 'just now'
-  if (diffMinutes < 60) return `${diffMinutes}m ago`
-  if (diffHours < 24) return `${diffHours}h ago`
-  if (diffDays < 7) return `${diffDays}d ago`
-  return date.toLocaleDateString()
-}
-
 function InlineConfirm({
   label,
   busy,
   busyLabel,
-  tone = 'danger',
   onConfirm,
   onCancel,
 }: {
   label: string
   busy: boolean
   busyLabel?: string
-  tone?: 'danger' | 'brand'
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -153,11 +145,7 @@ function InlineConfirm({
         type="button"
         onClick={onConfirm}
         disabled={busy}
-        className={`inline-flex h-7 cursor-pointer items-center rounded-lg px-2.5 text-[12px] leading-4 font-medium tracking-[-0.1px] transition-[background-color,transform] duration-150 ease-out active:scale-[0.97] disabled:opacity-60 ${
-          tone === 'danger'
-            ? 'text-kumo-danger hover:bg-kumo-danger-tint'
-            : 'text-kumo-brand hover:bg-kumo-tint'
-        }`}
+        className="inline-flex h-7 cursor-pointer items-center rounded-lg px-2.5 text-[12px] leading-4 font-medium tracking-[-0.1px] text-kumo-danger transition-[background-color,transform] duration-150 ease-out hover:bg-kumo-danger-tint active:scale-[0.97] disabled:opacity-60"
       >
         {busy ? (busyLabel ?? `${label}…`) : label}
       </button>
@@ -263,7 +251,7 @@ export default function ShareModal({
   const toasts = useKumoToastManager()
   const [collaborators, setCollaborators] = useState<CollaboratorInfo[]>([])
   const [membershipStatus, setMembershipStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
-  const [shareLinks, setShareLinks] = useState<ShareLinkInfo[]>([])
+  const [linkPolicies, setLinkPolicies] = useState<LinkPolicyInfo[]>([])
   const [addUsername, setAddUsername] = useState('')
   const [staged, setStaged] = useState<StagedRecipient[]>([])
   // Focus stays in the field when a chip is added or removed, so the change is announced here.
@@ -288,18 +276,17 @@ export default function ShareModal({
   const gadgetId = target.kind === 'gadget' ? target.gadgetId : undefined
   const gadgetUrlId = target.kind === 'gadget' ? target.urlId : undefined
   const containsRestrictedData = metadata.containsRestrictedData === true
-  // The server refuses share links and non-owner invites once this is set; hide those controls.
+  // The server turns every link policy off and refuses non-owner invites once this is set; hide
+  // those controls.
   const ownerInvitesOnly = metadata.ownerInvitesOnly === true
   const canInvite = !ownerInvitesOnly || isOwner
   const canUseShareLinks = !ownerInvitesOnly
   const directoryQuery = addUsername.trim()
-  // What the composer and the custom-link composer give, in a gadget's dialog. A "Can view" picked
-  // before the deployment forbade views is kept, and sends nothing until "Can use" is picked, so
-  // a change of policy never turns a view share into a live one.
+  // What the composer gives, in a gadget's dialog. A "Can view" picked before the deployment
+  // forbade views is kept, and sends nothing until "Can use" is picked, so a change of policy never
+  // turns a view share into a live one.
   const [inviteAccess, setInviteAccess] = useState<GadgetAccess>('use')
-  const [newLinkAccess, setNewLinkAccess] = useState<GadgetAccess>('use')
   const inviteAccessForbidden = inviteAccess === 'view' && !snapshotSharingEnabled
-  const newLinkAccessForbidden = newLinkAccess === 'view' && !snapshotSharingEnabled
   // Everyone who already holds what this dialog grants -- the caller, the owner (absent from
   // listCollaborators() when the caller is a collaborator), and collaborators with the workspace or
   // with this gadget -- plus everyone already staged. Anyone else can still be given it, such as a
@@ -355,21 +342,17 @@ export default function ShareModal({
   const canSubmitInvite = inviteCount > 0 && (directoryQuery === '' || typedRecipient !== null) &&
     !inviteAccessForbidden
   const [adding, setAdding] = useState(false)
-  const [newLinkNote, setNewLinkNote] = useState('')
   const [requirements, setRequirements] = useState<ObserverBindingNeed[] | null>(null)
   const [requirementsFailed, setRequirementsFailed] = useState(false)
   // A page of the dialog that stands in for the sharing view until its back button.
-  const [subpage, setSubpage] = useState<'resources' | 'advanced' | 'snapshot' | null>(null)
+  const [subpage, setSubpage] = useState<'resources' | 'snapshot' | null>(null)
   const [previewFullscreenRequested, setPreviewFullscreen] = useState(false)
   const [askingAgent, setAskingAgent] = useState(false)
   const navigate = useNavigate()
   const vendorBranding = useVendorBranding(authenticatedApi)
-  const [creatingLink, setCreatingLink] = useState(false)
-  const [creatingDefaultLink, setCreatingDefaultLink] = useState(false)
-  const [showLinkComposer, setShowLinkComposer] = useState(false)
-  const [confirmationTarget, setConfirmationTarget] = useState<ConfirmationTarget | null>(null)
+  const [removingId, setRemovingId] = useState<string | null>(null)
+  const [policyChange, setPolicyChange] = useState<PolicyChange | null>(null)
   const [confirmationBusy, setConfirmationBusy] = useState(false)
-  const creatingLinkRef = useRef(false)
   const addingRef = useRef(false)
   const landedTimerRef = useRef<number | null>(null)
   const [directoryPortalContainer, setDirectoryPortalContainer] =
@@ -377,13 +360,10 @@ export default function ShareModal({
   // Menus portal here, inside the dialog: Kumo's own body portal paints beneath the dialog, and a
   // host elsewhere on the body is hidden from assistive technology while the dialog is modal.
   const [menuPortalContainer, setMenuPortalContainer] = useState<HTMLDivElement | null>(null)
-  const [gadgetTooltip, setGadgetTooltip] = useState<{ linkId: string; pinned: boolean } | null>(null)
-  const gadgetTooltipId = useId()
   const [scrolled, setScrolled] = useState(false)
   // A page replaces the view holding the button that opened it, and leaving it unmounts Back, so
   // focus is handed across explicitly rather than left to fall back to the dialog.
   const backButtonRef = useRef<HTMLButtonElement>(null)
-  const advancedButtonRef = useRef<HTMLButtonElement>(null)
   const resourcesButtonRef = useRef<HTMLButtonElement>(null)
   const snapshotButtonRef = useRef<HTMLButtonElement>(null)
   const openSubpage = (page: NonNullable<typeof subpage>) => {
@@ -391,47 +371,15 @@ export default function ShareModal({
     backButtonRef.current?.focus()
   }
   const closeSubpage = () => {
-    const opener = subpage === 'resources' ? resourcesButtonRef
-      : subpage === 'snapshot' ? snapshotButtonRef
-      : advancedButtonRef
+    const opener = subpage === 'resources' ? resourcesButtonRef : snapshotButtonRef
     flushSync(() => setSubpage(null))
     opener.current?.focus()
   }
   const [landedPersonIds, setLandedPersonIds] = useState<ReadonlySet<string>>(NO_IDS)
-  const [landedShareLinkId, setLandedShareLinkId] = useState<string | null>(null)
-  const [editingShareLinkId, setEditingShareLinkId] = useState<string | null>(null)
-  const [editingShareLinkNote, setEditingShareLinkNote] = useState('')
-  const [savingShareLinkNote, setSavingShareLinkNote] = useState(false)
-  const [copyingLinkId, setCopyingLinkId] = useState<string | null>(null)
-  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null)
-  const linkNameRef = useRef<HTMLInputElement>(null)
-  const renameInputRef = useRef<HTMLInputElement>(null)
-  const savingShareLinkNoteRef = useRef(false)
-  const copyingLinkRef = useRef(false)
-  const copiedTimerRef = useRef<number | null>(null)
-  // Freshly-minted share URLs, kept only in memory for the life of this modal session so repeat
-  // Copy clicks on the same link re-use the URL.
-  const copiedUrlsRef = useRef<Map<string, string>>(new Map())
-
-  // Focus the link-name field when the composer opens, without scrolling the sticky region
-  // (autoFocus would jump the scroll position and shift layout).
-  useEffect(() => {
-    if (showLinkComposer) {
-      linkNameRef.current?.focus({ preventScroll: true })
-    }
-  }, [showLinkComposer])
-
-  useEffect(() => {
-    if (editingShareLinkId) {
-      renameInputRef.current?.focus({ preventScroll: true })
-      renameInputRef.current?.select()
-    }
-  }, [editingShareLinkId])
 
   useEffect(() => {
     return () => {
       if (landedTimerRef.current !== null) window.clearTimeout(landedTimerRef.current)
-      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
     }
   }, [])
 
@@ -495,19 +443,17 @@ export default function ShareModal({
 
   const loadData = useCallback(async () => {
     try {
-      const [collabs, keys] = await Promise.all([
+      const [collabs, policies] = await Promise.all([
         overseer.listCollaborators(),
-        overseer.listShareLinks(),
+        overseer.listLinkPolicies(),
       ])
       setCollaborators(collabs)
-      setShareLinks(keys)
+      setLinkPolicies(policies)
       setMembershipStatus('ready')
-      return { collaborators: collabs, shareLinks: keys }
     } catch (err) {
       console.error('Failed to load share data:', err)
       toasts.add({ title: 'Failed to load sharing info', variant: 'error' })
       setMembershipStatus(current => current === 'ready' ? current : 'failed')
-      return null
     }
   }, [overseer])
 
@@ -549,23 +495,11 @@ export default function ShareModal({
         // or has failed: their chip is the only record of the outcome.
         const inFlight = addingRef.current
         setStaged(current => inFlight ? current : current.filter(recipient => recipient.error))
-        setNewLinkNote('')
-        setNewLinkAccess('use')
         setInviteAccess('use')
-        setShowLinkComposer(false)
         setSubpage(null)
         setPreviewFullscreen(false)
-        setConfirmationTarget(null)
-        setEditingShareLinkId(null)
-        setEditingShareLinkNote('')
-        setCopiedLinkId(null)
-        setCopyingLinkId(null)
-        setGadgetTooltip(null)
-        if (copiedTimerRef.current !== null) {
-          window.clearTimeout(copiedTimerRef.current)
-          copiedTimerRef.current = null
-        }
-        copiedUrlsRef.current.clear()
+        setRemovingId(null)
+        setPolicyChange(null)
       }
     } else {
       setMembershipStatus('loading')
@@ -581,44 +515,36 @@ export default function ShareModal({
     (gadgetId === undefined
       ? access.role === 'build'
       : access.role === 'use' && access.gadgetIds.includes(gadgetId)))
-  // Anyone besides the viewer who can open what the plain (secret-free) URL leads to.
-  const othersHaveAccess = !isOwner || collaborators.some(({ profile, access }) =>
-    profile.id !== currentUser?.id &&
-    (access.role === 'build' || (gadgetId !== undefined && access.gadgetIds.includes(gadgetId) &&
-      (snapshotSharingEnabled || !holdsOnlyView(access, gadgetId)))))
-  const sortedShareLinks = useMemo(
-    () => [...shareLinks].toSorted((a, b) => b.created.getTime() - a.created.getTime()),
-    [shareLinks],
-  )
-  // Links to one gadget name it; a link naming none grants the workspace, or the several gadgets
-  // it lists, which stay with the workspace since no one gadget's dialog owns them.
-  const visibleShareLinks = sortedShareLinks.filter(link => link.gadgetId === gadgetId)
-  // The viewer's own default link gets the "Anyone with your link" control; every other link,
-  // including other people's defaults, is managed on the dialog's Advanced page. Once share links
-  // are disabled (`ownerInvitesOnly`) no link grants anything, so the control would misstate the
-  // link's effect: it goes, and a leftover default link is listed with the others to be revoked.
-  const myDefaultLink = canUseShareLinks
-    ? visibleShareLinks.find(link => link.default && link.createdBy.id === currentUser?.id)
+  // The workspace's members besides the viewer, the owner among them, for the gadget dialog's
+  // summary row.
+  const otherMemberCount = collaborators.filter(({ profile, access }) =>
+    profile.id !== currentUser?.id && access.role === 'build').length + (isOwner ? 0 : 1)
+  const otherMembersLabel = otherMemberCount === 0
+    ? 'you'
+    : `you and ${otherMemberCount} ${otherMemberCount === 1 ? 'other' : 'others'}`
+  // The target's link policy: what opening this dialog's link gives anyone signed in, or null
+  // when only the people with access can open it. All are off once the workspace is
+  // owner-invites-only.
+  const linkTarget: LinkTarget = gadgetId === undefined ? 'workspace' : { gadgetId }
+  const linkPolicy = canUseShareLinks
+    ? linkPolicies.find(policy => gadgetId === undefined
+      ? policy.target === 'workspace'
+      : policy.target !== 'workspace' && policy.target.gadgetId === gadgetId)
     : undefined
-  // Only the owner and a link's creator can copy, rename or revoke it, so anyone else's links
-  // aren't listed to a collaborator; they still explain how people joined.
-  const advancedShareLinks = visibleShareLinks.filter(link => link !== myDefaultLink &&
-    (isOwner || link.createdBy.id === currentUser?.id))
-  const myLinkAccess: GadgetAccess | undefined = myDefaultLink && (myDefaultLink.mode ?? 'use')
-  const myLinkLabel = myLinkAccess === undefined ? 'Requires invite'
-    : gadgetId === undefined ? 'Can join' : ACCESS_LABELS[myLinkAccess]
+  const linkAccess: LinkAccess | null = linkPolicy?.access ?? null
+  const linkChoices: (LinkAccess | null)[] = gadgetId === undefined
+    ? [null, 'join']
+    : [null, ...offeredAccess]
   // Someone who can't invite has no recipient to verify. While loading, show nothing rather than
   // reserve space for an answer we don't have yet.
   const showResourcesPill = canInvite && (requirementsFailed || (requirements?.length ?? 0) > 0)
-  const showAdvancedButton = canUseShareLinks || advancedShareLinks.length > 0
   // A gadget's snapshot matters once anyone may open it: only people who can view the gadget do,
   // since people who can use it open it live or not at all. Nobody can while views are forbidden.
   const showSnapshotCard = snapshotSharingEnabled && gadgetId !== undefined && open &&
     (inviteAccess === 'view' ||
       members.some(({ access }) => holdsOnlyView(access, gadgetId)) ||
-      visibleShareLinks.some(link => link.mode === 'view'))
+      linkAccess === 'view')
   const shownSubpage = subpage === 'resources' && showResourcesPill ? 'resources'
-    : subpage === 'advanced' && showAdvancedButton ? 'advanced'
     : subpage === 'snapshot' && showSnapshotCard ? 'snapshot'
     : null
   // Derived, so leaving the snapshot page can't leave the dialog set up for full screen.
@@ -626,48 +552,20 @@ export default function ShareModal({
   // What the full-screen preview covers, kept out of the dialog's focus order and accessibility tree.
   const coveredByPreview = previewFullscreen ? true : undefined
   const ownerData = isOwner ? 'your' : `${metadata.owner?.name ?? 'the owner'}’s`
-  const removeTarget = confirmationTarget?.kind === 'remove' ? confirmationTarget : null
-  const revokeTarget = confirmationTarget?.kind === 'revoke' ? confirmationTarget : null
-  const defaultLinkRevoke = myDefaultLink && revokeTarget?.linkId === myDefaultLink.linkId
-    ? revokeTarget : null
 
-  // The edges granting what this dialog grants, ignoring someone's grants of anything else.
-  const scopedEdges = (info: CollaboratorInfo): PermissionEdge[] => info.addedBy.filter(edge =>
-    ((edge.role ?? 'build') === 'build' ? 'workspace' : edge.gadgetId) === (gadgetId ?? 'workspace'))
-
-  // The server lets a non-owner remove only the access they granted directly; see removeCollaborator.
-  const canRemove = (info: CollaboratorInfo): boolean => isOwner || scopedEdges(info).some(edge =>
-    edge.type === 'user' && edge.sharer === currentUser?.id)
-  const removableMembers = members.filter(canRemove)
-  const otherMembers = members.filter(info => !canRemove(info))
-
-  const sharerName = (profileId: string): string => {
+  const personName = (profileId: string): string => {
     if (profileId === currentUser?.id) return 'you'
     if (ownerProfile && profileId === ownerProfile.id) return ownerProfile.name
     return collaborators.find(({ profile }) => profile.id === profileId)?.profile.name ?? profileId
   }
 
-  // Whether `sourceId` (a sharer, or a link's creator) still confers what they granted. Revocation
-  // is lazy (see the backend's sharing.ts): the graph keeps an edge from someone who has since lost
-  // access, so it comes back if they do, but until then it grants nothing. A grant counts only
-  // while its source is the owner or holds "build".
-  const sourceConfers = (sourceId: string): boolean => sourceId === ownerProfile?.id ||
-    collaborators.some(({ profile, access }) => profile.id === sourceId && access.role === 'build')
-
-  // Why someone is here, from the edges that still grant what this dialog grants; undefined if
-  // none do. A revoked link is absent from `shareLinks`, and once the workspace is
-  // owner-invites-only only the owner's direct grants count.
+  // Why someone is here: their grants of what this dialog grants, ignoring their grants of
+  // anything else. Undefined if they hold none.
   const describeAccess = (info: CollaboratorInfo): string | undefined => {
-    const reasons = scopedEdges(info).flatMap(edge => {
-      if (edge.type === 'user') {
-        if (ownerInvitesOnly ? edge.sharer !== ownerProfile?.id : !sourceConfers(edge.sharer)) return []
-        return [`Invited by ${sharerName(edge.sharer)}`]
-      }
-      const link = shareLinks.find(item => item.linkId === edge.keyId)
-      const creator = link?.createdBy
-      if (!link || !creator || ownerInvitesOnly || !sourceConfers(creator.id)) return []
-      if (creator.id !== currentUser?.id) return [`Joined with ${creator.name}’s link`]
-      return [link.default ? 'Joined with your link' : 'Joined with your custom share link']
+    const reasons = info.grants.flatMap(grant => {
+      const grantGadgetId = grant.grant === 'workspace' ? undefined : grant.grant.gadgetId
+      if (grantGadgetId !== gadgetId) return []
+      return [grant.via === 'invite' ? `Invited by ${personName(grant.invitedBy)}` : 'Joined with link']
     })
     return reasons.length > 0 ? [...new Set(reasons)].join(' · ') : undefined
   }
@@ -675,32 +573,21 @@ export default function ShareModal({
   const viewerRecord = collaborators.find(({ profile }) => profile.id === currentUser?.id)
   const viewerAccessDetail = viewerRecord && describeAccess(viewerRecord)
 
-  // Where someone who already has access opens what this dialog grants. Access was granted
-  // already, so this carries no secret and is safe to show and re-show — unlike a share link's URL.
+  // The page that opens what this dialog grants, which is also its link.
   const accessUrl = destinationUrl(metadata.id, gadgetUrlId)
-
-  // The footer's link: the viewer's own link while it's on, else the plain URL, which opens only
-  // for people who already have access. A view link mints no new URL while views are forbidden: a
-  // recipient could join through it but open nothing.
-  const footerCopiesMyLink = myDefaultLink !== undefined && canUseShareLinks &&
-    (snapshotSharingEnabled || myDefaultLink.mode !== 'view')
   const copyDialogLink = async () => {
-    if (footerCopiesMyLink) {
-      await handleCopyShareLink(myDefaultLink)
-    } else if (await copyToClipboard(accessUrl)) {
+    if (await copyToClipboard(accessUrl)) {
       toasts.add({ title: 'Link copied to clipboard.', variant: 'success' })
     } else {
-      toasts.add({ title: 'Could not copy the workspace link.', variant: 'error' })
+      toasts.add({ title: 'Could not copy the link.', variant: 'error' })
     }
   }
 
-  const showLandedRow = (kind: 'person' | 'shareLink', ids: string[]) => {
+  const showLandedPeople = (ids: string[]) => {
     if (landedTimerRef.current !== null) window.clearTimeout(landedTimerRef.current)
-    setLandedPersonIds(kind === 'person' ? new Set(ids) : NO_IDS)
-    setLandedShareLinkId(kind === 'shareLink' ? ids[0] : null)
+    setLandedPersonIds(new Set(ids))
     landedTimerRef.current = window.setTimeout(() => {
       setLandedPersonIds(NO_IDS)
-      setLandedShareLinkId(null)
       landedTimerRef.current = null
     }, 2200)
   }
@@ -772,7 +659,7 @@ export default function ShareModal({
     setAdding(true)
     try {
       const settled = await Promise.allSettled(
-        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, inviteAccess), undefined)))
+        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, inviteAccess))))
       const added: AiChatAuthorInfo[] = []
       // Given the snapshot but already holding the full gadget, which a share never narrows.
       const keptFull: string[] = []
@@ -807,7 +694,7 @@ export default function ShareModal({
       if (added.length > 0) {
         const names = added.map(profile => profile.name)
         await loadData()
-        showLandedRow('person', added.map(profile => profile.id))
+        showLandedPeople(added.map(profile => profile.id))
         toasts.add({
           title: `Added ${NAME_LIST.format(names)} as ${names.length === 1 ? 'a collaborator' : 'collaborators'}.`,
           variant: 'success',
@@ -825,147 +712,36 @@ export default function ShareModal({
     }
   }
 
-  const handleCreateShareLink = async () => {
-    if (creatingLinkRef.current || newLinkAccessForbidden) return
-    creatingLinkRef.current = true
-    setCreatingLink(true)
+  const handleConfirmRemoveCollaborator = async () => {
+    if (removingId === null || confirmationBusy) return
+    setConfirmationBusy(true)
     try {
-      const { key, linkId } = await overseer.createShareLink(
-        grantFor(gadgetId, newLinkAccess), newLinkNote.trim() || undefined)
-      const url = destinationUrl(metadata.id, gadgetUrlId, key)
-      setNewLinkNote('')
-      setShowLinkComposer(false)
-      // The new row's Copy reuses the key minted here, so its first copy needs no round trip.
-      copiedUrlsRef.current.set(linkId, url)
-      await loadData()
-      showLandedRow('shareLink', [linkId])
-    } catch (err: any) {
-      // Keep the composer and its values open so the user can retry without re-entering them.
-      toasts.add({ title: err.message || 'Failed to create share link.', variant: 'error' })
-    } finally {
-      creatingLinkRef.current = false
-      setCreatingLink(false)
-    }
-  }
-
-  // Creates the viewer's default link for what this dialog grants, giving `access` in a gadget's.
-  const createDefaultLink = async (access: GadgetAccess) => {
-    const { key, linkId } = await overseer.createShareLink(
-      grantFor(gadgetId, access), undefined, { default: true })
-    // Kept so the first Copy needs no round trip and lands within the click's user activation.
-    copiedUrlsRef.current.set(linkId, destinationUrl(metadata.id, gadgetUrlId, key))
-  }
-
-  // Turning "Anyone with your link" on. Turning it off, or changing what it gives, is a revocation,
-  // confirmed in place.
-  const handleEnableDefaultLink = async (access: GadgetAccess) => {
-    setCreatingDefaultLink(true)
-    try {
-      await createDefaultLink(access)
+      await overseer.removeCollaborator(removingId, gadgetId)
+      setRemovingId(null)
+      toasts.add({
+        title: gadgetId === undefined ? 'Collaborator removed.' : 'Removed their access to this gadget.',
+        variant: 'success',
+      })
     } catch (err: unknown) {
       toasts.add({
-        title: err instanceof Error && err.message ? err.message : 'Failed to turn on link sharing.',
+        title: err instanceof Error && err.message ? err.message : 'Failed to remove collaborator.',
         variant: 'error',
       })
     } finally {
-      // Even on failure: another tab may have made the default this one refused to duplicate.
       await loadData()
-      setCreatingDefaultLink(false)
-    }
-  }
-
-  // Copy a share link again. Secrets are never stored, so the previously-shown URL can't be
-  // re-displayed. We mint a new secret for the same logical link and copy that.
-  const handleCopyShareLink = async (link: ShareLinkInfo) => {
-    const { linkId } = link
-    if (copyingLinkRef.current) return
-    copyingLinkRef.current = true
-    setCopyingLinkId(linkId)
-    try {
-      // Re-use a URL already minted for this link during this session.
-      let url = copiedUrlsRef.current.get(linkId)
-      if (!url) {
-        const { key } = await overseer.newShareLinkKey(linkId)
-        // Every link listed here grants what this dialog does (see visibleShareLinks).
-        url = destinationUrl(metadata.id, gadgetUrlId, key)
-        copiedUrlsRef.current.set(linkId, url)
-      }
-      const copied = await copyToClipboard(url)
-      if (!copied) {
-        toasts.add({ title: 'Could not copy share link.', variant: 'error' })
-        return
-      }
-      setCopiedLinkId(linkId)
-      showLandedRow('shareLink', [linkId])
-      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
-      copiedTimerRef.current = window.setTimeout(() => {
-        setCopiedLinkId(current => (current === linkId ? null : current))
-        copiedTimerRef.current = null
-      }, 2000)
-      toasts.add({ title: 'Link copied to clipboard.', variant: 'success' })
-    } catch (err: any) {
-      toasts.add({ title: err.message || 'Failed to copy share link.', variant: 'error' })
-    } finally {
-      copyingLinkRef.current = false
-      setCopyingLinkId(null)
-    }
-  }
-
-  const handleStartRemoveCollaborator = async (profileId: string) => {
-    setConfirmationTarget({ kind: 'remove', profileId, dependents: [], previewing: true, keepSet: new Set() })
-    try {
-      const dependents = await overseer.previewRemoveCollaborator(profileId, gadgetId)
-      setConfirmationTarget(current => current?.kind === 'remove' && current.profileId === profileId
-        ? { ...current, dependents, previewing: false }
-        : current)
-    } catch (err: any) {
-      setConfirmationTarget(current => current?.kind === 'remove' && current.profileId === profileId ? null : current)
-      toasts.add({ title: err.message || 'Failed to preview collaborator removal.', variant: 'error' })
-    }
-  }
-
-  const handleConfirmRemoveCollaborator = async () => {
-    if (!removeTarget || removeTarget.previewing || confirmationBusy) return
-    setConfirmationBusy(true)
-    try {
-      const removed = await overseer.removeCollaborator(
-        removeTarget.profileId, [...removeTarget.keepSet], gadgetId)
-      setConfirmationTarget(null)
-      toasts.add({
-        title: removed.length > 0
-          ? (gadgetId === undefined ? 'Collaborator removed.' : 'Removed their access to this gadget.')
-          : 'Your direct grant was removed. This collaborator still has access through another source.',
-        variant: 'success',
-      })
-      await loadData()
-    } catch (err: any) {
-      toasts.add({ title: err.message || 'Failed to remove collaborator.', variant: 'error' })
-    } finally {
       setConfirmationBusy(false)
     }
   }
 
-  // Changes what someone holds of this gadget. A share never narrows anyone's access, so going down
-  // to the snapshot removes the viewer's grants of the gadget and shares the snapshot in one call,
-  // which the restart that narrowing schedules can't split: they keep the full gadget if someone
-  // else gave it to them. Nobody given a gadget can share it on, so the removal never strands
-  // anyone downstream.
+  // Sets what someone holds of this gadget to exactly `access`, replacing whatever invitation or
+  // link grant of it they held.
   const handleChangeAccess = async (profile: AiChatAuthorInfo, access: GadgetAccess) => {
     if (gadgetId === undefined || confirmationBusy) return
     setConfirmationBusy(true)
     try {
-      let held: GadgetAccess
-      if (access === 'view') {
-        const narrowed = await overseer.removeCollaborator(profile.id, [], gadgetId, true)
-        held = narrowed.some(entry => entry.profile.id === profile.id) ? 'view' : 'use'
-      } else {
-        const info = await overseer.addCollaborator(profile.id, grantFor(gadgetId, access), undefined)
-        held = info && holdsOnlyView(info.access, gadgetId) ? 'view' : 'use'
-      }
-      toasts.add(held === access
-        ? { title: `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`, variant: 'success' }
-        : { title: `${profile.name} can still use this gadget through someone else’s share.`, variant: 'info' })
-      showLandedRow('person', [profile.id])
+      await overseer.changeCollaboratorAccess(profile.id, gadgetId, access)
+      toasts.add({ title: `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`, variant: 'success' })
+      showLandedPeople([profile.id])
     } catch (err: unknown) {
       toasts.add({
         title: err instanceof Error && err.message ? err.message : 'Failed to change their access.',
@@ -977,76 +753,15 @@ export default function ShareModal({
     }
   }
 
-  const startRenameShareLink = (link: ShareLinkInfo) => {
-    // Renaming and the destructive confirm are mutually exclusive in-place editors on the same row.
-    setConfirmationTarget(null)
-    setEditingShareLinkId(link.linkId)
-    setEditingShareLinkNote(link.note ?? '')
-  }
-
-  const cancelRenameShareLink = () => {
-    setEditingShareLinkId(null)
-    setEditingShareLinkNote('')
-  }
-
-  const handleSaveShareLinkNote = async () => {
-    if (!editingShareLinkId || savingShareLinkNoteRef.current) return
-    const linkId = editingShareLinkId
-    const note = editingShareLinkNote.trim()
-    if (note === (shareLinks.find(link => link.linkId === linkId)?.note ?? '')) {
-      cancelRenameShareLink()
-      return
-    }
-    savingShareLinkNoteRef.current = true
-    setSavingShareLinkNote(true)
-    try {
-      await overseer.updateShareLink(linkId, note || undefined)
-      cancelRenameShareLink()
-      await loadData()
-      showLandedRow('shareLink', [linkId])
-      toasts.add({ title: 'Share link renamed.', variant: 'success' })
-    } catch (err: any) {
-      toasts.add({ title: err.message || 'Failed to rename share link.', variant: 'error' })
-    } finally {
-      savingShareLinkNoteRef.current = false
-      setSavingShareLinkNote(false)
-    }
-  }
-
-  const handleStartRevokeShareLink = async (linkId: string, replaceWith?: GadgetAccess) => {
-    cancelRenameShareLink()
-    setConfirmationTarget({ kind: 'revoke', linkId, dependents: [], previewing: true, keepSet: new Set(), replaceWith })
-    try {
-      const dependents = await overseer.previewRevokeShareLink(linkId)
-      const previewed = { kind: 'revoke', linkId, dependents, previewing: false, keepSet: new Set<string>(), replaceWith } as const
-      setConfirmationTarget(current => current?.kind === 'revoke' && current.linkId === linkId ? previewed : current)
-      // Changing what the link gives asks first only if that costs someone their access.
-      if (replaceWith && dependents.length === 0) await revokeShareLink(previewed)
-    } catch (err: unknown) {
-      setConfirmationTarget(current => current?.kind === 'revoke' && current.linkId === linkId ? null : current)
-      toasts.add({
-        title: err instanceof Error && err.message ? err.message : 'Failed to preview share-link revocation.',
-        variant: 'error',
-      })
-    }
-  }
-
-  const revokeShareLink = async (target: Extract<ConfirmationTarget, { kind: 'revoke' }>) => {
+  const applyLinkPolicy = async (access: LinkAccess | null, keepUsers: string[]) => {
     setConfirmationBusy(true)
     try {
-      if (target.replaceWith) {
-        const { key, linkId } = await overseer.changeDefaultShareLink(
-          target.linkId, grantFor(gadgetId, target.replaceWith), [...target.keepSet])
-        // Kept so the first Copy needs no round trip, as createDefaultLink() does.
-        copiedUrlsRef.current.set(linkId, destinationUrl(metadata.id, gadgetUrlId, key))
-      } else {
-        await overseer.revokeShareLink(target.linkId, [...target.keepSet])
-      }
-      setConfirmationTarget(null)
-      toasts.add({ title: target.replaceWith ? 'Link access changed.' : 'Share link revoked.', variant: 'success' })
+      await overseer.setLinkPolicy(linkTarget, access, keepUsers)
+      setPolicyChange(null)
+      toasts.add({ title: access === null ? 'Link sharing turned off.' : 'General access changed.', variant: 'success' })
     } catch (err: unknown) {
       toasts.add({
-        title: err instanceof Error && err.message ? err.message : 'Failed to revoke share link.',
+        title: err instanceof Error && err.message ? err.message : 'Failed to change general access.',
         variant: 'error',
       })
     } finally {
@@ -1055,9 +770,35 @@ export default function ShareModal({
     }
   }
 
-  const handleConfirmRevokeShareLink = async () => {
-    if (!revokeTarget || revokeTarget.previewing || confirmationBusy) return
-    await revokeShareLink(revokeTarget)
+  // Changing general access asks first only if it narrows someone the link admitted, who may then
+  // be kept as invitations.
+  const handleStartPolicyChange = async (access: LinkAccess | null) => {
+    if (confirmationBusy) return
+    setPolicyChange({ access, dependents: [], previewing: true, keepSet: new Set() })
+    let dependents: AffectedCollaborator[]
+    try {
+      dependents = await overseer.previewSetLinkPolicy(linkTarget, access)
+    } catch (err: unknown) {
+      setPolicyChange(null)
+      toasts.add({
+        title: err instanceof Error && err.message ? err.message : 'Failed to check who the change affects.',
+        variant: 'error',
+      })
+      return
+    }
+    if (dependents.length > 0) {
+      setPolicyChange(current => current?.previewing && current.access === access
+        ? { ...current, dependents, previewing: false }
+        : current)
+      return
+    }
+    setPolicyChange(null)
+    await applyLinkPolicy(access, [])
+  }
+
+  const handleConfirmPolicyChange = async () => {
+    if (!policyChange || policyChange.previewing || confirmationBusy) return
+    await applyLinkPolicy(policyChange.access, [...policyChange.keepSet])
   }
 
   // Starts a chat whose first message asks the agent to make the gadget work for people who have
@@ -1089,74 +830,61 @@ export default function ShareModal({
     }
   }
 
-  // One collaborator's row: who they are, why they're here, and, where the viewer may remove them,
-  // the removal flow with its choice of dependents to keep.
+  // One collaborator's row: who they are, why they're here, and the menu that changes or removes
+  // what they hold of this dialog's target. Anyone who can share may manage anyone but the owner.
   const renderCollaborator = (info: CollaboratorInfo) => {
     const { profile } = info
-    const removing = removeTarget?.profileId === profile.id ? removeTarget : null
-    const downstreamDependents = removing
-      ? removing.dependents.filter(dep => dep.profile.id !== profile.id)
-      : []
     // A gadget dialog lists only the people given that gadget, who use or view it rather than belong.
     const held: GadgetAccess | undefined = gadgetId === undefined ? undefined
       : holdsOnlyView(info.access, gadgetId) ? 'view' : 'use'
     const accessLabel = held === undefined ? 'Member' : ACCESS_LABELS[held]
-    const removable = canRemove(info)
-    // Anyone who can share can give the full gadget, but narrowing removes their grant first.
-    const changeable = held !== undefined && canInvite &&
-      (held === 'view' || (removable && snapshotSharingEnabled))
-    let trailing: ReactNode = <span className={ACCESS_LABEL}>{accessLabel}</span>
-    if (removing) {
-      trailing = (
-        <InlineConfirm
-          label="Remove"
-          busy={removing.previewing || confirmationBusy}
-          busyLabel={removing.previewing ? 'Checking…' : undefined}
-          onConfirm={handleConfirmRemoveCollaborator}
-          onCancel={() => setConfirmationTarget(null)}
+    const changeable = held !== undefined && offeredAccess.some(access => access !== held)
+    const trailing: ReactNode = removingId === profile.id ? (
+      <InlineConfirm
+        label="Remove"
+        busy={confirmationBusy}
+        onConfirm={handleConfirmRemoveCollaborator}
+        onCancel={() => setRemovingId(null)}
+      />
+    ) : (
+      <DropdownMenu>
+        <DropdownMenu.Trigger
+          render={(
+            <button type="button" aria-label={`${profile.name}: ${accessLabel}`} className={ACCESS_MENU_TRIGGER} disabled={confirmationBusy}>
+              {accessLabel} <CaretDown size={13} />
+            </button>
+          )}
         />
-      )
-    } else if (removable || changeable) {
-      trailing = (
-        <DropdownMenu>
-          <DropdownMenu.Trigger
-            render={(
-              <button type="button" aria-label={`${profile.name}: ${accessLabel}`} className={ACCESS_MENU_TRIGGER} disabled={confirmationBusy}>
-                {accessLabel} <CaretDown size={13} />
-              </button>
-            )}
-          />
-          <DropdownMenu.Content container={menuPortalContainer} align="end">
-            {changeable && (
-              <DropdownMenu.RadioGroup
-                value={held}
-                onValueChange={(value: GadgetAccess) => {
-                  if (value !== held) void handleChangeAccess(profile, value)
-                }}
-              >
-                {offeredAccess.map(access => (
-                  <DropdownMenu.RadioItem key={access} value={access} disabled={access === 'view' && !removable} closeOnClick>
-                    {ACCESS_LABELS[access]}
-                    <DropdownMenu.RadioItemIndicator />
-                  </DropdownMenu.RadioItem>
-                ))}
-              </DropdownMenu.RadioGroup>
-            )}
-            {changeable && removable && <DropdownMenu.Separator />}
-            {removable && (
-              <DropdownMenu.Item
-                variant="danger"
-                icon={<Trash size={14} />}
-                aria-label={`Remove ${profile.name}`}
-                onClick={() => handleStartRemoveCollaborator(profile.id)}
-              >
-                Remove
-              </DropdownMenu.Item>
-            )}
-          </DropdownMenu.Content>
-        </DropdownMenu>
-      )
-    }
+        <DropdownMenu.Content container={menuPortalContainer} align="end">
+          {changeable && (
+            <DropdownMenu.RadioGroup
+              value={held}
+              onValueChange={(value: GadgetAccess) => {
+                if (value !== held) void handleChangeAccess(profile, value)
+              }}
+            >
+              {offeredAccess.map(access => (
+                // Live use follows the invite rule: only the owner gives it once the workspace is
+                // owner-invites-only.
+                <DropdownMenu.RadioItem key={access} value={access} disabled={access === 'use' && !canInvite} closeOnClick>
+                  {ACCESS_LABELS[access]}
+                  <DropdownMenu.RadioItemIndicator />
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+          )}
+          {changeable && <DropdownMenu.Separator />}
+          <DropdownMenu.Item
+            variant="danger"
+            icon={<Trash size={14} />}
+            aria-label={`Remove ${profile.name}`}
+            onClick={() => setRemovingId(profile.id)}
+          >
+            Remove
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu>
+    )
     return (
       <AccessRow
         key={profile.id}
@@ -1165,25 +893,17 @@ export default function ShareModal({
         detail={describeAccess(info) ?? 'Member'}
         trailing={trailing}
         highlighted={landedPersonIds.has(profile.id)}
-      >
-        {removing && downstreamDependents.length > 0 && (
-          <div className="mt-2.5 share-expand-in">
-            <p className="mb-1.5 text-[12px] leading-4 text-kumo-subtle">
-              {downstreamDependents.length} other {downstreamDependents.length === 1 ? 'person loses' : 'people lose'} access through {profile.name}. Keep anyone?
-            </p>
-            <DependentKeepList
-              dependents={downstreamDependents}
-              keepSet={removing.keepSet}
-              onKeepSetChange={(keepSet) => setConfirmationTarget(current =>
-                current?.kind === 'remove' && current.profileId === profile.id
-                  ? { ...current, keepSet }
-                  : current
-              )}
-            />
-          </div>
-        )}
-      </AccessRow>
+      />
     )
+  }
+
+  // Who a previewed change of general access would narrow, and how.
+  const policyChangeNotice = (change: PolicyChange): string => {
+    const count = change.dependents.length
+    const people = count === 1 ? 'person' : 'people'
+    return change.access === null
+      ? `${count} ${people} who joined with the link ${count === 1 ? 'loses' : 'lose'} access. Keep anyone?`
+      : `${count} ${people} who joined with the link can then only view the snapshot. Keep anyone’s use?`
   }
 
   return (
@@ -1199,14 +919,12 @@ export default function ShareModal({
                 <CaretLeft size={16} />
               </WorkshopIconButton>
               <Dialog.Title className="truncate text-[18px] leading-6 font-medium tracking-[-0.4px] text-kumo-default">
-                {shownSubpage === 'resources' ? 'Protected resources' : shownSubpage === 'snapshot' ? 'Snapshot' : 'Advanced'}
+                {shownSubpage === 'resources' ? 'Protected resources' : 'Snapshot'}
               </Dialog.Title>
               <Dialog.Description className="sr-only">
                 {shownSubpage === 'resources'
                   ? 'What recipients must verify before they can open what you share.'
-                  : shownSubpage === 'snapshot'
-                    ? 'What people who can only view this gadget see.'
-                    : 'Manage share links.'}
+                  : 'What people who can only view this gadget see.'}
               </Dialog.Description>
             </div>
           ) : (
@@ -1509,13 +1227,13 @@ export default function ShareModal({
             {gadgetId !== undefined ? (
               <AccessRow
                 avatar={<div className={ROW_ICON}><UsersThree size={15} /></div>}
-                title={<>Members of this workspace <span className="text-kumo-subtle">(You)</span></>}
+                title={<>Members of this workspace <span className="text-kumo-subtle">({otherMembersLabel})</span></>}
                 trailing={<span className={ACCESS_LABEL}>Can edit</span>}
               />
             ) : currentUser && (
               <AccessRow
                 avatar={<PersonAvatar api={authenticatedApi} userId={currentUser.id} name={currentUser.name} size={32} />}
-                title={<>{currentUser.name} <span className="text-kumo-subtle">(You)</span></>}
+                title={<>{currentUser.name} <span className="text-kumo-subtle">(you)</span></>}
                 detail={isOwner ? 'Created this workspace' : viewerAccessDetail}
                 trailing={<span className={ACCESS_LABEL}>{isOwner ? 'Owner' : 'Member'}</span>}
               />
@@ -1523,14 +1241,15 @@ export default function ShareModal({
             {currentUser && canUseShareLinks && (
               <AccessRow
                 avatar={<div className={ROW_ICON}><Link size={15} /></div>}
-                title="Anyone with your link"
-                trailing={defaultLinkRevoke ? (
+                title="Anyone with link"
+                detail="Signed in to Cloudflare OS"
+                trailing={policyChange ? (
                   <InlineConfirm
-                    label={defaultLinkRevoke.replaceWith ? 'Change' : 'Turn off'}
-                    busy={defaultLinkRevoke.previewing || confirmationBusy}
-                    busyLabel={defaultLinkRevoke.previewing ? 'Checking…' : undefined}
-                    onConfirm={handleConfirmRevokeShareLink}
-                    onCancel={() => setConfirmationTarget(null)}
+                    label={policyChange.access === null ? 'Turn off' : 'Change'}
+                    busy={policyChange.previewing || confirmationBusy}
+                    busyLabel={policyChange.previewing ? 'Checking…' : undefined}
+                    onConfirm={handleConfirmPolicyChange}
+                    onCancel={() => setPolicyChange(null)}
                   />
                 ) : (
                   <DropdownMenu>
@@ -1538,84 +1257,67 @@ export default function ShareModal({
                       render={(
                         <button
                           type="button"
-                          aria-label={`Anyone with your link: ${myLinkLabel}`}
+                          aria-label={`Anyone with link: ${generalAccessLabel(gadgetId, linkAccess)}`}
                           className={ACCESS_MENU_TRIGGER}
-                          disabled={creatingDefaultLink || confirmationBusy}
+                          disabled={confirmationBusy}
                         >
-                          {myLinkLabel} <CaretDown size={13} />
+                          {generalAccessLabel(gadgetId, linkAccess)} <CaretDown size={13} />
                         </button>
                       )}
                     />
                     <DropdownMenu.Content container={menuPortalContainer} align="end" className="whitespace-nowrap">
                       <DropdownMenu.RadioGroup
-                        value={myLinkAccess ?? 'none'}
-                        onValueChange={(value: GadgetAccess | 'none') => {
-                          if (value === myLinkAccess || (value === 'none' && !myDefaultLink)) return
-                          if (!myDefaultLink) void handleEnableDefaultLink(value as GadgetAccess)
-                          else void handleStartRevokeShareLink(myDefaultLink.linkId, value === 'none' ? undefined : value)
+                        value={linkAccess ?? 'restricted'}
+                        onValueChange={(value: LinkAccess | 'restricted') => {
+                          const access = value === 'restricted' ? null : value
+                          if (access !== linkAccess) void handleStartPolicyChange(access)
                         }}
                       >
-                        {gadgetId === undefined ? (
-                          <DropdownMenu.RadioItem value="use" closeOnClick>
-                            Can join
-                            <DropdownMenu.RadioItemIndicator />
-                          </DropdownMenu.RadioItem>
-                        ) : offeredAccess.map(access => (
-                          <DropdownMenu.RadioItem key={access} value={access} closeOnClick>
-                            {ACCESS_LABELS[access]}
+                        {linkChoices.map(access => (
+                          <DropdownMenu.RadioItem key={access ?? 'restricted'} value={access ?? 'restricted'} closeOnClick>
+                            {generalAccessLabel(gadgetId, access)}
                             <DropdownMenu.RadioItemIndicator />
                           </DropdownMenu.RadioItem>
                         ))}
-                        <DropdownMenu.RadioItem value="none" closeOnClick>
-                          Requires invite
-                          <DropdownMenu.RadioItemIndicator />
-                        </DropdownMenu.RadioItem>
                       </DropdownMenu.RadioGroup>
                     </DropdownMenu.Content>
                   </DropdownMenu>
                 )}
               >
-                {defaultLinkRevoke && defaultLinkRevoke.dependents.length > 0 && (
+                {policyChange && policyChange.dependents.length > 0 && (
                   <div className="mt-2.5 share-expand-in">
                     <p className="mb-1.5 text-[12px] leading-4 text-kumo-subtle">
-                      {defaultLinkRevoke.dependents.length} {defaultLinkRevoke.dependents.length === 1 ? 'person loses' : 'people lose'} access through your link. Keep anyone?
+                      {policyChangeNotice(policyChange)}
                     </p>
                     <DependentKeepList
-                      dependents={defaultLinkRevoke.dependents}
-                      keepSet={defaultLinkRevoke.keepSet}
-                      onKeepSetChange={(keepSet) => setConfirmationTarget(current =>
-                        current?.kind === 'revoke' && current.linkId === defaultLinkRevoke.linkId
-                          ? { ...current, keepSet }
-                          : current
-                      )}
+                      dependents={policyChange.dependents}
+                      keepSet={policyChange.keepSet}
+                      onKeepSetChange={(keepSet) => setPolicyChange(current => current && { ...current, keepSet })}
                     />
                   </div>
                 )}
               </AccessRow>
             )}
-            {/* In the link row's place, sized as it is (an AccessRow: 8px padding around a 32px
-                icon), so the list below doesn't shift when the restriction arrives mid-session. */}
+            {/* In the link row's place, sized as it is (an AccessRow: 8px padding around its title
+                and detail lines), so the list below doesn't shift when the restriction arrives
+                mid-session. */}
             {currentUser && !canUseShareLinks && (
               <div role="note" aria-label="Share links are off" className="flex items-center gap-3 rounded-xl bg-kumo-warning-tint px-2 py-2">
                 <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-kumo-warning">
                   <LockSimple size={15} weight="bold" />
                 </div>
-                <p className="min-w-0 flex-1 truncate text-[14px] leading-5 tracking-[-0.25px] text-kumo-default">
-                  Share links are off{' '}
-                  <span className="text-kumo-subtle">
-                    · {isOwner ? 'add each person directly' : 'only the owner can add people'}
-                  </span>
-                </p>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14px] leading-5 tracking-[-0.25px] text-kumo-default">
+                    Share links are off
+                  </p>
+                  <p className="truncate text-[12px] leading-4 tracking-[-0.15px] text-kumo-subtle">
+                    {isOwner ? 'Add each person directly' : 'Only the owner can add people'}
+                  </p>
+                </div>
               </div>
             )}
             {/* The gadget dialog lists only the people given the gadget, so it shows no owner. */}
-            {(removableMembers.length > 0 || otherMembers.length > 0 || (!isOwner && gadgetId === undefined)) && (
-              <DottedDivider />
-            )}
-            {removableMembers.map(renderCollaborator)}
-            {removableMembers.length > 0 && (otherMembers.length > 0 || (!isOwner && gadgetId === undefined)) && (
-              <DottedDivider />
-            )}
+            {(members.length > 0 || (!isOwner && gadgetId === undefined)) && <DottedDivider />}
             {!isOwner && gadgetId === undefined && ownerProfile && (
               <AccessRow
                 avatar={<PersonAvatar api={authenticatedApi} userId={ownerProfile.id} name={ownerProfile.name} size={32} />}
@@ -1624,7 +1326,7 @@ export default function ShareModal({
                 trailing={<span className={ACCESS_LABEL}>Owner</span>}
               />
             )}
-            {otherMembers.map(renderCollaborator)}
+            {members.map(renderCollaborator)}
           </section>
 
           {showSnapshotCard && (
@@ -1645,221 +1347,6 @@ export default function ShareModal({
             </button>
           )}
         </div>
-
-        {shownSubpage === 'advanced' && (
-        <div className="chat-panel min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-6">
-          {canUseShareLinks && (
-          <div className="mt-2">
-            {showLinkComposer ? (
-                <div className="themed-compact-shadow flex h-12 items-center gap-2 overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base p-1.5 pl-3 transition-[border-color,box-shadow] focus-within:border-kumo-fill share-fade-in">
-                    <div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-kumo-tint text-kumo-subtle">
-                      <Link size={15} />
-                    </div>
-                    <input
-                      ref={linkNameRef}
-                      value={newLinkNote}
-                      onChange={(e) => setNewLinkNote(e.target.value)}
-                      onKeyDown={(e) => { if (!isImeComposing(e) && e.key === 'Enter') handleCreateShareLink() }}
-                      placeholder="Name this link (optional)…"
-                      aria-label="Share link name (optional)"
-                      className="h-9 min-w-0 flex-1 border-0 bg-transparent p-0 text-[14px] leading-5 tracking-[-0.25px] text-kumo-default outline-none placeholder:text-kumo-inactive"
-                      disabled={creatingLink}
-                    />
-                    {gadgetId !== undefined && (snapshotSharingEnabled || newLinkAccess === 'view') && (
-                      <DropdownMenu>
-                        <DropdownMenu.Trigger
-                          render={(
-                            <button type="button" aria-label={`Link access: ${ACCESS_LABELS[newLinkAccess]}`} className={ACCESS_MENU_TRIGGER} disabled={creatingLink}>
-                              {ACCESS_LABELS[newLinkAccess]} <CaretDown size={13} />
-                            </button>
-                          )}
-                        />
-                        <DropdownMenu.Content container={menuPortalContainer} align="end">
-                          <DropdownMenu.RadioGroup value={newLinkAccess} onValueChange={(value: GadgetAccess) => setNewLinkAccess(value)}>
-                            {offeredAccess.map(access => (
-                              <DropdownMenu.RadioItem key={access} value={access} closeOnClick>
-                                {ACCESS_LABELS[access]}
-                                <DropdownMenu.RadioItemIndicator />
-                              </DropdownMenu.RadioItem>
-                            ))}
-                          </DropdownMenu.RadioGroup>
-                        </DropdownMenu.Content>
-                      </DropdownMenu>
-                    )}
-                    <WorkshopButton tone="primary" className="shrink-0 !rounded-xl" onClick={handleCreateShareLink} disabled={creatingLink || newLinkAccessForbidden}>
-                      {creatingLink ? 'Creating…' : 'Create link'}
-                    </WorkshopButton>
-                    <WorkshopIconButton aria-label="Cancel creating link" onClick={() => setShowLinkComposer(false)}>
-                      <X size={14} />
-                    </WorkshopIconButton>
-                </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowLinkComposer(true)}
-                className="themed-compact-shadow flex h-12 w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-kumo-line/80 bg-kumo-base px-3 text-[13px] font-medium text-kumo-subtle transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-elevated/60 hover:text-kumo-default active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Link size={14} /> Create a custom share link
-              </button>
-            )}
-            {showLinkComposer && newLinkAccessForbidden && (
-              <p role="alert" className="mt-1.5 px-1 text-[12px] leading-4 text-kumo-danger">
-                View-only sharing is turned off on this deployment. Choose Can use to give live access.
-              </p>
-            )}
-          </div>
-          )}
-          {advancedShareLinks.length > 0 && (
-          <section aria-labelledby="links-heading" className="mt-4">
-            <div className="mb-2 px-1">
-              <h3 id="links-heading" className="text-[12px] leading-4 font-medium tracking-[-0.15px] text-kumo-subtle">
-                Custom share links
-              </h3>
-            </div>
-
-              <div className="overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base">
-                {advancedShareLinks.map((sk, index) => {
-                  const isRevoking = revokeTarget?.linkId === sk.linkId
-                  const isRenaming = editingShareLinkId === sk.linkId
-                  // A named link by its note, the viewer's own default link as theirs, and any
-                  // other link -- an unnamed one, or someone else's default -- by who made it.
-                  const name = !sk.default && sk.note ? sk.note
-                    : sk.default && sk.createdBy.id === currentUser?.id ? 'Your link' : `${sk.createdBy.name}’s link`
-                  return (
-                    <div key={sk.linkId} className={`group ${index > 0 ? 'border-t border-kumo-line/70' : ''} ${landedShareLinkId === sk.linkId ? 'share-row-land' : 'transition-colors duration-150 hover:bg-kumo-elevated/50'} px-3 py-2.5`}>
-                      <div className="flex items-center gap-3">
-                        <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-kumo-tint to-kumo-elevated text-kumo-subtle ring-1 ring-inset ring-kumo-line/60">
-                          <Link size={14} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          {isRenaming ? (
-                            <input
-                              ref={renameInputRef}
-                              value={editingShareLinkNote}
-                              onChange={(e) => setEditingShareLinkNote(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (isImeComposing(e)) return
-                                if (e.key === 'Enter') handleSaveShareLinkNote()
-                                if (e.key === 'Escape') cancelRenameShareLink()
-                              }}
-                              placeholder="Name this link…"
-                              aria-label="Share link name"
-                              className="block w-full border-0 bg-transparent p-0 text-[13px] leading-[17px] font-medium tracking-[-0.25px] text-kumo-default outline-none shadow-[inset_0_-1px_0_0_var(--color-kumo-line)] transition-shadow placeholder:font-normal placeholder:text-kumo-inactive focus:shadow-[inset_0_-1px_0_0_var(--color-kumo-fill)]"
-                              disabled={savingShareLinkNote}
-                            />
-                          ) : (
-                            <p className="truncate text-[13px] leading-[17px] font-medium tracking-[-0.25px] text-kumo-default">{name}</p>
-                          )}
-                          <p className="truncate text-[12px] leading-[15px] tracking-[-0.15px] text-kumo-subtle">Created by {sk.createdBy.name} · {formatRelativeTime(sk.created)}{sk.gadgetId !== undefined ? ` · ${ACCESS_LABELS[sk.mode ?? 'use']}` : ''}</p>
-                        </div>
-                        {isRenaming ? (
-                          <InlineConfirm
-                            label="Save"
-                            tone="brand"
-                            busy={savingShareLinkNote}
-                            onConfirm={handleSaveShareLinkNote}
-                            onCancel={cancelRenameShareLink}
-                          />
-                        ) : isRevoking ? (
-                          <InlineConfirm
-                            label="Revoke"
-                            busy={revokeTarget.previewing || confirmationBusy}
-                            busyLabel={revokeTarget.previewing ? 'Checking…' : undefined}
-                            onConfirm={handleConfirmRevokeShareLink}
-                            onCancel={() => setConfirmationTarget(null)}
-                          />
-                        ) : (
-                          <>
-                            {sk.gadgets && (
-                              <Tooltip
-                                open={open && gadgetTooltip?.linkId === sk.linkId}
-                                onOpenChange={(nextOpen, details) => {
-                                  // The button owns tap toggling; Kumo otherwise closes on pointerdown.
-                                  if (details.reason === 'trigger-press') return
-                                  setGadgetTooltip(current => {
-                                    // Hybrid devices synthesize mouseleave after a tap.
-                                    if (details.reason === 'trigger-hover' && current?.pinned) return current
-                                    if (nextOpen) return { linkId: sk.linkId, pinned: false }
-                                    return current?.linkId === sk.linkId ? null : current
-                                  })
-                                }}
-                                content={
-                                  <div role="tooltip" id={`${gadgetTooltipId}-${sk.linkId}`} data-share-link-gadgets>
-                                    <ul className="m-0 max-h-[min(20rem,calc(var(--available-height)_-_1rem))] max-w-xs list-none overflow-y-auto overscroll-contain p-0">
-                                      {sk.gadgets.map(gadget => <li key={gadget.id} className="truncate">{gadget.title}</li>)}
-                                    </ul>
-                                  </div>
-                                }
-                                asChild
-                              >
-                                <button
-                                  type="button"
-                                  aria-describedby={gadgetTooltip?.linkId === sk.linkId ? `${gadgetTooltipId}-${sk.linkId}` : undefined}
-                                  onClick={() => setGadgetTooltip(current => current?.linkId === sk.linkId
-                                    ? null : { linkId: sk.linkId, pinned: true })}
-                                  className="cursor-pointer rounded-md px-2 text-[12px] text-kumo-subtle underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
-                                >
-                                  {sk.gadgets.length} {sk.gadgets.length === 1 ? 'gadget' : 'gadgets'} · Cannot edit
-                                </button>
-                              </Tooltip>
-                            )}
-                            {!sk.default && (
-                              <WorkshopIconButton
-                                className="!h-7 !w-7 opacity-35 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                                onClick={() => startRenameShareLink(sk)}
-                                aria-label={`Rename ${name}`}
-                                disabled={confirmationBusy}
-                              >
-                                <PencilSimple size={13} />
-                              </WorkshopIconButton>
-                            )}
-                            {canUseShareLinks && (
-                              <WorkshopIconButton
-                                className="!h-7 !w-7"
-                                onClick={() => handleCopyShareLink(sk)}
-                                aria-label={`Copy ${name}`}
-                                disabled={confirmationBusy || copyingLinkId === sk.linkId ||
-                                  (!snapshotSharingEnabled && sk.mode === 'view')}
-                              >
-                                {copiedLinkId === sk.linkId ? <Check size={13} weight="bold" /> : <Copy size={13} />}
-                              </WorkshopIconButton>
-                            )}
-                            <WorkshopIconButton
-                              danger
-                              className="!h-7 !w-7 opacity-35 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                              onClick={() => handleStartRevokeShareLink(sk.linkId)}
-                              aria-label={`Revoke ${name}`}
-                              disabled={confirmationBusy}
-                            >
-                              <Trash size={13} />
-                            </WorkshopIconButton>
-                          </>
-                        )}
-                      </div>
-                      {isRevoking && revokeTarget.dependents.length > 0 && (
-                        <div className="mt-2.5 share-expand-in">
-                          <p className="mb-1.5 text-[12px] leading-4 text-kumo-subtle">
-                            {revokeTarget.dependents.length} {revokeTarget.dependents.length === 1 ? 'person loses' : 'people lose'} access through this link. Keep anyone?
-                          </p>
-                          <DependentKeepList
-                            dependents={revokeTarget.dependents}
-                            keepSet={revokeTarget.keepSet}
-                            onKeepSetChange={(keepSet) => setConfirmationTarget(current =>
-                              current?.kind === 'revoke' && current.linkId === revokeTarget.linkId
-                                ? { ...current, keepSet }
-                                : current
-                            )}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-          </section>
-          )}
-        </div>
-        )}
         <div className={`${shownSubpage ? 'hidden' : 'flex'} shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-kumo-line/70 px-4 py-3 sm:px-6`}>
           {showResourcesPill ? (
             <button
@@ -1874,26 +1361,14 @@ export default function ShareModal({
               <CaretRight size={12} weight="bold" className="shrink-0 opacity-70" />
             </button>
           ) : <span />}
-          {/* Wraps below the pill, and then onto two lines, rather than squeezing it. */}
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          {showAdvancedButton && (
-            <WorkshopButton ref={advancedButtonRef} className="!h-9 !rounded-xl !border-0 !bg-kumo-tint enabled:hover:!bg-kumo-elevated" onClick={() => openSubpage('advanced')}>
-              Advanced settings
-            </WorkshopButton>
-          )}
           <WorkshopButton
             tone="primary"
-            className="gap-1.5 !rounded-xl"
+            className="ml-auto gap-1.5 !rounded-xl"
             onClick={() => void copyDialogLink()}
-            disabled={(!footerCopiesMyLink && !othersHaveAccess) ||
-              (myDefaultLink !== undefined && copyingLinkId === myDefaultLink.linkId)}
           >
-            {footerCopiesMyLink && copiedLinkId === myDefaultLink?.linkId
-              ? <Check size={14} weight="bold" />
-              : <Link size={14} />}
-            {footerCopiesMyLink && copiedLinkId === myDefaultLink?.linkId ? 'Copied' : 'Copy link'}
+            <Link size={14} />
+            Copy link
           </WorkshopButton>
-          </div>
         </div>
         <div ref={setDirectoryPortalContainer} className="pointer-events-none absolute inset-0 z-30" />
         {/* Zero-size so it takes no pointer events itself; the menus it holds overflow it. */}

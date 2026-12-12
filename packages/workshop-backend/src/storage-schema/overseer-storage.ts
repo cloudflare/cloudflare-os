@@ -25,8 +25,9 @@ import {
   type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
-  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
-  type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId,
+  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorGrant,
+  type CollaboratorRole, type GadgetUpstream, type GatekeeperCreationSpec, type LinkAccess,
+  type ShareTarget, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
@@ -1207,81 +1208,117 @@ type CodeUpdate = {
 // =======================================================================================
 // Sharing and observers
 
-/** Each gadget stores its collaborator list. */
+/**
+ * Each workspace stores its collaborator list: everyone but the owner who holds, or once held, a
+ * grant. Each grant names its target (the workspace, or one gadget); a collaborator holds at most
+ * one invitation and one policy grant per target, and one grant per target from each share link.
+ * See docs/sharing.md.
+ */
 export type CollaboratorRecord = {
   /** Denormalized profile snapshot for display without hitting the user's DO. */
   profile: AiChatAuthorInfo;
 
-  /** How this collaborator got access. Multiple edges are possible. */
-  addedBy: PermissionEdge[];
+  /** Grants a sharer gave them (Overseer.addCollaborator()). */
+  invited: InvitedGrant[];
+
+  /**
+   * Grants a link policy recorded when it admitted them, and grants a share link gave them when
+   * they redeemed it. A policy's are deleted when their target's policy is turned off, and
+   * narrowed with it (see SharingManager.setLinkPolicy()), so a stored one never gives more than
+   * its policy does; a share link's are deleted with the link (SharingManager.revokeShareLink()).
+   */
+  link: LinkGrant[];
+};
+
+/** An invitation: one CollaboratorRecord.invited entry. */
+export type InvitedGrant = {
+  grant: CollaboratorGrant;
+  /** profile.id of whoever last set it: the owner, or a "build" collaborator. */
+  by: string;
+  /** When it was last set. */
+  at: Date;
+};
+
+/** What a link policy or a share link gave someone: one CollaboratorRecord.link entry. */
+export type LinkGrant = {
+  grant: CollaboratorGrant;
+  /** When it was recorded, or last widened by a reopen or narrowed by its policy. */
+  at: Date;
+  /** The id of the share link that gave it (see ShareLinkRecord); absent for a policy's. */
+  shareLink?: string;
 };
 
 /**
- * A share link. This is what the management UI shows and operates on, and it owns all of a link's
- * metadata. A link may have one or more keys (see ShareKeyAliasRecord): creating a link mints its
- * first key, and copying it later mints another for the same link.
+ * A target's link policy: what opening the target's link gives anyone signed in (see
+ * Overseer.setLinkPolicy()). A target with no record has its link off. A gadget's record outlives
+ * the gadget, but a policy for a gadget that can't be shared admits nobody and isn't listed.
+ */
+export type LinkPolicyRecord = {
+  target: ShareTarget;
+  /** "join" for the workspace; "use" or "view" for a gadget. */
+  access: LinkAccess;
+  /** When it was last set. */
+  updated: Date;
+};
+
+/** The linkPolicies primary key of `target`. */
+export function linkPolicyKey(target: ShareTarget): string {
+  return target === "workspace" ? "workspace" : String(target.gadgetId);
+}
+
+// READ-ONLY LEGACY: the permission graph's collaborator records before schema version 14 (see
+// migrateToLinkPolicies() in overseer-migrations.ts), retained only as migration input.
+
+/** A collaborator record before version 14: their permission edges. */
+export type LegacyCollaboratorRecord = {
+  profile: AiChatAuthorInfo;
+  addedBy: LegacyPermissionEdge[];
+};
+
+/**
+ * How a collaborator came to have access before version 14: from a sharer, whose grant counted
+ * only while the sharer held "build", or from a share link, whose grant counted only while its
+ * creator did. `role` is absent on edges made before roles ("build").
+ */
+export type LegacyPermissionEdge = {
+  created: Date;
+  role?: CollaboratorRole;
+  gadgetId?: WorkpieceId;
+  mode?: "view";
+} & ({type: "user"; sharer: string; note?: string} | {type: "shareKey"; keyId: string});
+
+/**
+ * A share link: a random key, of which only its HMAC-SHA-256 hash is stored, giving whoever
+ * redeems it a grant (see Overseer.listShareLinks()). Links are what sharing made before link
+ * policies; none is created anymore, but those already shared keep working until deleted. Keyed
+ * by the hash of its first key, which is also its id. `role` is absent on links made before roles
+ * ("build"); `gadgetIds` is a link frozen to several gadgets by version 7.
  */
 export type ShareLinkRecord = {
-  id: string;        // HMAC-SHA-256 hex of the raw key; also the link id
-
-  /** Never set on a link; present only on aliases, which discriminates the union. */
+  id: string;
+  /** Never set on a link; present only on another key for one, which discriminates the union. */
   alias?: never;
-
   note?: string;
   created: Date;
-  createdBy: string; // profile.id of the creator
-
-  /**
-   * The role granted to anyone who redeems the link. Absent on links created before roles were
-   * introduced; treated as "build".
-   */
+  /** profile.id of its creator. It admits nobody while they are neither owner nor "build". */
+  createdBy: string;
   role?: CollaboratorRole;
-
-  /**
-   * The one gadget a "use" link grants (see PermissionEdge.gadgetId), unless it grants several
-   * (see `gadgetIds`). A "use" link names one or the other.
-   */
   gadgetId?: WorkpieceId;
-
-  /**
-   * The gadgets a "use" link to several gadgets grants: what a link to every gadget, made before
-   * gadgets were shared individually, was frozen to by the schema version 7 migration (see
-   * migrateToFrozenGadgetGrants() in overseer-migrations.ts). No such link is created anymore.
-   */
   gadgetIds?: WorkpieceId[];
-
-  /** Set on a "use" link that grants only a view of its gadget (see CollaboratorGrant). */
   mode?: "view";
-
-  /**
-   * Set on its creator's default link for its target, a gadget or the workspace (see
-   * Overseer.createShareLink). Each creator has at most one non-revoked default link per target;
-   * links created before default links existed have none.
-   */
+  // READ-ONLY LEGACY: written before version 14, which deletes every link that set `revoked`.
+  // `default` marked a sharer's default link; nothing reads it anymore.
   default?: true;
-
-  /**
-   * Soft-revocation flag. Revoking a link sets this rather than deleting the record, so that the
-   * permission graph keeps its `shareKey` edges intact (no dangling references) and access could
-   * be restored in the future. A revoked link contributes nothing to the permission graph and its
-   * keys can no longer be redeemed.
-   */
   revoked?: boolean;
 };
 
 /**
- * Another key for an existing link, minted when the user copies it. Carries no metadata of its
- * own: redeeming it resolves to the link record, so all of a link's keys behave identically.
+ * Another key for a share link, minted when someone copies it: redeeming it redeems the link.
+ * `alias` is the link's id.
  */
-export type ShareKeyAliasRecord = {
-  id: string;        // HMAC-SHA-256 hex of the raw key
-  alias: string;     // id of the link this key is a copy of
-};
+export type ShareKeyAliasRecord = {id: string; alias: string};
 
-/**
- * A row of the share keys table: either a link or a copy of one. Because a link is itself a key
- * record, keys written before copies existed are already valid links -- no migration needed.
- */
+/** A row of the share keys table: a link, or another key for one. */
 export type ShareKeyRecord = ShareLinkRecord | ShareKeyAliasRecord;
 
 /**
@@ -2039,8 +2076,12 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         primaryKey: record => record.profile.id
       }),
 
-      // Share links and their copies; see ShareKeyRecord. The index groups a link's copies under
-      // the link's id, so a GC can enumerate or drop them together (`byAlias.delete(linkId)`).
+      // Each target's link policy; see LinkPolicyRecord. Keyed "workspace", or by gadget id.
+      linkPolicies: collection<LinkPolicyRecord>()({
+        primaryKey: (record: LinkPolicyRecord) => linkPolicyKey(record.target),
+      }),
+
+      // Share links and the other keys minted for them; see ShareKeyRecord. Keyed by key hash.
       shareKeys: collection<ShareKeyRecord>()({
         primaryKey: "id",
         nonUniqueIndexes: {

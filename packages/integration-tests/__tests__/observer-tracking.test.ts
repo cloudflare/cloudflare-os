@@ -530,8 +530,7 @@ it.concurrent("a collaborator granted one gadget is listed, verified, and revoke
     oldAccess: { role: "use", gadgetIds: [a, b].toSorted((x, y) => x - y) },
     newAccess: { role: "use", gadgetIds: [b] },
   })];
-  expect(await ws.overseer.previewRemoveCollaborator(viewer.profileId, a)).toEqual(narrowed);
-  expect(await ws.overseer.removeCollaborator(viewer.profileId, [], a)).toEqual(narrowed);
+  expect(await ws.overseer.removeCollaborator(viewer.profileId, a)).toEqual(narrowed);
   await waitFor("the restart to end the viewer's A capability", () =>
     viewerA.getTitle().then(() => null, () => true));
 

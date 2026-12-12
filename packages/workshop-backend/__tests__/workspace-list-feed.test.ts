@@ -45,7 +45,7 @@ const setup = async () => {
     impl.ownerId = owner.id.toString();
     impl.storage.title.put("Plans");
     impl.storage.collaborators.put({profile: readerProfile,
-      addedBy: [{type: "user", sharer: ownerProfile.id, role: "build", created: new Date()}]});
+      invited: [{grant: "workspace", by: ownerProfile.id, at: new Date()}], link: []});
   });
   await reader.recordSharedWorkspaceOpen(workspaceId, "Plans", ownerProfile, "build", []);
   return {owner, reader, workspace, workspaceId};

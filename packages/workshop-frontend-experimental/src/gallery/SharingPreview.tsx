@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import type {
-  AffectedCollaborator,
   AiChatAuthorInfo,
   CollaboratorAccess,
   CollaboratorGrant,
+  CollaboratorGrantInfo,
   CollaboratorInfo,
+  LinkAccess,
+  LinkPolicyInfo,
   ObserverBindingNeed,
   ObserverBindingPathStep,
-  ShareLinkInfo,
+  ShareTarget,
   UserDirectoryRecord,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
@@ -17,7 +19,6 @@ import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from
 import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
-import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import type { SharingOverseer } from '@/workspaces/SharingSession'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
@@ -28,8 +29,13 @@ const person = (id: string, name: string): AiChatAuthorInfo => ({ type: 'user', 
 const ADA = person('ada', 'Ada Lovelace')
 const GRACE = person('grace', 'Grace Hopper')
 const ALAN = person('alan', 'Alan Turing')
-const DIRECTORY: UserDirectoryRecord[] = [GRACE, ALAN, person('margaret', 'Margaret Hamilton'), person('katherine', 'Katherine Johnson'), person('hedy', 'Hedy Lamarr')]
-const by = (sharer: string) => ({ type: 'user' as const, sharer, created: new Date(0) })
+const MARGARET = person('margaret', 'Margaret Hamilton')
+const HEDY = person('hedy', 'Hedy Lamarr')
+const DIRECTORY: UserDirectoryRecord[] = [GRACE, ALAN, MARGARET, person('katherine', 'Katherine Johnson'), HEDY]
+const invited = (grant: CollaboratorGrant, invitedBy: string): CollaboratorGrantInfo => ({ grant, via: 'invite', invitedBy, created: new Date(0) })
+const byLink = (grant: CollaboratorGrant): CollaboratorGrantInfo => ({ grant, via: 'link', created: new Date(0) })
+// Which target a grant or a link policy is of: the workspace, or a gadget by its id.
+const targetKey = (of: ShareTarget) => (of === 'workspace' ? of : of.gadgetId)
 
 type Setup = {
   label: string
@@ -69,34 +75,49 @@ const REACHED: Record<number, ObserverBindingPathStep[][]> = {
   6: [[{ type: 'historicalRequirement' }]],
 }
 
-// What someone has once `grant` is added to what they had: editing covers everything.
-const granted = (had: CollaboratorAccess | undefined, grant: CollaboratorGrant): CollaboratorAccess => {
-  if (grant === 'workspace' || had?.role === 'build') return BUILD
-  return { role: 'use', gadgetIds: [...new Set([...(had?.gadgetIds ?? []), grant.gadgetId])] }
+// What someone's grants give them: editing covers everything, and a gadget no grant opens live is only viewed.
+const accessOf = (grants: readonly CollaboratorGrantInfo[]): CollaboratorAccess => {
+  if (grants.some(({ grant }) => grant === 'workspace')) return BUILD
+  const gadgets = grants.flatMap(({ grant }) => (grant === 'workspace' ? [] : [grant]))
+  const gadgetIds = [...new Set(gadgets.map(({ gadgetId }) => gadgetId))]
+  const viewOnly = gadgetIds.filter((id) => gadgets.every((each) => each.gadgetId !== id || each.mode === 'view'))
+  return { role: 'use', gadgetIds, ...(viewOnly.length > 0 ? { viewOnly } : {}) }
 }
 
+const collaborator = (profile: AiChatAuthorInfo, grants: CollaboratorGrantInfo[]): CollaboratorInfo => ({ profile, grants, access: accessOf(grants) })
+
 /**
- * A workspace to share, in memory: Ada owns it, Grace can edit it, and Alan, whom Grace let in, can
- * use its launch checklist.
+ * A workspace to share, in memory: Ada owns it, Grace can edit it, Alan, whom Grace invited, can
+ * use its launch checklist, and, while links work there, Margaret joined by the workspace's link
+ * and Hedy views the checklist by its own.
  */
 const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => {
-  let people: CollaboratorInfo[] = [
-    { profile: GRACE, addedBy: [by('ada')], access: BUILD },
-    { profile: ALAN, addedBy: [by('grace')], access: { role: 'use', gadgetIds: [CHECKLIST.id] } },
-  ]
-  let own: ShareLinkInfo | undefined
   const meta: WorkspaceMetadata = {
     id: 'notes',
     title: 'Engineering Notes',
     ...(viewer.id === ADA.id ? {} : { owner: ADA, role: 'build' }),
     ...metadata,
   }
-  const affected = (id: string): AffectedCollaborator[] =>
-    people
-      .filter(({ profile, addedBy }) => profile.id === id || (addedBy.length > 0 && addedBy.every((edge) => edge.type === 'user' && edge.sharer === id)))
-      .map(({ profile, addedBy, access }) => ({ profile, addedBy, oldAccess: access, newAccess: null }))
-  const linkFor = (grant: CollaboratorGrant): ShareLinkInfo =>
-    ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
+  const links = meta.ownerInvitesOnly !== true
+  let people: CollaboratorInfo[] = [
+    collaborator(GRACE, [invited('workspace', ADA.id)]),
+    collaborator(ALAN, [invited({ gadgetId: CHECKLIST.id }, GRACE.id)]),
+    ...(links ? [collaborator(MARGARET, [byLink('workspace')]), collaborator(HEDY, [byLink({ gadgetId: CHECKLIST.id, mode: 'view' })])] : []),
+  ]
+  let policies: LinkPolicyInfo[] = links
+    ? [
+        { target: 'workspace', access: 'join', updated: new Date(0) },
+        { target: { gadgetId: CHECKLIST.id }, access: 'view', updated: new Date(0) },
+      ]
+    : []
+  // Changes what `id` holds, and lets them go once they hold nothing.
+  const regrant = (id: string, change: (grants: CollaboratorGrantInfo[]) => CollaboratorGrantInfo[]) => {
+    people = people.flatMap((each) => {
+      if (each.profile.id !== id) return [each]
+      const left = change(each.grants)
+      return left.length > 0 ? [collaborator(each.profile, left)] : []
+    })
+  }
   const overseer = {
     getMetadata: () => later(() => {
       if (failing) throw new Error('The workspace couldn’t be reached.')
@@ -105,34 +126,34 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     listCollaborators: () => later(() => structuredClone(people)),
     // A gadget's say how each is reached, as the server's do for one shared to use.
     listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? REQUIREMENTS : REQUIREMENTS.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
+    // The grant replaces their invitation to what it grants.
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null
-      const had = people.find(({ profile }) => profile.id === found.id)?.access
-      const added: CollaboratorInfo = { profile: { type: 'user', ...found }, addedBy: [by(viewer.id)], access: granted(had, grant) }
-      people = [...people.filter(({ profile }) => profile.id !== found.id), added]
-      return added
+      if (!people.some(({ profile }) => profile.id === found.id)) people = [...people, collaborator({ type: 'user', ...found }, [])]
+      regrant(found.id, (grants) => [...grants.filter((each) => each.via !== 'invite' || targetKey(each.grant) !== targetKey(grant)), invited(grant, viewer.id)])
+      return people.find(({ profile }) => profile.id === found.id)!
     }),
-    previewRemoveCollaborator: (id: string) => later(() => affected(id)),
-    removeCollaborator: (id: string, keep: string[]) => later(() => {
-      const gone = affected(id).filter(({ profile }) => profile.id === id || !keep.includes(profile.id))
-      people = people.filter(({ profile }) => !gone.some((one) => one.profile.id === profile.id))
-      return gone
-    }),
-    listShareLinks: () => later(() => (own ? [own] : [])),
-    createShareLink: (grant: CollaboratorGrant) => later(() => {
-      own = linkFor(grant)
-      return { key: 'preview-key', linkId: 'link' }
-    }),
-    newShareLinkKey: () => later(() => ({ key: 'preview-key' })),
-    revokeShareLink: () => later(() => {
-      own = undefined
+    changeCollaboratorAccess: (id: string, gadgetId: number, mode: 'use' | 'view') => later(() => {
+      regrant(id, (grants) => [...grants.filter(({ grant }) => targetKey(grant) !== gadgetId), invited(mode === 'view' ? { gadgetId, mode } : { gadgetId }, viewer.id)])
       return []
     }),
-    previewRevokeShareLink: () => later(() => []),
-    changeDefaultShareLink: (_linkId: string, grant: CollaboratorGrant) => later(() => {
-      own = linkFor(grant)
-      return { key: 'preview-key', linkId: 'link', affected: [] }
+    removeCollaborator: (id: string, gadgetId?: number) => later(() => {
+      regrant(id, (grants) => (gadgetId === undefined ? [] : grants.filter(({ grant }) => targetKey(grant) !== gadgetId)))
+      return []
+    }),
+    listLinkPolicies: () => later(() => structuredClone(policies)),
+    // Turned off or narrowed, whoever it let in keeps what it gave them as the viewer's
+    // invitation, as the dialog asks (`"everyone"`).
+    setLinkPolicy: (target: ShareTarget, access: LinkAccess | null) => later(() => {
+      if (access !== null && !links) throw new Error('Only the owner can let people in to this workspace, so links are off.')
+      policies = [...policies.filter((each) => targetKey(each.target) !== targetKey(target)), ...(access ? [{ target, access, updated: new Date() }] : [])]
+      if (access === null || access === 'view') {
+        for (const { profile } of people) {
+          regrant(profile.id, (grants) => grants.map((each) => (each.via === 'link' && targetKey(each.grant) === targetKey(target) ? invited(each.grant, viewer.id) : each)))
+        }
+      }
+      return []
     }),
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},
@@ -191,12 +212,12 @@ const DialogDemo = ({ setup }: { setup: keyof typeof SETUPS }) => {
 const Column = ({ children }: { children: ReactNode }) => <div className="flex w-full max-w-lg flex-col gap-3">{children}</div>
 
 const LINK = [
-  { value: 'on', label: 'Can join', hint: 'Anyone with your link can join' },
-  { value: 'off', label: 'No access', hint: 'Only people you add can join' },
+  { value: 'off', label: 'Restricted', hint: 'Only people you add can join' },
+  { value: 'join', label: 'Can join', hint: 'Anyone with the link can join' },
 ] as const
 
 const RowsPreview = () => {
-  const [link, setLink] = useState<'on' | 'off'>('on')
+  const [link, setLink] = useState<'join' | 'off'>('join')
   const [people, setPeople] = useState(['Grace Hopper', 'Alan Turing'])
   const [landed, setLanded] = useState<string>()
   const add = () => {
@@ -206,32 +227,35 @@ const RowsPreview = () => {
     setTimeout(() => setLanded(undefined), 1200)
   }
   return (
-    <Section title="MemberListItem, AccessMenu (the owner's row says what they are, the viewer's says it is theirs; a row the viewer may change has a quiet menu in place of its role, opening in place, its removal last in red; the link is a row of its own, drawn by a glyph, with a choice of what it lets anyone do, the one chosen ticked; a row added lights up where it lands and lets go slowly; a menu out of use while it changes)">
+    <Section title="MemberListItem, AccessMenu (the owner's row says what they are, the viewer's says it is theirs; under each name, who invited them or that the link let them in; a row the viewer may change has a quiet menu in place of its role, opening in place, its removal last in red; the link is General access, a row drawn by a glyph, with a choice of what it lets anyone do, the one chosen ticked; a row added lights up where it lands and lets go slowly; a menu out of use while it changes)">
       <Column>
         <ListGroup label="Who has access">
           <MemberListItem name="Ada Lovelace" role="Owner" you />
-          {people.map((name) => (
+          {people.map((name, index) => (
             <MemberListItem
               key={name}
               name={name}
               role="Member"
+              detail={index % 2 === 0 ? 'Invited by you' : 'By the link'}
               landed={landed === name}
               access={<AccessMenu label="Member" of={name} remove={{ label: 'Remove from workspace', onRemove: () => setPeople(people.filter((one) => one !== name)) }} />}
             />
           ))}
-          <MemberListItem name="Katherine Johnson" role="Can use" />
+          <MemberListItem name="Katherine Johnson" role="Can use" detail="Invited by Grace Hopper, and by the link" />
           <MemberListItem icon={UserGroupIcon} name="Everyone in Engineering Notes" detail="2 people" role="Can edit" />
+        </ListGroup>
+        <ListGroup label="General access">
           <MemberListItem
             icon={Building06Icon}
-            name="Anyone with your link"
-            detail="Signed in to Cloudflare OS"
+            name="Anyone with the link"
+            detail={link === 'off' ? 'Only people with access can open it' : 'Signed in to Cloudflare OS'}
             role=""
-            access={<AccessMenu label={LINK.find(({ value }) => value === link)!.label} of="anyone with your link" choices={{ options: LINK, value: link, onChange: setLink }} />}
+            access={<AccessMenu label={LINK.find(({ value }) => value === link)!.label} of="anyone with the link" choices={{ options: LINK, value: link, onChange: setLink }} />}
           />
         </ListGroup>
         <div className="flex items-center gap-2">
           <Button onClick={add}>Add someone</Button>
-          <AccessMenu label="Changing…" of="anyone with your link" disabled choices={{ options: LINK, value: 'on', onChange: () => {} }} />
+          <AccessMenu label="Changing…" of="anyone with the link" disabled choices={{ options: LINK, value: 'join', onChange: () => {} }} />
         </div>
       </Column>
     </Section>
@@ -255,58 +279,6 @@ const InvitePreview = () => {
         <ShareNote tone="success">Katherine Johnson can now use Launch checklist.</ShareNote>
         <ShareNote tone="caution" detail="Anyone you invite can read it, and ask its agent about it.">This workspace has read restricted data</ShareNote>
       </Column>
-    </Section>
-  )
-}
-
-const REMOVALS: Record<string, { label: string } & Partial<RemovalDialogProps>> = {
-  checking: { label: 'Checking' },
-  dependents: {
-    label: 'With people they let in',
-    outcome: { left: 'nothing', dependents: [{ id: 'alan', name: 'Alan Turing', invitedBy: 'Grace Hopper' }, { id: 'hedy', name: 'Hedy Lamarr', invitedBy: 'A link' }] },
-  },
-  use: { label: 'Can still use some of it', outcome: { left: 'use', dependents: [] } },
-  gadget: { label: 'From a gadget', outcome: { left: 'nothing', dependents: [] }, gadget: 'Launch checklist' },
-  keeps: { label: 'Keeps access another way', outcome: { left: 'unchanged', dependents: [] } },
-  unknown: { label: 'Couldn’t check', unknown: 'The workspace couldn’t be reached.' },
-  failing: { label: 'Removing fails', outcome: { left: 'nothing', dependents: [] }, onConfirm: () => later(() => { throw new Error('Grace Hopper couldn’t be removed: try again.') }) },
-}
-
-const RemovalPreview = () => {
-  const { report, say } = useReport()
-  const [shown, setShown] = useState<string>()
-  const [open, setOpen] = useState(false)
-  const [removing, setRemoving] = useState<Set<string>>(new Set())
-  const props = shown ? REMOVALS[shown] : undefined
-  return (
-    <Section title="RemovalDialog (asks what taking access would do before it can be confirmed: that they lose it, can still use it through someone else, or keep it another way; those let in only through them are listed to be taken off too, each kept unless ticked, the button counting them; a failure stays in it, under why)">
-      {Object.entries(REMOVALS).map(([key, { label }]) => (
-        <Button
-          key={key}
-          onClick={() => {
-            setShown(key)
-            setRemoving(new Set())
-            setOpen(true)
-          }}
-        >
-          {label}
-        </Button>
-      ))}
-      <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
-      {props && (
-        <RemovalDialog
-          open={open}
-          onOpenChange={setOpen}
-          name="Grace Hopper"
-          removing={removing}
-          onRemovingChange={setRemoving}
-          onConfirm={() => later(() => {
-            say(`removed Grace Hopper and ${removing.size} more`)
-            setOpen(false)
-          })}
-          {...props}
-        />
-      )}
     </Section>
   )
 }
@@ -421,7 +393,7 @@ const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
 /** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
 export const SharingPreview = () => (
   <>
-    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit, and its protected resources say what puts each in scope; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
+    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; each person with who invited them or that the link let them in, removed from their menu at once, as that takes nobody else's; General access, what the link gives anyone who opens it, and Copy link, the page's address; from a gadget, people added use or view that gadget alone, under one line for everyone who can edit, and can be switched between the two, and its protected resources say what puts each in scope; restricted data and owner-only cautions, links off; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
       {Object.keys(SETUPS).map((setup) => <DialogDemo key={setup} setup={setup} />)}
     </Section>
     <Section title="ProtectedResourceList (what whoever it is shared with must see for themselves, each under its service’s logo, linked where it has an address; a gadget’s under what puts each in scope: what it reads itself first, then its agents, the gadgets they use, its automations, and what it only read in the past, one reached more than one way under each)">
@@ -437,6 +409,5 @@ export const SharingPreview = () => (
     </Section>
     <RowsPreview />
     <InvitePreview />
-    <RemovalPreview />
   </>
 )

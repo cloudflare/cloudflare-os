@@ -2,25 +2,22 @@ import type {
   AffectedCollaborator,
   CollaboratorInfo,
   GatekeeperVendorInfo,
+  LinkAccess,
   ObserverBindingNeed,
   Overseer,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
-import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
+import { appliesTo, grantOf, linkTargetOf, type GadgetAccess, type ShareTarget } from './sharingRules'
 
 type Calls =
   | 'getMetadata'
   | 'listCollaborators'
   | 'listObserverRequirements'
   | 'addCollaborator'
-  | 'previewRemoveCollaborator'
+  | 'changeCollaboratorAccess'
   | 'removeCollaborator'
-  | 'listShareLinks'
-  | 'createShareLink'
-  | 'newShareLinkKey'
-  | 'revokeShareLink'
-  | 'previewRevokeShareLink'
-  | 'changeDefaultShareLink'
+  | 'listLinkPolicies'
+  | 'setLinkPolicy'
 
 /** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
 export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
@@ -29,16 +26,15 @@ export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
 }
 
 /**
- * The viewer's own link to what is shared: whether anyone who can sign in to the deployment gets
- * what sharing it gives from its address. On, it carries a key only when it was just turned on;
- * otherwise Copy link mints one (see `linkToCopy`).
+ * What is shared's link policy: what anyone signed in to the deployment who opens its address
+ * gets, or nothing ("off"). It is what is shared's own, whoever set it.
  */
 export type LinkState =
   | { status: 'loading' }
   | { status: 'failed' }
   | { status: 'off' }
-  /** `access` is what a gadget's link gives: its use, or only a view of its snapshot. */
-  | { status: 'on'; linkId: string; access: GadgetAccess; key?: string }
+  /** `access` is what opening it gives: a workspace's "join", a gadget's use or only a view of its snapshot. */
+  | { status: 'on'; access: LinkAccess }
 
 export type SharingSnapshot =
   | { status: 'loading' }
@@ -64,13 +60,10 @@ export type SharingSource = {
   open: () => SharingOverseer
   /**
    * For a dialog that shares it, rather than a page that lists who has it: what is shared (the
-   * workspace, or one of its gadgets), the page a link lets people in to, which its key is added
-   * to (`page`, read at each copy: a gadget's is unknown until its link id is read), and the
-   * services there are, for what its connections ask of whoever it is shared with. Without it
-   * only the people are read. `viewerId` is the viewer's profile id, whose own link is the one
-   * shown.
+   * workspace, or one of its gadgets), whose link policy is read, and the services there are, for
+   * what its connections ask of whoever it is shared with. Without it only the people are read.
    */
-  sharing?: { target: ShareTarget; page: () => string | undefined; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
+  sharing?: { target: ShareTarget; vendors: () => Promise<GatekeeperVendorInfo[]> }
 }
 
 const LOADING: SharingSnapshot = { status: 'loading' }
@@ -166,35 +159,13 @@ export class SharingSession {
     void this.#loadLink(run, overseer, sharing)
   }
 
-  async #loadLink(run: number, overseer: SharingOverseer, { target, viewerId }: NonNullable<SharingSource['sharing']>) {
+  async #loadLink(run: number, overseer: SharingOverseer, { target }: NonNullable<SharingSource['sharing']>) {
     try {
-      // The viewer's default link granting `target`: that gadget, or the whole workspace to build.
-      const own = (await overseer.listShareLinks()).find((link) =>
-        link.default === true &&
-        link.createdBy.id.toLowerCase() === viewerId.toLowerCase() &&
-        (target.kind === 'gadget'
-          ? link.gadgetId === target.gadgetId
-          : (link.role ?? 'build') === 'build' && link.gadgetId === undefined && link.gadgets === undefined))
-      if (run === this.#run) this.#update({ link: own ? { status: 'on', linkId: own.linkId, access: own.mode ?? 'use' } : { status: 'off' } })
+      const policy = (await overseer.listLinkPolicies()).find((each) => appliesTo(each.target, target))
+      if (run === this.#run) this.#update({ link: policy ? { status: 'on', access: policy.access } : { status: 'off' } })
     } catch {
       if (run === this.#run) this.#update({ link: { status: 'failed' } })
     }
-  }
-
-  /**
-   * The address Copy link copies: the page while the viewer's own link is off, or else the link
-   * with a key, minted now unless the link was just turned on and came with one. Refused while
-   * the page is unknown.
-   */
-  async linkToCopy(): Promise<string> {
-    const snapshot = this.#snapshot
-    const sharing = this.source.sharing
-    const page = sharing?.page()
-    if (page === undefined) throw new Error('The address to share is not known yet.')
-    const link = snapshot.status === 'ready' ? snapshot.link : undefined
-    if (link?.status !== 'on') return page
-    const key = link.key ?? (await this.#require().newShareLinkKey(link.linkId)).key
-    return withShareKey(page, key)
   }
 
   /** Reads who it is shared with again, keeping what is shown up meanwhile. */
@@ -230,79 +201,49 @@ export class SharingSession {
   }
 
   /**
-   * Changes what someone has of the gadget shared, and resolves to what they have after: its use,
-   * given, or only a view. Sharing never narrows, so going down to a view takes away the viewer's
-   * grants of the gadget and gives the view in one call (`keepView`), which the restart that
-   * narrowing schedules cannot come between; they keep its use where someone else gave it to them.
+   * Sets what someone has of the gadget shared to exactly `access`: its use, or only a view. It
+   * becomes the viewer's invitation, and whatever the link gave them of it goes. The people are
+   * read again whatever came of it, so that what is listed is what there is.
    */
-  async changeAccess(profileId: string, access: GadgetAccess): Promise<GadgetAccess> {
+  async changeAccess(profileId: string, access: GadgetAccess): Promise<void> {
     const gadgetId = this.#gadgetId()
     if (gadgetId === undefined) throw new Error('Only a gadget is shared to use or to view.')
-    const overseer = this.#require()
-    let held: GadgetAccess
     try {
-      if (access === 'view') {
-        const narrowed = await overseer.removeCollaborator(profileId, [], gadgetId, true)
-        held = narrowed.some(({ profile }) => profile.id === profileId) ? 'view' : 'use'
-      } else {
-        const person = await overseer.addCollaborator(profileId, grantOf({ kind: 'gadget', gadgetId, title: '' }, access))
-        held = person && holdsOnlyView(person.access, gadgetId) ? 'view' : 'use'
-      }
+      await this.#require().changeCollaboratorAccess(profileId, gadgetId, access)
     } finally {
-      // Whatever came of it, what is listed is what there is.
       await this.#reloadPeople().catch(() => {})
     }
-    return held
-  }
-
-  /** What taking someone's access away would do: what is left to them, and who else would lose it. */
-  async previewRemoval(profileId: string): Promise<RemovalOutcome> {
-    return removalOutcome(profileId, await this.#require().previewRemoveCollaborator(profileId, this.#gadgetId()))
   }
 
   /**
-   * Takes someone's access away, to the gadget shared or else to all of it, and that of those who
-   * have it only through them apart from `keep`, who keep what they would have lost. Resolves to
-   * whose access narrowed: nobody's, when they still have it some other way.
+   * Takes someone's access away, to the gadget shared or else to all of it, whether they were
+   * invited or came in by the link, which lets them in again only if they open it again. Nobody
+   * else loses anything, those they invited included. Resolves to whose access narrowed: nobody's,
+   * when they still have it some other way.
    */
-  async remove(profileId: string, keep: string[]): Promise<AffectedCollaborator[]> {
-    const removed = await this.#require().removeCollaborator(profileId, keep, this.#gadgetId())
+  async remove(profileId: string): Promise<AffectedCollaborator[]> {
+    const removed = await this.#require().removeCollaborator(profileId, this.#gadgetId())
     await this.#reloadPeople()
     return removed
   }
 
   /**
-   * Sets what the viewer's own link gives: nothing ("off"), or what is shared, a gadget for its
-   * use or only a view. Turned off, it stops letting anyone in, but whoever already came in by it
-   * keeps what it gave them: they are listed with the rest and taken off one at a time, never all
-   * at once by a switch. Changed from one to the other, the server swaps the old link for the new
-   * one in one step (`changeDefaultShareLink`), keeping everyone who came in by the old one, so a
-   * failure leaves the old link as it was rather than two of them.
+   * Sets what what is shared's link gives: nothing ("off"), or what is shared, a workspace to
+   * join, a gadget for its use or only a view. Whoever came in by it keeps what it gave them,
+   * turned off or narrowed, as the viewer's invitation (`"everyone"`, decided by the server in the
+   * same step as the change): they are listed with the rest and taken off one at a time, never all
+   * at once by a switch. A failure leaves the link as it was.
    */
-  async setLink(access: GadgetAccess | 'off') {
+  async setLink(access: LinkAccess | 'off') {
     const snapshot = this.#snapshot
     const sharing = this.source.sharing
     if (snapshot.status !== 'ready' || !snapshot.link || !sharing) return
     const { link } = snapshot
     if (link.status === 'loading' || link.status === 'failed') return
     if (access === (link.status === 'on' ? link.access : 'off')) return
-    const overseer = this.#require()
     const run = this.#run
-    if (link.status !== 'on') {
-      if (access === 'off') return
-      const { key, linkId } = await overseer.createShareLink(grantOf(sharing.target, access), undefined, { default: true })
-      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, key } })
-      return
-    }
-    if (access === 'off') {
-      await overseer.revokeShareLink(link.linkId, 'everyone')
-      if (run === this.#run) this.#update({ link: { status: 'off' } })
-    } else {
-      // The change takes a list, not "everyone": whoever the old link would leave narrower keeps it.
-      const keep = (await overseer.previewRevokeShareLink(link.linkId)).map(({ profile }) => profile.id)
-      const { key, linkId } = await overseer.changeDefaultShareLink(link.linkId, grantOf(sharing.target, access), keep)
-      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, key } })
-    }
+    await this.#require().setLinkPolicy(linkTargetOf(sharing.target), access === 'off' ? null : access, 'everyone')
+    if (run === this.#run) this.#update({ link: access === 'off' ? { status: 'off' } : { status: 'on', access } })
     await this.#reloadPeople()
   }
 }

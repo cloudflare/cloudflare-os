@@ -37,7 +37,6 @@ const LARGE_PATH = "large.txt";
 const LARGE_TEXT = "a".repeat(MAX_BUFFERED_BLOB_SIZE + 1);
 const OBSERVATION_DESCRIPTION =
     "Read the deterministic value exposed by the integration-test gatekeeper.";
-const LINK_NOTE = "For the audit reviewers";
 // The kind of the test connection's write, which an auto-approval rule names.
 const SET_VALUE = { tag: "set-value", label: "Set value" };
 // The view's methods that answer with content alone: refused unless the view was opened for
@@ -261,6 +260,7 @@ async function everyAnswer(view: RpcStub<AdminWorkspaceView>, populated: Populat
     listGatekeepers: await view.listGatekeepers(),
     listObservers: await view.listObservers(),
     listObserverRequirements: await view.listObserverRequirements("workspace"),
+    listLinkPolicies: await view.listLinkPolicies(),
     listShareLinks: await view.listShareLinks(),
     listAutoApprovals: await view.listAutoApprovals(),
     listBlueprints: await view.listBlueprints(),
@@ -766,9 +766,9 @@ it("records each call into a workspace", async () => {
     ws, ownerName, id, title, chatId, gadgetId, connectionId, empty, head, attachmentChatId,
     draftChatId,
   } = populated;
-  // A share link and an auto-approval rule for the two listings below to show. Rules have no
+  // A link policy and an auto-approval rule for the two listings below to show. Rules have no
   // effect.
-  const link = await ws.createShareLink("workspace", LINK_NOTE);
+  await ws.setLinkPolicy("workspace", "join", []);
   await ws.setAutoApprovedActionKind(connectionId, SET_VALUE);
   // A setting change, which the log keeps beside the access records.
   const { siteName } = await admin.getSettings();
@@ -789,12 +789,10 @@ it("records each call into a workspace", async () => {
     // A holder's profile and the connection, vendor and account ids of their choices are names.
     // The list is empty: no collaborator has opened the workspace.
     expect(answers.listObservers).toEqual([]);
-    // A link's id, note, creator and role are names, as a title is. Its key is in no answer.
-    expect(answers.listShareLinks).toEqual([{
-      linkId: link.linkId, note: LINK_NOTE, created: expect.any(Date),
-      createdBy: expect.objectContaining({ type: "user", id: ownerName }), role: "build",
+    // A policy's target and what it gives are names, as a title is.
+    expect(answers.listLinkPolicies).toEqual([{
+      target: "workspace", access: "join", updated: expect.any(Date),
     }]);
-    expect(JSON.stringify(answers).includes(link.key)).toBe(false);
     // A rule's connection, kind of action and enabler are names too.
     expect(answers.listAutoApprovals).toEqual([{
       gatekeeperId: connectionId, actionKind: SET_VALUE,
@@ -820,16 +818,17 @@ it("records each call into a workspace", async () => {
       ["listGatekeepers", {}],
       ["listObservers", {}],
       ["listObserverRequirements", { grant: "workspace" }],
+      ["listLinkPolicies", {}],
       ["listShareLinks", {}],
       ["listAutoApprovals", {}],
       ["listBlueprints", {}],
       ["getDiagnostics", {}],
       ["getChatState", { chatId: missingChat }],
     ];
-    expect(expected.slice(1, 18).map(([method]) => method)).toEqual(Object.keys(answers));
+    expect(expected.slice(1, 19).map(([method]) => method)).toEqual(Object.keys(answers));
     // The open and every method of the view but those that answer with content alone, which a
     // view opened for metadata refuses.
-    expect(expected.slice(0, 18).map(([method]) => method))
+    expect(expected.slice(0, 19).map(([method]) => method))
         .toEqual(ADMIN_WORKSPACE_METHODS.filter(method => !CONTENT_METHODS.includes(method)));
     const logged = (await workspaceRecords(id)).toReversed();
     expect(logged.map(record => [record.method, accessRecord(record).args])).toEqual(expected);

@@ -18,19 +18,14 @@ import { VIEWER } from '@/chat/mock/scenario'
 import type { ApiSession } from '@/rpc/ApiContext'
 
 /** Why the viewer can't simply open the app a link took them to. */
-export type NoAccessCase = 'not-invited' | 'link-off' | 'gone' | 'connections' | 'refused'
+export type NoAccessCase = 'not-invited' | 'gone' | 'connections' | 'refused'
 
 /** Each case, as the page's switcher lists it. */
 export const NO_ACCESS_CASES: { id: NoAccessCase; label: string; description: string }[] = [
   {
     id: 'not-invited',
     label: 'Not invited',
-    description: 'A link to an app in a workspace nobody shared with you.',
-  },
-  {
-    id: 'link-off',
-    label: 'Link turned off',
-    description: 'A shared link the workspace no longer takes: its sharing was turned off, or it holds restricted data. Continue goes on to the app without it, where you have no access.',
+    description: 'A link to an app in a workspace nobody shared with you, whose link is restricted or was turned off.',
   },
   {
     id: 'gone',

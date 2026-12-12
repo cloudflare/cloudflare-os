@@ -5,7 +5,7 @@ import { membersOnly, workspaceMembers } from './workspaceMembers'
 const person = (id: string): AiChatAuthorInfo => ({ type: 'user', id, name: id })
 const collaborator = (id: string, role: CollaboratorInfo['access']['role']): CollaboratorInfo => ({
   profile: person(id),
-  addedBy: [],
+  grants: [],
   access: role === 'build' ? { role } : { role, gadgetIds: [3] },
 })
 

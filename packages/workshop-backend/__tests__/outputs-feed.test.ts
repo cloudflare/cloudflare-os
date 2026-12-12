@@ -185,8 +185,8 @@ const shareGadgets = async ({user, workspace}: {user: DurableObjectStub<UserDura
   await withImpl(workspace, impl => {
     putGadget(impl, 10, "Dashboard");
     putGadget(impl, 11, "Report");
-    impl.storage.collaborators.put({profile, addedBy: gadgetIds.map(gadgetId =>
-      ({type: "user", sharer, role: "use", gadgetId, created: new Date(0)}))});
+    impl.storage.collaborators.put({profile, link: [], invited: gadgetIds.map(gadgetId =>
+      ({grant: {gadgetId}, by: sharer, at: new Date(0)}))});
   });
   return {reader, profile, readerId: reader.id.toString(), sharer};
 };
@@ -242,7 +242,7 @@ it("narrows a collaborator's outputs to the gadgets they keep, which no push fro
   await withImpl(fixture.workspace, async impl => {
     const sharing = await impl.getSharingManager();
     await impl.refreshAffectedCollaboratorListings(
-      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, [], 11));
+      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, 11));
   });
   await vi.waitFor(async () => expect(await listed(reader)).toEqual([10]));
   await reader.syncWorkspaceListing(fixture.workspaceId, slow!);
@@ -267,7 +267,7 @@ it("narrows the outputs of a collaborator it could not reach once the workspace 
     }));
     const sharing = await impl.getSharingManager();
     await impl.refreshAffectedCollaboratorListings(
-      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, [], 11));
+      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, 11));
   });
   expect(await listed(reader)).toEqual([10, 11]);
 
@@ -307,7 +307,7 @@ it("never undoes a change made while a narrowing was in flight, even when the na
     impl.joinOutputsFanout(readerId);
     const sharing = await impl.getSharingManager();
     const refresh = impl.refreshAffectedCollaboratorListings(
-      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, [], 11));
+      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, 11));
     await roleSent.promise;
     putGadget(impl, 10, "Board");
     renamed.resolve();
@@ -350,8 +350,8 @@ it("takes no push from before a collaborator's removal once they are re-admitted
 
     const sharing = await impl.getSharingManager();
     await impl.refreshAffectedCollaboratorListings(
-      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id, []));
-    impl.storage.collaborators.put({profile, addedBy: [{type: "user", sharer, role: "use", gadgetId: 10, created: new Date(0)}]});
+      sharing.removeCollaborator({profileId: sharer, isOwner: true}, profile.id));
+    impl.storage.collaborators.put({profile, invited: [{grant: {gadgetId: 10}, by: sharer, at: new Date(0)}], link: []});
   });
   expect(await reader.getWorkspace(fixture.workspaceId)).toBeNull();
 

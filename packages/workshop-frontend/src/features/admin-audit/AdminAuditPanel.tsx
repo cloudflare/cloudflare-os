@@ -152,7 +152,7 @@ const accessHelp = ({ chosen, effective, max }: AuditSettings['adminWorkspaceAcc
       'contents, commit messages, the arguments of calls queued for an agent, the configuration ' +
       'an agent suggested for a connection, which blueprint a gadget follows, the ids of the ' +
       'blueprints a workspace publishes, and the descriptions and fields of actions, ' +
-      'observations and hooks. Titles, file names, commit authors, share links’ notes, blueprint ' +
+      'observations and hooks. Titles, file names, commit authors, blueprint ' +
       'descriptions, and the names and hashes of attachments stay, and can echo content. Of a ' +
       'user’s account, Metadata withholds what each connected account’s gatekeeper says of it ' +
       '(its names, avatar and what it grants) and the ids of the user’s blueprints. Off refuses ' +
