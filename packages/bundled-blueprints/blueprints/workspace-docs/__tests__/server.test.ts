@@ -616,6 +616,28 @@ describe("block API", () => {
     const { blocks: [listed] } = await gadget.listBlocks({ offset: 1, limit: 1 });
     expect(listed.markdown).toHaveLength(8.5e6 - 7);
   }, 20_000);
+
+  // A saved ragged table whose padded Markdown exceeds 24 MiB (e.g. wide header + single-cell body
+  // rows) rejects Markdown reads with read_too_large before allocating rows, while HTML reads work.
+  it("refuses Markdown reads of a ragged table before padding blowup, while HTML-only reads succeed", async () => {
+    const { gadget } = inMemoryGadget();
+    const html = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(100_000)}</tbody></table>`;
+    await gadget.initializeBlocks({ blocks: [{ id: "ragged", html }], title: "Doc", senderId: "c1" });
+    await expect(gadget.listBlocks({ limit: 1 })).rejects.toMatchObject({
+      code: "read_too_large",
+      message: expect.stringMatching(/^This block's Markdown exceeds 24 MiB.*markdown: false/),
+    });
+    await expect(gadget.getBlocks({ ids: ["ragged"] })).rejects.toMatchObject({
+      code: "read_too_large",
+      message: expect.stringMatching(/^This block exceeds 24 MiB.*markdown: false/),
+    });
+    await expect(gadget.getMarkdown()).rejects.toMatchObject({
+      code: "read_too_large",
+      message: expect.stringMatching(/^The document's Markdown exceeds 24 MiB/),
+    });
+    const [raw] = await gadget.getBlocks({ ids: ["ragged"], markdown: false });
+    expect(raw).toEqual({ id: "ragged", type: "table", version: 1, html });
+  }, 20_000);
 });
 
 // Fixtures are what the previous Docs blueprint stored, captured from its build: blocks typed and

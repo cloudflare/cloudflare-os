@@ -69,11 +69,23 @@ function escapeLineStart(text: string): string {
   return text.replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2").replace(/^(>|[#+-](?=[\s#>+-]|$))/, "\\$1");
 }
 
+/** Thrown by {@link htmlToMarkdown} when padded table Markdown alone would exceed `maxChars`. */
+export class MarkdownLimitError extends Error {
+  override readonly name = "MarkdownLimitError";
+  readonly minChars: number;
+  constructor(minChars: number) {
+    super(`Markdown exceeds ${minChars} characters`);
+    this.minChars = minChars;
+  }
+}
+
 /**
  * `html` as Markdown. `abbreviateImages` writes a long `data:` image source as its short
  * reference (`abbreviateDataUri`): the block API's reads do, the Markdown export does not.
+ * `maxChars`, when finite, rejects tables whose padded Markdown alone would exceed that budget
+ * before allocating their rows.
  */
-export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}): string {
+export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChars = Infinity }: { abbreviateImages?: boolean; maxChars?: number } = {}): string {
   const tokens = String(html).match(/<!--[\s\S]*?-->|<![^>]*>|<[^>]+>|[^<]+/g) || [];
   const lists: OpenList[] = [];
   // Each open link's Markdown destination, or null for one written as plain text.
@@ -87,6 +99,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}):
   const frames: Emphasis[] = [];
   const written: EmphasisMarker[] = [];
   let markdown = "";
+  let tableChars = 0;
   // The current block's inline content and where its emphasis changes,
   // spelled out when the block ends.
   let inline = "";
@@ -276,6 +289,10 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}):
               if (len > widths[i]) widths[i] = len < 40 ? len : 40;
             }
           }
+          let rowMin = 1;
+          for (const w of widths) rowMin += w + 3;
+          tableChars += (cells.length + 1) * (rowMin + 1) - 1;
+          if (tableChars > maxChars) throw new MarkdownLimitError(tableChars);
           const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";
           // Markdown aligns whole columns: a column takes an alignment its cells all share.
           const delimiter = (w: number, i: number) => {

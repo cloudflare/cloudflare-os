@@ -58,7 +58,7 @@ import {
   stripUnsafe,
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
-import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
+import { MarkdownLimitError, expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
 import { DocumentLimitError, MAX_BLOCK_CHARS, MAX_DOCUMENT_BYTES, blockDescriptionBytes, fitsLastSave, operationMessageFits, textBytes } from "./lib/budget.ts";
 import { DocumentStore } from "./lib/storage.ts";
 
@@ -507,10 +507,15 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   /** The whole document as Markdown, long `data:` images abbreviated as in `listBlocks`. */
   async getMarkdown(): Promise<string> {
     const doc = await this.loadBlockDocument();
-    const md = htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true });
-    if (textBytes(md) > MAX_DOCUMENT_BYTES) {
-      throw new DocumentLimitError("read_too_large", "The document's Markdown exceeds 24 MiB for one reply. Read it in pages with listBlocks({ offset, limit }), or use getDocument() for raw stored HTML.");
+    const hint = "The document's Markdown exceeds 24 MiB for one reply. Read it in pages with listBlocks({ offset, limit }), or use getDocument() for raw stored HTML.";
+    let md: string;
+    try {
+      md = htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true, maxChars: MAX_DOCUMENT_BYTES });
+    } catch (error) {
+      if (error instanceof MarkdownLimitError) throw new DocumentLimitError("read_too_large", hint);
+      throw error;
     }
+    if (textBytes(md) > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", hint);
     return md;
   }
 
@@ -627,8 +632,19 @@ function describePage(blocks: StoredBlock[], parts: { html: boolean; markdown: b
   const replyBytes = 256;
   let bytes = replyBytes;
   return blocks.map((block) => {
-    const description = describeBlock(block, parts.html, parts.markdown);
-    const size = blockDescriptionBytes(description);
+    const fixedBytes = blockDescriptionBytes({ id: block.id, type: blockTypeOf(block.html), version: block.version, html: parts.html ? block.html : undefined });
+    const singleRemaining = MAX_DOCUMENT_BYTES - replyBytes - fixedBytes;
+    if (singleRemaining < 0) throw new DocumentLimitError("read_too_large", singleBlockHint);
+    const pageRemaining = MAX_DOCUMENT_BYTES - bytes - fixedBytes;
+    if (pageRemaining < 0 && !parts.markdown) throw new DocumentLimitError("read_too_large", hint);
+    let description: BlockDescription;
+    try {
+      description = describeBlock(block, parts.html, parts.markdown, Math.max(0, pageRemaining));
+    } catch (error) {
+      if (!(error instanceof MarkdownLimitError)) throw error;
+      throw new DocumentLimitError("read_too_large", error.minChars > singleRemaining ? singleBlockHint : hint);
+    }
+    const size = fixedBytes + (description.markdown === undefined ? 0 : textBytes(description.markdown));
     if (replyBytes + size > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", singleBlockHint);
     bytes += size;
     if (bytes > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", hint);

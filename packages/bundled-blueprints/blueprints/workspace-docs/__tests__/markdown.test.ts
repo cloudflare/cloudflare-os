@@ -298,6 +298,13 @@ describe("tall tables", () => {
     expect(md.startsWith("| A   | B   |\n| --- | --- |\n| 1   | 2   |\n")).toBe(true);
     expect(md.endsWith("| 1   | 2   |\n")).toBe(true);
   });
+
+  // A ragged table with a wide header and many single-cell body rows would pad to gigabytes;
+  // passing maxChars rejects it before allocating the rows.
+  it("rejects a ragged table whose padded Markdown exceeds maxChars before allocating rows", () => {
+    const html = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(100_000)}</tbody></table>`;
+    expect(() => htmlToMarkdown(html, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
+  });
 });
 
 // The editor's markup for `text`, each letter formatted as `formats` says, as tags or as styles.

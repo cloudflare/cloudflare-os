@@ -762,9 +762,9 @@ export function blockTypeOf(html: string): string {
 }
 
 // Without Markdown (`withMarkdown` false), none is converted: a long block's is costly.
-export function describeBlock(block: StoredBlock, withHtml: boolean, withMarkdown = true): BlockDescription {
+export function describeBlock(block: StoredBlock, withHtml: boolean, withMarkdown = true, maxMarkdownChars = Infinity): BlockDescription {
   const out: BlockDescription = { id: block.id, type: blockTypeOf(block.html), version: block.version };
-  if (withMarkdown) out.markdown = htmlToMarkdown(block.html, { abbreviateImages: true }).trim();
+  if (withMarkdown) out.markdown = htmlToMarkdown(block.html, { abbreviateImages: true, maxChars: maxMarkdownChars }).trim();
   if (withHtml) out.html = block.html;
   return out;
 }
