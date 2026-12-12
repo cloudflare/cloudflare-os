@@ -81,7 +81,7 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
       </Part>
       <div className="grid gap-6 sm:grid-cols-2">
         <Part title="By source">
-          {total === 0
+          {topSource === 0
             ? <Quiet>No spend in this time.</Quiet>
             : (
                 <ul className="flex flex-col">
