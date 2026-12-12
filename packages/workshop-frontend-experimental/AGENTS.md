@@ -1386,6 +1386,15 @@ while they load or could not be read): a change is shown at once and made (`chan
 refusal they are read again, why being said over the part (`useAttempt`). What is written at
 length is saved or discarded by hand (`SettingText`), as Enter is a new line there.
 
+- Usage, first: how the deployment is used over the last 7, 30 or 90 days, which every view
+  follows (`AdminUsageSettings`): an Overview of people, spend and what blueprints saved, each
+  against the window before only where that was recorded all through (`comparesWithBefore`),
+  with active people and spend by day (`components/DailyChart`, SVG from Kumo's tokens, the days
+  before recording shaded), and spend by model and by purpose; People, ordered, searched and paged
+  by the server; and Blueprints, most made first. The view and window are in the address beside
+  the part (`?section=admin-usage&view=people&days=7`, read by `usageShownOf`, plain and tested),
+  replaced as the audit log's filters are. The overview is read whichever view shows, as it says
+  when the figures were read and whether anything is recorded yet. The old UI has no such tab.
 - General: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`, ported and
   tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has its own
   theme), the banner and its colour, the top-bar notice, agent instructions, and what an agent may
