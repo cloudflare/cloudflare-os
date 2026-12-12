@@ -87,6 +87,8 @@ function connectingTo(connect: () => ExpenseLog): VerifierSession {
       return { client: await newMessagePortRpcSession<Workshop>(port1).gadget(), chatId: 1 };
     },
     listActions: async () => ({ entries: [] }),
+    listChats: async () => [],
+    getChatHistory: async () => [],
     connectionDrops: 0,
     readBlobText: async () => { throw new Error("readBlobText is not used by this test"); },
   };

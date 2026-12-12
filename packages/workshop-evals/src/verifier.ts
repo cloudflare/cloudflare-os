@@ -2,7 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { RpcCompatible, RpcStub } from "capnweb";
 import type { AgentTurnResult, WorkshopAgentSession } from "@gadgets/integration-tests/agent-session";
 import type {
-  ActionLogEntry, AiChatMessage, ChatEmbeds, GadgetClient, WorkpieceId, WorkpieceSummary,
+  ActionLogEntry, AiChatMessage, AiChatMetadata, ChatEmbeds, GadgetClient, WorkpieceId,
+  WorkpieceSummary,
 } from "@gadgets/workshop-shared/api";
 import type { EvalCheck, EvalCheckOutcome } from "./task.js";
 import { RenderedView, ViewHostError } from "./view-host.js";
@@ -10,8 +11,10 @@ import { RenderedView, ViewHostError } from "./view-host.js";
 const EVIDENCE_LIMIT = 2_000;
 const VERIFIER_THREW = "verifier.threw";
 
-export type VerifierSession =
-  Pick<WorkshopAgentSession, "openGadget" | "connectionDrops" | "readBlobText" | "listActions">;
+export type VerifierSession = Pick<
+  WorkshopAgentSession,
+  "openGadget" | "connectionDrops" | "readBlobText" | "listActions" | "listChats" | "getChatHistory"
+>;
 
 /** The chat as the Workshop recorded it when the turn ended. */
 export type VerifierChat = Pick<AgentTurnResult, "history" | "compactions" | "usage">;
@@ -101,6 +104,16 @@ export class EvalVerifier {
   /** The reads of a connection last logged in this workspace, newest first: a page of the log. */
   reads() {
     return this.#logged("observation");
+  }
+
+  /** Every chat thread in the workspace (main chat plus any spawned subagent runs). */
+  chats(): Promise<AiChatMetadata[]> {
+    return this.#session.listChats();
+  }
+
+  /** Full canonical message history of any chat in the workspace. */
+  chatHistory(chatId: number): Promise<AiChatMessage[]> {
+    return this.#session.getChatHistory(chatId);
   }
 
   async #logged<Type extends ActionLogEntry["type"]>(

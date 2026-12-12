@@ -1,0 +1,100 @@
+import type { RpcCompatible, RpcStub } from "capnweb";
+import type { GadgetClient } from "@gadgets/workshop-shared/api";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { openAgentSession } from "../src/agent-session.js";
+import { startTestGatekeeperHarness, type Harness } from "../src/harness.js";
+import {
+  scriptedChatCompletions, SCRIPTED_MODEL_CONFIG, SCRIPTED_MODEL_ID,
+  SCRIPTED_MODEL_PROFILE,
+} from "../src/mock-model.js";
+import { NetworkInterceptor } from "../src/network-interceptor.js";
+
+interface SeededGadgetApi {
+  ping(name: string): Promise<{ ok: true; greeting: string; marker: string; calls: number }>;
+}
+
+function connectTyped<Session extends RpcCompatible<Session>>(
+    client: RpcStub<GadgetClient>, chatId: number): Promise<RpcStub<Session>>;
+function connectTyped(client: RpcStub<GadgetClient>, chatId: number) {
+  return client.connectToGadget(chatId);
+}
+
+let harness: Harness;
+const model = scriptedChatCompletions([
+  {
+    toolCall: {
+      id: "read-seeded",
+      name: "readFile",
+      arguments: { workpiece: "VAULT_SEED", filename: "helper.js" },
+    },
+  },
+  { text: "Inspected seeded Vault Seed helper.js." },
+]);
+const network = new NetworkInterceptor({ handlers: [model.handler] });
+
+beforeAll(async () => {
+  network.install();
+  harness = await startTestGatekeeperHarness({ enableGadgetExecution: true });
+});
+
+afterAll(async () => {
+  try {
+    await harness?.server.close();
+    expect(network.getUnmockedCalls()).toEqual([]);
+  } finally {
+    network.uninstall();
+  }
+});
+
+it("seeds a runnable mainline gadget without leaving an extra chat and exposes workspace chat histories", async () => {
+  await using session = await openAgentSession(harness.url, {
+    modelId: SCRIPTED_MODEL_ID,
+    userModel: { profile: SCRIPTED_MODEL_PROFILE, config: SCRIPTED_MODEL_CONFIG },
+  });
+
+  const gadgetId = await session.seedGadget("Vault Seed", {
+    "helper.js": "export const MARKER = 'seeded-helper-ok';\n",
+    "server.js": [
+      'import { DurableObject } from "cloudflare:workers";',
+      'import { MARKER } from "./helper.js";',
+      "export class Gadget extends DurableObject {",
+      "  ping(name) {",
+      '    const calls = (this.ctx.storage.kv.get("calls") ?? 0) + 1;',
+      '    this.ctx.storage.kv.put("calls", calls);',
+      "    return { ok: true, greeting: `hello ${name}`, marker: MARKER, calls };",
+      "  }",
+      "}",
+    ].join("\n"),
+  }, "VAULT_SEED");
+
+  expect(gadgetId).toBeGreaterThanOrEqual(0);
+  // Seeding deletes its temporary commit chat so the workspace has no phantom chats before turn 1.
+  expect(await session.listChats()).toEqual([]);
+
+  const result = await session.runTurn("Read helper.js in Vault Seed.");
+  expect(result.outcome).toEqual({ status: "completed" });
+  expect(result.workpieces).toContainEqual(
+      expect.objectContaining({ id: gadgetId, type: "gadget", title: "Vault Seed" }));
+
+  // Connect to the seeded Gadget over real workerd RPC to verify export class Gadget + ctx.storage.kv.
+  const opened = await session.openGadget(gadgetId);
+  try {
+    using api = await connectTyped<SeededGadgetApi>(opened.client, opened.chatId);
+    expect(await api.ping("reviewer")).toEqual({
+      ok: true,
+      greeting: "hello reviewer",
+      marker: "seeded-helper-ok",
+      calls: 1,
+    });
+  } finally {
+    opened.client[Symbol.dispose]();
+  }
+
+  const chats = await session.listChats();
+  expect(chats).toHaveLength(1);
+  const mainChat = chats[0];
+  if (mainChat === undefined) throw new Error("Expected main chat");
+  const loadedHistory = await session.getChatHistory(mainChat.id);
+  expect(loadedHistory).toEqual(result.history);
+  expect(model.remainingSteps()).toBe(0);
+});

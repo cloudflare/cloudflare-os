@@ -36,6 +36,13 @@ export type EvalSkill = {
   instructions: string;
 };
 
+/** A committed Gadget seeded in the workspace before a turn starts. */
+export type EvalSeedGadget = {
+  title: string;
+  bindingName?: string;
+  files: Readonly<Record<string, string>>;
+};
+
 const THING_URL = /https:\/\/gadgets-test\.example\/things\/[\w-]+/g;
 
 /**
@@ -58,6 +65,8 @@ export type EvalFocus = { url: string; spot?: GadgetFocus };
 export type EvalTurn = {
   /** Skills the user adds to their Skills library before sending `prompt`, turning Skills on. */
   skills?: readonly EvalSkill[];
+  /** Gadgets committed on mainline before sending `prompt` (for review/extension tasks). */
+  gadgets?: readonly EvalSeedGadget[];
   prompt: string;
   focus?: EvalFocus;
   verify(verifier: EvalVerifier): Promise<void>;
@@ -86,6 +95,11 @@ export function defineEvalTask(task: EvalTask): EvalTask {
   if (!ID_PATTERN.test(task.id)) throw new Error(`Invalid eval task ID ${JSON.stringify(task.id)}`);
   task.turns.forEach((turn, index) => {
     if (turn.prompt.trim() === "") throw new Error(`Eval task ${task.id} turn ${index} is empty`);
+    for (const gadget of turn.gadgets ?? []) {
+      if (gadget.title.trim() === "") {
+        throw new Error(`Eval task ${task.id} turn ${index} seeds a Gadget with an empty title`);
+      }
+    }
   });
   return task;
 }
@@ -95,7 +109,12 @@ export function defineEvalTask(task: EvalTask): EvalTask {
  * was viewing, and the model settings it runs under.
  */
 export function taskVersion(task: EvalTask): string {
-  const turns = task.turns.map(({ prompt, skills, focus }) => ({ prompt, skills, focus }));
+  const turns = task.turns.map(({ prompt, skills, gadgets, focus }) => ({
+    prompt,
+    skills,
+    ...(gadgets !== undefined ? { gadgets } : {}),
+    focus,
+  }));
   return createHash("sha256")
       .update(JSON.stringify(task.modelSettings === undefined
         ? turns : { turns, modelSettings: task.modelSettings }))

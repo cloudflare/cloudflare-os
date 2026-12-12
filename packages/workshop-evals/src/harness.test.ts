@@ -35,6 +35,9 @@ const fakes = vi.hoisted(() => {
     approveWebFetchRequestsAndWait: async () => result,
     denyWebFetchRequest: async () => { throw new Error("denyWebFetchRequest is not used by this test"); },
     listActions: async () => ({ entries: [] }),
+    listChats: async () => [],
+    getChatHistory: async () => [],
+    seedGadget: vi.fn(async () => 1),
     connectedAccount: () => { throw new Error("connectedAccount is not used by this test"); },
     connect: async () => { throw new Error("connect is not used by this test"); },
     enableAmbientGatekeeper: async () => {
@@ -125,4 +128,46 @@ it("does not accept changes after a failed verification", async () => {
 
   expect(result.output.success).toBe(false);
   expect(fakes.target.session.acceptChanges).not.toHaveBeenCalled();
+});
+
+it("seeds turn.gadgets before running the turn", async () => {
+  fakes.setPhaseDelay(0);
+  const callOrder: string[] = [];
+  const originalRunTurn = fakes.target.session.runTurn;
+  fakes.target.session.seedGadget = vi.fn(async title => {
+    callOrder.push(`seed:${title}`);
+    return 7;
+  });
+  fakes.target.session.runTurn = vi.fn(async (prompt, options) => {
+    callOrder.push(`turn:${prompt}`);
+    return originalRunTurn(prompt, options);
+  });
+  try {
+    const task: EvalTask = {
+      id: "seed-gadget",
+      turns: [{
+        gadgets: [{
+          title: "Vault API",
+          bindingName: "VAULT_API",
+          files: { "server.js": "export default class {}" },
+        }],
+        prompt: "Review Vault API",
+        verify: async verifier => {
+          await verifier.check("ok", async () => ({ pass: true }));
+        },
+      }],
+    };
+    const harness = createWorkshopHarness(task, ACCESS, IDENTITY);
+    const result = await harness.run({ model: MODEL, trial: 1 }, {
+      signal: undefined,
+      artifacts: {},
+      setArtifact: () => {},
+    });
+    expect(result.output.success).toBe(true);
+    expect(fakes.target.session.seedGadget).toHaveBeenCalledWith(
+        "Vault API", { "server.js": "export default class {}" }, "VAULT_API");
+    expect(callOrder).toEqual(["seed:Vault API", "turn:Review Vault API"]);
+  } finally {
+    fakes.target.session.runTurn = originalRunTurn;
+  }
 });
