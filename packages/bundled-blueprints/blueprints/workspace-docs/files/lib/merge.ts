@@ -333,7 +333,11 @@ export function mergeBlockHtml(base: string, theirs: string, mine: string): Bloc
   // Changes touching the same stretch of the base, transitively, form one
   // cluster. A change of spacing alone also joins a change right beside it, so
   // a trimmed space can't glue the word typed after it to the word before.
-  const spacesOnly = (h: Hunk, side: Token[]) => base_.slice(h.s, h.e).every(isSpace) && side.slice(h.bs, h.be).every(isSpace);
+  const allSpaces = (ts: Token[], s: number, e: number) => {
+    for (let k = s; k < e; k++) if (!isSpace(ts[k])) return false;
+    return true;
+  };
+  const spacesOnly = (h: Hunk, side: Token[]) => allSpaces(base_, h.s, h.e) && allSpaces(side, h.bs, h.be);
   const all = [
     ...mineHunks.map((h) => ({ ...h, mine: true, spaces: spacesOnly(h, mineToks) })),
     ...theirHunks.map((h) => ({ ...h, mine: false, spaces: spacesOnly(h, theirToks) })),
@@ -347,13 +351,21 @@ export function mergeBlockHtml(base: string, theirs: string, mine: string): Bloc
     if (overlap) parent[find(k)] = find(l);
   }));
   const clusters = new Map<number, typeof all>();
-  all.forEach((h, k) => { const r = find(k); clusters.set(r, [...clusters.get(r) ?? [], h]); });
-  const ordered: { hs: typeof all; s: number; e: number }[] = [];
-  for (const c of Array.from(clusters.values(), (hs) => ({ hs, s: Math.min(...hs.map((h) => h.s)), e: Math.max(...hs.map((h) => h.e)) }))
-    .sort((x, y) => x.s - y.s || (x.e - x.s) - (y.e - y.s))) {
+  all.forEach((h, k) => {
+    const r = find(k), hs = clusters.get(r);
+    if (hs) hs.push(h);
+    else clusters.set(r, [h]);
+  });
+  const spans = Array.from(clusters.values(), (hs) => {
+    let s = Infinity, e = -Infinity;
+    for (const h of hs) { s = Math.min(s, h.s); e = Math.max(e, h.e); }
+    return { hs, s, e };
+  });
+  const ordered: typeof spans = [];
+  for (const c of spans.sort((x, y) => x.s - y.s || (x.e - x.s) - (y.e - y.s))) {
     // Clusters are written one after another, so one that starts inside the last is part of it.
     const last = ordered[ordered.length - 1];
-    if (last && c.s < last.e) { last.hs = [...last.hs, ...c.hs]; last.e = Math.max(last.e, c.e); }
+    if (last && c.s < last.e) { for (const h of c.hs) last.hs.push(h); last.e = Math.max(last.e, c.e); }
     else ordered.push(c);
   }
 
@@ -371,28 +383,44 @@ export function mergeBlockHtml(base: string, theirs: string, mine: string): Bloc
     return res;
   };
   const sameKeys = (x: Out[], y: Out[]) => x.length === y.length && x.every((o, k) => o.tok.key === y[k].tok.key);
+  // Whether `inner`'s keys run in `outer`, in one pass over each (Knuth-Morris-Pratt).
   const contains = (outer: Out[], inner: Out[]) => {
-    for (let k = 0; k + inner.length <= outer.length; k++) if (inner.every((o, l) => o.tok.key === outer[k + l].tok.key)) return true;
+    const m = inner.length;
+    if (!m) return true;
+    if (m > outer.length) return false;
+    const fail = new Int32Array(m);
+    for (let i = 1, k = 0; i < m; i++) {
+      while (k && inner[i].tok.key !== inner[k].tok.key) k = fail[k - 1];
+      if (inner[i].tok.key === inner[k].tok.key) k++;
+      fail[i] = k;
+    }
+    for (let i = 0, k = 0; i < outer.length; i++) {
+      while (k && outer[i].tok.key !== inner[k].tok.key) k = fail[k - 1];
+      if (outer[i].tok.key === inner[k].tok.key && ++k === m) return true;
+    }
     return false;
   };
 
   const out: Out[] = [];
+  // Pushed one by one: a block's tokens can outnumber the arguments a call takes.
+  const append = (items: Out[], from = 0) => { for (let k = from; k < items.length; k++) out.push(items[k]); };
   let i = 0;
   for (const c of ordered) {
     while (i < c.s) out.push(baseOut(i++));
     const mh = c.hs.filter((h) => h.mine), th = c.hs.filter((h) => !h.mine);
     const mm = apply(mh, mineToks, true, c.s, c.e), tt = apply(th, theirToks, false, c.s, c.e);
-    if (!th.length || sameKeys(mm, tt)) out.push(...mm);
-    else if (!mh.length) out.push(...tt);
+    if (!th.length || sameKeys(mm, tt)) append(mm);
+    else if (!mh.length) append(tt);
     else if (c.hs.every((h) => h.bs === h.be)) {
       // Both only deleted: everything either side deleted goes.
       for (let k = c.s; k < c.e; k++) if (!c.hs.some((h) => h.s <= k && k < h.e)) out.push(baseOut(k));
-    } else if (th.every((h) => h.spaces)) out.push(...mm);
-    else if (mh.every((h) => h.spaces)) out.push(...tt);
+    } else if (th.every((h) => h.spaces)) append(mm);
+    else if (mh.every((h) => h.spaces)) append(tt);
     else if (c.s === c.e && !contains(mm, tt) && !contains(tt, mm)) {
       // Both inserted here: both stay, the local text first, one space between.
-      out.push(...mm, ...(mm.length && isSpace(mm[mm.length - 1].tok) && tt.length && isSpace(tt[0].tok) ? tt.slice(1) : tt));
-    } else out.push(...mm);
+      append(mm);
+      append(tt, mm.length && isSpace(mm[mm.length - 1].tok) && tt.length && isSpace(tt[0].tok) ? 1 : 0);
+    } else append(mm);
     i = c.e;
   }
   while (i < base_.length) out.push(baseOut(i++));

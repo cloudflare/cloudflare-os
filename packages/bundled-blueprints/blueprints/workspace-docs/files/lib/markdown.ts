@@ -69,11 +69,23 @@ function escapeLineStart(text: string): string {
   return text.replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2").replace(/^(>|[#+-](?=[\s#>+-]|$))/, "\\$1");
 }
 
+/** Thrown by {@link htmlToMarkdown} when padded table Markdown alone would exceed `maxChars`. */
+export class MarkdownLimitError extends Error {
+  override readonly name = "MarkdownLimitError";
+  readonly minChars: number;
+  constructor(minChars: number) {
+    super(`Markdown exceeds ${minChars} characters`);
+    this.minChars = minChars;
+  }
+}
+
 /**
  * `html` as Markdown. `abbreviateImages` writes a long `data:` image source as its short
  * reference (`abbreviateDataUri`): the block API's reads do, the Markdown export does not.
+ * `maxChars`, when finite, rejects tables whose padded Markdown alone would exceed that budget
+ * before allocating their rows.
  */
-export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}): string {
+export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChars = Infinity }: { abbreviateImages?: boolean; maxChars?: number } = {}): string {
   const tokens = String(html).match(/<!--[\s\S]*?-->|<![^>]*>|<[^>]+>|[^<]+/g) || [];
   const lists: OpenList[] = [];
   // Each open link's Markdown destination, or null for one written as plain text.
@@ -87,6 +99,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}):
   const frames: Emphasis[] = [];
   const written: EmphasisMarker[] = [];
   let markdown = "";
+  let tableChars = 0;
   // The current block's inline content and where its emphasis changes,
   // spelled out when the block ends.
   let inline = "";
@@ -265,18 +278,32 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}):
           const cells = rows.map((r) => r.cells);
           if (!rows[0].head) cells.unshift([]);
           else if (cells[0].every((c) => !c)) cells[0][0] = "<br>";
-          const cols = Math.max(...cells.map((r) => r.length));
+          let cols = 0;
+          for (const r of cells) if (r.length > cols) cols = r.length;
           // Columns are padded to line up, but only up to a point: a long
           // cell (an image's data URI, say) runs on rather than padding the rest.
-          const widths = Array.from({ length: cols }, (_, i) => Math.max(3, Math.min(40, Math.max(...cells.map((r) => (r[i] || "").length)))));
+          const widths = Array<number>(cols).fill(3);
+          for (const r of cells) {
+            for (let i = 0; i < r.length; i++) {
+              const len = (r[i] || "").length;
+              if (len > widths[i]) widths[i] = len < 40 ? len : 40;
+            }
+          }
+          let rowMin = 1;
+          for (const w of widths) rowMin += w + 3;
+          const minChars = (cells.length + 1) * (rowMin + 1) - 1;
+          if (tableChars + minChars > maxChars) throw new MarkdownLimitError(tableChars + minChars);
+          if (!tables.length) tableChars += minChars;
           const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";
           // Markdown aligns whole columns: a column takes an alignment its cells all share.
           const delimiter = (w: number, i: number) => {
-            const column = new Set(rows.map((r) => r.aligns[i] ?? ""));
-            const align = column.size === 1 ? [...column][0] : "";
+            const first = rows[0].aligns[i] ?? "";
+            const align = rows.every((r) => (r.aligns[i] ?? "") === first) ? first : "";
             return align === "center" ? ":" + "-".repeat(w - 2) + ":" : align === "right" ? "-".repeat(w - 1) + ":" : "-".repeat(w);
           };
-          markdown += "\n\n" + [line(cells[0]), "| " + widths.map(delimiter).join(" | ") + " |", ...cells.slice(1).map(line)].join("\n") + "\n\n";
+          const lines = [line(cells[0]), "| " + widths.map(delimiter).join(" | ") + " |"];
+          for (let i = 1; i < cells.length; i++) lines.push(line(cells[i]));
+          markdown += "\n\n" + lines.join("\n") + "\n\n";
           break;
         }
       }

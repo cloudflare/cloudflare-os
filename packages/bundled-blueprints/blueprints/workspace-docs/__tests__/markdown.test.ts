@@ -289,6 +289,31 @@ describe("HTML attribute helpers", () => {
   });
 });
 
+describe("tall tables", () => {
+  // v3 chunked storage accepts tables with >125k rows; Markdown conversion must not spread all
+  // rows into Math.max() and overflow V8's argument stack.
+  it("converts a 140,000-row table without overflowing the call stack", () => {
+    const html = `<table><tbody><tr><th>A</th><th>B</th></tr>${"<tr><td>1</td><td>2</td></tr>".repeat(140_000)}</tbody></table>`;
+    const md = htmlToMarkdown(html);
+    expect(md.startsWith("| A   | B   |\n| --- | --- |\n| 1   | 2   |\n")).toBe(true);
+    expect(md.endsWith("| 1   | 2   |\n")).toBe(true);
+  });
+
+  // A ragged table with a wide header and many single-cell body rows would pad to gigabytes;
+  // passing maxChars rejects it before allocating the rows.
+  it("rejects a ragged table whose padded Markdown exceeds maxChars before allocating rows", () => {
+    const html = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(100_000)}</tbody></table>`;
+    expect(() => htmlToMarkdown(html, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
+  });
+
+  // A nested table is folded into its outer cell, so its size must not be counted twice against maxChars.
+  it("does not double-count a nested table against maxChars", () => {
+    const html = "<table><tbody><tr><th>Outer</th></tr><tr><td><table><tbody><tr><th>In</th></tr><tr><td>1</td></tr></tbody></table></td></tr></tbody></table>";
+    const md = htmlToMarkdown(html);
+    expect(htmlToMarkdown(html, { maxChars: md.length })).toBe(md);
+  });
+});
+
 // The editor's markup for `text`, each letter formatted as `formats` says, as tags or as styles.
 function editorHtml(text: string, formats: string[], tags: boolean): string {
   let html = "";

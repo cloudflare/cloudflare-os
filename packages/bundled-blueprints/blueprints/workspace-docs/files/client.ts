@@ -32,21 +32,26 @@ import type {
 import { escapeHtml, inlineMarkdown, isCodeEditorHtml, normalizeHref, parseTsv, pipeCells, sanitizePastedHtml as sanitizeHtml, textToHtml, type PasteContext } from "./lib/paste.ts";
 import { MARK_TAGS, VOID_TAGS, mergeBlockHtml } from "./lib/merge.ts";
 import { codeFence } from "./lib/markdown.ts";
+import { MAX_OPERATION_BYTES, blockBytes, textBytes } from "./lib/budget.ts";
 import {
   type ElChild,
+  type FocusReporter,
+  type FocusSpot,
+  type GadgetHost,
   DEFAULT_IMAGE_LIMITS,
   altFromFileName,
+  createFocusReporter,
   el,
   imageFilesFrom,
   isImageFile,
   loadImage,
   readFileAsDataURL,
 } from "@gadgets/bundled-blueprints/libraries/ui/client";
+import { RpcTarget } from "capnweb";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, rangeTarget, resolveAnchor, targetAt, type Anchor, type Target } from "./lib/focus.ts";
 
-// The bindings the Workshop's iframe bootstrap defines before this module runs: the RPC stub to
-// this gadget's Durable Object, and Cap'n Web's RpcTarget for the callbacks it is handed.
-declare const gadget: GadgetStub;
-declare const RpcTarget: new () => object;
+// The RPC stub to this gadget's Durable Object, which main() is handed.
+let gadget: GadgetStub;
 
 // The editor hands execCommand `null` where a command takes no value and a boolean for
 // styleWithCSS; the DOM converts both to a string. The lib's signature admits only the string.
@@ -69,7 +74,8 @@ function svg(paths: string, size = 18) {
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const isExport = ["html", "pdf"].includes((globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId ?? "");
+// Set by main(): the page is rendering an HTML or PDF export, and nothing else.
+let isExport = false;
 const clientId = Math.random().toString(36).slice(2);
 
 // Shortcut labels in each platform's own vocabulary and modifier order.
@@ -89,7 +95,6 @@ function keysEl(keys: string[], className: string) {
   });
   return box;
 }
-document.documentElement.classList.toggle("mac", isMac);
 
 const ICONS: Record<string, string> = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H12"/>',
@@ -458,8 +463,9 @@ body.doc-paused .tbl-focus, body.doc-paused .image-controls { display: none !imp
 .editor img.doc-image {
   display: block; max-width: 100%; height: auto; margin: 1.1em 0;
   border-radius: 6px; outline: 1px solid var(--line); outline-offset: -1px; cursor: default;
+  transition: outline-color .16s var(--ease), outline-offset .16s var(--ease), box-shadow .2s var(--ease);
 }
-.editor img.doc-image.image-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+.editor img.doc-image.image-selected { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 16%, transparent); }
 .editor .tc-default { color: var(--text); }
 .editor .hl-default { background-color: transparent; }
 .editor [class*="hl-"] { border-radius: .2em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
@@ -674,13 +680,12 @@ html.document-export .editor img, html.document-export .editor pre, html.documen
   .editor { min-height: 0; padding: 0; font-size: calc(var(--doc-size) * .72); }
   .editor h1, .editor h2, .editor h3 { break-after: avoid-page; }
   .editor img, .editor pre, .editor blockquote { break-inside: avoid-page; }
-  .editor img.doc-image.image-selected { outline: 1px solid var(--line); outline-offset: -1px; }
+  .editor img.doc-image.image-selected { outline: 1px solid var(--line); outline-offset: -1px; box-shadow: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 `;
-document.head.appendChild(el("style", { text: CSS }));
 
 /* ═════════════════════════════ 3. Layout ═════════════════════════════════ */
 
@@ -706,10 +711,6 @@ const imageBadge = el("div", { class: "img-badge" });
 const imageHandle = el("div", { class: "img-handle", title: "Drag to resize" });
 const imageControls = el("div", { class: "image-controls" }, [imageBadge, imageHandle]);
 const imageInput = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", multiple: true, style: { display: "none" } });
-document.body.append(canvas, outline, imageControls, imageInput);
-
-try { document.execCommand("styleWithCSS", false, false); } catch {}
-try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch {}
 
 /* ══════════════════════ 4. Selection & structure ════════════════════════ */
 
@@ -895,6 +896,12 @@ const blockId = (node: Node | null | undefined) => isElement(node) ? node.getAtt
 function findBlock(id: string | null) {
   for (const node of editor.children) if (blockId(node) === id) return node;
   return null;
+}
+// Every block by id, the first with each as findBlock finds it, in one pass.
+function blockMap() {
+  const byId = new Map<string | null, HTMLElement>();
+  for (const node of editor.children) if (!byId.has(blockId(node))) byId.set(blockId(node), node as HTMLElement);
+  return byId;
 }
 
 // The first caret position inside `node`: the start of its first line of text,
@@ -1853,6 +1860,7 @@ function closePop(immediate = false) {
   onClose?.();
   if (immediate || reducedMotion.matches) pop.remove();
   else { pop.classList.add("closing"); setTimeout(() => pop.remove(), 110); }
+  focusReporter?.schedule(0);
 }
 function toggleMenu(owner: HTMLElement, build: (owner: HTMLElement) => void) {
   if (openPop?.owner === owner) return closePop();
@@ -1982,7 +1990,8 @@ function applySettings(next: Partial<DocSettings> | null | undefined) {
   page.dataset.font = settings.font;
   page.classList.toggle("wide", settings.wide);
   btn.aa.style.fontFamily = FONTS.find((f) => f.key === settings.font)!.stack;
-  requestAnimationFrame(() => scheduleOutline());
+  // The page's width and type move the blocks: the outline and the focus frame follow.
+  requestAnimationFrame(() => { scheduleOutline(); queueFocusRing(); });
 }
 // The page shows the server's settings with this page's unsaved changes on
 // top, in order. A change that fails to save drops out, so the page never
@@ -2366,10 +2375,13 @@ function selectImage(img: HTMLElement) {
     selectedImage?.classList.remove("image-selected");
     selectedImage = img;
     img.classList.add("image-selected");
+    navigated = pickedItem = null;
+    focusReporter?.schedule();
   }
   positionImageControls();
 }
 function hideImageControls() {
+  if (selectedImage) focusReporter?.schedule();
   selectedImage?.classList.remove("image-selected");
   selectedImage = null;
   imageControls.style.display = "none";
@@ -2412,12 +2424,46 @@ imageHandle.addEventListener("pointerdown", (e) => {
     imageHandle.addEventListener("lostpointercapture", up);
   } catch {}
 });
+// A drag begun in the editor, until it ends: its dragend is also heard on the
+// dragged node itself, which a collaborator's change may have taken off the
+// page, and the drop routes by it. While it holds the pointer, the host's
+// navigation waits (nativeDragGuard). That lasts across the frame's blur
+// (Firefox blurs it when the drag crosses to another tab) once a drag or
+// dragover confirms it; a dragstart that brings neither (Chrome for Android
+// can send dragstart alone, with no dragend) stops guarding in a moment, and a
+// drag that then moves after all (ChromeOS can start one before the pointer
+// moves again) guards once more.
+const DRAG_CONFIRM_MS = 500;
+let dragConfirmTimer: number | null = null, dragTarget: EventTarget | null = null, nativeDragGuard = false;
+const dragFromEditor = () => (draggedImage && editor.contains(draggedImage)) || textDragFromEditor;
+function confirmNativeDrag() {
+  clearTimeout(dragConfirmTimer);
+  dragConfirmTimer = null;
+  nativeDragGuard = !!dragFromEditor();
+}
+function clearNativeDrag() {
+  dragTarget?.removeEventListener("dragend", clearNativeDrag);
+  dragTarget?.removeEventListener("drag", confirmNativeDrag);
+  dragTarget = null;
+  draggedImage = null;
+  textDragFromEditor = false;
+  editor.classList.remove("drop-target");
+  confirmNativeDrag();
+}
 editor.addEventListener("dragstart", (e) => {
+  clearNativeDrag();
   const img = e.target instanceof Element && e.target.closest<HTMLElement>("img.doc-image");
   // Dragging selected text within the document: the browser's own drop moves it.
   textDragFromEditor = !img && e.target instanceof Node && editor.contains(e.target);
-  if (!img || !editor.contains(img)) return;
-  draggedImage = img;
+  if (img && editor.contains(img)) draggedImage = img;
+  if (textDragFromEditor || draggedImage) {
+    dragTarget = e.target;
+    dragTarget?.addEventListener("dragend", clearNativeDrag);
+    dragTarget?.addEventListener("drag", confirmNativeDrag);
+    nativeDragGuard = true;
+    dragConfirmTimer = setTimeout(() => { dragConfirmTimer = null; nativeDragGuard = false; }, DRAG_CONFIRM_MS);
+  }
+  if (!draggedImage) return;
   hideImageControls();
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = "move";
@@ -2425,11 +2471,14 @@ editor.addEventListener("dragstart", (e) => {
     e.dataTransfer.setData("text/plain", "");
   }
 });
-editor.addEventListener("dragend", () => { draggedImage = null; textDragFromEditor = false; editor.classList.remove("drop-target"); });
+editor.addEventListener("dragend", clearNativeDrag);
 editor.addEventListener("dragover", (e) => {
   // Cancelling dragover claims the drop, and the browser then moves no text.
   if (textDragFromEditor) return;
   const types = Array.from(e.dataTransfer?.types || []);
+  // Only this page's image drag confirms it here (text drags are confirmed by their own drag
+  // events): an outside drag passing over must not guard for a drag that never ended.
+  if (draggedImage && types.includes("application/x-doc-image-move")) confirmNativeDrag();
   if (draggedImage || types.includes("Files") || types.includes("text/html") || types.includes("text/plain")) {
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = draggedImage ? "move" : "copy";
@@ -2442,7 +2491,7 @@ editor.addEventListener("drop", (e) => {
   if (draggedImage && editor.contains(draggedImage)) {
     e.preventDefault();
     const img = draggedImage;
-    draggedImage = null;
+    clearNativeDrag();
     setCaretFromPoint(e.clientX, e.clientY);
     const range = getRange();
     if (range) editBlocks(() => {
@@ -2464,7 +2513,7 @@ editor.addEventListener("drop", (e) => {
   }
   // Text dragged within the document: let the browser move it. Inserting a
   // copy here would leave the original behind, duplicating the text.
-  if (textDragFromEditor) { textDragFromEditor = false; return; }
+  if (textDragFromEditor) { clearNativeDrag(); return; }
   const html = e.dataTransfer?.getData("text/html");
   const text = e.dataTransfer?.getData("text/plain");
   if (html?.trim() || text) {
@@ -3109,7 +3158,17 @@ editor.addEventListener("mousedown", (e) => {
   if (li && editor.contains(li) && e.target === li) {
     const r = li.getBoundingClientRect();
     const size = parseFloat(getComputedStyle(li).fontSize) || 16;
-    if (e.clientX - r.left < size * 1.6) { e.preventDefault(); toggleCheck(li); return; }
+    // The item ticked is what the user works on, though the caret stays where it was.
+    if (e.clientX - r.left < size * 1.6) {
+      e.preventDefault();
+      hideImageControls();
+      toggleCheck(li);
+      caretFocus = false;
+      pickedItem = li as HTMLElement;
+      focusReporter?.schedule();
+      queueFocusRing();
+      return;
+    }
   }
   if (e.target !== editor) return;
   const last = editor.lastElementChild;
@@ -3147,7 +3206,7 @@ editor.addEventListener("focus", () => {
 // duplicate and delete whole; lists split and re-join around them, so every
 // unit keeps its own type wherever it lands (a to-do stays a to-do).
 
-document.head.appendChild(el("style", { text: `
+const BLOCK_CSS = `
 .bh { position: absolute; left: 0; top: 0; z-index: 5; display: flex; align-items: center; gap: 1px; opacity: 0; pointer-events: none; transition: opacity .14s var(--ease); }
 .bh.show { opacity: 1; pointer-events: auto; }
 .bh.compact .bh-plus { display: none; }
@@ -3160,9 +3219,14 @@ document.head.appendChild(el("style", { text: `
 .bh-btn svg { display: block; }
 .bh-btn:hover, .bh-grip.open { background: var(--hover); color: var(--muted); }
 .bh-grip { width: 18px; cursor: grab; }
-.blk-box { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; border-radius: 7px; opacity: 0; transition: opacity .12s var(--ease); }
+.blk-box {
+  position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; border-radius: 7px; opacity: 0;
+  transition: opacity .12s var(--ease), transform .16s cubic-bezier(.2,.8,.2,1), width .16s cubic-bezier(.2,.8,.2,1), height .16s cubic-bezier(.2,.8,.2,1);
+}
 .blk-box.show { opacity: 1; }
+.blk-box.jump { transition: opacity .12s var(--ease); }
 .blk-box.sel { background: var(--accent-soft); }
+.blk-box.sel:not(.tbl-tint) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
 .blk-box.hint { background: var(--hover); }
 .blk-drop {
   position: absolute; left: 0; top: 0; z-index: 6; height: 2px; border-radius: 1px;
@@ -3197,7 +3261,7 @@ body.blk-dragging, body.blk-sweeping { -webkit-user-select: none; user-select: n
 .bt.on { background: var(--accent-soft); color: var(--accent); }
 .mi.danger:hover, .mi.danger:hover .mi-icon { color: var(--bad); }
 @media print { .bh, .blk-box, .blk-drop, .blk-ghost { display: none !important; } }
-` }));
+`;
 
 const plusBtn = el("button", { type: "button", class: "bh-btn bh-plus", tabindex: "-1", html: svg(ICONS.plus, 16) });
 const gripBtn = el("button", { type: "button", class: "bh-btn bh-grip", tabindex: "-1", html: svg(ICONS.grip, 16) });
@@ -3207,7 +3271,6 @@ const hintBox = el("div", { class: "blk-box hint", "aria-hidden": "true" });
 const dropLine = el("div", { class: "blk-drop", "aria-hidden": "true" });
 // Keyboard focus lives here while blocks are selected (the text caret is gone).
 const sink = el("div", { class: "blk-sink", tabindex: "-1", role: "region", "aria-label": "Selected blocks" }, "\u00a0");
-if (!isExport) page.append(selBox, hintBox, handles, dropLine, sink);
 attachTip(plusBtn, isMac ? "Add below · ⌥-click to add above" : "Add below · Alt-click to add above");
 attachTip(gripBtn, "Drag to move · Click for options");
 for (const b of [plusBtn, gripBtn]) b.addEventListener("mousedown", (e) => e.preventDefault());
@@ -3305,10 +3368,20 @@ function placeBox(box: HTMLElement, units: Element[]) {
   if (!units.length) { box.classList.remove("show"); return; }
   const pr = page.getBoundingClientRect(), cb = contentBox();
   const top = unitBounds(units[0]).top, bottom = unitBounds(units[units.length - 1]).bottom;
-  box.style.transform = `translate(${Math.round(cb.left - pr.left - BOX_INSET)}px, ${Math.round(top - pr.top - 3)}px)`;
-  box.style.width = Math.round(cb.right - cb.left + 2 * BOX_INSET) + "px";
-  box.style.height = Math.round(Math.max(8, bottom - top + 6)) + "px";
-  box.classList.add("show");
+  glide(box, () => {
+    box.style.transform = `translate(${Math.round(cb.left - pr.left - BOX_INSET)}px, ${Math.round(top - pr.top - 3)}px)`;
+    box.style.width = Math.round(cb.right - cb.left + 2 * BOX_INSET) + "px";
+    box.style.height = Math.round(Math.max(8, bottom - top + 6)) + "px";
+  });
+}
+// Shows an overlay placed by `place`: gliding there from where it was shown, or -- shown afresh,
+// or a `jump` -- appearing in place (`.jump` holds back the glide for one layout).
+function glide(node: HTMLElement, place: () => void, jump = false) {
+  jump ||= !node.classList.contains("show");
+  if (jump) node.classList.add("jump");
+  place();
+  if (jump) { void node.offsetWidth; node.classList.remove("jump"); }
+  node.classList.add("show");
 }
 
 // ── Motion ───────────────────────────────────────────────────────────────
@@ -3781,6 +3854,7 @@ function paintBlockSel() { placeBox(selBox, selectedUnits()); }
 function selectBlocks(anchor: Element | null | undefined, focus = anchor) {
   if (!anchor?.isConnected || !focus?.isConnected) return clearBlockSel();
   blockSel = { anchor, focus };
+  navigated = pickedItem = null;
   hintBox.classList.remove("show");
   if (document.activeElement !== sink) sink.focus({ preventScroll: true });
   const sel = window.getSelection()!;
@@ -3789,6 +3863,7 @@ function selectBlocks(anchor: Element | null | undefined, focus = anchor) {
   sink.setAttribute("aria-label", n === 1 ? "1 block selected" : `${n} blocks selected`);
   paintBlockSel();
   scheduleUi();
+  focusReporter?.schedule();
 }
 function clearBlockSel({ blur = false }: { blur?: boolean } = {}) {
   if (!blockSel) return;
@@ -3796,6 +3871,7 @@ function clearBlockSel({ blur = false }: { blur?: boolean } = {}) {
   selBox.classList.remove("show");
   if (blur && document.activeElement === sink) { sink.blur(); window.getSelection()?.removeAllRanges(); }
   scheduleUi();
+  focusReporter?.schedule();
 }
 editor.addEventListener("focus", () => { if (blockSel) clearBlockSel(); });
 document.addEventListener("mousedown", (e) => {
@@ -4012,6 +4088,7 @@ canvas.addEventListener("scroll", queueHover, { passive: true });
 function refreshBlockUi() {
   refreshTableUi();
   if (blockSel) paintBlockSel();
+  placeFocusRing();
   if (!hoverUnit) return;
   if (hoverUnit.isConnected && handles.classList.contains("show")) {
     showHandles(hoverUnit);
@@ -4359,7 +4436,7 @@ function endSweep() {
 // (focus ring, row/column pills, add bars, resize line) lives outside the
 // editor, so none of it can reach saved HTML.
 
-document.head.appendChild(el("style", { text: `
+const TABLE_CSS = `
 :root { --table-head: rgba(24,24,32,.034); }
 @media screen and (prefers-color-scheme: dark) { :root:not(.document-export) { --table-head: rgba(255,255,255,.045); } }
 .editor table {
@@ -4380,7 +4457,11 @@ document.head.appendChild(el("style", { text: `
 .editor td > :last-child, .editor th > :last-child { margin-bottom: 0; }
 .editor.tbl-edge td, .editor.tbl-edge th { cursor: col-resize; }
 
-.tbl-focus { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; opacity: 0; border-radius: 2px; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 78%, transparent); transition: opacity .12s var(--ease), transform .1s var(--ease), width .1s var(--ease), height .1s var(--ease); }
+.tbl-focus {
+  position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; opacity: 0; border-radius: 2px;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 78%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
+  transition: opacity .12s var(--ease), transform .14s cubic-bezier(.2,.8,.2,1), width .14s cubic-bezier(.2,.8,.2,1), height .14s cubic-bezier(.2,.8,.2,1);
+}
 .tbl-focus.show { opacity: 1; }
 .tbl-focus.jump { transition: opacity .12s var(--ease); }
 .tbl-ui { position: absolute; left: 0; top: 0; z-index: 4; opacity: 0; pointer-events: none; transition: opacity .14s var(--ease); }
@@ -4423,7 +4504,7 @@ html.document-export .editor tr { break-inside: avoid; }
      on later pages when a table splits. */
   .editor > table > thead { display: table-row-group; }
 }
-` }));
+`;
 
 // ── Model helpers ────────────────────────────────────────────────────────
 // The cell holding `node`, if it belongs to a top-level table.
@@ -4865,7 +4946,6 @@ const tblAddRow = el("button", { type: "button", class: "tbl-ui tbl-add tbl-add-
 const tblAddCol = el("button", { type: "button", class: "tbl-ui tbl-add tbl-add-col", html: svg(ICONS.plus, 13) });
 const tblResize = el("div", { class: "tbl-ui tbl-resize", "aria-hidden": "true" });
 const tblButtons = [tblColBtn, tblRowBtn, tblAddRow, tblAddCol];
-if (!isExport) page.append(tblTint, tblFocus, ...tblButtons, tblResize);
 attachTip(tblColBtn, "Column");
 attachTip(tblRowBtn, "Row");
 attachTip(tblAddRow, "Add row");
@@ -4922,10 +5002,11 @@ function tintTable(kind: "col" | "row") {
   const t = h.table, pr = page.getBoundingClientRect(), tr = t.getBoundingClientRect();
   const box = kind === "col" ? (() => { const cr = t.rows[h.r].cells[h.c].getBoundingClientRect(); return { l: cr.left, tp: tr.top, w: cr.width, hh: tr.height }; })()
     : (() => { const rr = t.rows[h.r].getBoundingClientRect(); return { l: tr.left, tp: rr.top, w: tr.width, hh: rr.height }; })();
-  tblTint.style.transform = `translate(${Math.round(box.l - pr.left)}px, ${Math.round(box.tp - pr.top)}px)`;
-  tblTint.style.width = Math.round(box.w) + "px";
-  tblTint.style.height = Math.round(box.hh) + "px";
-  tblTint.classList.add("show");
+  glide(tblTint, () => {
+    tblTint.style.transform = `translate(${Math.round(box.l - pr.left)}px, ${Math.round(box.tp - pr.top)}px)`;
+    tblTint.style.width = Math.round(box.w) + "px";
+    tblTint.style.height = Math.round(box.hh) + "px";
+  });
 }
 // The focus ring follows the caret from cell to cell, centred on the grid
 // lines and rounded to match the table where it meets a corner.
@@ -4938,15 +5019,13 @@ function refreshTableUi() {
     const pr = page.getBoundingClientRect(), cr = cell.getBoundingClientRect();
     const firstRow = row.rowIndex === 0, lastRow = row.rowIndex === table.rows.length - 1;
     const firstCol = cell.cellIndex === 0, lastCol = cell.cellIndex === row.cells.length - 1;
-    const jump = ringTable !== table || !tblFocus.classList.contains("show");
-    if (jump) tblFocus.classList.add("jump");
-    tblFocus.style.transform = `translate(${cr.left - 1 - pr.left}px, ${cr.top - 1 - pr.top}px)`;
-    tblFocus.style.width = cr.width + 1 + (lastCol ? 1 : 0) + "px";
-    tblFocus.style.height = cr.height + 1 + (lastRow ? 1 : 0) + "px";
-    const R = 8, q = 2;
-    tblFocus.style.borderRadius = `${firstRow && firstCol ? R : q}px ${firstRow && lastCol ? R : q}px ${lastRow && lastCol ? R : q}px ${lastRow && firstCol ? R : q}px`;
-    if (jump) { void tblFocus.offsetWidth; tblFocus.classList.remove("jump"); }
-    tblFocus.classList.add("show");
+    glide(tblFocus, () => {
+      tblFocus.style.transform = `translate(${cr.left - 1 - pr.left}px, ${cr.top - 1 - pr.top}px)`;
+      tblFocus.style.width = cr.width + 1 + (lastCol ? 1 : 0) + "px";
+      tblFocus.style.height = cr.height + 1 + (lastRow ? 1 : 0) + "px";
+      const R = 8, q = 2;
+      tblFocus.style.borderRadius = `${firstRow && firstCol ? R : q}px ${firstRow && lastCol ? R : q}px ${lastRow && lastCol ? R : q}px ${lastRow && firstCol ? R : q}px`;
+    }, ringTable !== table);
     ringTable = table;
   } else {
     tblFocus.classList.remove("show");
@@ -5178,12 +5257,15 @@ function rebuildOutline() {
   outlineHeadings = Array.from(editor.children).filter((n) => /^H[1-3]$/.test(n.tagName) && n.textContent.trim());
   const room = (innerWidth - page.getBoundingClientRect().width) / 2;
   if (outlineHeadings.length < 2 || room < 120) { outline.classList.add("hidden"); outline.replaceChildren(); return; }
-  outline.replaceChildren(...outlineHeadings.map((h) => {
+  // Appended one by one: spread into one call, a long outline overflows the call stack.
+  const items = document.createDocumentFragment();
+  for (const h of outlineHeadings) {
     const item = el("div", { class: "ol-item", "data-level": h.tagName[1], title: h.textContent.trim() }, [el("span", { class: "ol-label" }, h.textContent.trim()), el("span", { class: "ol-dash" })]);
     item.addEventListener("mousedown", (e) => e.preventDefault());
-    item.addEventListener("click", () => h.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" }));
-    return item;
-  }));
+    item.addEventListener("click", () => navigate({ block: blockId(h)! }, true));
+    items.append(item);
+  }
+  outline.replaceChildren(items);
   outline.classList.remove("hidden");
   updateOutlineActive();
 }
@@ -5238,6 +5320,7 @@ function changed({ typing = false }: { typing?: boolean } = {}) {
   scheduleTabTitle();
   scheduleOutline();
   scheduleSave();
+  focusReporter?.schedule();
 }
 
 document.addEventListener("selectionchange", () => {
@@ -5245,6 +5328,7 @@ document.addEventListener("selectionchange", () => {
   const range = getRange();
   if (!range) return;
   lastRange = range.cloneRange();
+  focusReporter?.schedule();
   if (slash) updateSlash();
   scheduleUi();
   if (pendingByBlock.size && settlePendingBlocks()) scheduleSave(20);
@@ -5254,12 +5338,191 @@ canvas.addEventListener("scroll", () => {
   if (selectedImage) positionImageControls();
   requestAnimationFrame(updateOutlineActive);
   hideTip();
+  // The user's own scroll leaves a spot navigated to, and a caret or ticked item it takes out of view.
+  if (!navScrolling) {
+    navigated = null;
+    const block = caretFocus && lastRange ? topBlockOf(lastRange.startContainer) : null;
+    const r = block?.getBoundingClientRect(), view = canvas.getBoundingClientRect();
+    if (r && (r.bottom < view.top || r.top > view.bottom)) caretFocus = false;
+    const item = pickedItem?.isConnected ? pickedItem.getBoundingClientRect() : null;
+    if (pickedItem && (!item || item.bottom < view.top || item.top > view.bottom)) pickedItem = null;
+    queueFocusRing();
+  }
+  focusReporter?.schedule(250);
 }, { passive: true });
+canvas.addEventListener("scrollend", () => { navScrolling = false; });
+// The user's own scrolling is theirs at once, even mid-way through a navigation's scroll or after
+// one that had nothing to scroll.
+const userScrolls = () => { navScrolling = false; };
+canvas.addEventListener("wheel", userScrolls, { passive: true });
+canvas.addEventListener("touchstart", userScrolls, { passive: true });
+document.addEventListener("keydown", (e) => { if (/^(Page(Up|Down)|Arrow(Up|Down)|Home|End| )$/.test(e.key)) userScrolls(); });
+// A press on the canvas's scrollbar, beyond its client area.
+canvas.addEventListener("mousedown", (e) => { if (e.target === canvas && e.clientX >= canvas.getBoundingClientRect().left + canvas.clientWidth) userScrolls(); });
+// A press on the page -- a block drag, an image resize, a margin sweep, a click held down -- until
+// its release (which, outside the frame, never comes: the frame's blur stands in for it).
+// A native drag, which takes the pointer over with a pointercancel, has no presses or releases
+// until it ends; seeing one ends a drag whose dragend never came (see clearNativeDrag). The
+// frame's blur doesn't: a drag can cross to another tab and come back.
+let pressing = false;
+const released = () => { pressing = false; };
+const releasedAll = () => { released(); clearNativeDrag(); };
+for (const type of ["pointerdown", "mousedown"]) canvas.addEventListener(type, () => { pressing = true; clearNativeDrag(); }, true);
+for (const type of ["pointerup", "mouseup"]) window.addEventListener(type, releasedAll, true);
+window.addEventListener("pointercancel", released, true);
+// Not captured: an element's blur (no bubbling) is not the frame's.
+window.addEventListener("blur", released);
+// Leaving the frame -- to ask about the spot in the chat -- frames the caret's block; coming back
+// to work there clears it.
+for (const type of ["blur", "focus"]) window.addEventListener(type, queueFocusRing);
+// An image loading above the spot moves it (a load doesn't bubble).
+editor.addEventListener("load", queueFocusRing, true);
+// Full width eases the page's width in: the spot settles where the transition ends.
+page.addEventListener("transitionend", (e) => {
+  if (e.target === page && e.propertyName === "max-width") queueFocusRing();
+});
 window.addEventListener("resize", () => {
   if (selectedImage) positionImageControls();
   scheduleOutline();
   scheduleUi();
 });
+
+// ── Focus ────────────────────────────────────────────────────────────────
+// What the Workshop's focus chip shows, and an agent is told "this" means: a spot navigated to,
+// the picked image, the selected blocks, the caret or selection while the user works there, or
+// else the heading being read (lib/focus.ts has the anchors and the wording). Leaving the frame --
+// to type about it in the chat -- changes none of it, and frames the caret's spot (see ringTarget).
+const FOCUS_CSS = `
+.focus-ring {
+  border-radius: 7px; opacity: 0;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 78%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 80%, transparent), 0 0 0 5px color-mix(in srgb, var(--accent) 16%, transparent);
+  transition: .16s cubic-bezier(.2,.8,.2,1); transition-property: opacity, transform, width, height;
+}
+.focus-ring.show { opacity: 1; }
+.focus-ring.jump { transition-property: opacity; }
+body.doc-paused .focus-ring { display: none; }
+.focus-flash { border-radius: 7px; background: color-mix(in srgb, var(--accent) 16%, transparent); animation: focus-flash 1.6s var(--ease) both; }
+@keyframes focus-flash { from { opacity: 0; } 15%, 55% { opacity: 1; } to { opacity: 0; } }
+`;
+let focusReporter: FocusReporter | null = null;
+// The caret is what the user works on: from a click, a key or an input in the editor until they
+// scroll its block out of view. A to-do item ticked is, in its place, until they scroll it away
+// (and through a collaborator's rewrite of its list: see replaceBlock).
+let caretFocus = false, pickedItem: HTMLElement | null = null;
+// The spot navigated to, until the user acts elsewhere; while its scroll runs, scrolling isn't theirs.
+let navigated: Anchor | null = null, navScrolling = false, navScrollTimer: number | null = null;
+
+function focusSpot(): FocusSpot | null | false {
+  if (!connectedOnce || isExport) return false;
+  const target = navigated && resolveAnchor(editor, navigated);
+  if (target) return describeTarget(target);
+  if (selectedImage && editor.contains(selectedImage)) return describeImage(editor, selectedImage);
+  const units = selectedUnits();
+  if (units.length) return describeUnits(editor, units);
+  if (pickedItem && !editor.contains(pickedItem)) pickedItem = null;
+  const item = pickedItem && topBlockOf(pickedItem);
+  if (item) return describeTarget(targetAt(item, pickedItem!));
+  const range = caretFocus ? getRange() ?? (lastRange && topBlockOf(lastRange.startContainer) ? lastRange : null) : null;
+  if (range) return describeRange(editor, range);
+  const atBottom = canvas.scrollHeight > canvas.clientHeight && canvas.scrollTop + canvas.clientHeight >= canvas.scrollHeight - 2;
+  return headingInView(editor, bar.getBoundingClientRect().bottom + 40, atBottom);
+}
+function noteCaretFocus() {
+  caretFocus = true;
+  navigated = pickedItem = null;
+  focusReporter?.schedule();
+  queueFocusRing();
+}
+// Dictation, an IME and the browser's replacements edit without a key in the editor.
+for (const type of ["mousedown", "keydown", "beforeinput", "input", "compositionstart"]) editor.addEventListener(type, noteCaretFocus, true);
+
+// Shows the spot `anchor` names -- scrolled to, briefly tinted on the overlay -- and reports it
+// (`force`d: even if it was the last report), without moving the caret or the keyboard focus or
+// touching the document. False when it is gone.
+function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
+  const target = resolveAnchor(editor, anchor);
+  if (!target) return false;
+  navigated = anchor;
+  caretFocus = false;
+  pickedItem = null;
+  navScrolling = true;
+  clearTimeout(navScrollTimer);
+  navScrollTimer = setTimeout(() => { navScrolling = false; }, 1500);
+  const node = target.cell ?? target.item ?? target.image ?? target.block;
+  const heading = node === target.block && !target.end && /^H[1-3]$/.test(node.tagName);
+  node.scrollIntoView({ behavior: smooth && !reducedMotion.matches ? "smooth" : "auto", block: heading ? "start" : "center" });
+  flashTarget(target);
+  queueFocusRing();
+  focusReporter?.report(force);
+  return true;
+}
+// Where an overlay marks `target`: around its cell, item or image, or behind its run of blocks.
+function targetRect({ block, end, cell, item, image }: Target) {
+  const part = cell ?? item ?? image;
+  if (part) { const r = part.getBoundingClientRect(); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
+  const r = washRect(block);
+  return end ? new DOMRect(r.left, r.top, r.width, end.getBoundingClientRect().bottom + 3 - r.top) : r;
+}
+let flash: HTMLElement | null = null;
+function flashTarget(target: Target) {
+  flash?.remove();
+  const rect = () => targetRect(target);
+  const at = rect(), n = flash = placeOnLayer(el("div", { class: "focus-flash" }), at);
+  agentLayer.appendChild(n);
+  follow({ el: n, node: target.cell ?? target.item ?? target.image ?? target.block, rect: at, rectFn: rect });
+  n.addEventListener("animationend", () => n.remove());
+}
+// The quiet frame the flash settles into: the spot navigated to, the to-do ticked, or -- once the
+// frame loses focus, as the user turns to the chat -- the caret's cell, item, block or run. While
+// they work in the editor it stays out of the way. A picked image or selected blocks show their own.
+const focusRing = el("div", { class: "focus-ring" });
+function ringTarget(): Target | null {
+  if (!connectedOnce || isExport) return null;
+  const target = navigated && resolveAnchor(editor, navigated);
+  if (target) return target;
+  if (selectedImage || blockSel) return null;
+  const item = pickedItem?.isConnected ? topBlockOf(pickedItem) : null;
+  if (item) return targetAt(item, pickedItem!);
+  if (!caretFocus || document.hasFocus()) return null;
+  const range = getRange() ?? lastRange;
+  return range && rangeTarget(editor, range);
+}
+function placeFocusRing() {
+  const target = ringTarget();
+  if (target) glide(focusRing, () => placeOnLayer(focusRing, targetRect(target)));
+  else focusRing.classList.remove("show");
+}
+let ringQueued = false;
+function queueFocusRing() {
+  if (ringQueued) return;
+  ringQueued = true;
+  requestAnimationFrame(() => { ringQueued = false; placeFocusRing(); });
+}
+// The host's onNavigate. The anchor comes from outside (a pasted link, an old chip), so it only
+// ever chooses what to show. Before the first snapshot it waits for it: the spot is shown before
+// the page next paints. A press under way, a word being composed (IME), a link being written, or
+// any field of a popover, keeps the page as it is.
+// The host forgets its last report as it navigates, so the spot is reported even if unchanged.
+async function goTo(anchor: unknown): Promise<boolean> {
+  const target = typeof anchor === "string" ? parseAnchor(anchor) : null;
+  if (!target) { focusReporter?.forget(); return false; }
+  const cold = !connectedOnce;
+  if (cold) await ensureConnected();
+  // A native drag (an image or selected text) ends the press as it starts, yet still holds the
+  // pointer (see nativeDragGuard). Any active editing popover (menu, slash, link-edit) or focused
+  // popover control declines navigation so scrolling never dismisses it.
+  const dragging = nativeDragGuard && dragFromEditor();
+  const popBlocking = !!openPop && (openPop.kind !== "link-view" || openPop.pop.contains(document.activeElement));
+  if (composing || pressing || resizingImage || dragging || popBlocking) {
+    focusReporter?.forget();
+    return false;
+  }
+  if (navigate(target, !cold, true)) return true;
+  focusReporter?.forget();
+  return false;
+}
 
 // ── Live edits (block API) ───────────────────────────────────────────────
 // Changes made through the server's block API (senderId "agent") land with a
@@ -5272,7 +5535,7 @@ window.addEventListener("resize", () => {
 //   • a slim accent "pen" follows the latest change and fades when it stops.
 // Several blocks in one change cascade in document order. Everything is drawn
 // in an overlay outside the editor, so none of it can reach saved content.
-document.head.appendChild(el("style", { text: `
+const LIVE_CSS = `
 .ag-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 1; }
 .ag-layer > * { position: absolute; left: 0; top: 0; pointer-events: none; }
 .ag-mark { border-radius: 3px; background: color-mix(in srgb, var(--accent) 17%, transparent); }
@@ -5288,10 +5551,9 @@ document.head.appendChild(el("style", { text: `
 .ag-pen.show { opacity: .85; transition: opacity .12s var(--ease), transform .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1); }
 .ag-pen.jump { transition: opacity .12s var(--ease); }
 @media print { .ag-layer { display: none !important; } }
-` }));
+`;
 const agentLayer = el("div", { class: "ag-layer", "aria-hidden": "true" });
 const agentPen = el("div", { class: "ag-pen" });
-if (!isExport) { agentLayer.appendChild(agentPen); page.appendChild(agentLayer); }
 let penTimer: number | null = null;
 const liveEffectsOn = () => ready && !isExport && document.visibilityState === "visible";
 
@@ -5460,20 +5722,21 @@ interface LiveEditCapture {
   old: Map<string, CapturedBlock>;
   gone: { node: HTMLElement; rect: DOMRect }[];
 }
-function captureLiveEdit(event: OperationEvent): LiveEditCapture {
+function captureLiveEdit(event: OperationEvent, byId: Map<string | null, HTMLElement>): LiveEditCapture {
   const st = canvas.scrollTop;
   const old = new Map<string, CapturedBlock>(), gone: LiveEditCapture["gone"] = [];
   for (const b of event.upserts || []) {
-    const node = findBlock(b.id);
+    const node = byId.get(b.id);
     if (node) old.set(b.id, { node, text: node.textContent, tag: node.tagName + (node.className || ""), top: node.getBoundingClientRect().top + st });
   }
   for (const id of event.deletedIds || []) {
-    const node = findBlock(id);
+    const node = byId.get(id);
     if (node) gone.push({ node, rect: node.getBoundingClientRect() });
   }
   return { tops: measureTops(), ids: (event.upserts || []).map((b) => b.id), old, gone };
 }
-function showLiveEdit(prior: LiveEditCapture) {
+// `byId`: the page's blocks after the change (see RemoteBatch).
+function showLiveEdit(prior: LiveEditCapture, byId: Map<string | null, HTMLElement>) {
   const st = canvas.scrollTop, motion = !reducedMotion.matches;
   // Removed blocks fade out where they stood.
   for (const g of prior.gone) {
@@ -5485,7 +5748,7 @@ function showLiveEdit(prior: LiveEditCapture) {
   }
   const changes: { node: HTMLElement; was: CapturedBlock | undefined }[] = [];
   for (const id of prior.ids) {
-    const node = findBlock(id);
+    const node = byId.get(id);
     const was = prior.old.get(id);
     if (!node || was?.node === node) continue; // not replaced: held through an IME composition, or the merge kept the local text
     changes.push({ node, was });
@@ -5566,8 +5829,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number, abort: Promise<unknown>
 const saveTimeoutMs = (failures: number) => Math.min(45e3, 12e3 * (failures + 1));
 const connectTimeoutMs = (attempt: number) => Math.min(30e3, 8e3 * (attempt + 1));
 
-/** How a save went: sent and acknowledged, partly rejected (send again), or put off until connected. */
-type SaveOutcome = "saved" | "conflict" | "deferred";
+/**
+ * How a save went: sent and acknowledged, partly rejected (send again), put off until connected, or
+ * refused as too large to store (sent again only once the page changes).
+ */
+type SaveOutcome = "saved" | "conflict" | "deferred" | "rejected";
 /** What the save scheduler reports, and what `setSync` shows for it. */
 type SyncKind = "saving" | "saved" | "offline" | "reconnecting";
 interface SaveSchedulerOptions {
@@ -5610,8 +5876,11 @@ class SaveScheduler {
     let outcome: SaveOutcome | null = null;
     try {
       outcome = await this.#o.save(this.#failures);
-      // "deferred": not connected. Reconnecting saves whatever is left.
-      if (outcome !== "deferred") {
+      // "deferred": not connected, or the reply of a connection since replaced.
+      // Reconnecting saves whatever is left; a flush asked for meanwhile still runs.
+      // "rejected": sending the same save again would be refused again.
+      if (outcome === "rejected") this.#failures = 0;
+      else if (outcome !== "deferred") {
         this.#failures = 0;
         this.#o.onStatus(outcome === "conflict" ? "saving" : "saved");
         if (outcome === "conflict") this.#again = true;
@@ -5624,8 +5893,8 @@ class SaveScheduler {
       this.#inFlight = false;
       let more = this.#again;
       this.#again = false;
-      if (!more && outcome !== "deferred") { try { more = this.#o.isDirty(); } catch { more = true; } }
-      if (more && outcome !== "deferred") {
+      if (!more && outcome !== "deferred" && outcome !== "rejected") { try { more = this.#o.isDirty(); } catch { more = true; } }
+      if (more) {
         const delay = this.#failures ? Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (this.#failures + 3)) : RETRY_BASE_MS;
         if (this.#timer) clearTimeout(this.#timer);
         this.#timer = setTimeout(() => void this.flush(), delay);
@@ -5637,17 +5906,38 @@ class SaveScheduler {
 // Sync status is deliberately quiet: quick saves never flash anything. It
 // speaks up only when a save is slow, when you ask (⌘S), or when there's
 // trouble -- and a blip that heals within a moment shows nothing at all.
-let syncTimer: number | null = null, syncShown: string | null = null;
-function showSync(kind: string, text: string) {
+// `saveRejected`: a save was refused as too large (see showSaveRejected).
+let syncTimer: number | null = null, syncShown: string | null = null, saveRejected = false;
+function showSync(kind: string, text: string, title = "") {
   clearTimeout(syncTimer);
   syncShown = kind;
   statusEl.className = "status show " + kind;
+  statusEl.title = title;
   statusLabel.textContent = text;
 }
 function hideSync() {
   clearTimeout(syncTimer);
   syncShown = null;
+  saveRejected = false;
   statusEl.classList.remove("show");
+  statusEl.title = "";
+}
+// A save too large to store (see lib/storage.ts): said, with the reason on hover, until a save
+// goes through. Editing carries on -- removing content is the way out. The page saves again once
+// it changes, or once a collaborator's change shrinks the document (see ackBytes).
+function showSaveRejected(reason = "") {
+  endTrouble();
+  forceSavedFlash = false;
+  const short = /too many blocks/.test(reason) ? "Too many changes to save" : "Too large to save · remove content";
+  showSync("offline", short, reason || short);
+  saveRejected = true;
+}
+// What the HTML the server holds takes in a message, as far as this page knows (as the server
+// counts it, see lib/budget.ts): what a remote change shrinks.
+function ackBytes() {
+  let bytes = 0;
+  for (const [id, { html }] of acknowledged) bytes += blockBytes(id, html);
+  return bytes;
 }
 // Trouble: "link" (not connected) or "save" (connected, but saves fail).
 // Edits are never lost meanwhile: they stay on the page and go out as soon
@@ -5694,7 +5984,6 @@ function endTrouble() {
 const pauseWrap = el("div", { class: "pause-wrap" });
 const pausePill = el("div", { class: "pause-pill", role: "status", "aria-live": "polite" });
 pauseWrap.appendChild(pausePill);
-if (!isExport) document.body.appendChild(pauseWrap);
 let pausedMode: "trouble" | "reload" | null = null, pausedCaret: SavedSelection | null = null;
 function pauseEditing(mode: "trouble" | "reload") {
   if (isExport || pausedMode === "reload" && mode !== "reload") return;
@@ -5812,6 +6101,7 @@ function setSync(kind: SyncKind) {
     syncTimer = setTimeout(() => showSync("saving", "Saving…"), 900);
   } else if (kind === "saved") {
     if (!ready) return;
+    saveRejected = false;
     const shown = endTrouble() || !!syncShown || forceSavedFlash;
     clearTimeout(syncTimer);
     forceSavedFlash = false;
@@ -5866,15 +6156,15 @@ function acknowledge({ id, html, version }: StoredBlock) {
   if (!(acknowledged.get(id)?.version! >= version)) acknowledged.set(id, { html, version });
 }
 // The blocks whose save (or deletion) is in flight, and the remote changes to
-// them that came meanwhile (null for a deletion). A remote version may already
-// include that save, so it is applied only once the reply has said which
-// version the draft became: merged against the older one, the saved text would
-// be added twice. A block re-created while its deletion is in flight waits for
-// the deletion's reply, which would forget it again. Only the last change to a
-// block is kept: a re-created block's versions are above the deleted one's, so
-// it supersedes the deletion as any newer version does.
+// them that came meanwhile, each with its revision (no block for a deletion). A
+// remote version may already include that save, so it is applied only once the
+// reply has said which version the draft became: merged against the older one,
+// the saved text would be added twice. A block re-created while its deletion is
+// in flight waits for the deletion's reply, which would forget it again. Only the
+// last change to a block is kept: a re-created block's versions are above the
+// deleted one's, so it supersedes the deletion as any newer version does.
 let savingIds: Set<string> | null = null;
-const heldWhileSaving = new Map<string, StoredBlock | null>();
+const heldWhileSaving = new Map<string, { block: StoredBlock | null; revision: number }>();
 // The page's order as a move in flight left it (with blocks placed since, see
 // remoteOrder), and whether a remote order came meanwhile: it may be older than
 // the move, which the reply's order then includes, so it waits for the reply
@@ -5944,12 +6234,31 @@ function sameRelativeOrder(a: string[], b: string[]) {
 function isDirty() {
   return ready && computeChanges().dirty;
 }
+// Whether a save is past what one Workers RPC message carries: sent, it would fail every time on
+// the way, before the server saw it, and the page would wait on it forever. Measured only past six
+// bytes a code unit, the most textBytes counts one: never an ordinary save. What the server won't
+// store (a block, the document, the record of the save) it says itself (see sendChanges).
+function operationTooLarge(upserts: BlockUpsert[], deletes: { id: string }[], order: string[]) {
+  const units = upserts.reduce((n, b) => n + 64 + b.id.length + b.html.length, 256) +
+    deletes.reduce((n, d) => n + 48 + d.id.length, 0) + order.reduce((n, id) => n + 4 + id.length, 0);
+  if (units * 6 <= MAX_OPERATION_BYTES) return false;
+  const bytes = upserts.reduce((n, b) => n + blockBytes(b.id, b.html), 256) +
+    deletes.reduce((n, d) => n + 48 + textBytes(d.id), 0) + order.reduce((n, id) => n + 4 + textBytes(id), 0);
+  return bytes > MAX_OPERATION_BYTES;
+}
 async function sendChanges(failures = 0): Promise<SaveOutcome> {
   if (!ready) return "deferred";
+  // A reply that comes after the page has connected again is the old
+  // connection's: the reconnect's snapshot has settled the save (see connect).
+  const gen = connectGen;
   settlePendingBlocks();
   const { blocks, upserts, deletes, reordered, dirty } = computeChanges();
   if (!dirty) return "saved";
   const sentOrder = blocks.map((b) => b.id);
+  if (operationTooLarge(upserts, deletes, sentOrder)) {
+    showSaveRejected("This save is too large to send at once (over 28 MiB). Remove or shrink some content, or save in smaller steps.");
+    return "rejected";
+  }
   // If this times out, a late reply is simply dropped and the page reconnects;
   // should the server have applied it after all, the snapshot then says so.
   const drafts = new Map(upserts.map((b) => [b.id, b.html]));
@@ -5959,17 +6268,38 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
   let result: ApplyOperationResult;
   try {
     result = await withTimeout(gadget.applyOperation({ senderId: clientId, seq: ++saveSeq, baseRevision: revision, upserts, deletes, order: sentOrder }), saveTimeoutMs(failures));
-    unconfirmedSave = null;
-    revision = Math.max(revision, result.revision || 0);
-    confirmOrder(Array.isArray(result.order) ? result.order : sentOrder, result.revision || 0);
-    for (const b of result.upserts || []) {
-      acknowledge(b);
-      // A block deleted remotely while it was being typed in, and re-created by
-      // this save: the deletion is settled, and the next merge rests on the save.
-      if (pendingByBlock.get(b.id)?.type === "delete") pendingByBlock.delete(b.id);
+    if (gen !== connectGen) return "deferred";
+    // The full delta/conflict reply would exceed the RPC message limit: keep unconfirmedSave and
+    // resync cleanly via subscribe() so accepted saves and conflicts reconcile from the snapshot.
+    if (result.resync) {
+      savingIds = savingOrder = null;
+      orderHeld = false;
+      ready = false;
+      if (connecting) setTimeout(kickConnect, 0);
+      else ensureConnected(0);
+      return "deferred";
     }
-    for (const id of result.deletedIds || []) acknowledged.delete(id);
+    unconfirmedSave = null;
+    // Nothing was stored: the page keeps its edits, and its order, for the next save.
+    if (result.status === "rejected") {
+      savingIds = savingOrder = null;
+      orderHeld = false;
+      showSaveRejected(result.reason);
+      const before = ackBytes();
+      applyHeldChanges();
+      // A collaborator's change applied after this save was refused, which may have made room, came
+      // while the page didn't know it was: it goes again once.
+      if (revision > result.revision || ackBytes() < before) scheduleSave();
+      return "rejected";
+    }
+    confirmSave(result, Array.isArray(result.order) ? result.order : sentOrder);
+    // A deletion is either applied, rejected as stale (a conflict), or skipped
+    // because the server no longer has the block -- one a save retired by a
+    // reconnect deleted, whose echo may not have come yet. Gone all the same.
+    const rejected = new Set(result.conflicts?.map((b) => b.id));
+    for (const { id } of deletes) if (!rejected.has(id) && confirmsBlock(id, result.revision || 0)) acknowledged.delete(id);
   } catch (error) {
+    if (gen !== connectGen) return "deferred";
     // A move that failed is sent again as it stands, over any order held meanwhile.
     // The remote changes held for its blocks stay held: the save may have been
     // applied with its reply lost, and merged against the old baseline its words
@@ -5987,6 +6317,30 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
     applyHeldChanges();
   }
 }
+// The revision of the save that last confirmed each block, written or deleted.
+// A save's reply and its echo cross with another save's, and the older must not
+// undo the newer. Nor must a deletion older than the save (see remoteDelete):
+// a reply can come before the events it follows. Starts over with each connection.
+const confirmedAt = new Map<string, number>();
+function confirmsBlock(id: string, rev: number) {
+  if ((confirmedAt.get(id) ?? 0) > rev) return false;
+  confirmedAt.set(id, rev);
+  return true;
+}
+// What the server says a save of this page's wrote: the save's reply, or its
+// echo (see applyRemoteOperation). The page already shows it.
+function confirmSave({ revision: rev = 0, upserts = [], deletedIds = [] }: Partial<OperationEvent>, order: string[] | undefined) {
+  revision = Math.max(revision, rev);
+  if (order) confirmOrder(order, rev);
+  for (const b of upserts) {
+    if (!confirmsBlock(b.id, rev)) continue;
+    acknowledge(b);
+    // A block deleted remotely while it was being typed in, and re-created by
+    // this save: the deletion is settled, and the next merge rests on the save.
+    if (pendingByBlock.get(b.id)?.type === "delete") pendingByBlock.delete(b.id);
+  }
+  for (const id of deletedIds) if (confirmsBlock(id, rev)) acknowledged.delete(id);
+}
 function mergeConflicts(result: ApplyOperationResult): SaveOutcome {
   if (!result.conflicts?.length) return "saved";
   // A rejected block is taken in exactly as if the server's side had arrived as
@@ -5995,9 +6349,10 @@ function mergeConflicts(result: ApplyOperationResult): SaveOutcome {
   // concurrent re-creation still merges against. The next send saves the rest.
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
+    const batch: RemoteBatch = { byId: blockMap() };
     for (const b of result.conflicts) {
-      if ((b as MissingBlock).missing) remoteDelete(b.id, activeId);
-      else remoteUpsert(b as StoredBlock, activeId);
+      if ((b as MissingBlock).missing) remoteDelete(b.id, activeId, batch, result.revision || 0);
+      else remoteUpsert(b as StoredBlock, activeId, false, batch, result.revision || 0);
     }
   }));
   mergedDrafts = false; // the scheduler sends again after a conflict anyway
@@ -6009,9 +6364,11 @@ const activeBlockId = () => blockId(topBlockOf(window.getSelection()?.anchorNode
 const editingBlockId = () => document.activeElement === editor ? activeBlockId() : null;
 
 // Remote blocks only reorder relative to each other; blocks this client has
-// created but not yet saved stay exactly where they are (with the caret).
+// created but not yet saved stay exactly where they are (with the caret). A
+// block under an IME composition isn't moved either (moved, the browser would
+// drop the composition with no compositionend): the others go around it.
 function applyOrder(order: string[] | undefined) {
-  const byId = new Map(Array.from(editor.children, (n) => [blockId(n), n]));
+  const byId = blockMap();
   const known: HTMLElement[] = [], knownSet = new Set<Element>();
   for (const id of order || []) {
     const n = byId.get(id);
@@ -6019,12 +6376,34 @@ function applyOrder(order: string[] | undefined) {
   }
   const inDom = Array.from(editor.children).filter((n) => knownSet.has(n));
   if (inDom.length === known.length && inDom.every((n, i) => n === known[i])) return;
-  let prev: HTMLElement | null = null;
-  for (const node of known) {
+  const composingId = composing && editingBlockId();
+  const at = composingId ? known.findIndex((n) => blockId(n) === composingId) : -1;
+  let next = known[at];
+  for (const node of known.slice(0, Math.max(at, 0)).reverse()) {
+    let ref = next!.previousElementSibling;
+    while (ref && ref !== node && !knownSet.has(ref)) ref = ref.previousElementSibling;
+    if (ref !== node) editor.insertBefore(node, next!);
+    next = node;
+  }
+  // Runs of blocks going before the same block go in together, as one fragment: a long paste into
+  // the middle then moves in one insertion.
+  let prev: HTMLElement | null = known[at] ?? null;
+  for (let i = at + 1; i < known.length;) {
+    const node = known[i];
     let ref: Element | null = prev ? prev.nextElementSibling : editor.firstElementChild;
     while (ref && ref !== node && !knownSet.has(ref)) ref = ref.nextElementSibling;
-    if (ref !== node) editor.insertBefore(node, ref);
-    prev = node;
+    if (ref === node) { prev = node; i++; continue; }
+    // Each next one would go before `ref` too, until `ref` itself comes.
+    let end = i + 1;
+    while (end < known.length && known[end] !== ref) end++;
+    if (end - i === 1) editor.insertBefore(node, ref);
+    else {
+      const run = document.createDocumentFragment();
+      for (let k = i; k < end; k++) run.appendChild(known[k]);
+      editor.insertBefore(run, ref);
+    }
+    prev = known[end - 1];
+    i = end;
   }
 }
 // The baseline a pending block is compared against is the HTML the local copy
@@ -6045,41 +6424,84 @@ function applyHeldChanges() {
   heldWhileSaving.clear();
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
-    for (const [id, block] of held) {
-      if (block) remoteUpsert(block, activeId);
-      else remoteDelete(id, activeId);
+    // With an order to apply after, new blocks go in together at the end, for applyOrder to place.
+    const batch: RemoteBatch = { byId: blockMap(), ...(order ? { added: document.createDocumentFragment() } : {}) };
+    // What went in before a failure is put on the page all the same: it is acknowledged already.
+    try {
+      for (const [id, change] of held) {
+        if (change.block) remoteUpsert(change.block, activeId, false, batch, change.revision);
+        else remoteDelete(id, activeId, batch, change.revision);
+      }
+    } finally {
+      if (batch.added?.childNodes.length) editor.appendChild(batch.added);
     }
     if (order) applyOrder(order);
   }));
   afterRemoteChange();
   saveMergedDrafts();
 }
-function remoteUpsert(block: StoredBlock, activeId: string | null) {
-  if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, block); return; }
+// A run of remote changes applied together (one event, snapshot, reply or held set), each block
+// found in `byId` -- kept up to date as blocks come and go -- instead of by a scan of the page:
+// thousands of blocks at once (a long paste) then take one pass, not one each.
+interface RemoteBatch {
+  byId: Map<string | null, HTMLElement>;
+  /** With an order applied right after: new blocks, put on the page together, for it to place. */
+  added?: DocumentFragment;
+  /** The confirmed order's index of each id, built when first needed. */
+  ackIndex?: Map<string, number>;
+}
+function ackIndexOf(batch: RemoteBatch) {
+  if (!batch.ackIndex) {
+    const index = batch.ackIndex = new Map<string, number>();
+    ackOrder.forEach((id, i) => { if (!index.has(id)) index.set(id, i); });
+  }
+  return batch.ackIndex;
+}
+// An authoritative block (a reconnect's snapshot) replaces what was confirmed
+// even at the same or a lower version: storage shared with another build can
+// have diverged from what this page was told. `rev`, the revision of the change,
+// when known: one older than the save of this page's that last confirmed the
+// block (deleted it, say) is done with, as in remoteDelete.
+function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false, batch?: RemoteBatch, rev = 0) {
+  if (!authoritative && rev && (confirmedAt.get(block.id) ?? 0) > rev) return;
+  if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, { block, revision: rev }); return; }
+  const known = acknowledged.get(block.id);
+  // A change held back for the block (see below) is the newest it has.
+  const pending = pendingByBlock.get(block.id);
+  const knownVersion = pending?.type === "upsert" ? pending.block.version : known?.version;
   // Already have this version (or a newer one): nothing to do. (An unknown
   // block's missing version compares false.)
-  if (acknowledged.get(block.id)?.version! >= block.version) return;
-  const baseHtml = pendingBaseline(block.id);
+  if (!authoritative && knownVersion! >= block.version) return;
   const next = parseBlock(block);
   const html = canonicalBlockHtml(next);
-  acknowledged.set(block.id, { html, version: block.version });
-  const old = findBlock(block.id);
+  if (!pending && known?.version === block.version && known.html === html) return;
+  const baseHtml = pendingBaseline(block.id);
+  const old = batch ? batch.byId.get(block.id) ?? null : findBlock(block.id);
   // The DOM under an IME composition can't be rewritten: wait for compositionend.
   if (old && composing && block.id === activeId) {
     pendingByBlock.set(block.id, { type: "upsert", block, baseHtml });
     return;
   }
+  if (old) batch?.byId.set(block.id, mergeRemoteBlock(old, baseHtml, next, html));
+  else {
+    // One the confirmed order doesn't know would go at the end anyway (see insertByServerOrder).
+    if (batch?.added && !ackIndexOf(batch).has(block.id)) batch.added.appendChild(next);
+    else insertByServerOrder(next, batch);
+    batch?.byId.set(block.id, next);
+  }
+  // Only once the change is in: a merge that fails leaves the draft resting on the version it
+  // was made on, so its save conflicts and is merged again, instead of overwriting this one.
+  acknowledged.set(block.id, { html, version: block.version });
   pendingByBlock.delete(block.id);
-  if (old) mergeRemoteBlock(old, baseHtml, next, html);
-  else insertByServerOrder(next);
 }
 // A block coming back that is not on the page (deleted here while the server
 // kept it) goes after the nearest block before it in the confirmed order, so the
 // next save doesn't move it to the end for everyone. A block the order doesn't
 // know yet is placed by applyOrder, or stays at the end.
-function insertByServerOrder(node: HTMLElement) {
-  const at = ackOrder.indexOf(blockId(node)!);
-  const onPage = new Map(Array.from(editor.children, (n) => [blockId(n), n]));
+function insertByServerOrder(node: HTMLElement, batch?: RemoteBatch) {
+  const id = blockId(node)!;
+  const at = batch ? ackIndexOf(batch).get(id) ?? -1 : ackOrder.indexOf(id);
+  const onPage = batch?.byId ?? blockMap();
   for (let k = at - 1; k >= 0; k--) {
     const prev = onPage.get(ackOrder[k]);
     if (prev) { prev.after(node); return; }
@@ -6087,11 +6509,14 @@ function insertByServerOrder(node: HTMLElement) {
   if (at >= 0 && editor.firstElementChild) editor.firstElementChild.before(node);
   else editor.appendChild(node);
 }
-function remoteDelete(id: string, activeId: string | null) {
-  if (savingIds?.has(id)) { heldWhileSaving.set(id, null); return; }
+// `rev`, the revision of the deletion, when known: one older than the save of this page's that
+// last confirmed the block (re-created it, after a conflict said it was gone) is done with.
+function remoteDelete(id: string, activeId: string | null, batch?: RemoteBatch, rev = 0) {
+  if (rev && (confirmedAt.get(id) ?? 0) > rev) return;
+  if (savingIds?.has(id)) { heldWhileSaving.set(id, { block: null, revision: rev }); return; }
   const baseHtml = pendingBaseline(id);
   acknowledged.delete(id);
-  const old = findBlock(id);
+  const old = batch ? batch.byId.get(id) ?? null : findBlock(id);
   if (!old) { pendingByBlock.delete(id); return; }
   if (id === activeId || canonicalBlockHtml(old) !== baseHtml) {
     pendingByBlock.set(id, { type: "delete", baseHtml });
@@ -6099,6 +6524,7 @@ function remoteDelete(id: string, activeId: string | null) {
   }
   pendingByBlock.delete(id);
   old.remove();
+  batch?.byId.delete(id);
 }
 function afterRemoteChange() {
   // Block undo snapshots hold node references; after someone else's change
@@ -6111,6 +6537,7 @@ function afterRemoteChange() {
   scheduleUi();
   scheduleTabTitle();
   scheduleOutline();
+  focusReporter?.schedule();
 }
 // The newest change event applied. After a reconnect the old subscription
 // may still deliver for a while beside the new one: the same event twice, or
@@ -6127,18 +6554,29 @@ function staleEvent(rev: number | undefined) {
 // flight may already include it. Blocks the move didn't include can't wait:
 // they go where the server has them now, so a later move here, or a failed
 // save, doesn't send them to the end. They join the order the move left,
-// unless the page has moved again since.
+// unless the page has moved again since. Each goes after the block before it in
+// the server's order, placed by applyOrder, which never moves the block an IME
+// is composing in.
 function remoteOrder(order: string[], rev: number) {
   const moved = savingOrder ?? unsentMove();
   confirmOrder(order, rev);
-  if (!moved) return applyOrder(order);
+  if (!moved) return applyOrder(ackOrder);
   if (savingOrder) orderHeld = true;
-  const unmoved = !!savingOrder && sameRelativeOrder(pageOrder(), savingOrder);
-  const kept = new Set(moved);
+  const page = pageOrder(), onPage = new Set(page), kept = new Set(moved);
+  const unmoved = !!savingOrder && sameRelativeOrder(page, savingOrder);
+  // The server's other blocks, by the block of the move they follow (null: none, the start).
+  // Everything else -- the move's blocks, and blocks not saved yet -- stays as the page has it.
+  const after = new Map<string | null, string[]>(), placed = new Set<string>();
+  let lead: string | null = null;
   for (const id of ackOrder) {
-    const node = kept.has(id) ? null : findBlock(id);
-    if (node) insertByServerOrder(node);
+    if (!onPage.has(id)) continue;
+    if (kept.has(id)) { lead = id; continue; }
+    placed.add(id);
+    const run = after.get(lead);
+    if (run) run.push(id);
+    else after.set(lead, [id]);
   }
+  applyOrder([...after.get(null) ?? [], ...page.filter((id) => !placed.has(id)).flatMap((id) => [id, ...after.get(id) ?? []])]);
   if (unmoved) savingOrder = pageOrder();
 }
 // The server's blocks in the order a move of this page's not yet sent has them, if any.
@@ -6149,21 +6587,43 @@ function unsentMove() {
   return page.filter((id) => known.has(id));
 }
 function applyRemoteOperation(event: OperationEvent) {
-  if (!event || staleEvent(event.revision) || event.senderId === clientId) return;
+  if (!event || staleEvent(event.revision)) return;
+  // This page's own save, which its reply may have confirmed already, or not
+  // (the reply crossed another save's, or was retired by a reconnect, see
+  // connect): confirmed here, each block unless a newer save has (see confirmedAt).
+  if (event.senderId === clientId) {
+    confirmSave(event, Array.isArray(event.order) ? event.order : undefined);
+    // It can confirm what the page no longer has (a block inserted, then
+    // undone while the save was retired): that is sent next.
+    if (!savingIds && isDirty()) scheduleSave(20);
+    return;
+  }
   revision = Math.max(revision, event.revision || 0);
-  const activeId = editingBlockId();
-  const live = event.senderId === "agent" && liveEffectsOn() ? captureLiveEdit(event) : null;
+  const activeId = editingBlockId(), bytes = saveRejected ? ackBytes() : 0;
+  const byId = blockMap();
+  // A bulk change isn't animated: measuring thousands of blocks would hold the page for seconds,
+  // and showLiveEdit animates 40 at most anyway.
+  const bulk = (event.upserts?.length ?? 0) + (event.deletedIds?.length ?? 0) > 200;
+  const live = event.senderId === "agent" && !bulk && liveEffectsOn() ? captureLiveEdit(event, byId) : null;
+  const hasOrder = Array.isArray(event.order);
+  const batch: RemoteBatch = { byId, ...(hasOrder ? { added: document.createDocumentFragment() } : {}) };
   keepSelection(() => applyRemote(() => {
-    // Each is newer than a change still held for its block (see sendChanges).
-    for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId); }
-    for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId); }
-    if (Array.isArray(event.order)) remoteOrder(event.order, event.revision || 0);
+    try {
+      // Each is newer than a change still held for its block (see sendChanges).
+      for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch, event.revision || 0); }
+      for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch, event.revision || 0); }
+    } finally {
+      if (batch.added?.childNodes.length) editor.appendChild(batch.added);
+    }
+    if (hasOrder) remoteOrder(event.order!, event.revision || 0);
   }));
   afterRemoteChange();
   saveMergedDrafts();
-  if (live) { try { showLiveEdit(live); } catch {} }
+  if (saveRejected && ackBytes() < bytes) scheduleSave();
+  if (live) { try { showLiveEdit(live, batch.byId); } catch {} }
 }
 function applySnapshot(doc: DocumentSnapshot) {
+  saveRejected = false;
   applyRemote(() => {
     closePop(true);
     hideImageControls();
@@ -6173,10 +6633,14 @@ function applySnapshot(doc: DocumentSnapshot) {
     pendingByBlock.clear();
     unconfirmedSave = null;
     heldWhileSaving.clear();
-    editor.replaceChildren(...(doc.blocks || []).map(parseBlock));
+    // One by one into a fragment: spread into one call, a long document overflows the call stack.
+    const blocks = document.createDocumentFragment();
+    for (const block of doc.blocks || []) blocks.append(parseBlock(block));
+    editor.replaceChildren(blocks);
     normalize();
+    const byId = blockMap();
     for (const block of doc.blocks || []) {
-      const node = findBlock(block.id);
+      const node = byId.get(block.id);
       acknowledged.set(block.id, { html: node ? canonicalBlockHtml(node) : block.html, version: block.version });
     }
     ackOrder = (doc.blocks || []).map((b: StoredBlock) => b.id);
@@ -6186,36 +6650,61 @@ function applySnapshot(doc: DocumentSnapshot) {
 }
 // After a reconnect, or when someone replaces the document wholesale: bring in
 // what changed on the server without discarding anything typed locally.
-function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave) {
+function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConnect = false) {
+  const bytes = !fromConnect && saveRejected ? ackBytes() : 0;
   // The snapshot is newer than any change held for a save.
   heldWhileSaving.clear();
   // This page's save whose reply was lost, which the server applied: the blocks
   // it wrote rest on its drafts, so the drafts aren't merged in a second time,
-  // and its order is confirmed, so remoteOrder sees no unsent move in it.
-  if (unconfirmedSave && lastSave?.seq === saveSeq) {
-    for (const [id, version] of lastSave.versions) {
-      const html = unconfirmedSave.drafts.get(id);
-      if (html !== undefined) acknowledge({ id, html, version });
+  // and its order is confirmed, so remoteOrder sees no unsent move in it. The
+  // blocks it deleted (not one whose deletion it had rejected, deleted later by
+  // someone else) are forgotten: one back on the page, undone meanwhile, is
+  // then new, and saved again, rather than deleted as the server's deletion.
+  const blocks = doc.blocks || [];
+  const serverIds = new Set(blocks.map((b) => b.id));
+  // A reconnect's snapshot is the baseline: settle any unconfirmed save from its
+  // receipt, and reset revision guards so a server rolled back to an older revision
+  // must not leave later events or orders looking stale. A live snapshot carries no
+  // receipt and leaves an in-flight save's unconfirmedSave intact until it replies
+  // or reconnects.
+  if (fromConnect) {
+    if (unconfirmedSave && lastSave?.seq === saveSeq) {
+      for (const [id, version] of lastSave.versions) {
+        const html = unconfirmedSave.drafts.get(id);
+        if (html !== undefined) acknowledge({ id, html, version });
+      }
+      for (const id of lastSave.deletedIds ?? []) if (!serverIds.has(id)) acknowledged.delete(id);
+      ackOrder = unconfirmedSave.order;
     }
-    ackOrder = unconfirmedSave.order;
-  }
-  unconfirmedSave = null;
-  revision = Math.max(revision, doc.revision || 0);
-  lastEventRevision = Math.max(lastEventRevision, doc.revision || 0);
+    unconfirmedSave = null;
+    revision = doc.revision || 0;
+    lastEventRevision = revision;
+    ackOrderRevision = 0;
+    confirmedAt.clear();
+  } else revision = Math.max(revision, doc.revision || 0);
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
-    const serverIds = new Set<string>();
-    for (const block of doc.blocks || []) {
-      serverIds.add(block.id);
-      const known = acknowledged.get(block.id);
-      if (known && known.version === block.version) continue;
-      remoteUpsert(block, activeId);
+    const batch: RemoteBatch = { byId: blockMap(), added: document.createDocumentFragment() };
+    try {
+      for (const block of blocks) {
+        const known = acknowledged.get(block.id);
+        // A change held back for the block is replaced, even by the version it rests on.
+        if (!pendingByBlock.has(block.id) && known && known.version === block.version && known.html === block.html) continue;
+        remoteUpsert(block, activeId, fromConnect, batch, fromConnect ? 0 : doc.revision || 0);
+      }
+      // A change held back through a composition is a block the server had, not acknowledged yet.
+      const had = new Set(acknowledged.keys());
+      for (const [id, pending] of pendingByBlock) if (pending.type === "upsert") had.add(id);
+      for (const id of had) if (!serverIds.has(id)) remoteDelete(id, activeId, batch, fromConnect ? 0 : doc.revision || 0);
+    } finally {
+      if (batch.added!.childNodes.length) editor.appendChild(batch.added!);
     }
-    for (const id of Array.from(acknowledged.keys())) if (!serverIds.has(id)) remoteDelete(id, activeId);
-    remoteOrder((doc.blocks || []).map((b: StoredBlock) => b.id), doc.revision || 0);
+    remoteOrder(blocks.map((b) => b.id), doc.revision || 0);
   }));
   afterRemoteChange();
   saveMergedDrafts();
+  // A connect saves anyway; a live snapshot (a document replaced) can make room for a refused save.
+  if (!fromConnect && saveRejected && ackBytes() < bytes) scheduleSave();
 }
 // Returns true when the block keeps local edits still to be saved.
 function settlePendingBlock(id: string) {
@@ -6230,15 +6719,17 @@ function settlePendingBlock(id: string) {
     pending.kept = true;
     return first;
   }
-  pendingByBlock.delete(id);
   applyRemote(() => {
     if (pending.type === "delete") local?.remove();
     else {
-      const next = parseBlock(pending.block);
-      if (local) mergeRemoteBlock(local, pending.baseHtml, next, canonicalBlockHtml(next));
+      const next = parseBlock(pending.block), html = canonicalBlockHtml(next);
+      if (local) mergeRemoteBlock(local, pending.baseHtml, next, html);
       else insertByServerOrder(next);
+      // Only once it is in, as in remoteUpsert.
+      acknowledged.set(id, { html, version: pending.block.version });
     }
   });
+  pendingByBlock.delete(id);
   afterRemoteChange();
   const kept = mergedDrafts;
   mergedDrafts = false;
@@ -6326,26 +6817,57 @@ function pointAtUnits(root: Element, units: number): Point {
   };
   return walk(root) ?? endPoint(root);
 }
+// An item's own text: without its sublists, bare or wrapped.
+function itemOwnText(li: Element): string {
+  let out = "";
+  const walk = (n: Node) => {
+    for (const c of n.childNodes) {
+      if (isText(c)) out += c.data;
+      else if (isElement(c) && c.tagName !== "UL" && c.tagName !== "OL") walk(c);
+    }
+  };
+  walk(li);
+  return out.replace(/\u200B/g, "").trim();
+}
+// Puts `replacement` in the place of block `local`, and the ticked item, if `local` holds it, on
+// the same item there: the only one with its text, in both; else the only one with its content
+// (twins told apart by their subtasks; not by their ticks, which a collaborator may have swapped).
+// Never on a neighbour moved into its place, or a twin left when it was deleted: then on none.
+function replaceBlock(local: HTMLElement, replacement: HTMLElement) {
+  const picked = pickedItem && local.contains(pickedItem) ? pickedItem : null;
+  local.replaceWith(replacement);
+  if (!picked) return;
+  const only = (key: (li: Element) => string) => {
+    const wanted = key(picked);
+    const alike = (root: Element) => Array.from(root.querySelectorAll("li")).filter((li) => key(li) === wanted);
+    const before = alike(local), after = alike(replacement);
+    return before.length === 1 && after.length === 1 ? after[0]! : null;
+  };
+  pickedItem = (itemOwnText(picked) && only(itemOwnText)) || only((li) => li.innerHTML.replace(/\sdata-checked="true"/g, ""));
+}
 // Bring the server's newer version of a block (`next`, whose canonical HTML is
-// `theirs`) into the local block, which rests on `baseHtml`.
-function mergeRemoteBlock(local: HTMLElement, baseHtml: string | undefined, next: HTMLElement, theirs: string) {
+// `theirs`) into the local block, which rests on `baseHtml`. Returns the block
+// on the page now: `local`, or what replaced it.
+function mergeRemoteBlock(local: HTMLElement, baseHtml: string | undefined, next: HTMLElement, theirs: string): HTMLElement {
   const mine = canonicalBlockHtml(local);
-  if (mine === theirs) return;
+  if (mine === theirs) return local;
   // No base to merge against (the block was never acknowledged): keep the draft.
-  if (baseHtml === undefined) { mergedDrafts = true; return; }
+  if (baseHtml === undefined) { mergedDrafts = true; return local; }
   // Selection ends inside the block move through the merge; others stay put.
   const sel = window.getSelection();
   const ends: Point[] = sel?.rangeCount && document.activeElement === editor ? [[sel.anchorNode!, sel.anchorOffset], [sel.focusNode!, sel.focusOffset]] : [];
   const inside = ends.map(([n, o]) => local.contains(n) ? unitsBefore(local, n, o) : -1);
-  if (mine === baseHtml && !inside.some((u) => u >= 0)) { local.replaceWith(next); return; }
+  if (mine === baseHtml && !inside.some((u) => u >= 0)) { replaceBlock(local, next); return next; }
   const merge = mergeBlockHtml(baseHtml, theirs, mine);
   if (merge.html !== theirs) mergedDrafts = true;
-  if (merge.html === mine) return;
+  if (merge.html === mine) return local;
   const merged = merge.html === theirs ? next : parseBlock({ id: blockId(local)!, html: merge.html });
-  local.replaceWith(merged);
-  if (!inside.some((u) => u >= 0)) return;
-  const [a, f] = ends.map((end, k) => inside[k] < 0 ? end : pointAtUnits(merged, merge.mapPosition(inside[k])));
-  try { sel!.setBaseAndExtent(a[0], a[1], f[0], f[1]); } catch {}
+  replaceBlock(local, merged);
+  if (inside.some((u) => u >= 0)) {
+    const [a, f] = ends.map((end, k) => inside[k] < 0 ? end : pointAtUnits(merged, merge.mapPosition(inside[k])));
+    try { sel!.setBaseAndExtent(a[0], a[1], f[0], f[1]); } catch {}
+  }
+  return merged;
 }
 editor.addEventListener("focusout", () => {
   setTimeout(() => {
@@ -6354,9 +6876,6 @@ editor.addEventListener("focusout", () => {
     syncPlaceholder();
   }, 0);
 });
-// Leaving or hiding the page saves immediately rather than after the debounce.
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && ready && (saver.busy || isDirty())) void saver.flush(); });
-window.addEventListener("pagehide", () => { if (ready && (saver.busy || isDirty())) void saver.flush(); });
 
 // ── Subscription & connection ───────────────────────────────────────────────
 // Events that arrive before the initial (or reconnect) snapshot is applied are
@@ -6385,28 +6904,30 @@ function replayBuffered() {
     if ((r || 0) > revision) handleOperation(event);
   }
 }
+// Each connection attempt subscribes afresh. The old subscription can still
+// deliver for a while, events of a history the server may since have rolled
+// back, and its dropped handle must not take the new connection down. A
+// delivery to it fails, so the server drops it (as on a Retry, when the old
+// connection stays open).
 class Subscriber extends RpcTarget implements SubscriberCallbacks {
-  // Set below: the RPC layer calls it when the server drops its handle on this subscriber.
-  declare [Symbol.dispose]: () => void;
   operation(event: DocumentEvent) {
+    if (this !== activeSub) throw new Error("superseded");
     if (!ready) { buffered.push(event); return; }
     handleOperation(event);
   }
   // Kept as a no-op so an older server build that still sends presence can't break the connection.
   presence() {}
+  // The RPC layer calls this when the server drops its handle on this
+  // subscriber, as the connection breaks: subscribe again.
+  [Symbol.dispose]() {
+    if (this === activeSub) connectionLost(300);
+  }
 }
-const subscriber = new Subscriber();
-
-if (isExport) {
-  document.documentElement.classList.add("document-export");
-  bar.remove();
-  outline.remove();
-  skeleton.remove();
-}
+let activeSub: Subscriber | null = null, connectGen = 0;
 
 let connectedOnce = false, connecting: Promise<void> | null = null;
-async function loadFromServer() {
-  let doc: SubscribeSnapshot | StoredDocument = await gadget.subscribe(subscriber, { clientId });
+async function loadFromServer(sub: Subscriber) {
+  let doc: SubscribeSnapshot | StoredDocument = await gadget.subscribe(sub, { clientId });
   // Still the subscribe() snapshot here; only it carries the settings and this page's last save.
   const { settings: docSettings, lastSave } = doc as SubscribeSnapshot;
   if (!doc.blocks) {
@@ -6433,12 +6954,20 @@ async function connect(settleMs = 0) {
   // request sent this instant can be lost with it. Give it a moment.
   if (settleMs) await sleep(settleMs);
   for (let attempt = 0; ; attempt++) {
+    const sub = activeSub = new Subscriber();
+    connectGen++;
+    buffered = [];
     try {
-      const { doc, settings: docSettings, lastSave } = await withTimeout(loadFromServer(), isExport ? 6e4 : connectTimeoutMs(attempt), isExport ? null : nextKick());
+      const { doc, settings: docSettings, lastSave } = await withTimeout(loadFromServer(sub), isExport ? 6e4 : connectTimeoutMs(attempt), isExport ? null : nextKick());
       if (docSettings) receiveSettings(docSettings);
       const firstLoad = !connectedOnce;
-      if (connectedOnce) reconcileSnapshot(doc, lastSave);
-      else applySnapshot(doc);
+      if (connectedOnce) {
+        // A save still in flight on the old connection is retired: the snapshot
+        // says whether it was applied (unconfirmedSave stays for that).
+        savingIds = savingOrder = null;
+        orderHeld = false;
+        reconcileSnapshot(doc, lastSave, true);
+      } else applySnapshot(doc);
       ready = true;
       if (!connectedOnce) {
         connectedOnce = true;
@@ -6458,13 +6987,18 @@ async function connect(settleMs = 0) {
       else if (isDirty()) {
         if (wasShown) showSync("saving", "Saving…");
         scheduleSave(20);
-      } else if (wasShown) flashSaved();
-      else if (syncShown === "offline") hideSync();
+      } else if (wasShown || syncShown === "saving" || syncShown === "saved" || forceSavedFlash) {
+        saveRejected = false;
+        forceSavedFlash = false;
+        flashSaved();
+      } else {
+        clearTimeout(syncTimer);
+        if (syncShown === "offline") hideSync();
+      }
       syncPlaceholder();
       return;
     } catch (e) {
       if (!(e instanceof RetryNow)) console.error(e);
-      buffered = [];
       if (isExport) return;
       // No amount of retrying gets past this one: say so right away.
       if (needsReload(e)) { stopForReload(); return; }
@@ -6487,10 +7021,6 @@ function connectionLost(settleMs = 0) {
   if (connecting) setTimeout(kickConnect, settleMs);
   else ensureConnected(settleMs);
 }
-// The server's handle on our subscriber is dropped when the connection breaks;
-// subscribe again so live updates keep flowing.
-subscriber[Symbol.dispose] = () => connectionLost(300);
-
 // A connection can also die silently, and that's most likely right after the
 // laptop wakes or the network changes. So on those moments, a quick check
 // that the server still answers -- before you type into a dead connection.
@@ -6508,37 +7038,77 @@ function onWake() {
   if (!ready) wakeConnect();
   else { saver.retryNow(); void checkConnection(); }
 }
-window.addEventListener("online", () => { if (trouble) paintTrouble(); onWake(); });
-window.addEventListener("offline", () => { if (trouble) paintTrouble(); });
-window.addEventListener("pageshow", (e) => { if (e.persisted) onWake(); });
-let hiddenAt = 0;
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
-  // Back after a while (or with saves failing): make sure we're still connected.
-  if (!ready || saver.failing || Date.now() - hiddenAt > 30e3) onWake();
-});
-// Sleep detection: timers stop while the computer sleeps, so a long gap
-// between ticks means it just woke up.
-let lastTick = Date.now();
-if (!isExport) setInterval(() => {
-  const now = Date.now();
-  if (now - lastTick > 20e3 && document.visibilityState === "visible") onWake();
-  lastTick = now;
-}, 5e3);
 
-await ensureConnected();
-if (isExport) editor.removeAttribute("contenteditable");
-// Exports drop trailing empty paragraphs and headings, so blank lines at the
-// end of the document can't push anything onto an extra page. (Exports never
-// save, so hiding them doesn't touch the document.)
-if (isExport) {
-  for (let n: HTMLElement | null = editor.lastElementChild; n; n = n.previousElementSibling as HTMLElement | null) {
-    const blank = /^(P|H1|H2|H3|DIV)$/.test(n.tagName) && !n.textContent.replace(/[\u200B\s\u00a0]/g, "") && !n.querySelector("img, table, hr, input");
-    if (!blank) break;
-    n.style.display = "none";
-  }
+// The page's upkeep, for a live page only: leaving or hiding it saves at once rather than after
+// the debounce, and the moments a connection most likely died check it.
+function watchConnection() {
+  window.addEventListener("pagehide", () => { if (ready && (saver.busy || isDirty())) void saver.flush(); });
+  window.addEventListener("online", () => { if (trouble) paintTrouble(); onWake(); });
+  window.addEventListener("offline", () => { if (trouble) paintTrouble(); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) onWake(); });
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+      if (ready && (saver.busy || isDirty())) void saver.flush();
+      return;
+    }
+    // Back after a while (or with saves failing): make sure we're still connected.
+    if (!ready || saver.failing || Date.now() - hiddenAt > 30e3) onWake();
+  });
+  // Sleep detection: timers stop while the computer sleeps, so a long gap
+  // between ticks means it just woke up.
+  let lastTick = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    if (now - lastTick > 20e3 && document.visibilityState === "visible") onWake();
+    lastTick = now;
+  }, 5e3);
 }
-// Exports are captured when this script finishes: let web fonts land first so
-// the PDF's text matches the screen (but never wait more than 1.5 s).
-if (isExport && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
-refreshToolbar();
+
+function mount() {
+  document.documentElement.classList.toggle("mac", isMac);
+  document.head.append(...[CSS, BLOCK_CSS, TABLE_CSS, LIVE_CSS, FOCUS_CSS].map((text) => el("style", { text })));
+  document.body.append(canvas, outline, imageControls, imageInput);
+  try { document.execCommand("styleWithCSS", false, false); } catch {}
+  try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch {}
+  if (isExport) {
+    document.documentElement.classList.add("document-export");
+    bar.remove();
+    outline.remove();
+    skeleton.remove();
+    return;
+  }
+  agentLayer.append(focusRing, agentPen);
+  page.append(selBox, hintBox, handles, dropLine, sink, tblTint, tblFocus, ...tblButtons, tblResize, agentLayer);
+  document.body.appendChild(pauseWrap);
+  watchConnection();
+}
+
+export default {
+  async main(gadgetArg: GadgetStub, host?: GadgetHost): Promise<void> {
+    gadget = gadgetArg;
+    isExport = ["html", "pdf"].includes((globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId ?? "");
+    focusReporter = createFocusReporter(host, focusSpot);
+    mount();
+    // A spot to return to is shown as the first snapshot lands (see goTo), which connects; without
+    // one, the page connects here and reports where the reader starts.
+    await host?.onNavigate(goTo);
+    if (!connectedOnce) await ensureConnected();
+    focusReporter.report();
+    refreshToolbar();
+    if (!isExport) return;
+    editor.removeAttribute("contenteditable");
+    // Exports drop trailing empty paragraphs and headings, so blank lines at the
+    // end of the document can't push anything onto an extra page. (Exports never
+    // save, so hiding them doesn't touch the document.)
+    for (let n: HTMLElement | null = editor.lastElementChild; n; n = n.previousElementSibling as HTMLElement | null) {
+      const blank = /^(P|H1|H2|H3|DIV)$/.test(n.tagName) && !n.textContent.replace(/[\u200B\s\u00a0]/g, "") && !n.querySelector("img, table, hr, input");
+      if (!blank) break;
+      n.style.display = "none";
+    }
+    // Exports are captured when main() settles: let web fonts land first so
+    // the PDF's text matches the screen (but never wait more than 1.5 s).
+    if (document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
+  },
+};

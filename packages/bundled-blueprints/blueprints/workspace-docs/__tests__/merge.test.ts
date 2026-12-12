@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { mergeBlockHtml } from "../files/lib/merge.ts";
 
 const merge = (base: string, theirs: string, mine: string) => mergeBlockHtml(base, theirs, mine).html;
+// `word` 80,000 times (or `times`), each with a space after it.
+const repeatWord = (word: string, times = 80_000) => `${word} `.repeat(times);
 
 describe("mergeBlockHtml: text", () => {
   it("keeps either side when only one changed", () => {
@@ -222,6 +224,28 @@ describe("mergeBlockHtml: positions", () => {
   it("is the identity when the local side is kept whole", () => {
     const m = mergeBlockHtml("<h1>x</h1>", "<ul><li>x</li></ul>", "<h2>x y</h2>");
     expect(m.mapPosition(3)).toBe(3);
+  });
+});
+
+// More tokens than one call takes as arguments: 160,000 words and spaces.
+describe("mergeBlockHtml: a long block", () => {
+  const base = `<p>${repeatWord("w")}end</p>`;
+
+  it("takes the other side's rewrite of it beside a local edit", () => {
+    expect(merge(base, `<p>${repeatWord("x")}end</p>`, `<p>${repeatWord("w")}END</p>`)).toBe(`<p>${repeatWord("x")}END</p>`);
+  });
+
+  it("keeps the local side where both rewrote it", () => {
+    const mine = `<p>m ${repeatWord("w").slice(2)}end</p>`;
+    expect(merge(base, `<p>${repeatWord("x")}x</p>`, mine)).toBe(mine);
+  });
+
+  // Each side's insertion is searched for in the other's: long runs alike up to their ends.
+  it("keeps both of two long insertions in one place, unless one holds the other", () => {
+    const short = "<p>start end</p>", mine = `<p>start ${repeatWord("x", 40_000)}MINE end</p>`;
+    expect(merge(short, `<p>start ${repeatWord("x", 20_000)}THEIRS end</p>`, mine))
+      .toBe(`<p>start ${repeatWord("x", 40_000)}MINE ${repeatWord("x", 20_000)}THEIRS end</p>`);
+    expect(merge(short, `<p>start ${repeatWord("x", 20_000)}end</p>`, mine)).toBe(mine);
   });
 });
 

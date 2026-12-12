@@ -284,19 +284,22 @@ function pipeCells(line: string): string[] {
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|").replace(/<br\s*\/?>/gi, "\n"));
 }
 
-/** The specs `blocks` and `markdown` stand for, in order: Markdown and multi-element html specs expand to several. */
+/**
+ * The specs `blocks` and `markdown` stand for, in order: Markdown and multi-element html specs expand
+ * to several (pushed one by one: spread into one call, a long import overflows the call stack).
+ */
 export function specsFrom({ blocks, markdown }: BlockSource): unknown[] {
   const specs: unknown[] = [];
   const list: unknown[] = Array.isArray(blocks) ? blocks : blocks !== undefined && blocks !== null ? [blocks] : [];
   for (const spec of list) {
     if (spec === undefined || spec === null) continue;
     // A { markdown } entry may stand for several blocks.
-    if (isRecord(spec) && typeof spec.markdown === "string" && spec.type === undefined) specs.push(...markdownToSpecs(spec.markdown));
+    if (isRecord(spec) && typeof spec.markdown === "string" && spec.type === undefined) for (const s of markdownToSpecs(spec.markdown)) specs.push(s);
     // An html spec holding several top-level elements becomes several blocks.
-    else if (isRecord(spec) && blockKind(spec.type, fallbackKind(spec)) === "html") specs.push(...splitTopLevelHtml(stripUnsafe(String(spec.html ?? "")).trim()).map((html) => ({ type: "html", html })));
+    else if (isRecord(spec) && blockKind(spec.type, fallbackKind(spec)) === "html") for (const html of splitTopLevelHtml(stripUnsafe(String(spec.html ?? "")).trim())) specs.push({ type: "html", html });
     else specs.push(spec);
   }
-  if (typeof markdown === "string") specs.push(...markdownToSpecs(markdown));
+  if (typeof markdown === "string") for (const s of markdownToSpecs(markdown)) specs.push(s);
   return specs;
 }
 
@@ -758,8 +761,10 @@ export function blockTypeOf(html: string): string {
   }
 }
 
-export function describeBlock(block: StoredBlock, withHtml: boolean): BlockDescription {
-  const out: BlockDescription = { id: block.id, type: blockTypeOf(block.html), markdown: htmlToMarkdown(block.html, { abbreviateImages: true }).trim(), version: block.version };
+// Without Markdown (`withMarkdown` false), none is converted: a long block's is costly.
+export function describeBlock(block: StoredBlock, withHtml: boolean, withMarkdown = true, maxMarkdownChars = Infinity): BlockDescription {
+  const out: BlockDescription = { id: block.id, type: blockTypeOf(block.html), version: block.version };
+  if (withMarkdown) out.markdown = htmlToMarkdown(block.html, { abbreviateImages: true, maxChars: maxMarkdownChars }).trim();
   if (withHtml) out.html = block.html;
   return out;
 }

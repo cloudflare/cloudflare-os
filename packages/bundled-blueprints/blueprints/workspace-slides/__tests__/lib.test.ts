@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { contrastRatio, highlightColorFor, HIGHLIGHT_ACCENT, slideBackdrop } from "../files/lib/highlight.ts";
 import { deckLogoBox, isEmptyLogoSlot, isLogoImageData, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "../files/lib/logo.ts";
-import { clampView, isFit, stepScale, wheelZoomFactor, zoomAt, type ZoomView } from "../files/lib/zoom.ts";
-import type { DeckLogo, Slide } from "../files/lib/protocol.ts";
+import { clampView, isFit, panTo, stepScale, wheelZoomFactor, zoomAt, type ZoomView } from "../files/lib/zoom.ts";
+import type { Block, DeckLogo, Slide } from "../files/lib/protocol.ts";
 
 // The pure rules the browser renderer and the PowerPoint export share: where logos go, which
 // colour a title highlight gets, and the editor's zoom math.
@@ -84,6 +84,8 @@ describe("logos", () => {
     expect(isEmptyLogoSlot({})).toBe(false);
     expect(isEmptyLogoSlot({ text: "Acme" })).toBe(false);
     expect(isEmptyLogoSlot({ text: "", src: "asset:abc" })).toBe(false);
+    // Stored JSON may hold anything: a number, a flag, an object that can't be made a string.
+    for (const text of [0, false, { toString: 0 }]) expect(isEmptyLogoSlot({ text } as unknown as Block["props"])).toBe(false);
     expect(logoAlt("")).toBe("Logo");
     expect(logoAlt(" Acme ")).toBe("Acme");
   });
@@ -121,6 +123,19 @@ describe("zoom", () => {
     expect(view.panY + halfH).toBeGreaterThan(0);
     // ...and at most the margin past the fitted slide's edge.
     expect(view.panX - halfW).toBeLessThanOrEqual(-1200 * fit / 2 + 48);
+  });
+
+  it("pans just enough to bring a box on screen, keeping the zoom", () => {
+    // Zoomed to 200% with the slide's top-left corner in view: its bottom-right corner is off screen.
+    const view = clampView({ scale: 2, panX: 1e6, panY: 1e6 }, fit, viewport);
+    const box = { x: 1100, y: 600, w: 80, h: 50 };
+    const shown = panTo(view, box, fit, viewport);
+    expect(shown.scale).toBe(2);
+    const right = (box.x + box.w - 600) * 2 + shown.panX, bottom = (box.y + box.h - 337.5) * 2 + shown.panY;
+    expect(right).toBeCloseTo(viewport.w / 2 - 24, 6);
+    expect(bottom).toBeLessThanOrEqual(viewport.h / 2 - 24);
+    // A box already on screen leaves the view as it is.
+    expect(panTo(shown, box, fit, viewport)).toEqual(shown);
   });
 
   it("steps through the zoom levels and back to fit", () => {

@@ -58,12 +58,12 @@ import {
   stripUnsafe,
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
-import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
+import { MarkdownLimitError, expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, MAX_DOCUMENT_BYTES, blockDescriptionBytes, fitsLastSave, operationMessageFits, textBytes } from "./lib/budget.ts";
+import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
 const MAX_TITLE_LENGTH = 500;
-// The editors whose last save is kept (see applyOperationLocked).
-const MAX_LAST_SAVES = 20;
 type StoredSave = LastSave & { senderId: string };
 
 /**
@@ -76,6 +76,8 @@ type BlockDocument = Omit<StoredDocument, "lastModified"> & { lastModified: numb
 export class Gadget extends DurableObject<unknown, unknown> implements GadgetStub {
   mutations: MutationQueue;
   subscribers: SubscriberRegistry<SubscriberCallbacks>;
+  // The document itself, block by block (see lib/storage.ts).
+  store: DocumentStore;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -85,30 +87,32 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     this.mutations = new MutationQueue();
     // No presence: collaborators' edits sync live, but cursors and names are not shared.
     this.subscribers = new SubscriberRegistry();
+    this.store = new DocumentStore(ctx.storage);
     // A document an earlier Docs wrote is brought up to date before anything reads it.
     ctx.blockConcurrencyWhile(() => this.mutations.run(() => this.upgradeStoredLocked()));
   }
 
-  // Quiet and idempotent: what earlier editors stored is rewritten in the current
-  // shape (see upgradeStoredDocument) in one write, which replaces the old record
-  // only once it is complete; a document that needs nothing is not written. A
-  // document from before blocks is converted first (its legacy keys are kept). A
-  // failure leaves the document as it was, for the next start to try again.
+  // Quiet and idempotent: a document from before blocks is converted (its legacy
+  // keys are kept); then the blocks earlier editors stored that the current one
+  // can't show are rebuilt (see upgradeStoredDocument) in one write. A document
+  // that needs nothing is not written -- not even one stored whole
+  // (`document:v2`), which is stored block by block on its first save (see
+  // lib/storage.ts). A failure leaves the document as it was, for the next start
+  // to try again.
   async upgradeStoredLocked(): Promise<void> {
     try {
-      const stored = await this.ctx.storage.get<StoredDocument>("document:v2");
-      const doc = stored ?? await this.migrateLegacyLocked();
+      const doc = await this.store.load() ?? await this.migrateLegacyLocked();
       if (doc.lastModified === null) return;
-      const next = upgradeStoredDocument({ ...doc, lastModified: doc.lastModified });
-      if (!next) return;
-      await this.ctx.storage.put("document:v2", next);
+      const stored = { ...doc, lastModified: doc.lastModified };
+      const next = upgradeStoredDocument(stored);
+      if (next) await this.store.save(stored, next);
     } catch (error) {
       console.error("Docs: could not upgrade the stored document", error);
     }
   }
 
   async loadDocument(): Promise<DocumentSnapshot> {
-    const doc = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const doc = await this.store.load();
     if (doc) return doc;
 
     // Old documents are converted to blocks at startup. If that failed, the
@@ -136,29 +140,28 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   async initializeBlocksLocked({ blocks, title, senderId }: DocumentInit): Promise<StoredDocument> {
-    let current = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const previous = await this.store.load();
     const cleanBlocks = sanitizeBlocks(blocks);
     const cleanTitle = cleanDocumentTitle(title);
 
-    if (current) {
+    if (previous) {
       // A newly opened client may win the initialization race by creating the
       // blank revision-1 shell before an agent seeds generated content. Treat
       // only that exact shell as replaceable; later empty documents may be an
       // intentional user edit and are never overwritten by initialization.
-      const isBlankBootstrap = current.revision === 1 &&
-        current.title === DEFAULT_TITLE && current.blocks.length === 0;
+      const isBlankBootstrap = previous.revision === 1 &&
+        previous.title === DEFAULT_TITLE && previous.blocks.length === 0;
       const hasSeedContent = cleanBlocks.length > 0 || cleanTitle !== DEFAULT_TITLE;
-      if (!isBlankBootstrap || !hasSeedContent) return current;
+      if (!isBlankBootstrap || !hasSeedContent) return previous;
     }
 
-    const now = Date.now();
-    current = {
-      revision: current ? current.revision + 1 : 1,
+    const current: StoredDocument = {
+      revision: previous ? previous.revision + 1 : 1,
       title: cleanTitle,
       blocks: cleanBlocks.map((block) => ({ id: block.id, html: block.html, version: 1 })),
-      lastModified: now,
+      lastModified: Date.now(),
     };
-    await this.ctx.storage.put("document:v2", current);
+    await this.store.save(previous, current);
     this.broadcast({
       type: "snapshot",
       senderId,
@@ -175,7 +178,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   async setDocumentLocked({ blocks, title, senderId }: DocumentInit): Promise<StoredDocument> {
-    const previous = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const previous = await this.store.load();
     const previousById = new Map((previous?.blocks || []).map((block) => [block.id, block]));
     const cleanBlocks = sanitizeBlocks(blocks);
     const revision = (previous?.revision || 0) + 1;
@@ -189,7 +192,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       }),
       lastModified: Date.now(),
     };
-    await this.ctx.storage.put("document:v2", document);
+    await this.store.save(previous, document);
     this.broadcast({ type: "snapshot", senderId, document });
     return document;
   }
@@ -201,11 +204,25 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   async applyOperationLocked(operation: Operation): Promise<ApplyOperationResult> {
-    let doc = await this.ctx.storage.get<StoredDocument>("document:v2");
-    if (!doc) throw new Error("Document must be initialized first.");
+    const prev = await this.store.load();
+    if (!prev) throw new Error("Document must be initialized first.");
+    // Too large to store -- a block, the document, or the record of the save: the editor is told,
+    // rather than failing, so it neither retries the same save forever nor stops editing. Nothing
+    // is stored or broadcast. Block API writes still throw.
+    try {
+      return await this.#applyOperationTo(prev, operation);
+    } catch (error) {
+      if (!(error instanceof DocumentLimitError)) throw error;
+      return { status: "rejected", revision: prev.revision, order: prev.blocks.map((b) => b.id), conflicts: [], reason: error.message };
+    }
+  }
+
+  // Private, so not an RPC method: it runs only inside the mutation queue.
+  async #applyOperationTo(prev: StoredDocument, operation: Operation): Promise<ApplyOperationResult> {
+    let doc = prev;
 
     const outcome = applyVersioned<StoredBlock>(doc.blocks, {
-      upserts: sanitizeBlocks(operation.upserts || []),
+      upserts: sanitizeBlocks(operation.upserts || [], prev.blocks),
       deletes: (Array.isArray(operation.deletes) ? operation.deletes : []).map((deletion) => ({
         id: String(deletion?.id || ""),
         baseVersion: normalizeBaseVersion(deletion?.baseVersion),
@@ -242,14 +259,31 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     // Blocks the sender didn't know about yet (another collaborator or an
     // agent added them a moment ago) keep their place: each goes right after
     // the block it followed on the server, instead of falling to the end.
-    let prevId: string | null = null;
+    // In one pass: those before any block the sender knew lead, the rest follow their anchor.
+    const leading: string[] = [];
+    const after = new Map<string, string[]>();
+    let anchor: string | null = null;
     for (const block of doc.blocks) {
       if (!byId.has(block.id)) continue;
-      if (!seen.has(block.id)) {
-        order.splice(prevId === null ? 0 : order.indexOf(prevId) + 1, 0, block.id);
-        seen.add(block.id);
+      if (seen.has(block.id)) {
+        anchor = block.id;
+        continue;
       }
-      prevId = block.id;
+      seen.add(block.id);
+      if (anchor === null) leading.push(block.id);
+      else {
+        const group = after.get(anchor);
+        if (group) group.push(block.id);
+        else after.set(anchor, [block.id]);
+      }
+    }
+    if (leading.length || after.size) {
+      const known = order.splice(0);
+      for (const id of leading) order.push(id);
+      for (const id of known) {
+        order.push(id);
+        for (const unseen of after.get(id) ?? []) order.push(unseen);
+      }
     }
     for (const id of byId.keys()) {
       if (!seen.has(id)) order.push(id);
@@ -261,7 +295,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       order.join("\n") !== doc.blocks.map((b) => b.id).join("\n");
     // With the document's order, which the client confirms rather than the order it sent: that one
     // lacks any block a rejected deletion brings back.
-    if (!changed) return { status: operationStatus(false, conflicts), revision: doc.revision, conflicts, order };
+    if (!changed) {
+      const reply: ApplyOperationResult = { status: operationStatus(false, conflicts), revision: doc.revision, conflicts, order };
+      return operationMessageFits(reply) ? reply : { status: reply.status, revision: doc.revision, conflicts: [], resync: true };
+    }
 
     doc = {
       revision: doc.revision + 1,
@@ -272,12 +309,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     };
     // The sender's save is noted (for the most recent editors), so one whose reply is lost learns
     // on reconnect which blocks it wrote, and at what version (see subscribe).
-    const entries: Record<string, unknown> = { "document:v2": doc };
-    if (typeof operation.senderId === "string" && Number.isSafeInteger(operation.seq)) {
-      const saves = (await this.ctx.storage.get<StoredSave[]>("lastSaves") ?? []).filter((s) => s.senderId !== operation.senderId);
-      entries.lastSaves = [...saves.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]) }];
-    }
-    await this.ctx.storage.put(entries);
+    const lastSave: StoredSave | undefined = typeof operation.senderId === "string" && Number.isSafeInteger(operation.seq)
+      ? { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]), ...(deletedIds.length ? { deletedIds } : {}) }
+      : undefined;
+    await this.store.save(prev, doc, lastSave);
 
     const event: OperationEvent = {
       type: "operation",
@@ -289,21 +324,29 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       order,
       lastModified: doc.lastModified,
     };
-    this.broadcast(event);
-    return {
-      status: operationStatus(true, conflicts),
-      ...event,
-      conflicts,
-    };
+    this.broadcast(operationMessageFits(event) ? event : { type: "snapshot", senderId: event.senderId, document: doc });
+    const reply: ApplyOperationResult = { status: operationStatus(true, conflicts), ...event, conflicts };
+    return operationMessageFits(reply) ? reply : { status: reply.status, revision: doc.revision, conflicts: [], resync: true };
   }
 
   // `client.clientId` names the editor, which is told its own last save; an older editor sent its
   // presence here instead, and gets none.
   async subscribe(callback: SubscriberCallbacks, client: unknown = {}): Promise<SubscribeSnapshot> {
     this.subscribers.add(callback);
-    const [doc, settings, saves] = await Promise.all([this.loadDocument(), this.getSettings(), this.ctx.storage.get<StoredSave[]>("lastSaves")]);
-    const mine = isRecord(client) ? saves?.find((s) => s.senderId === client.clientId) : undefined;
-    return { ...doc, settings, lastSave: mine && { seq: mine.seq, versions: mine.versions } };
+    const senderId = isRecord(client) && typeof client.clientId === "string" ? client.clientId : null;
+    // Capture the document and this editor's save receipt in one mutation-queue turn so a concurrent
+    // save cannot commit between the two reads and pair a rev-N snapshot with a rev-(N+1) receipt.
+    const [[doc, mine], settings] = await Promise.all([
+      this.mutations.run(async () => [
+        await this.loadDocument(),
+        senderId !== null ? await this.store.loadSave<StoredSave>(senderId) : undefined,
+      ] as const),
+      this.getSettings(),
+    ]);
+    // Saves over MAX_LAST_SAVE_BYTES are refused, and the release before kept each in one 128 KiB
+    // value; one stored otherwise is left out rather than fail the reply.
+    const lastSave = mine && fitsLastSave(mine) ? { seq: mine.seq, versions: mine.versions, ...(mine.deletedIds?.length ? { deletedIds: mine.deletedIds } : {}) } : undefined;
+    return { ...doc, settings, lastSave };
   }
 
   // No presence (see README). An editor page from before that, still open
@@ -343,17 +386,29 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   // Changes reach open editors live, and an editor's unsaved typing in a
   // block is never overwritten (it is merged by the usual version checks).
 
-  /** Every block in order: `{ id, type, markdown, version }`. */
-  async listBlocks(): Promise<{ revision: number; blocks: BlockDescription[] }> {
+  /** Blocks in order (`offset`, `limit`: a page of them): `{ id, type, markdown, version }`. */
+  async listBlocks({ offset, limit }: { offset?: unknown; limit?: unknown } = {}): Promise<{ revision: number; blocks: BlockDescription[] }> {
     const doc = await this.loadBlockDocument();
-    return { revision: doc.revision, blocks: doc.blocks.map((b) => describeBlock(b, false)) };
+    const blocks = describePage(slicePage(doc.blocks, offset, limit), { html: false, markdown: true },
+      "The requested blocks exceed 24 MiB for one reply. Read them in pages with listBlocks({ offset, limit }).",
+      "This block's Markdown exceeds 24 MiB for one reply. Use getBlocks({ ids, markdown: false }) or getDocument() for raw stored HTML.");
+    return { revision: doc.revision, blocks };
   }
 
-  /** Blocks by id (or all), including their stored HTML. */
-  async getBlocks({ ids }: { ids?: unknown } = {}): Promise<BlockDescription[]> {
+  /**
+   * Blocks by id (or all; `offset`, `limit`: a page of them), including their stored HTML; their
+   * Markdown too, unless `markdown: false` (for a block too large to read with both).
+   */
+  async getBlocks({ ids, offset, limit, markdown }: { ids?: unknown; offset?: unknown; limit?: unknown; markdown?: unknown } = {}): Promise<BlockDescription[]> {
     const doc = await this.loadBlockDocument();
     const wanted = ids === undefined || ids === null ? null : idSet(ids);
-    return doc.blocks.filter((b) => !wanted || wanted.has(b.id)).map((b) => describeBlock(b, true));
+    const page = slicePage(wanted ? doc.blocks.filter((b) => wanted.has(b.id)) : doc.blocks, offset, limit);
+    const withMarkdown = markdown !== false;
+    return describePage(page, { html: true, markdown: withMarkdown },
+      "The requested blocks exceed 24 MiB for one reply. Read them in pages with getBlocks({ offset, limit }) or fewer ids (or pass markdown: false for HTML only, or use listBlocks({ offset, limit }) for Markdown only).",
+      withMarkdown
+        ? "This block exceeds 24 MiB with both HTML and Markdown. Pass markdown: false to getBlocks() for HTML only, or use listBlocks({ offset, limit: 1 }) for Markdown only."
+        : "This block exceeds 24 MiB for one reply. Use getDocument() for raw stored HTML.");
   }
 
   /** Insert blocks (`blocks: [spec]` and/or `markdown`) after/before a block, at an index, or at the end. */
@@ -361,14 +416,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     return this.editBlocks((list) => {
       const created = specsFrom(expandImageRefs({ blocks, markdown }, list)).map((spec) => ({ id: newBlockId(), html: specHtml(spec) }));
       if (!created.length) throw new Error("Nothing to insert: pass blocks or markdown.");
-      let at = resolvePosition(list, { afterId, beforeId, index });
+      const at = resolvePosition(list, { afterId, beforeId, index });
       // A brand-new document is a single empty line: fill it rather than add below it.
-      if (at === list.length && list.length === 1 && isEmptyLine(list[0].html) && afterId == null && index == null) {
-        list.splice(0, 1);
-        at = 0;
-      }
-      list.splice(at, 0, ...created);
-      return created.map((b) => b.id);
+      const fill = at === list.length && list.length === 1 && isEmptyLine(list[0].html) && afterId == null && index == null;
+      return { blocks: fill ? created : list.slice(0, at).concat(created, list.slice(at)), ids: created.map((b) => b.id) };
     });
   }
 
@@ -396,8 +447,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       const [first, ...more] = specs;
       list[at] = { ...list[at], html: specHtml(first) };
       const added = more.map((spec) => ({ id: newBlockId(), html: specHtml(spec) }));
-      list.splice(at + 1, 0, ...added);
-      return [list[at].id, ...added.map((b) => b.id)];
+      return {
+        blocks: added.length ? list.slice(0, at + 1).concat(added, list.slice(at + 1)) : list,
+        ids: [list[at].id].concat(added.map((b) => b.id)),
+      };
     });
   }
 
@@ -406,18 +459,16 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     return this.editBlocks((list) => {
       const at = indexOfBlock(list, id);
       list[at] = { ...list[at], html: setItemChecked(list[at].html, Number(item), !!checked) };
-      return [list[at].id];
+      return { blocks: list, ids: [list[at].id] };
     });
   }
 
   deleteBlocks({ ids }: { ids?: unknown } = {}): Promise<BlockEditResult> {
     return this.editBlocks((list) => {
       if (ids === undefined || ids === null) throw new Error("Pass ids: the blocks to delete.");
-      const gone = idSet(ids);
-      for (const id of gone) indexOfBlock(list, id);
+      const gone = knownIdSet(list, ids);
       const kept = list.filter((b) => !gone.has(b.id));
-      list.splice(0, list.length, ...(kept.length ? kept : [{ id: newBlockId(), html: "<p><br></p>" }]));
-      return [];
+      return { blocks: kept.length ? kept : [{ id: newBlockId(), html: "<p><br></p>" }], ids: [] };
     });
   }
 
@@ -425,14 +476,12 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   moveBlocks({ ids, afterId, beforeId, index }: { ids?: unknown } & BlockPosition = {}): Promise<BlockEditResult> {
     return this.editBlocks((list) => {
       if (ids === undefined || ids === null) throw new Error("Pass ids: the blocks to move.");
-      const moving = idSet(ids);
-      for (const id of moving) indexOfBlock(list, id);
+      const moving = knownIdSet(list, ids);
       if (moving.has(String(afterId)) || moving.has(String(beforeId))) throw new Error("A block can't be moved next to itself.");
       const picked = list.filter((b) => moving.has(b.id));
       const rest = list.filter((b) => !moving.has(b.id));
-      rest.splice(resolvePosition(rest, { afterId, beforeId, index }), 0, ...picked);
-      list.splice(0, list.length, ...rest);
-      return picked.map((b) => b.id);
+      const at = resolvePosition(rest, { afterId, beforeId, index });
+      return { blocks: rest.slice(0, at).concat(picked, rest.slice(at)), ids: picked.map((b) => b.id) };
     });
   }
 
@@ -451,20 +500,28 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       // are updated in place, and only the rest is inserted or removed -- so
       // open editors (and anyone typing) see just what actually changed.
       const next = mergeBlockList(list, htmls);
-      list.splice(0, list.length, ...next);
-      return next.map((b) => b.id);
+      return { blocks: next, ids: next.map((b) => b.id) };
     });
   }
 
   /** The whole document as Markdown, long `data:` images abbreviated as in `listBlocks`. */
   async getMarkdown(): Promise<string> {
     const doc = await this.loadBlockDocument();
-    return htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true });
+    const hint = "The document's Markdown exceeds 24 MiB for one reply. Read it in pages with listBlocks({ offset, limit }), or use getDocument() for raw stored HTML.";
+    let md: string;
+    try {
+      md = htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true, maxChars: MAX_DOCUMENT_BYTES });
+    } catch (error) {
+      if (error instanceof MarkdownLimitError) throw new DocumentLimitError("read_too_large", hint);
+      throw error;
+    }
+    if (textBytes(md) > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", hint);
+    return md;
   }
 
   // `locked`: already inside the mutation queue (editBlocks).
   async loadBlockDocument(locked = false): Promise<BlockDocument> {
-    const doc = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const doc = await this.store.load();
     if (doc) return doc;
     return locked ? this.migrateLegacyLocked() : this.mutations.run(() => this.migrateLegacyLocked());
   }
@@ -473,29 +530,30 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   // here when the block API reaches it before any editor has: one block per
   // top-level element, as the editor's own conversion makes them.
   async migrateLegacyLocked(): Promise<BlockDocument> {
-    const existing = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const existing = await this.store.load();
     if (existing) return existing;
     const legacy = await this.loadDocument();
     const content = stripUnsafe(String((legacy.blocks === null && legacy.legacyContent) || "")).trim();
     const empty: BlockDocument = { revision: 0, title: legacy.title || DEFAULT_TITLE, blocks: [], lastModified: null };
     if (!content) return empty;
     const doc: StoredDocument = { ...empty, revision: 1, blocks: splitTopLevelHtml(content).map((html) => ({ id: newBlockId(), html, version: 1 })), lastModified: Date.now() };
-    await this.ctx.storage.put("document:v2", doc);
+    await this.store.save(null, doc);
     this.broadcast({ type: "snapshot", senderId: "agent", document: doc });
     return doc;
   }
 
   // Runs `edit(list)` on a copy of the block list inside the mutation
-  // queue, then stores and broadcasts exactly what changed, versioned like
-  // any other edit.
-  editBlocks(edit: (list: BlockContent[]) => string[]): Promise<BlockEditResult> {
+  // queue, which returns the list as it should be (and the ids to report),
+  // then stores and broadcasts exactly what changed, versioned like any
+  // other edit.
+  editBlocks(edit: (list: BlockContent[]) => { blocks: BlockContent[]; ids: string[] }): Promise<BlockEditResult> {
     return this.mutations.run(async (): Promise<BlockEditResult> => {
       const doc = await this.loadBlockDocument(true);
       const before = new Map(doc.blocks.map((b) => [b.id, b]));
-      const list = doc.blocks.map((b) => ({ id: b.id, html: b.html }));
-      const ids = edit(list) || [];
+      const edited = edit(doc.blocks.map((b) => ({ id: b.id, html: b.html })));
+      const { ids } = edited;
       const upserts: StoredBlock[] = [];
-      const blocks = list.map((b) => {
+      const blocks = edited.blocks.map((b) => {
         const old = before.get(b.id);
         if (old && sameBlockHtml(old.html, b.html)) return old;
         const next = { id: b.id, html: b.html, version: (old?.version || 0) + 1 };
@@ -509,9 +567,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
         order.join("\n") !== doc.blocks.map((b) => b.id).join("\n");
       if (!changed) return { status: "unchanged", revision: doc.revision, ids };
       const next: StoredDocument = { revision: doc.revision + 1, title: doc.title, blocks, lastModified: Date.now() };
-      await this.ctx.storage.put("document:v2", next);
-      if (doc.revision === 0) this.broadcast({ type: "snapshot", senderId: "agent", document: next });
-      else this.broadcast({ type: "operation", senderId: "agent", revision: next.revision, title: next.title, upserts, deletedIds, order, lastModified: next.lastModified });
+      await this.store.save(doc, next);
+      const event: OperationEvent = { type: "operation", senderId: "agent", revision: next.revision, title: next.title, upserts, deletedIds, order, lastModified: next.lastModified };
+      if (doc.revision === 0 || !operationMessageFits(event)) this.broadcast({ type: "snapshot", senderId: "agent", document: next });
+      else this.broadcast(event);
       return { status: "applied", revision: next.revision, ids };
     });
   }
@@ -545,6 +604,53 @@ export function upgradeStoredDocument(doc: StoredDocument): StoredDocument | nul
 
 // The block ids an agent passes: a list, or one id on its own.
 const idSet = (ids: unknown) => new Set((Array.isArray(ids) ? ids : [ids]).map(String));
+// `ids` as idSet reads them, each the id of a block in `list` (one pass: a long list is fine).
+function knownIdSet(list: BlockContent[], ids: unknown): Set<string> {
+  const wanted = idSet(ids), present = new Set(list.map((b) => b.id));
+  for (const id of wanted) if (!present.has(id)) throw new Error("Unknown block id: " + id);
+  return wanted;
+}
+
+// A page's `offset` or `limit`, as an agent passes it.
+function pageBound(value: unknown, name: string): number {
+  const n = Math.trunc(Number(value));
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
+  return n;
+}
+
+// `items` from `offset` on (all, without it), `limit` of them at most (the rest, without it).
+function slicePage<T>(items: T[], offset?: unknown, limit?: unknown): T[] {
+  const start = offset === undefined || offset === null ? 0 : pageBound(offset, "offset");
+  if (limit !== undefined && limit !== null) return items.slice(start, start + pageBound(limit, "limit"));
+  return start ? items.slice(start) : items;
+}
+
+// `blocks` described for one reply, which a Workers RPC message must hold: past MAX_DOCUMENT_BYTES
+// it is refused, before the rest are converted, with `hint` (how to read them in pages) -- or
+// `singleBlockHint` when a block alone is too large, which no page helps.
+function describePage(blocks: StoredBlock[], parts: { html: boolean; markdown: boolean }, hint: string, singleBlockHint: string): BlockDescription[] {
+  const replyBytes = 256;
+  let bytes = replyBytes;
+  return blocks.map((block) => {
+    const fixedBytes = blockDescriptionBytes({ id: block.id, type: blockTypeOf(block.html), version: block.version, html: parts.html ? block.html : undefined });
+    const singleRemaining = MAX_DOCUMENT_BYTES - replyBytes - fixedBytes;
+    if (singleRemaining < 0) throw new DocumentLimitError("read_too_large", singleBlockHint);
+    const pageRemaining = MAX_DOCUMENT_BYTES - bytes - fixedBytes;
+    if (pageRemaining < 0 && !parts.markdown) throw new DocumentLimitError("read_too_large", hint);
+    let description: BlockDescription;
+    try {
+      description = describeBlock(block, parts.html, parts.markdown, Math.max(0, pageRemaining));
+    } catch (error) {
+      if (!(error instanceof MarkdownLimitError)) throw error;
+      throw new DocumentLimitError("read_too_large", error.minChars > singleRemaining ? singleBlockHint : hint);
+    }
+    const size = fixedBytes + (description.markdown === undefined ? 0 : textBytes(description.markdown));
+    if (replyBytes + size > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", singleBlockHint);
+    bytes += size;
+    if (bytes > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", hint);
+    return description;
+  });
+}
 
 const FONTS = new Set<unknown>(["sans", "serif", "mono"] satisfies DocFont[]);
 const isFont = (value: unknown): value is DocFont => FONTS.has(value);
@@ -559,16 +665,18 @@ function cleanSettings(value: unknown): DocSettings {
 }
 
 // The blocks of an incoming document or operation, as far as they can be
-// trusted: a non-empty id (at most 100 characters) seen once, and a
-// well-formed base version, with what the editor would scrub on display
+// trusted: a non-empty id (its first 100 UTF-16 units, exactly: a block saved
+// under an id that ends in half an emoji keeps that id, and storage keys and
+// anchors both hold it) seen once, and a well-formed base version, with what
+// the editor would scrub on display
 // removed from the HTML (so the exports, which read stored HTML, never see
 // it), and kept to one top-level block, as the editor holds it (loose text or
 // inline tags wrapped in a <p>): an editor shows only its first element, so
 // the exports and agents can't read anything more. The editor's own HTML
 // passes through unchanged. A block over 10M characters is refused, not
 // dropped: dropped, its editor would see it never saved and send it again
-// and again.
-function sanitizeBlocks(blocks: unknown): BlockUpsert[] {
+// and again. One `prevBlocks` holds so already may still shrink, in stages.
+function sanitizeBlocks(blocks: unknown, prevBlocks?: readonly StoredBlock[]): BlockUpsert[] {
   if (!Array.isArray(blocks)) return [];
   const result: BlockUpsert[] = [];
   const seen = new Set<string>();
@@ -577,7 +685,9 @@ function sanitizeBlocks(blocks: unknown): BlockUpsert[] {
     const id = String(block?.id || "").slice(0, 100);
     const html = String(block?.html || "");
     if (!id || seen.has(id)) continue;
-    if (html.length > 1e7) throw new Error("A block is too large to save: it holds more than 10M characters.");
+    if (html.length > MAX_BLOCK_CHARS && html.length > (prevBlocks?.find((b) => b.id === id)?.html.length ?? 0)) {
+      throw new DocumentLimitError("block_too_large", "A block is too large to save: it holds more than 10M characters.");
+    }
     seen.add(id);
     result.push({ id, html: splitTopLevelHtml(stripUnsafe(html))[0], baseVersion: normalizeBaseVersion(block?.baseVersion) });
   }
