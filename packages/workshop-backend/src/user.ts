@@ -213,6 +213,15 @@ type SingletonAccountStub = Required<Pick<GatekeeperUser, "getSingletonGatekeepe
 type CreationConfiguratorStub = Required<Pick<GatekeeperUser, "startCreationConfigurator">>;
 type FileSaverStub = Required<Pick<GatekeeperUser, "saveFile">>;
 type ResourceGrantsStub = Required<Pick<GatekeeperUser, "getResourceGrants">>;
+type AcceptedAccountGrants = {
+  epoch: number;
+  grants: AccountResourceGrants;
+};
+type AccountGrantRefreshResult =
+  | { kind: "updated"; record: ConnectedAccountRecord }
+  | { kind: "unimplemented" }
+  | { kind: "failed" }
+  | { kind: "aborted" };
 
 function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
   if (a === b) return true;
@@ -411,8 +420,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #workspacesSubscribers = new UserSubscriptions<WorkspacesSubscriber>(this.ctx);
   #appDiscovery = new Map<number, Promise<void>>();
   #isGrantCacheWrite = false;
-  #nextGrantRefreshSeq = 0;
-  #appliedGrantRefreshSeq = new Map<number, number>();
+  #accountMutationEpoch = new Map<number, number>();
+  #grantRefreshTail = new Map<number, Promise<unknown>>();
+  #acceptedAccountGrants = new Map<number, AcceptedAccountGrants>();
   #accountGrantCacheListeners = new Set<(record: ConnectedAccountRecord) => void>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
@@ -422,15 +432,17 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.connectedAccounts.subscribe({
       add: record => {
         if (!this.#isGrantCacheWrite) {
-          this.#appliedGrantRefreshSeq.set(record.id, ++this.#nextGrantRefreshSeq);
+          this.#bumpAccountMutationEpoch(record.id);
         }
       },
       update: (_old, record) => {
         if (!this.#isGrantCacheWrite) {
-          this.#appliedGrantRefreshSeq.set(record.id, ++this.#nextGrantRefreshSeq);
+          this.#bumpAccountMutationEpoch(record.id);
         }
       },
-      remove: record => { this.#appliedGrantRefreshSeq.delete(record.id); },
+      remove: record => {
+        this.#bumpAccountMutationEpoch(record.id);
+      },
     });
     for (let cursor of this.storage.chatReadCursors.list()) {
       this.#readCursors.set(`${cursor.workspaceId}:${cursor.chatId}`, cursor);
@@ -2704,7 +2716,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
         continue;
       }
-      if (rec) yield rec;
+      if (rec) yield this.#withAcceptedAccountGrants(rec);
     }
   }
 
@@ -2870,6 +2882,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
               let current = this.storage.connectedAccounts.get(rec.id);
               // A disconnect may run while describe yields. Preserve other current metadata.
               if (current) {
+                current = this.#withAcceptedAccountGrants(current);
                 this.storage.connectedAccounts.put({ ...current,
                   description: { ...current.description, providesUi: description.providesUi } });
               }
@@ -3007,30 +3020,152 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * gatekeeper knows what it was granted, so it decides: it returns the URL of a consent flow that
    * widens the grant, opened here as a connect flow, or no URL when the grant already covers them.
    */
-  /**
-   * Best-effort cache write for refreshed `AccountResourceGrants`. Suppresses `typed-storage`'s
-   * pre-write `update()` hook so a throwing KV `put` (e.g. `SQLITE_FULL`) cannot bounce between
-   * open account subscriptions, and notifies sibling subscriptions with grant re-reads skipped
-   * only after the write commits.
-   */
-  #persistAccountResourceGrants(
-    updated: ConnectedAccountRecord,
-    originListener?: (record: ConnectedAccountRecord) => void,
-  ): void {
-    this.#isGrantCacheWrite = true;
-    try {
-      this.storage.connectedAccounts.put(updated);
-    } catch (err) {
-      logger.warn("failed to persist refreshed resource grants for connected account", {
-        event: "connected.account.resource.grants.persist.failed",
-        accountId: updated.id, vendorId: updated.vendorId, error: err,
-      });
-      return;
-    } finally {
-      this.#isGrantCacheWrite = false;
+  #getAccountMutationEpoch(accountId: number): number {
+    return this.#accountMutationEpoch.get(accountId) ?? 0;
+  }
+
+  #bumpAccountMutationEpoch(accountId: number): void {
+    this.#accountMutationEpoch.set(accountId, this.#getAccountMutationEpoch(accountId) + 1);
+    this.#acceptedAccountGrants.delete(accountId);
+  }
+
+  #withAcceptedAccountGrants(record: ConnectedAccountRecord): ConnectedAccountRecord {
+    const accepted = this.#acceptedAccountGrants.get(record.id);
+    if (!accepted || accepted.epoch !== this.#getAccountMutationEpoch(record.id)) {
+      return record;
     }
-    for (const listener of Array.from(this.#accountGrantCacheListeners)) {
-      if (listener !== originListener) listener(updated);
+    if (sameResourceGrants(record.description, accepted.grants)) {
+      return record;
+    }
+    return {
+      ...record,
+      description: applyResourceGrants(record.description, accepted.grants),
+    };
+  }
+
+  /**
+   * Records a fresh `AccountResourceGrants` snapshot in memory for the current account epoch and
+   * persists it best-effort to KV. Keeping the accepted snapshot in memory ensures concurrent or
+   * subsequent readers in this DO see the fresh grants even when KV `put()` fails (e.g.
+   * `SQLITE_FULL`), while suppressing `typed-storage`'s pre-write `update()` hook prevents failed
+   * writes from bouncing between open subscriptions.
+   */
+  #recordAndPersistAccountResourceGrants(
+    accountId: number,
+    epoch: number,
+    grants: AccountResourceGrants,
+    current: ConnectedAccountRecord,
+    originListener?: (record: ConnectedAccountRecord) => void,
+  ): ConnectedAccountRecord {
+    const previousEffective = this.#withAcceptedAccountGrants(current);
+    const effectiveChanged = !sameResourceGrants(previousEffective.description, grants);
+    const kvNeedsUpdate = !sameResourceGrants(current.description, grants);
+
+    this.#acceptedAccountGrants.set(accountId, { epoch, grants });
+
+    if (!effectiveChanged && !kvNeedsUpdate) {
+      return previousEffective;
+    }
+
+    const updated: ConnectedAccountRecord = {
+      ...current,
+      description: applyResourceGrants(current.description, grants),
+    };
+
+    let persistedToKv = false;
+    if (kvNeedsUpdate) {
+      this.#isGrantCacheWrite = true;
+      try {
+        this.storage.connectedAccounts.put(updated);
+        persistedToKv = true;
+      } catch (err) {
+        logger.warn("failed to persist refreshed resource grants for connected account", {
+          event: "connected.account.resource.grants.persist.failed",
+          accountId: updated.id, vendorId: updated.vendorId, error: err,
+        });
+      } finally {
+        this.#isGrantCacheWrite = false;
+      }
+    }
+
+    if (effectiveChanged || persistedToKv) {
+      for (const listener of Array.from(this.#accountGrantCacheListeners)) {
+        if (listener !== originListener) listener(updated);
+      }
+    }
+
+    return updated;
+  }
+
+  /**
+   * Serializes `getResourceGrants()` reads and grant-cache updates per account across
+   * `subscribeConnectedAccounts` and `ensureAccountResources`. Because each RPC call creates an
+   * independent gatekeeper DO stub with no cross-stub ordering guarantee, serializing the read +
+   * cache update per account prevents an earlier-dispatched RPC that reaches the gatekeeper DO
+   * later from being discarded by a caller-side dispatch counter.
+   */
+  async #refreshAccountResourceGrants(options: {
+    accountId: number;
+    vendorId: string;
+    account: Fetcher<GatekeeperUser>;
+    startEpoch: number;
+    allowMissingMethodFallback: boolean;
+    requireValidCredentials: boolean;
+    originListener?: (record: ConnectedAccountRecord) => void;
+    shouldAbort?: () => boolean;
+  }): Promise<AccountGrantRefreshResult> {
+    const {
+      accountId,
+      vendorId,
+      account,
+      startEpoch,
+      allowMissingMethodFallback,
+      requireValidCredentials,
+      originListener,
+      shouldAbort,
+    } = options;
+    const isAborted = () =>
+      (shouldAbort?.() ?? false) || this.#getAccountMutationEpoch(accountId) !== startEpoch;
+
+    const run = async (): Promise<AccountGrantRefreshResult> => {
+      if (isAborted()) return { kind: "aborted" };
+      let grants: AccountResourceGrants;
+      try {
+        grants = await (account as unknown as ResourceGrantsStub).getResourceGrants();
+      } catch (err) {
+        if (allowMissingMethodFallback && isMissingMethod(err, "getResourceGrants")) {
+          return { kind: "unimplemented" };
+        }
+        logger.warn("failed to get resource grants for connected account", {
+          event: "connected.account.resource.grants.failed",
+          accountId, vendorId, error: err,
+        });
+        return { kind: "failed" };
+      }
+      if (isAborted()) return { kind: "aborted" };
+      const current = this.storage.connectedAccounts.get(accountId);
+      if (!current || (requireValidCredentials && !areCredentialsValid(current))) {
+        return { kind: "aborted" };
+      }
+      const record = this.#recordAndPersistAccountResourceGrants(
+        accountId,
+        startEpoch,
+        grants,
+        current,
+        originListener,
+      );
+      return { kind: "updated", record };
+    };
+
+    const prev = this.#grantRefreshTail.get(accountId) ?? Promise.resolve();
+    const resultPromise = prev.then(run, run);
+    this.#grantRefreshTail.set(accountId, resultPromise);
+    try {
+      return await resultPromise;
+    } finally {
+      if (this.#grantRefreshTail.get(accountId) === resultPromise) {
+        this.#grantRefreshTail.delete(accountId);
+      }
     }
   }
 
@@ -3038,79 +3173,44 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       : Promise<ConnectFlowStart | null> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
-    let changed = false;
-    let watch = {
-      add: (rec: ConnectedAccountRecord) => {
-        if (!this.#isGrantCacheWrite && rec.id === accountId) changed = true;
-      },
-      update: (_old: ConnectedAccountRecord, rec: ConnectedAccountRecord) => {
-        if (!this.#isGrantCacheWrite && rec.id === accountId) changed = true;
-      },
-      remove: (rec: ConnectedAccountRecord) => { if (rec.id === accountId) changed = true; },
-    };
-    this.storage.connectedAccounts.subscribe(watch);
-    let url: string | undefined;
-    try {
-      ({ url } = await record.account.ensureResources(resourceTypeIds));
-      if (url === undefined) {
-        // Nothing to grant, yet callers ask for what the account's stored description doesn't list as
-        // granted, so that list is out of date. For gatekeepers with grantable resources, refresh
-        // only the grant fields from local DO storage (no external HTTP calls, no identity clobber),
-        // falling back to describe() for non-grantable or un-upgraded gatekeepers. Skip writing if
-        // the account record changed while awaiting the gatekeeper. Best-effort: null still means
-        // nothing needed granting.
-        if (changed) return null;
-        try {
-          let supported = await record.account.getSupportedResources();
-          if (changed) return null;
-          if (supported.some(r => r.grantable)) {
-            let grants: AccountResourceGrants | undefined;
-            let gotGrants = false;
-            const grantRefreshSeq = ++this.#nextGrantRefreshSeq;
-            try {
-              grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
-              gotGrants = true;
-            } catch (err) {
-              // Only fall back to `describe()` when an older gatekeeper Worker lacks
-              // `getResourceGrants()`. Other failures on an upgraded Worker keep the cached
-              // description rather than risking `describe()` overwriting cached identity fields.
-              if (!isMissingMethod(err, "getResourceGrants")) {
-                logger.warn("failed to get resource grants for connected account", {
-                  event: "connected.account.resource.grants.failed",
-                  accountId, vendorId: record.vendorId, error: err,
-                });
-                return null;
-              }
-            }
-            if (changed) return null;
-            if (gotGrants && grants !== undefined) {
-              let current = this.storage.connectedAccounts.get(accountId);
-              if (current && grantRefreshSeq > (this.#appliedGrantRefreshSeq.get(accountId) ?? 0)) {
-                this.#appliedGrantRefreshSeq.set(accountId, grantRefreshSeq);
-                if (!sameResourceGrants(current.description, grants)) {
-                  this.#persistAccountResourceGrants({
-                    ...current,
-                    description: applyResourceGrants(current.description, grants),
-                  });
-                }
-              }
-              return null;
-            }
-          }
-          let description = await record.account.describe();
-          if (!changed) {
-            let current = this.storage.connectedAccounts.get(accountId);
-            if (current) this.storage.connectedAccounts.put({ ...current, description });
-          }
-        } catch (err) {
-          logger.warn("failed to refresh a stale account description", {
-            event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
+    const startEpoch = this.#getAccountMutationEpoch(accountId);
+    const isStale = () => this.#getAccountMutationEpoch(accountId) !== startEpoch;
+    let { url } = await record.account.ensureResources(resourceTypeIds);
+    if (url === undefined) {
+      // Nothing to grant, yet callers ask for what the account's stored description doesn't list as
+      // granted, so that list is out of date. For gatekeepers with grantable resources, refresh
+      // only the grant fields from local DO storage (no external HTTP calls, no identity clobber),
+      // falling back to describe() for non-grantable or un-upgraded gatekeepers. Skip writing if
+      // the account record changed while awaiting the gatekeeper. Best-effort: null still means
+      // nothing needed granting.
+      if (isStale()) return null;
+      try {
+        let supported = await record.account.getSupportedResources();
+        if (isStale()) return null;
+        if (supported.some(r => r.grantable)) {
+          const refreshResult = await this.#refreshAccountResourceGrants({
+            accountId,
+            vendorId: record.vendorId,
+            account: record.account,
+            startEpoch,
+            allowMissingMethodFallback: true,
+            requireValidCredentials: false,
           });
+          if (refreshResult.kind !== "unimplemented") {
+            return null;
+          }
         }
-        return null;
+        let description = await record.account.describe();
+        if (!isStale()) {
+          let current = this.storage.connectedAccounts.get(accountId);
+          if (current) this.storage.connectedAccounts.put({ ...current, description });
+        }
+      } catch (err) {
+        logger.warn("failed to refresh a stale account description", {
+          event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
+        });
       }
-    } finally {
-      this.storage.connectedAccounts.unsubscribe(watch);
+      return null;
     }
     return { url, nonce: await this.openConnectFlow(accountId) };
   }
@@ -3150,6 +3250,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let notifyAdd = async (record: ConnectedAccountRecord, skipGrantRefresh = false) => {
       if (closed) return;
       const revision = localRevision.get(record.id) ?? 0;
+      const startEpoch = this.#getAccountMutationEpoch(record.id);
       if (!skipGrantRefresh) inFlightFullRevision.set(record.id, revision);
       try {
         // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
@@ -3226,41 +3327,31 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         // changes (especially narrowing) take effect without waiting for a reconnect or making any
         // external provider HTTP calls. Caught so an un-upgraded gatekeeper during rolling deploy
         // falls back cleanly to the cached description.
-        let grants: AccountResourceGrants | undefined;
-        let grantRefreshSeq: number | undefined;
         if (!skipGrantRefresh && !filter?.expiredOnly && areCredentialsValid(record) &&
             rawSupportedResources.some(r => r.grantable)) {
-          grantRefreshSeq = ++this.#nextGrantRefreshSeq;
-          try {
-            grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
-          } catch (err) {
-            logger.warn("failed to get resource grants for connected account", {
-              event: "connected.account.resource.grants.failed",
-              accountId: record.id, vendorId: record.vendorId, error: err,
-            });
-          }
+          await this.#refreshAccountResourceGrants({
+            accountId: record.id,
+            vendorId: record.vendorId,
+            account: record.account,
+            startEpoch,
+            allowMissingMethodFallback: false,
+            requireValidCredentials: true,
+            originListener: onGrantCacheUpdate,
+            shouldAbort: () => closed || (localRevision.get(record.id) ?? 0) !== revision,
+          });
         }
         if (closed) return;
         if (skipGrantRefresh && (localRevision.get(record.id) ?? 0) !== revision) return;
 
-        // Re-read the record from synchronous DO storage after the async vendor/resource lookups
+        // Re-read the record from synchronous DO storage after the async vendor/resource lookups,
+        // overlaying any newer accepted grant snapshot kept in memory if a KV cache write failed.
         let current = connectedAccounts.get(record.id);
         let credentialsValid = current != null && areCredentialsValid(current);
         if (current == null || (filter?.expiredOnly && credentialsValid)) {
           forget(record.id);
           return;
         }
-
-        if (grants !== undefined && grantRefreshSeq !== undefined && credentialsValid &&
-            (localRevision.get(record.id) ?? 0) === revision &&
-            grantRefreshSeq > (this.#appliedGrantRefreshSeq.get(record.id) ?? 0)) {
-          this.#appliedGrantRefreshSeq.set(record.id, grantRefreshSeq);
-          if (!sameResourceGrants(current.description, grants)) {
-            current = { ...current, description: applyResourceGrants(current.description, grants) };
-            this.#persistAccountResourceGrants(current, onGrantCacheUpdate);
-          }
-        }
-
+        current = this.#withAcceptedAccountGrants(current);
         seenIds.add(record.id);
         subscriber.add(record.id, current.description, vendorDescription,
             supportedResources, credentialsValid, record.vendorId).catch(unsubscribe);

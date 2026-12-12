@@ -1074,7 +1074,90 @@ describe("UserDurableObject resource grant sync", () => {
     });
   });
 
-  it("discards an older in-flight getResourceGrants response when a later grant read already committed narrower grants", async () => {
+  it("serializes per-account grant refreshes when an earlier RPC is delayed before reaching the gatekeeper DO", async () => {
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-pre-do-reorder`;
+    let vendorDescribeCalls = 0;
+    const secondSubReachedRefresh = Promise.withResolvers<void>();
+    const gatingVendor: GatekeeperVendor = {
+      async describe(): Promise<VendorDescription> {
+        vendorDescribeCalls++;
+        if (vendorDescribeCalls >= 2) {
+          secondSubReachedRefresh.resolve();
+        }
+        return { title: "Cloudflare", iconUrl: "https://cloudflare.example/icon.svg" };
+      },
+      async getSupportedResources(): Promise<SupportedResource[]> {
+        return GRANTABLE_RESOURCES;
+      },
+    };
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", gatingVendor as unknown as Fetcher<GatekeeperVendor>);
+      const broadGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      const narrowGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      };
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: broadGrants,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+          grantedResourceTypeIds: ["worker-observability"],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      // Delay Tab A's getResourceGrants() before it reads gatekeeper storage (simulating cross-stub RPC reordering).
+      await account.holdNextResourceGrants({ beforeRead: true });
+      const tabA = makeFakeSubscriber();
+      const leaseAPromise = user.subscribeConnectedAccounts(tabA.subscriber);
+      await account.waitNextResourceGrantsEntered();
+
+      // Tab B and ensureAccountResources() start while Tab A is delayed; serialization keeps them queued behind Tab A.
+      const tabB = makeFakeSubscriber();
+      const leaseBPromise = user.subscribeConnectedAccounts(tabB.subscriber);
+      await secondSubReachedRefresh.promise;
+      const ensurePromise = user.ensureAccountResources(1, []);
+      for (let i = 0; i < 3; i++) await account.calls();
+      expect((await account.calls()).filter((c) => c === "getResourceGrants")).toHaveLength(1);
+
+      // Provider narrows scopes before Tab A's delayed RPC reaches gatekeeper storage.
+      await account.setResourceGrants(narrowGrants);
+      await account.releaseHeldResourceGrants();
+
+      const [leaseA, leaseB, ensureResult] = await Promise.all([
+        leaseAPromise,
+        leaseBPromise,
+        ensurePromise,
+      ]);
+      expect(ensureResult).toBeNull();
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
+      expect(tabA.added.at(-1)?.description.grantedResourceTypeIds).toEqual([]);
+      expect(tabB.added.at(-1)?.description.grantedResourceTypeIds).toEqual([]);
+
+      leaseA[Symbol.dispose]();
+      leaseB[Symbol.dispose]();
+    });
+  });
+
+  it("converges all tabs to narrower grants when an earlier getResourceGrants snapshot completes before a queued refresh", async () => {
     const { id, inDo } = freshUser();
     const accountName = `${id}-out-of-order-grants`;
     await inDo(async (user) => {
@@ -1115,24 +1198,133 @@ describe("UserDurableObject resource grant sync", () => {
       const leaseBPromise = user.subscribeConnectedAccounts(tabB.subscriber);
       await account.waitNextResourceGrantsEntered();
 
-      // Provider narrows scopes; Tab A starts a later getResourceGrants() and commits narrowGrants first.
+      // Provider narrows scopes while Tab A queues its serialized refresh behind Tab B.
       await account.setResourceGrants(narrowGrants);
       const tabA = makeFakeSubscriber();
-      const leaseA = await user.subscribeConnectedAccounts(tabA.subscriber);
+      const leaseAPromise = user.subscribeConnectedAccounts(tabA.subscriber);
+
+      await account.releaseHeldResourceGrants();
+      const [leaseB, leaseA] = await Promise.all([leaseBPromise, leaseAPromise]);
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
       expect(tabA.added).toHaveLength(1);
       expect(tabA.added[0].description.grantedResourceTypeIds).toEqual([]);
-      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
-
-      // Release Tab B's older broadGrants response: it must not overwrite narrowGrants in storage or emit broadGrants.
-      await account.releaseHeldResourceGrants();
-      const leaseB = await leaseBPromise;
-      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
-      expect(tabB.added).toHaveLength(1);
-      expect(tabB.added[0].description.grantedResourceTypeIds).toEqual([]);
-      expect(tabA.added).toHaveLength(1);
+      await vi.waitFor(() => {
+        expect(tabB.added.at(-1)?.description.grantedResourceTypeIds).toEqual([]);
+      });
 
       leaseA[Symbol.dispose]();
       leaseB[Symbol.dispose]();
+    });
+  });
+
+  it("keeps the accepted narrowed grant snapshot in memory for overlapping readers when KV put throws SQLITE_FULL", async () => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-overlapping-kv-full`;
+    let vendorDescribeCalls = 0;
+    const slowEnteredVendor = Promise.withResolvers<void>();
+    const releaseSlowVendor = Promise.withResolvers<void>();
+    const gatingVendor: GatekeeperVendor = {
+      async describe(): Promise<VendorDescription> {
+        vendorDescribeCalls++;
+        if (vendorDescribeCalls === 1) {
+          slowEnteredVendor.resolve();
+          await releaseSlowVendor.promise;
+        }
+        return { title: "Cloudflare", iconUrl: "https://cloudflare.example/icon.svg" };
+      },
+      async getSupportedResources(): Promise<SupportedResource[]> {
+        return GRANTABLE_RESOURCES;
+      },
+    };
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", gatingVendor as unknown as Fetcher<GatekeeperVendor>);
+      const narrowGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      };
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          providesUi: true,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: narrowGrants,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          providesUi: { title: "Cloudflare" },
+          grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+          grantedResourceTypeIds: ["worker-observability"],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      using kvPutSpy = vi.spyOn(user.ctx.storage.kv, "put").mockImplementation(() => {
+        throw new Error("SQLITE_FULL: database or disk is full");
+      });
+
+      // Start subSlow first and pause it in vendor.describe(), then let later-started subFast finish first.
+      const subSlow = makeFakeSubscriber();
+      const leaseSlowPromise = user.subscribeConnectedAccounts(subSlow.subscriber);
+      await slowEnteredVendor.promise;
+
+      const subFast = makeFakeSubscriber();
+      const leaseFast = await user.subscribeConnectedAccounts(subFast.subscriber);
+      expect(subFast.added).toHaveLength(1);
+      expect(subFast.added[0].description.grantedResourceTypeIds).toEqual([]);
+      // Raw KV still holds stale broad grants because put() threw SQLITE_FULL.
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([
+        "worker-observability",
+      ]);
+
+      // Release subSlow: it must emit the fresh narrowed snapshot rather than reverting to stale KV grants,
+      // and cache notifications must not trigger extra getResourceGrants() re-reads.
+      releaseSlowVendor.resolve();
+      const leaseSlow = await leaseSlowPromise;
+      expect(subSlow.added).toHaveLength(1);
+      expect(subSlow.added[0].description.grantedResourceTypeIds).toEqual([]);
+      expect(subFast.added).toHaveLength(1);
+      expect((await account.calls()).filter((c) => c === "getResourceGrants")).toHaveLength(2);
+      expect(warnings.mock.calls).toHaveLength(2);
+
+      // Even if a subsequent reader's own getResourceGrants() fails while KV remains full, it still sees
+      // the accepted in-memory narrowed snapshot rather than stale KV grants.
+      await account.failNextResourceGrants();
+      const subFallback = makeFakeSubscriber();
+      const leaseFallback = await user.subscribeConnectedAccounts(subFallback.subscriber);
+      expect(subFallback.added).toHaveLength(1);
+      expect(subFallback.added[0].description.grantedResourceTypeIds).toEqual([]);
+      const provided = await user.listProvidedAccounts(false);
+      expect(provided[0]?.description.grantedResourceTypeIds).toEqual([]);
+
+      // ensureAccountResources() under SQLITE_FULL also updates the in-memory accepted snapshot and notifies
+      // open subscriptions without triggering grant re-reads.
+      const regranted: AccountResourceGrants = {
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      await account.setResourceGrants(regranted);
+      const readsBeforeEnsure = (await account.calls()).filter((c) => c === "getResourceGrants").length;
+      expect(await user.ensureAccountResources(1, [])).toBeNull();
+      await vi.waitFor(() => {
+        expect(subFast.added.at(-1)?.description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+        expect(subSlow.added.at(-1)?.description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+      });
+      expect((await account.calls()).filter((c) => c === "getResourceGrants")).toHaveLength(readsBeforeEnsure + 1);
+
+      kvPutSpy.mockRestore();
+      leaseFast[Symbol.dispose]();
+      leaseSlow[Symbol.dispose]();
+      leaseFallback[Symbol.dispose]();
     });
   });
 });

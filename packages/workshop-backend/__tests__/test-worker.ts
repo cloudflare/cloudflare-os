@@ -95,7 +95,9 @@ const accountCalls = new Map<string, string[]>();
 const pausedDescriptions = new Map<string, PromiseWithResolvers<void>>();
 const overrideResourceGrants = new Map<string, AccountResourceGrants>();
 const armedHeldGrantReads = new Set<string>();
+const armedFailGrantReadsOnce = new Set<string>();
 const heldGrantReadHandles = new Map<string, {
+  beforeRead: boolean;
   entered: PromiseWithResolvers<void>;
   release: PromiseWithResolvers<void>;
 }>();
@@ -214,9 +216,14 @@ export class FakeGatekeeperAccount extends UnupgradedFakeGatekeeperAccount {
     overrideResourceGrants.set(this.ctx.props.name, grants);
   }
 
-  async holdNextResourceGrants(): Promise<void> {
+  async failNextResourceGrants(): Promise<void> {
+    armedFailGrantReadsOnce.add(this.ctx.props.name);
+  }
+
+  async holdNextResourceGrants(options?: { beforeRead?: boolean }): Promise<void> {
     armedHeldGrantReads.add(this.ctx.props.name);
     heldGrantReadHandles.set(this.ctx.props.name, {
+      beforeRead: options?.beforeRead ?? false,
       entered: Promise.withResolvers<void>(),
       release: Promise.withResolvers<void>(),
     });
@@ -235,15 +242,27 @@ export class FakeGatekeeperAccount extends UnupgradedFakeGatekeeperAccount {
     recordAccountCall(this.ctx.props.name, "getResourceGrants");
     if (armedHeldGrantReads.delete(this.ctx.props.name)) {
       const held = heldGrantReadHandles.get(this.ctx.props.name);
+      if (held?.beforeRead) {
+        held.entered.resolve();
+        await held.release.promise;
+        if (armedFailGrantReadsOnce.delete(this.ctx.props.name) || this.ctx.props.failResourceGrants) {
+          throw new Error("getResourceGrants failed");
+        }
+        return overrideResourceGrants.get(this.ctx.props.name) ?? this.ctx.props.resourceGrants ?? {};
+      }
       const snapshot = overrideResourceGrants.get(this.ctx.props.name) ?? this.ctx.props.resourceGrants ?? {};
       held?.entered.resolve();
       await held?.release.promise;
-      if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
+      if (armedFailGrantReadsOnce.delete(this.ctx.props.name) || this.ctx.props.failResourceGrants) {
+        throw new Error("getResourceGrants failed");
+      }
       return snapshot;
     }
     const paused = pausedDescriptions.get(this.ctx.props.name);
     if (paused) await paused.promise;
-    if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
+    if (armedFailGrantReadsOnce.delete(this.ctx.props.name) || this.ctx.props.failResourceGrants) {
+      throw new Error("getResourceGrants failed");
+    }
     return overrideResourceGrants.get(this.ctx.props.name) ?? this.ctx.props.resourceGrants ?? {};
   }
 }
