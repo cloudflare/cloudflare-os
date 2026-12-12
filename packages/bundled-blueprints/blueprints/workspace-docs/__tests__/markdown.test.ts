@@ -305,6 +305,13 @@ describe("tall tables", () => {
     const html = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(100_000)}</tbody></table>`;
     expect(() => htmlToMarkdown(html, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
   });
+
+  // A nested table is folded into its outer cell, so its size must not be counted twice against maxChars.
+  it("does not double-count a nested table against maxChars", () => {
+    const html = "<table><tbody><tr><th>Outer</th></tr><tr><td><table><tbody><tr><th>In</th></tr><tr><td>1</td></tr></tbody></table></td></tr></tbody></table>";
+    const md = htmlToMarkdown(html);
+    expect(htmlToMarkdown(html, { maxChars: md.length })).toBe(md);
+  });
 });
 
 // The editor's markup for `text`, each letter formatted as `formats` says, as tags or as styles.

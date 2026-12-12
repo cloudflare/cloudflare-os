@@ -291,8 +291,9 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           }
           let rowMin = 1;
           for (const w of widths) rowMin += w + 3;
-          tableChars += (cells.length + 1) * (rowMin + 1) - 1;
-          if (tableChars > maxChars) throw new MarkdownLimitError(tableChars);
+          const minChars = (cells.length + 1) * (rowMin + 1) - 1;
+          if (tableChars + minChars > maxChars) throw new MarkdownLimitError(tableChars + minChars);
+          if (!tables.length) tableChars += minChars;
           const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";
           // Markdown aligns whole columns: a column takes an alignment its cells all share.
           const delimiter = (w: number, i: number) => {
