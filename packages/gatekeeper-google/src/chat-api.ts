@@ -1059,15 +1059,24 @@ export class ChatApi {
       }));
   }
 
-  /** Returns the text as Chat stored it, in the `formattedText` form a later read compares against. */
-  async updateMessageText(messageName: string, text: string): Promise<string> {
+  /**
+   * Returns the text as Chat stored it, in the `formattedText` form a later read compares against.
+   * `ownWrite` is false when that text came from a read that may show a later edit by someone else:
+   * one made because the update's response left it out, whose update time differs from the response's.
+   */
+  async updateMessageText(messageName: string, text: string): Promise<{ formattedText: string; ownWrite: boolean }> {
     const { spaceId, messageId } = chatMessageParts(messageName);
     const updated = await this.#request<ChatMessageRaw>(
       "messages.patch",
       `/spaces/${spaceId}/messages/${messageId}?updateMask=text`,
       { method: "PATCH", body: JSON.stringify({ text }), idempotent: true });
     // The plain `text` is no substitute: undo and queued edits compare this with `formattedText`.
-    return updated.formattedText ?? (await this.getMessage(messageName)).formattedText;
+    if (updated.formattedText !== undefined) return { formattedText: updated.formattedText, ownWrite: true };
+    const read = await this.getRawMessage(messageName);
+    return {
+      formattedText: chatMessageInfoFromRaw(read).formattedText,
+      ownWrite: updated.lastUpdateTime !== undefined && read.lastUpdateTime === updated.lastUpdateTime,
+    };
   }
 
   async deleteMessage(messageName: string): Promise<void> {

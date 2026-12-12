@@ -169,6 +169,10 @@ class TestApprovalQueue extends RpcTarget {
   #releasePausedSubmission?: () => void;
 
   #failTitle?: string;
+  /** What holdsAction() answers, or "fail" to have it throw. */
+  #holds: boolean | "fail" = false;
+  /** A pause of holdsAction(): whether it is still to be reached, its signal, and its release. */
+  #holdsPause?: { armed: boolean; reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> };
   #activeObservers = new Set<string>();
   /** How often a stub of this queue, with every copy made of it, has been let go. */
   #disposals = 0;
@@ -296,8 +300,38 @@ class TestApprovalQueue extends RpcTarget {
     return { branch: null };
   }
 
+  /** Have holdsAction() answer this from now on, or throw for "fail". */
+  answerHoldsAction(answer: boolean | "fail"): void {
+    this.#holds = answer;
+  }
+
+  /** Have the next holdsAction() wait, once it is reached, until releaseHoldsAction(). */
+  pauseHoldsAction(): void {
+    if (this.#holdsPause) throw new Error("A holdsAction() is already configured to pause.");
+    this.#holdsPause = { armed: true, reached: Promise.withResolvers(), release: Promise.withResolvers() };
+  }
+
+  /** Resolves once the paused holdsAction() is reached, whether before or after this is called. */
+  waitForPausedHoldsAction(): Promise<void> {
+    if (!this.#holdsPause) throw new Error("No holdsAction() is configured to pause.");
+    return this.#holdsPause.reached.promise;
+  }
+
+  releaseHoldsAction(): void {
+    if (!this.#holdsPause) throw new Error("No holdsAction() is configured to pause.");
+    this.#holdsPause.release.resolve();
+    this.#holdsPause = undefined;
+  }
+
   async holdsAction(): Promise<boolean> {
-    return false;
+    const pause = this.#holdsPause;
+    if (pause?.armed) {
+      pause.armed = false;
+      pause.reached.resolve();
+      await pause.release.promise;
+    }
+    if (this.#holds === "fail") throw new Error("The test queue could not answer.");
+    return this.#holds;
   }
 
   // No test here fetches through the session's caller's policy.
@@ -645,6 +679,30 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     queue.releasePausedActionSubmission();
   }
 
+  answerHoldsAction(queueId: string, answer: boolean | "fail"): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.answerHoldsAction(answer);
+  }
+
+  pauseHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.pauseHoldsAction();
+  }
+
+  waitForPausedHoldsAction(queueId: string): Promise<void> {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    return queue.waitForPausedHoldsAction();
+  }
+
+  releaseHoldsAction(queueId: string): void {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    queue.releaseHoldsAction();
+  }
+
   async applyStorage(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
       operations: StorageOperation[],
@@ -784,6 +842,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return this.#chat(facetName, id, props).revertAction(actionId);
   }
 
+  async chatMakeLegacy(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number, unconfirmed: boolean,
+  ): Promise<void> {
+    await (this.#chat(facetName, id, props) as unknown as TestChat).testMakeLegacy(actionId, unconfirmed);
+  }
+
   /** The facet's storage keys under a prefix, to see what it still holds. */
   async chatStorageKeys(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string,
@@ -792,13 +856,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * Date every attached file the facet keeps, and every send it has not seen the approval queue
-   * take, this much earlier, as if that much time had passed.
+   * Date every attached file and applied-write note the facet keeps this much earlier, as if that
+   * much time had passed.
    */
-  async chatAgeAttachments(
+  async chatAge(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
   ): Promise<void> {
-    await (this.#chat(facetName, id, props) as unknown as TestChat).testAgeAttachments(ms);
+    await (this.#chat(facetName, id, props) as unknown as TestChat).testAge(ms);
   }
 
   failNextObservation(queueId: string, title: string): void {
@@ -1870,7 +1934,8 @@ type TestChat = GoogleChatGatekeeperImpl & {
   testDeliver(params: ChatHookParams, callback: unknown, queue: unknown, message: ChatMessageRaw): Promise<void>;
   testRestoreThrough(hooks: string, facet: ChatFacet): void;
   testStorageKeys(prefix: string): string[];
-  testAgeAttachments(ms: number): void;
+  testAge(ms: number): void;
+  testMakeLegacy(actionId: number, unconfirmed: boolean): void;
 };
 
 const testChatPrototype = GoogleChatGatekeeperImpl.prototype as TestChat;
@@ -1896,12 +1961,28 @@ testChatPrototype.testStorageKeys = function(prefix) {
   return [...ctx.storage.kv.list({ prefix })].map(([key]) => key);
 };
 
-testChatPrototype.testAgeAttachments = function(ms) {
+testChatPrototype.testAge = function(ms) {
   const { ctx } = this as unknown as { ctx: DurableObjectState };
   for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
     if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
   }
-  for (const [key, at] of ctx.storage.kv.list<number>({ prefix: "chat:unsubmitted:" })) ctx.storage.kv.put(key, at - ms);
+  for (const [key, note] of ctx.storage.kv.list<{ at: number }>({ prefix: "chat:appliedWrite:" })) {
+    ctx.storage.kv.put(key, { ...note, at: note.at - ms });
+  }
+};
+
+/**
+ * Rewrite a queued action as the store before the journal kept it, with nothing that store did not
+ * write, and if `unconfirmed`, marked as not yet taken by the approval queue, as that store left a
+ * submission a restart cut off.
+ */
+testChatPrototype.testMakeLegacy = function(actionId, unconfirmed) {
+  const { ctx } = this as unknown as { ctx: DurableObjectState };
+  const record = ctx.storage.kv.get<{ action: { payload: Record<string, unknown> } }>(`chat:action:${actionId}`);
+  if (!record) throw new Error(`No queued Chat action ${actionId}.`);
+  const { approval: _approval, readFrom: _readFrom, ...legacy } = record.action.payload;
+  ctx.storage.kv.put(`chat:action:${actionId}`, legacy);
+  if (unconfirmed) ctx.storage.kv.put(`chat:unsubmitted:${actionId}`, Date.now());
 };
 
 testChatPrototype.runChatTestOperation = async function(

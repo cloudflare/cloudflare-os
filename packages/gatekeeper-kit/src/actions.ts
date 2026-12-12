@@ -221,6 +221,12 @@ export type ActionContext = {
    * which also catches a reconnect landing after that entry check.
    */
   readonly fence?: ActionFence;
+  /**
+   * Set for a `reject` hook whose record was still waiting for its `submitAction()` reply when it
+   * was withdrawn, so that no session was shown it. A rejection confirms the record before it runs
+   * the hook; this is the state it had before.
+   */
+  readonly unconfirmed?: true;
 };
 
 /** How one kind of action is described to the approver and carried out once approved. */
@@ -932,6 +938,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             await definitionFor(action)?.reject?.(action.payload, host, {
               id,
               ...(record.fence ? { fence: record.fence } : {}),
+              ...(record.state === "staged" ? { unconfirmed: true } : {}),
             });
           }
         } catch (error) {
