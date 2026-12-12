@@ -213,18 +213,18 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** Every user matching `query` as searchUsers() matches (blank matches all), with their clamped
-   * name and last session, in no order: the people UsageDurableObject lists usage for. Rejects a
-   * `query` as searchUsers() does. */
+   * name and when their account was created, in no order: the people UsageDurableObject lists
+   * usage for. Rejects a `query` as searchUsers() does. */
   usagePeople(query: string): DirectoryPerson[] {
     validateQuery(query);
     const needle = query.trim().toLowerCase();
-    return this.ctx.storage.sql.exec<{ id: string; name: string; last_login: number | null }>(
-      `SELECT users.id AS id, users.name AS name, user_activity.last_login AS last_login
+    return this.ctx.storage.sql.exec<{ id: string; name: string; created: number | null }>(
+      `SELECT users.id AS id, users.name AS name, user_activity.created AS created
        FROM users LEFT JOIN user_activity ON user_activity.id = users.id
        ${needle === "" ? "" : "WHERE instr(users.search_text, ?) > 0"}`,
       ...needle === "" ? [] : [needle],
     ).toArray().map(row => ({
-      id: row.id, name: clamp(row.name), ...row.last_login !== null && { lastLogin: row.last_login },
+      id: row.id, name: clamp(row.name), ...row.created !== null && { created: row.created },
     }));
   }
 

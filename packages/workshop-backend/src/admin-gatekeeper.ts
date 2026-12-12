@@ -27,7 +27,7 @@ import {
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
   type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageGadgetPage,
-  type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage,
+  type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePersonDetail,
   type AdminUsagePeopleQuery, type AdminUsageQuery,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
@@ -511,6 +511,12 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read gadget usage",
         intro: "Read a page of this deployment's gadgets, with their titles, owners and use.",
         args: {Options: options}}, () => this.#api.getUsageGadgets(options));
+  }
+
+  getUsagePerson(id: string, options?: AdminUsageQuery): Promise<AdminUsagePersonDetail> {
+    return this.#reads.read({title: "Read one person's usage",
+        intro: "Read one person's usage: their activity, spend, connections and workspaces.",
+        args: {Person: id, Options: options}}, () => this.#api.getUsagePerson(id, options));
   }
 
   listContentAccessRequests(query?: AdminContentRequestQuery): Promise<AdminContentRequest[]> {

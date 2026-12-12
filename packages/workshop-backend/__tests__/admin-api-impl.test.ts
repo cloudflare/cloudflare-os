@@ -698,8 +698,12 @@ describe("AdminApiImpl audit log", () => {
       async () => {
     const { mint, callsTo } = deployment({ handlers: { usage: {
       overview: () => ({ days: 30 }), people: () => ({ people: [], total: 0 }),
-      blueprints: () => [], gadgets: () => ({ gadgets: [], total: 0 }),
+      blueprints: () => [],
+      gadgets: () => ({ gadgets: [{ ref: 1, services: [{ vendorId: "nobody-binds-this" }] }],
+        total: 1 }),
       connections: () => [{ vendorId: "nobody-binds-this" }],
+      person: () => ({ person: { id: "ada" }, connections: [{ vendorId: "nobody-binds-this",
+        reads: 1, actions: 0 }] }),
     } } });
     const api = mint();
     await api.getUsageOverview();
@@ -723,13 +727,18 @@ describe("AdminApiImpl audit log", () => {
       { days: 30, sort: "name", direction: "asc", query: "", offset: 0, limit: 50 },
       { days: 30, sort: "name", direction: "desc", query: "", offset: 0, limit: 50 },
     ]);
-    await api.getUsageGadgets();
+    expect(await api.getUsageGadgets()).toStrictEqual(
+        { gadgets: [{ ref: 1, services: [{ vendorId: "nobody-binds-this" }] }], total: 1 });
     await api.getUsageGadgets({ days: 7, sort: "opens", direction: "asc", query: "x", offset: 5,
-      limit: 5 });
+      limit: 5, filter: "unused" });
     expect(callsTo("usage", "gadgets").map(call => call.args[0])).toStrictEqual([
       { days: 30, sort: "usersBesidesOwner", direction: "desc", query: "", offset: 0, limit: 50 },
-      { days: 7, sort: "opens", direction: "asc", query: "x", offset: 5, limit: 5 },
+      { days: 7, sort: "opens", direction: "asc", query: "x", offset: 5, limit: 5,
+        filter: "unused" },
     ]);
+    expect(await api.getUsagePerson("ada", { days: 7 })).toStrictEqual({ person: { id: "ada" },
+      connections: [{ vendorId: "nobody-binds-this", reads: 1, actions: 0 }] });
+    expect(callsTo("usage", "person")[0]!.args).toStrictEqual(["ada", 7]);
 
     for (let days of [0, 366, 2.5]) {
       expect(await rejection(api.getUsageOverview({ days }))).toBeInstanceOf(TypeError);
@@ -737,6 +746,7 @@ describe("AdminApiImpl audit log", () => {
       expect(await rejection(api.getUsageConnections({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsagePeople({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageGadgets({ days }))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsagePerson("ada", { days }))).toBeInstanceOf(TypeError);
     }
     for (let offset of [-1, 1.5]) {
       expect(await rejection(api.getUsagePeople({ offset }))).toBeInstanceOf(TypeError);

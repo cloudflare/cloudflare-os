@@ -1,9 +1,11 @@
 import type {
-  AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetPage, AdminUsageGadgetSort,
+  AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetFilter, AdminUsageGadgetPage,
+  AdminUsageGadgetSort, AdminUsagePersonDetail,
   AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort, AdminUsageSortDirection,
 } from "@gadgets/workshop-shared/api";
 import { recordUsage } from "@gadgets/observability/metrics";
 import { DurableObject } from "cloudflare:workers";
+import { isDeploymentAdmin } from "./auth/config.js";
 import { isBundledBlueprint } from "./bundled-blueprints.js";
 import { createWorkshopLogger } from "./observability.js";
 import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
@@ -118,9 +120,10 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     return await this.#answer(["overview", days], async now => {
       let { fromMs, endMs, previousFromMs } = usageWindow(days, now);
-      let [counts, names] = await Promise.all([
-        this.#directory.usageCounts({ fromMs, endMs, previousFromMs }), this.#names()]);
-      return this.#store.overview(days, now, counts, names);
+      let [counts, people] = await Promise.all([
+        this.#directory.usageCounts({ fromMs, endMs, previousFromMs }),
+        this.#directory.usagePeople("")]);
+      return this.#store.overview(days, now, counts, people);
     });
   }
 
@@ -136,21 +139,36 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     return await this.#answer(["people", days, sort, direction, query, offset, limit],
         async now => {
           let people = await this.#directory.usagePeople(query);
-          return this.#store.people({ days, sort, direction, offset, limit }, now, people);
+          return this.#store.people({ days, sort, direction, offset, limit }, now, people,
+              id => isDeploymentAdmin(this.env, id));
         });
+  }
+
+  /** AdminApi.getUsagePerson() for a validated `days`, less vendors' names. Rejects an `id` no
+   * account has. */
+  async person(id: string, days: number): Promise<AdminUsagePersonDetail> {
+    validateQuery(id);
+    await this.#seedDemoOnce();
+    return await this.#answer(["person", id, days], async now => {
+      let people = await this.#directory.usagePeople("");
+      let person = people.find(candidate => candidate.id === id);
+      if (!person) throw new Error("No account has that id.");
+      return this.#store.person(person, days, now, isDeploymentAdmin(this.env, id),
+          new Map(people.map(each => [each.id, each.name])));
+    });
   }
 
   /** AdminApi.getUsageGadgets() for validated options. Rejects a `query` as people() does. */
   async gadgets(options: {
     days: number; sort: AdminUsageGadgetSort; direction: AdminUsageSortDirection; query: string;
-    offset: number; limit: number;
+    offset: number; limit: number; filter?: AdminUsageGadgetFilter;
   }): Promise<AdminUsageGadgetPage> {
     validateQuery(options.query);
     await this.#seedDemoOnce();
-    let { days, sort, direction, query, offset, limit } = options;
-    return await this.#answer(["gadgets", days, sort, direction, query, offset, limit],
+    let { days, sort, direction, query, offset, limit, filter } = options;
+    return await this.#answer(["gadgets", days, sort, direction, query, offset, limit, filter],
         async now => this.#store.gadgets(
-            { days, sort, direction, query, offset, limit }, now, await this.#names()));
+            { days, sort, direction, query, offset, limit, filter }, now, await this.#names()));
   }
 
   // Every account's display name, by canonical id, for owners the store knows by id alone.

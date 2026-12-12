@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetPage, AdminUsageGadgetQuery, AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleQuery, AdminUsageQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetPage, AdminUsageGadgetQuery, AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleQuery, AdminUsagePersonDetail, AdminUsageQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -2010,11 +2010,23 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   async getUsageGadgets(options: AdminUsageGadgetQuery = {}): Promise<AdminUsageGadgetPage> {
     // Built field by field, as getUsagePeople()'s are.
-    return await this.#usage.gadgets({
+    let page = await this.#usage.gadgets({
       days: adminUsageDays(options.days), sort: options.sort ?? "usersBesidesOwner",
       direction: options.direction ?? "desc", query: options.query ?? "",
       offset: adminListOffset(options.offset), limit: adminListLimit(options.limit),
+      ...options.filter !== undefined && { filter: options.filter },
     });
+    let names = await this.#vendorNames(page.gadgets.flatMap(gadget => gadget.services));
+    return {
+      ...page,
+      gadgets: page.gadgets.map(gadget => ({ ...gadget, services: names(gadget.services) })),
+    };
+  }
+
+  async getUsagePerson(id: string, options: AdminUsageQuery = {}): Promise<AdminUsagePersonDetail> {
+    let detail = await this.#usage.person(id, adminUsageDays(options.days));
+    let names = await this.#vendorNames(detail.connections);
+    return { ...detail, connections: names(detail.connections) };
   }
 
   async getUsageBlueprints(options: AdminUsageQuery = {}): Promise<AdminUsageBlueprint[]> {
@@ -2023,9 +2035,16 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   async getUsageConnections(options: AdminUsageQuery = {}): Promise<AdminUsageConnection[]> {
     let connections = await this.#usage.connections(adminUsageDays(options.days));
-    // Named by what each vendor's gatekeeper says it is, where one is bound and answers.
+    return (await this.#vendorNames(connections))(connections);
+  }
+
+  // A function that names each of `rows`' vendors by what its gatekeeper says it is (its
+  // VendorDescription.displayName), where one is bound and answers, so that one vendor is never
+  // named two ways.
+  async #vendorNames(rows: readonly { vendorId: string }[])
+      : Promise<<T extends { vendorId: string }>(rows: readonly T[]) => (T & { name?: string })[]> {
     let vendors = buildGatekeeperVendorMap(this.env);
-    let names = new Map(await Promise.all([...new Set(connections.map(row => row.vendorId))]
+    let names = new Map(await Promise.all([...new Set(rows.map(row => row.vendorId))]
         .map(async (id): Promise<[string, string | undefined]> => {
           try {
             return [id, (await vendors.get(id)?.describe())?.displayName];
@@ -2033,7 +2052,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
             return [id, undefined];
           }
         })));
-    return connections.map(row => {
+    return rows => rows.map(row => {
       let name = names.get(row.vendorId);
       return name === undefined ? row : { ...row, name };
     });

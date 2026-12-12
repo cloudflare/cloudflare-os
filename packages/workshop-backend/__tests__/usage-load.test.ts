@@ -111,7 +111,7 @@ function synthesize(sql: SqlStorage): void {
     WHERE builds AND r % 5 < 2`);
   bitmaps(sql, "user_workspace_days", ["user", "ws"],
       "SELECT u AS user, ws, d FROM load_act WHERE builds ORDER BY u, ws");
-  for (let [kind, where] of [["active", "1"], ["chats", "builds"],
+  for (let [kind, where] of [["active", "1"], ["sessions", "1"], ["chats", "builds"],
       ["builds", "builds AND r % 3 = 0"], ["gadgets", "r % 10 < 6"]]) {
     bitmaps(sql, "person_days", ["user", "kind"],
         `SELECT u AS user, '${kind}' AS kind, d FROM load_act WHERE ${where} ORDER BY u`);
@@ -231,7 +231,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
 
     // The directory's people, as UsageDurableObject is given them.
     let people: DirectoryPerson[] = Array.from({ length: USERS }, (_, i) => ({
-      id: `person-${i + 1}@example.com`, name: `Person ${i + 1}`, lastLogin: NOW - i * 60_000,
+      id: `person-${i + 1}@example.com`, name: `Person ${i + 1}`, created: NOW - (i % 400) * 86_400_000,
     }));
     let counts: DirectoryCounts = {
       users: USERS, usersCreated: { value: 0, previous: 0 }, workspaces: 3 * USERS,
@@ -250,7 +250,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
     let latency: Record<string, Record<number, number>> = {};
     for (let days of [7, 30, 90, 365]) {
       let reads: Record<string, (store: UsageStore) => unknown> = {
-        overview: store => store.overview(days, NOW, counts),
+        overview: store => store.overview(days, NOW, counts, people),
         peopleBySpend: store => store.people(
             { days, sort: "spend", direction: "desc", offset: 0, limit: 50 }, NOW, people),
         peopleByGadgetsUsed: store => store.people(
