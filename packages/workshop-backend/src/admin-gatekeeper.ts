@@ -26,6 +26,8 @@ import {
   createFeedbackReportError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
+  type AdminUsageBlueprint, type AdminUsageOverview, type AdminUsagePeoplePage,
+  type AdminUsagePeopleQuery, type AdminUsageQuery,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
   type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
@@ -478,6 +480,24 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read admin audit statistics",
         intro: "Count recent entries of this deployment's admin audit log.",
         args: {Options: options}}, () => this.#api.getAdminAuditStats(options));
+  }
+
+  getUsageOverview(options?: AdminUsageQuery): Promise<AdminUsageOverview> {
+    return this.#reads.read({title: "Read usage",
+        intro: "Read this deployment's usage: people, workspaces, gadgets, spend and blueprints.",
+        args: {Options: options}}, () => this.#api.getUsageOverview(options));
+  }
+
+  getUsagePeople(options?: AdminUsagePeopleQuery): Promise<AdminUsagePeoplePage> {
+    return this.#reads.read({title: "Read people's usage",
+        intro: "Read a page of this deployment's people with their usage.",
+        args: {Options: options}}, () => this.#api.getUsagePeople(options));
+  }
+
+  getUsageBlueprints(options?: AdminUsageQuery): Promise<AdminUsageBlueprint[]> {
+    return this.#reads.read({title: "Read blueprint usage",
+        intro: "Read which blueprints this deployment's gadgets were made from.",
+        args: {Options: options}}, () => this.#api.getUsageBlueprints(options));
   }
 
   listContentAccessRequests(query?: AdminContentRequestQuery): Promise<AdminContentRequest[]> {

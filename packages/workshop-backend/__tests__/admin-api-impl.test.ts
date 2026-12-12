@@ -692,6 +692,39 @@ describe("AdminApiImpl audit log", () => {
       expect(await rejection(api.getAdminAuditStats({ days }))).toBeInstanceOf(TypeError);
     }
   });
+
+  it("forwards a usage window, 30 days by default, and people's options field by field",
+      async () => {
+    const { mint, callsTo } = deployment({ handlers: { directory: {
+      usageOverview: () => ({ days: 30 }), usagePeople: () => ({ people: [], total: 0 }),
+      usageBlueprints: () => [],
+    } } });
+    const api = mint();
+    await api.getUsageOverview();
+    await api.getUsageOverview({ days: 365 });
+    await api.getUsageBlueprints({ days: 7 });
+    expect(callsTo("directory", "usageOverview").map(call => call.args)).toStrictEqual(
+        [[30], [365]]);
+    expect(callsTo("directory", "usageBlueprints")[0]!.args).toStrictEqual([7]);
+
+    await api.getUsagePeople();
+    await api.getUsagePeople({ days: 7, sort: "name", query: "ada", offset: 50, limit: 10,
+      extra: true } as Parameters<AdminApiImpl["getUsagePeople"]>[0]);
+    expect(callsTo("directory", "usagePeople").map(call => call.args[0])).toStrictEqual([
+      { days: 30, sort: "spend", query: "", offset: 0, limit: 50 },
+      { days: 7, sort: "name", query: "ada", offset: 50, limit: 10 },
+    ]);
+
+    for (let days of [0, 366, 2.5]) {
+      expect(await rejection(api.getUsageOverview({ days }))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsageBlueprints({ days }))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsagePeople({ days }))).toBeInstanceOf(TypeError);
+    }
+    for (let offset of [-1, 1.5]) {
+      expect(await rejection(api.getUsagePeople({ offset }))).toBeInstanceOf(TypeError);
+    }
+    expect(await rejection(api.getUsagePeople({ limit: 201 }))).toBeInstanceOf(TypeError);
+  });
 });
 
 describe("AdminApiImpl.writeWorkspace", () => {

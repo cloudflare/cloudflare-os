@@ -2470,7 +2470,8 @@ export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
  * requestContentAccess(), approveContentAccess(), denyContentAccess() and endWorkspaceGrant() as
  * AdminGrantRecords. The rest change no setting and are not recorded: the reads (getSettings,
  * isBlueprintFeatured, getUpdateStatus, listUsers, listWorkspaces, listAdminAudit,
- * getAdminAuditStats, listContentAccessRequests, getContentAccessRequest, whoami), the gateway
+ * getAdminAuditStats, getUsageOverview, getUsagePeople, getUsageBlueprints,
+ * listContentAccessRequests, getContentAccessRequest, whoami), the gateway
  * tests, checkForUpdates, and the feedback report methods (listFeedbackReports, getFeedbackReport,
  * addFeedbackReportEntry, setFeedbackReportStatus, claimFeedbackReport, releaseFeedbackReport,
  * setFeedbackReportLinks, setFeedbackReportPriority, readFeedbackReportImage): a report is
@@ -2779,7 +2780,8 @@ export type AdminUsageQuery = {
  *   - "chat":         an agent's turn in a chat a person started;
  *   - "automation":   an agent's turn no one started by hand (a hook, a schedule, a spawned agent);
  *   - "gadget":       a gadget's own calls to a model through its model binding;
- *   - "housekeeping": the Workshop's own calls (chat and gadget titles, keeping a chat's cache warm).
+ *   - "housekeeping": the Workshop's own calls (chat and gadget titles, naming a binding, keeping a
+ *                     chat's cache warm).
  */
 export const ADMIN_USAGE_PURPOSES = ["chat", "automation", "gadget", "housekeeping"] as const;
 
@@ -2824,8 +2826,9 @@ export type AdminUsageModelSpend = {
  * The deployment's usage over a window, from AdminApi.getUsageOverview(). Counts come from what
  * the deployment recorded since it began recording usage (`trackingSince`): days before that
  * count nothing. Spend is the model spend the Workshop accounted, each call priced by AI Gateway
- * where it said, else estimated from the model's list price; traffic on a person's own key or own
- * account is left out. Counts and costs only: nothing a person wrote or made.
+ * where it said, else estimated from the model's list price; a turn billed to its owner's own
+ * Cloudflare account is left out, while a model a person added with their own key is counted at
+ * its estimate. Counts and costs only: nothing a person wrote or made.
  */
 export type AdminUsageOverview = {
   /** The window's length in UTC days, today included. */
@@ -2867,7 +2870,8 @@ export type AdminUsageOverview = {
     /** The calendar month (UTC) today is in: its spend so far, and that spend carried on at the
      * month's daily rate so far to the month's end. */
     month: { month: string; toDate: number; projected: number };
-    /** By model, most spent first, at most 8; the rest summed as model "other". */
+    /** By model, most spent first, at most 8 entries: past that, the last sums the rest as model
+     * "other". */
     byModel: AdminUsageModelSpend[];
     /** By purpose, every purpose listed, in ADMIN_USAGE_PURPOSES order. */
     byPurpose: { purpose: AdminUsagePurpose; cost: number }[];
@@ -2913,7 +2917,8 @@ export type AdminUsagePerson = {
   workspaces: number;
   /** Agent turns they started. */
   turns: number;
-  /** Model spend on turns they started, in US dollars. */
+  /** Model spend charged to them, in US dollars: on turns they started, and on automations,
+   * gadgets' calls and housekeeping run for them. */
   spend: number;
   /** The model most of that went on. */
   topModel?: string;
@@ -4246,7 +4251,8 @@ export interface AdminApi {
  */
 export interface AdminBinding extends Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
-    "listAdminAudit" | "getAdminAuditStats" | "listContentAccessRequests" |
+    "listAdminAudit" | "getAdminAuditStats" | "getUsageOverview" | "getUsagePeople" |
+    "getUsageBlueprints" | "listContentAccessRequests" |
     "getContentAccessRequest" | "whoami" | "listFeedbackReports" | "getFeedbackReport" |
     "readFeedbackReportImage"> {
   /**

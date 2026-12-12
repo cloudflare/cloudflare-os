@@ -17,7 +17,7 @@ import {
   ADMIN_WORKSPACE_ACCESS_LEVELS, DEFAULT_ADMIN_AUDIT_RETENTION_DAYS, DEFAULT_ADMIN_COMMIT_LOG_DEPTH,
   DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS,
   MAX_ADMIN_ACCESS_REASON_LENGTH, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS,
-  MAX_ADMIN_AUDIT_STATS_DAYS, MAX_ADMIN_AUDIT_VALUE_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
+  MAX_ADMIN_AUDIT_STATS_DAYS, MAX_ADMIN_USAGE_DAYS, MAX_ADMIN_AUDIT_VALUE_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
   MAX_ADMIN_VIEW_LIFETIME_SECONDS, MAX_FEEDBACK_REPORT_RETENTION_DAYS, createAdminAccessError,
   isAdminWorkspaceAccess,
   type ActionLogEntry, type AdminAccessRecord, type AdminAgentOrigin, type AdminChatState,
@@ -291,6 +291,26 @@ export function adminAuditStatsDays(days: number | undefined): number {
             `${MAX_ADMIN_AUDIT_STATS_DAYS}.`);
   }
   return days;
+}
+
+/** The window `days` asks a usage method for; throws unless absent (30) or a whole number from 1
+ * to MAX_ADMIN_USAGE_DAYS. */
+export function adminUsageDays(days: number | undefined): number {
+  if (days === undefined) return 30;
+  if (!isWholeNumberIn(days, 1, MAX_ADMIN_USAGE_DAYS)) {
+    throw new TypeError(
+        `The usage window must be a whole number of days from 1 to ${MAX_ADMIN_USAGE_DAYS}.`);
+  }
+  return days;
+}
+
+/** Where `offset` asks a page to start; throws unless absent (0) or a whole number. */
+export function adminListOffset(offset: number | undefined): number {
+  if (offset === undefined) return 0;
+  if (!isWholeNumberIn(offset, 0, Number.MAX_SAFE_INTEGER)) {
+    throw new TypeError("The offset must be a whole number of at least 0.");
+  }
+  return offset;
 }
 
 // --- View calls ---
