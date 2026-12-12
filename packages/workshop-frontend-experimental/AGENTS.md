@@ -1388,19 +1388,28 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 
 - Insights, first (`admin-insights`, named apart from the personal Usage & billing): how the
   deployment is used over the last 7, 30 or 90 days, which every view follows
-  (`AdminUsageSettings`). Overview: people, spend and gadgets, each against the window before
-  only where that was recorded all through (`comparesWithBefore`), activity and spend by day
-  (`components/DailyChart`, SVG from Kumo's tokens, the days before recording shaded, today drawn
-  as so far), and spend by model and by purpose. People: ordered, searched and paged by the server,
-  which lists the active first; the columns are chosen in `components/ColumnPicker` and kept on
-  this device (`prefs/insightsColumns.ts`, as choices, so a new column shows by default). Connections:
-  calls to each service by source (`components/SegmentBar`, one colour per source throughout),
-  with the services' names, logos and resource types from `listGatekeeperVendors`. Blueprints:
-  what they saved (an estimate, said so), then each, most made first, their copies by day as tiny
-  bars on one scale (`components/MiniBars`). The view and window are in the address beside the
-  part (`?section=admin-insights&view=people&days=7`, read by `usageShownOf`, plain and tested),
-  replaced as the audit log's filters are. The overview is read whichever view shows, as it says
-  when the figures were read and whether anything is recorded yet. The old UI has no such tab.
+  (`AdminUsageSettings`, whose tabs, window and Refresh stay up while it loads, held frames
+  standing in, and keep what was shown over a refresh that fails; errors are said plainly, never
+  the server's message). Overview: people, spend and reach, each against the window before only
+  where that was recorded all through (`comparesWithBefore`; a base under 10 shows as "4 → 7"),
+  adoption (a funnel from active to building what others use, and how often people came), activity
+  and spend by source by day (`components/DailyChart`, SVG from Kumo's tokens, stacked where it
+  has several bar series, the days before recording shaded, today drawn as so far), and spend by
+  model, by source and by workspace (spend is known by workspace, never by gadget). People and
+  Gadgets: ordered both ways from a heading, searched and paged by the server (`usage/UsageList`);
+  the columns are chosen in `components/ColumnPicker` and kept on this device
+  (`prefs/insightsColumns.ts`, as choices, so a new column shows by default); a person opens a
+  panel built from the lists (`UsagePerson`), as there is no read of one person. Connections:
+  calls and actions to each service by source (`components/SegmentBar`), with the services' names,
+  logos and resource types from `listGatekeeperVendors`. Blueprints: what they saved (an estimate,
+  said so, counting only copies of blueprints with a build cost), then each, most made first,
+  their copies by day as tiny bars on one scale (`components/MiniBars`). One colour means one
+  thing throughout (`usage/usagePalette.ts` over `components/chartTones.ts`): a source, money or
+  people; money follows one rule (`formatMoney`). The view and window are in the address beside
+  the part (`?section=admin-insights&view=people&days=7`, read by `usageShownOf`, plain and
+  tested), replaced as the audit log's filters are. The overview is read whichever view shows, as
+  it says when the figures were read, how far the data reaches and whether anything is recorded
+  yet. The old UI has no such tab.
 - General: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`, ported and
   tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has its own
   theme), the banner and its colour, the top-bar notice, agent instructions, and what an agent may

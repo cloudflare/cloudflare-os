@@ -83,7 +83,7 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
   }
 
   // Every view waits on the overview, as each says what it compares with from it.
-  const panel = (each: (overview: AdminUsageOverview) => ReactNode) =>
+  const panel = (each: (read: AdminUsageOverview) => ReactNode) =>
     overview !== undefined ? each(overview) : failed !== undefined ? <ReadFailed what="insights" onRetry={reload} /> : <Loading />
 
   return (
@@ -114,38 +114,38 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
         {overview && <Note overview={overview} now={now} failed={failed !== undefined} />}
       </div>
       <Tabs.Panel value="overview" className="flex flex-col gap-12">
-        {panel((overview) => (
+        {panel((read) => (
           <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
-            <UsageOverview overview={overview} />
+            <UsageOverview overview={read} />
           </div>
         ))}
       </Tabs.Panel>
       <Tabs.Panel value="people" className="flex flex-col gap-12">
-        {panel((overview) => <UsagePeople days={days} reloads={reloads} active={overview.people.active.value} />)}
+        {panel((read) => <UsagePeople days={days} reloads={reloads} active={read.people.active.value} />)}
       </Tabs.Panel>
       <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
-        {panel((overview) => <UsageGadgets days={days} reloads={reloads} totals={overview.gadgets} />)}
+        {panel((read) => <UsageGadgets days={days} reloads={reloads} totals={read.gadgets} />)}
       </Tabs.Panel>
       <Tabs.Panel value="connections" className="flex flex-col gap-12">
-        {panel((overview) => (
+        {panel((read) => (
           <UsageConnections
-            days={overview.days}
+            days={read.days}
             reloads={reloads}
-            byDay={overview.byDay}
-            actionsTaken={overview.connections.actionsTaken}
-            firstKnown={firstRecordedDay(overview.byDay.map(({ day }) => day), overview.trackingSince)}
-            compare={comparesWithBefore(overview.from, overview.days, overview.trackingSince)}
+            byDay={read.byDay}
+            actionsTaken={read.connections.actionsTaken}
+            firstKnown={firstRecordedDay(read.byDay.map(({ day }) => day), read.trackingSince)}
+            compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
           />
         ))}
       </Tabs.Panel>
       <Tabs.Panel value="blueprints" className="flex flex-col gap-12">
-        {panel((overview) => (
+        {panel((read) => (
           <UsageBlueprints
-            days={overview.days}
+            days={read.days}
             reloads={reloads}
-            from={overview.from}
-            compare={comparesWithBefore(overview.from, overview.days, overview.trackingSince)}
-            totals={overview.blueprints}
+            from={read.from}
+            compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
+            totals={read.blueprints}
           />
         ))}
       </Tabs.Panel>

@@ -126,7 +126,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
           <Tile title="People" value={formatCount(people.active.value)} unit="active" change={against(people.active)} days={days}>
             <Line label={<UsageHint hint="Active on 2 days a week or more">Engaged</UsageHint>} change={against(people.engaged)} days={days}>{formatCount(people.engaged.value)}</Line>
             <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days}>{formatCount(people.droppedOff)}</Line>
-            <Line label="New accounts" change={against(people.created)} days={days} after={`of ${formatCount(people.total)}`}>{formatCount(people.created.value)}</Line>
+            <Line label="New accounts" change={against(people.created)} days={days} after={`of ${formatCount(people.total)} in all`}>{formatCount(people.created.value)}</Line>
           </Tile>
           <Tile title="Spend" value={formatMoney(spend.total.value)} change={against(spend.total)} days={days}>
             <Line label="Per active person" days={days}>{formatMoney(spend.perActivePerson)}</Line>
@@ -153,7 +153,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
             note={`Made by ${formatCount(people.reachBuilders.value)} ${people.reachBuilders.value === 1 ? 'person' : 'people'}`}
             days={days}
           >
-            <Line label={<UsageHint hint="Different gadgets anyone opened in this time">Opened</UsageHint>} change={against(gadgets.used)} days={days} after={`of ${formatCount(gadgets.total)}`}>
+            <Line label={<UsageHint hint="Different gadgets anyone opened in this time">Opened</UsageHint>} change={against(gadgets.used)} days={days} after={`of ${formatCount(gadgets.total)} in all`}>
               {formatCount(gadgets.used.value)}
             </Line>
             <Line label="Built" change={against(gadgets.created)} days={days}>{formatCount(gadgets.created.value)}</Line>

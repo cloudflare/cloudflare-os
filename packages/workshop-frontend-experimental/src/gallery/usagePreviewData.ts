@@ -216,12 +216,12 @@ const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
   })
 }
 
+const date = (day?: string) => (day ? Date.parse(day) : 0)
 const direct = (desc: number, direction: 'asc' | 'desc' | undefined) => (direction === 'asc' ? -desc : desc)
 
 /** A page of the fake deployment's gadgets, ordered, searched and paged as the server does. */
 export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesidesOwner', direction = 'desc', query, offset = 0, limit = 50 }: AdminUsageGadgetQuery = {}): AdminUsageGadgetPage => {
   const needle = query?.toLowerCase()
-  const date = (day?: string) => (day ? Date.parse(day) : 0)
   const matching = gadgetsFor(fake, days)
     .filter(({ title, workspaceTitle, owner }) => !needle || [title, workspaceTitle, owner?.name, owner?.id].some((text) => text?.toLowerCase().includes(needle)))
     .toSorted((a, b) => direct(
@@ -234,11 +234,12 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
   return { gadgets: matching.slice(offset, offset + limit), total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
 }
 
+const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
+
 /** A page of the fake deployment's people, ordered, searched and paged as the server does: the active first. */
 export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
   const needle = query?.toLowerCase()
   const way = direction ?? (sort === 'name' ? 'asc' : 'desc')
-  const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
   const matching = peopleFor(fake, days)
     .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
     .toSorted((a, b) => Number(idle(a)) - Number(idle(b)) || direct(

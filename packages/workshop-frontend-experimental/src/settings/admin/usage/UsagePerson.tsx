@@ -57,9 +57,9 @@ const PersonDetail = ({ person, days }: { person: AdminUsagePerson; days: number
           </div>
         ))}
       </dl>
-      <section aria-label="Their gadgets" className="flex flex-col gap-2">
+      <section aria-label="Gadgets they own" className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-3">
-          <ListTitle>Their gadgets</ListTitle>
+          <ListTitle>Gadgets they own</ListTitle>
           {called.length > 0 && <ServiceStack label="Called" services={called.map(serviceOf)} />}
         </div>
         {gadgetsFailed !== undefined

@@ -222,10 +222,11 @@ describe('formatLastDay', () => {
   })
 })
 
+const recent = () => '3h ago'
+
 describe('formatLastActive', () => {
   it('says a while ago within a day and a half, and the day after that', () => {
     const now = new Date(2026, 11, 12, 12)
-    const recent = () => '3h ago'
     expect(formatLastActive(now.getTime() - 3 * 3_600_000, now, recent)).toBe('3h ago')
     expect(formatLastActive(new Date(2026, 11, 8, 9).getTime(), now, recent)).toBe('Dec 8')
     expect(formatLastActive(new Date(2025, 10, 30, 9).getTime(), now, recent)).toBe('Nov 30, 2025')
