@@ -7,8 +7,6 @@ import {
   type AdminUsageGadgetPage, type AdminUsageGadgetSort, type AdminUsageGadgetFilter,
   type AdminUsagePersonDetail, type AdminUsageSharing, type AdminUsageTier, ADMIN_USAGE_TIER_DAYS, ADMIN_USAGE_TIERS,
 } from "@gadgets/workshop-shared/api";
-import type { UsageMetricInput } from "@gadgets/observability/metrics";
-import type { ConnectionCalls } from "./usage-analytics.js";
 
 // The deployment's usage, as UsageDurableObject keeps it: compact rollups written on arrival,
 // never raw, each answering one view:
@@ -38,11 +36,6 @@ import type { ConnectionCalls } from "./usage-analytics.js";
 // the same shape (see fold()), so that the store grows by months, not days. A window that reaches past the daily rows counts each folded month whose 15th
 // it covers, whole; every window up to 90 days, and the one before it, is exact. Measured at
 // 10,000 accounts over a year: see __tests__/usage-load.test.ts.
-//
-// Where the deployment records usage to Analytics Engine too, connection_daily (calls by vendor,
-// source, resource type and action kind, the one breakdown nothing sorts or counts distinct by)
-// is left empty and read from there instead (see connections()); everything else, money, distinct
-// counts and every sort key among it, is kept here all the same.
 //
 // People are known by canonical id, workspaces by Overseer id and gadgets by workspace and
 // WorkpieceId. A blueprint is known by a surrogate integer `ref`, which stands for its id: the id
@@ -325,8 +318,9 @@ const FOLDS: { daily: string; monthly: string; keys: string[]; sums: [string, st
     sums: [["calls", "calls"], ["actions", "actions"]] },
 ];
 
-// day_totals' column for spend on each purpose.
+// day_totals' column for spend on each purpose, and for connection calls from each source.
 const SPEND_COLUMNS = ADMIN_USAGE_PURPOSES.map(purpose => `spend_${purpose}`);
+const CALL_COLUMNS = ADMIN_USAGE_CONNECTION_SOURCES.map(source => `calls_${source}`);
 
 const MODEL_COLUMNS = `calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
   output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL,
@@ -335,7 +329,7 @@ const MODEL_COLUMNS = `calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
 // The tables' version, kept in usage_meta as `schema`. A store at an earlier one is brought up to
 // date by MIGRATIONS, MIGRATIONS[n - 1] taking version n to n + 1, when it is next opened; a
 // change to a table adds one and creates the table anew in #create() as it now is.
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   // 2: builders are people who built, no longer anyone who started a turn, who are now chatters;
   // spend by purpose and actions are kept by day; workspaces and gadgets are described.
@@ -387,6 +381,20 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
     }
     sql.exec("ALTER TABLE gadget_refs ADD COLUMN sharing TEXT");
     sql.exec("ALTER TABLE gadget_refs ADD COLUMN collaborators INTEGER NOT NULL DEFAULT 0");
+  },
+  // 4: connection calls by source are kept by day; usage is no longer written to Analytics
+  // Engine, so no points wait to be.
+  sql => {
+    for (let column of CALL_COLUMNS) {
+      sql.exec(`ALTER TABLE day_totals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+    }
+    sql.exec(`INSERT INTO day_totals (day, active, chatters, gadget_users, spend,
+        ${CALL_COLUMNS.join(", ")})
+      SELECT day, 0, 0, 0, 0, ${ADMIN_USAGE_CONNECTION_SOURCES.map(source =>
+        `sum(calls * (source = '${source}'))`).join(", ")} FROM connection_daily GROUP BY day
+      ON CONFLICT DO UPDATE SET ${CALL_COLUMNS.map(column => `${column} = excluded.${column}`)
+        .join(", ")}`);
+    sql.exec("DROP TABLE IF EXISTS queued_points");
   },
 ];
 
@@ -506,7 +514,8 @@ export class UsageStore {
     table("gadget_daily (day TEXT PRIMARY KEY, created INTEGER NOT NULL)");
     table(`day_totals (day TEXT PRIMARY KEY, active INTEGER NOT NULL, chatters INTEGER NOT NULL,
       gadget_users INTEGER NOT NULL, spend REAL NOT NULL, builders INTEGER NOT NULL DEFAULT 0,
-      ${SPEND_COLUMNS.map(name => `${name} REAL NOT NULL DEFAULT 0`).join(", ")})`);
+      ${SPEND_COLUMNS.map(name => `${name} REAL NOT NULL DEFAULT 0`).join(", ")},
+      ${CALL_COLUMNS.map(name => `${name} INTEGER NOT NULL DEFAULT 0`).join(", ")})`);
     // `actions` is how many of `calls` were actions.
     table(`connection_vendor_daily (day TEXT NOT NULL, vendor TEXT NOT NULL,
       calls INTEGER NOT NULL, actions INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, vendor))`);
@@ -528,10 +537,6 @@ export class UsageStore {
       count INTEGER NOT NULL, adapt REAL NOT NULL, PRIMARY KEY (ref, day, user, ws, kind))`);
     index("blueprint_uses_by_day ON blueprint_uses (day)");
     index("blueprint_uses_by_ws ON blueprint_uses (ws, day)");
-    // Analytics Engine points not yet written, past what one invocation may write (see
-    // queuePoints()), as JSON.
-    sql.exec(`CREATE TABLE IF NOT EXISTS queued_points (id INTEGER PRIMARY KEY,
-      point TEXT NOT NULL) STRICT`);
   }
 
   #meta(key: string): string | undefined {
@@ -686,11 +691,9 @@ export class UsageStore {
   /**
    * Add `batch` to the rollups. `known` names blueprints by what their metadata says (see
    * unknownBlueprints()), which wins over what the batch says of one the store has not seen.
-   * Synchronous, so that a caller can apply a batch whole or not at all. Without
-   * `connectionDetail`, connection_daily is left as it is, the batch's calls recorded elsewhere.
+   * Synchronous, so that a caller can apply a batch whole or not at all.
    */
-  record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map(),
-         connectionDetail = true): void {
+  record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map()): void {
     this.#setMeta("data_through", String(Date.now()));
     let ws = this.#ref("workspace_refs", batch.workspaceId);
     let users = new Map<string, number>();
@@ -777,13 +780,12 @@ export class UsageStore {
     }
     for (let call of batch.connectionCalls ?? []) {
       let vendor = clampText(call.vendor, MAX_NAME_LENGTH);
-      if (connectionDetail) {
-        this.sql.exec(
-          `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
-           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
-          call.day, vendor, call.source, clampText(call.resource ?? "", MAX_NAME_LENGTH),
-          clampText(call.action ?? "", MAX_NAME_LENGTH), call.calls);
-      }
+      this.sql.exec(
+        `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
+        call.day, vendor, call.source, clampText(call.resource ?? "", MAX_NAME_LENGTH),
+        clampText(call.action ?? "", MAX_NAME_LENGTH), call.calls);
+      this.#addToDay(call.day, { [`calls_${call.source}`]: call.calls });
       this.sql.exec(
         `INSERT INTO connection_vendor_daily (day, vendor, calls, actions) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
@@ -888,20 +890,6 @@ export class UsageStore {
       blueprintId, clampText(info.title, MAX_DIRECTORY_TEXT_LENGTH), author?.id ?? null,
       author ? clampText(author.name, MAX_DIRECTORY_TEXT_LENGTH) : null, info.bundled ? 1 : 0,
     ).one().ref;
-  }
-
-  /** Keep `points` for a later invocation to write (see UsageDurableObject.record()). */
-  queuePoints(points: readonly UsageMetricInput[]): void {
-    for (let point of points) {
-      this.sql.exec("INSERT INTO queued_points (point) VALUES (?)", JSON.stringify(point));
-    }
-  }
-
-  /** The points queuePoints() kept, oldest first, no longer kept. */
-  takeQueuedPoints(): UsageMetricInput[] {
-    return this.sql.exec<{ id: number; point: string }>(
-      "DELETE FROM queued_points RETURNING id, point").toArray()
-        .toSorted((a, b) => a.id - b.id).map(row => JSON.parse(row.point) as UsageMetricInput);
   }
 
   /**
@@ -1059,6 +1047,9 @@ export class UsageStore {
         used: gadgets("used"),
         usedByOthers: gadgets("others"),
         users: people.gadgetUsers,
+        runs: this.#both(`SELECT sum(runs) AS value FROM ${this.#span(
+          "SELECT runs FROM gadget_stats_daily WHERE 1",
+          "SELECT runs FROM gadget_stats_monthly WHERE 1")}`, window),
       },
       spend: {
         total,
@@ -1208,7 +1199,8 @@ export class UsageStore {
     let rows = new Map<string, Day>();
     for (let row of this.sql.exec<Day & { day: string }>(
         `SELECT day, active, builders, chatters, gadget_users AS gadgetUsers, spend,
-           ${SPEND_COLUMNS.join(", ")} FROM day_totals WHERE day BETWEEN ? AND ?`,
+           ${[...SPEND_COLUMNS, ...CALL_COLUMNS].join(", ")} FROM day_totals
+         WHERE day BETWEEN ? AND ?`,
         window.from, window.to)) {
       rows.set(row.day, row);
     }
@@ -1226,6 +1218,9 @@ export class UsageStore {
           purpose, cost: dollars(row?.[`spend_${purpose}`] ?? 0),
         })),
         connectionCalls: calls.get(day) ?? 0,
+        connectionCallsBySource: ADMIN_USAGE_CONNECTION_SOURCES.map(source => ({
+          source, calls: row?.[`calls_${source}`] ?? 0,
+        })),
       };
     });
   }
@@ -1320,7 +1315,8 @@ export class UsageStore {
     let order = {
       spend: most("spend"),
       activeDays: (a: Row, b: Row) => most("activeDays")(a, b) || most("spend")(a, b),
-      lastActive: (a: Row, b: Row) => (b.lastActive ?? "").localeCompare(a.lastActive ?? ""),
+      lastActive: (a: Row, b: Row) => (b.lastActive ?? "") < (a.lastActive ?? "") ? -1
+        : (b.lastActive ?? "") > (a.lastActive ?? "") ? 1 : 0,
       name: (a: Row, b: Row) => {
         let [x, y] = [a.name.toLowerCase(), b.name.toLowerCase()];
         return x < y ? -1 : x > y ? 1 : 0;
@@ -1334,8 +1330,11 @@ export class UsageStore {
     }[sort];
     // Each order above is its sort's default direction.
     let sign = options.direction === (sort === "name" ? "asc" : "desc") ? 1 : -1;
+    // A person with no day to order by comes last either way.
+    let none = (row: Row) => Number(sort === "lastActive" && row.lastActive === undefined);
     let page = rows.toSorted((a, b) => Number(b.active) - Number(a.active) ||
-        sign * order(a, b) || byId(a, b)).slice(options.offset, options.offset + options.limit);
+        none(a) - none(b) || sign * order(a, b) || byId(a, b))
+        .slice(options.offset, options.offset + options.limit);
 
     let people = page.map((row): AdminUsagePerson => {
       let ref = row.ref;
@@ -1609,9 +1608,11 @@ export class UsageStore {
     }
     let keys = new Map(listed.map(row => [row.ref, key(row)]));
     let sign = options.direction === "desc" ? 1 : -1;
+    // A gadget with no day to order by ("") comes last either way.
     let page = listed.toSorted((a, b) => {
       let [x, y] = [keys.get(a.ref)!, keys.get(b.ref)!];
-      return sign * (x < y ? 1 : x > y ? -1 : 0) || a.ref - b.ref;
+      return Number(x === "") - Number(y === "") || sign * (x < y ? 1 : x > y ? -1 : 0) ||
+        a.ref - b.ref;
     }).slice(options.offset, options.offset + options.limit);
 
     let refs = page.map(row => row.ref);
@@ -1648,11 +1649,8 @@ export class UsageStore {
   }
 
   /** AdminUsageConnection, less the vendor's name, for every vendor called in the window or the
-   * one before, most called first (validated by the caller). `calls`, where given, is the
-   * window's calls by vendor, source, resource type and action kind from Analytics Engine, in
-   * place of connection_daily's. */
-  connections(days: number, now: number, calls?: ConnectionCalls):
-      Omit<AdminUsageConnection, "name">[] {
+   * one before, most called first (validated by the caller). */
+  connections(days: number, now: number): Omit<AdminUsageConnection, "name">[] {
     let window = usageWindow(days, now);
     let bindings = this.#bindings(window.from, window.to);
     type Vendor = Omit<AdminUsageConnection, "name"> & {
@@ -1685,7 +1683,7 @@ export class UsageStore {
     }
     let add = (map: Map<string, number>, key: string, calls: number) =>
       map.set(key, (map.get(key) ?? 0) + calls);
-    for (let row of calls ?? this.sql.exec<{
+    for (let row of this.sql.exec<{
         vendor: string; source: string; resource: string; action: string; calls: number;
       }>(
         `SELECT vendor, source, resource, action, sum(calls) AS calls FROM ${this.#span(

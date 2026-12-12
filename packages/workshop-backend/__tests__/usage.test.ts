@@ -41,7 +41,8 @@ function about(gadgets: number, owner = "ada@example.com", title = "Workspace")
 }
 
 // Leaves `sql`'s tables as schema version 2 had them: a person's "active" days their sessions,
-// no gadget sharing, no per-person spend by purpose or workspace or calls by vendor.
+// no gadget sharing, no per-person spend by purpose or workspace or calls by vendor, no calls by
+// source in the day's totals.
 function asVersion2(sql: SqlStorage): void {
   sql.exec("DELETE FROM person_days WHERE kind = 'active'");
   sql.exec("UPDATE person_days SET kind = 'active' WHERE kind = 'sessions'");
@@ -49,6 +50,9 @@ function asVersion2(sql: SqlStorage): void {
     WHERE user_daily.day = day_totals.day AND active = 1)`);
   for (let column of ["sharing", "collaborators"]) {
     sql.exec(`ALTER TABLE gadget_refs DROP COLUMN ${column}`);
+  }
+  for (let source of ["chat", "agent", "automation", "gadget"]) {
+    sql.exec(`ALTER TABLE day_totals DROP COLUMN calls_${source}`);
   }
   for (let table of ["user_purpose", "user_ws", "user_vendor"]) {
     for (let period of ["daily", "monthly"]) sql.exec(`DROP TABLE ${table}_${period}`);
@@ -181,12 +185,15 @@ describe("UsageStore", () => {
       { purpose: "chat", cost: chat }, { purpose: "agent", cost: 0 },
       { purpose: "automation", cost: automation }, { purpose: "gadget", cost: 0 },
       { purpose: "housekeeping", cost: 0 }];
+    let noCalls = ["chat", "agent", "automation", "gadget"].map(source => ({ source, calls: 0 }));
     expect(overview.byDay.slice(-2)).toEqual([
       // An automation's turn makes no active day; a chat turn does.
       { day: "2026-12-11", active: 0, weeklyActive: 0, builders: 0, chatters: 0, gadgetUsers: 0,
-        spend: 2, spendBySource: bySource(0, 2), connectionCalls: 0 },
+        spend: 2, spendBySource: bySource(0, 2), connectionCalls: 0,
+        connectionCallsBySource: noCalls },
       { day: "2026-12-12", active: 1, weeklyActive: 1, builders: 0, chatters: 1, gadgetUsers: 0,
-        spend: 2, spendBySource: bySource(2, 0), connectionCalls: 0 },
+        spend: 2, spendBySource: bySource(2, 0), connectionCalls: 0,
+        connectionCallsBySource: noCalls },
     ]);
   });
 
@@ -224,6 +231,7 @@ describe("UsageStore", () => {
     expect(overview.gadgets).toEqual({
       total: 5, created: { value: 3, previous: 1 }, used: { value: 2, previous: 1 },
       usedByOthers: { value: 1, previous: 0 }, users: { value: 2, previous: 1 },
+      runs: { value: 0, previous: 0 },
     });
     expect(overview.byDay.slice(-2).map(day => day.gadgetUsers)).toEqual([1, 2]);
   });
@@ -295,6 +303,8 @@ describe("UsageStore", () => {
     // Tied on days, by spend.
     expect(await ids("activeDays")).toEqual(["bob", "ada", "cy", "dee"]);
     expect(await ids("lastActive")).toEqual(["ada", "bob", "dee", "cy"]);
+    // Cy, never active, is last either way.
+    expect(await ids("lastActive", people, "asc")).toEqual(["ada", "bob", "dee", "cy"]);
     expect(await ids("name")).toEqual(["ada", "bob", "cy", "dee"]);
     expect(await ids("turns")).toEqual(["bob", "ada", "cy", "dee"]);
     expect(await ids("workspaces")).toEqual(["bob", "ada", "cy", "dee"]);
@@ -370,7 +380,7 @@ describe("UsageStore", () => {
   });
 
   it("counts connection calls by vendor, source, resource type and action kind", async () => {
-    let connections = await withStore(store => {
+    let { connections, overview } = await withStore(store => {
       let call = (day: string, vendor: string, fields: object = {}) => ({
         day, vendor, source: "chat" as const, userId: "ada@example.com", resource: "issue",
         calls: 1, ...fields,
@@ -384,9 +394,17 @@ describe("UsageStore", () => {
       ] });
       store.record({ workspaceId: "w2", connectionCalls: [
         call("2026-12-10", "github", { userId: "bob@example.com", source: "agent" }),
-      ] });
-      return store.connections(7, NOW);
+      ], gadgetRuns: [{ day: "2026-12-12", gadgetId: "1", runs: 3 },
+        { day: "2026-12-02", gadgetId: "1", runs: 1 }] });
+      return { connections: store.connections(7, NOW), overview: store.overview(7, NOW, NO_DIRECTORY) };
     });
+    // Each day's calls by source, as the deployment's chart stacks them.
+    let sources = (chat: number, agent: number, automation: number, gadget: number) => [
+      { source: "chat", calls: chat }, { source: "agent", calls: agent },
+      { source: "automation", calls: automation }, { source: "gadget", calls: gadget }];
+    expect(overview.byDay.slice(-3).map(day => day.connectionCallsBySource)).toEqual(
+        [sources(0, 1, 0, 0), sources(0, 0, 0, 2), sources(4, 0, 1, 0)]);
+    expect(overview.gadgets.runs).toEqual({ value: 3, previous: 1 });
     expect(connections).toEqual([
       { vendorId: "github", calls: { value: 7, previous: 4 },
         bySource: [{ source: "chat", calls: 3 }, { source: "agent", calls: 1 },
@@ -499,7 +517,7 @@ describe("UsageStore", () => {
 
   it("lists the gadgets that exist, with their use, by any sort", async () => {
     let page = (sort: "usersBesidesOwner" | "opens" | "lastUsed", query = "",
-                filter?: AdminUsageGadgetFilter) =>
+                filter?: AdminUsageGadgetFilter, direction: "asc" | "desc" = "desc") =>
       withStore(store => {
         store.record({ workspaceId: "w1", about: { title: "Team", owner: "ada@example.com",
           gadgets: [
@@ -523,7 +541,7 @@ describe("UsageStore", () => {
         store.record({ workspaceId: "w2", about: { title: "Old", owner: "cy@example.com",
           gadgets: [{ gadgetId: "1", title: "Forgotten", created: "2026-11-01" }] } });
         return store.gadgets(
-            { days: 7, sort, direction: "desc", query, offset: 0, limit: 10, filter },
+            { days: 7, sort, direction, query, offset: 0, limit: 10, filter },
             NOW, new Map([["ada@example.com", "Ada"]]));
       });
     let owner = { id: "ada@example.com", name: "Ada" };
@@ -543,6 +561,9 @@ describe("UsageStore", () => {
     let titles = async (...args: Parameters<typeof page>) =>
       (await page(...args)).gadgets.map(gadget => gadget.title);
     expect(await titles("lastUsed")).toEqual(["Expenses", "Standup", "Forgotten"]);
+    // Never opened, Forgotten is last either way.
+    expect(await titles("lastUsed", "", undefined, "asc"))
+        .toEqual(["Standup", "Expenses", "Forgotten"]);
     expect(await titles("opens", "expen")).toEqual(["Expenses"]);
     expect((await page("opens", "ada")).total).toBe(2);
     expect(await titles("opens", "", "used")).toEqual(["Standup", "Expenses"]);
@@ -594,7 +615,8 @@ describe("UsageStore", () => {
         row("2026-12-11", "cy@example.com", { turns: 1, purpose: "automation" }),
       ], gadgetOpens: [
         { day: "2026-12-12", gadgetId: "1", userId: "bob@example.com", other: true },
-      ] });
+      ], connectionCalls: [{ day: "2026-12-12", vendor: "github", source: "gadget",
+        userId: "bob@example.com", calls: 2 }] });
       let sql = (store as unknown as { sql: SqlStorage }).sql;
       asVersion2(sql);
       let migrated = new UsageStore(sql);
@@ -607,6 +629,8 @@ describe("UsageStore", () => {
     });
     expect(overview.people.active).toEqual({ value: 2, previous: 0 });
     expect(overview.byDay.slice(-3).map(day => day.active)).toEqual([1, 1, 1]);
+    // Calls by source are counted from the daily rows of calls kept.
+    expect(overview.byDay.at(-1)!.connectionCallsBySource[3]).toEqual({ source: "gadget", calls: 2 });
     expect(people.people.map(person => [person.id, person.activeDays, person.lastActive]))
         .toEqual([["ada@example.com", 1, "2026-12-10"], ["bob@example.com", 2, "2026-12-12"],
           ["cy@example.com", 0, undefined]]);

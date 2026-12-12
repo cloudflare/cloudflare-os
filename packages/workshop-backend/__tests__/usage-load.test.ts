@@ -24,10 +24,10 @@ declare module "cloudflare:workers" {
 //   USAGE_LOAD_TEST=1 pnpm exec vitest run __tests__/usage-load.test.ts --silent=false
 //
 // Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12: 266 MB a year in once
-// folded; reads at 7 / 30 / 90 / 365 days, in ms: overview 113 / 184 / 242 / 407, people by spend
-// 42 / 87 / 208 / 486, by gadgets used 42 / 100 / 234 / 537, by people reached
-// 49 / 141 / 296 / 668, gadgets 131 / 137 / 163 / 214, blueprints 1 / 10 / 35 / 87, connections
-// 8 / 18 / 41 / 108. Runs vary by a fifth or so with what else the machine is doing.
+// folded; reads at 7 / 30 / 90 / 365 days, in ms: overview 153 / 189 / 273 / 378, people by spend
+// 65 / 93 / 163 / 312, by gadgets used 73 / 100 / 186 / 346, by people reached
+// 72 / 156 / 235 / 504, gadgets 152 / 155 / 187 / 223, blueprints 2 / 12 / 35 / 77, connections
+// 8 / 19 / 39 / 99. Runs vary by a fifth or so with what else the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;

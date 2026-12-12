@@ -94,12 +94,6 @@ declare global {
       // structured Cloudflare Pipelines stream; local/dev configs omit it and analytics no-op.
       PRODUCT_ANALYTICS?: import("cloudflare:pipelines").Pipeline<ProductAnalyticsRecord>;
 
-      // Optional Analytics SQL binding (wrangler's `"analytics": {"binding": "USAGE_ANALYTICS"}`),
-      // which reads the `METRICS` dataset back. With both, the admin usage views' detail is
-      // written to and read from Analytics Engine (see UsageDurableObject); local dev and tests
-      // have neither, since the binding has no local implementation.
-      USAGE_ANALYTICS?: AnalyticsSQLBinding;
-
       // Optional browser error pipeline. Both bindings must be present before reports dispatch.
       FRONTEND_ERROR_REPORTER?: Service<
         import("@gadgets/observability/error-reporting").ErrorReporter
