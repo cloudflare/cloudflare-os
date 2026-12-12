@@ -3,6 +3,7 @@ import type { AsideItem } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
 import { asideFor } from '@/aside/useAsideNavigation'
 import { CHAT_SETTINGS_TABS, ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
+import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 
@@ -11,7 +12,7 @@ const validateTab = (value: unknown): ChatSettingsTab | undefined =>
 
 /**
  * A chat's settings, opened from its title: what can be done about the chat, or with `?tab=`, what
- * the chat set up to run by itself.
+ * the chat set up to run by itself. Escape goes back to the chat, as its Back button does.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId_/settings')({
   validateSearch: (search: Record<string, unknown>): { tab?: ChatSettingsTab } => ({ tab: validateTab(search.tab) }),
@@ -36,6 +37,12 @@ function ChatSettings() {
   // The chat, with `open` shown beside it.
   const chat = (open: string | undefined) =>
     ({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open } }) as const
+  // To the chat it was opened from, where it was: the way it came, rather than a step further on.
+  const back = () => {
+    if (router.state.location.state.fromChat) return router.history.back()
+    void navigate(chat(asideFor(preferences, { workspaceId, chatId })))
+  }
+  useEscapeBack(back)
 
   return (
     <ChatSettingsPane
@@ -56,10 +63,7 @@ function ChatSettings() {
       }
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
       onDeleted={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, replace: true })}
-      onBack={() => {
-        if (router.state.location.state.fromChat) return router.history.back()
-        void navigate(chat(asideFor(preferences, { workspaceId, chatId })))
-      }}
+      onBack={back}
       onOpenWorkspace={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId } })}
       onOpenItem={(item: AsideItem) => {
         rememberShown(preferences, workspaceId, chatId, item.key)

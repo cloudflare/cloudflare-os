@@ -1,6 +1,7 @@
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { formatAsideRef, parseItemPageId } from '@/aside/asideItems'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
+import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { DEFAULT_GADGET_SETTINGS_TAB, GADGET_SETTINGS_TABS, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
 
 const validateTab = (value: unknown): GadgetSettingsTab | undefined =>
@@ -8,7 +9,8 @@ const validateTab = (value: unknown): GadgetSettingsTab | undefined =>
 
 /**
  * A gadget's own settings, from its More menu: its settings, or with `?tab=`, what it is connected
- * to or the agents it can start. Its code is viewed in its place in the pane.
+ * to or the agents it can start. Its code is viewed in its place in the pane. Escape goes back to
+ * the gadget, as its Back button does.
  */
 export const Route = createFileRoute('/_app/app/$itemId_/settings')({
   params: {
@@ -30,6 +32,12 @@ function GadgetSettings() {
   const router = useRouter()
   const { workspaceId, ref } = parseItemPageId(itemId)!
   const workpieceId = ref.kind === 'output' ? ref.workpieceId : -1
+  // To the gadget it was opened from, the way it came where it came from there.
+  const back = () => {
+    if (router.state.location.state.fromItem) return router.history.back()
+    void navigate({ to: '/app/$itemId', params: { itemId } })
+  }
+  useEscapeBack(back)
 
   return (
     <GadgetSettingsPane
@@ -41,10 +49,7 @@ function GadgetSettings() {
       tab={tab}
       // In place, so that going back leaves the settings rather than going through their tabs.
       onTabChange={(next) => navigate({ to: '/app/$itemId/settings', params: { itemId }, search: { tab: next === DEFAULT_GADGET_SETTINGS_TAB ? undefined : next }, replace: true, state: true })}
-      onBack={() => {
-        if (router.state.location.state.fromItem) return router.history.back()
-        void navigate({ to: '/app/$itemId', params: { itemId } })
-      }}
+      onBack={back}
       // Its workspace's library, which it was one of; in place, as the gadget is no longer there to go back to.
       onDeleted={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'library' }, replace: true })}
       onOpenWorkspace={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId } })}

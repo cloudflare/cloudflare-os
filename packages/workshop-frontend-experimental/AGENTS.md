@@ -1947,6 +1947,12 @@ arrives. A card of a group that can be reordered is dragged to any of the group'
 others making way, or moved with Alt and an arrow key: along its line, or to the line above or
 below.
 
+A page that is a step in from another and has a Back button in its header (a chat's settings, a
+gadget's settings, Blueprints and a blueprint) goes back on Escape as on that button
+(`hooks/useEscapeBack.ts`, called by its route with what the button does). Escape is first for
+whatever else would take it: a dialog, menu or list open over the page, a field being written in,
+and anything that prevented the key's default.
+
 A workspace's page (`/workspace/<id>`) is laid out as a chat's settings page is: its icon and its
 title, renamed where it is (`EditableTitle`) by whoever may build in it, then tabs (`?tab=`, kept
 in place in the history): its chats, which it opens on (see A workspace's chats and history), what it has made (the library's, as beside a chat, opening
