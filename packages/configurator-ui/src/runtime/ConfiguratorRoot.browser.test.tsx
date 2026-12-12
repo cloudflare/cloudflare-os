@@ -303,6 +303,209 @@ describe("RadioCards", () => {
     await expect.element(page.getByRole("radio", { name: /^All tools/ })).toBeChecked();
     await expect.element(page.getByRole("radio", { name: /^All tools/ })).toHaveFocus();
   });
+
+  it.each([false, true])("keeps a disabled option unselectable by click and arrow key (compact: %s)", async compact => {
+    await mount({
+      initial: { mode: "read" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => (
+        <Field label="Access">
+          <RadioCards compact={compact} value={values.mode} onChange={mode => setValues({ mode })} options={[
+            { value: "read", title: "Read only", description: "Read events." },
+            { value: "write", title: "Read and change events", description: "Your account can only read this calendar.", disabled: true },
+          ]} />
+        </Field>
+      ),
+    });
+    const read = page.getByRole("radio", { name: /^Read only/ });
+    const write = page.getByRole("radio", { name: /^Read and change events/ });
+    await expect.element(read).toBeChecked();
+    await expect.element(write).toBeDisabled();
+    await userEvent.click(page.getByText("Read and change events"), { force: true });
+    await expect.element(read).toBeChecked();
+    await expect.element(write).not.toBeChecked();
+    await userEvent.click(page.getByText("Read only"));
+    await expect.element(read).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(read).toBeChecked();
+    await expect.element(read).toHaveFocus();
+    await expect.element(write).not.toBeChecked();
+  });
+
+  it.each([false, true])("moves the Tab stop off an option that becomes disabled after being selected (compact: %s)", async compact => {
+    await mount({
+      initial: { mode: "write", readOnly: "0" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => {
+        const readOnly = values.readOnly === "1";
+        return (
+          <div>
+            <button type="button" onClick={() => setValues({ readOnly: "1" })}>Pick reader</button>
+            <Field label="Access">
+              <RadioCards
+                compact={compact}
+                value={readOnly ? "read" : values.mode}
+                onChange={mode => setValues({ mode })}
+                options={[
+                  { value: "read", title: "Read only", description: "Read events." },
+                  { value: "write", title: "Read and change events", description: "Change events.", disabled: readOnly },
+                ]}
+              />
+            </Field>
+          </div>
+        );
+      },
+    });
+    const read = page.getByRole("radio", { name: /^Read only/ });
+    const write = page.getByRole("radio", { name: /^Read and change events/ });
+    await userEvent.click(page.getByText("Read and change events"));
+    await expect.element(write).toBeChecked();
+    await expect.element(write).toHaveAttribute("tabindex", "0");
+
+    await userEvent.click(page.getByRole("button", { name: "Pick reader" }));
+    await expect.element(read).toBeChecked();
+    await expect.element(write).toBeDisabled();
+    await expect.element(read).toHaveAttribute("tabindex", "0");
+    await expect.element(write).toHaveAttribute("tabindex", "-1");
+
+    await userEvent.tab();
+    await expect.element(read).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(read).toBeChecked();
+    await expect.element(read).toHaveFocus();
+  });
+
+  it.each([false, true])("moves focus to the checked enabled radio when the focused option is disabled asynchronously (compact: %s)", async compact => {
+    let disableWrite!: () => void;
+    await mount({
+      initial: { mode: "write", readOnly: "0" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => {
+        disableWrite = () => setValues({ readOnly: "1" });
+        const readOnly = values.readOnly === "1";
+        return (
+          <div>
+            <button type="button">Earlier control</button>
+            <Field label="Access">
+              <RadioCards
+                compact={compact}
+                value={readOnly ? "read" : values.mode}
+                onChange={mode => setValues({ mode })}
+                options={[
+                  { value: "read", title: "Read only", description: "Read events." },
+                  { value: "write", title: "Read and change events", description: "Change events.", disabled: readOnly },
+                ]}
+              />
+            </Field>
+          </div>
+        );
+      },
+    });
+    const earlier = page.getByRole("button", { name: "Earlier control" });
+    const read = page.getByRole("radio", { name: /^Read only/ });
+    const write = page.getByRole("radio", { name: /^Read and change events/ });
+    await userEvent.click(page.getByText("Read and change events"));
+    await expect.element(write).toHaveFocus();
+
+    disableWrite();
+    await expect.element(read).toBeChecked();
+    await expect.element(write).toBeDisabled();
+    await expect.element(read).toHaveFocus();
+    await expect.element(earlier).not.toHaveFocus();
+  });
+
+  it.each([false, true])("does not steal focus back into a group the user has left (compact: %s)", async compact => {
+    let disableBoth!: () => void;
+    await mount({
+      initial: { first: "write", second: "write", readOnly: "0" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => {
+        disableBoth = () => setValues({ readOnly: "1" });
+        const readOnly = values.readOnly === "1";
+        return (
+          <div>
+            <p>Blank space</p>
+            <Field label="First access">
+              <RadioCards
+                compact={compact}
+                value={readOnly ? "read" : values.first}
+                onChange={first => setValues({ first })}
+                options={[
+                  { value: "read", title: "First read", description: "Read events." },
+                  { value: "write", title: "First write", description: "Change events.", disabled: readOnly },
+                ]}
+              />
+            </Field>
+            <Field label="Second access">
+              <RadioCards
+                compact={compact}
+                value={readOnly ? "read" : values.second}
+                onChange={second => setValues({ second })}
+                options={[
+                  { value: "read", title: "Second read", description: "Read events." },
+                  { value: "write", title: "Second write", description: "Change events.", disabled: readOnly },
+                ]}
+              />
+            </Field>
+          </div>
+        );
+      },
+    });
+    const firstRead = page.getByRole("radio", { name: /^First read/ });
+    const firstWrite = page.getByRole("radio", { name: /^First write/ });
+    const secondRead = page.getByRole("radio", { name: /^Second read/ });
+    const secondWrite = page.getByRole("radio", { name: /^Second write/ });
+
+    // Focus first group, then move focus to second group and disable both in one update.
+    await userEvent.click(page.getByText("First write"));
+    await expect.element(firstWrite).toHaveFocus();
+    await userEvent.click(page.getByText("Second write"));
+    await expect.element(secondWrite).toHaveFocus();
+
+    disableBoth();
+    await expect.element(secondRead).toHaveFocus();
+    await expect.element(firstRead).not.toHaveFocus();
+  });
+
+  it.each([false, true])("does not steal focus after the user clicks blank space outside the group (compact: %s)", async compact => {
+    let disableWrite!: () => void;
+    await mount({
+      initial: { mode: "write", readOnly: "0" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => {
+        disableWrite = () => setValues({ readOnly: "1" });
+        const readOnly = values.readOnly === "1";
+        return (
+          <div>
+            <p>Blank space</p>
+            <Field label="Access">
+              <RadioCards
+                compact={compact}
+                value={readOnly ? "read" : values.mode}
+                onChange={mode => setValues({ mode })}
+                options={[
+                  { value: "read", title: "Read only", description: "Read events." },
+                  { value: "write", title: "Read and change events", description: "Change events.", disabled: readOnly },
+                ]}
+              />
+            </Field>
+          </div>
+        );
+      },
+    });
+    const read = page.getByRole("radio", { name: /^Read only/ });
+    const write = page.getByRole("radio", { name: /^Read and change events/ });
+
+    await userEvent.click(page.getByText("Read and change events"));
+    await expect.element(write).toHaveFocus();
+    await userEvent.click(page.getByText("Blank space"));
+    await expect.element(write).not.toHaveFocus();
+
+    disableWrite();
+    await expect.element(read).toBeChecked();
+    await expect.element(write).toBeDisabled();
+    await expect.element(read).not.toHaveFocus();
+  });
 });
 
 const autocompleteSpec = (loadOptions: (query: string) => Promise<ConfiguratorUIOption[]>, onClear?: () => void): Spec => ({
