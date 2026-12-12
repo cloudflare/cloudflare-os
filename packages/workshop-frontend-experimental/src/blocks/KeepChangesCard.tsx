@@ -49,6 +49,11 @@ export type KeepChangesCardProps = {
   onKeep: () => ActionResult
   /** Edits are still on their way into them, which keeping now would leave out: Keep waits. */
   sending?: boolean
+  /**
+   * Why keeping cannot go ahead yet, in a few words, where it cannot: one of its actions failed
+   * for good, and keeping would only fail on it again. Keep waits; Deny and Discard do not.
+   */
+  stuck?: string
   /** Throws them away, once the user has said so again: what is discarded is gone. */
   onDiscard: () => void
   /** The apps the changes are to, which are kept or discarded together. */
@@ -193,7 +198,9 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
   const leaving = !useIsPresent()
   const working = pending || leaving ? pressed?.which : undefined
   const held = working && pressed ? { ...pressed.asked, open: props.open, onToggle: props.onToggle } : props
-  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests } = held
+  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests, stuck } = held
+  // Why Keep waits, where it does, said on the answers that keep.
+  const waits = sending ? 'Your edits are still being saved' : stuck
   // What is asked about: the apps others use, not a worktree, which is the chat's own.
   const shared = apps.filter(({ worktree }) => !worktree)
   // In Auto, which keeps the rest by itself, the actions its organization requires approval for
@@ -249,8 +256,8 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                       <Button
                         variant="ghost"
                         className="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
-                        title={sending ? 'Your edits are still being saved' : 'From now on this chat goes ahead, asking only where your organization requires it.'}
-                        disabled={pending || sending}
+                        title={waits ?? 'From now on this chat goes ahead, asking only where your organization requires it.'}
+                        disabled={pending || waits !== undefined}
                         onClick={() => answer('keep', onKeepAlways)}
                       >
                         {onDeny ? 'Approve and switch to Auto' : 'Keep and switch to Auto'}
@@ -283,9 +290,9 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
               <Button
                 variant="primary"
                 className="relative w-full @md:w-auto"
-                disabled={sending || working === 'deny'}
+                disabled={waits !== undefined || working === 'deny'}
                 aria-busy={working === 'keep' || undefined}
-                title={sending ? 'Your edits are still being saved' : undefined}
+                title={waits}
                 aria-describedby={reason ? `${id}-reason` : undefined}
                 onClick={() => answer('keep', onKeep)}
               >

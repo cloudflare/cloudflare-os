@@ -166,7 +166,7 @@ export const CardBlocksPreview = () => {
           <Surface><FileView kind="none" name="Q3 forecast.xlsx" details="application/vnd.ms-excel · 48KB" onDownload={() => say('download the spreadsheet')} /></Surface>
         </Column>
       </Section>
-      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, waiting for the keep, needing approval in Auto, tried and failed, approved, denied)">
+      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, waiting for the keep, needing approval in Auto, tried and failed, failed for good, approved, denied)">
         <Column>
           <ActionCard {...request} state="pending" onApprove={after('approved')} onDeny={after('denied')} {...of('pending')} />
           <ActionCard
@@ -183,7 +183,8 @@ export const CardBlocksPreview = () => {
           <ActionCard {...request} fields={fields} state="pending" restricted incomplete onApprove={after('approved')} onDeny={after('denied')} onAlwaysApprove={after('always approve')} {...of('restricted')} />
           <ActionCard {...request} state="queued" {...of('queued')} />
           <ActionCard {...request} state="queued" required {...of('required')} />
-          <ActionCard {...request} state="queued" failure="Couldn’t apply this: The request timed out. It may have gone through anyway, so check before you deny it or try again." {...of('failed')} />
+          <ActionCard {...request} state="pending" failure="Couldn’t apply this: The request timed out. It may have gone through anyway, so check before you deny it or try again." onApprove={after('approved')} onDeny={after('denied')} {...of('failed')} />
+          <ActionCard {...request} state="pending" failure="Couldn’t apply this: The cells changed since it was written. It can only be denied." onDeny={after('denied')} {...of('final')} />
           <ActionCard {...request} state="approved" resolution="Approved by Ada Lovelace" {...of('approved')} />
           <ActionCard {...request} state="denied" resolution="Denied by Ada Lovelace" {...of('denied')} />
         </Column>

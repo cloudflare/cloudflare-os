@@ -381,7 +381,8 @@ still says Waiting, and no later question lists it or denies it. One that could 
 says why on its card while it waits (`ActionItem.failure`), and that it may have gone through
 anyway where nobody can tell, and is answered there on its own (Deny, and Approve to try again
 unless that cannot work): keeping would only fail on it again, and denying it leaves the rest to
-be kept. The question waits until every action that waits is listed (`#actionsListed`), as one
+be kept; while one that cannot be tried again waits, Keep is off and says to deny it first
+(`KeepChangesCard`'s `stuck`). The question waits until every action that waits is listed (`#actionsListed`), as one
 from before the loaded messages shows only then.
 
 A card asking about an action comes in once and stays where it is, in every mode. One that waits

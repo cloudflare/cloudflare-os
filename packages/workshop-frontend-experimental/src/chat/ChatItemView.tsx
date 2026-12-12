@@ -198,8 +198,9 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }
-      // Kept already, and waiting only for what it changes to be created: nothing is asked.
-      if (item.kept) return <ActionCard {...request} state="queued" incomplete={item.incomplete} failure={item.failure?.message} />
+      // Kept already, and waiting only for what it changes to be created: nothing is asked. Once
+      // that is created, one that then failed is answered below, as nothing else decides it.
+      if (item.kept && !item.failure) return <ActionCard {...request} state="queued" incomplete={item.incomplete} />
       // Applied by the chat itself, in Auto: nothing is asked, by it or about it.
       if (item.goesAhead) return <ActionCard {...request} state="queued" automatic incomplete={item.incomplete} />
       // Kept with the chat's changes, which the end of the conversation asks about once. One that

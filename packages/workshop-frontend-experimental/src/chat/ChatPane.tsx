@@ -576,6 +576,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
                   onKeep={answering(actions.keepChanges)}
                   sending={chat.keep.sending}
+                  // One that failed for good is denied on its own card first: keeping would stop at it again.
+                  stuck={queued.some(({ failure }) => failure?.retryable === false) ? 'Deny the action that failed first' : undefined}
                   onDiscard={answering(() => void actions.discardChanges())}
                   apps={keepApps}
                   onOpen={onOpenOutput && keeping ? (gadgetId) => onOpenOutput(keptOutput([...chat.items, ...chat.pinned], keeping, gadgetId, keepApps.find((app) => app.gadgetId === gadgetId)?.title)) : undefined}
