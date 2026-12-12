@@ -127,7 +127,7 @@ export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, gad
       onSetUp={async (setup) => {
         // Disposed by hand: `using` is not lowered for every browser this runs in.
         const overseer = api.openWorkspace(workspaceId)
-        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: agentEnv(setup.access) })
+        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: agentEnv(setup.access), webAccess: setup.webAccess })
         try {
           await onMade({ overseer, agent, setup })
         } finally {

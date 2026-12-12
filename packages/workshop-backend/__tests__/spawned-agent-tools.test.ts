@@ -8,8 +8,8 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
-  createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, getCurrentTools,
-  type TranscriptContext,
+  createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemPrompt,
+  getCurrentTools, type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type {
   AgentSpawnerConfig, AiChatAuthorInfo, AiChatMessage, AiToolCall,
@@ -114,6 +114,28 @@ describe("spawned agent tools", () => {
       "createWorktree", "describeBinding", "editFile", "executeCode", "grep", "observeUserChanges",
       "readFile", "webFetch", "writeFile",
     ]]);
+  }));
+
+  it("offers no webFetch, and says fetch() reaches no web host, when its spawner turns web off",
+      () => withImpl(async impl => {
+    let chatId = await spawnChat(impl,
+        { displayName: "Spawner", modelId: "m", env: {}, webAccess: false });
+    let faux = createFauxCore({ models: [{ id: "faux-model" }] });
+    let context!: TranscriptContext;
+    faux.setResponses([seen => { context = seen; return fauxAssistantMessage(fauxText("Done.")); }]);
+    await runAgent(impl, { model: faux.getModel(), stream: faux.stream }, chatId,
+        { type: "agent", id: "faux-model", name: "Faux" }, new AbortController().signal, OWNER,
+        { provider: "cloudflare", model: "faux-model", apiToken: "" } as any);
+
+    let tools = getCurrentTools(context.messages);
+    expect(tools.map(tool => tool.name).toSorted()).toEqual([
+      "createWorktree", "describeBinding", "editFile", "executeCode", "grep", "observeUserChanges",
+      "readFile", "writeFile",
+    ]);
+    let executeCode = tools.find(tool => tool.name === "executeCode")!.description;
+    expect(executeCode).toMatch(/turns off web access, so the sandbox's `fetch\(\)` reaches no web/);
+    expect(executeCode).not.toMatch(/under the same rules as `webFetch`/);
+    expect(getCurrentSystemPrompt(context.messages)).toMatch(/Your spawner turns off web access/);
   }));
 
   it("refuses writes to a gadget and allows them to a worktree it creates",

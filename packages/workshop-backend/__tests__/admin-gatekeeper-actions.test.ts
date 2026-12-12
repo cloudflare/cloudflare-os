@@ -7,11 +7,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { env, RpcStub, RpcTarget } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
+import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
   ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
   createFeedbackReportError, getFeedbackReportErrorCode,
 } from "@gadgets/workshop-shared/api";
-import type { ActionDescription, ApplyActionsResult } from "@gadgets/workshop-shared/gatekeeper";
+import type {
+  ActionDescription, ApplyActionsResult, ObservationDescription,
+} from "@gadgets/workshop-shared/gatekeeper";
 import {
   ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, TERMINAL_REFUSALS,
 } from "../src/admin-gatekeeper-actions.js";
@@ -310,14 +313,14 @@ describe("the action set", () => {
 /** The approval queue a session submits to and observes through. */
 class Queue extends RpcTarget {
   submitted: {id: number, description: ActionDescription}[] = [];
-  observations = 0;
+  observations: ObservationDescription[] = [];
 
   async submitAction(id: number, description: ActionDescription): Promise<void> {
     this.submitted.push({id, description});
   }
 
-  async authorizeObservation(): Promise<void> {
-    this.observations++;
+  async authorizeObservation(description: ObservationDescription): Promise<void> {
+    this.observations.push(description);
   }
 
   [Symbol.dispose](): void {}
@@ -363,7 +366,7 @@ describe("through the facet", () => {
     ]);
     expect(queue.submitted[0]!.description.fields?.at(-1)).toEqual(
         {label: "Reason", kind: "text", value: REASON});
-    expect(queue.observations).toBe(0);
+    expect(queue.observations).toEqual([]);
     expect(calls).toEqual([]);
   }));
 
@@ -538,7 +541,7 @@ describe("a feedback report through the facet", () => {
       `Reply to feedback report ${REPORT}`, `Set feedback report ${REPORT} to answered`,
       `Claim feedback report ${REPORT}`,
     ]);
-    expect(queue.observations).toBe(0);
+    expect(queue.observations).toEqual([]);
     expect(calls).toEqual([]);
 
     let ids = queue.submitted.map(({id}) => id);
@@ -576,7 +579,7 @@ describe("a feedback report through the facet", () => {
     }
   }));
 
-  it("observes each report read as restricted data before it answers", () =>
+  it("observes each report read before it answers, without marking the workspace", () =>
       withFacet(async facet => {
     let report = {id: REPORT, entries: []};
     vi.spyOn(AdminApiImpl.prototype, "getFeedbackReport").mockResolvedValue(report as never);
@@ -585,6 +588,11 @@ describe("a feedback report through the facet", () => {
     using session = await facet.startSession(new RpcStub(queue), VIEW);
     expect(await session.getFeedbackReport(REPORT)).toEqual(report);
     expect(await session.whoami()).toEqual({id: ADMIN, name: "Ada"});
-    expect(queue.observations).toBe(2);
+    expect(queue.observations.map(observation => observation.title))
+        .toEqual(["Read a feedback report", "Read who feedback reports name"]);
+    for (let observation of queue.observations) {
+      expect(observation.subresources).toEqual([GLOBAL_SUBRESOURCE_ID]);
+      expect(observation.containsRestrictedData).toBeUndefined();
+    }
   }));
 });

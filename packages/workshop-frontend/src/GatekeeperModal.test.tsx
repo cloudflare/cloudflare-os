@@ -666,6 +666,41 @@ describe('GatekeeperModal agent spawner request', () => {
   })
 })
 
+describe('GatekeeperModal agent spawner edit', () => {
+  // Sent only once changed, so an editor opened before another session turned web access off
+  // can't turn it back on.
+  const editSpawner = (onSave: (config: unknown, bindingName: string) => Promise<void>) => renderModal({
+    editMode: {
+      kind: 'agentSpawner', bindingName: 'INVESTIGATOR', displayName: 'Investigator', modelId: null,
+      envRows: [], webAccess: true, onSave,
+    },
+  })
+  const save = () => [...document.body.querySelectorAll('button')]
+    .find(button => button.textContent === 'Save changes')!
+
+  it('leaves Web access out of a save that did not change it', async () => {
+    const onSave = vi.fn<(config: unknown, bindingName: string) => Promise<void>>(async () => {})
+    await editSpawner(onSave)
+
+    await act(async () => save().click())
+
+    expect(onSave).toHaveBeenCalledWith({ displayName: 'Investigator', modelId: null, env: {} }, 'INVESTIGATOR')
+  })
+
+  it('sends Web access once the user changes it', async () => {
+    const onSave = vi.fn<(config: unknown, bindingName: string) => Promise<void>>(async () => {})
+    await editSpawner(onSave)
+    const label = [...document.body.querySelectorAll('label')]
+      .find(each => each.textContent === 'Spawned agents can fetch web pages')!
+
+    await act(async () => label.click())
+    await act(async () => save().click())
+
+    expect(onSave).toHaveBeenCalledWith(
+      { displayName: 'Investigator', modelId: null, env: {}, webAccess: false }, 'INVESTIGATOR')
+  })
+})
+
 describe('GatekeeperModal AI model request', () => {
   // The two kinds' bindings have different APIs: the gadget's code calls only the kind asked for.
   // A request naming no kind asks for a language model, as the kernel reads it.

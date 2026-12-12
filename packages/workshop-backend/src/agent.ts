@@ -1233,7 +1233,10 @@ export function formatMissingBlueprintBindings(
       case "agentSpawner": {
         let env = Object.entries(binding.env).map(([envName, target]) =>
             `${envName} = ${target.type === "gadget" ? gadget : `binding ${target.name}`}`);
-        details = `an agent-spawner binding whose agents get ${env.join(", ") || "no bindings"}`;
+        details = `an agent-spawner binding whose agents get ${env.join(", ") || "no bindings"}` +
+            (binding.webAccess === false
+                ? `, with web access turned off: ask in the request's reason for Web access off`
+                : ``);
         break;
       }
       default:
@@ -1551,10 +1554,16 @@ When the user asks you to just do a task that can be done with these bindings, y
 ${EXECUTE_CODE_SELF_PARAM}
 `.trim();
 
+// EXECUTE_CODE_INTRO for a spawned agent whose spawner turns off web access (see
+// AgentSpawnerConfig.webAccess), which Overseer.authorizeFetch enforces.
+let NO_WEB_EXECUTE_CODE_INTRO = `
+Executes one-off JavaScript code, returning the output it logs to the console. This agent's spawner turns off web access, so the sandbox's \`fetch()\` reaches no web host: every request comes back as a 403 response. Use the bindings in its 'env' object instead. Otherwise, the code can call any built-in APIs available in Cloudflare Workers.
+`.trim();
+
 // executeCode as described to a spawned agent, which lacks the gadget-editing and connection tools
 // the regular description refers to.
-let SPAWNED_EXECUTE_CODE_TOOL_DESCRIPTION = `
-${EXECUTE_CODE_INTRO}
+let spawnedExecuteCodeToolDescription = (intro: string) => `
+${intro}
 
 The 'env' object contains this chat's named bindings:
 * Each binding listed in the system prompt. A Gadget's binding has an \`rpc\` property, an RPC stub pointing at the Gadget's server-side Durable Object (read the Gadget's server code to learn what RPC methods it exposes), and an \`exports\` property that exports the Gadget as a file (use \`describeBinding\` to learn its API).
@@ -2421,6 +2430,8 @@ async function runAgentPass(
   }
   // Read after prepareChatBindings, which seeds (and persists) the context on first use.
   let agentContext = hooks.getChatAgentContext(chatId);
+  // Off only for a spawned agent whose spawner turns it off (see AgentSpawnerConfig.webAccess).
+  let webAccess = agentContext.spawnerConfig?.webAccess !== false;
 
   // Refuses a file-tool write the chat may not make: a spawned agent runs with no user present to
   // review changes, so it may modify only worktrees, never a gadget's code.
@@ -3573,6 +3584,8 @@ async function runAgentPass(
             ? formatCallableAgentPrompt(agentContext.spawnerTypes)
             : SPAWNED_TASK_PROMPT,
         systemPromptBindings,
+        webAccess ? "" : "Your spawner turns off web access: you reach no web host, neither " +
+            "with a tool nor with `fetch()` in `executeCode`. Work from your bindings.",
         alwaysAvailableResourcesPrompt,
       ].filter(part => part !== "").join("\n\n"),
     ];
@@ -4333,8 +4346,9 @@ async function runAgentPass(
     executeCode: defineTool({
       name: "executeCode",
       label: "Execute code",
-      description: agentContext.spawnerConfig
-          ? SPAWNED_EXECUTE_CODE_TOOL_DESCRIPTION : EXECUTE_CODE_TOOL_DESCRIPTION,
+      description: !agentContext.spawnerConfig ? EXECUTE_CODE_TOOL_DESCRIPTION
+          : spawnedExecuteCodeToolDescription(
+              webAccess ? EXECUTE_CODE_INTRO : NO_WEB_EXECUTE_CODE_INTRO),
       parameters: Type.Object({
         code: Type.String({
           description:
@@ -4525,9 +4539,11 @@ async function runAgentPass(
   if (agentContext.spawnerConfig) {
     // Restrict sub-agents to a narrower set of tools. No user is present to approve changes, so
     // they get nothing that modifies gadgets or requests connections; they can inspect and call
-    // bindings, fetch the web, and work on worktrees (writes to gadgets are refused by
-    // assertMayModifyWorkpiece).
-    tools = Object.fromEntries(SPAWNED_AGENT_TOOLS.map(name => [name, tools[name]]));
+    // bindings, fetch the web unless their spawner turns that off, and work on worktrees (writes to
+    // gadgets are refused by assertMayModifyWorkpiece).
+    tools = Object.fromEntries(SPAWNED_AGENT_TOOLS
+        .filter(name => webAccess || name !== "webFetch")
+        .map(name => [name, tools[name]]));
   }
 
   // Calls that reached a tool's execute(), so tool_execution_end can tell the ones pi rejected.

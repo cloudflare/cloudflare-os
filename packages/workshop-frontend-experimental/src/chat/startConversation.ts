@@ -35,7 +35,7 @@ const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSo
   // Typed as nullable, but never null: it throws instead.
   const gatekeeper = ('agent' in source
     // One given nothing where it was first made is the same here.
-    ? overseer.newAgentSpawnerGatekeeper({ displayName: source.agent.name, modelId: source.agent.modelId, env: {} })
+    ? overseer.newAgentSpawnerGatekeeper({ displayName: source.agent.name, modelId: source.agent.modelId, env: {}, ...(source.agent.webAccess === false ? { webAccess: false } : {}) })
     : 'modelId' in source
       ? overseer.newAiModelGatekeeper(source.modelId)
       : 'admin' in source

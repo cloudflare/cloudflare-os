@@ -690,6 +690,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
         displayName: blueprintBinding.title,
         modelId: assignment.modelId,
         env,
+        ...(blueprintBinding.webAccess === false ? {webAccess: false} : {}),
       };
       using gk = await overseerResult.newAgentSpawnerGatekeeper(config);
       await gadget.bind(bindingName, await gk.getId());

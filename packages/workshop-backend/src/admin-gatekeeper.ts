@@ -2,10 +2,10 @@
 // workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place it is
 // added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner, labelled
 // "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two views,
-// each observed as restricted data under its own description. AdminBinding's write, and its
-// writes to a feedback report, are queued as actions (admin-gatekeeper-actions.ts), made on such an
-// AdminApiImpl only once they are approved. Nothing else of the Admin API is reachable: the
-// setters, the other writes, content requests and the decisions on them are never wrapped.
+// each observed under its own description. AdminBinding's write, and its writes to a feedback
+// report, are queued as actions (admin-gatekeeper-actions.ts), made on such an AdminApiImpl only
+// once they are approved. Nothing else of the Admin API is reachable: the setters, the other
+// writes, content requests and the decisions on them are never wrapped.
 //
 // Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
 // hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
@@ -251,10 +251,7 @@ const WATCHER_DESCRIPTION: HookDescription = {
       "linked to it. Delivery is best-effort: an event can come twice, the grants linked to one " +
       "report are told at most once a day, and an event the hook has not taken after eight " +
       "tries is dropped. It carries ids and labels only: nothing of a report's text, its images " +
-      "or who wrote. Each event marks this workspace as holding restricted data, as reading a " +
-      "report does: from the first one on, nothing here is approved without a person, its Auto " +
-      "chats work as Review, and its web fetches are limited. That stays for good: pausing or " +
-      "removing this hook does not undo it.",
+      "or who wrote.",
 };
 
 /**
@@ -296,10 +293,10 @@ class ObservedReads {
   /**
    * Makes `call` and answers with what it returned once `read` is authorized. The owner must be a
    * deployment admin, and the connection on, before the call and again before the answer, since
-   * authorization can wait on collaborators' checks and a session outlives the switch's turning. The call comes first, so one the Admin API refuses observes nothing (a
-   * restricted observation marks the workspace for good); the observation before the answer, so a
-   * refused one hands the caller nothing, and a view the call opened is let go. A view's read
-   * that the view's deadline overtakes while it is observed answers nothing either.
+   * authorization can wait on collaborators' checks and a session outlives the switch's turning.
+   * The call comes first, so one the Admin API refuses observes nothing; the observation before
+   * the answer, so a refused one hands the caller nothing, and a view the call opened is let go.
+   * A view's read that the view's deadline overtakes while it is observed answers nothing either.
    */
   async read<T>(read: Read, call: () => Promise<T>): Promise<T> {
     await this.#requireAllowed();
@@ -314,7 +311,7 @@ class ObservedReads {
       let {description, fields} = rendered.finish();
       await this.#queue.authorizeObservation({
         title: read.title, description, ...(fields ? {fields} : {}),
-        subresources: [GLOBAL_SUBRESOURCE_ID], containsRestrictedData: true,
+        subresources: [GLOBAL_SUBRESOURCE_ID],
       });
       await this.#requireAllowed();
       if (read.expiresAt !== undefined && Date.now() >= read.expiresAt) {
@@ -833,11 +830,10 @@ export class AdminReportHookController
   /**
    * Delivers `event` to one firing of the watcher: nothing while the connection's owner is no
    * deployment admin, the connection is turned off or feedback reports are, and otherwise once the
-   * firing's queue has authorized the event as an observation of restricted data, which marks
-   * the workspace as a read through the connection does. A refused observation calls nothing, and
-   * is retried, as is an attempt that has not finished within WATCHER_CALL_MS, which is not waited
-   * for: a stalled authorization fails it as a watcher that does not answer does, and calls
-   * nothing once it is past.
+   * firing's queue has authorized the event as an observation, as a read through the connection
+   * is. A refused observation calls nothing, and is retried, as is an attempt that has not
+   * finished within WATCHER_CALL_MS, which is not waited for: a stalled authorization fails it as
+   * a watcher that does not answer does, and calls nothing once it is past.
    */
   async deliver(callback: RpcStub<FeedbackReportWatcher>, approvalQueue: RpcStub<ApprovalQueue>,
                 event: FeedbackReportEvent): Promise<void> {
@@ -866,7 +862,7 @@ export class AdminReportHookController
     let {description, fields} = rendered.finish();
     await approvalQueue.authorizeObservation({
       title: "Receive a feedback report event", description, ...(fields ? {fields} : {}),
-      subresources: [GLOBAL_SUBRESOURCE_ID], containsRestrictedData: true,
+      subresources: [GLOBAL_SUBRESOURCE_ID],
     });
     // Asked again: authorizing can wait on collaborators' checks.
     if (!await this.#allowed() || past()) return;
