@@ -180,13 +180,38 @@ export const formatDayWithYear = (day: string) => {
 }
 
 
+const SHORT_LOCAL_DAY = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' })
+const SHORT_LOCAL_DAY_YEAR = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' })
+
+// After this long, when someone was last seen is said as a day rather than as a while ago.
+const RECENT_MS = 36 * 60 * 60 * 1000
+
+/**
+ * When someone was last active, as a list says it: a while ago within the last day and a half
+ * (`recent`, such as "3h ago"), otherwise the day, "Dec 8", with its year from another year.
+ */
+export const formatLastActive = (at: number, now: Date, recent: (at: Date, now: Date) => string) => {
+  if (now.getTime() - at < RECENT_MS) return recent(new Date(at), now)
+  const date = new Date(at)
+  return (date.getFullYear() === now.getFullYear() ? SHORT_LOCAL_DAY : SHORT_LOCAL_DAY_YEAR).format(date)
+}
+
+/** A UTC day something last happened on, against today's (YYYY-MM-DD): Today, Yesterday or Dec 8. */
+export const formatLastDay = (day: string, today: string) => {
+  if (day === today) return 'Today'
+  const date = asDate(today)
+  if (date && day === new Date(date.getTime() - 86_400_000).toISOString().slice(0, 10)) return 'Yesterday'
+  return day.slice(0, 4) === today.slice(0, 4) ? formatDay(day) : formatDayWithYear(day)
+}
+
+
 /** The windows usage can be read over, in days, and the one shown first. */
 export const USAGE_WINDOWS = [7, 30, 90] as const
 export type UsageWindow = (typeof USAGE_WINDOWS)[number]
 export const DEFAULT_USAGE_WINDOW: UsageWindow = 30
 
 /** The views of the Usage part, and the one shown first. */
-export const USAGE_VIEWS = ['overview', 'people', 'connections', 'blueprints'] as const
+export const USAGE_VIEWS = ['overview', 'people', 'gadgets', 'connections', 'blueprints'] as const
 export type UsageView = (typeof USAGE_VIEWS)[number]
 
 /**

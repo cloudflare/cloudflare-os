@@ -15,6 +15,14 @@ export const ChangeNote = ({ count, days, className }: { count: AdminUsageCount;
   )
 }
 
+/** How a headline figure moved, with what it is against: a share of the window before, or its count then. */
+export const ChangeLine = ({ count, days }: { count: AdminUsageCount; days: number }) => (
+  <>
+    <ChangeNote count={count} days={days} />{' '}
+    <span aria-hidden="true">{changeOf(count).kind === 'counts' ? 'from' : 'vs'} previous {days} days</span>
+  </>
+)
+
 export type FigureProps = {
   label: ReactNode
   /** The figure, large. */
@@ -38,7 +46,7 @@ export const Figure = ({ label, value, unit, change, days, children }: FigurePro
     </dd>
     {change && (
       <dd className="mt-0.5 text-sm text-kumo-subtle">
-        <ChangeNote count={change} days={days} /> <span aria-hidden="true">vs previous {days} days</span>
+        <ChangeLine count={change} days={days} />
       </dd>
     )}
     {children && <dd className="mt-0.5 text-sm text-kumo-subtle">{children}</dd>}

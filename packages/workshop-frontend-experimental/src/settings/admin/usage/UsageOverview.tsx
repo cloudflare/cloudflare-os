@@ -12,7 +12,7 @@ import {
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { MONEY_TONE, PEOPLE_TONE, SOURCE_TONES, TIER_TONES } from './usagePalette'
-import { ChangeNote } from './UsageSummary'
+import { ChangeLine, ChangeNote } from './UsageSummary'
 
 // A figure under a tile's headline, its value at the line's end; how it moved before the value, and
 // anything that qualifies it, quieter, after.
@@ -57,7 +57,7 @@ const Tile = ({ title, value, unit, change, note, days, children }: TileProps) =
       </p>
       {change && (
         <p className="mt-0.5 text-sm text-kumo-subtle">
-          <ChangeNote count={change} days={days} /> <span aria-hidden="true">vs previous {days} days</span>
+          <ChangeLine count={change} days={days} />
         </p>
       )}
       {note && <p className="mt-0.5 text-sm text-kumo-subtle">{note}</p>}
@@ -258,6 +258,8 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
                     </ul>
                   )}
             </SettingsCard>
+            {/* The second column holds the two shorter lists, one over the other, as long as the first. */}
+            <div className="flex flex-col gap-3">
             <SettingsCard>
               <CardTitle>By source</CardTitle>
               <ul aria-label="Spend by source" className="flex flex-col">
@@ -282,10 +284,11 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
                   <UsageHint hint="Spend is known by workspace: a gadget’s model is its workspace’s">Top workspaces</UsageHint>
                 </CardTitle>
                 <ul aria-label="Most spent-on workspaces" className="flex flex-col">
-                  {spend.topWorkspaces.map(({ title, owner, cost, gadgets: count }) => (
-                    <li key={`${title} ${owner?.id ?? ''}`} className="border-t border-kumo-line py-3 first:border-t-0">
+                  {/* Titles need not be unique, nor set, so the rows are keyed by place. */}
+                  {spend.topWorkspaces.map(({ title, owner, cost, gadgets: count }, place) => (
+                    <li key={place} className="border-t border-kumo-line py-3 first:border-t-0">
                       <div className="flex items-baseline justify-between gap-4">
-                        <span className="min-w-0 truncate text-kumo-default">{title}</span>
+                        <span className={cn('min-w-0 truncate', title ? 'text-kumo-default' : 'text-kumo-subtle')}>{title || 'Untitled workspace'}</span>
                         <span className="shrink-0 text-kumo-default tabular-nums">{formatMoney(cost)}</span>
                       </div>
                       <Meter part={cost} whole={topWorkspace} tone={MONEY_TONE} />
@@ -297,6 +300,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
                 </ul>
               </SettingsCard>
             )}
+            </div>
           </div>
         </div>
       </SettingsGroup>

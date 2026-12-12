@@ -15,3 +15,9 @@ const people = stored('workshop-app:insights-people-columns', columnChoices, {})
  */
 export const readPeopleColumns = people.read
 export const writePeopleColumns = people.write
+
+const gadgets = stored('workshop-app:insights-gadgets-columns', columnChoices, {})
+
+/** Which columns Insights' Gadgets shows, for this device, kept as People's are. */
+export const readGadgetsColumns = gadgets.read
+export const writeGadgetsColumns = gadgets.write

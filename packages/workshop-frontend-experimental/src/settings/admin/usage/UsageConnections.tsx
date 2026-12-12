@@ -1,42 +1,20 @@
-import { useContext, useEffect, useState } from 'react'
-import type { AdminUsageConnection, AdminUsageConnectionSource, AdminUsageDay, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
+import type { AdminUsageConnection, AdminUsageConnectionSource, AdminUsageCount, AdminUsageDay } from '@gadgets/workshop-shared/api'
 import { ADMIN_USAGE_CONNECTION_SOURCES } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
-import { Button, SettingsCard, SettingsGroup } from '@gadgets/ui'
+import { SettingsCard, SettingsGroup } from '@gadgets/ui'
 import { DailyChart } from '@/components/DailyChart'
 import { TONE_BG } from '@/components/chartTones'
 import { SegmentBar } from '@/components/SegmentBar'
 import { ServiceLogo } from '@/components/ServiceLogo'
-import { ApiContext } from '@/rpc/ApiContext'
 import {
-  callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, SOURCE_DETAILS, SOURCE_NAMES,
+  callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, sentenceCase, SOURCE_DETAILS, SOURCE_NAMES,
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
+import { ReadFailed } from './UsageList'
+import { useServices } from './useServices'
 import { useUsageRead } from './useUsageRead'
-
-
-/**
- * The services the deployment offers, as listed to the viewer, for their names, logos and resource
- * types; none where there is no signed-in API, or it could not be read, and the ids stand in.
- */
-const useServices = () => {
-  const session = useContext(ApiContext)
-  const api = session?.api
-  const [services, setServices] = useState<GatekeeperVendorInfo[]>([])
-  useEffect(() => {
-    if (!api || session.reconnecting) return
-    let cancelled = false
-    api.listGatekeeperVendors().then((list) => {
-      if (!cancelled) setServices(list)
-    }, () => {})
-    return () => {
-      cancelled = true
-    }
-  }, [api, session?.reconnecting])
-  return services
-}
 
 // What each source is, a swatch of its colour before it, for every bar in the part.
 const Legend = ({ shares }: { shares?: Map<AdminUsageConnectionSource, string> }) => (
@@ -60,6 +38,8 @@ export type UsageConnectionsProps = {
   reloads: number
   /** The window's days, for calls by day. */
   byDay: AdminUsageDay[]
+  /** Of the window's calls, those that did something in a service, beside the window before. */
+  actionsTaken: AdminUsageCount
   /** The index of the first day recorded, for the chart to shade those before. */
   firstKnown: number
   /** The window before was recorded all through, so that changes from it mean something. */
@@ -68,29 +48,22 @@ export type UsageConnectionsProps = {
 
 /**
  * The services the deployment relies on, over the last `days` days: every call a workspace made
- * for a connection, a read or an action, at a glance, by day, and where they came from; then each
- * service, most called first, with its calls by source on bars to one scale, the people and
- * workspaces they were for, and the resource types and actions called most.
+ * for a connection, a read or an action, and the actions alone, at a glance, by day, and where
+ * they came from, under the one key to the sources' colours; then each service, most called
+ * first, with its calls by source on bars to one scale, the people and workspaces they were for,
+ * its reads and actions, and the resource types and actions called most.
  */
-export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: UsageConnectionsProps) => {
+export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnown, compare }: UsageConnectionsProps) => {
   const { value: connections, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageConnections({ days }))
   const services = useServices()
 
   if (connections === undefined && failed === undefined) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading connections…</p>
-  if (connections === undefined) {
-    return (
-      <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-subtle">
-        Couldn’t load connections: {failed}
-        <Button variant="ghost" onClick={reload}>Try again</Button>
-      </p>
-    )
-  }
+  if (connections === undefined) return <ReadFailed what="connections" onRetry={reload} />
 
   const total = connections.reduce((sum, { calls }) => sum + calls.value, 0)
   const before = connections.reduce((sum, { calls }) => sum + calls.previous, 0)
   const sources = callsBySource(connections)
   const shares = new Map(sources.map(({ source, calls }) => [source, formatShare(calls, total)]))
-  const gadgetCalls = sources.find(({ source }) => source === 'gadget')?.calls ?? 0
   const used = connections.filter(({ calls }) => calls.value > 0)
   const most = Math.max(0, ...connections.map(({ calls }) => calls.value))
   const serviceOf = (vendorId: string) => services.find(({ id }) => id === vendorId)
@@ -98,9 +71,9 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
   const typeName = (vendorId: string, id: string) => {
     const service = serviceOf(vendorId)
     const title = service?.supportedResources.find((type) => type.id === id)?.title
-    if (!title) return nameOfId(id)
+    if (!title) return sentenceCase(nameOfId(id))
     const prefix = `${service!.description.displayName} `
-    return title.startsWith(prefix) && title.length > prefix.length ? title.charAt(prefix.length).toUpperCase() + title.slice(prefix.length + 1) : title
+    return sentenceCase(title.startsWith(prefix) && title.length > prefix.length ? title.slice(prefix.length) : title)
   }
 
   return (
@@ -121,8 +94,13 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
           change={compare ? { value: total, previous: before } : undefined}
           days={days}
         />
+        <Figure
+          label={<UsageHint hint="Calls that did something in a service: mail sent, an issue filed, a sheet updated">Actions taken</UsageHint>}
+          value={formatCount(actionsTaken.value)}
+          change={compare ? actionsTaken : undefined}
+          days={days}
+        />
         <Figure label="Services used" value={formatCount(used.length)} days={days} />
-        <Figure label={<UsageHint hint="Calls a gadget’s own code made">From gadgets</UsageHint>} value={total > 0 ? formatShare(gadgetCalls, total) : '—'} days={days} />
       </Summary>
       {total > 0 && (
         <SettingsGroup title="Calls" plain>
@@ -145,7 +123,6 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
         </SettingsGroup>
       )}
       <SettingsGroup title="Services" plain>
-        {connections.length > 0 && <div className="px-5"><Legend /></div>}
         <SettingsCard>
           {connections.length === 0
             ? <p className="py-4 text-kumo-subtle">No connections were used in the last {days} days.</p>
@@ -156,7 +133,7 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
                     const name = connection.name ?? service?.description.displayName ?? nameOfId(connection.vendorId)
                     const calls = connection.calls.value
                     const types = connection.topResourceTypes.map(({ name: id, calls: count }) => `${typeName(connection.vendorId, id)} ${formatCompactCount(count)}`)
-                    const actions = connection.topActions.map(({ name: action, calls: count }) => `${action} ${formatCompactCount(count)}`)
+                    const actions = connection.topActions.map(({ name: action, calls: count }) => `${sentenceCase(action)} ${formatCompactCount(count)}`)
                     return (
                       <li key={connection.vendorId} className="flex gap-3 border-t border-kumo-line py-4 first:border-t-0">
                         <ServiceLogo name={name} src={service?.description.logo?.url} color={service?.description.color} small />
@@ -176,7 +153,7 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
                           />
                           <span className="sr-only">{sourcesSaid(connection.bySource, calls)}</span>
                           <p className="text-sm text-kumo-subtle tabular-nums">
-                            {formatCount(connection.people)} {connection.people === 1 ? 'person' : 'people'} · {formatCount(connection.workspaces)} {connection.workspaces === 1 ? 'workspace' : 'workspaces'}
+                            {formatCount(connection.reads)} {connection.reads === 1 ? 'read' : 'reads'} · {formatCount(connection.actions)} {connection.actions === 1 ? 'action' : 'actions'} · {formatCount(connection.people)} {connection.people === 1 ? 'person' : 'people'} · {formatCount(connection.workspaces)} {connection.workspaces === 1 ? 'workspace' : 'workspaces'}
                           </p>
                           {(types.length > 0 || actions.length > 0) && (
                             <dl className="grid gap-x-3 gap-y-0.5 text-sm @lg:grid-cols-[auto_1fr]">

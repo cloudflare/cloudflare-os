@@ -9,7 +9,7 @@ import { AdminUsageSettings } from '@/settings/admin/AdminUsageSettings'
 import type { UsageShown } from '@/settings/admin/usage/usageFigures'
 import { never, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
-import { fakeUsageBlueprints, fakeUsageConnections, fakeUsageOverview, fakeUsagePeople, type UsageFake } from './usagePreviewData'
+import { fakeUsageBlueprints, fakeUsageConnections, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, type UsageFake } from './usagePreviewData'
 
 const STATES = {
   busy: 'Busy',
@@ -18,18 +18,22 @@ const STATES = {
   none: 'Nothing recorded yet',
   loading: 'Loading',
   failed: 'Couldn’t load',
+  refreshFailed: 'Couldn’t refresh',
   peopleFailed: 'People couldn’t load',
 } as const
 type State = keyof typeof STATES
 
 // A fake deployment for one state, which answers as the server would.
 const fakeFor = (state: State) => {
-  const fake: UsageFake = state === 'loading' || state === 'failed' || state === 'peopleFailed' ? 'busy' : state
+  const fake: UsageFake = state === 'busy' || state === 'recent' || state === 'quiet' || state === 'none' ? state : 'busy'
+  // Reads of the overview so far, for a refresh that fails after the first.
+  let reads = 0
   return previewAdmin({
     getUsageOverview: async (query) => {
       if (state === 'loading') return never()
       await previewDelay()
-      if (state === 'failed') throw new Error('The deployment didn’t answer.')
+      reads += 1
+      if (state === 'failed' || (state === 'refreshFailed' && reads > 1)) throw new Error('The deployment didn’t answer.')
       return fakeUsageOverview(fake, query)
     },
     getUsagePeople: async (query) => {
@@ -44,6 +48,10 @@ const fakeFor = (state: State) => {
     getUsageConnections: async (query) => {
       await previewDelay()
       return fakeUsageConnections(fake, query)
+    },
+    getUsageGadgets: async (query) => {
+      await previewDelay()
+      return fakeUsageGadgets(fake, query)
     },
   })
 }
@@ -84,7 +92,7 @@ export const AdminUsagePreview = () => {
   const [shown, setShown] = useState<UsageShown>({})
   return (
     <ApiContext value={SESSION}>
-      <Section title="AdminUsageSettings (an admin’s Insights: a window of 7, 30 or 90 days that every view follows, Refresh, and when the figures were read; Overview with people, spend and gadgets against the window before, activity and spend by day, spend by model and by purpose; People ordered from a heading (or the menu on a narrow screen), searched and paged, with columns chosen and kept on this device; Connections with calls by source, by day and by service; Blueprints with what they saved, then most made first; recorded only since partway into the window; nothing in the window; nothing recorded at all; while it loads; when it couldn’t be read; and when only People couldn’t)">
+      <Section title="AdminUsageSettings (an admin’s Insights: a window of 7, 30 or 90 days that every view follows, Refresh, when the figures were read and how far the data reaches; Overview with people, spend and reach against the window before, adoption, activity and spend by source by day, spend by model, by source and by workspace; People and Gadgets ordered both ways from a heading (or the menu on a narrow screen), searched and paged, with columns chosen and kept on this device; Connections with calls and actions by source, by day and by service; Blueprints with what they saved, then most made first; recorded only since partway into the window; nothing in the window; nothing recorded at all; while it loads; when it couldn’t be read; when a refresh failed over what was shown (press Refresh); and when only People couldn’t)">
         <div className="flex w-full flex-col gap-3">
           <div className="flex flex-wrap gap-1.5">
             {Object.entries(STATES).map(([key, label]) => (
@@ -99,7 +107,7 @@ export const AdminUsagePreview = () => {
           </div>
         </div>
       </Section>
-      <Section title="DailyChart (values a day, as lines with a legend or as bars, on light gridlines; pointed at, or moved along by the arrow keys once focused, a day's values show beside it; with nothing in it the axis keeps its shape)">
+      <Section title="DailyChart (values a day, as lines with a legend, as bars, or as bars stacked by series with their total, on light gridlines; pointed at, or moved along by the arrow keys once focused, a day's values show beside it; with nothing in it the axis keeps its shape and says so)">
         <div className="grid w-full max-w-3xl gap-3 md:grid-cols-2">
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
             <DailyChart
@@ -115,6 +123,21 @@ export const AdminUsagePreview = () => {
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
             <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'teal' }]} formatValue={money} partialLast />
+          </div>
+          <div className="rounded-3xl bg-kumo-tint px-5 py-4">
+            <DailyChart
+              aria-label="Spend by day, by source"
+              kind="bar"
+              days={WEEK}
+              dayNames={WEEK_NAMES}
+              series={[
+                { label: 'Chats', values: [3.1, 30.2, 33.5, 41.0, 38.3, 28.9, 5.0], tone: 'blue' },
+                { label: 'Automations', values: [1.1, 6.4, 6.2, 8.5, 7.6, 6.1, 1.2], tone: 'orange' },
+                { label: 'Gadgets', values: [0, 1.5, 2.0, 2.53, 2.0, 1.2, 0.2], tone: 'purple' },
+              ]}
+              formatValue={money}
+              partialLast
+            />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
             <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'teal' }]} formatValue={money} partialLast />
