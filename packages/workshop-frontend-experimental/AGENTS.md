@@ -2474,15 +2474,17 @@ in the chat: the Keep card is the one place a change is approved or denied. What
 did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
 The `doc-edit` scenario has one.
 
-The library beside a chat lists every such connection of the workspace, not only those the chat
-changed: a connected document is there to open from the start, and after a reload, when the action
-that changed it may be further back than is loaded (`useChatLibrary`, `withConnections`). The
-workspace's connections are read beside a chat alone (`useWorkspaceConnections`), and again when
-the chat has seen another made (`connectionsSeen`: sent with a message, or asked for and set up),
-as nothing says when one is. What is sent in several chats is a connection in each, all to one
-address (`ObserverBindingNeed.resourceUrl`), so each address is listed once, and one connection
-asked whether it draws it (`distinctConnections`): as the chat last changed it, or else by the
-first made. One the chat has not changed has no time, and comes after what does.
+The library beside a chat lists such a connection only while a change of the chat's waits on it
+(`listedBesideChat` over `chatAsideItems`, in `useChatLibrary`), with what the workspace made.
+The workspace says every action that waits, however far back, so the list is the same however
+much of the conversation is loaded; what the chat changed and kept, or was sent and has not
+changed, is not listed, as nothing says which chat can reach which connection but the messages
+themselves, which are not all loaded. Those are opened from where they are in the conversation:
+the pill of the message one was sent with, an action's card, the keep card. Whatever is shown is
+described all the same (`ChatLibrary.known`): by the chat's own rows, or by the workspace's
+connections (`connectionItems`), which say how each is drawn and where it is, read beside a chat
+alone (`useWorkspaceConnections`) and again when the chat has seen another made
+(`connectionsSeen`: sent with a message, or asked for and set up), as nothing says when one is.
 
 ## On a narrow screen
 

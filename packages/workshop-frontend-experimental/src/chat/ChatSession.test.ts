@@ -1283,6 +1283,20 @@ describe('ChatSession', () => {
       expect(ready(session).actionError).toBeUndefined()
     })
 
+    it('keeps no action past the last one shown waiting, however often it tries', async () => {
+      const queued = (id: number) => log({ id, description: { title: 'Create issue', description: '', implementsRevert: false, autoApprovable: false } })
+      const { fake, session } = await workingOn([changes(1, binding), actionMessage(2, queued(4)), actionMessage(3, queued(9)), actionMessage(4, log({ id: 12, state: 'approved' }))])
+      fake.mergeChanges.mockResolvedValueOnce({ outcome: 'stale' })
+      await session.keepChanges()
+      expect(fake.mergeChanges.mock.calls).toEqual([[0, { through: 9 }], [0, { through: 9 }]])
+    })
+
+    it('keeps no action where none is shown waiting', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.keepChanges()
+      expect(fake.mergeChanges).toHaveBeenCalledExactlyOnceWith(0, { through: -1 })
+    })
+
     it('leaves them waiting when what was kept elsewhere conflicts with them', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       fake.mergeChanges.mockResolvedValueOnce({ outcome: 'stale' })

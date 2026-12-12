@@ -640,25 +640,39 @@ export class ChatSession {
    * conflicts, which then wait with the rest. An action that could not be carried out is not
    * tried again: nothing kept elsewhere is why.
    */
-  keepChanges = () => this.#answer((overseer) => this.#merge(overseer))
+  keepChanges = () => {
+    const through = this.#shownThrough()
+    return this.#answer((overseer) => this.#merge(overseer, through))
+  }
 
   /**
    * Keeps the chat's changes, as `keepChanges` does, and once they are kept has it keep what it
    * changes from now on by itself (Auto), which the workspace may refuse with why. Changes nothing
    * where they could not be kept.
    */
-  keepAlways = () => this.#answer(async (overseer) => {
-    await this.#merge(overseer)
-    await overseer.setChatMode(this.chatId, 'auto')
-  })
+  keepAlways = () => {
+    const through = this.#shownThrough()
+    return this.#answer(async (overseer) => {
+      await this.#merge(overseer, through)
+      await overseer.setChatMode(this.chatId, 'auto')
+    })
+  }
 
-  async #merge(overseer: ChatOverseer) {
-    const { outcome } = await overseer.mergeChanges(this.chatId)
+  /**
+   * The last action shown waiting as the answer is given, or -1 with none: keeping applies none
+   * after it (`MergeChangesOptions.through`), as one that arrives meanwhile was never looked at.
+   */
+  #shownThrough() {
+    return [...this.#feed.items, ...this.#feed.pinned].reduce((last, item) => (item.kind === 'action' && item.state === 'pending' ? Math.max(last, item.actionId) : last), -1)
+  }
+
+  async #merge(overseer: ChatOverseer, through: number) {
+    const { outcome } = await overseer.mergeChanges(this.chatId, { through })
     if (outcome === 'merged') return
     if (outcome === 'failed') throw new Error(KEEP_FAILED)
     const { conflictPaths } = await overseer.updateChatFromMainline(this.chatId)
     if (conflictPaths.length) throw new Error('The latest accepted changes conflict with these. Look over the files, then keep them.')
-    const retried = await overseer.mergeChanges(this.chatId)
+    const retried = await overseer.mergeChanges(this.chatId, { through })
     if (retried.outcome === 'failed') throw new Error(KEEP_FAILED)
     if (retried.outcome !== 'merged') throw new Error('Someone else’s changes landed meanwhile. Try again.')
   }
@@ -693,10 +707,13 @@ export class ChatSession {
    * Denies the actions keeping would apply (`actionIds`), and keeps what is left, which is code
    * private to the chat alone (a worktree's), as Review would have kept it but for them.
    */
-  denyActions = (actionIds: readonly number[]) => this.#answer(async (overseer) => {
-    await Promise.all(actionIds.map((actionId) => overseer.rejectAction(actionId)))
-    await this.#merge(overseer)
-  })
+  denyActions = (actionIds: readonly number[]) => {
+    const through = this.#shownThrough()
+    return this.#answer(async (overseer) => {
+      await Promise.all(actionIds.map((actionId) => overseer.rejectAction(actionId)))
+      await this.#merge(overseer, through)
+    })
+  }
 
   denyConnection = (requestId: string) => this.#ask((overseer) => overseer.denyConnectionRequest(requestId))
 

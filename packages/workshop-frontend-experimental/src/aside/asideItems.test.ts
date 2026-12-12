@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionsSeen, distinctConnections, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, withConnections, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -148,34 +148,24 @@ describe('connections beside a chat', () => {
 describe('a workspace’s connections beside a chat', () => {
   const DOC = { id: 7, title: 'Decisions', url: 'https://docs.example.com/7', service: { name: 'Google Docs' } }
 
-  it('lists each that draws what it reaches, whether or not the chat changed it, after what has a time', () => {
-    const items = withConnections('ws', chatAsideItems('ws', 3, ready([user(0, new Date(1)), output(1, 9, 'Report')])), [DOC, { id: 8, title: '' }])
-    expect(items.map(({ key, title }) => [key, title])).toEqual([['9', 'Report'], ['connection-7', 'Decisions'], ['connection-8', 'Connection']])
-    expect(items[1]).toMatchObject({ connection: { workspaceId: 'ws', gatekeeperId: 7, url: DOC.url, service: DOC.service, chatId: undefined } })
-    expect(items[1].at).toBeUndefined()
-    expect(workspaceAsideItems('ws', 3, [], items).map(({ key }) => key)).toEqual(['9', 'connection-7', 'connection-8'])
+  it('lists, of what the chat changed, only what a change still waits on, with what it made', () => {
+    const kept: ActionItem = { ...action(2, 8), state: 'approved', waitsForKeep: false }
+    const chat = chatAsideItems('ws', 3, ready([user(0, new Date(1), ['notes.txt']), output(1, 9, 'Report'), kept], [action(3, 7)]), () => true)
+    expect(chat.map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'connection-8', 'file-notes.txt'])
+    expect(listedBesideChat(chat).map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'file-notes.txt'])
+    // Changed and kept, and changed again since: the change that waits lists it.
+    const again = chatAsideItems('ws', 3, ready([action(1, 7), { ...kept, gatekeeperId: 7 }]), () => true)
+    expect(listedBesideChat(again).map(({ key }) => key)).toEqual(['connection-7'])
+    expect(listedBesideChat(chatAsideItems('ws', 3, ready([kept]), () => true))).toEqual([])
   })
 
-  it('leaves one the chat changed as the chat has it, and still lists it as a whole beside an item of it', () => {
-    const chat = chatAsideItems('ws', 3, ready([user(0, new Date(1)), action(1, 7), action(2, 8, 'doc-1')]), () => true)
-    const items = withConnections('ws', chat, [DOC, { id: 8, title: 'Folder' }], 3)
-    expect(items.map(({ key, title, at }) => [key, title, at])).toEqual([
-      ['connection-8:doc-1', 'File doc-1', new Date(1)],
-      ['connection-7', 'Doc 7', new Date(1)],
-      ['connection-8', 'Folder', undefined],
-    ])
-    // On the chat's branch, where it has one.
-    expect(items[2]).toMatchObject({ connection: { chatId: 3 } })
-  })
-
-  it('lists what several connections reach once: as the chat last changed it, or by the first made', () => {
-    // Sent in three chats, a connection in each, and changed in this one through the last.
-    const again = [DOC, { ...DOC, id: 11 }, { ...DOC, id: 12 }, { id: 13, title: 'No address' }, { id: 14, title: 'No address' }]
-    expect(distinctConnections(again).map(({ id }) => id)).toEqual([7, 13, 14])
-    expect(withConnections('ws', [], again).map(({ key }) => key)).toEqual(['connection-7', 'connection-13', 'connection-14'])
-    const changed: ActionItem = { ...action(1, 12), resource: { title: 'Decisions', url: DOC.url } }
-    const chat = chatAsideItems('ws', 3, ready([changed, { ...changed, id: 2, key: 'action:2', gatekeeperId: 11 }]), () => true)
-    expect(withConnections('ws', chat, distinctConnections(again)).map(({ key }) => key)).toEqual(['connection-11', 'connection-13', 'connection-14'])
+  it('describes each of the workspace’s as a whole, on the chat’s branch where it has one, to be shown and not listed', () => {
+    const items = connectionItems('ws', [DOC, { id: 8, title: '' }], 3)
+    expect(items.map(({ key, title }) => [key, title])).toEqual([['connection-7', 'Decisions'], ['connection-8', 'Connection']])
+    expect(items[0]).toMatchObject({ connection: { workspaceId: 'ws', gatekeeperId: 7, url: DOC.url, service: DOC.service, chatId: 3 } })
+    // One opened from the message it was sent with is told by it.
+    expect(asideItemFor('ws', { kind: 'connection', gatekeeperId: 7 }, 3, items)).toBe(items[0])
+    expect(listedBesideChat(items)).toEqual([])
   })
 
   it('counts the connections a chat has seen made: sent with a message, or asked for and set up', () => {

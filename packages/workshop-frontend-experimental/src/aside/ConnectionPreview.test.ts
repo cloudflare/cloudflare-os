@@ -36,10 +36,13 @@ const action = (gatekeeperId: number, state: ActionLogEntry['state'], anchor?: s
 
 const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ modules: [{ path: 'client.js', code: 'export default { main() {} }' }] }), item }: { bundle?: Promise<UiBundle | null>; item?: string } = {}) => {
   const disposed: string[] = []
+  // What each connection to the workspace, and each session to the connection, was to be told on when it goes.
+  const broken: Array<(error: unknown) => void> = []
+  const sessionBroken: Array<(error: unknown) => void> = []
   let actions: ActionsSubscriber | undefined
   const gatekeeper: PreviewGatekeeper = {
     getUiBundle: vi.fn<PreviewGatekeeper['getUiBundle']>(() => bundle),
-    connectToGadget: vi.fn<PreviewGatekeeper['connectToGadget']>(() => pipelined(Promise.resolve({ [Symbol.dispose]: () => disposed.push('session'), onRpcBroken: () => {} }))),
+    connectToGadget: vi.fn<PreviewGatekeeper['connectToGadget']>(() => pipelined(Promise.resolve({ [Symbol.dispose]: () => disposed.push('session'), onRpcBroken: (callback) => void sessionBroken.push(callback) }))),
     [Symbol.dispose]: () => disposed.push('gatekeeper'),
   }
   const overseer: PreviewOverseer = {
@@ -48,13 +51,14 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ modules: [{ path: '
       actions = subscriber as unknown as ActionsSubscriber
       return { [Symbol.dispose]: () => disposed.push('actions') }
     }),
+    onRpcBroken: (callback) => void broken.push(callback),
     [Symbol.dispose]: () => disposed.push('overseer'),
   }
   const frame = { postMessage: vi.fn<Window['postMessage']>() }
   const preview = new ConnectionPreview(() => overseer, 61, { item, chatId: 3 })
   preview.showIn(() => frame as unknown as Window)
   const handshake = () => received?.({ source: frame as unknown as Window, origin: 'null', data: 'handshake', ports: [{ close: vi.fn<() => void>() } as unknown as MessagePort] })
-  return { preview, gatekeeper, overseer, frame, disposed, handshake, actions: () => actions! }
+  return { preview, gatekeeper, overseer, frame, disposed, handshake, broken, sessionBroken, actions: () => actions! }
 }
 
 describe('ConnectionPreview', () => {
@@ -84,6 +88,33 @@ describe('ConnectionPreview', () => {
     vi.mocked(gatekeeper.getUiBundle).mockResolvedValueOnce({ modules: [] })
     preview.reload()
     await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+  })
+
+  it('draws it again when its workspace goes, the page staying until the new one takes its place', async () => {
+    const { preview, gatekeeper, broken, disposed } = setUp()
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    const shown = preview.getSnapshot()
+    broken[0](new Error('The workspace restarted.'))
+    expect(preview.getSnapshot()).toBe(shown)
+    expect(disposed).toContain('overseer')
+    await vi.waitFor(() => expect(preview.getSnapshot()).not.toBe(shown))
+    expect(preview.getSnapshot()).toMatchObject({ status: 'ready' })
+    // The connection it let go says nothing more.
+    broken[0](new Error('Again.'))
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
+  })
+
+  it('draws it again when the page’s session goes, and says why where the new one cannot be drawn', async () => {
+    const { preview, gatekeeper, handshake, sessionBroken } = setUp()
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    handshake()
+    await vi.waitFor(() => expect(sessionBroken).toHaveLength(1))
+    vi.mocked(gatekeeper.getUiBundle).mockRejectedValueOnce(new Error('Its service is down.'))
+    sessionBroken[0](new Error('Gone.'))
+    await vi.waitFor(() => expect(preview.getSnapshot()).toEqual({ status: 'failed', message: 'Its service is down.' }))
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
   })
 
   it('tells the page to read again, once, after a burst of changes to what it draws, and not for anything else', async () => {

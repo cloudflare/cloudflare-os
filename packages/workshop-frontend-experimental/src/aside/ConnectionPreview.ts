@@ -22,7 +22,7 @@ export type PreviewGatekeeper = {
 export type PreviewOverseer = {
   getGatekeeperById(id: number): PreviewGatekeeper
   subscribeToActions(subscriber: Parameters<RpcStub<Overseer>['subscribeToActions']>[0], startAfter?: Date): Promise<Disposable>
-} & Disposable
+} & Disposable & Breakable
 
 export type ConnectionPreviewOptions = {
   /** The one item drawn, which the connection's code is sent to once it asks how (`GadgetHost.onNavigate`). */
@@ -45,8 +45,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * loaded into a page for a sandboxed frame as a gadget's UI is, and connected, once the page asks,
  * to a session to the connection, which stands where a gadget's server would. The page only
  * reads. Its reads show the changes waiting on the connection, marked, and it is told to read again
- * (`{ type: 'refresh' }`) as the actions on what it draws change. Observable through
- * `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
+ * (`{ type: 'refresh' }`) as the actions on what it draws change. When its workspace goes, as when
+ * it restarts, it is loaded again, the page staying until the new one takes its place. Observable
+ * through `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
  */
 export class ConnectionPreview {
   #listeners = new Set<() => void>()
@@ -95,8 +96,21 @@ export class ConnectionPreview {
 
   /** Loads it again from the start, as after it could not be. */
   reload = () => {
+    const run = ++this.#run
     this.#close()
-    void this.#load(++this.#run)
+    void this.#load(run)
+  }
+
+  /**
+   * Run `run` lost the connection, such as when its workspace restarted, and with it the page's
+   * reads. A page that is shown is loaded again, staying until the new one takes its place;
+   * anything else is left to the load, which says why it failed.
+   */
+  #lost(run: number) {
+    if (run !== this.#run || this.#ui.status !== 'ready') return
+    const next = ++this.#run
+    this.#close()
+    void this.#load(next, true)
   }
 
   #publish(ui: ConnectionUi) {
@@ -104,10 +118,11 @@ export class ConnectionPreview {
     for (const listener of this.#listeners) listener()
   }
 
-  async #load(run: number) {
+  async #load(run: number, quietly = false) {
     const load = ++this.#loads
-    this.#publish({ status: 'loading' })
+    if (!quietly) this.#publish({ status: 'loading' })
     const overseer = (this.#overseer = this.open())
+    overseer.onRpcBroken(() => this.#lost(run))
     const gatekeeper = (this.#gatekeeper = overseer.getGatekeeperById(this.gatekeeperId))
     // Entries from before it opened are skipped: its first read already shows them.
     this.#actions = overseer.subscribeToActions(new ActionUpdates((entry) => {
@@ -170,7 +185,10 @@ export class ConnectionPreview {
     // Not waited for: the page's first calls are pipelined on it.
     const server = gatekeeper.connectToGadget(this.options.chatId)
     const run = this.#run
-    server.then(undefined, (error: unknown) => {
+    let connected = false
+    server.then(() => {
+      connected = true
+    }, (error: unknown) => {
       if (run !== this.#run || this.#link?.server !== server) return
       this.#unlink()
       this.#publish({ status: 'failed', message: `Couldn’t connect to it: ${messageOf(error)}` })
@@ -192,6 +210,11 @@ export class ConnectionPreview {
       pointerAt: () => {},
     })
     this.#link = { server, session: newMessagePortRpcSession(port, root) }
+    // The page reads through the session, which can go without the rest. One that never connected
+    // says so instead.
+    server.onRpcBroken(() => {
+      if (connected && this.#link?.server === server) this.#lost(run)
+    })
   }
 
   #unlink() {
