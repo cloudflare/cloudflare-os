@@ -53,7 +53,8 @@ const REFUSED = "The approval queue refused this observation.";
 const ROOT_READS = [
   "getSettings", "listUsers", "listWorkspaces", "inspectWorkspace", "inspectUser",
   "listAdminAudit", "getAdminAuditStats", "getUsageOverview", "getUsagePeople",
-  "getUsageBlueprints", "getUsageConnections", "listContentAccessRequests", "getContentAccessRequest",
+  "getUsageBlueprints", "getUsageConnections", "getUsageGadgets", "listContentAccessRequests",
+  "getContentAccessRequest",
 ] as const;
 const WORKSPACE_READS = [
   "describe", "listChats", "getChat", "getChatState", "listChatAttachments", "readChatAttachment",
@@ -84,7 +85,7 @@ const TITLES = {
     "Read admin settings", "List users", "List workspaces", "Open an admin view of a workspace",
     "Open an admin view of a user's account", "Read the admin audit log",
     "Read admin audit statistics", "Read usage", "Read people's usage", "Read blueprint usage",
-    "Read connection usage",
+    "Read connection usage", "Read gadget usage",
     "List content access requests", "Read a content access request",
   ],
   workspace: [

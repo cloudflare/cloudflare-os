@@ -68,20 +68,32 @@ function merge(into: PendingUsage["batch"], from: PendingUsage["batch"]): void {
     let sum = (into.connectionCalls ??= []).find(other => other.day === call.day &&
         other.vendor === call.vendor && other.source === call.source &&
         other.userId === call.userId && other.resource === call.resource &&
-        other.action === call.action);
+        other.action === call.action && other.gadgetId === call.gadgetId);
     if (sum) sum.calls += call.calls;
     else into.connectionCalls.push({ ...call });
+  }
+  for (let build of from.built ?? []) {
+    if (!(into.built ??= []).some(other => other.day === build.day &&
+        other.userId === build.userId)) {
+      into.built.push({ ...build });
+    }
+  }
+  for (let run of from.gadgetRuns ?? []) {
+    let sum = (into.gadgetRuns ??= []).find(other =>
+      other.day === run.day && other.gadgetId === run.gadgetId);
+    if (sum) sum.runs += run.runs;
+    else into.gadgetRuns.push({ ...run });
   }
   if (from.blueprintUses?.length) (into.blueprintUses ??= []).push(...from.blueprintUses);
   if (from.published?.length) (into.published ??= []).push(...from.published);
 }
 
 /**
- * Gathers one workspace's usage (model requests, turns, days active, gadgets made and opened,
- * connection calls, blueprints used and published), coalesced as UsageStore rolls it up, and
- * sends it to UsageDurableObject as one UsageBatch with the workspace's current gadget count,
- * never per request. What is gathered is stored with the workspace as it is gathered
- * (`storage`), so that eviction loses none of it: the Overseer's alarm sends it once
+ * Gathers one workspace's usage (model requests, turns, days active, gadgets made, changed, opened
+ * and woken, connection calls, blueprints used and published), coalesced as UsageStore rolls it
+ * up, and sends it to UsageDurableObject as one UsageBatch with what the workspace is now
+ * (UsageBatch.about), never per request. What is gathered is stored with the workspace as it is
+ * gathered (`storage`), so that eviction loses none of it: the Overseer's alarm sends it once
  * USAGE_FLUSH_DELAY_MS have passed (see dueAt()), and keeps it for the next try when a send fails.
  * Lost all the same: what a workspace gathered when a send at its deletion (deleted()) fails.
  * Counted twice: a batch whose send was applied but whose answer was lost.
@@ -95,8 +107,8 @@ export class UsageRecorder {
               },
               // Called when usage is first gathered, so that the alarm is set for dueAt().
               private onPending: () => void,
-              // The gadgets the workspace holds now, which every batch reports.
-              private gadgetCount: () => number) {}
+              // What the workspace is now, which every batch reports.
+              private about: () => Promise<NonNullable<UsageBatch["about"]>>) {}
 
   /** A model request that cost `cost` dollars, confirmed when AI Gateway priced it. */
   charge(charge: UsageCharge, cost: number, confirmed: boolean): void {
@@ -122,14 +134,25 @@ export class UsageRecorder {
     this.#add({ gadgetOpens: [{ day: usageDay(Date.now()), gadgetId, userId, other }] });
   }
 
-  /** The workspace's gadgets changed: the next batch reports how many it holds. */
+  /** The workspace's gadgets changed: the next batch reports them. */
   gadgetsChanged(): void {
     this.#add({});
   }
 
-  /** A read or action mediated for a connection of `vendor`, charged to `userId`. */
+  /** `userId` merged changes that touched a gadget or automation today. */
+  built(userId: string): void {
+    this.#add({ built: [{ day: usageDay(Date.now()), userId }] });
+  }
+
+  /** A hook firing woke gadget `gadgetId`. */
+  gadgetRun(gadgetId: string): void {
+    this.#add({ gadgetRuns: [{ day: usageDay(Date.now()), gadgetId, runs: 1 }] });
+  }
+
+  /** A read or action mediated for a connection of `vendor`, charged to `userId`, made by gadget
+   * `gadgetId`'s code, UI or hook if one made it. */
   connectionCall(call: { vendor: string; source: AdminUsageConnectionSource; userId: string;
-                         resource?: string; action?: string }): void {
+                         resource?: string; action?: string; gadgetId?: string }): void {
     this.#add({ connectionCalls: [{ day: usageDay(Date.now()), ...call, calls: 1 }] });
   }
 
@@ -180,8 +203,8 @@ export class UsageRecorder {
     if (!pending || (onlyDue && pending.since + USAGE_FLUSH_DELAY_MS > Date.now())) return;
     this.storage.put(undefined);
     try {
-      await this.send(
-          { workspaceId: this.workspaceId, ...pending.batch, gadgetCount: this.gadgetCount() });
+      let about = await this.about();
+      await this.send({ workspaceId: this.workspaceId, ...pending.batch, about });
     } catch (error) {
       logger.warn("failed to record workspace usage", { event: "usage.record.failed", error });
       let meanwhile = this.storage.get();
@@ -197,7 +220,9 @@ export class UsageRecorder {
   async deleted(): Promise<void> {
     let pending = this.storage.get();
     try {
-      await this.send({ workspaceId: this.workspaceId, ...pending?.batch, gadgetCount: 0 });
+      let about = await this.about();
+      await this.send({ workspaceId: this.workspaceId, ...pending?.batch,
+        about: { ...about, gadgets: [] } });
     } catch (error) {
       logger.warn("failed to record a deleted workspace's usage", {
         event: "usage.record.failed", error,

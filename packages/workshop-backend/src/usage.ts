@@ -1,5 +1,6 @@
 import type {
-  AdminUsageBlueprint, AdminUsageConnection, AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort,
+  AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetPage, AdminUsageGadgetSort,
+  AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort, AdminUsageSortDirection,
 } from "@gadgets/workshop-shared/api";
 import { DurableObject } from "cloudflare:workers";
 import { isBundledBlueprint } from "./bundled-blueprints.js";
@@ -88,23 +89,44 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     return await this.#answer(["overview", days], async now => {
       let { fromMs, endMs, previousFromMs } = usageWindow(days, now);
-      let counts = await this.#directory.usageCounts({ fromMs, endMs, previousFromMs });
-      return this.#store.overview(days, now, counts);
+      let [counts, names] = await Promise.all([
+        this.#directory.usageCounts({ fromMs, endMs, previousFromMs }), this.#names()]);
+      return this.#store.overview(days, now, counts, names);
     });
   }
 
   /** AdminApi.getUsagePeople() for validated options. Rejects a `query` as the directory's
    * searches do. */
   async people(options: {
-    days: number; sort: AdminUsagePeopleSort; query: string; offset: number; limit: number;
+    days: number; sort: AdminUsagePeopleSort; direction: AdminUsageSortDirection; query: string;
+    offset: number; limit: number;
   }): Promise<AdminUsagePeoplePage> {
-    let { days, sort, query, offset, limit } = options;
+    let { days, sort, direction, query, offset, limit } = options;
     validateQuery(query);
     await this.#seedDemoOnce();
-    return await this.#answer(["people", days, sort, query, offset, limit], async now => {
-      let people = await this.#directory.usagePeople(query);
-      return this.#store.people({ days, sort, offset, limit }, now, people);
-    });
+    return await this.#answer(["people", days, sort, direction, query, offset, limit],
+        async now => {
+          let people = await this.#directory.usagePeople(query);
+          return this.#store.people({ days, sort, direction, offset, limit }, now, people);
+        });
+  }
+
+  /** AdminApi.getUsageGadgets() for validated options. Rejects a `query` as people() does. */
+  async gadgets(options: {
+    days: number; sort: AdminUsageGadgetSort; direction: AdminUsageSortDirection; query: string;
+    offset: number; limit: number;
+  }): Promise<AdminUsageGadgetPage> {
+    validateQuery(options.query);
+    await this.#seedDemoOnce();
+    let { days, sort, direction, query, offset, limit } = options;
+    return await this.#answer(["gadgets", days, sort, direction, query, offset, limit],
+        async now => this.#store.gadgets(
+            { days, sort, direction, query, offset, limit }, now, await this.#names()));
+  }
+
+  // Every account's display name, by canonical id, for owners the store knows by id alone.
+  async #names(): Promise<Map<string, string>> {
+    return new Map((await this.#directory.usagePeople("")).map(person => [person.id, person.name]));
   }
 
   /** AdminApi.getUsageBlueprints() for a validated `days`. */

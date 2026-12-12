@@ -23,8 +23,11 @@ declare module "cloudflare:workers" {
 //
 //   USAGE_LOAD_TEST=1 pnpm exec vitest run __tests__/usage-load.test.ts --silent=false
 //
-// Measured on an M-series laptop (workerd, local SQLite), 2026-12-12: see the summary printed,
-// and the design note in usage-store.ts.
+// Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12: 266 MB a year in once
+// folded; reads at 7 / 30 / 90 / 365 days, in ms: overview 113 / 184 / 242 / 407, people by spend
+// 42 / 87 / 208 / 486, by gadgets used 42 / 100 / 234 / 537, by people reached
+// 49 / 141 / 296 / 668, gadgets 131 / 137 / 163 / 214, blueprints 1 / 10 / 35 / 87, connections
+// 8 / 18 / 41 / 108. Runs vary by a fifth or so with what else the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;
@@ -84,11 +87,12 @@ function synthesize(sql: SqlStorage): void {
   sql.exec(`INSERT INTO user_refs (ref, user_id) SELECT u, 'person-' || u || '@example.com'
     FROM load_people`);
   // Three workspaces a person, two gadgets each.
-  sql.exec(`INSERT INTO workspace_refs (ref, workspace)
-    SELECT u + k * ${USERS}, printf('%064x', u + k * ${USERS}) FROM load_people,
-      (SELECT 0 AS k UNION ALL SELECT 1 UNION ALL SELECT 2)`);
-  sql.exec(`INSERT INTO gadget_refs (ref, ws, gadget)
-    SELECT ref * 2 - g, ref, g FROM workspace_refs, (SELECT 0 AS g UNION ALL SELECT 1)`);
+  sql.exec(`INSERT INTO workspace_refs (ref, workspace, title, owner)
+    SELECT u + k * ${USERS}, printf('%064x', u + k * ${USERS}), 'Workspace ' || (u + k * ${USERS}),
+      u FROM load_people, (SELECT 0 AS k UNION ALL SELECT 1 UNION ALL SELECT 2)`);
+  sql.exec(`INSERT INTO gadget_refs (ref, ws, gadget, title, created)
+    SELECT ref * 2 - g, ref, g, 'Gadget ' || (ref * 2 - g), '${start}' FROM workspace_refs,
+      (SELECT 0 AS g UNION ALL SELECT 1)`);
   sql.exec("INSERT INTO workspace_gadgets (ws, count) SELECT ref, 2 FROM workspace_refs");
 
   // Who was active when: each person's day, with which of their workspaces, whether they built.
@@ -107,7 +111,8 @@ function synthesize(sql: SqlStorage): void {
     WHERE builds AND r % 5 < 2`);
   bitmaps(sql, "user_workspace_days", ["user", "ws"],
       "SELECT u AS user, ws, d FROM load_act WHERE builds ORDER BY u, ws");
-  for (let [kind, where] of [["active", "1"], ["builds", "builds"], ["gadgets", "r % 10 < 6"]]) {
+  for (let [kind, where] of [["active", "1"], ["chats", "builds"],
+      ["builds", "builds AND r % 3 = 0"], ["gadgets", "r % 10 < 6"]]) {
     bitmaps(sql, "person_days", ["user", "kind"],
         `SELECT u AS user, '${kind}' AS kind, d FROM load_act WHERE ${where} ORDER BY u`);
   }
@@ -126,17 +131,25 @@ function synthesize(sql: SqlStorage): void {
     GROUP BY day, model, purpose`);
   // Gadgets: their own, and a few hundred shared tools others open.
   sql.exec(`CREATE TABLE load_opens AS
-    SELECT ws * 2 - (r % 2) AS gadget, u AS user, 0 AS other, d FROM load_act WHERE r % 10 < 6
-    UNION ALL SELECT (1 + (r * r) % 400) * 2, u, 1, d FROM load_act
+    SELECT ws * 2 - (r % 2) AS gadget, u AS user, 0 AS other, d, day FROM load_act
+    WHERE r % 10 < 6
+    UNION ALL SELECT (1 + (r * r) % 400) * 2, u, 1, d, day FROM load_act
       WHERE r % 10 < 3 AND u != 1 + (r * r) % 400`);
+  // A person opens a gadget once a day, and a third of the gadgets run on a schedule.
+  sql.exec(`INSERT INTO gadget_stats_daily (day, gadget, opens, runs)
+    SELECT day, gadget, count(DISTINCT user), CASE WHEN gadget % 3 = 0 THEN 4 ELSE 0 END
+    FROM load_opens GROUP BY day, gadget`);
   bitmaps(sql, "gadget_use_days", ["user", "gadget"],
       "SELECT DISTINCT user, gadget, d FROM load_opens ORDER BY user, gadget");
   bitmaps(sql, "gadget_days", ["gadget", "kind"],
       "SELECT DISTINCT gadget, 'used' AS kind, d FROM load_opens ORDER BY gadget");
   bitmaps(sql, "gadget_days", ["gadget", "kind"],
       "SELECT DISTINCT gadget, 'others' AS kind, d FROM load_opens WHERE other ORDER BY gadget");
-  sql.exec(`INSERT INTO day_totals (day, active, builders, gadget_users, spend)
-    SELECT day, count(*), sum(builds), sum(r % 10 < 6), sum(builds * (r % 500) / 100.0)
+  sql.exec(`INSERT INTO day_totals (day, active, chatters, builders, gadget_users, spend,
+      spend_chat, spend_automation)
+    SELECT day, count(*), sum(builds), sum(builds AND r % 3 = 0), sum(r % 10 < 6),
+      sum(builds * (r % 500) / 100.0), sum(builds * (r % 500) / 100.0) * 0.8,
+      sum(builds * (r % 500) / 100.0) * 0.2
     FROM load_act GROUP BY day`);
   sql.exec(`INSERT INTO gadget_daily (day, created) SELECT day, sum(builds * (r % 7 = 0))
     FROM load_act GROUP BY day`);
@@ -159,8 +172,13 @@ function synthesize(sql: SqlStorage): void {
       (SELECT 0 AS t UNION ALL SELECT 1 UNION ALL SELECT 2),
       (SELECT 0 AS a UNION ALL SELECT 1 UNION ALL SELECT 2)
     GROUP BY day, vendors.name, source, t, a`);
-  sql.exec(`INSERT INTO connection_vendor_daily (day, vendor, calls)
-    SELECT day, vendor, sum(calls) FROM connection_daily GROUP BY day, vendor`);
+  sql.exec(`INSERT INTO connection_vendor_daily (day, vendor, calls, actions)
+    SELECT day, vendor, sum(calls), sum(CASE WHEN action = '' THEN 0 ELSE calls END)
+    FROM connection_daily GROUP BY day, vendor`);
+  // Each workspace's first gadget calls its vendors itself.
+  sql.exec(`INSERT INTO gadget_services (gadget, vendor, last)
+    SELECT ws * 2, vendor, ${Math.round((NOW - 364 * DAY_MS - Date.UTC(2020, 0, 1)) / DAY_MS)}
+      + max(d) FROM load_calls GROUP BY ws, vendor`);
   // Blueprints: 300, a few dozen of them popular; a use for one active day in 25.
   sql.exec(`INSERT INTO blueprint_refs (ref, blueprint_id, title, author_id, author_name, bundled,
       build_cost)
@@ -185,12 +203,13 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
     let at = Date.now();
     let { rows, beforeFold } = await runInDurableObject(usage, (_instance, state) => {
       let sql = state.storage.sql;
-      new UsageStore(sql);
+      // Opening the store makes its tables.
+      void new UsageStore(sql);
       state.storage.transactionSync(() => synthesize(sql));
       let rows = Object.fromEntries(["user_daily", "user_model_daily", "workspace_daily",
         "connection_daily", "person_days", "workspace_days", "gadget_days", "gadget_use_days",
         "user_workspace_days", "connection_people_days", "connection_workspace_days",
-        "blueprint_uses"].map(table =>
+        "gadget_stats_daily", "gadget_services", "blueprint_uses"].map(table =>
         [table, sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n]));
       return { rows, beforeFold: sql.databaseSize };
     });
@@ -232,10 +251,14 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
     for (let days of [7, 30, 90, 365]) {
       let reads: Record<string, (store: UsageStore) => unknown> = {
         overview: store => store.overview(days, NOW, counts),
-        peopleBySpend: store => store.people({ days, sort: "spend", offset: 0, limit: 50 }, NOW,
-            people),
+        peopleBySpend: store => store.people(
+            { days, sort: "spend", direction: "desc", offset: 0, limit: 50 }, NOW, people),
         peopleByGadgetsUsed: store => store.people(
-            { days, sort: "gadgetsUsed", offset: 0, limit: 50 }, NOW, people),
+            { days, sort: "gadgetsUsed", direction: "desc", offset: 0, limit: 50 }, NOW, people),
+        peopleByPeopleReached: store => store.people(
+            { days, sort: "peopleReached", direction: "desc", offset: 0, limit: 50 }, NOW, people),
+        gadgets: store => store.gadgets({ days, sort: "usersBesidesOwner", direction: "desc",
+          query: "", offset: 0, limit: 50 }, NOW),
         blueprints: store => store.blueprints(days, NOW),
         connections: store => store.connections(days, NOW),
       };

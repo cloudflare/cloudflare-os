@@ -698,7 +698,7 @@ describe("AdminApiImpl audit log", () => {
       async () => {
     const { mint, callsTo } = deployment({ handlers: { usage: {
       overview: () => ({ days: 30 }), people: () => ({ people: [], total: 0 }),
-      blueprints: () => [],
+      blueprints: () => [], gadgets: () => ({ gadgets: [], total: 0 }),
       connections: () => [{ vendorId: "nobody-binds-this" }],
     } } });
     const api = mint();
@@ -715,9 +715,20 @@ describe("AdminApiImpl audit log", () => {
     await api.getUsagePeople();
     await api.getUsagePeople({ days: 7, sort: "gadgetsUsed", query: "ada", offset: 50, limit: 10,
       extra: true } as Parameters<AdminApiImpl["getUsagePeople"]>[0]);
+    await api.getUsagePeople({ sort: "name" });
+    await api.getUsagePeople({ sort: "name", direction: "desc" });
     expect(callsTo("usage", "people").map(call => call.args[0])).toStrictEqual([
-      { days: 30, sort: "spend", query: "", offset: 0, limit: 50 },
-      { days: 7, sort: "gadgetsUsed", query: "ada", offset: 50, limit: 10 },
+      { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50 },
+      { days: 7, sort: "gadgetsUsed", direction: "desc", query: "ada", offset: 50, limit: 10 },
+      { days: 30, sort: "name", direction: "asc", query: "", offset: 0, limit: 50 },
+      { days: 30, sort: "name", direction: "desc", query: "", offset: 0, limit: 50 },
+    ]);
+    await api.getUsageGadgets();
+    await api.getUsageGadgets({ days: 7, sort: "opens", direction: "asc", query: "x", offset: 5,
+      limit: 5 });
+    expect(callsTo("usage", "gadgets").map(call => call.args[0])).toStrictEqual([
+      { days: 30, sort: "usersBesidesOwner", direction: "desc", query: "", offset: 0, limit: 50 },
+      { days: 7, sort: "opens", direction: "asc", query: "x", offset: 5, limit: 5 },
     ]);
 
     for (let days of [0, 366, 2.5]) {
@@ -725,6 +736,7 @@ describe("AdminApiImpl audit log", () => {
       expect(await rejection(api.getUsageBlueprints({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageConnections({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsagePeople({ days }))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsageGadgets({ days }))).toBeInstanceOf(TypeError);
     }
     for (let offset of [-1, 1.5]) {
       expect(await rejection(api.getUsagePeople({ offset }))).toBeInstanceOf(TypeError);

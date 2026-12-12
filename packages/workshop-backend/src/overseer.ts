@@ -2745,8 +2745,16 @@ class OverseerImpl implements AgentHooks {
         batch => this.ctx.exports.UsageDurableObject.getByName("").record(batch),
         {get: () => this.storage.usagePending.get(), put: pending => this.storage.usagePending.put(pending)},
         () => this.#updateAlarm(),
-        () => [...this.storage.gadgets.list()]
-            .filter(record => record.type === "gadget" && !record.pending).length);
+        async () => ({
+          title: this.storage.title.get(),
+          ...this.ownerId && {owner: await this.getOwnerProfileId()},
+          gadgets: [...this.storage.gadgets.list()].flatMap(record =>
+            record.type === "gadget" && !record.pending ? [{
+              gadgetId: String(record.id), title: record.title,
+              created: usageDay(record.created.getTime()),
+              ...record.output && {output: record.output.id},
+            }] : []),
+        }));
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) => {
       let warm = this.#warmCharges.get(chatId);
       this.#addRequestCost(
@@ -6252,6 +6260,8 @@ class OverseerImpl implements AgentHooks {
       record.commitId = commitId;
       this.storage.gadgets.put(record);
     }
+    // Changing a gadget's code is building, in the deployment's usage.
+    if (commits.length > 0) this.usage.built(userMeta.profile.id);
 
     // Each gadget the chat proposed merging a blueprint release into now follows that
     // blueprint, at that release, which its head's history holds: from just above, or from
@@ -10895,15 +10905,15 @@ class OverseerImpl implements AgentHooks {
     this.#runAgentTurn(chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat);
   }
 
-  // What a turn's model requests went on, for the deployment's usage: "automation" for a turn no
-  // one started by hand (a gadget's prompt or callback, or a run its spawner started), else
-  // "chat". `initiator.id` is the person it is charged to either way, a gadget's owner for a
-  // gadget (see AiChatAuthorInfo.type).
+  // What a turn's model requests went on, for the deployment's usage: "agent" for a run a
+  // spawner started, "automation" for another turn no one started by hand (a gadget's prompt or
+  // a callback), else "chat". `initiator.id` is the person it is charged to either way, a
+  // gadget's owner for a gadget (see AiChatAuthorInfo.type).
   #turnPurpose(chatId: number, initiator: AiChatAuthorInfo, callbackInitiated: boolean)
-      : "chat" | "automation" {
+      : "chat" | "agent" | "automation" {
     let meta = this.storage.chatMeta.get(chatId);
-    return initiator.type === "gadget" || callbackInitiated || (meta && isAgentRun(meta))
-        ? "automation" : "chat";
+    return meta && isAgentRun(meta) ? "agent"
+      : initiator.type === "gadget" || callbackInitiated ? "automation" : "chat";
   }
 
   // Count one read or action mediated for a connection in the deployment's usage, under its
@@ -10917,19 +10927,23 @@ class OverseerImpl implements AgentHooks {
     let resource = spec?.type === "gatekeeper" ? spec.resourceTypeId : undefined;
     let source: AdminUsageConnectionSource;
     let userId: string | undefined;
+    let gadgetId: string | undefined;
     if (caller.from === "agent") {
       let turn = this.storage.activeAgents.get(caller.chatId);
-      let meta = this.storage.chatMeta.get(caller.chatId);
-      source = meta && isAgentRun(meta) ? "agent"
-        : turn && this.#turnPurpose(caller.chatId, turn.initiator, turn.callbackInitiated) === "chat"
-        ? "chat" : "automation";
+      source = turn ? this.#turnPurpose(caller.chatId, turn.initiator, turn.callbackInitiated)
+        : "automation";
       if (turn?.initiator.type === "user") userId = turn.initiator.id;
     } else {
       source = caller.from === "hook" ? "automation" : "gadget";
+      let id = caller.from === "user" ? undefined : caller.gadgetId ?? this.defaultGadgetId;
+      if (id !== undefined && this.storage.gadgets.get(id)?.type === "gadget") {
+        gadgetId = String(id);
+      }
     }
     let count = (person: string) => {
       try {
-        this.usage.connectionCall({vendor, source, userId: person, resource, action});
+        this.usage.connectionCall({vendor, source, userId: person, resource, action,
+          ...gadgetId !== undefined && {gadgetId}});
       } catch (error) {
         this.logger.warn("failed to count a connection call", {
           event: "usage.connection.count.failed", error,
@@ -15541,6 +15555,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // attributed to the gadget the hook wakes.
     let gadgetId = record.gadgetId ?? this.impl.defaultGadgetId;
     let caller: GatekeeperCaller = {from: "hook", ...(gadgetId !== undefined ? {gadgetId} : {})};
+    if (gadgetId !== undefined && this.impl.storage.gadgets.get(gadgetId)?.type === "gadget") {
+      this.impl.usage.gadgetRun(String(gadgetId));
+    }
     return {
       callback: makeHookFiringCallback(this.impl, hookId),
       approvalQueue: new ApprovalQueueImpl(this.impl, record.gatekeeperId, caller, hookId),
