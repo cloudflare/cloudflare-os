@@ -27,6 +27,7 @@ import { useLinkConnections } from './useLinkConnections'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
+import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useViewing } from './useViewing'
 import { messageFocusOf, offersUpToNow } from './viewing'
 import type { Attachable } from './uploadAttachments'
@@ -136,6 +137,10 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   const [problem, setProblem] = useState<string>()
   // How the chat it starts will keep its changes: Review, unless the user picks Auto first.
   const [mode, setMode] = useState<ChatMode>('review')
+  // A workspace that has read sensitive data permits no Auto, and starts the chat in Review
+  // whatever was picked (`startConversation`): the menu says so before it is sent.
+  const workspaces = useWorkspaces()
+  const restricted = startIn !== undefined && workspaces.status === 'ready' && workspaces.workspaces.find(({ id }) => id === startIn)?.containsRestrictedData === true
   // A message that did not go, for the greeting's composer, which is gone while it is sent, to
   // start from when it comes back: with the connections it was given, whose links are no longer
   // written in it.
@@ -229,7 +234,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   }
 
   // The model, and how thinking is shown, before the send button.
-  const modelPicker = <ComposerMenu mode={{ mode, restricted: false, onChange: setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
+  const modelPicker = <ComposerMenu mode={{ mode: restricted ? 'review' : mode, restricted, onChange: setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
   const composerProblem = problem === undefined ? undefined : { message: problem, onDismiss: () => setProblem(undefined) }
 
   // Once something is said, it is shown as the conversation it becomes; if it could not be sent,

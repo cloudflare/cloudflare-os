@@ -32,6 +32,11 @@ describe('sameThing', () => {
     expect(sameThing(SLIDE, FILE.replace('drive.google.com', 'drive.example.com'))).toBe(false)
   })
 
+  it('takes no long step two addresses share for an id, such as the organization two repositories are in', () => {
+    expect(sameThing('https://github.com/example-long-org-name/first', 'https://github.com/example-long-org-name/second')).toBe(false)
+    expect(sameThing('https://drive.google.com/drive/folders/1bT9xK2mQv7LwZ4hN8sYcR3pJ6uA5eD0f', 'https://drive.google.com/drive/u/0/folders/1bT9xK2mQv7LwZ4hN8sYcR3pJ6uA5eD0f')).toBe(true)
+  })
+
   it('knows nothing of what is not an address', () => {
     expect(sameThing('Photo album', 'Photo album')).toBe(false)
   })

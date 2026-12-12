@@ -51,7 +51,8 @@ export type ChatItemHandlers = {
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
-  onAlwaysApprove: (rule: NonNullable<ActionItem['rule']>) => ActionResult
+  /** Approves its kind of action from now on (`ActionItem.rule`). Left out where no rule would apply to it: a chat not in Review. */
+  onAlwaysApprove?: (rule: NonNullable<ActionItem['rule']>) => ActionResult
   onHookEnabledChange: (hookId: number, enabled: boolean) => ActionResult
   /** Sets up what an agent asked to be connected to (`SetUpConnection`). */
   onSetUpConnection: (request: ConnectionItem) => ActionResult
@@ -204,6 +205,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       // Kept with the chat's changes, which the end of the conversation asks about once.
       if (item.waitsForKeep) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} failure={item.failure} />
       const { rule } = item
+      const { onAlwaysApprove } = handlers
       return (
         <ActionCard
           {...request}
@@ -213,7 +215,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           failure={item.failure}
           onApprove={() => handlers.onApprove(item)}
           onDeny={() => handlers.onDeny(item.actionId)}
-          onAlwaysApprove={rule && (() => handlers.onAlwaysApprove(rule))}
+          onAlwaysApprove={rule && onAlwaysApprove && (() => onAlwaysApprove(rule))}
         />
       )
     }

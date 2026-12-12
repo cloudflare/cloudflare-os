@@ -13,6 +13,7 @@ import { appPinSource } from '@/blocks/pinDrag'
 import { SidePane, type SidePaneItem } from '@/blocks/SidePane'
 import { WorktreeView } from '@/blocks/WorktreeView'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { usePointerNearTop } from '@/hooks/usePointerNearTop'
 import { useAccessQuestion, useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import type { CodeLines } from '@/components/CodeEditor'
@@ -243,6 +244,8 @@ export const AsidePane = (props: AsidePaneProps) => {
     </>
   )
 
+  // Its settings go back on Escape as on their Back button, as on their own page. Full screen takes it first.
+  useEscapeBack(viewingSettings && !fullScreen ? () => setSettings({ key: item.key, open: false, tab: settingsHere?.tab ?? DEFAULT_GADGET_SETTINGS_TAB }) : undefined)
   // Escape is for whatever has focus first, such as a menu that is open.
   useEffect(() => {
     if (!fullScreen) return

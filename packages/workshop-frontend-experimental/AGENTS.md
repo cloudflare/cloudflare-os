@@ -2026,7 +2026,8 @@ below.
 
 A page that is a step in from another and has a Back button in its header (a chat's settings, a
 gadget's settings, Blueprints and a blueprint) goes back on Escape as on that button
-(`hooks/useEscapeBack.ts`, called by its route with what the button does). Escape is first for
+(`hooks/useEscapeBack.ts`, called by its route with what the button does, and by `AsidePane` for
+a gadget's settings shown beside a chat). Escape is first for
 whatever else would take it: a dialog, menu or list open over the page, a field being written in,
 and anything that prevented the key's default.
 

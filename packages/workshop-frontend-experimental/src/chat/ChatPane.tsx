@@ -242,6 +242,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const restricted = workspace?.containsRestrictedData === true
   // In Auto, what it still asks about is what its organization requires approval for.
   const automatic = chat.status === 'ready' && chat.mode === 'auto'
+  // Review until the chat's own is read, as a new chat is.
+  const inReview = chat.status === 'ready' && (chat.mode ?? 'review') === 'review'
   // The way on once the credits ran out: opened by Continue, and by itself once for each time
   // they ran out, by the row that says so, as the old app did. Put away, it stays away for that row.
   const ranOut = items && outOfCreditsAt(items)
@@ -378,7 +380,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
         return onApproveCreation({ actionId: action.actionId, title: action.title, gatekeeperId: creation.gatekeeperId }).catch((error: unknown) => setNotice(messageOf(error)))
       }),
       onDeny: answering(actions.rejectAction),
-      onAlwaysApprove: answering(onAlwaysApprove ?? actions.alwaysApprove),
+      // A rule applies to what a chat in Review does alone: elsewhere it would be made and leave the action waiting.
+      onAlwaysApprove: inReview ? answering(onAlwaysApprove ?? actions.alwaysApprove) : undefined,
       onHookEnabledChange: actions.setHookEnabled,
       onSetUpConnection: onSetUpConnection ?? unavailable('Setting up connections'),
       onDenyConnection: answering(actions.denyConnection),
@@ -390,7 +393,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion, answering])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

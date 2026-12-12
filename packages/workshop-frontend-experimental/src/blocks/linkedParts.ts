@@ -21,21 +21,27 @@ const placeOf = (url: string) => {
 // Whether two addresses of one place ask for different things there: something both name, differently.
 const differ = (one: URLSearchParams, other: URLSearchParams) => [...one.keys()].some((name) => other.has(name) && other.get(name) !== one.get(name))
 
-// A step of an address that names one thing wherever it is kept, as a file's id does.
-const ID = /^[\w-]{20,}$/
-const siteOf = (host: string) => host.split('.').slice(-2).join('.')
+// The id Google names a file or folder by wherever it is kept: the step after `d` in its editor's
+// address and in Drive's, or after `folders`. No other site is known to keep one thing at two
+// addresses, and a long step two addresses share may be anything, such as the name of the
+// organization two repositories are in.
+const googleId = ({ host, path }: { host: string; path: string[] }) => {
+  if (host !== 'google.com' && !host.endsWith('.google.com')) return undefined
+  const at = path.findIndex((step) => step === 'd' || step === 'folders')
+  return at < 0 ? undefined : path[at + 1]
+}
 
 /**
  * Whether two addresses are of one thing: the same place, whatever more one asks of it there
  * (`?tab=…`, `#slide=…`) but not where they name different things there, as two calendars are
- * (`?cid=…`); or places on one site named by the same id, as a file is in Google Slides and in
- * Drive.
+ * (`?cid=…`); or the same Google file, which its editor and Drive each have an address for.
  */
 export const sameThing = (one: string, other: string) => {
   const [a, b] = [placeOf(one), placeOf(other)]
   if (!a || !b) return false
   if (a.host === b.host && a.path.join('/') === b.path.join('/') && !differ(a.asked, b.asked)) return true
-  return siteOf(a.host) === siteOf(b.host) && a.path.some((step) => ID.test(step) && b.path.includes(step))
+  const id = googleId(a)
+  return id !== undefined && id === googleId(b)
 }
 
 /**
