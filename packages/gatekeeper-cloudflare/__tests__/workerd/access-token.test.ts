@@ -205,6 +205,13 @@ describe("GatekeeperUserImpl.getResourceGrants", () => {
       grantedResourceUrlPatterns: [],
       grantedResourceTypeIds: [],
     });
+    await runInDurableObject(env.USER_ACCOUNT.get(id), async (_account, state) => {
+      state.storage.kv.put("grantedScopes", persistentScopesForResources([WORKER_OBSERVABILITY_RESOURCE.urlPattern]));
+    });
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: OBSERVABILITY_RESOURCES.map(r => r.urlPattern),
+      grantedResourceTypeIds: OBSERVABILITY_RESOURCES.map(r => r.id),
+    });
     await user.revoke();
     expect(await user.getResourceGrants()).toEqual({
       grantedResourceUrlPatterns: [],
