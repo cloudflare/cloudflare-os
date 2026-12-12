@@ -412,7 +412,7 @@ it('offers to show its changes, on at first, and draws the deck clean as it will
 })
 
 it('offers no switch for a deck with no changes', async () => {
-  const { doc } = await draw({ saved: listed('Title', 'Agenda') })
+  const { doc } = await draw({ saved: listed('Title', 'Agenda'), drawings: {} })
   expect(doc.querySelector<HTMLElement>('.switch')?.hidden ?? true).toBe(true)
 })
 

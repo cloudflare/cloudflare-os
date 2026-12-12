@@ -1322,9 +1322,9 @@ const reset = (columns = [120, 80], cell: object = {}, row: object = {}) => {
 }
 
 it.each([
-  ['a column widened', reset([170, 80]), ['Name', 'Apples'], (grid: Element) => grid.querySelector('col')!.style.width, '170pt', '120pt'],
-  ['a row given a least height', reset(undefined, {}, { minHeight: 50 }), ['Apples', '3'], (grid: Element) => grid.querySelectorAll('tr')[1].dataset.least, '50pt', undefined],
-  ['a cell filled', reset(undefined, { background: '#ff0000' }), ['3'], (grid: Element) => grid.querySelectorAll('td')[3].style.background, 'rgb(255, 0, 0)', ''],
+  ['a column widened', reset([170, 80]), ['Name', 'Apples'], (grid: Element) => grid.querySelector('col')!.style.width, '170pt'],
+  ['a row given a least height', reset(undefined, {}, { minHeight: 50 }), ['Apples', '3'], (grid: Element) => grid.querySelectorAll('tr')[1].dataset.least, '50pt'],
+  ['a cell filled', reset(undefined, { background: '#ff0000' }), ['3'], (grid: Element) => grid.querySelectorAll('td')[3].style.background, 'rgb(255, 0, 0)'],
 ])('draws a table with %s as changed, its words as they were', async (_name, pending, marked, set, now) => {
   const { blocks, show } = await draw({ drawing: drawing([table([120, 80], PLAIN)]), edits: [edit(0, 1, [pending])] })
   const grid = () => blocks()[0]
