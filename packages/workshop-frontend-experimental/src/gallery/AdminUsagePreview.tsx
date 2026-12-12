@@ -9,7 +9,7 @@ import { AdminUsageSettings } from '@/settings/admin/AdminUsageSettings'
 import { formatAxisMoney, formatMoney, type UsageShown } from '@/settings/admin/usage/usageFigures'
 import { never, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
-import { fakeUsageBlueprints, fakeUsageConnections, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, type UsageFake } from './usagePreviewData'
+import { fakeUsageBlueprints, fakeUsageConnections, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, fakeUsagePerson, type UsageFake } from './usagePreviewData'
 
 const STATES = {
   busy: 'Busy',
@@ -54,6 +54,10 @@ const fakeFor = (state: State) => {
       await previewDelay()
       return fakeUsageGadgets(fake, query)
     },
+    getUsagePerson: async (id, query) => {
+      await previewDelay()
+      return fakeUsagePerson(fake, id, query)
+    },
   })
 }
 
@@ -92,7 +96,7 @@ export const AdminUsagePreview = () => {
   const [shown, setShown] = useState<UsageShown>({})
   return (
     <ApiContext value={SESSION}>
-      <Section title="AdminUsageSettings (an admin’s Insights: a window of 7, 30 or 90 days that every view follows, Refresh, when the figures were read and how far the data reaches; Overview with people, spend and reach against the window before, adoption, activity and spend by source by day, spend by model and by source; People and Gadgets ordered both ways from a heading (or the menu on a narrow screen), searched and paged, with columns chosen and kept on this device; Gatekeepers with calls and actions by source, by day and by gatekeeper; Blueprints with what they saved, then most made first; recorded only since partway into the window; nothing in the window; nothing recorded at all; while it loads; when it couldn’t be read; when a refresh failed over what was shown (press Refresh); and when only People couldn’t)">
+      <Section title="AdminUsageSettings (an admin’s Insights: a window of 7, 30 or 90 days that every view follows, Refresh, when the figures were read and how far the data reaches; Overview with people, spend and reach against the window before, adoption, activity and spend by source by day, spend by model and by source; People and Gadgets ordered both ways from a heading, each row opening as a dialog of its own (or the menu on a narrow screen), searched and paged, with columns chosen and kept on this device; Gatekeepers with calls and actions by source, by day and by gatekeeper; Blueprints with what they saved, then most made first; recorded only since partway into the window; nothing in the window; nothing recorded at all; while it loads; when it couldn’t be read; when a refresh failed over what was shown (press Refresh); and when only People couldn’t)">
         <div className="flex w-full flex-col gap-3">
           <div className="flex flex-wrap gap-1.5">
             {Object.entries(STATES).map(([key, label]) => (

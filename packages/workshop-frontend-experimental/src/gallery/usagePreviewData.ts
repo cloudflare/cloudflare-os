@@ -1,7 +1,7 @@
 import {
   ADMIN_USAGE_CONNECTION_SOURCES, ADMIN_USAGE_PURPOSES, type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageDay, type AdminUsageGadget,
   type AdminUsageGadgetPage, type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePeopleQuery, type AdminUsagePerson,
-  type AdminUsageQuery,
+  type AdminUsagePersonDetail, type AdminUsageQuery, type AdminUsageSharing, type AdminUsageTier,
 } from '@gadgets/workshop-shared/api'
 
 // The last day of every window the previews show, so that they look the same whenever they are opened.
@@ -43,6 +43,7 @@ const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay,
     builders,
     chatters,
     gadgetUsers: Math.round(active * (0.5 + random() * 0.25)),
+    weeklyActive: Math.round(active * (1.6 + random() * 0.3)),
     spend,
     spendBySource: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: round2(spend * PURPOSE_SHARES[index]!) })),
     connectionCalls: Math.round(active * (4 + random() * 4)),
@@ -50,7 +51,7 @@ const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay,
 }
 
 const NOTHING: Omit<AdminUsageDay, 'day'> = {
-  active: 0, builders: 0, chatters: 0, gadgetUsers: 0, spend: 0, spendBySource: ADMIN_USAGE_PURPOSES.map((purpose) => ({ purpose, cost: 0 })), connectionCalls: 0,
+  active: 0, builders: 0, chatters: 0, gadgetUsers: 0, weeklyActive: 0, spend: 0, spendBySource: ADMIN_USAGE_PURPOSES.map((purpose) => ({ purpose, cost: 0 })), connectionCalls: 0,
 }
 
 // The days of a window `days` long ending `endBack` days before today, oldest first. Days before
@@ -74,6 +75,12 @@ const NAMES = [
 const MODELS = ['anthropic/claude-sonnet-5-5', 'anthropic/claude-opus-5-5', 'openai/gpt-5.2', 'workers-ai/@cf/meta/llama-4-scout-17b-16e-instruct']
 const idOf = (name: string) => name.toLowerCase().replace(/[^a-z]+/g, '.')
 
+// A tier from active days over 28, as the server judges it.
+const tierOf = (activeDays: number, days: number): AdminUsageTier => {
+  const of28 = Math.round((activeDays / days) * 28)
+  return of28 >= 16 ? 'frequent' : of28 >= 4 ? 'weekly' : activeDays > 0 ? 'occasional' : 'inactive'
+}
+
 // Everyone the fake deployment has, with what they did over a window `days` long. The last few did
 // nothing in it.
 const peopleFor = (fake: UsageFake, days: number): AdminUsagePerson[] => {
@@ -88,8 +95,10 @@ const peopleFor = (fake: UsageFake, days: number): AdminUsagePerson[] => {
     return {
       id: index === 34 ? name : idOf(name),
       name,
-      lastActive: TODAY + 15 * 3_600_000 - lastBack * DAY_MS - Math.floor(random() * 8) * 3_600_000,
+      isAdmin: index === 0 || index === 4,
+      lastActive: dayOf(TODAY - lastBack * DAY_MS),
       activeDays,
+      tier: tierOf(activeDays, days),
       workspaces: idle ? 0 : Math.max(1, Math.round(activeDays / (2 + random() * 4))),
       turns,
       spend: round2(turns * (0.06 + random() * 0.5)),
@@ -177,24 +186,24 @@ export const fakeUsageConnections = (fake: UsageFake, { days = 30 }: AdminUsageQ
   })
 }
 
-const GADGETS: { title: string; output?: string; owner: string; workspace: string; reach: number; services: string[]; hooks?: boolean }[] = [
-  { title: 'Team standup board', output: 'board', owner: 'Grace Hopper', workspace: 'Platform team', reach: 9, services: ['github', 'slack'], hooks: true },
-  { title: 'Customer feedback triage', owner: 'Margaret Hamilton', workspace: 'Support', reach: 6, services: ['google', 'jira'] },
-  { title: 'Release notes', output: 'document', owner: 'Ada Lovelace', workspace: 'Platform team', reach: 4, services: ['github'] },
-  { title: 'Hiring tracker', output: 'sheet', owner: 'Barbara Liskov', workspace: 'People ops', reach: 3, services: ['google'] },
-  { title: 'On-call digest', owner: 'Linus Torvalds', workspace: 'Infra', reach: 2, services: ['slack'], hooks: true },
-  { title: 'Expense tracker', output: 'sheet', owner: 'Ken Thompson', workspace: 'Personal', reach: 0, services: [] },
-  { title: 'Reading list', owner: 'Donald Knuth', workspace: 'Personal', reach: 0, services: ['notion'] },
-  { title: 'Weekly status report', output: 'document', owner: 'Hedy Lamarr', workspace: 'Marketing', reach: 1, services: ['google'] },
-  { title: 'Bug bash leaderboard', owner: 'Dennis Ritchie', workspace: 'Platform team', reach: 0, services: ['github'] },
-  { title: 'Trip planner', owner: 'Annie Easley', workspace: 'Personal', reach: 0, services: [] },
+const GADGETS: { title: string; output?: string; owner: string; workspace: string; reach: number; services: string[]; hooks?: boolean; sharing: AdminUsageSharing }[] = [
+  { title: 'Team standup board', output: 'board', owner: 'Grace Hopper', workspace: 'Platform team', reach: 9, services: ['github', 'slack'], hooks: true, sharing: 'shared' },
+  { title: 'Customer feedback triage', owner: 'Margaret Hamilton', workspace: 'Support', reach: 6, services: ['google', 'jira'], sharing: 'link' },
+  { title: 'Release notes', output: 'document', owner: 'Ada Lovelace', workspace: 'Platform team', reach: 4, services: ['github'], sharing: 'shared' },
+  { title: 'Hiring tracker', output: 'sheet', owner: 'Barbara Liskov', workspace: 'People ops', reach: 3, services: ['google'], sharing: 'shared' },
+  { title: 'On-call digest', owner: 'Linus Torvalds', workspace: 'Infra', reach: 2, services: ['slack'], hooks: true, sharing: 'link' },
+  { title: 'Expense tracker', output: 'sheet', owner: 'Ken Thompson', workspace: 'Personal', reach: 0, services: [], sharing: 'private' },
+  { title: 'Reading list', owner: 'Donald Knuth', workspace: 'Personal', reach: 0, services: ['notion'], sharing: 'private' },
+  { title: 'Weekly status report', output: 'document', owner: 'Hedy Lamarr', workspace: 'Marketing', reach: 1, services: ['google'], sharing: 'shared' },
+  { title: 'Bug bash leaderboard', owner: 'Dennis Ritchie', workspace: 'Platform team', reach: 0, services: ['github'], sharing: 'private' },
+  { title: 'Trip planner', owner: 'Rob Pike', workspace: 'Personal', reach: 0, services: [], sharing: 'private' },
 ]
 
 const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
   if (fake === 'none') return []
   const quiet = fake === 'quiet'
   const scale = fake === 'recent' ? Math.min(days, 11) / 30 : days / 30
-  return GADGETS.map(({ title, output, owner, workspace, reach, services, hooks }, ref) => {
+  return GADGETS.map(({ title, output, owner, workspace, reach, services, hooks, sharing }, ref) => {
     const random = seeded(ref * 53 + 5)
     const usersBesidesOwner = quiet ? 0 : reach
     const users = quiet ? 0 : usersBesidesOwner + (random() > 0.2 ? 1 : 0)
@@ -211,7 +220,9 @@ const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
       usersBesidesOwner,
       runs: hooks && !quiet ? Math.round(days * (1 + random() * 3)) : 0,
       workspaceSpend: quiet ? 0 : round2((5 + random() * 60) * scale),
-      services: quiet ? [] : services,
+      services: quiet ? [] : services.map((vendorId) => ({ vendorId, ...(vendorId === 'websearch' && { name: 'Web Search' }) })),
+      sharing,
+      collaborators: sharing === 'private' ? 0 : 1 + Math.round(random() * 4),
     }
   })
 }
@@ -220,10 +231,12 @@ const date = (day?: string) => (day ? Date.parse(day) : 0)
 const direct = (desc: number, direction: 'asc' | 'desc' | undefined) => (direction === 'asc' ? -desc : desc)
 
 /** A page of the fake deployment's gadgets, ordered, searched and paged as the server does. */
-export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesidesOwner', direction = 'desc', query, offset = 0, limit = 50 }: AdminUsageGadgetQuery = {}): AdminUsageGadgetPage => {
+export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesidesOwner', direction = 'desc', query, filter, offset = 0, limit = 50 }: AdminUsageGadgetQuery = {}): AdminUsageGadgetPage => {
   const needle = query?.toLowerCase()
+  const inactive = new Set(peopleFor(fake, days).filter(({ activeDays }) => activeDays === 0).map(({ id }) => id))
   const matching = gadgetsFor(fake, days)
     .filter(({ title, workspaceTitle, owner }) => !needle || [title, workspaceTitle, owner?.name, owner?.id].some((text) => text?.toLowerCase().includes(needle)))
+    .filter(({ users, owner }) => !filter || (filter === 'used' ? users > 0 : filter === 'unused' ? users === 0 : !owner || inactive.has(owner.id)))
     .toSorted((a, b) => direct(
       sort === 'lastUsed' ? date(b.lastUsed) - date(a.lastUsed)
         : sort === 'created' ? date(b.created) - date(a.created)
@@ -243,7 +256,7 @@ export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', di
   const matching = peopleFor(fake, days)
     .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
     .toSorted((a, b) => Number(idle(a)) - Number(idle(b)) || direct(
-      sort === 'name' ? a.name.localeCompare(b.name) * -1 : sort === 'lastActive' ? (b.lastActive ?? 0) - (a.lastActive ?? 0) : b[sort] - a[sort],
+      sort === 'name' ? a.name.localeCompare(b.name) * -1 : sort === 'lastActive' ? date(b.lastActive) - date(a.lastActive) : b[sort] - a[sort],
       way,
     ) || a.id.localeCompare(b.id))
   const people = matching.slice(offset, offset + limit)
@@ -267,9 +280,11 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
   const connections = fakeUsageConnections(fake, { days })
   const peopleSpend = total(people, (person) => person.spend)
   const top3 = total(people.toSorted((a, b) => b.spend - a.spend).slice(0, 3), (person) => person.spend)
-  const tier = (min: number, max: number) => count(people, ({ activeDays }) => activeDays >= min && activeDays < max)
-  const weekly = days / 7
-  const engaged = tier(2 * weekly, Infinity)
+  const tiers = (tier: AdminUsageTier) => count(people, (person) => person.tier === tier)
+  const engaged = count(people, ({ activeDays }) => (activeDays / days) * 28 >= 8)
+  const buildersNow = count(active, ({ gadgetsBuilt }) => gadgetsBuilt > 0)
+  const chatted = count(active, ({ gadgetsBuilt, turns }) => gadgetsBuilt === 0 && turns > 0)
+  const gadgetsOnly = count(active, ({ gadgetsBuilt, turns, gadgetsUsed }) => gadgetsBuilt === 0 && turns === 0 && gadgetsUsed > 0)
   const actions = total(connections, (each) => each.actions)
   return {
     days,
@@ -281,11 +296,15 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
     people: {
       total: people.length,
       active: { value: active.length, previous: Math.round(active.length * 0.8) },
-      builders: { value: builders, previous: Math.max(0, builders - 3) },
-      chattedOnly: { value: count(active, ({ gadgetsBuilt, turns }) => gadgetsBuilt === 0 && turns > 0), previous: 12 },
+      builders: { value: buildersNow, previous: Math.max(0, builders - 3) },
+      chattedOnly: { value: chatted, previous: 12 },
+      gadgetsOnly: { value: gadgetsOnly, previous: 1 },
+      signedInOnly: { value: active.length - buildersNow - chatted - gadgetsOnly, previous: 2 },
+      weeklyActive: byDay.at(-1)!.weeklyActive,
+      monthlyActive: active.length,
       reachBuilders: { value: count(active, ({ peopleReached }) => peopleReached > 0), previous: 4 },
       engaged: { value: engaged, previous: Math.round(engaged * 0.85) },
-      tiers: { daily: tier(4 * weekly, Infinity), weekly: tier(weekly, 4 * weekly), occasional: tier(1, weekly), inactive: tier(0, 1) },
+      tiers: { frequent: tiers('frequent'), weekly: tiers('weekly'), occasional: tiers('occasional'), inactive: tiers('inactive') },
       droppedOff: fake === 'busy' ? 2 : 0,
       created: { value: fake === 'busy' ? Math.round(days / 6) : fake === 'recent' ? 3 : 0, previous: fake === 'busy' ? Math.round(days / 7) : 0 },
     },
@@ -316,15 +335,6 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       byPurpose: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: share(PURPOSE_SHARES[index]!) })),
       perActivePerson: active.length > 0 ? round2(spend / active.length) : 0,
       topPeopleShare: { people: Math.min(3, count(people, (person) => person.spend > 0)), share: peopleSpend > 0 ? top3 / peopleSpend : 0 },
-      topWorkspaces: spend === 0
-        ? []
-        : [
-            { title: 'Platform team', owner: { id: 'grace.hopper', name: 'Grace Hopper' }, cost: share(0.31), gadgets: 3 },
-            { title: 'Support', owner: { id: 'margaret.hamilton', name: 'Margaret Hamilton' }, cost: share(0.18), gadgets: 1 },
-            { title: 'Infra', owner: { id: 'linus.torvalds', name: 'Linus Torvalds' }, cost: share(0.11), gadgets: 1 },
-            { title: 'Marketing', owner: { id: 'hedy.lamarr', name: 'Hedy Lamarr' }, cost: share(0.07), gadgets: 1 },
-            { title: 'Personal', owner: { id: 'ken.thompson', name: 'Ken Thompson' }, cost: share(0.04), gadgets: 1 },
-          ],
     },
     blueprints: {
       instantiations: { value: total(blueprints, ({ instantiations }) => instantiations.value), previous: total(blueprints, ({ instantiations }) => instantiations.previous) },
@@ -335,5 +345,28 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       actionsTaken: { value: actions, previous: Math.round(actions * 0.7) },
     },
     byDay,
+  }
+}
+
+/** One person's usage over a window, as `AdminApi.getUsagePerson()` gives it. */
+export const fakeUsagePerson = (fake: UsageFake, id: string, { days = 30 }: AdminUsageQuery = {}): AdminUsagePersonDetail => {
+  const person = peopleFor(fake, days).find((each) => each.id === id)
+  if (!person) throw new Error('No such account.')
+  const random = seeded(id.length * 101 + days)
+  const byDay = windowDays(days, 0, recordedBackFor(fake), fake).map(({ day }) => {
+    const active = person.activeDays > 0 && random() < person.activeDays / days
+    return { day, active, spend: active ? round2((person.spend / Math.max(1, person.activeDays)) * (0.5 + random())) : 0 }
+  })
+  const share = (part: number) => round2(person.spend * part)
+  return {
+    person,
+    days,
+    from: byDay[0]!.day,
+    to: byDay.at(-1)!.day,
+    byDay,
+    spendBySource: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: share(PURPOSE_SHARES[index]!) })),
+    spendByModel: person.spend === 0 ? [] : [{ model: MODELS[0]!, cost: share(0.7), calls: Math.round(person.turns * 3) }, { model: MODELS[2]!, cost: share(0.3), calls: person.turns }],
+    connections: person.activeDays === 0 ? [] : [{ vendorId: 'github', reads: 40 + person.turns, actions: 6 }, { vendorId: 'google', reads: 22, actions: 3 }, { vendorId: 'websearch', name: 'Web Search', reads: 12, actions: 0 }],
+    workspaces: person.workspaces === 0 ? [] : [{ title: 'Platform team', owner: { id: 'grace.hopper', name: 'Grace Hopper' }, cost: share(0.6), gadgets: 3 }, { title: 'Personal', owner: { id: person.id, name: person.name }, cost: share(0.4), gadgets: 1 }],
   }
 }

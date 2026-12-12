@@ -3,44 +3,57 @@ import { ColumnPicker } from '@/components/ColumnPicker'
 import { ServiceStack } from '@/components/ServiceStack'
 import { readGadgetsColumns, writeGadgetsColumns, type ColumnChoices } from '@/prefs/insightsColumns'
 import { cn } from '@cloudflare/kumo/utils'
-import type { AdminUsageGadget, AdminUsageGadgetSort, AdminUsageOverview } from '@gadgets/workshop-shared/api'
-import { ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
-import { formatCount, formatLastDay, formatMoney, nameOfId, shownColumns, UNKNOWN } from './usageFigures'
-import { Briefs, orderFrom, Pager, ReadFailed, SortHeading, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
-import { useServices } from './useServices'
+import type { AdminUsageGadget, AdminUsageGadgetFilter, AdminUsageGadgetSort, AdminUsageOverview } from '@gadgets/workshop-shared/api'
+import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
+import { formatCount, formatDayWithYear, formatLastDay, formatMoney, shownColumns, UNKNOWN, utcDay } from './usageFigures'
+import { compatGadgets } from './usageCompat'
+import { SHARING_DETAILS, SHARING_NAMES, UsageGadget, workspaceLine } from './UsageGadget'
+import { Briefs, DashLegend, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
 /** How many gadgets a page of the list has. */
 export const USAGE_GADGETS_PAGE_SIZE = 25
 
 type Column = {
-  id: 'owner' | 'created' | 'lastUsed' | 'usersBesidesOwner' | 'users' | 'opens' | 'runs' | 'workspaceSpend' | 'services'
+  id: 'owner' | 'sharing' | 'created' | 'lastUsed' | 'usersBesidesOwner' | 'users' | 'opens' | 'runs' | 'workspaceSpend' | 'services'
   /** Its heading, which is also its name in the column menu and the sort menu. */
   label: string
   hint?: string
   shown: boolean
-  width: string
+  /** Its width; none for one said under the title rather than in a column of its own. */
+  width?: string
   figure?: boolean
   sort?: AdminUsageGadgetSort
   /** What its cell says; for the services, their logos instead. */
   value: (gadget: AdminUsageGadget, today: string) => string
   /** The same, briefly, for the line under the title where the column does not fit. */
   brief?: (gadget: AdminUsageGadget, today: string) => string
+  /** The exact value, on pointing at the cell. */
+  title?: (gadget: AdminUsageGadget) => string | undefined
 }
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
 
-// Every column but the title, which always shows, in the order they are in.
+// Every column but the title, which always shows, in the order they are in. The owner is said under the title.
 const COLUMNS: Column[] = [
-  { id: 'owner', label: 'Owner', shown: false, width: 'w-32', value: (g) => g.owner?.name ?? UNKNOWN, brief: () => '' },
-  { id: 'created', label: 'Made', shown: false, width: 'w-22', sort: 'created', value: (g, today) => (g.created ? formatLastDay(g.created, today) : UNKNOWN), brief: (g, today) => (g.created ? `made ${formatLastDay(g.created, today)}` : '') },
-  { id: 'lastUsed', label: 'Last used', shown: true, width: 'w-24', sort: 'lastUsed', value: (g, today) => (g.lastUsed ? formatLastDay(g.lastUsed, today) : UNKNOWN), brief: (g, today) => (g.lastUsed ? `used ${formatLastDay(g.lastUsed, today)}` : 'never used') },
+  { id: 'owner', label: 'Owner', shown: true, value: (g) => g.owner?.name ?? '' },
+  { id: 'sharing', label: 'Sharing', hint: 'Who can reach it: its owner alone, collaborators, or anyone with its link', shown: true, width: 'w-22', value: (g) => SHARING_NAMES[g.sharing], brief: (g) => SHARING_NAMES[g.sharing], title: (g) => SHARING_DETAILS[g.sharing] },
+  { id: 'created', label: 'Made', shown: false, width: 'w-22', sort: 'created', value: (g, today) => (g.created ? formatLastDay(g.created, today) : UNKNOWN), brief: (g, today) => (g.created ? `made ${formatLastDay(g.created, today)}` : ''), title: (g) => g.created && formatDayWithYear(g.created) },
+  { id: 'lastUsed', label: 'Last used', shown: true, width: 'w-24', sort: 'lastUsed', value: (g, today) => (g.lastUsed ? formatLastDay(g.lastUsed, today) : 'Never'), brief: (g, today) => (g.lastUsed ? `used ${formatLastDay(g.lastUsed, today)}` : 'never used'), title: (g) => g.lastUsed && formatDayWithYear(g.lastUsed) },
   { id: 'usersBesidesOwner', label: 'Others using', hint: 'People who opened it besides its owner', shown: true, width: 'w-28', figure: true, sort: 'usersBesidesOwner', value: (g) => formatCount(g.usersBesidesOwner) },
-  { id: 'users', label: 'People', hint: 'People who opened it, its owner too', shown: true, width: 'w-20', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
+  { id: 'users', label: 'People', hint: 'People who opened it, its owner too', shown: false, width: 'w-20', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
   { id: 'opens', label: 'Opens', hint: 'Counted once per person a day', shown: true, width: 'w-20', figure: true, sort: 'opens', value: (g) => formatCount(g.opens), brief: (g) => plural(g.opens, 'open', 'opens') },
   { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: false, width: 'w-18', figure: true, value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
   { id: 'workspaceSpend', label: 'Workspace spend', hint: 'Spend in its workspace, shared by every gadget there', shown: false, width: 'w-36', figure: true, sort: 'spend', value: (g) => formatMoney(g.workspaceSpend), brief: (g) => `${formatMoney(g.workspaceSpend)} in its workspace` },
-  { id: 'services', label: 'Services', hint: 'Gatekeepers it called in this time', shown: true, width: 'w-34', value: () => '' },
+  { id: 'services', label: 'Gatekeepers', hint: 'Gatekeepers it called in this time', shown: true, width: 'w-34', value: () => '' },
+]
+
+const FILTERS: { id: AdminUsageGadgetFilter | 'all'; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'used', label: 'Used' },
+  { id: 'unused', label: 'Not opened' },
+  { id: 'ownerInactive', label: 'Owner inactive' },
 ]
 
 const DEFAULT_ORDER: Order<AdminUsageGadgetSort> = { by: 'usersBesidesOwner', direction: 'desc' }
@@ -53,28 +66,32 @@ export type UsageGadgetsProps = {
 }
 
 /**
- * Every gadget on the deployment with its use in the last `days` days, a page at a time, ordered
- * and searched by the server, those used by people besides their owner first: who owns it, when
- * it was made and last used, how many people used it, how often, how often it ran on its own, its
- * workspace's spend, which every gadget there shares, and the services it called, whichever of
- * those the viewer chose to show (kept on this device). On a narrow list only the people besides
- * the owner have a column, and the rest chosen are said under the title.
+ * Every gadget on the deployment with its use in the last `days` days, a page at a time, ordered,
+ * searched and narrowed (used, not opened, or its owner inactive) by the server, those used by
+ * people besides their owner first: who owns it and in which workspace, who can reach it, when it
+ * was made and last used, how many people used it, how often, how often it ran on its own, its
+ * workspace's spend, which every gadget there shares, and the gatekeepers it called, whichever of
+ * those the viewer chose to show (kept on this device). The table scrolls sideways within its card
+ * where it is wider, the title kept in view; on a narrow list only the people besides the owner
+ * have a column, and the rest chosen are said under the title. Choosing a gadget shows it whole.
  */
 export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
   const { typed, setTyped, query } = useSearch()
   const [order, setOrder] = useState(DEFAULT_ORDER)
+  const [filter, setFilter] = useState<AdminUsageGadgetFilter | 'all'>('all')
   const [choices, setChoices] = useState<ColumnChoices>(readGadgetsColumns)
+  const [chosen, setChosen] = useState<AdminUsageGadget>()
   const narrow = useNarrowScreen()
   const services = useServices()
-  const under = JSON.stringify([query, order, days])
+  const under = JSON.stringify([query, order, filter, days])
   const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
-    admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, offset, limit: USAGE_GADGETS_PAGE_SIZE }))
-  const today = new Date().toISOString().slice(0, 10)
+    admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, filter: filter === 'all' ? undefined : filter, offset, limit: USAGE_GADGETS_PAGE_SIZE }).then(compatGadgets))
+  const today = utcDay(Date.now())
 
   const shown = shownColumns(COLUMNS, choices)
-  const columns = COLUMNS.filter(({ id }) => shown.has(id))
+  const columns = COLUMNS.filter(({ id, width }) => shown.has(id) && width !== undefined)
   const said = columns.filter(({ id }) => id !== 'usersBesidesOwner' && id !== 'services')
   const choose = (next: ColumnChoices) => {
     setChoices(next)
@@ -83,23 +100,26 @@ export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
   const isDefault = COLUMNS.every((column) => shown.has(column.id) === column.shown)
   const orders = COLUMNS.filter((column) => column.sort).map((column) => ({ id: column.sort!, label: column.label }))
   const sortBy = (by: AdminUsageGadgetSort) => setOrder((current) => orderFrom(current, by))
-  const serviceOf = (vendorId: string) => {
-    const service = services.find(({ id }) => id === vendorId)
-    return { name: service?.description.displayName ?? nameOfId(vendorId), logoUrl: service?.description.logo?.url, color: service?.description.color }
-  }
+  const narrowed = query !== '' || filter !== 'all'
 
   return (
     <section aria-label="Gadgets" className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 px-5">
         <p aria-live="polite" className="text-sm text-kumo-subtle tabular-nums">
-          {query
-            ? page && `${formatCount(page.total)} matching “${query}”`
+          {narrowed
+            ? page && page.total > 0 && `${plural(page.total, 'gadget', 'gadgets')} ${query ? `matching “${query}”` : 'shown'}`
             : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used beyond their maker`}
         </p>
         <ListToolbar
           noun="gadgets"
           search={{ value: typed, onChange: setTyped }}
           order={narrow ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsageGadgetSort, direction: 'desc' }) } : undefined}
+          filter={{
+            value: [],
+            options: [],
+            onChange: () => {},
+            choices: [{ id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as AdminUsageGadgetFilter | 'all') }],
+          }}
           action={(
             <ColumnPicker
               columns={COLUMNS.map(({ id, label }) => ({ id, label }))}
@@ -117,12 +137,17 @@ export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
           <div aria-busy={busy || undefined} className={cn('@container transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
             <SettingsCard>
               {page.gadgets.length === 0
-                ? <p className="py-4 text-kumo-subtle">{query ? `No gadget matches “${query}”.` : offset > 0 ? 'No more gadgets.' : 'No gadgets yet.'}</p>
+                ? (
+                    <p className="flex flex-wrap items-center gap-3 py-4 text-kumo-subtle">
+                      {query ? `No gadget matches “${query}”.` : filter !== 'all' ? 'No gadgets here.' : offset > 0 ? 'No more gadgets.' : 'No gadgets yet.'}
+                      {narrowed && <Button variant="ghost" onClick={() => { setTyped(''); setFilter('all') }}>Show all gadgets</Button>}
+                    </p>
+                  )
                 : (
-                    <table className="w-full table-fixed border-collapse text-left">
+                    <ScrollTable minWidth={tableWidth(columns.map(({ width }) => width!))}>
                       <thead className="border-b border-kumo-line">
                         <tr>
-                          <th scope="col" className="w-auto min-w-40 py-3 text-sm font-normal text-kumo-subtle">Gadget</th>
+                          <th scope="col" className={cn(PINNED, 'w-auto py-3 text-sm font-normal text-kumo-subtle')}>Gadget</th>
                           {columns.map((column) => (
                             <SortHeading
                               key={column.id}
@@ -139,51 +164,57 @@ export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
                       </thead>
                       <tbody>
                         {page.gadgets.map((gadget) => {
-                          // Not opened or run in the window: dashes, not zeros that read as figures.
-                          const idle = gadget.users === 0 && gadget.runs === 0
-                          const byline = [gadget.owner?.name, gadget.workspaceTitle && gadget.workspaceTitle !== gadget.title ? gadget.workspaceTitle : undefined].filter(Boolean)
-                          const briefs = said
-                            .filter((column) => !(idle && column.figure))
-                            .map((column) => (column.brief ?? column.value)(gadget, today))
-                            .concat(idle ? ['not used in this time'] : [])
-                            .filter(Boolean)
+                          const byline = [shown.has('owner') ? gadget.owner?.name : undefined, workspaceLine(gadget)].filter(Boolean)
+                          const briefs = said.map((column) => (column.brief ?? column.value)(gadget, today)).filter(Boolean)
                           return (
-                            <tr key={gadget.ref} className="border-t border-kumo-line first:border-t-0">
-                              <td className="py-3 pe-3">
-                                <span className="block truncate text-kumo-default">{gadget.title || 'Untitled'}</span>
-                                {/* Who owns it, and the workspace it is in where that is called something else. */}
-                                {byline.length > 0 && <span className="block truncate text-sm text-kumo-subtle">{byline.join(' · ')}</span>}
+                            // The whole row shows the gadget to a pointer; its title is the button for the keyboard.
+                            <tr key={gadget.ref} onClick={() => setChosen(gadget)} className="cursor-pointer border-t border-kumo-line first:border-t-0">
+                              <td className={cn(PINNED, 'py-3 pe-3')}>
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    setChosen(gadget)
+                                  }}
+                                  className="block max-w-full cursor-pointer truncate rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
+                                >
+                                  {gadget.title || 'Untitled'}
+                                </button>
+                                {byline.length > 0 && <span title={byline.join(' · ')} className="block truncate text-sm text-kumo-subtle">{byline.join(' · ')}</span>}
                                 <Briefs briefs={briefs} />
                               </td>
                               {columns.map((column) => (
                                 <td
                                   key={column.id}
+                                  title={column.title?.(gadget)}
                                   className={cn(
                                     column.id !== 'usersBesidesOwner' && WIDE,
                                     'truncate py-3 tabular-nums',
                                     column.figure && 'text-right',
                                     column.id === 'services' && 'ps-6',
-                                    (idle && column.figure) || column.id === 'lastUsed' || column.id === 'created' || column.id === 'owner' ? 'text-kumo-subtle' : 'text-kumo-default',
+                                    column.figure ? 'text-kumo-default' : 'text-kumo-subtle',
                                   )}
                                 >
                                   {column.id === 'services'
                                     ? gadget.services.length > 0
-                                      ? <ServiceStack label="Called" services={gadget.services.map(serviceOf)} />
-                                      : <span className="text-kumo-subtle">{UNKNOWN}</span>
-                                    : idle && column.figure && column.id !== 'workspaceSpend' ? UNKNOWN : column.value(gadget, today)}
+                                      ? <ServiceStack label="Called" services={gadget.services.map((vendor) => vendorFace(services, vendor))} />
+                                      : UNKNOWN
+                                    : column.value(gadget, today)}
                                 </td>
                               ))}
                             </tr>
                           )
                         })}
                       </tbody>
-                    </table>
+                    </ScrollTable>
                   )}
             </SettingsCard>
           </div>
+          {page.gadgets.length > 0 && <DashLegend />}
           <Pager label="Gadget pages" offset={offset} count={page.gadgets.length} total={page.total} next={page.next} pageSize={USAGE_GADGETS_PAGE_SIZE} busy={busy} onTurn={turn} />
         </>
       )}
+      <UsageGadget gadget={chosen} days={days} onClose={() => setChosen(undefined)} />
     </section>
   )
 }

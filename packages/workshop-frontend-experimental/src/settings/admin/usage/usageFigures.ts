@@ -47,7 +47,7 @@ export type Change =
   | { kind: 'none' }
   /** Nothing before, something now: there is no percentage to give. */
   | { kind: 'new' }
-  /** From few before: the counts say more than a percentage would. */
+  /** From few before: the difference says more than a percentage would. */
   | { kind: 'counts'; previous: number; value: number }
   | { kind: 'percent'; percent: number }
 
@@ -61,13 +61,27 @@ export const changeOf = ({ value, previous }: AdminUsageCount): Change => {
   return { kind: 'percent', percent: Math.round(((value - previous) / previous) * 100) }
 }
 
-/** A change in a few characters: +12%, −14%, 0%, 4 → 7, New, or `UNKNOWN` where there was nothing either time. */
+// A difference with its sign, as a change is written: +4, −2.
+const signed = (value: number, unit = '') => (value > 0 ? `+${formatCount(value)}${unit}` : `−${formatCount(-value)}${unit}`)
+
+/**
+ * A change in a few characters, one way everywhere: a signed percentage (+12%, −14%), the signed
+ * difference from a small base (+3, −2), Same, New, or `UNKNOWN` where there was nothing either time.
+ */
 export const formatChange = (change: Change) => {
   if (change.kind === 'none') return UNKNOWN
   if (change.kind === 'new') return 'New'
-  if (change.kind === 'counts') return `${formatCount(change.previous)} → ${formatCount(change.value)}`
-  const { percent } = change
-  return percent > 0 ? `+${formatCount(percent)}%` : percent < 0 ? `−${formatCount(-percent)}%` : '0%'
+  const difference = change.kind === 'counts' ? change.value - change.previous : change.percent
+  if (difference === 0) return 'Same'
+  return change.kind === 'counts' ? signed(difference) : signed(difference, '%')
+}
+
+/** What a change was from, exactly, for pointing at it: "Previous 30 days: 1,234 (+57.3%)". */
+export const changeDetail = ({ value, previous }: AdminUsageCount, days: number) => {
+  const before = `Previous ${days} ${days === 1 ? 'day' : 'days'}: ${formatCount(previous)}`
+  if (previous === 0 || value === previous) return before
+  const percent = Math.round(((value - previous) / previous) * 1000) / 10
+  return `${before} (${signed(percent, '%')})`
 }
 
 /** A change said in words, for whatever reads it out: "up 12% on the previous 30 days". */
@@ -75,7 +89,7 @@ export const describeChange = (change: Change, days: number) => {
   const before = `the previous ${days} ${days === 1 ? 'day' : 'days'}`
   if (change.kind === 'none') return `none in ${before} either`
   if (change.kind === 'new') return `none in ${before}`
-  if (change.kind === 'counts') return `${formatCount(change.previous)} in ${before}`
+  if (change.kind === 'counts') return change.value === change.previous ? `the same as ${before}` : `${change.value > change.previous ? 'up' : 'down'} ${formatCount(Math.abs(change.value - change.previous))} on ${before}`
   if (change.percent === 0) return `the same as ${before}`
   return `${change.percent > 0 ? 'up' : 'down'} ${formatCount(Math.abs(change.percent))}% on ${before}`
 }
@@ -180,23 +194,19 @@ export const formatDayWithYear = (day: string) => {
 }
 
 
-const SHORT_LOCAL_DAY = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' })
-const SHORT_LOCAL_DAY_YEAR = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' })
+/** The UTC day (YYYY-MM-DD) of a time, as usage days are counted, so that a time and a day read alike. */
+export const utcDay = (at: number | Date) => new Date(at).toISOString().slice(0, 10)
 
-// After this long, when someone was last seen is said as a day rather than as a while ago.
-const RECENT_MS = 36 * 60 * 60 * 1000
+const EXACT = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
+
+/** A time exactly, for pointing at a day said in short: "Dec 8, 2026, 3:40 PM". */
+export const formatExact = (at: number) => EXACT.format(new Date(at))
 
 /**
- * When someone was last active, as a list says it: a while ago within the last day and a half
- * (`recent`, such as "3h ago"), otherwise the day, "Dec 8", with its year from another year.
+ * A UTC day something last happened on, against today's (YYYY-MM-DD): Today, Yesterday or Dec 8,
+ * with its year from another year. Every last-active and last-used day is said by this, from UTC
+ * days alike, so that one day never reads two ways.
  */
-export const formatLastActive = (at: number, now: Date, recent: (at: Date, now: Date) => string) => {
-  if (now.getTime() - at < RECENT_MS) return recent(new Date(at), now)
-  const date = new Date(at)
-  return (date.getFullYear() === now.getFullYear() ? SHORT_LOCAL_DAY : SHORT_LOCAL_DAY_YEAR).format(date)
-}
-
-/** A UTC day something last happened on, against today's (YYYY-MM-DD): Today, Yesterday or Dec 8. */
 export const formatLastDay = (day: string, today: string) => {
   if (day === today) return 'Today'
   const date = asDate(today)

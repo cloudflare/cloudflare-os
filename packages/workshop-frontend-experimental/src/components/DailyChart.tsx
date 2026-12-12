@@ -158,7 +158,8 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
               </g>
             )}
             {named.map((index) => (
-              <text key={index} x={xOf(index)} y={height - 6} textAnchor={index === count - 1 && count > 1 ? 'end' : 'middle'} dx={index === count - 1 && count > 1 ? band / 2 : 0} fill="currentColor">
+              // Under its own bar or point, the last day's too, which has the same slot as every other.
+              <text key={index} x={xOf(index)} y={height - 6} textAnchor="middle" fill="currentColor">
                 {days[index]}
               </text>
             ))}

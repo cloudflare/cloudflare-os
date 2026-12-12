@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon, ArrowUp01Icon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import type { AdminUsageSortDirection } from '@gadgets/workshop-shared/api'
@@ -141,3 +141,52 @@ export const Briefs = ({ briefs }: { briefs: string[] }) =>
         </span>
       )
     : null
+
+/** A list's first column, kept in view as the rest scroll sideways under it. */
+export const PINNED = 'sticky start-0 z-[1] bg-kumo-tint'
+
+/**
+ * The width a table needs for its first column and those shown with it, from their widths' classes
+ * (`w-24` is 6rem), so that it scrolls sideways where the card is narrower rather than squeezing.
+ */
+export const tableWidth = (widths: string[], first = 12) =>
+  `${widths.reduce((sum, width) => sum + Number(/^w-(\d+)$/.exec(width)?.[1] ?? 0) / 4, first)}rem`
+
+/**
+ * A table that scrolls sideways within its card where it is wider, at least `minWidth` where the
+ * card is wide enough for columns at all (on a narrow one its columns are said under the first),
+ * with a fade at the edge more of it is past.
+ */
+export const ScrollTable = ({ minWidth, children }: { minWidth: string; children: ReactNode }) => {
+  const [edges, setEdges] = useState({ start: false, end: false })
+  const measure = (box: HTMLDivElement | null) => {
+    if (!box) return
+    const over = box.scrollWidth - box.clientWidth
+    const next = { start: box.scrollLeft > 1, end: box.scrollLeft < over - 1 }
+    setEdges((before) => (before.start === next.start && before.end === next.end ? before : next))
+  }
+  const fade = edges.end ? 'black calc(100% - 2rem), transparent' : 'black'
+  return (
+    <div
+      ref={(box) => {
+        measure(box)
+        if (!box) return
+        const observer = new ResizeObserver(() => measure(box))
+        observer.observe(box)
+        return () => observer.disconnect()
+      }}
+      onScroll={(event) => measure(event.currentTarget)}
+      className="-mx-5 overflow-x-auto px-5"
+      style={{ maskImage: `linear-gradient(to right, ${fade})` }}
+    >
+      <table className="w-full table-fixed border-collapse text-left @xl:min-w-(--table-min)" style={{ '--table-min': minWidth } as CSSProperties}>
+        {children}
+      </table>
+    </div>
+  )
+}
+
+/** Under a list whose cells say both: what a dash means, and what a zero does. */
+export const DashLegend = () => (
+  <p className="px-5 text-sm text-kumo-subtle">— doesn’t apply · 0 none in this time</p>
+)

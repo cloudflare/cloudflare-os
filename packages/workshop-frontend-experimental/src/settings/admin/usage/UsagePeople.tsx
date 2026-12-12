@@ -3,9 +3,11 @@ import { ColumnPicker } from '@/components/ColumnPicker'
 import { readPeopleColumns, writePeopleColumns, type ColumnChoices } from '@/prefs/insightsColumns'
 import { cn } from '@cloudflare/kumo/utils'
 import type { AdminUsagePeopleSort, AdminUsagePerson } from '@gadgets/workshop-shared/api'
-import { formatActivity, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
-import { formatCount, formatLastActive, formatMoney, isInactive, modelName, shownColumns, UNKNOWN } from './usageFigures'
-import { Briefs, orderFrom, Pager, ReadFailed, SortHeading, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
+import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, UNKNOWN, utcDay } from './usageFigures'
+import { compatPeople } from './usageCompat'
+import { Briefs, DashLegend, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { TIER_NAMES } from './UsageOverview'
 import { UsagePerson } from './UsagePerson'
 import { useUsageRead } from './useUsageRead'
 
@@ -13,7 +15,7 @@ import { useUsageRead } from './useUsageRead'
 export const USAGE_PEOPLE_PAGE_SIZE = 25
 
 type Column = {
-  id: 'lastActive' | 'activeDays' | 'peopleReached' | 'blueprintCopies' | 'workspaces' | 'turns' | 'gadgetsBuilt' | 'gadgetsUsed' | 'spend' | 'topModel'
+  id: 'lastActive' | 'tier' | 'activeDays' | 'peopleReached' | 'blueprintCopies' | 'workspaces' | 'turns' | 'gadgetsBuilt' | 'gadgetsUsed' | 'spend' | 'topModel'
   /** Its heading, which is also its name in the column menu and the sort menu. */
   label: string
   /** More about it, on pointing at its heading. */
@@ -30,14 +32,17 @@ type Column = {
   value: (person: AdminUsagePerson, now: Date) => string
   /** The same, briefly, for the line under the name where the column does not fit. */
   brief?: (person: AdminUsagePerson, now: Date) => string
+  /** The exact value, on pointing at the cell. */
+  title?: (person: AdminUsagePerson) => string | undefined
 }
 
-const lastActiveOf = ({ lastActive }: AdminUsagePerson, now: Date) => (lastActive === undefined ? UNKNOWN : formatLastActive(lastActive, now, formatActivity))
+const lastActiveOf = ({ lastActive }: AdminUsagePerson, now: Date) => (lastActive === undefined ? 'Never' : formatLastDay(lastActive, utcDay(now)))
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
 
 // Every column but the name, which always shows, in the order they are in.
 const COLUMNS: Column[] = [
-  { id: 'lastActive', label: 'Last active', shown: true, width: 'w-24', sort: 'lastActive', value: lastActiveOf },
+  { id: 'lastActive', label: 'Last active', shown: true, width: 'w-24', sort: 'lastActive', value: lastActiveOf, title: (p) => p.lastActive && `${formatDayWithYear(p.lastActive)} (UTC)` },
+  { id: 'tier', label: 'How often', hint: 'How often they are active, over their last 28 days', shown: false, width: 'w-28', value: (p) => TIER_NAMES[p.tier], brief: (p) => TIER_NAMES[p.tier] },
   { id: 'activeDays', label: 'Active days', shown: true, width: 'w-24', figure: true, sort: 'activeDays', value: (p) => formatCount(p.activeDays), brief: (p) => `${plural(p.activeDays, 'day', 'days')} active` },
   { id: 'peopleReached', label: 'People reached', hint: 'Other people who opened a gadget they own', shown: true, width: 'w-34', figure: true, sort: 'peopleReached', value: (p) => formatCount(p.peopleReached), brief: (p) => `reached ${plural(p.peopleReached, 'person', 'people')}` },
   { id: 'blueprintCopies', label: 'Blueprint copies', hint: 'Gadgets made from blueprints they published', shown: true, width: 'w-36', figure: true, sort: 'blueprintCopies', value: (p) => formatCount(p.blueprintCopies), brief: (p) => plural(p.blueprintCopies, 'blueprint copy', 'blueprint copies') },
@@ -79,7 +84,7 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
   const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
-    admin.getUsagePeople({ days, sort: order.by, direction: order.direction, query: query || undefined, offset, limit: USAGE_PEOPLE_PAGE_SIZE }))
+    admin.getUsagePeople({ days, sort: order.by, direction: order.direction, query: query || undefined, offset, limit: USAGE_PEOPLE_PAGE_SIZE }).then(compatPeople))
   const now = new Date()
 
   const shown = shownColumns(COLUMNS, choices)
@@ -100,7 +105,7 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
       <div className="flex flex-col gap-3 px-5">
         <p aria-live="polite" className="text-sm text-kumo-subtle tabular-nums">
           {page && (query
-            ? `${formatCount(page.total)} matching “${query}”`
+            ? page.total > 0 && `${formatCount(page.total)} matching “${query}”`
             : `${plural(page.total, 'account', 'accounts')} · ${formatCount(active)} active`)}
         </p>
         {/* The headings order the list where they show; the sort menu is for where they do not. */}
@@ -125,12 +130,17 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
           <div aria-busy={busy || undefined} className={cn('@container transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
             <SettingsCard>
               {page.people.length === 0
-                ? <p className="py-4 text-kumo-subtle">{query ? `No one matches “${query}”.` : offset > 0 ? 'No more people.' : 'No one has an account yet.'}</p>
+                ? (
+                    <p className="flex flex-wrap items-center gap-3 py-4 text-kumo-subtle">
+                      {query ? `No one matches “${query}”.` : offset > 0 ? 'No more people.' : 'No one has an account yet.'}
+                      {query && <Button variant="ghost" onClick={() => setTyped('')}>Clear search</Button>}
+                    </p>
+                  )
                 : (
-                    <table className="w-full table-fixed border-collapse text-left">
+                    <ScrollTable minWidth={tableWidth(columns.map(({ width }) => width))}>
                       <thead className="border-b border-kumo-line">
                         <tr>
-                          <SortHeading order={order} by="name" onSort={sortBy} className="w-auto min-w-40">Name</SortHeading>
+                          <SortHeading order={order} by="name" onSort={sortBy} className={cn(PINNED, 'w-auto')}>Name</SortHeading>
                           {columns.map((column) => (
                             <SortHeading
                               key={column.id}
@@ -147,15 +157,15 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
                       </thead>
                       <tbody>
                         {page.people.map((person) => {
-                          // Nothing in the window: a dash, not a zero that reads as a figure.
+                          // Nothing in the window: zeros, quieter, and said so on a narrow list.
                           const idle = isInactive(person)
                           const briefs = idle
                             ? [lastActiveOf(person, now), 'not active in this time']
                             : said.map((column) => (column.brief ?? column.value)(person, now)).filter(Boolean)
                           return (
                             // The whole row shows the person to a pointer; its name is the button for the keyboard.
-                            <tr key={person.id} onClick={() => setChosen(person)} className="cursor-pointer border-t border-kumo-line first:border-t-0 hover:bg-kumo-contrast/3">
-                              <td className="py-3 pe-3">
+                            <tr key={person.id} onClick={() => setChosen(person)} className="cursor-pointer border-t border-kumo-line first:border-t-0">
+                              <td className={cn(PINNED, 'py-3 pe-3')}>
                                 <button
                                   type="button"
                                   title={person.id === person.name ? undefined : person.id}
@@ -163,15 +173,18 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
                                     event.stopPropagation()
                                     setChosen(person)
                                   }}
-                                  className="block max-w-full cursor-pointer truncate text-left text-kumo-default hover:underline"
+                                  className="flex max-w-full cursor-pointer items-center gap-2 rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
                                 >
-                                  {person.name}
+                                  <span className="truncate">{person.name}</span>
+                                  {/* Quiet, as a tag on a row is elsewhere. */}
+                                  {person.isAdmin && <span className="shrink-0 rounded-md bg-kumo-contrast/6 px-1.5 text-xs text-kumo-subtle no-underline">Admin</span>}
                                 </button>
                                 <Briefs briefs={briefs} />
                               </td>
                               {columns.map((column) => (
                                 <td
                                   key={column.id}
+                                  title={column.title?.(person)}
                                   className={cn(
                                     column.id !== kept && WIDE,
                                     'truncate py-3 tabular-nums',
@@ -180,17 +193,18 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
                                     idle || column.id === 'lastActive' || column.id === 'topModel' ? 'text-kumo-subtle' : 'text-kumo-default',
                                   )}
                                 >
-                                  {idle && column.id !== 'lastActive' ? UNKNOWN : column.value(person, now)}
+                                  {column.value(person, now)}
                                 </td>
                               ))}
                             </tr>
                           )
                         })}
                       </tbody>
-                    </table>
+                    </ScrollTable>
                   )}
             </SettingsCard>
           </div>
+          {page.people.length > 0 && <DashLegend />}
           <Pager label="People pages" offset={offset} count={page.people.length} total={page.total} next={page.next} pageSize={USAGE_PEOPLE_PAGE_SIZE} busy={busy} onTurn={turn} />
         </>
       )}

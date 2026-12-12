@@ -1,4 +1,4 @@
-import type { AdminUsagePurpose } from '@gadgets/workshop-shared/api'
+import type { AdminUsagePurpose, AdminUsageTier } from '@gadgets/workshop-shared/api'
 import type { ChartTone } from '@/components/chartTones'
 
 /**
@@ -21,4 +21,10 @@ export const MONEY_TONE: ChartTone = 'teal'
 export const PEOPLE_TONE: ChartTone = 'strong'
 
 /** People by how often they came, most to least, as one bar: the text's colour, fading. */
-export const TIER_TONES = { daily: 'strong', weekly: 'neutral', occasional: 'soft', inactive: 'faint' } as const satisfies Record<string, ChartTone>
+export const TIER_TONES: Record<AdminUsageTier, ChartTone> = { frequent: 'strong', weekly: 'neutral', occasional: 'soft', inactive: 'faint' }
+
+/**
+ * What active people did, as one bar adding up to them: built in the people's colour, chatted only
+ * and used gadgets only in their sources' colours, and only signed in the faintest.
+ */
+export const ADOPTION_TONES = { builders: PEOPLE_TONE, chattedOnly: SOURCE_TONES.chat, gadgetsOnly: SOURCE_TONES.gadget, signedInOnly: 'faint' } as const satisfies Record<string, ChartTone>

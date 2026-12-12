@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, binnedRanges, callsBySource, changeOf, formatLastActive, formatLastDay, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
+  binned, binnedRanges, callsBySource, changeOf, changeDetail, formatLastDay, utcDay, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -39,7 +39,7 @@ describe('changeOf and formatChange', () => {
   it('gives a rounded percentage against the window before', () => {
     expect(formatChange(changeOf({ value: 112, previous: 100 }))).toBe('+12%')
     expect(formatChange(changeOf({ value: 96, previous: 100 }))).toBe('−4%')
-    expect(formatChange(changeOf({ value: 50, previous: 50 }))).toBe('0%')
+    expect(formatChange(changeOf({ value: 50, previous: 50 }))).toBe('Same')
   })
 
   it('has no percentage where there was nothing before', () => {
@@ -153,7 +153,7 @@ describe('windowDays and binnedRanges', () => {
   })
 })
 
-const idlePerson = (gadgetsUsed: number): AdminUsagePerson => ({ id: 'a', name: 'A', activeDays: 0, workspaces: 0, turns: 0, spend: 0, gadgetsBuilt: 0, gadgetsUsed, peopleReached: 0, blueprintCopies: 0 })
+const idlePerson = (gadgetsUsed: number): AdminUsagePerson => ({ id: 'a', name: 'A', isAdmin: false, tier: 'inactive', activeDays: 0, workspaces: 0, turns: 0, spend: 0, gadgetsBuilt: 0, gadgetsUsed, peopleReached: 0, blueprintCopies: 0 })
 
 describe('isInactive', () => {
   it('is someone with nothing at all in the window', () => {
@@ -199,7 +199,9 @@ describe('tidyModelId', () => {
 
 describe('small bases', () => {
   it('gives counts rather than a percentage from fewer than ten', () => {
-    expect(formatChange(changeOf({ value: 7, previous: 4 }))).toBe('4 → 7')
+    expect(formatChange(changeOf({ value: 7, previous: 4 }))).toBe('+3')
+    expect(formatChange(changeOf({ value: 2, previous: 4 }))).toBe('−2')
+    expect(formatChange(changeOf({ value: 4, previous: 4 }))).toBe('Same')
   })
 })
 
@@ -222,13 +224,11 @@ describe('formatLastDay', () => {
   })
 })
 
-const recent = () => '3h ago'
-
-describe('formatLastActive', () => {
-  it('says a while ago within a day and a half, and the day after that', () => {
-    const now = new Date(2026, 11, 12, 12)
-    expect(formatLastActive(now.getTime() - 3 * 3_600_000, now, recent)).toBe('3h ago')
-    expect(formatLastActive(new Date(2026, 11, 8, 9).getTime(), now, recent)).toBe('Dec 8')
-    expect(formatLastActive(new Date(2025, 10, 30, 9).getTime(), now, recent)).toBe('Nov 30, 2025')
+describe('utcDay and changeDetail', () => {
+  it('reads a time as its UTC day, and says what a change was from exactly', () => {
+    expect(utcDay(Date.UTC(2026, 11, 11, 23, 30))).toBe('2026-12-11')
+    expect(changeDetail({ value: 157, previous: 100 }, 30)).toBe('Previous 30 days: 100 (+57%)')
+    expect(changeDetail({ value: 7, previous: 3 }, 7)).toBe('Previous 7 days: 3 (+133.3%)')
+    expect(changeDetail({ value: 3, previous: 0 }, 7)).toBe('Previous 7 days: 0')
   })
 })

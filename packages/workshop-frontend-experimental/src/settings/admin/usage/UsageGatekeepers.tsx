@@ -11,7 +11,7 @@ import {
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
-import { ChangeBefore, Figure, Summary } from './UsageSummary'
+import { ChangeNote, Figure, Summary } from './UsageSummary'
 import { ReadFailed } from './UsageList'
 import { useServices } from './useServices'
 import { useUsageRead } from './useUsageRead'
@@ -80,6 +80,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
     <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
       <Summary
         label="Calls to gatekeepers"
+        columns={4}
         footer={total > 0 && (
           <div className="flex flex-col gap-3">
             <SegmentBar segments={sources.map(({ source, calls }) => ({ id: source, value: calls, tone: SOURCE_TONES[source] }))} />
@@ -101,6 +102,11 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
           days={days}
         />
         <Figure label="Gatekeepers used" value={formatCount(used.length)} days={days} />
+        <Figure
+          label={<UsageHint hint="Calls made by hooks, schedules and callbacks, with no one at the keyboard">From automations</UsageHint>}
+          value={total > 0 ? formatShare(sources.find(({ source }) => source === 'automation')?.calls ?? 0, total) : '—'}
+          days={days}
+        />
       </Summary>
       {total > 0 && (
         <SettingsGroup title="Calls" plain>
@@ -141,7 +147,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                           <div className="flex items-baseline justify-between gap-4">
                             <span className="min-w-0 truncate font-medium text-kumo-default">{name}</span>
                             <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
-                              {compare && <ChangeBefore count={connection.calls} days={days} className="text-sm text-kumo-subtle" />}
+                              {compare && <ChangeNote count={connection.calls} days={days} className="text-sm text-kumo-subtle" />}
                               <span className="text-kumo-default">{formatCount(calls)}</span>
                               <span className="text-sm text-kumo-subtle">{calls === 1 ? 'call' : 'calls'}</span>
                             </span>
@@ -157,7 +163,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                           </p>
                           {(types.length > 0 || actions.length > 0) && (
                             <dl className="grid gap-x-3 gap-y-0.5 text-sm @lg:grid-cols-[auto_1fr]">
-                              {types.length > 0 && <><dt className="text-kumo-subtle">Most used</dt><dd className="text-kumo-default">{types.join(' · ')}</dd></>}
+                              {types.length > 0 && <><dt className="text-kumo-subtle">Top reads</dt><dd className="text-kumo-default">{types.join(' · ')}</dd></>}
                               {actions.length > 0 && <><dt className="text-kumo-subtle">Top actions</dt><dd className="text-kumo-default">{actions.join(' · ')}</dd></>}
                             </dl>
                           )}

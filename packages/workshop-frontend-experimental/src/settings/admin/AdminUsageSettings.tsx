@@ -14,6 +14,7 @@ import { UsageGadgets } from './usage/UsageGadgets'
 import { ReadFailed } from './usage/UsageList'
 import { UsageOverview } from './usage/UsageOverview'
 import { UsagePeople } from './usage/UsagePeople'
+import { compatOverview } from './usage/usageCompat'
 import { useUsageRead } from './usage/useUsageRead'
 
 export type AdminUsageSettingsProps = {
@@ -66,7 +67,7 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
   const days: UsageWindow = shown.days ?? DEFAULT_USAGE_WINDOW
   // Each Refresh, which every view reads again on.
   const [reloads, setReloads] = useState(0)
-  const { value: overview, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageOverview({ days }))
+  const { value: overview, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageOverview({ days }).then(compatOverview))
   const now = useNow()
   const narrow = useNarrowScreen()
 

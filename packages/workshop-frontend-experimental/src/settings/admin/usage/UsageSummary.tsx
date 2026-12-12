@@ -1,40 +1,30 @@
 import type { ReactNode } from 'react'
 import type { AdminUsageCount } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
-import { SettingsCard } from '@gadgets/ui'
-import { changeOf, describeChange, formatChange, formatCount } from './usageFigures'
+import { SettingsCard, Tooltip } from '@gadgets/ui'
+import { changeDetail, changeOf, describeChange, formatChange } from './usageFigures'
 
-/** How a count moved, in a few characters, with the same in words for whatever reads it out. */
+/**
+ * How a count moved, in a few characters (`formatChange`), never broken across lines, with what it
+ * was before exactly on pointing at it and the same in words for whatever reads it out.
+ */
 export const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
   const change = changeOf(count)
   return (
-    <span className={cn('tabular-nums', className)}>
-      <span aria-hidden="true">{formatChange(change)}</span>
-      <span className="sr-only">{describeChange(change, days)}</span>
-    </span>
+    <Tooltip content={changeDetail(count, days)} delay={300}>
+      <span className={cn('whitespace-nowrap tabular-nums', className)}>
+        <span aria-hidden="true">{formatChange(change)}</span>
+        <span className="sr-only">{describeChange(change, days)}</span>
+      </span>
+    </Tooltip>
   )
 }
 
-/**
- * How a count moved, before the count itself where that follows it: from a small base only the
- * count before and the arrow ("4 →"), so that the count is not said twice.
- */
-export const ChangeBefore = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
-  const change = changeOf(count)
-  if (change.kind !== 'counts') return <ChangeNote count={count} days={days} className={className} />
-  return (
-    <span className={cn('tabular-nums', className)}>
-      <span aria-hidden="true">{formatCount(change.previous)} →</span>
-      <span className="sr-only">{describeChange(change, days)}</span>
-    </span>
-  )
-}
-
-/** How a headline figure moved, with what it is against: a share of the window before, or its count then. */
+/** How a headline figure moved, with what it is against. */
 export const ChangeLine = ({ count, days }: { count: AdminUsageCount; days: number }) => (
   <>
     <ChangeNote count={count} days={days} />{' '}
-    <span aria-hidden="true">{changeOf(count).kind === 'counts' ? 'from' : 'vs'} previous {days} days</span>
+    <span aria-hidden="true">vs previous {days} days</span>
   </>
 )
 
@@ -78,7 +68,7 @@ export const Summary = ({ label, footer, columns = 3, children }: { label: strin
     <div className="@container">
       <dl
         aria-label={label}
-        className={cn('grid divide-y divide-kumo-line @xl:gap-6 @xl:divide-y-0', columns === 4 ? '@xl:grid-cols-2 @2xl:grid-cols-4' : '@xl:grid-cols-3')}
+        className={cn('grid divide-y divide-kumo-line @xl:gap-6 @xl:divide-y-0', columns === 4 ? 'grid-cols-2 divide-y-0 gap-x-6 @2xl:grid-cols-4' : '@xl:grid-cols-3')}
       >
         {children}
       </dl>

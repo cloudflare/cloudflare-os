@@ -2,10 +2,10 @@ import type { AdminUsageBlueprint, AdminUsageOverview } from '@gadgets/workshop-
 import { cn } from '@cloudflare/kumo/utils'
 import { SettingsCard } from '@gadgets/ui'
 import { MiniBars } from '@/components/MiniBars'
-import { binned, binnedRanges, changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, formatMoney, UNKNOWN, windowDays } from './usageFigures'
+import { binned, binnedRanges, formatCount, formatDay, formatMaybeMoney, formatMoney, UNKNOWN, windowDays } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
-import { Figure, Summary } from './UsageSummary'
+import { ChangeNote, Figure, Summary } from './UsageSummary'
 import { useUsageRead } from './useUsageRead'
 
 // Shown in a column only where the list is wide enough for it, and those that matter less only
@@ -15,7 +15,7 @@ const WIDER = 'hidden @3xl:table-cell'
 const HEADING = 'py-3 align-bottom text-sm font-normal text-kumo-subtle'
 
 // Who a blueprint is by, as its row says it.
-const byline = ({ author, bundled }: AdminUsageBlueprint) => (author ? author.name : bundled ? 'Built in' : UNKNOWN)
+const byline = ({ author, bundled }: AdminUsageBlueprint) => (author ? author.name : bundled ? 'Built-in' : UNKNOWN)
 
 export type UsageBlueprintsProps = {
   days: number
@@ -54,7 +54,7 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
       <Summary
         label="Blueprint savings"
         columns={4}
-        footer={<p className="text-sm text-kumo-subtle">An estimate: what building each blueprint cost, times the copies made.</p>}
+        footer={<p className="text-sm text-kumo-subtle">An estimate: what building each blueprint cost, times the copies made, before adapting them.</p>}
       >
         <Figure label={<UsageHint hint="Build cost times copies made, for blueprints whose build cost is known">Saved (est.)</UsageHint>} value={formatMoney(totals.saved)} days={days} />
         <Figure
@@ -102,23 +102,17 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                     </thead>
                     <tbody>
                       {blueprints.map((blueprint, index) => {
-                        const change = changeOf(blueprint.instantiations)
+                        // Who it is by and when it was last made, on one line that is cut short rather than wrapped, so every row is as tall.
+                        const sub = [byline(blueprint), blueprint.lastUsed && `Last made ${formatDay(blueprint.lastUsed)}`].filter(Boolean).join(' · ')
                         return (
                           <tr key={blueprint.ref} className="border-t border-kumo-line first:border-t-0">
                             <td className="py-3 pe-3">
-                              <span className="block truncate text-kumo-default">{blueprint.title}</span>
-                              {/* Who it is by and when it was last made, apart, wrapped between them, never within one. */}
-                              <span className="flex flex-wrap gap-x-3 text-sm text-kumo-subtle">
-                                <span className="max-w-full truncate">{byline(blueprint)}</span>
-                                {blueprint.lastUsed && <span className="whitespace-nowrap">Last made {formatDay(blueprint.lastUsed)}</span>}
-                              </span>
+                              <span title={blueprint.title} className="block truncate text-kumo-default">{blueprint.title}</span>
+                              <span title={sub} className="block truncate text-sm text-kumo-subtle">{sub}</span>
                             </td>
                             <td className="py-3 text-right align-top">
                               <span className="block text-kumo-default tabular-nums">{formatCount(blueprint.instantiations.value)}</span>
-                              {compare && <span className="block text-sm text-kumo-subtle tabular-nums">
-                                <span aria-hidden="true">{formatChange(change)}</span>
-                                <span className="sr-only">{describeChange(change, days)}</span>
-                              </span>}
+                              {compare && <ChangeNote count={blueprint.instantiations} days={days} className="block text-sm text-kumo-subtle" />}
                             </td>
                             <td className={cn(WIDER, 'py-3 text-right align-top tabular-nums')}>{formatCount(blueprint.adopters)}</td>
                             <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.buildCost)}</td>
