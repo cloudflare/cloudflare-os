@@ -1,6 +1,6 @@
 import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
+import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, AccountResourceGrants, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
@@ -739,6 +739,7 @@ export class UserAccount extends DurableObject<Env> {
    * whether ensureResources() needs to expand.
    */
   async getGrantedResourceUrlPatterns(): Promise<string[]> {
+    if (!this.ctx.storage.kv.get<string>("refreshToken")) return [];
     return grantedResourceUrlPatterns(this.#recordedGrant());
   }
 
@@ -748,6 +749,7 @@ export class UserAccount extends DurableObject<Env> {
    * consent screen can ever repair it.
    */
   async getRequestableResourceUrlPatterns(): Promise<string[]> {
+    if (!this.ctx.storage.kv.get<string>("refreshToken")) return [];
     return recordedResourceUrlPatterns(this.#recordedGrant());
   }
 
@@ -1387,19 +1389,29 @@ type GatekeeperUserImplProps = {
 @validateRpc()
 export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImplProps>
                                 implements GatekeeperUser {
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
+    let obj = this.ctx.exports.UserAccount.get(id);
+    // A private grant is the gatekeeper's own business, never a resource the Workshop can bind.
+    let patterns =
+      (await obj.getGrantedResourceUrlPatterns()).filter(pattern => !isPrivateGrant(pattern));
+    return {
+      grantedResourceUrlPatterns: patterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns: patterns }, SUPPORTED_RESOURCES,
+      ),
+    };
+  }
+
   async describe(): Promise<AccountDescription> {
     let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     let obj = this.ctx.exports.UserAccount.get(id);
-    let tokenPromise = obj.getAccessToken();
-    let grantedResourcesPromise = obj.getGrantedResourceUrlPatterns();
-    let token = await tokenPromise;
-    let description = await getGoogleAccountDescription(token.token);
-
-    // A private grant is the gatekeeper's own business, never a resource the Workshop can bind.
-    description.grantedResourceUrlPatterns =
-      (await grantedResourcesPromise).filter(pattern => !isPrivateGrant(pattern));
-    description.grantedResourceTypeIds = getGrantedResourceTypeIds(description, SUPPORTED_RESOURCES);
-    return description;
+    let token = await obj.getAccessToken();
+    let [description, grants] = await Promise.all([
+      getGoogleAccountDescription(token.token),
+      this.getResourceGrants(),
+    ]);
+    return { ...description, ...grants };
   }
 
   async getAuthenticatedEmail(): Promise<string | null> {

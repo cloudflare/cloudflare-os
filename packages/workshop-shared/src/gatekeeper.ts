@@ -287,6 +287,17 @@ export type AccountDescription = {
   providesUi?: { title: string; icon?: AvatarImage };
 }
 
+/**
+ * Current grantable-resource authorization state of a connected account, computed purely from the
+ * gatekeeper's local Durable Object storage without external provider HTTP requests or OAuth token
+ * refreshes. Carries the same field semantics as `AccountDescription`: omit both lists only for a
+ * full or legacy unrestricted grant.
+ */
+export type AccountResourceGrants = Pick<
+  AccountDescription,
+  "grantedResourceUrlPatterns" | "grantedResourceTypeIds"
+>;
+
 /** Describes metadata about a specific instance of a resource. Returned by Gatekeeper.describe(). */
 export type ResourceDescription = {
   /**
@@ -1047,6 +1058,15 @@ export interface GatekeeperUser extends WorkerEntrypoint {
    * the widened grant rather than write it live, and the URL must include a cryptographic nonce.
    */
   ensureResources(resourceTypeIds: string[]): Promise<{url?: string}>;
+
+  /**
+   * Read this account's current grantable-resource authorization state from the gatekeeper's local
+   * Durable Object storage without contacting the external provider or refreshing credentials.
+   *
+   * Present on gatekeepers whose `getSupportedResources()` includes any `SupportedResource` with
+   * `grantable: true`; the Workshop gates calls on that declaration rather than probing the stub.
+   */
+  getResourceGrants?(): Promise<AccountResourceGrants>;
 
   // ---------------------------------------------------------------------------
   // Singleton / management-UI capabilities. Present only on accounts created by

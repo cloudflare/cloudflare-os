@@ -6,7 +6,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import worker from "../../src/x";
-import { RESOURCES, getRedirectUri, scopesFor, type Env } from "../../src/x-env";
+import { ALL_RESOURCES, RESOURCES, getRedirectUri, scopesFor, type Env } from "../../src/x-env";
 import type { PublicGrant } from "../../src/x-credentials";
 import {
   ALICE, BOB, FakeX, accountStub, failure, hooks, identityOf, json, reconnectAs, seedAccount, unwrap,
@@ -196,7 +196,41 @@ describe("identity", () => {
     const id = await seedAccount(x, ALICE, { scopes: scopesFor([RESOURCES.profile.urlPattern]) });
     expect(unwrap(await hooks().user(id, "describe"))).toMatchObject({
       grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
     });
+    const requestsBefore = x.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
+    });
+    expect(x.requests.length).toBe(requestsBefore);
+  });
+
+  it("reports post-refresh grants from describe when getIdentity refreshes narrowed scopes", async () => {
+    const x = new FakeX().install();
+    const id = await seedAccount(x, ALICE, { expiresInMs: 0, identity: { fetchedAt: 0 } });
+    x.on("POST", /^\/2\/oauth2\/token$/, () => {
+      const pair = x.grant(ALICE.id);
+      return json({ ...pair, scope: scopesFor([RESOURCES.profile.urlPattern]).join(" ") });
+    });
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: ALL_RESOURCES.map(r => r.urlPattern),
+      grantedResourceTypeIds: ALL_RESOURCES.flatMap(r => r.id ? [r.id] : []),
+    });
+    expect(x.requests).toEqual([]);
+
+    expect(unwrap(await hooks().user(id, "describe"))).toMatchObject({
+      displayName: "Alice",
+      uniqueName: "@alice",
+      grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
+    });
+    const requestsAfterDescribe = x.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [RESOURCES.profile.urlPattern],
+      grantedResourceTypeIds: [RESOURCES.profile.id],
+    });
+    expect(x.requests.length).toBe(requestsAfterDescribe);
   });
 });
 
@@ -209,6 +243,10 @@ describe("disconnecting", () => {
     unwrap(await hooks().user(id, "revoke"));
     const keys = await runInDurableObject(accountStub(id), async (_instance, state) => [...state.storage.kv.list()]);
     expect(keys).toEqual([]);
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
     expect(x.requests.filter(r => r.url.pathname === "/2/oauth2/revoke")
       .map(r => new URLSearchParams(r.body).get("token"))).toEqual([grant?.refreshToken, grant?.accessToken]);
   });

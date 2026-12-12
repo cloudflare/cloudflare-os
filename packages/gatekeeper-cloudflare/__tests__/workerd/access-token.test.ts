@@ -8,7 +8,9 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { expiryNotices, type TestExports, type UserAccount } from "../worker.js";
+import { expiryNotices, GatekeeperUserImpl, type TestExports, type UserAccount } from "../worker.js";
+import { BILLING_SCOPES, persistentScopesForResources } from "../../src/oauth.js";
+import { OBSERVABILITY_RESOURCES, WORKER_OBSERVABILITY_RESOURCE } from "../../src/resources.js";
 
 type StoredAccessToken = { token: string; expires: number };
 
@@ -171,5 +173,50 @@ describe("UserAccount.getAccessToken", () => {
       expect(storage.kv.get("refreshToken")).toBe("refresh-new-rotated");
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("GatekeeperUserImpl.getResourceGrants", () => {
+  it("computes granted resources from local storage without calling fetch", async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error("getResourceGrants must not call fetch");
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const id = env.USER_ACCOUNT.idFromName(`grants-${accounts++}`);
+    await runInDurableObject(env.USER_ACCOUNT.get(id), async (_account, state) => {
+      state.storage.kv.put("refreshToken", "refresh-1");
+      state.storage.kv.put("accessToken", { token: "expired", expires: Date.now() - 60_000 });
+      state.storage.kv.put("grantedScopes", persistentScopesForResources([WORKER_OBSERVABILITY_RESOURCE.urlPattern]));
+    });
+
+    const user = new GatekeeperUserImpl(
+      { props: { userObjectId: id.toString() }, exports: { UserAccount: env.USER_ACCOUNT } } as never,
+      env as never,
+    );
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: OBSERVABILITY_RESOURCES.map(r => r.urlPattern),
+      grantedResourceTypeIds: OBSERVABILITY_RESOURCES.map(r => r.id),
+    });
+    await runInDurableObject(env.USER_ACCOUNT.get(id), async (_account, state) => {
+      state.storage.kv.put("grantedScopes", BILLING_SCOPES);
+    });
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    await runInDurableObject(env.USER_ACCOUNT.get(id), async (_account, state) => {
+      state.storage.kv.put("grantedScopes", persistentScopesForResources([WORKER_OBSERVABILITY_RESOURCE.urlPattern]));
+    });
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: OBSERVABILITY_RESOURCES.map(r => r.urlPattern),
+      grantedResourceTypeIds: OBSERVABILITY_RESOURCES.map(r => r.id),
+    });
+    await user.revoke();
+    expect(await user.getResourceGrants()).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

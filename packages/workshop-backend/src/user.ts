@@ -3,7 +3,7 @@ import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber,
 import type { WorkspaceListing } from "./workspace-listing.js";
 import { ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, createFeedbackReportError, type AdminAccessGrant, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
-import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
+import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, AccountResourceGrants, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -40,7 +40,8 @@ import {
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryActivity } from "./user-directory.js";
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
-import { UserSubscriptions } from "./user-subscriptions.js";
+import { SubscriptionLease, UserSubscriptions } from "./user-subscriptions.js";
+import { isMissingMethod } from "./do-retry.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -211,7 +212,46 @@ type ResourceCreatorStub = Required<Pick<GatekeeperVendor, "createResource">>;
 type SingletonAccountStub = Required<Pick<GatekeeperUser, "getSingletonGatekeeperClass" | "startAppUi">>;
 type CreationConfiguratorStub = Required<Pick<GatekeeperUser, "startCreationConfigurator">>;
 type FileSaverStub = Required<Pick<GatekeeperUser, "saveFile">>;
+type ResourceGrantsStub = Required<Pick<GatekeeperUser, "getResourceGrants">>;
+type AcceptedAccountGrants = {
+  epoch: number;
+  grants: AccountResourceGrants;
+};
+type AccountGrantRefreshResult =
+  | { kind: "updated"; record: ConnectedAccountRecord }
+  | { kind: "unimplemented" }
+  | { kind: "failed" }
+  | { kind: "aborted" };
 
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameResourceGrants(a: AccountResourceGrants, b: AccountResourceGrants): boolean {
+  return sameStringArray(a.grantedResourceUrlPatterns, b.grantedResourceUrlPatterns) &&
+      sameStringArray(a.grantedResourceTypeIds, b.grantedResourceTypeIds);
+}
+
+function applyResourceGrants(
+    description: AccountDescription, grants: AccountResourceGrants): AccountDescription {
+  let next: AccountDescription = { ...description };
+  if (grants.grantedResourceUrlPatterns !== undefined) {
+    next.grantedResourceUrlPatterns = grants.grantedResourceUrlPatterns;
+  } else {
+    delete next.grantedResourceUrlPatterns;
+  }
+  if (grants.grantedResourceTypeIds !== undefined) {
+    next.grantedResourceTypeIds = grants.grantedResourceTypeIds;
+  } else {
+    delete next.grantedResourceTypeIds;
+  }
+  return next;
+}
 function areCredentialsValid(record: ConnectedAccountRecord): boolean {
   if (record.credentialsExpired) return false;
   if (record.credentialExpiresAt && record.credentialExpiresAt.valueOf() < Date.now()) return false;
@@ -379,11 +419,31 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #preferenceSubscribers = new UserSubscriptions<UserPreferencesSubscriber>(this.ctx);
   #workspacesSubscribers = new UserSubscriptions<WorkspacesSubscriber>(this.ctx);
   #appDiscovery = new Map<number, Promise<void>>();
+  #isGrantCacheWrite = false;
+  #accountMutationEpoch = new Map<number, number>();
+  #grantRefreshTail = new Map<number, Promise<unknown>>();
+  #acceptedAccountGrants = new Map<number, AcceptedAccountGrants>();
+  #accountGrantCacheListeners = new Set<(record: ConnectedAccountRecord) => void>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
 
     this.storage = makeUserStorage(ctx.storage);
+    this.storage.connectedAccounts.subscribe({
+      add: record => {
+        if (!this.#isGrantCacheWrite) {
+          this.#bumpAccountMutationEpoch(record.id);
+        }
+      },
+      update: (_old, record) => {
+        if (!this.#isGrantCacheWrite) {
+          this.#bumpAccountMutationEpoch(record.id);
+        }
+      },
+      remove: record => {
+        this.#bumpAccountMutationEpoch(record.id);
+      },
+    });
     for (let cursor of this.storage.chatReadCursors.list()) {
       this.#readCursors.set(`${cursor.workspaceId}:${cursor.chatId}`, cursor);
     }
@@ -2656,7 +2716,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
         continue;
       }
-      if (rec) yield rec;
+      if (rec) yield this.#withAcceptedAccountGrants(rec);
     }
   }
 
@@ -2822,6 +2882,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
               let current = this.storage.connectedAccounts.get(rec.id);
               // A disconnect may run while describe yields. Preserve other current metadata.
               if (current) {
+                current = this.#withAcceptedAccountGrants(current);
                 this.storage.connectedAccounts.put({ ...current,
                   description: { ...current.description, providesUi: description.providesUi } });
               }
@@ -2959,21 +3020,191 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * gatekeeper knows what it was granted, so it decides: it returns the URL of a consent flow that
    * widens the grant, opened here as a connect flow, or no URL when the grant already covers them.
    */
+  #getAccountMutationEpoch(accountId: number): number {
+    return this.#accountMutationEpoch.get(accountId) ?? 0;
+  }
+
+  #bumpAccountMutationEpoch(accountId: number): void {
+    this.#accountMutationEpoch.set(accountId, this.#getAccountMutationEpoch(accountId) + 1);
+    this.#acceptedAccountGrants.delete(accountId);
+  }
+
+  #withAcceptedAccountGrants(record: ConnectedAccountRecord): ConnectedAccountRecord {
+    const accepted = this.#acceptedAccountGrants.get(record.id);
+    if (!accepted || accepted.epoch !== this.#getAccountMutationEpoch(record.id)) {
+      return record;
+    }
+    if (sameResourceGrants(record.description, accepted.grants)) {
+      return record;
+    }
+    return {
+      ...record,
+      description: applyResourceGrants(record.description, accepted.grants),
+    };
+  }
+
+  /**
+   * Records a fresh `AccountResourceGrants` snapshot in memory for the current account epoch and
+   * persists it best-effort to KV. Keeping the accepted snapshot in memory ensures concurrent or
+   * subsequent readers in this DO see the fresh grants even when KV `put()` fails (e.g.
+   * `SQLITE_FULL`), while suppressing `typed-storage`'s pre-write `update()` hook prevents failed
+   * writes from bouncing between open subscriptions.
+   */
+  #recordAndPersistAccountResourceGrants(
+    accountId: number,
+    epoch: number,
+    grants: AccountResourceGrants,
+    current: ConnectedAccountRecord,
+    originListener?: (record: ConnectedAccountRecord) => void,
+  ): ConnectedAccountRecord {
+    const previousEffective = this.#withAcceptedAccountGrants(current);
+    const effectiveChanged = !sameResourceGrants(previousEffective.description, grants);
+    const kvNeedsUpdate = !sameResourceGrants(current.description, grants);
+
+    this.#acceptedAccountGrants.set(accountId, { epoch, grants });
+
+    if (!effectiveChanged && !kvNeedsUpdate) {
+      return previousEffective;
+    }
+
+    const updated: ConnectedAccountRecord = {
+      ...current,
+      description: applyResourceGrants(current.description, grants),
+    };
+
+    let persistedToKv = false;
+    if (kvNeedsUpdate) {
+      this.#isGrantCacheWrite = true;
+      try {
+        this.storage.connectedAccounts.put(updated);
+        persistedToKv = true;
+      } catch (err) {
+        logger.warn("failed to persist refreshed resource grants for connected account", {
+          event: "connected.account.resource.grants.persist.failed",
+          accountId: updated.id, vendorId: updated.vendorId, error: err,
+        });
+      } finally {
+        this.#isGrantCacheWrite = false;
+      }
+    }
+
+    if (effectiveChanged || persistedToKv) {
+      for (const listener of Array.from(this.#accountGrantCacheListeners)) {
+        if (listener !== originListener) listener(updated);
+      }
+    }
+
+    return updated;
+  }
+
+  /**
+   * Serializes `getResourceGrants()` reads and grant-cache updates per account across
+   * `subscribeConnectedAccounts` and `ensureAccountResources`. Because each RPC call creates an
+   * independent gatekeeper DO stub with no cross-stub ordering guarantee, serializing the read +
+   * cache update per account prevents an earlier-dispatched RPC that reaches the gatekeeper DO
+   * later from being discarded by a caller-side dispatch counter.
+   */
+  async #refreshAccountResourceGrants(options: {
+    accountId: number;
+    vendorId: string;
+    account: Fetcher<GatekeeperUser>;
+    startEpoch: number;
+    allowMissingMethodFallback: boolean;
+    requireValidCredentials: boolean;
+    originListener?: (record: ConnectedAccountRecord) => void;
+    shouldAbort?: () => boolean;
+  }): Promise<AccountGrantRefreshResult> {
+    const {
+      accountId,
+      vendorId,
+      account,
+      startEpoch,
+      allowMissingMethodFallback,
+      requireValidCredentials,
+      originListener,
+      shouldAbort,
+    } = options;
+    const isAborted = () =>
+      (shouldAbort?.() ?? false) || this.#getAccountMutationEpoch(accountId) !== startEpoch;
+
+    const run = async (): Promise<AccountGrantRefreshResult> => {
+      if (isAborted()) return { kind: "aborted" };
+      let grants: AccountResourceGrants;
+      try {
+        grants = await (account as unknown as ResourceGrantsStub).getResourceGrants();
+      } catch (err) {
+        if (allowMissingMethodFallback && isMissingMethod(err, "getResourceGrants")) {
+          return { kind: "unimplemented" };
+        }
+        logger.warn("failed to get resource grants for connected account", {
+          event: "connected.account.resource.grants.failed",
+          accountId, vendorId, error: err,
+        });
+        return { kind: "failed" };
+      }
+      if (isAborted()) return { kind: "aborted" };
+      const current = this.storage.connectedAccounts.get(accountId);
+      if (!current || (requireValidCredentials && !areCredentialsValid(current))) {
+        return { kind: "aborted" };
+      }
+      const record = this.#recordAndPersistAccountResourceGrants(
+        accountId,
+        startEpoch,
+        grants,
+        current,
+        originListener,
+      );
+      return { kind: "updated", record };
+    };
+
+    const prev = this.#grantRefreshTail.get(accountId) ?? Promise.resolve();
+    const resultPromise = prev.then(run, run);
+    this.#grantRefreshTail.set(accountId, resultPromise);
+    try {
+      return await resultPromise;
+    } finally {
+      if (this.#grantRefreshTail.get(accountId) === resultPromise) {
+        this.#grantRefreshTail.delete(accountId);
+      }
+    }
+  }
+
   async ensureAccountResources(accountId: number, resourceTypeIds: string[])
       : Promise<ConnectFlowStart | null> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
+    const startEpoch = this.#getAccountMutationEpoch(accountId);
+    const isStale = () => this.#getAccountMutationEpoch(accountId) !== startEpoch;
     let { url } = await record.account.ensureResources(resourceTypeIds);
     if (url === undefined) {
       // Nothing to grant, yet callers ask for what the account's stored description doesn't list as
-      // granted, so that list is out of date. A gatekeeper that renames a resource type's
-      // `urlPattern` reads the grants it recorded under the new name, but the description stored
-      // here keeps the old one until it is fetched again. Fetch it now, or the UI keeps offering a
-      // grant the account already has. Best-effort: null still means nothing needed granting.
+      // granted, so that list is out of date. For gatekeepers with grantable resources, refresh
+      // only the grant fields from local DO storage (no external HTTP calls, no identity clobber),
+      // falling back to describe() for non-grantable or un-upgraded gatekeepers. Skip writing if
+      // the account record changed while awaiting the gatekeeper. Best-effort: null still means
+      // nothing needed granting.
+      if (isStale()) return null;
       try {
+        let supported = await record.account.getSupportedResources();
+        if (isStale()) return null;
+        if (supported.some(r => r.grantable)) {
+          const refreshResult = await this.#refreshAccountResourceGrants({
+            accountId,
+            vendorId: record.vendorId,
+            account: record.account,
+            startEpoch,
+            allowMissingMethodFallback: true,
+            requireValidCredentials: false,
+          });
+          if (refreshResult.kind !== "unimplemented") {
+            return null;
+          }
+        }
         let description = await record.account.describe();
-        let current = this.storage.connectedAccounts.get(accountId);
-        if (current) this.storage.connectedAccounts.put({ ...current, description });
+        if (!isStale()) {
+          let current = this.storage.connectedAccounts.get(accountId);
+          if (current) this.storage.connectedAccounts.put({ ...current, description });
+        }
       } catch (err) {
         logger.warn("failed to refresh a stale account description", {
           event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
@@ -2994,9 +3225,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     subscriber = subscriber.dup();  // keep stub after return
 
+    let closed = false;
     let seenIds = new Set<number>();
     const forget = (id: number) => {
-      if (seenIds.delete(id)) subscriber.remove(id);
+      if (!closed && seenIds.delete(id)) subscriber.remove(id);
     };
     let vendorDescriptions = new Map<string, Promise<VendorDescription>>();
 
@@ -3006,121 +3238,164 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let disabledGatekeeperSet = new Set(config.disabledGatekeepers);
 
     const subscriberUserId = this.storage.profile.get().id;
-    async function notifyAdd(record: ConnectedAccountRecord) {
-      // Ambient (auto-provisioned) accounts only appear in the Connectors list when their vendor is
-      // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
-      // nothing to manage, and "disabled" ones are dormant, so both are hidden.
-      // Forced accounts are included when observer verification explicitly requests them.
-      if (record.autoProvisioned) {
-        let mode = ambientGatekeeperMode(config, record.vendorId);
-        if (mode === "disabled" ||
-            (mode === "enabled" && !filter?.includeForcedAutoProvisionedAccounts)) {
+    let localRevision = new Map<number, number>();
+    let inFlightFullRevision = new Map<number, number>();
+    let bumpRevision = (id: number) => {
+      localRevision.set(id, (localRevision.get(id) ?? 0) + 1);
+    };
+    let onGrantCacheUpdate = (newRecord: ConnectedAccountRecord) => {
+      if (inFlightFullRevision.get(newRecord.id) === (localRevision.get(newRecord.id) ?? 0)) return;
+      void notifyAdd(newRecord, true);
+    };
+    let notifyAdd = async (record: ConnectedAccountRecord, skipGrantRefresh = false) => {
+      if (closed) return;
+      const revision = localRevision.get(record.id) ?? 0;
+      const startEpoch = this.#getAccountMutationEpoch(record.id);
+      if (!skipGrantRefresh) inFlightFullRevision.set(record.id, revision);
+      try {
+        // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
+        // nothing to manage, and "disabled" ones are dormant, so both are hidden.
+        // Forced accounts are included when observer verification explicitly requests them.
+        if (record.autoProvisioned) {
+          let mode = ambientGatekeeperMode(config, record.vendorId);
+          if (mode === "disabled" ||
+              (mode === "enabled" && !filter?.includeForcedAutoProvisionedAccounts)) {
+            return;
+          }
+        }
+        if (disabledGatekeeperSet.has(record.vendorId)) {
+          return;  // Whole gatekeeper disabled by admin.
+        }
+        if (filter?.expiredOnly && areCredentialsValid(record)) {
+          forget(record.id);
           return;
         }
-      }
-      if (disabledGatekeeperSet.has(record.vendorId)) {
-        return;  // Whole gatekeeper disabled by admin.
-      }
-      if (filter?.expiredOnly && areCredentialsValid(record)) {
-        forget(record.id);
-        return;
-      }
-      if (filter && !(await checkGatekeeperVendorFilter(
-          record.account, record.vendorId, filter))) {
-        return;
-      }
-
-      let vendor = vendors.get(record.vendorId);
-      if (!vendor) {
-        logger.error("no such service for connected account", {
-          event: "connected.account.service.missing",
-          accountId: record.id, vendorId: record.vendorId,
-        });
-        return;
-      }
-
-      let vendorDescription: VendorDescription;
-      try {
-        let vendorDescriptionPromise = vendorDescriptions.get(record.vendorId);
-        if (!vendorDescriptionPromise) {
-          vendorDescriptionPromise = vendor.describe().catch(err => {
-            vendorDescriptions.delete(record.vendorId);
-            throw err;
-          });
-          vendorDescriptions.set(record.vendorId, vendorDescriptionPromise);
+        if (filter && !(await checkGatekeeperVendorFilter(
+            record.account, record.vendorId, filter))) {
+          return;
         }
-        vendorDescription = await vendorDescriptionPromise;
-      } catch (err) {
-        logger.warn("failed to describe connected account", {
-          event: "connected.account.describe.failed",
-          accountId: record.id, vendorId: record.vendorId, error: err,
-        });
-        return;
+        if (closed) return;
+        let vendor = vendors.get(record.vendorId);
+        if (!vendor) {
+          logger.error("no such service for connected account", {
+            event: "connected.account.service.missing",
+            accountId: record.id, vendorId: record.vendorId,
+          });
+          return;
+        }
+
+        let vendorDescription: VendorDescription;
+        try {
+          let vendorDescriptionPromise = vendorDescriptions.get(record.vendorId);
+          if (!vendorDescriptionPromise) {
+            vendorDescriptionPromise = vendor.describe().catch(err => {
+              vendorDescriptions.delete(record.vendorId);
+              throw err;
+            });
+            vendorDescriptions.set(record.vendorId, vendorDescriptionPromise);
+          }
+          vendorDescription = await vendorDescriptionPromise;
+        } catch (err) {
+          logger.warn("failed to describe connected account", {
+            event: "connected.account.describe.failed",
+            accountId: record.id, vendorId: record.vendorId, error: err,
+          });
+          return;
+        }
+        if (closed) return;
+
+        let rawSupportedResources: SupportedResource[] = [];
+        let supportedResources: SupportedResource[] = [];
+        try {
+          rawSupportedResources = await record.account.getSupportedResources();
+          supportedResources =
+              filterEnabledResources(config, record.vendorId, rawSupportedResources,
+                config.disabledResources[record.vendorId]?.length
+                  ? await vendor.getSupportedResources({ userId: subscriberUserId })
+                  : rawSupportedResources);
+        } catch (err) {
+          rawSupportedResources = [];
+          supportedResources = [];
+          logger.warn("failed to get supported resources for connected account", {
+            event: "connected.account.supported.resources.failed",
+            accountId: record.id, vendorId: record.vendorId, error: err,
+          });
+        }
+        if (closed) return;
+
+        // Sync grantable-resource state from the gatekeeper's local DO storage so scope requirement
+        // changes (especially narrowing) take effect without waiting for a reconnect or making any
+        // external provider HTTP calls. Caught so an un-upgraded gatekeeper during rolling deploy
+        // falls back cleanly to the cached description.
+        if (!skipGrantRefresh && !filter?.expiredOnly && areCredentialsValid(record) &&
+            rawSupportedResources.some(r => r.grantable)) {
+          await this.#refreshAccountResourceGrants({
+            accountId: record.id,
+            vendorId: record.vendorId,
+            account: record.account,
+            startEpoch,
+            allowMissingMethodFallback: false,
+            requireValidCredentials: true,
+            originListener: onGrantCacheUpdate,
+            shouldAbort: () => closed || (localRevision.get(record.id) ?? 0) !== revision,
+          });
+        }
+        if (closed) return;
+        if (skipGrantRefresh && (localRevision.get(record.id) ?? 0) !== revision) return;
+
+        // Re-read the record from synchronous DO storage after the async vendor/resource lookups,
+        // overlaying any newer accepted grant snapshot kept in memory if a KV cache write failed.
+        let current = connectedAccounts.get(record.id);
+        let credentialsValid = current != null && areCredentialsValid(current);
+        if (current == null || (filter?.expiredOnly && credentialsValid)) {
+          forget(record.id);
+          return;
+        }
+        current = this.#withAcceptedAccountGrants(current);
+        seenIds.add(record.id);
+        subscriber.add(record.id, current.description, vendorDescription,
+            supportedResources, credentialsValid, record.vendorId).catch(unsubscribe);
+      } finally {
+        if (!skipGrantRefresh && inFlightFullRevision.get(record.id) === revision) {
+          inFlightFullRevision.delete(record.id);
+        }
       }
-
-      let supportedResources: SupportedResource[] = [];
-      try {
-        supportedResources = await record.account.getSupportedResources();
-        supportedResources =
-            filterEnabledResources(config, record.vendorId, supportedResources,
-              config.disabledResources[record.vendorId]?.length
-                ? await vendor.getSupportedResources({ userId: subscriberUserId })
-                : supportedResources);
-      } catch (err) {
-        supportedResources = [];
-        logger.warn("failed to get supported resources for connected account", {
-          event: "connected.account.supported.resources.failed",
-          accountId: record.id, vendorId: record.vendorId, error: err,
-        });
-      }
-
-      // Re-read the record from synchronous DO storage after the async vendor/resource lookups
-      // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
-      let current = connectedAccounts.get(record.id);
-      let credentialsValid = current != null && areCredentialsValid(current);
-      if (current == null || (filter?.expiredOnly && credentialsValid)) {
-        forget(record.id);
-        return;
-      }
-
-      seenIds.add(record.id);
-      subscriber.add(record.id, record.description, vendorDescription,
-          supportedResources, credentialsValid, record.vendorId).catch(unsubscribe)
-    }
-
+    };
     let dbSubscriber = {
-      async add(record: ConnectedAccountRecord) {
+      add: async (record: ConnectedAccountRecord) => {
+        if (this.#isGrantCacheWrite) return;
+        bumpRevision(record.id);
         await notifyAdd(record);
       },
-      async update(oldRecord: ConnectedAccountRecord, newRecord: ConnectedAccountRecord) {
+      update: async (_oldRecord: ConnectedAccountRecord, newRecord: ConnectedAccountRecord) => {
+        if (this.#isGrantCacheWrite) return;
+        bumpRevision(newRecord.id);
         await notifyAdd(newRecord);
       },
-      remove(record: ConnectedAccountRecord): void {
+      remove: (record: ConnectedAccountRecord): void => {
+        bumpRevision(record.id);
         forget(record.id);
-      }
-    }
+      },
+    };
 
     let unsubscribe = () => {
+      if (closed) return;
+      closed = true;
+      this.#accountGrantCacheListeners.delete(onGrantCacheUpdate);
       connectedAccounts.unsubscribe(dbSubscriber);
       subscriber[Symbol.dispose]();
     };
 
+    this.#accountGrantCacheListeners.add(onGrantCacheUpdate);
+    connectedAccounts.subscribe(dbSubscriber);
     // #connectedAccountRecords() skips any record that fails to load, so a single stale account
     // (e.g. one whose gatekeeper Worker is no longer bound) doesn't prevent surfacing the others.
     let promises = [...this.#connectedAccountRecords()].map(record => notifyAdd(record));
-
-    connectedAccounts.subscribe(dbSubscriber);
-
     await Promise.all(promises);
 
-    subscriber.ready().catch(unsubscribe);
+    if (!closed) subscriber.ready().catch(unsubscribe);
 
-    return new RpcStub<{}>({
-      [Symbol.dispose]() {
-        unsubscribe();
-        subscriber[Symbol.dispose]();
-      }
-    });
+    return new RpcStub<{}>(new SubscriptionLease(unsubscribe));
   }
 
   async disconnectAccount(accountId: number): Promise<void> {

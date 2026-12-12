@@ -159,7 +159,7 @@ import { AutoApprovalDrainer, type ApplyItem } from "./auto-approval";
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
-import { isLoopLimitError, retryOnDoReset, shouldRetryAfterReset, wrapDoStubForTelemetry } from "./do-retry";
+import { isLoopLimitError, isMissingMethod, retryOnDoReset, shouldRetryAfterReset, wrapDoStubForTelemetry } from "./do-retry";
 import type { ChatMode, CreationApproval, GadgetExportFormat, MergeChangesOptions } from "@gadgets/workshop-shared/api";
 import {
   assertChatAttachmentSize,
@@ -514,13 +514,6 @@ type CreationChoice = {
 // says which. A facet is viewed through this derived shape to call the one it implements.
 type ApplyingGatekeeperFacet = Fetcher<Gatekeeper<any> &
     Required<Pick<Gatekeeper<any>, "applyActions" | "applyAction" | "stageActions">>>;
-
-// Whether `error` is how Workers RPC refuses a member the gatekeeper does not implement, such as an
-// optional one of Gatekeeper's.
-function isMissingMethod(error: unknown, name: string): boolean {
-  return error instanceof TypeError &&
-      error.message === `The RPC receiver does not implement the method "${name}".`;
-}
 
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
