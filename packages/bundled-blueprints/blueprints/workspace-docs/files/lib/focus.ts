@@ -329,14 +329,18 @@ export function describeImage(editor: Element, image: HTMLElement): FocusSpot | 
 // `budget` characters are accumulated.
 function itemTreeText(item: Element, budget: number): string {
   let out = "";
-  const visit = (li: Element) => {
+  const visit = (li: Element, depth = 0) => {
     const todo = !!li.closest("ul.checklist");
     const mark = todo ? (li.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
     const line = mark + textOf(li, { skipLists: true });
-    if (line) out = out ? `${out}\n${line}` : line;
+    if (line) {
+      const indent = depth ? "  ".repeat(depth) : "";
+      const text = indent ? indent + line.slice(0, Math.max(0, budget - out.length + 1)).replaceAll("\n", `\n${indent}`) : line;
+      out = out ? `${out}\n${text}` : text;
+    }
     if (out.length > budget) return;
     for (const sub of subItemsOf(li)) {
-      visit(sub);
+      visit(sub, depth + 1);
       if (out.length > budget) return;
     }
   };

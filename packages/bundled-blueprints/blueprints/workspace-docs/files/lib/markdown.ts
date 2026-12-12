@@ -265,18 +265,27 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false } = {}):
           const cells = rows.map((r) => r.cells);
           if (!rows[0].head) cells.unshift([]);
           else if (cells[0].every((c) => !c)) cells[0][0] = "<br>";
-          const cols = Math.max(...cells.map((r) => r.length));
+          let cols = 0;
+          for (const r of cells) if (r.length > cols) cols = r.length;
           // Columns are padded to line up, but only up to a point: a long
           // cell (an image's data URI, say) runs on rather than padding the rest.
-          const widths = Array.from({ length: cols }, (_, i) => Math.max(3, Math.min(40, Math.max(...cells.map((r) => (r[i] || "").length)))));
+          const widths = Array<number>(cols).fill(3);
+          for (const r of cells) {
+            for (let i = 0; i < r.length; i++) {
+              const len = (r[i] || "").length;
+              if (len > widths[i]) widths[i] = len < 40 ? len : 40;
+            }
+          }
           const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";
           // Markdown aligns whole columns: a column takes an alignment its cells all share.
           const delimiter = (w: number, i: number) => {
-            const column = new Set(rows.map((r) => r.aligns[i] ?? ""));
-            const align = column.size === 1 ? [...column][0] : "";
+            const first = rows[0].aligns[i] ?? "";
+            const align = rows.every((r) => (r.aligns[i] ?? "") === first) ? first : "";
             return align === "center" ? ":" + "-".repeat(w - 2) + ":" : align === "right" ? "-".repeat(w - 1) + ":" : "-".repeat(w);
           };
-          markdown += "\n\n" + [line(cells[0]), "| " + widths.map(delimiter).join(" | ") + " |", ...cells.slice(1).map(line)].join("\n") + "\n\n";
+          const lines = [line(cells[0]), "| " + widths.map(delimiter).join(" | ") + " |"];
+          for (let i = 1; i < cells.length; i++) lines.push(line(cells[i]));
+          markdown += "\n\n" + lines.join("\n") + "\n\n";
           break;
         }
       }

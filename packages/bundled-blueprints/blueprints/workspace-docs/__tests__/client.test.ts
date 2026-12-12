@@ -1550,9 +1550,9 @@ describe("focus", () => {
     select(firstItem.firstChild!, 0);
     await reported({ anchor: "block/fsub#item0", label: "Later › “Ship it”", context: "[x] Ship it" });
     editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    await reported({ anchor: "block/fsub#item0", label: "Later › “Ship it”", context: "[x] Ship it\n[ ] Notify support" });
+    await reported({ anchor: "block/fsub#item0", label: "Later › “Ship it”", context: "[x] Ship it\n  [ ] Notify support" });
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
-    await reported({ anchor: "block/fsub", label: "Later › 2 items", context: "[x] Ship it\n[ ] Notify support\n[ ] Publish release notes" });
+    await reported({ anchor: "block/fsub", label: "Later › 2 items", context: "[x] Ship it\n  [ ] Notify support\n[ ] Publish release notes" });
     subscriber.operation({
       type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
       upserts: [], deletedIds: ["fsub"], order: ids().filter((id) => id !== "fsub"),

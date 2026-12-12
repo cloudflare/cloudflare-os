@@ -201,13 +201,23 @@ describe("descriptions", () => {
     const c = at(nested, "c");
     const [ship, publish] = Array.from(c.children) as HTMLLIElement[];
     expect(describeTarget({ block: c, item: ship! })).toEqual({ anchor: "block/c#item0", label: "Plan › “Ship it”", context: "[x] Ship it" });
-    expect(describeUnits(nested, [ship!])).toEqual({ anchor: "block/c#item0", label: "Plan › “Ship it”", context: "[x] Ship it\n[ ] Notify support" });
-    expect(describeUnits(nested, [ship!, publish!])).toEqual({ anchor: "block/c", label: "Plan › 2 items", context: "[x] Ship it\n[ ] Notify support\n[ ] Publish release notes" });
+    expect(describeUnits(nested, [ship!])).toEqual({ anchor: "block/c#item0", label: "Plan › “Ship it”", context: "[x] Ship it\n  [ ] Notify support" });
+    expect(describeUnits(nested, [ship!, publish!])).toEqual({ anchor: "block/c", label: "Plan › 2 items", context: "[x] Ship it\n  [ ] Notify support\n[ ] Publish release notes" });
+    // Indentation distinguishes which parent owns a subtask and keeps multi-line nested items indented.
+    const altNested = editorWith('<ul class="checklist" data-block-id="c2"><li data-checked="true">Ship it</li><li>Notify support<ul class="checklist"><li>Publish<br>release notes</li></ul></li></ul>');
+    const [aShip, aNotify] = Array.from(at(altNested, "c2").children) as HTMLLIElement[];
+    expect(describeUnits(altNested, [aShip!, aNotify!])).toEqual({ anchor: "block/c2", label: "2 items", context: "[x] Ship it\n[ ] Notify support\n  [ ] Publish\n  release notes" });
     const sibling = editorWith('<ul class="checklist" data-block-id="s"><li data-checked="true">Ship it</li><ul><li>Notify support</li></ul><li>Publish release notes</li></ul>');
     const s = at(sibling, "s");
     const [sShip, , sPublish] = Array.from(s.children) as HTMLElement[];
-    expect(describeUnits(sibling, [sShip!])).toEqual({ anchor: "block/s#item0", label: "“Ship it”", context: "[x] Ship it\n[ ] Notify support" });
-    expect(describeUnits(sibling, [sShip!, sPublish!])).toEqual({ anchor: "block/s", label: "2 items", context: "[x] Ship it\n[ ] Notify support\n[ ] Publish release notes" });
+    expect(describeUnits(sibling, [sShip!])).toEqual({ anchor: "block/s#item0", label: "“Ship it”", context: "[x] Ship it\n  [ ] Notify support" });
+    expect(describeUnits(sibling, [sShip!, sPublish!])).toEqual({ anchor: "block/s", label: "2 items", context: "[x] Ship it\n  [ ] Notify support\n[ ] Publish release notes" });
+    // A huge multi-line nested item is bounded before indenting continuation lines, keeping truncation intact.
+    const tallNested = editorWith(`<ul data-block-id="tn"><li>Top<ul><li>${"x<br>".repeat(50_000)}</li></ul></li></ul>`);
+    const tnSpot = normalizeFocus(describeUnits(tallNested, [at(tallNested, "tn").children[0]!]))!;
+    expect(tnSpot.context!.length).toBe(2000);
+    expect(tnSpot.context!.startsWith("Top\n  x\n  x\n")).toBe(true);
+    expect(tnSpot.context!.endsWith("…")).toBe(true);
     // A selected table with one huge cell and thousands of short rows stays unpadded (no Markdown
     // padEnd blowup), and a long multi-block selection stops once the context budget is full.
     const skewedRows = `<tr><td>${"w".repeat(72_000)}</td><td>wide</td></tr>` + "<tr><td>a</td><td>b</td></tr>".repeat(7900);
