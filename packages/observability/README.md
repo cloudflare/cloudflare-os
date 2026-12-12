@@ -265,3 +265,65 @@ WHERE blob1 = 'sharing/v1' AND blob2 = 'connection.failed'
   AND timestamp > NOW() - INTERVAL '7' DAY
 GROUP BY vendor, resource_type, cause
 ```
+
+## Usage
+
+A fourth family, `usage/v1`, records what a deployment's people do, for the admin usage views
+(`AdminApi.getUsage*`). The Workshop backend's usage store writes it through `recordUsage()` as it
+applies each workspace's batch of usage, already summed by day, person and everything else a
+point holds. Each point is written once, to its actor, under the index `usage|usr_<actor>`: one
+index per person, so Analytics Engine samples each person's events apart and a light user's opens
+are kept as surely as a heavy user's, which counts of distinct people rest on. A point holds
+closed words, counts and ids, never a name, title, URL, argument or anything a user wrote; a value
+of the wrong shape is written as `invalid`. `recordUsage()` writes at most 200 points a call, so
+that a call stays within the 250 points an invocation may write; it says how many it wrote, and
+its caller writes the rest in a later invocation.
+
+Money is not read from here: the usage store keeps spend, tokens and the headline counts exactly,
+and reads only the per-gadget, per-person and per-connection detail from this family, weighting by
+`_sample_interval`. Analytics Engine keeps three months, so that detail covers at most the last 90
+days.
+
+| Event type | One point for |
+|---|---|
+| `model` | a person's model requests in a workspace on a day, for one model and purpose, summed |
+| `turn` | the agent turns a person started, or that ran for them, on one model and purpose |
+| `gadget.open` | a person opening a gadget, once a day, with the workspace's owner |
+| `gadget.run` | hook firings that woke a gadget on a day, charged to the workspace's owner |
+| `connection.call` | the reads or actions made for a person through one vendor's connection on a day, by source, resource type, action kind and the gadget that made them, summed |
+| `blueprint.copy` | a gadget a person made from a blueprint |
+
+| Column | Slot | Holds |
+|---|---|---|
+| `discriminator` | `blob1` | `usage/v1` |
+| `eventType` | `blob2` | the event type |
+| `scope` | `blob3` | `actor` |
+| `actorId` | `blob4` | the person (`usr_<id>`), or `unattributed` |
+| `ownerId` | `blob5` | a `gadget.open`'s workspace owner |
+| `workspaceId` | `blob6` | the workspace (`ws_<id>`) |
+| `outcome` | `blob7` | empty |
+| `day` | `blob8` | the UTC day it happened, `YYYY-MM-DD`, which a batch written after midnight keeps |
+| `source` | `blob9` | a model request's purpose (`chat`, `agent`, `automation`, `gadget`, `housekeeping`) or a connection call's source |
+| `model` | `blob10` | the model id |
+| `gadgetRef` | `blob11` | `ws_<workspace>/<gadget>` for the gadget opened, woken or calling |
+| `vendorId` | `blob12` | a connection call's vendor |
+| `resourceType` | `blob13` | a connection call's resource type id |
+| `actionKind` | `blob14` | an action's kind, as its vendor labels it; empty for a read |
+| `callKind` | `blob15` | `read` or `action` |
+| `durationMs`, `present` | `double1`, `double2` | 0 |
+| `count` | `double3` | how many it stands for: requests, turns, opens, runs, calls or copies |
+| `cost` | `double4` | a `model` point's cost in US dollars |
+| `inputTokens` | `double5` | a `model` point's input tokens, cache reads and writes included |
+| `outputTokens` | `double6` | a `model` point's output tokens |
+
+People who opened each gadget in the last 30 days, and how many of them were not its owner:
+
+```sql
+SELECT
+  blob11 AS gadget, SUM(_sample_interval * double3) AS opens, COUNT(DISTINCT blob4) AS users,
+  COUNT(DISTINCT IF(blob4 != blob5, blob4, NULL)) AS others
+FROM gadgets_metrics_v1
+WHERE blob1 = 'usage/v1' AND blob2 = 'gadget.open' AND blob8 >= '2026-11-13'
+GROUP BY gadget
+ORDER BY users DESC
+```

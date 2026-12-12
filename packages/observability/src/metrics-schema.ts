@@ -270,3 +270,68 @@ export function sharingIndex(eventType?: string, actorRef?: string): string {
   }
   return index;
 }
+
+/**
+ * Family-specific columns of `usage/v1`, after the common ones: what the deployment's people did,
+ * for the admin usage views (AdminApi.getUsage*). Every string column holds a closed word or an
+ * opaque ref, never a name, title, URL, argument or anything a user wrote; a column an event does
+ * not use is `""`, a number 0.
+ */
+export const USAGE_V1_SLOTS = {
+  /** The UTC day (YYYY-MM-DD) it happened on, which a batch written after midnight still keeps. */
+  day: "blob8",
+  /** Where it came from: a model request's purpose or a connection call's source. */
+  source: "blob9",
+  /** A `model` point's model id, as the deployment's admin or its user named it. */
+  model: "blob10",
+  /** `ws_<workspace>/<gadget>` for the gadget opened, woken or calling. */
+  gadgetRef: "blob11",
+  /** A `connection.call`'s vendor id. */
+  vendorId: "blob12",
+  /** A `connection.call`'s vendor-scoped resource type id. */
+  resourceType: "blob13",
+  /** A `connection.call` action's kind, its label as the vendor declares it; `""` for a read. */
+  actionKind: "blob14",
+  /** `read` or `action`, for a `connection.call`. */
+  callKind: "blob15",
+  /** How many it stands for: calls, turns, opens or runs. */
+  count: "double3",
+  /** A `model` point's cost in US dollars (an estimate where AI Gateway had not priced it). */
+  cost: "double4",
+  /** A `model` point's input tokens, cache reads and writes included. */
+  inputTokens: "double5",
+  /** A `model` point's output tokens. */
+  outputTokens: "double6",
+} as const satisfies Record<string, BlobSlot | DoubleSlot>;
+
+/** The blob1 value of every `usage/v1` point. */
+export const USAGE_V1_DISCRIMINATOR = "usage/v1";
+
+/**
+ * Every event type a `usage/v1` point can carry in its `eventType` column:
+ *
+ * - `model`: model requests charged to the actor, by model and purpose, summed.
+ * - `turn`: agent turns the actor started or that ran for them.
+ * - `gadget.open`: the actor opened a gadget that day (once a day each), with its owner.
+ * - `gadget.run`: hook firings that woke a gadget, charged to the workspace's owner.
+ * - `connection.call`: reads and actions mediated for a connection, summed.
+ * - `blueprint.copy`: gadgets the actor made from a blueprint.
+ */
+export const USAGE_EVENT_TYPES = [
+  "model", "turn", "gadget.open", "gadget.run", "connection.call", "blueprint.copy",
+] as const;
+
+/** A usage event recorded as `usage/v1`. */
+export type UsageEventType = (typeof USAGE_EVENT_TYPES)[number];
+
+/** The kinds of a `connection.call`. */
+export const USAGE_CALL_KINDS = ["read", "action"] as const;
+
+/**
+ * The index of a `usage/v1` point: `usage|<actorRef>`, or the prefix `usage` alone. One index per
+ * person, so that Analytics Engine samples each person's events apart: a light user's opens are
+ * kept as surely as a heavy user's, which is what counts of distinct people rest on.
+ */
+export function usageIndex(actorRef?: string): string {
+  return actorRef === undefined ? "usage" : `usage|${actorRef}`;
+}

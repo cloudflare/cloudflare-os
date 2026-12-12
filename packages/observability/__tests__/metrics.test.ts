@@ -7,17 +7,22 @@ import {
   encodeActivityPoints,
   encodeSharingPoint,
   encodeSubserviceCallPoint,
+  encodeUsagePoint,
+  MAX_USAGE_POINTS,
   UNATTRIBUTED_ACTOR,
   recordActivity,
   recordSharing,
   recordSubserviceCall,
+  recordUsage,
   SHARING_V1_SLOTS,
   SUBSERVICE_V1_SLOTS,
   subserviceIndex,
   subserviceTally,
+  USAGE_V1_SLOTS,
   type ActivityMetricInput,
   type SharingMetricInput,
   type SubserviceCallInput,
+  type UsageMetricInput,
 } from "../src/metrics.js";
 
 const ACTOR = "a".repeat(64);
@@ -539,6 +544,133 @@ describe("recordSharing", () => {
     expect(() => recordSharing(OPEN)).not.toThrow();
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({
       event: "metrics.write.failed", family: "sharing/v1", error: "Error: dataset down",
+    }));
+  });
+});
+
+const USAGE_CALL: UsageMetricInput = {
+  eventType: "connection.call",
+  actorId: ACTOR,
+  workspaceId: WORKSPACE,
+  day: "2026-12-12",
+  source: "agent",
+  gadgetId: 7,
+  vendorId: "google",
+  resourceType: "drive-folder",
+  actionKind: "Send email",
+  callKind: "action",
+  count: 3,
+};
+
+describe("usage/v1 schema", () => {
+  it("assigns every field its own column", () => {
+    const slots = [...Object.values(COMMON_SLOTS), ...Object.values(USAGE_V1_SLOTS)];
+    expect(new Set(slots).size).toBe(slots.length);
+  });
+});
+
+describe("encodeUsagePoint", () => {
+  it("writes one point indexed by its actor, in the golden layout", () => {
+    expect(encodeUsagePoint(USAGE_CALL)).toEqual({
+      indexes: [`usage|usr_${ACTOR}`],
+      blobs: [
+        "usage/v1", "connection.call", "actor", `usr_${ACTOR}`, "", `ws_${WORKSPACE}`, "",
+        "2026-12-12", "agent", "", `ws_${WORKSPACE}/7`, "google", "drive-folder", "Send email",
+        "action",
+      ],
+      doubles: [0, 0, 3, 0, 0, 0],
+    });
+  });
+
+  it("places a model point's figures and a gadget open's owner at their slots", () => {
+    const model = encodeUsagePoint({
+      eventType: "model", actorId: ACTOR, workspaceId: WORKSPACE, day: "2026-12-12",
+      source: "chat", model: "@cf/meta/llama-4-scout-17b-16e-instruct", count: 4, cost: 0.25,
+      inputTokens: 1200, outputTokens: 300,
+    });
+    expect(column(model, USAGE_V1_SLOTS.model)).toBe("@cf/meta/llama-4-scout-17b-16e-instruct");
+    expect(column(model, USAGE_V1_SLOTS.cost)).toBe(0.25);
+    expect(column(model, USAGE_V1_SLOTS.inputTokens)).toBe(1200);
+    expect(column(model, USAGE_V1_SLOTS.outputTokens)).toBe(300);
+    expect(column(model, USAGE_V1_SLOTS.count)).toBe(4);
+    const open = encodeUsagePoint({
+      eventType: "gadget.open", actorId: ACTOR, ownerId: OWNER, workspaceId: WORKSPACE,
+      day: "2026-12-12", gadgetId: 0,
+    });
+    expect(column(open, COMMON_SLOTS.ownerId)).toBe(`usr_${OWNER}`);
+    expect(column(open, USAGE_V1_SLOTS.gadgetRef)).toBe(`ws_${WORKSPACE}/0`);
+    expect(column(open, USAGE_V1_SLOTS.count)).toBe(1);
+  });
+
+  it("writes `invalid` for a value outside its list or of the wrong shape", () => {
+    const point = encodeUsagePoint({
+      eventType: "opened" as never, day: "yesterday", source: "a chat about taxes",
+      model: "https://example.com/model", vendorId: "someone@example.com",
+      resourceType: "drive folder", actionKind: "Send <b>", callKind: "write" as never,
+      count: -1, cost: Number.NaN,
+    });
+    for (const slot of [COMMON_SLOTS.eventType, USAGE_V1_SLOTS.day, USAGE_V1_SLOTS.source,
+      USAGE_V1_SLOTS.model, USAGE_V1_SLOTS.vendorId, USAGE_V1_SLOTS.resourceType,
+      USAGE_V1_SLOTS.actionKind, USAGE_V1_SLOTS.callKind]) {
+      expect(column(point, slot)).toBe("invalid");
+    }
+    expect(column(point, USAGE_V1_SLOTS.count)).toBe(0);
+    expect(column(point, USAGE_V1_SLOTS.cost)).toBe(0);
+    expect(point.indexes).toEqual([`usage|${UNATTRIBUTED_ACTOR}`]);
+  });
+
+  it("names no gadget without a workspace or for an id that is no workpiece's", () => {
+    expect(column(encodeUsagePoint({ ...USAGE_CALL, workspaceId: undefined }), USAGE_V1_SLOTS.gadgetRef))
+        .toBe("");
+    for (const gadgetId of [-1, 1.5, Number.NaN]) {
+      expect(column(encodeUsagePoint({ ...USAGE_CALL, gadgetId }), USAGE_V1_SLOTS.gadgetRef)).toBe("");
+    }
+  });
+
+  it("keeps a person's index within Analytics Engine's limit, or falls back to the prefix", () => {
+    const [index] = encodeUsagePoint(USAGE_CALL).indexes!;
+    expect(new TextEncoder().encode(index as string).length).toBeLessThanOrEqual(96);
+    expect(encodeUsagePoint({ ...USAGE_CALL, actorId: "a".repeat(90) }).indexes).toEqual(["usage"]);
+  });
+});
+
+describe("recordUsage", () => {
+  const ambient = env as { METRICS?: AnalyticsEngineDataset };
+  afterEach(() => {
+    delete ambient.METRICS;
+    vi.restoreAllMocks();
+  });
+
+  it("is a no-op without the binding", () => {
+    expect(recordUsage([USAGE_CALL])).toBe(0);
+  });
+
+  it("writes each encoded point and says how many", () => {
+    const writeDataPoint = vi.fn();
+    ambient.METRICS = { writeDataPoint };
+    expect(recordUsage([USAGE_CALL, { ...USAGE_CALL, count: 1 }])).toBe(2);
+    expect(writeDataPoint.mock.calls)
+        .toEqual([[encodeUsagePoint(USAGE_CALL)], [encodeUsagePoint({ ...USAGE_CALL, count: 1 })]]);
+  });
+
+  it("writes at most MAX_USAGE_POINTS and logs what it left out", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const writeDataPoint = vi.fn();
+    ambient.METRICS = { writeDataPoint };
+    expect(recordUsage(Array.from({ length: MAX_USAGE_POINTS + 5 }, () => USAGE_CALL)))
+        .toBe(MAX_USAGE_POINTS);
+    expect(writeDataPoint).toHaveBeenCalledTimes(MAX_USAGE_POINTS);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
+      event: "metrics.usage.truncated", family: "usage/v1",
+    }));
+  });
+
+  it("logs rather than throws when a write fails", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ambient.METRICS = { writeDataPoint: () => { throw new Error("dataset down"); } };
+    expect(recordUsage([USAGE_CALL])).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
+      event: "metrics.write.failed", family: "usage/v1",
     }));
   });
 });
