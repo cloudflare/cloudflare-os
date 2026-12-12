@@ -16,25 +16,19 @@ import { radioMark } from "./radioMark.ts";
 export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProps) => {
   const fieldLabel = useFieldLabel();
   const groupRef = useRef<HTMLDivElement>(null);
-  const focused = useRef<Element | null>(null);
-
-  useLayoutEffect(() => {
-    const node = groupRef.current;
-    if (!node) return;
-    const track = (event: FocusEvent) => {
-      focused.current = event.target as Element;
-    };
-    node.addEventListener("focusin", track);
-    return () => node.removeEventListener("focusin", track);
-  }, []);
+  // Capture what owned focus in this group immediately before commit, before a remounted option
+  // can drop document.activeElement to document.body.
+  const activeBeforeRender = groupRef.current?.contains(document.activeElement)
+    ? document.activeElement
+    : null;
 
   // Runs before ConfiguratorRoot's useKeepFocusInForm: when disabling an option unmounts the
   // focused radio, move focus to the checked (or first) enabled radio rather than jumping to the
   // top of the form.
   useLayoutEffect(() => {
-    const lost = focused.current;
-    if (!lost || lost.isConnected || document.activeElement !== document.body || !document.hasFocus()) return;
-    focused.current = null;
+    if (!activeBeforeRender || activeBeforeRender.isConnected || document.activeElement !== document.body || !document.hasFocus()) {
+      return;
+    }
     const group = groupRef.current;
     if (!group) return;
     const target =
