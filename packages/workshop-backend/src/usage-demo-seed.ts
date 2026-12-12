@@ -76,6 +76,21 @@ const WORKSPACE_TITLES = [
   "Meeting Notes", "Lunch Roulette", "Laptop Inventory", "Campaign Tracker",
 ];
 
+// What people call the gadgets they make, by workspace and order made.
+const GADGET_TITLES = [
+  "Dashboard", "Tracker", "Inbox", "Board", "Report", "Planner", "Checklist", "Digest", "Form",
+  "Calendar", "Notifier", "Summary",
+];
+
+// The output format a bundled blueprint's gadgets are built as (BlueprintOutput.id).
+const BUNDLED_OUTPUTS: Record<string, string> = {
+  "Workspace Docs": "document", "Workspace Sheets": "spreadsheet", "Workspace Slides": "slides",
+};
+
+type DemoGadget = { title: string; created: number; output?: string };
+type DemoWorkspace = { id: string; title: string; created: number; lastActive: number;
+  gadgets: DemoGadget[] };
+
 // Blueprints: title, how popular, whether the deployment ships with it, and build cost. The
 // bundled ones keep their real ids (see packages/bundled-blueprints), so that gadgets made from
 // them locally count towards the same blueprints.
@@ -118,6 +133,11 @@ const VENDORS: [string, number, [string, number][], [string, number][]][] = [
   ["mcp", 2, [["server", 1]], [["Call tool", 2]]],
   ["x", 1, [["account", 1]], [["Post", 1]]],
 ];
+
+// The `n`th gadget made in a workspace titled `workspace`.
+function gadgetTitle(workspace: string, n: number): string {
+  return n === 0 ? workspace : `${workspace} ${GADGET_TITLES[(n - 1) % GADGET_TITLES.length]}`;
+}
 
 // A deterministic generator, so the seed is the same each time.
 function random(seed: number): () => number {
@@ -189,14 +209,17 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     // A third were here from the start; the rest joined over the quarter, faster lately.
     let joined = i % 3 === 0 ? first - between(10, 120) * DAY_MS
       : first + Math.floor(Math.sqrt(rand()) * (HISTORY_DAYS - 5)) * DAY_MS;
-    let workspaces = Array.from({ length: persona === "user" ? 1 : between(2, 5) }, (_, n) => ({
-      id: `demo-${i}-${n}`.padEnd(64, "0"),
-      title: WORKSPACE_TITLES[(i * 7 + n * 3) % WORKSPACE_TITLES.length],
-      created: Math.max(joined, first - 30 * DAY_MS) + n * between(1, 12) * DAY_MS,
-      lastActive: 0,
-      // Gadgets it held before the seed's history, the first of them for a builder.
-      gadgets: persona === "user" ? 0 : between(0, 2),
-    }));
+    let workspaces = Array.from({ length: persona === "user" ? 1 : between(2, 5) },
+        (_, n): DemoWorkspace => {
+          let title = WORKSPACE_TITLES[(i * 7 + n * 3) % WORKSPACE_TITLES.length];
+          let created = Math.max(joined, first - 30 * DAY_MS) + n * between(1, 12) * DAY_MS;
+          return {
+            id: `demo-${i}-${n}`.padEnd(64, "0"), title, created, lastActive: 0,
+            // Gadgets it held before the seed's history, the first of them for a builder.
+            gadgets: Array.from({ length: persona === "user" ? 0 : between(0, 2) },
+                (_, g) => ({ title: gadgetTitle(title, g), created })),
+          };
+        });
     // A few stopped coming a month or so in.
     let left = i % 10 === 9 ? first + between(25, 50) * DAY_MS : Infinity;
     return { id, name, persona: PERSONAS[persona], joined, left, workspaces, lastLogin: 0 };
@@ -206,17 +229,38 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   let shared = people.filter((person, i) => person.persona.builds >= 0.6 && i % 2 === 0)
       .map(person => {
         let workspace = person.workspaces[0];
-        workspace.gadgets = Math.max(workspace.gadgets, 1);
+        if (workspace.gadgets.length === 0) {
+          workspace.gadgets.push(
+              { title: gadgetTitle(workspace.title, 0), created: workspace.created });
+        }
         return { owner: person.id, workspace };
       });
+  // Makes a gadget in `workspace` on `day`, made permanent by `userId`.
+  let makeGadget = (workspace: DemoWorkspace, day: number, userId: string, output?: string) => {
+    workspace.gadgets.push({ title: gadgetTitle(workspace.title, workspace.gadgets.length),
+      created: day, ...output && { output } });
+    target.store.record({ workspaceId: workspace.id,
+      gadgetsCreated: [{ day: usageDay(day), userId, count: 1 }] });
+  };
 
   // `calls` calls to a connection, of a vendor picked by how much each is used.
   let call = (workspaceId: string, day: number, userId: string,
-              source: AdminUsageConnectionSource, calls: number) => {
-    let [vendor, , resources, actions] = VENDORS[pickIndex(VENDORS.map(([, weight]) => weight))];
+              source: AdminUsageConnectionSource, calls: number, gadgetId?: string) => {
+    // A gadget calls the one or two services it was built on; a chat, whatever it needs.
+    let weights = VENDORS.map(([, weight]) => weight);
+    if (gadgetId !== undefined) {
+      let hash = [...workspaceId + gadgetId].reduce(
+          (sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0, 7);
+      let own = [hash % VENDORS.length, (hash >> 4) % 3];
+      weights = weights.map((weight, i) => own.includes(i) ? weight : 0);
+    }
+    let [vendor, , resources, actions] = VENDORS[pickIndex(weights)];
     let resource = pick(resources);
-    let writes = actions.length > 0 ? Math.floor(calls * rand() * 0.3) : 0;
-    let connectionCalls = [{ day: usageDay(day), vendor, source, userId, resource, calls: calls - writes }];
+    // Automations do more than they read: they send the digest, file the issue.
+    let writes = actions.length > 0
+      ? Math.floor(calls * rand() * (source === "automation" ? 0.6 : 0.3)) : 0;
+    let connectionCalls = [{ day: usageDay(day), vendor, source, userId, resource,
+      calls: calls - writes, ...gadgetId !== undefined && { gadgetId } }];
     if (writes > 0) {
       connectionCalls.push({ ...connectionCalls[0], calls: writes, action: pick(actions) } as
           typeof connectionCalls[0]);
@@ -252,30 +296,38 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
         charge(workspace.id, day, person.id, "claude-haiku-5-5", "housekeeping",
             between(1, 3), 1_500);
         if (rand() < 0.35) {
-          workspace.gadgets++;
+          makeGadget(workspace, day, person.id);
+        } else if (workspace.gadgets.length > 0 && rand() < 0.5) {
+          // Merging changes to a gadget it has is building too; some days are only chat.
           target.store.record({ workspaceId: workspace.id,
-            gadgetsCreated: [{ day: usageDay(day), userId: person.id, count: 1 }] });
+            built: [{ day: usageDay(day), userId: person.id }] });
         }
         // Their turns call connections, most of them reads.
         for (let n = between(0, Math.ceil(turns / 2)); n > 0; n--) {
-          call(workspace.id, day, person.id, rand() < 0.08 ? "agent" : "chat", between(1, 6));
+          call(workspace.id, day, person.id, "chat", between(1, 6));
+        }
+        // Now and then a turn spawns agents, which do their own share of the work.
+        if (rand() < 0.15) {
+          charge(workspace.id, day, person.id, model, "agent", between(4, 20),
+              between(8_000, 30_000), between(1, 3));
+          call(workspace.id, day, person.id, "agent", between(1, 8));
         }
       }
       // The gadgets they open: their own mostly, and the team's shared tools.
-      let opened = open.filter(own => own.gadgets > 0);
+      let opened = open.filter(own => own.gadgets.length > 0);
       for (let n = between(0, 2); n > 0 && opened.length > 0; n--) {
         let own = opened[between(0, opened.length - 1)];
-        let gadget = String(between(1, own.gadgets));
+        let gadget = String(between(1, own.gadgets.length));
         target.store.record({ workspaceId: own.id, gadgetOpens: [
           { day: usageDay(day), gadgetId: gadget, userId: person.id, other: false }] });
-        if (rand() < 0.3) call(own.id, day, person.id, "gadget", between(1, 8));
+        if (rand() < 0.3) call(own.id, day, person.id, "gadget", between(1, 8), gadget);
       }
       if (shared.length > 0 && rand() < 0.45) {
         let tool = shared[Math.floor(rand() ** 2 * shared.length)];
         if (tool.owner !== person.id && tool.workspace.created <= day) {
           target.store.record({ workspaceId: tool.workspace.id, gadgetOpens: [
             { day: usageDay(day), gadgetId: "1", userId: person.id, other: true }] });
-          if (rand() < 0.5) call(tool.workspace.id, day, person.id, "gadget", between(1, 5));
+          if (rand() < 0.5) call(tool.workspace.id, day, person.id, "gadget", between(1, 5), "1");
         }
       }
       // A gadget's own model calls, on the days it is used, by those who build gadgets.
@@ -292,7 +344,13 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       let turns = between(1, 4);
       charge(workspace.id, day, person.id, pick([["claude-haiku-5-5", 3],
         ["claude-sonnet-5-5", 1]]), "automation", turns * between(2, 6), 6_000, turns);
-      call(workspace.id, day, person.id, "automation", between(2, 12));
+      // A schedule or event wakes its first gadget, if it has one, which calls its connections.
+      let gadget = workspace.gadgets.length > 0 ? "1" : undefined;
+      if (gadget) {
+        target.store.record({ workspaceId: workspace.id,
+          gadgetRuns: [{ day: usageDay(day), gadgetId: gadget, runs: between(1, 6) }] });
+      }
+      call(workspace.id, day, person.id, "automation", between(2, 12), gadget);
     }
   }
 
@@ -308,6 +366,11 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       blueprintId, title, author?.id ?? null, author?.name ?? null, bundled ? 1 : 0,
       bundled ? null : buildCost);
     let authorName: NamedUser | undefined = author && { id: author.id, name: author.name };
+    // Publishing it is building.
+    if (author && published >= first) {
+      target.store.record({ workspaceId: author.workspaces[0].id,
+        built: [{ day: usageDay(published), userId: author.id }] });
+    }
     for (let day = Math.max(first, published); day <= today; day += DAY_MS) {
       let age = (day - published) / DAY_MS;
       let weekend = [0, 6].includes(new Date(day).getUTCDay());
@@ -315,23 +378,19 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
         continue;
       }
       let adopter = people[between(0, people.length - 1)];
-      if (adopter.joined > day) continue;
+      if (adopter.joined > day || adopter.left < day) continue;
       let kind: BlueprintUseKind = pick([["workspace", 11], ["added", 6], ["applied", 3]]);
-      let workspace: { id: string; lastActive: number; gadgets: number };
+      let workspace: DemoWorkspace;
       if (kind === "workspace") {
-        let made = { id: `demo-bp-${i}-${day / DAY_MS}`.padEnd(64, "0"), title, created: day,
-          lastActive: 0, gadgets: 0 };
+        let made: DemoWorkspace = { id: `demo-bp-${i}-${day / DAY_MS}`.padEnd(64, "0"), title,
+          created: day, lastActive: 0, gadgets: [] };
         adopter.workspaces.push(made);
         workspace = made;
       } else {
         workspace = adopter.workspaces[0];
       }
       // A new workspace or an agent's adding it makes a gadget; applying it makes none.
-      if (kind !== "applied") {
-        workspace.gadgets++;
-        target.store.record({ workspaceId: workspace.id,
-          gadgetsCreated: [{ day: usageDay(day), userId: adopter.id, count: 1 }] });
-      }
+      if (kind !== "applied") makeGadget(workspace, day, adopter.id, BUNDLED_OUTPUTS[title]);
       markActive(workspace, day);
       target.store.recordActive(adopter.id, usageDay(day));
       adopter.lastLogin = Math.max(adopter.lastLogin, day + 10 * 3_600_000);
@@ -355,7 +414,13 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   }
   for (let person of people) {
     for (let workspace of person.workspaces) {
-      target.store.record({ workspaceId: workspace.id, gadgetCount: workspace.gadgets });
+      target.store.record({ workspaceId: workspace.id, about: {
+        title: workspace.title, owner: person.id,
+        gadgets: workspace.gadgets.map((gadget, n) => ({
+          gadgetId: String(n + 1), title: gadget.title, created: usageDay(gadget.created),
+          ...gadget.output && { output: gadget.output },
+        })),
+      } });
     }
   }
   for (let person of people) {

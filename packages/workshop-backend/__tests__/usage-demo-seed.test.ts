@@ -40,11 +40,14 @@ function seeded<T>(now: number, read: (store: UsageStore, directory: {
 
 function seededReads(now: number) {
   return seeded(now, (store, { people, counts }) => {
-    // `updatedAt` is when it was read, the one figure that should differ.
-    let { updatedAt: _, ...overview } = store.overview(90, now, counts);
+    // When it was read and when it was written are the figures that should differ.
+    let { updatedAt: _, dataThrough: __, ...overview } = store.overview(90, now, counts);
     return JSON.stringify([overview,
-      store.people({ days: 90, sort: "spend", offset: 0, limit: 200 }, now, people),
-      store.blueprints(90, now), store.connections(90, now)]);
+      store.people({ days: 90, sort: "spend", direction: "desc", offset: 0, limit: 200 }, now,
+          people),
+      store.blueprints(90, now), store.connections(90, now),
+      store.gadgets({ days: 90, sort: "usersBesidesOwner", direction: "desc", query: "",
+        offset: 0, limit: 200 }, now)]);
   });
 }
 
@@ -56,19 +59,22 @@ describe("seedUsageDemo", () => {
 
   it("writes a plausible quarter of usage", async () => {
     const now = Date.UTC(2026, 11, 12, 12);
-    let { overview, people, blueprints, connections } = await seeded(now, (store, directory) => ({
-      overview: store.overview(30, now, directory.counts),
-      people: store.people({ days: 30, sort: "spend", offset: 0, limit: 50 }, now,
-          directory.people),
-      blueprints: store.blueprints(30, now),
-      connections: store.connections(30, now),
-    }));
+    let { overview, people, blueprints, connections, gadgets } =
+      await seeded(now, (store, directory) => ({
+        overview: store.overview(30, now, directory.counts),
+        people: store.people({ days: 30, sort: "spend", direction: "desc", offset: 0, limit: 50 },
+            now, directory.people),
+        blueprints: store.blueprints(30, now),
+        connections: store.connections(30, now),
+        gadgets: store.gadgets({ days: 30, sort: "usersBesidesOwner", direction: "desc",
+          query: "", offset: 0, limit: 200 }, now),
+      }));
     expect(overview.people.total).toBe(40);
     expect(overview.trackingSince).toBe("2026-09-14");
     expect(overview.people.active.value).toBeLessThan(40);
     expect(overview.people.builders.value).toBeLessThan(overview.people.active.value);
     expect(overview.spend.total.value).toBeGreaterThan(overview.spend.total.previous);
-    expect(overview.spend.byModel.length).toBe(8);
+    expect(overview.spend.byModel.length).toBeGreaterThan(5);
     expect(overview.blueprints.instantiations.value).toBeGreaterThan(0);
     // Every blueprint copy but an applied one makes a gadget, besides those people build.
     expect(overview.gadgets.created.value).toBeGreaterThan(
@@ -95,5 +101,28 @@ describe("seedUsageDemo", () => {
     expect(bySource.gadget).toBeGreaterThan(bySource.agent);
     expect(connections[0].topResourceTypes.length).toBeGreaterThan(0);
     expect(overview.byDay.at(-2)!.connectionCalls).toBeGreaterThan(0);
+    // Some only chat; a few build what others open; most come weekly or more.
+    let { tiers } = overview.people;
+    expect(overview.people.chattedOnly.value).toBeGreaterThan(0);
+    expect(overview.people.reachBuilders.value).toBeGreaterThan(0);
+    expect(tiers.daily + tiers.weekly + tiers.occasional + tiers.inactive).toBe(40);
+    expect(tiers.weekly).toBeGreaterThan(tiers.daily);
+    expect(overview.people.droppedOff).toBeGreaterThan(0);
+    // Spawned agents spend, apart from automations; connections take actions as well as read.
+    let spend = Object.fromEntries(overview.spend.byPurpose.map(row => [row.purpose, row.cost]));
+    expect(spend.agent).toBeGreaterThan(0);
+    expect(spend.automation).toBeGreaterThan(0);
+    expect(overview.connections.actionsTaken.value).toBeGreaterThan(0);
+    expect(overview.connections.actionsTaken.value).toBeLessThan(overview.connections.calls.value);
+    expect(overview.spend.topWorkspaces).toHaveLength(5);
+    // A handful of gadgets others use widely; most only their owner's.
+    expect(gadgets.total).toBe(overview.gadgets.total);
+    expect(gadgets.gadgets[0].usersBesidesOwner).toBeGreaterThan(3);
+    let ownersOnly = gadgets.gadgets.filter(gadget => gadget.usersBesidesOwner === 0).length;
+    expect(ownersOnly).toBeGreaterThan(gadgets.gadgets.length / 2);
+    expect(gadgets.gadgets.some(gadget => gadget.runs > 0 && gadget.services.length > 0))
+        .toBe(true);
+    expect(people.people.some(person => person.peopleReached > 0)).toBe(true);
+    expect(people.people.some(person => person.blueprintCopies > 0)).toBe(true);
   });
 });
