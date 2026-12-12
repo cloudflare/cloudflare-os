@@ -247,8 +247,8 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                       <Button
                         variant="ghost"
                         className="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
-                        title="From now on this chat goes ahead, asking only where your organization requires it."
-                        disabled={pending}
+                        title={sending ? 'Your edits are still being saved' : 'From now on this chat goes ahead, asking only where your organization requires it.'}
+                        disabled={pending || sending}
                         onClick={() => answer('keep', onKeepAlways)}
                       >
                         {onDeny ? 'Approve and switch to Auto' : 'Keep and switch to Auto'}

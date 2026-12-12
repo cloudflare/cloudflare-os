@@ -2480,7 +2480,8 @@ The workspace says every action that waits, however far back, so the list is the
 much of the conversation is loaded; what the chat changed and kept, or was sent and has not
 changed, is not listed, as nothing says which chat can reach which connection but the messages
 themselves, which are not all loaded. Those are opened from where they are in the conversation:
-the pill of the message one was sent with, an action's card, the keep card. Whatever is shown is
+an action's card and the keep card beside the chat, the pill of the message one was sent with at
+its service. Whatever is shown is
 described all the same (`ChatLibrary.known`): by the chat's own rows, or by the workspace's
 connections (`connectionItems`), which say how each is drawn and where it is, read beside a chat
 alone (`useWorkspaceConnections`) and again when the chat has seen another made
