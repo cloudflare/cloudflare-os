@@ -7,7 +7,7 @@
  * abstracted, because the point is to show what a consumer must write.
  */
 
-import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import type {
   ActionDescription,
   BranchView,
@@ -39,7 +39,7 @@ import {
 } from "../../../src/credentials";
 import { TokenCursor } from "../../../src/cursors";
 import { ProvisionalIds } from "../../../src/simulation";
-import { ObservationGate, trackedCollectionObservers } from "../../../src/observers";
+import { ObservationGate } from "../../../src/observers";
 import {
   FakeProvider,
   ProviderAuthError,
@@ -76,7 +76,6 @@ export function resetProvider(): void {
   provider.revoked.clear();
   provider.activeAccessTokens.clear();
   provider.projects.clear();
-  provider.access.clear();
   observations.length = 0;
   submissions.length = 0;
   advertised.length = 0;
@@ -416,19 +415,6 @@ export class ConformanceAccount extends DurableObject {
   }
 }
 
-/**
- * The collaborator ACL oracle as a capability, not a value: a `WorkerEntrypoint` behind
- * `ctx.exports` is what the overseer hands a gatekeeper, and the only kind of stub Durable Object
- * storage will persist.
- */
-export class ConformanceVerifier extends WorkerEntrypoint<unknown, { user: string }> {
-  async hasSpaces(spaceIds: readonly string[]): Promise<boolean[]> {
-    return spaceIds.map(spaceId => provider.hasAccess(this.ctx.props.user, spaceId));
-  }
-}
-
-type SpaceVerifier = { hasSpaces(spaceIds: readonly string[]): Promise<boolean[]> };
-
 /** What the conformance suite drives; a real gatekeeper would expose this over RPC. */
 export class ConformanceResource extends DurableObject {
   #account?: DurableObjectStub<ConformanceAccount>;
@@ -438,11 +424,6 @@ export class ConformanceResource extends DurableObject {
     isAuthError: error => error instanceof ProviderAuthError,
     expiredMessage: "Reconnect the conformance account.",
     vendorId: "conformance",
-  });
-
-  readonly #observers = trackedCollectionObservers<SpaceVerifier>({
-    kv: this.ctx.storage.kv,
-    hasCollectionAccess: (verifier, spaceIds) => verifier.hasSpaces(spaceIds),
   });
 
   // Named, so it cannot collide with another cache over this same storage.
@@ -480,7 +461,7 @@ export class ConformanceResource extends DurableObject {
     this.#gate?.[Symbol.dispose]();
     this.#queue?.[Symbol.dispose]();
     this.#queue = queue.dup();
-    this.#gate = new ObservationGate(queue.dup(), this.#observers);
+    this.#gate = new ObservationGate(queue.dup());
   }
 
   #requireAccount(): DurableObjectStub<ConformanceAccount> {
@@ -504,15 +485,6 @@ export class ConformanceResource extends DurableObject {
   #requireQueue(): RpcStub<FixtureQueue> {
     if (!this.#queue) throw new Error("resource is not bound");
     return this.#queue;
-  }
-
-  /**
-   * Admits a collaborator, which verifies their access to every space read so far.
-   * @param id Collaborator id.
-   * @param user Provider-side user the collaborator maps to.
-   */
-  addObserver(id: string, user: string): Promise<void> {
-    return this.#observers.addObserver(id, this.ctx.exports.ConformanceVerifier({ props: { user } }));
   }
 
   /** @returns Every project, paged, with each page authorized before it is returned. */
@@ -539,16 +511,14 @@ export class ConformanceResource extends DurableObject {
         // Re-checked here, not only in `fetchPage`: a refused page is held and re-offered without
         // refetching, so this is the only check the retry path runs.
         requireWalkFence(opened, await this.#creds.read());
-        await (projects.length === 0
-          ? walk.authorize(
-            {
-              title: "Projects",
-              description: terminal ? "Listed projects; there were none." : "Scanned an empty window.",
-            },
-            { kind: "baseline" })
-          : walk.authorize(
-            { title: "Projects", description: `Read ${projects.length} projects.` },
-            { kind: "collections", ids: [...new Set(projects.map(project => project.spaceId))] }));
+        await walk.authorize(
+          {
+            title: "Projects",
+            description: projects.length > 0
+              ? `Read ${projects.length} projects.`
+              : terminal ? "Listed projects; there were none." : "Scanned an empty window.",
+          },
+          { kind: "subresources", ids: projects.map(project => project.spaceId) });
       },
     });
   }
@@ -563,10 +533,10 @@ export class ConformanceResource extends DurableObject {
       () => this.#creds.run(async creds => provider.searchProjects(creds, query),
         { replayable: true }));
     // Every space searched, not just the ones that matched: a miss discloses absence in each of
-    // them, so an observer excluded from one must not learn that.
+    // them, so a collaborator who cannot see one must not learn that.
     await this.#requireGate().authorize(
       { title: "Search", description: `Searched projects for "${query}".` },
-      spaces.length === 0 ? { kind: "baseline" } : { kind: "collections", ids: spaces });
+      { kind: "subresources", ids: spaces });
     return matches;
   }
 

@@ -241,7 +241,7 @@ export class XGatekeeperImpl extends DurableObject<Env, XGatekeeperImplProps> im
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<XSession> {
     // Two owners, as every capability has: a queue stub for staging actions, and a gate over another.
     const ctx = new SessionContext(this.#sessionHost, approvalQueue.dup(),
-      new ObservationGate(approvalQueue.dup(), this.#observers));
+      new ObservationGate(approvalQueue.dup()));
     const props = this.ctx.props;
     switch (props.resourceKind) {
       case "account": return new XAccountSessionImpl(ctx);

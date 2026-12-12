@@ -4,7 +4,6 @@
 
 import { describe, expect, it } from "vitest";
 import type { RpcStub } from "cloudflare:workers";
-import type { ObserverStrategy } from "@gadgets/gatekeeper-kit/observers";
 import type { ApprovalQueue, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { GraphApi } from "../src/graph-api";
 import type { StoredIdentity } from "../src/microsoft-credentials";
@@ -206,14 +205,7 @@ function session(scope: OutlookScope, access: OutlookAccessLevel = "read", optio
     authorizeObservation: async (description: ObservationDescription) => { observations.push(description); },
     [Symbol.dispose]() {},
   } as unknown as RpcStub<ApprovalQueue>;
-  const observers: ObserverStrategy = {
-    aclChecks: "per-read",
-    prepare: async () => ({ commit() {} }),
-    addObserver: async () => {},
-    removeObserver: async () => {},
-    prepareWithheld: () => ({ commit() {} }),
-  };
-  const ctx = new OutlookContext(host, queue, observers);
+  const ctx = new OutlookContext(host, queue);
   const reader = access === "read" ? new OutlookReaderImpl(ctx) : new OutlookSessionImpl(ctx);
   return { reader, writer: reader as OutlookSessionImpl, graph, observations, submitted };
 }

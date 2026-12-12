@@ -161,7 +161,7 @@ describe("a connection made before its user's ID was kept", () => {
     expect(await zoominfo.reported()).toEqual([[ALICE_ID], [ALICE_ID]]);
   });
 
-  it("returns a stored outcome it can't attribute as reads then were, and serves no cached lookup it can't", async () => {
+  it("reports a stored outcome it can't attribute as the connection's user, and serves no cached lookup it can't", async () => {
     const fake = new FakeZoomInfo().install();
     const zoominfo = binding(await seedAccount(fake, ALICE));
     const ticket = unwrap(await zoominfo.run(ENRICH)) as Ticket;
@@ -175,8 +175,8 @@ describe("a connection made before its user's ID was kept", () => {
     expect(unwrap(await zoominfo.run(["lookup", "industries"]))).toEqual([
       { id: "1", type: "Value", name: "Alice's value", attributes: {} },
     ]);
-    // The outcome reports no subresources, leaving it to addObserver(), which refuses everyone.
-    expect(await zoominfo.reported()).toEqual([undefined, [ALICE_ID]]);
+    // The outcome names no user, so it is reported as the connection's, whom no collaborator is.
+    expect(await zoominfo.reported()).toEqual([[ALICE_ID], [ALICE_ID]]);
   });
 });
 

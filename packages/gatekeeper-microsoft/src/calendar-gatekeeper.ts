@@ -121,7 +121,7 @@ export class CalendarGatekeeper extends DurableObject<Env, CalendarGatekeeperPro
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<Session> {
     const access = await this.#access();
-    const ctx = new CalendarContext(this.#sessionHost(access), approvalQueue.dup(), this.#observers);
+    const ctx = new CalendarContext(this.#sessionHost(access), approvalQueue.dup());
     return access === "read" ? new CalendarReaderImpl(ctx) : new CalendarSessionImpl(ctx);
   }
 

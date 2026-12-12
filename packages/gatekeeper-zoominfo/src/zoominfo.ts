@@ -1033,7 +1033,8 @@ type PendingEnrichment = {
 // The stored outcome once the user has decided (mirrors EnrichmentOutcome minus the "pending" state,
 // which is represented by the absence of a stored outcome while the request is still pending). An
 // outcome holding what ZoomInfo returned keeps the ZoomInfo user whose token got it; one stored
-// before outcomes kept their user has none, and is read as reads were then (see getEnrichmentResult).
+// before outcomes kept their user has none, and is reported as the connection's current user (see
+// getEnrichmentResult).
 type StoredEnrichmentOutcome =
   | { status: "ready"; result: unknown; userId?: string }
   | { status: "rejected" }
@@ -1184,10 +1185,9 @@ class ZoomInfoSessionImpl extends RpcTarget implements ZoomInfoSession {
   }
 
   // Authorize a read that discloses data ZoomInfo returned to `userId`, reporting that user as its
-  // one subresource, `user/<userId>`. Every data-revealing read goes through here but an enrichment
-  // outcome stored before outcomes kept their user (see getEnrichmentResult). The user's ID is their
-  // ID token's `sub` (see readIdToken), so the ID names them however their name or email changes.
-  // verifyObserverAccess() lets no collaborator read it.
+  // one subresource, `user/<userId>`. Every data-revealing read goes through here. The user's ID is
+  // their ID token's `sub` (see readIdToken), so the ID names them however their name or email
+  // changes. verifyObserverAccess() lets no collaborator read it.
   #observe(userId: string, title: string, description: string): Promise<void> {
     return this.#approvalQueue.authorizeObservation({
       title,
@@ -1485,11 +1485,13 @@ class ZoomInfoSessionImpl extends RpcTarget implements ZoomInfoSession {
     const store = new EnrichmentStore(this.#kv);
     const stored = store.getResult(ticket.id);
     let outcome: EnrichmentOutcome;
-    let userId: string | undefined;
+    let userId: string;
     if (stored?.status === "ready" || stored?.status === "failed") {
       // What ZoomInfo returned is reported as the user whose token got it, whoever the connection
-      // acts for now. An outcome stored before outcomes kept their user names nobody.
-      userId = stored.userId;
+      // acts for now. An outcome stored before outcomes kept their user names nobody, so it is
+      // reported as the connection's current user: verifyObserverAccess() admits no collaborator to
+      // any user, which keeps the read private either way.
+      userId = stored.userId ?? await this.#account.getUserId();
       // The stored result payload is untyped (see StoredEnrichmentOutcome); its shape was produced
       // by performEnrichment for this ticket's kind, so we re-attach the kind discriminant to form a
       // correctly-shaped EnrichmentReady. This cast is the single trust boundary for that fact.
@@ -1505,14 +1507,7 @@ class ZoomInfoSessionImpl extends RpcTarget implements ZoomInfoSession {
     }
     const title = `Read ZoomInfo enrichment result #${ticket.id}`;
     const description = `Enrichment \`${ticket.kind}\` (${ticket.summary}): **${outcome.status}**.`;
-    if (userId === undefined) {
-      // Read as it was when stored, reporting no subresources rather than inventing a user: the
-      // Workshop then checks nothing, and addObserver(), which refuses every observer, keeps it
-      // private.
-      await this.#approvalQueue.authorizeObservation({ title, description });
-    } else {
-      await this.#observe(userId, title, description);
-    }
+    await this.#observe(userId, title, description);
     return outcome;
   }
 

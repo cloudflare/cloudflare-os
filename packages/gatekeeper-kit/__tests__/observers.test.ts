@@ -19,7 +19,6 @@ import {
   privateObservers,
   trackedCollectionObservers,
   type ObserverKv,
-  type ObserverStrategy,
   type ObserverTrackerOptions,
 } from "../src/observers";
 import { fakeKv, type FakeKv } from "./fake-kv";
@@ -701,133 +700,28 @@ describe("isObservationRefused", () => {
 describe("ObservationGate", () => {
   const read = { title: "Read", description: "Read a row" };
 
-  it("authorizes with the strategy's exclusions, then commits", async () => {
-    const order: string[] = [];
-    const authorizeObservation = vi.fn(async () => void order.push("authorize"));
-    // `prepare` parks rather than resolving synchronously, so "authorize came second" is a real
-    // observation. A prepare that resolves without yielding cannot catch an implementation that
-    // authorizes first and awaits the check afterwards -- the ordering would look identical.
-    const preparing = Promise.withResolvers<void>();
-    const strategy: ObserverStrategy = {
-      aclChecks: "per-read",
-      addObserver: async () => {},
-      removeObserver: async () => {},
-      prepareWithheld: () => ({ commit() {} }),
-      prepare: async collectionIds => {
-        order.push(`prepare:start:${collectionIds.join(",")}`);
-        await preparing.promise;
-        order.push("prepare:end");
-        return {
-          excludeObservers: ["limited"],
-          commit: () => void order.push("commit"),
-          discard: () => void order.push("discard"),
-        };
-      },
-    };
-
-    const authorizing = new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize(read, { kind: "collections", ids: ["p1"] });
-
-    // `prepare` ran synchronously up to its await, and nothing else may have happened yet.
-    expect(order).toEqual(["prepare:start:p1"]);
-    expect(authorizeObservation).not.toHaveBeenCalled();
-
-    preparing.resolve();
-    await authorizing;
-
-    expect(order).toEqual(["prepare:start:p1", "prepare:end", "authorize", "commit"]);
-    expect(authorizeObservation).toHaveBeenCalledWith({ ...read, excludeObservers: ["limited"] });
-  });
-
   it("releases the queue dup it was handed", () => {
     const dispose = vi.fn();
     const queue = { authorizeObservation: async () => {}, [Symbol.dispose]: dispose } as unknown as
       RpcStub<ObservationAuthorizer>;
 
-    new ObservationGate(queue, openObservers())[Symbol.dispose]();
+    new ObservationGate(queue)[Symbol.dispose]();
     expect(dispose).toHaveBeenCalledOnce();
   });
 
-  it("discards rather than commits when the overseer refuses, keeping its error", async () => {
-    const commit = vi.fn();
-    const discard = vi.fn();
-    const abandon = vi.fn();
-    const strategy: ObserverStrategy = {
-      aclChecks: "per-read",
-      addObserver: async () => {},
-      removeObserver: async () => {},
-      prepareWithheld: () => ({ commit() {} }),
-      prepare: async () => ({ excludeObservers: ["limited"], commit, discard, abandon }),
-    };
-    const authorizeObservation = vi.fn(async () => { throw refusal("cannot hide observation"); });
-
-    await expect(
-      new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-        .authorize(read, { kind: "collections", ids: ["p1"] }),
-    ).rejects.toThrow("cannot hide observation");
-    expect(commit).not.toHaveBeenCalled();
-    expect(discard).toHaveBeenCalledOnce();
-    expect(abandon).not.toHaveBeenCalled();
-  });
-
-  it("abandons prepared state when the outcome is unknown, keeping durable fences", async () => {
-    // An unmarked failure may be a lost reply to an observation the overseer already recorded, so
-    // nothing prepared may be reclaimed.
-    const discard = vi.fn();
-    const abandon = vi.fn();
-    const strategy: ObserverStrategy = {
-      aclChecks: "per-read",
-      addObserver: async () => {},
-      removeObserver: async () => {},
-      prepareWithheld: () => ({ commit() {} }),
-      prepare: async () => ({ commit() {}, discard, abandon }),
-    };
-    const authorizeObservation = vi.fn(async () => { throw new Error("connection lost"); });
-
-    await expect(
-      new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-        .authorize(read, { kind: "collections", ids: ["p1"] }),
-    ).rejects.toThrow("connection lost");
-    expect(discard).not.toHaveBeenCalled();
-    expect(abandon).toHaveBeenCalledOnce();
-  });
-
-  it("passes the description through untouched for a strategy that tracks nothing", async () => {
-    const authorizeObservation = vi.fn(async () => {});
-    // The caller's own object, so a copy that added or dropped a field fails this.
-    const description = { title: "Read", description: "Read a row" };
-
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), openObservers())
-      .authorize(description, { kind: "baseline" });
-
-    expect(authorizeObservation).toHaveBeenCalledWith(description);
-  });
-
-  it("hands subresources to the Workshop without tracking them, while recorded history still gates admission", async () => {
-    const authorizeObservation = vi.fn(async () => {});
-    const hasCollectionAccess = vi.fn(async (value: V, collectionIds: readonly string[]) =>
-      collectionIds.map(collectionId => value.allowed.includes(collectionId)));
-    const strategy = trackedCollectionObservers<V>({ kv: makeKv(), hasCollectionAccess });
-    const gate = new ObservationGate(fakeAuthorizer(authorizeObservation), strategy);
-    await gate.authorize(read, { kind: "collections", ids: ["before"] });
-    await strategy.addObserver("x", user(verifier("before")));
-    hasCollectionAccess.mockClear();
-
-    await gate.authorize(read, { kind: "subresources", ids: ["after", "after", "other"] });
-
-    // The Workshop alone checks a converted read: no exclusions, and no oracle call here...
-    expect(authorizeObservation).toHaveBeenLastCalledWith({ ...read, subresources: ["after", "other"] });
-    expect(hasCollectionAccess).not.toHaveBeenCalled();
-    // ...so it narrows no later admission, while the read made before conversion still does.
-    await expect(strategy.addObserver("y", user(verifier("before")))).resolves.toBeUndefined();
-    await expect(strategy.addObserver("z", user(verifier("after", "other")))).rejects.toThrow(OBSERVER_DENIED);
-  });
-
-  it("reports an empty subresource list rather than omitting it, which would make the read legacy", async () => {
-    // Where the strategy checks only at admission, as for a single-ACL binding.
+  it("hands the read's subresources to the Workshop, deduplicated", async () => {
     const authorizeObservation = vi.fn(async () => {});
 
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), aclObservers({ hasAccess: async () => true }))
+    await new ObservationGate(fakeAuthorizer(authorizeObservation))
+      .authorize(read, { kind: "subresources", ids: ["after", "after", "other"] });
+
+    expect(authorizeObservation).toHaveBeenCalledWith({ ...read, subresources: ["after", "other"] });
+  });
+
+  it("reports an empty subresource list rather than omitting it", async () => {
+    const authorizeObservation = vi.fn(async () => {});
+
+    await new ObservationGate(fakeAuthorizer(authorizeObservation))
       .authorize(read, { kind: "subresources", ids: [] });
 
     expect(authorizeObservation).toHaveBeenCalledWith({ ...read, subresources: [] });
@@ -836,212 +730,9 @@ describe("ObservationGate", () => {
   it.each([
     ["a marked refusal", refusal()],
     ["an unknown outcome", new Error("connection lost")],
-  ])("leaves the strategy's state alone when a subresources read fails with %s", async (_outcome, failure) => {
-    // The Workshop alone checks a converted read, so its failure has nothing of the strategy's to
-    // reclaim or keep: no pending marker written, no recorded history touched.
-    const kv = fakeKv();
-    const strategy = trackedCollectionObservers<V>({ kv, hasCollectionAccess: async () => [true] });
-    await new ObservationGate(fakeAuthorizer(), strategy).authorize(read, { kind: "collections", ids: ["before"] });
-    const entries = [...kv.list({ prefix: "" })];
-    const writes = [...kv.writes];
-
-    await expect(new ObservationGate(fakeAuthorizer(vi.fn(async () => { throw failure; })), strategy)
+  ])("propagates %s as it came", async (_outcome, failure) => {
+    await expect(new ObservationGate(fakeAuthorizer(vi.fn(async () => { throw failure; })))
       .authorize(read, { kind: "subresources", ids: ["after"] })).rejects.toBe(failure);
-
-    expect([...kv.list({ prefix: "" })]).toEqual(entries);
-    expect(kv.writes).toEqual(writes);
-  });
-
-  it("refuses collection ids under a strategy that cannot check them", async () => {
-    // The hierarchical trap: org-level admission, project-level ACLs. Correctly supplying the
-    // project ids used to disclose them with nothing consulted.
-    const authorizeObservation = vi.fn(async () => {});
-    const acl = aclObservers({ hasAccess: async () => true });
-
-    await expect(new ObservationGate(fakeAuthorizer(authorizeObservation), acl)
-      .authorize(read, { kind: "collections", ids: ["p1"] }))
-      .rejects.toThrow(/cannot enforce collection ACLs/);
-    expect(authorizeObservation).not.toHaveBeenCalled();
-  });
-
-  it("refuses collection ids under an open strategy, which draws no distinction to enforce", async () => {
-    const authorizeObservation = vi.fn(async () => {});
-
-    await expect(new ObservationGate(fakeAuthorizer(authorizeObservation), openObservers())
-      .authorize(read, { kind: "collections", ids: ["p1"] }))
-      .rejects.toThrow(/cannot enforce collection ACLs/);
-    expect(authorizeObservation).not.toHaveBeenCalled();
-  });
-
-  it("allows a collection scope under a private strategy, where nobody is admitted to exclude", async () => {
-    // Refusing here would force a correct configuration to misdescribe what it read.
-    const authorizeObservation = vi.fn(async () => {});
-
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), privateObservers("no sharing"))
-      .authorize(read, { kind: "collections", ids: ["p1"] });
-
-    expect(authorizeObservation).toHaveBeenCalledWith(read);
-  });
-
-  it("refuses a collections scope naming no collection, which meant two opposite things in the corpus", async () => {
-    const authorizeObservation = vi.fn(async () => {});
-    const strategy = trackedCollectionObservers<V>({ kv: makeKv(), hasCollectionAccess: async () => [] });
-
-    await expect(new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize(read, { kind: "collections", ids: [] })).rejects.toThrow(/at least one collection id/);
-    expect(authorizeObservation).not.toHaveBeenCalled();
-  });
-
-  it("asks the strategy nothing for a read the admission baseline covers", async () => {
-    const authorizeObservation = vi.fn(async () => {});
-    const hasCollectionAccess = vi.fn(async (_v: V, collectionIds: readonly string[]) => collectionIds.map(() => false));
-    const strategy = trackedCollectionObservers<V>({ kv: makeKv(), hasCollectionAccess });
-    await strategy.addObserver("x", someUser);
-
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize(read, { kind: "baseline" });
-
-    expect(authorizeObservation).toHaveBeenCalledWith(read);
-    expect(hasCollectionAccess).not.toHaveBeenCalled();
-  });
-
-  it("withholds a read no set id describes from every admitted observer", async () => {
-    const authorizeObservation = vi.fn(async () => {});
-    const strategy = trackedCollectionObservers<V>({ kv: makeKv(), hasCollectionAccess: async () => [] });
-    await strategy.addObserver("x", someUser);
-    await strategy.addObserver("y", someUser);
-
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize(read, { kind: "withholdFromObservers" });
-
-    expect(authorizeObservation).toHaveBeenCalledWith({ ...read, excludeObservers: ["x", "y"] });
-  });
-
-  it("withholds from a candidate still being admitted, which it cannot see settle", async () => {
-    // The gate reads the observer list, then awaits the overseer. An admission landing inside that
-    // round trip sees a read it was promised nobody would.
-    const authorizeObservation = vi.fn(async () => {});
-    const gate = Promise.withResolvers<void>();
-    let admissions = 0;
-    const strategy = trackedCollectionObservers<V>({
-      kv: makeKv(),
-      verifyBaseline: async () => { if (++admissions === 2) await gate.promise; },
-      hasCollectionAccess: async () => [],
-    });
-    await strategy.addObserver("settled", someUser);
-
-    const joining = strategy.addObserver("late", someUser);
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize(read, { kind: "withholdFromObservers" });
-
-    expect(authorizeObservation)
-      .toHaveBeenCalledWith({ ...read, excludeObservers: ["settled", "late"] });
-    gate.resolve();
-    await joining;
-  });
-
-  it("closes admission after a withheld read, which no later verification can clear", async () => {
-    // The read registered no set, so nothing can establish a later candidate was entitled to it.
-    const kv = makeKv();
-    const strategy = trackedCollectionObservers<V>({ kv, hasCollectionAccess: async () => [] });
-
-    await new ObservationGate(fakeAuthorizer(), strategy)
-      .authorize(read, { kind: "withholdFromObservers" });
-
-    await expect(strategy.addObserver("late", someUser)).rejects.toThrow(OBSERVER_WITHHELD);
-    // Durable, and it stages no attempt record a concurrent read would have to withhold from.
-    expect(new ObserverTracker<V>({ kv, hasCollectionAccess: async () => [] }).observerIds()).toEqual([]);
-  });
-
-  it("reopens admission when the overseer refuses a withheld read", async () => {
-    // The overseer refuses whenever an excluded observer is still a collaborator, so this is the
-    // ordinary answer, not an outage. Nothing was disclosed, so nothing may be latched.
-    const kv = fakeKv();
-    const strategy = trackedCollectionObservers<V>({ kv, hasCollectionAccess: async () => [] });
-    const refusing = fakeAuthorizer(vi.fn(async () => { throw refusal(); }));
-
-    await expect(new ObservationGate(refusing, strategy)
-      .authorize(read, { kind: "withholdFromObservers" }))
-      .rejects.toThrow("a collaborator may not see this");
-
-    expect(withholdMarkers(kv)).toEqual([]);
-    expect(kv.get("observer-withhold-latch")).toBeUndefined();
-    await expect(strategy.addObserver("late", someUser)).resolves.toBeUndefined();
-  });
-
-  it("latches the fence at once when a withheld read's outcome is unknown", async () => {
-    // The overseer may already hold the record, so the fence is permanent from that moment. It is
-    // written now rather than left as a marker for the next admission: with no admission the
-    // markers would accumulate, one per ambiguous failure, for the life of the binding.
-    const kv = fakeKv();
-    const strategy = trackedCollectionObservers<V>({ kv, hasCollectionAccess: async () => [] });
-    const failing = fakeAuthorizer(vi.fn(async () => { throw new Error("connection lost"); }));
-
-    for (const _attempt of [1, 2, 3]) {
-      await expect(new ObservationGate(failing, strategy)
-        .authorize(read, { kind: "withholdFromObservers" })).rejects.toThrow("connection lost");
-    }
-
-    expect(withholdMarkers(kv)).toEqual([]);
-    expect(kv.get("observer-withhold-latch")).toBe(true);
-    await expect(strategy.addObserver("late", someUser)).rejects.toThrow(OBSERVER_WITHHELD);
-  });
-
-  it("fences admission while a withheld read is still awaiting the overseer", async () => {
-    // The exclusion list went out before this candidate existed. The marker is still owned, so
-    // admission may not compact it -- the case an age rule would wrongly promote.
-    const kv = fakeKv();
-    const strategy = trackedCollectionObservers<V>({ kv, hasCollectionAccess: async () => [] });
-    const overseer = Promise.withResolvers<void>();
-
-    const authorizing = new ObservationGate(fakeAuthorizer(vi.fn(() => overseer.promise)), strategy)
-      .authorize(read, { kind: "withholdFromObservers" });
-
-    await expect(strategy.addObserver("late", someUser)).rejects.toThrow(OBSERVER_WITHHELD);
-    expect(withholdMarkers(kv)).toHaveLength(1);
-    expect(kv.get("observer-withhold-latch")).toBeUndefined();
-
-    overseer.resolve();
-    await authorizing;
-  });
-
-  it("holds the fence for a second withheld read when the first is refused", async () => {
-    const kv = makeKv();
-    const strategy = trackedCollectionObservers<V>({ kv, hasCollectionAccess: async () => [] });
-    const refused = Promise.withResolvers<void>();
-    const overseer = Promise.withResolvers<void>();
-
-    const reclaiming = new ObservationGate(fakeAuthorizer(vi.fn(() => refused.promise)), strategy)
-      .authorize(read, { kind: "withholdFromObservers" });
-    const surviving = new ObservationGate(fakeAuthorizer(vi.fn(() => overseer.promise)), strategy)
-      .authorize(read, { kind: "withholdFromObservers" });
-
-    // A marked refusal reclaims its own marker, so only the second read's fence is left.
-    refused.reject(refusal());
-    await expect(reclaiming).rejects.toThrow("a collaborator may not see this");
-
-    await expect(strategy.addObserver("late", someUser)).rejects.toThrow(OBSERVER_WITHHELD);
-    overseer.resolve();
-    await surviving;
-  });
-
-  it("keeps the fence when the latch write fails", async () => {
-    // The read threw, but the overseer had already authorized -- and recorded -- the description,
-    // so the marker is the only fence left between that record and a later admission.
-    const kv = makeKv();
-    const failing: ObserverKv = {
-      ...kv,
-      put: (key, value) => {
-        if (key === "observer-withhold-latch") throw new Error("storage unavailable");
-        kv.put(key, value);
-      },
-    };
-    const strategy = trackedCollectionObservers<V>({ kv: failing, hasCollectionAccess: async () => [] });
-
-    await expect(new ObservationGate(fakeAuthorizer(vi.fn(async () => {})), strategy)
-      .authorize(read, { kind: "withholdFromObservers" })).rejects.toThrow("storage unavailable");
-
-    await expect(strategy.addObserver("later", someUser)).rejects.toThrow(OBSERVER_WITHHELD);
   });
 
   it("fences admission durably before the overseer is asked", async () => {
@@ -1059,55 +750,16 @@ describe("ObservationGate", () => {
     expect(kv.get("observer-withhold-latch")).toBe(true);
   });
 
-  it("takes no fence when enumerating observers fails", async () => {
-    const kv = makeKv();
-    let scan = true;
-    const failing: ObserverKv = {
-      ...kv,
-      list: options => {
-        if (scan) throw new Error("storage unavailable");
-        return kv.list(options);
-      },
-    };
-    const strategy = trackedCollectionObservers<V>({ kv: failing, hasCollectionAccess: async () => [] });
-
-    await expect(new ObservationGate(fakeAuthorizer(vi.fn(async () => {})), strategy)
-      .authorize(read, { kind: "withholdFromObservers" })).rejects.toThrow("storage unavailable");
-
-    scan = false;
-    await expect(strategy.addObserver("later", someUser)).resolves.toBeUndefined();
-  });
-
-  it("refuses an owner-only read where the strategy shares every read", async () => {
-    // B's premise is that an admitted observer can read everything read here, so a read declared
-    // owner-only contradicts the strategy choice -- fail closed rather than silently disclose.
-    const authorizeObservation = vi.fn(async () => {});
-    const strategy = aclObservers({ hasAccess: async () => true });
-    await strategy.addObserver("x", someUser);
-
-    await expect(new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize(read, { kind: "withholdFromObservers" })).rejects.toThrow(/shares every read/);
-
-    expect(authorizeObservation).not.toHaveBeenCalled();
-  });
-
   it("leaves the caller's containsRestrictedData alone, being a gadget-wide escalation", async () => {
     const authorizeObservation = vi.fn(async () => {});
-    const strategy: ObserverStrategy = {
-      aclChecks: "per-read",
-      addObserver: async () => {},
-      removeObserver: async () => {},
-      prepareWithheld: () => ({ commit() {} }),
-      prepare: async () => ({ excludeObservers: ["limited"], commit() {}, discard() {} }),
-    };
 
-    await new ObservationGate(fakeAuthorizer(authorizeObservation), strategy)
-      .authorize({ ...read, containsRestrictedData: true }, { kind: "collections", ids: ["p1"] });
+    await new ObservationGate(fakeAuthorizer(authorizeObservation))
+      .authorize({ ...read, containsRestrictedData: true }, { kind: "subresources", ids: ["p1"] });
 
     expect(authorizeObservation).toHaveBeenCalledWith({
       ...read,
       containsRestrictedData: true,
-      excludeObservers: ["limited"],
+      subresources: ["p1"],
     });
   });
 
@@ -1116,8 +768,7 @@ describe("ObservationGate", () => {
     // raw queue stub, which is the bypass the gate exists to prevent.
     const cache = { advertiseCommit: vi.fn() };
     const getGitCache = vi.fn(async () => cache);
-    const gate = new ObservationGate(
-      { getGitCache } as unknown as RpcStub<ObservationAuthorizer>, openObservers());
+    const gate = new ObservationGate({ getGitCache } as unknown as RpcStub<ObservationAuthorizer>);
 
     expect(await gate.getGitCache()).toBe(cache);
     expect(getGitCache).toHaveBeenCalledOnce();
