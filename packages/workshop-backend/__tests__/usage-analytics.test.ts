@@ -29,15 +29,18 @@ const WS = "c".repeat(64);
 // answer whose key the query holds.
 function fakeSql(answers: Record<string, Record<string, unknown>[]>) {
   let queries: string[] = [];
+  let params: unknown[] = [];
   let binding: AnalyticsSQLBinding = {
-    query: async <T extends Record<string, unknown>>({ query }: AnalyticsSQLQuery) => {
+    query: async <T extends Record<string, unknown>>(request: AnalyticsSQLQuery) => {
+      let { query } = request;
       queries.push(query);
+      params.push(request.params);
       let found = Object.keys(answers).find(key => query.includes(key));
       let data = (found === undefined ? [] : answers[found]) as T[];
       return { data, rows: data.length, statistics: { elapsed_ms: 1, rows_read: 1, bytes_read: 1 } };
     },
   };
-  return { binding, queries };
+  return { binding, queries, params };
 }
 
 const BATCH: UsageBatch = {
@@ -90,15 +93,19 @@ describe("usagePoints", () => {
 
 describe("UsageAnalytics", () => {
   it("reads only usage/v1 points of the window's days, from the dataset it names", async () => {
-    let { binding, queries } = fakeSql({});
+    let { binding, queries, params } = fakeSql({});
     await new UsageAnalytics(binding, "gadgets_usage_verify").connections("2026-12-06", "2026-12-12");
     expect(queries).toHaveLength(2);
     for (let query of queries) {
       expect(query).toContain(`FROM events.analyticsEngine."gadgets_usage_verify"`);
-      expect(query).toContain("blob1 = 'usage/v1' AND blob2 = 'connection.call'");
-      expect(query).toContain("blob8 >= '2026-12-06' AND blob8 <= '2026-12-12'");
+      expect(query).toContain("blob1 = :family AND blob2 = :type AND blob8 >= :from AND blob8 <= :to");
       expect(query).toMatch(/timestamp >= NOW\(\) - INTERVAL '\d+' DAY/);
+      // The SQL refuses ORDER BY on a column it has aliased, and weights sums itself.
+      expect(query).not.toContain("ORDER BY");
+      expect(query).not.toMatch(/sample_?interval/i);
     }
+    let window = { family: "usage/v1", type: "connection.call", from: "2026-12-06", to: "2026-12-12" };
+    expect(params).toEqual([window, window]);
   });
 
   it("refuses a day that is not one, rather than put it in a query", async () => {
@@ -109,12 +116,12 @@ describe("UsageAnalytics", () => {
 
   it("counts gadgets' opens, people, runs and services, by workspace and gadget", async () => {
     let { binding, queries } = fakeSql({
-      "sum(_sample_interval * double3) AS opens": [
+      "sum(double3) AS opens": [
         { gadget: `ws_${WS}/4`, opens: 6.0, users: "3" },
         { gadget: "invalid", opens: 1, users: "1" },
       ],
       "blob4 != blob5": [{ gadget: `ws_${WS}/4`, n: "2" }],
-      "'gadget.run'": [{ gadget: `ws_${WS}/4`, n: 10 }, { gadget: `ws_${WS}/9`, n: 2 }],
+      "sum(double3) AS n": [{ gadget: `ws_${WS}/4`, n: 10 }, { gadget: `ws_${WS}/9`, n: 2 }],
       "blob11 != ''": [
         { gadget: `ws_${WS}/4`, vendor: "github" }, { gadget: `ws_${WS}/4`, vendor: "google" },
       ],
