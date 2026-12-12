@@ -9232,7 +9232,7 @@ export type WorkpieceSummary = GadgetSummary | WorktreeSummary;
 export type GadgetSummary = {
   id: WorkpieceId;
   /**
-   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 32 random hex digits,
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 16 random hex digits,
    * fixed for its life, so a link reveals nothing of how many gadgets the workspace holds. Not a
    * credential: whoever opens a link still needs a grant of the gadget.
    */

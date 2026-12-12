@@ -576,7 +576,7 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   const pageId = await page.getId();
   const pageUrlId = await urlIdOf(ws, pageId);
   const readerUrlId = await urlIdOf(ws, readerId);
-  expect(pageUrlId).toMatch(/^[0-9a-f]{32}$/);
+  expect(pageUrlId).toMatch(/^[0-9a-f]{16}$/);
 
   // Given the page, then the workspace, whose history holds what the member can't read.
   using member = await addCollaborator(ws, { gadgetId: pageId });
@@ -618,7 +618,7 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   await expect(unheld.getGadget(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
 
   // A link naming no gadget here opens nothing, exactly as one to a gadget they don't hold.
-  using nowhere = await member.api.openGadget(ws.gadgetId, "0".repeat(32));
+  using nowhere = await member.api.openGadget(ws.gadgetId, "0".repeat(16));
   const unnamed = new WorkpieceRecorder();
   using unnamedStub = stubFor(unnamed);
   using _unnamed = await nowhere.subscribeToWorkpieces(unnamedStub);

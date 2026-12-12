@@ -228,7 +228,7 @@ export type GadgetRecord = {
   type: "gadget";
   id: WorkpieceId;
   /**
-   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 128 random bits as 32 hex
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 64 random bits as 16 hex
    * digits (see newGadgetUrlId()), so that a link says nothing of how many gadgets the workspace
    * has or in what order they were made. Not a credential: opening the gadget still takes a grant
    * of it. Fixed for the gadget's life.
@@ -397,9 +397,9 @@ export type WorktreeRecord = {
  */
 export type WorkpieceRecord = GadgetRecord | WorktreeRecord;
 
-/** A new gadget's GadgetRecord.urlId: 128 random bits, as hex. */
+/** A new gadget's GadgetRecord.urlId: 64 random bits, as hex. */
 export function newGadgetUrlId(): string {
-  let bytes = new Uint8Array(16);
+  let bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
   return bytes.toHex();
 }
