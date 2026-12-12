@@ -105,7 +105,7 @@ export type NotionBinding = { kind: "workspace" } | { kind: "item"; itemId: stri
 export type NotionObservation = ObservationDescription & { subresources: string[] };
 
 /** An observation's text, which a NotionObservationScope completes with its subresources. */
-export type NotionObservationInput = Omit<ObservationDescription, "subresources" | "excludeObservers">;
+export type NotionObservationInput = Omit<ObservationDescription, "subresources">;
 
 /**
  * Authorizes an observation with the subresources it reports. Every Notion read authorizes through
