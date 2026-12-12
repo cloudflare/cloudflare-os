@@ -2764,6 +2764,200 @@ export type AdminAuditStats = {
   contentReads: number;
 };
 
+/** The longest window the usage methods report, in UTC days. */
+export const MAX_ADMIN_USAGE_DAYS = 365;
+
+/** The window a usage method reports: the last `days` UTC days, today included (30 by default).
+ * Each also reports the window of the same length just before it, for comparison. */
+export type AdminUsageQuery = {
+  /** A whole number from 1 to MAX_ADMIN_USAGE_DAYS. */
+  days?: number;
+};
+
+/**
+ * What model spend went on, from where the call was made:
+ *   - "chat":         an agent's turn in a chat a person started;
+ *   - "automation":   an agent's turn no one started by hand (a hook, a schedule, a spawned agent);
+ *   - "gadget":       a gadget's own calls to a model through its model binding;
+ *   - "housekeeping": the Workshop's own calls (chat and gadget titles, keeping a chat's cache warm).
+ */
+export const ADMIN_USAGE_PURPOSES = ["chat", "automation", "gadget", "housekeeping"] as const;
+
+/** One of ADMIN_USAGE_PURPOSES. */
+export type AdminUsagePurpose = typeof ADMIN_USAGE_PURPOSES[number];
+
+/** A count over a usage window, beside the same count over the window before it. */
+export type AdminUsageCount = {
+  /** The count over the window. */
+  value: number;
+  /** The count over the window of the same length just before it. */
+  previous: number;
+};
+
+/** One UTC day of a usage window. */
+export type AdminUsageDay = {
+  /** The date as YYYY-MM-DD. */
+  day: string;
+  /** People who started a session that day. */
+  active: number;
+  /** People who started an agent turn that day. */
+  builders: number;
+  /** Model spend that day, in US dollars. */
+  spend: number;
+};
+
+/** Model spend on one model over a usage window. */
+export type AdminUsageModelSpend = {
+  /** The model's id, as the chat's author names it. */
+  model: string;
+  /** Spend in US dollars. */
+  cost: number;
+  /** Calls made to it. */
+  calls: number;
+  /** Input tokens, cached ones included. */
+  inputTokens: number;
+  /** Output tokens. */
+  outputTokens: number;
+};
+
+/**
+ * The deployment's usage over a window, from AdminApi.getUsageOverview(). Counts come from what
+ * the deployment recorded since it began recording usage (`trackingSince`): days before that
+ * count nothing. Spend is the model spend the Workshop accounted, each call priced by AI Gateway
+ * where it said, else estimated from the model's list price; traffic on a person's own key or own
+ * account is left out. Counts and costs only: nothing a person wrote or made.
+ */
+export type AdminUsageOverview = {
+  /** The window's length in UTC days, today included. */
+  days: number;
+  /** The window's first and last days, as YYYY-MM-DD. */
+  from: string;
+  to: string;
+  /** The first day usage was recorded, as YYYY-MM-DD, or none before anything was. */
+  trackingSince?: string;
+  /** When these counts were read, in ms since the epoch. */
+  updatedAt: number;
+  people: {
+    /** Accounts in the directory. */
+    total: number;
+    /** People who started a session in the window. */
+    active: AdminUsageCount;
+    /** People who started an agent turn in the window. */
+    builders: AdminUsageCount;
+    /** Accounts created in the window. */
+    created: AdminUsageCount;
+  };
+  workspaces: {
+    /** Workspaces in the directory. */
+    total: number;
+    /** Workspaces opened in the window. */
+    active: AdminUsageCount;
+    /** Workspaces created in the window. */
+    created: AdminUsageCount;
+  };
+  gadgets: {
+    /** Gadgets made permanent in the window. */
+    created: AdminUsageCount;
+  };
+  spend: {
+    /** Model spend in the window, in US dollars. */
+    total: AdminUsageCount;
+    /** Of `total.value`, what AI Gateway priced; the rest is estimated. */
+    confirmed: number;
+    /** The calendar month (UTC) today is in: its spend so far, and that spend carried on at the
+     * month's daily rate so far to the month's end. */
+    month: { month: string; toDate: number; projected: number };
+    /** By model, most spent first, at most 8; the rest summed as model "other". */
+    byModel: AdminUsageModelSpend[];
+    /** By purpose, every purpose listed, in ADMIN_USAGE_PURPOSES order. */
+    byPurpose: { purpose: AdminUsagePurpose; cost: number }[];
+  };
+  blueprints: {
+    /** Gadgets made from a blueprint in the window. */
+    instantiations: AdminUsageCount;
+    /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved). */
+    saved: number;
+  };
+  /** One entry per UTC day of the window, oldest first, days with nothing included. */
+  byDay: AdminUsageDay[];
+};
+
+/** How AdminApi.getUsagePeople() orders people. */
+export const ADMIN_USAGE_PEOPLE_SORTS = ["spend", "activeDays", "lastActive", "name"] as const;
+
+/** One of ADMIN_USAGE_PEOPLE_SORTS. */
+export type AdminUsagePeopleSort = typeof ADMIN_USAGE_PEOPLE_SORTS[number];
+
+/** Which people AdminApi.getUsagePeople() lists, and in what order. */
+export type AdminUsagePeopleQuery = AdminUsageQuery & {
+  /** Most first, except "name", A to Z ("spend" by default). */
+  sort?: AdminUsagePeopleSort;
+  /** Only people whose id or name contains this, ignoring case. At most 1000 characters. */
+  query?: string;
+  /** Where the page starts, from a previous page's `next`. */
+  offset?: number;
+  /** At most this many people, a whole number from 1 to ADMIN_LIST_MAX_LIMIT (50 by default). */
+  limit?: number;
+};
+
+/** One person's usage over a window: only what AdminApi.listUsers() shows of them, and counts. */
+export type AdminUsagePerson = {
+  /** The canonical id, as listUsers() lists it. */
+  id: string;
+  name: string;
+  /** The last session's start, to within an hour, in ms since the epoch. */
+  lastActive?: number;
+  /** UTC days in the window with a session. */
+  activeDays: number;
+  /** Workspaces they started an agent turn in. */
+  workspaces: number;
+  /** Agent turns they started. */
+  turns: number;
+  /** Model spend on turns they started, in US dollars. */
+  spend: number;
+  /** The model most of that went on. */
+  topModel?: string;
+};
+
+/** A page of AdminApi.getUsagePeople(). */
+export type AdminUsagePeoplePage = {
+  people: AdminUsagePerson[];
+  /** People matching the query. */
+  total: number;
+  /** The `offset` of the next page, or none on the last. */
+  next?: number;
+};
+
+/**
+ * One blueprint's use over a window, from AdminApi.getUsageBlueprints(). Named by title, never by
+ * id: a blueprint's id is a share link to its code.
+ */
+export type AdminUsageBlueprint = {
+  /** Stands for the blueprint in this deployment's usage records; not its id. */
+  ref: number;
+  title: string;
+  /** Who published it; none for one the deployment ships with. */
+  author?: NamedUser;
+  /** Whether the deployment ships with it. */
+  bundled: boolean;
+  /** Gadgets made from it in the window: as a new workspace, added to one by an agent, or applied. */
+  instantiations: AdminUsageCount;
+  /** People who made a gadget from it in the window. */
+  adopters: number;
+  /** Spend on the workspace it was published from, up to when it was published: what making it
+   * cost. None for a bundled blueprint, or one published before usage was recorded. */
+  buildCost?: number;
+  /** The mean spend in a workspace made from it, from then on: what adapting it cost. */
+  adaptCost?: number;
+  /** For each gadget made from it in the window, `buildCost` less that workspace's adapting
+   * spend where that is less, summed: an estimate. None without a `buildCost`. */
+  saved?: number;
+  /** The last time a gadget was made from it, as YYYY-MM-DD. */
+  lastUsed?: string;
+  /** Gadgets made from it on each UTC day of the window, oldest first. */
+  byDay: number[];
+};
+
 /** How long a grant lasts from when it is given or renewed, in seconds: 72 hours. */
 export const ADMIN_GRANT_LIFETIME_SECONDS = 72 * 60 * 60;
 
@@ -3816,6 +4010,20 @@ export interface AdminApi {
   /** Counts from the admin audit log over the last `days` UTC days, today included (7 by
    * default). Throws unless `days` is a whole number from 1 to MAX_ADMIN_AUDIT_STATS_DAYS. */
   getAdminAuditStats(options?: AdminAuditStatsQuery): Promise<AdminAuditStats>;
+
+  /** The deployment's usage over the last `options.days` UTC days (see AdminUsageOverview). Not
+   * recorded in the audit log: it shows counts and costs, no one's workspaces. Throws unless
+   * `days` is a whole number from 1 to MAX_ADMIN_USAGE_DAYS. */
+  getUsageOverview(options?: AdminUsageQuery): Promise<AdminUsageOverview>;
+
+  /** One page of people's usage over the window, ordered as `options.sort` says. Not recorded,
+   * as getUsageOverview() is not. Rejects what getUsageOverview() rejects, a `query` over 1000
+   * characters, and an `offset` or `limit` out of range. */
+  getUsagePeople(options?: AdminUsagePeopleQuery): Promise<AdminUsagePeoplePage>;
+
+  /** Every blueprint a gadget was made from in the window or the window before, most made
+   * first. Not recorded, as getUsageOverview() is not. Rejects what getUsageOverview() rejects. */
+  getUsageBlueprints(options?: AdminUsageQuery): Promise<AdminUsageBlueprint[]>;
 
   /**
    * Set how much of a workspace and of a user's account inspectWorkspace() and inspectUser() may
