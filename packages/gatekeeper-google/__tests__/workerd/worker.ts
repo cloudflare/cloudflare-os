@@ -72,10 +72,53 @@ export class GmailHookDriver extends GoogleGmailHookDriver {
 
 /**
  * The space's driver, unreachable as GmailHookDriver above is, and counting the Chat app's
- * messages it is handling, so that a test can act once one waits on another's check.
+ * messages it is handling, so that a test can act once one waits on another's check. With its
+ * storage's `test:manualSweepAbort`, a sweep waits until abortSweep() rather than for its budget;
+ * with `test:manualProbeAbort`, an owner check waits until abortOwnerProbe().
  */
 export class ChatHookDriver extends GoogleChatHookDriver {
   appMessagesIngesting = 0;
+  #sweepBudget: AbortController | undefined;
+  #probeBudget: AbortController | undefined;
+
+  protected override sweepBudget(): { signal: AbortSignal; dispose(): void } {
+    if (!this.ctx.storage.kv.get("test:manualSweepAbort")) return super.sweepBudget();
+    const budget = new AbortController();
+    this.#sweepBudget = budget;
+    return {
+      signal: budget.signal,
+      dispose: () => {
+        if (this.#sweepBudget === budget) this.#sweepBudget = undefined;
+      },
+    };
+  }
+
+  /** Abort the sweep running under `test:manualSweepAbort`, as its budget would. */
+  abortSweep(): void {
+    this.#sweepBudget?.abort(new Error("The Chat app's notes took too long to write."));
+  }
+
+  /** Whether a sweep under `test:manualSweepAbort` is running and not yet aborted. */
+  sweepWaiting(): boolean {
+    return this.#sweepBudget !== undefined && !this.#sweepBudget.signal.aborted;
+  }
+
+  protected override ownerProbeBudget(): { signal: AbortSignal; dispose(): void } {
+    if (!this.ctx.storage.kv.get("test:manualProbeAbort")) return super.ownerProbeBudget();
+    const budget = new AbortController();
+    this.#probeBudget = budget;
+    return {
+      signal: budget.signal,
+      dispose: () => {
+        if (this.#probeBudget === budget) this.#probeBudget = undefined;
+      },
+    };
+  }
+
+  /** Abort the owner check running under `test:manualProbeAbort`, as its deadline would. */
+  abortOwnerProbe(): void {
+    this.#probeBudget?.abort(new DOMException("Chat membership check timed out.", "TimeoutError"));
+  }
 
   override async forgetAccount(userObjectId: string): Promise<void> {
     if (this.ctx.storage.kv.get("test:unreachable")) throw new Error(UNREACHABLE);
@@ -1931,6 +1974,28 @@ testChatPrototype.runChatTestOperation = async function(
         const {info, message} = await space.post(first as string);
         disposeRpc(message);
         return info;
+      }
+      case "message.reply": {
+        const [, text] = args as [string, string];
+        const {message} = await space.getMessage(first as string);
+        try {
+          const {info, message: reply} = await message.reply(text);
+          disposeRpc(reply);
+          return info;
+        } finally {
+          disposeRpc(message);
+        }
+      }
+      case "thread.post": {
+        const [, text] = args as [string, string];
+        const {thread} = await space.getThread(first as string);
+        try {
+          const {info, message} = await thread.post(text);
+          disposeRpc(message);
+          return info;
+        } finally {
+          disposeRpc(thread);
+        }
       }
       case "space.listMessages": {
         const cursor = await space.listMessages(first as ChatListMessagesOptions);

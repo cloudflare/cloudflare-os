@@ -21,8 +21,10 @@ import { HookRegistry, type HookCapabilities, type HookDelivery } from "@gadgets
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import type { HookController, HookInitiator, HookTargetMetadata } from "@gadgets/workshop-shared/gatekeeper";
 import { fetchWithAuthRetry, type AccessTokenProvider } from "./auth-retry";
-import { ChatApi, ChatApiError, chatApiFailure, type ChatMessageRaw, type ChatSpaceRaw, type ChatUserRaw } from "./chat-api";
-import { addresseeList, resolveAddressee } from "./chat-addressing";
+import {
+  ChatApi, ChatApiError, DeletedChatMessageError, chatApiFailure, type ChatMessageRaw, type ChatSpaceRaw, type ChatUserRaw,
+} from "./chat-api";
+import { addresseeList, botSignature, resolveAddressee } from "./chat-addressing";
 import { chatAppConfigured, chatAppTokens, type ChatAppEnv } from "./chat-app";
 import type { ChatMessageHook } from "./chat-types";
 import { obsContext } from "./observability";
@@ -144,7 +146,135 @@ const APP_CHECK_REQUIRED = "appCheckRequired";
  * Google says the message that routed it was written, so that a late event does not route it back.
  */
 type Route = { connectionId: string; at: number; messageTime?: number };
-const routeKey = (threadName: string) => `route:${threadName}`;
+const ROUTE = "route:";
+const routeKey = (threadName: string) => `${ROUTE}${threadName}`;
+/** How long a thread's route outlives the last message routed by it. */
+const ROUTE_TTL_MS = 7 * 24 * HOUR_MS;
+
+/** How long a question shows THINKING before its status message says STILL_WORKING. */
+const NOTE_DELAY_MS = 60_000;
+/**
+ * How long a reply queued for approval waits before the question's status message says so, so
+ * that a reply approved at once, as one always approved is, deletes it without that showing.
+ */
+const APPROVAL_WAIT_DELAY_MS = 2_000;
+/**
+ * How long a post applying() was told of counts as being sent, should the call that ends it be
+ * lost: longer than any send takes Google.
+ */
+const SENDING_TTL_MS = 2 * MINUTE_MS;
+/** How long after it was asked a question still unanswered is closed, saying NO_ANSWER. */
+const NOTE_TTL_MS = 24 * HOUR_MS;
+/** At most this many notes are written to Google in one alarm; the rest are due at once after it. */
+const MAX_NOTES_PER_SWEEP = 10;
+/** How long one alarm's writes of notes may take before they are given up on, to be tried again. */
+const NOTE_SWEEP_BUDGET_MS = 10_000;
+/**
+ * How long a question, an answer, a denial or a send's withdrawal waits for its notes to be
+ * written before returning, leaving the rest to the alarm.
+ */
+const INLINE_SETTLE_BUDGET_MS = 5_000;
+/** How long a settled note's write to Google is tried again before the note is given up on. */
+const SETTLE_TTL_MS = HOUR_MS;
+
+// What a question's status message says, under its gadget's name, while it waits.
+const STAGES = {
+  thinking: "Thinking...",
+  stillWorking: "Still working...",
+  waitingApproval: "Finished. Waiting for owner approval to post",
+};
+type Stage = keyof typeof STAGES;
+// What it says once the question is closed with no answer.
+const NOT_ALLOWED = "This bot was not allowed to post its response.";
+const NO_ANSWER = "No answer is coming for this question.";
+
+/**
+ * A question queued for a gadget at `askedAt`, under `note:{messageName}`, sent at `messageTime`
+ * when Google said. Its status message, public in its thread and headed by the gadget's
+ * `displayName`, is posted at once as THINKING: `creating` names it, by the client-assigned name
+ * the post asks for, from before it is sent until Google confirms it as `posted`, and `shown` is
+ * the stage it last said. It says STILL_WORKING NOTE_DELAY_MS on, unless the gadget queued a reply
+ * first, when it says WAITING_APPROVAL from APPROVAL_WAIT_DELAY_MS after `approvalQueuedAt`, the
+ * first of the replies still waiting for approval, `pendingActions` (by action ID), was queued.
+ * While any reply is being sent, `applyingActions`, it says what it said. It is settled at
+ * `settledAt` by an `outcome`:
+ * - "answered": a reply was sent, so the status message is deleted;
+ * - "declined": the last reply waiting was denied, so it says NOT_ALLOWED;
+ * - "expired": none came NOTE_TTL_MS after the question, so it says NO_ANSWER;
+ * - "uncertain": a reply denied after an attempt to send it is looked for as `checkMessageName`,
+ *   which decides between answered and, unless another reply is still waiting, declined.
+ * A failed write is tried again at `retryAt`. A settled row stays until Google has taken what
+ * settles it, for SETTLE_TTL_MS.
+ */
+type Note = {
+  spaceName: string; connectionId: string; threadName?: string; dm: boolean;
+  /** Absent from rows stored before it was. */
+  displayName?: string;
+  messageTime?: number;
+  /** Absent from rows stored before it was, which have `dueAt`, NOTE_DELAY_MS later, instead. */
+  askedAt?: number; dueAt?: number;
+  /** Never empty: absent instead, as is `approvalQueuedAt` without `pendingActions`. */
+  pendingActions?: number[]; approvalQueuedAt?: number; applyingActions?: number[];
+  shown?: Stage; retryAt?: number; creating?: string; posted?: string;
+  outcome?: "answered" | "declined" | "expired" | "uncertain"; settledAt?: number; checkMessageName?: string;
+};
+const NOTE = "note:";
+const noteKey = (messageName: string) => `${NOTE}${messageName}`;
+const askedAt = (note: Note) => note.askedAt ?? note.dueAt! - NOTE_DELAY_MS;
+
+/** `note` with the reply `actionId` no longer waiting for approval, nor being sent. */
+function withoutAction(note: Note, actionId: number): Note {
+  const { pendingActions, approvalQueuedAt, applyingActions, ...rest } = note;
+  const pending = pendingActions?.filter(id => id !== actionId) ?? [];
+  const applying = applyingActions?.filter(id => id !== actionId) ?? [];
+  return {
+    ...rest,
+    ...(pending.length > 0 ? { pendingActions: pending, approvalQueuedAt } : {}),
+    ...(applying.length > 0 ? { applyingActions: applying } : {}),
+  };
+}
+
+/** `note` with the reply `actionId` waiting for approval, from `now` unless another already was. */
+const awaitingApproval = (note: Note, actionId: number, now: number): Note =>
+  ({ ...note, pendingActions: [...note.pendingActions ?? [], actionId], approvalQueuedAt: note.approvalQueuedAt ?? now });
+
+/** Whether a reply of `actionId` waits for approval for `note`, or is being sent. */
+const tracks = (note: Note, actionId: number) =>
+  note.pendingActions?.includes(actionId) === true || note.applyingActions?.includes(actionId) === true;
+
+/** The stage a waiting question's status message is to say at `now`. */
+function stageDue(note: Note, now: number): Stage {
+  if (note.applyingActions !== undefined) return note.shown ?? "thinking";
+  // Not STILL_WORKING just before WAITING_APPROVAL.
+  if (note.approvalQueuedAt !== undefined) {
+    return now >= note.approvalQueuedAt + APPROVAL_WAIT_DELAY_MS ? "waitingApproval" : note.shown ?? "thinking";
+  }
+  return now >= askedAt(note) + NOTE_DELAY_MS ? "stillWorking" : "thinking";
+}
+
+/** When the stage due next differs from the one its status message says. */
+function stageChangesAt(note: Note): number {
+  if (note.applyingActions !== undefined) return Infinity;
+  if (note.approvalQueuedAt !== undefined) {
+    return note.shown === "waitingApproval" ? Infinity : note.approvalQueuedAt + APPROVAL_WAIT_DELAY_MS;
+  }
+  return note.shown === "stillWorking" ? Infinity : askedAt(note) + NOTE_DELAY_MS;
+}
+
+/** When a note next needs a write to Google: to its status message, to settle it, or to close it. */
+function noteDueAt(note: Note): number {
+  const closesAt = askedAt(note) + NOTE_TTL_MS;
+  if (note.outcome !== undefined) {
+    const givenUpAt = (note.settledAt ?? closesAt) + SETTLE_TTL_MS;
+    return Math.min(note.retryAt ?? givenUpAt, givenUpAt);
+  }
+  return Math.min(note.retryAt ?? (note.posted === undefined ? askedAt(note) : stageChangesAt(note)), closesAt);
+}
+
+/** A status message's text: its gadget's name, then `body`. */
+const statusText = (note: Note, body: string) =>
+  note.displayName === undefined ? body : `${botSignature(note.displayName)}\n${body}`;
+
 /** When a message the Chat app was sent was queued for a gadget, so that a resend of it is not routed again. */
 const seenKey = (messageName: string) => `seen:${messageName}`;
 /** How long a routed message's resends are recognized, as long as the queue collapses duplicates. */
@@ -161,6 +291,31 @@ const seenAtKey = (time: number, messageName: string) =>
 const seenAtTime = (entry: string) => Number(entry.slice(SEEN_AT.length, SEEN_AT.length + TIME_DIGITS));
 /** Bounds one alarm's work; one that hits it is followed at once by another. */
 const MAX_SEEN_FORGOTTEN_PER_RUN = 500;
+/** The `route:` rows by when they were written, under `routeAt:{time}:{threadName}`, as `seenAt:`. */
+const ROUTE_AT = "routeAt:";
+const routeAtKey = (time: number, threadName: string) =>
+  `${ROUTE_AT}${String(time).padStart(TIME_DIGITS, "0")}:${threadName}`;
+const routeAtTime = (entry: string) => Number(entry.slice(ROUTE_AT.length, ROUTE_AT.length + TIME_DIGITS));
+/** Bounds one alarm's work; one that hits it is followed at once by another. */
+const MAX_ROUTES_FORGOTTEN_PER_RUN = 500;
+
+/**
+ * `promise`, or `signal`'s reason once it aborts first. The promise runs on regardless, so its
+ * failure after that is left handled.
+ */
+async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  promise.catch(() => {});
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([promise, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 
 /**
  * Whether `sender` may prompt the gadget of `registration`. Any person in the conversation may;
@@ -177,6 +332,8 @@ const threaded = (space: ChatSpaceRaw) =>
 export class ChatHookDriver extends DurableObject<Env> {
   /** Subscription creations in flight, by account, which concurrent enables and renewals join. */
   #subscribing = new SingleFlight();
+  /** The notes whose writes to Google are in flight (see #settle()). */
+  #settling = new Set<string>();
   #hooks = new HookRegistry<ChatMessageHookTarget, ChatHookMessage, Registration>(
     this.ctx.storage.kv,
     () => {
@@ -198,6 +355,12 @@ export class ChatHookDriver extends DurableObject<Env> {
   /** Membership checks in flight, by account, which concurrent checks join, and when each began. */
   #ownerProbes = new SingleFlight<string>();
   #ownerProbeStartedAt = new Map<string, number>();
+  /**
+   * The posts of each Chat bot connection being sent, by connection ID, each with when applying()
+   * was told of it: the approval queue sends a connection's posts one at a time, so one queued
+   * behind them is not yet waiting on its owner (see #busy()).
+   */
+  #sending = new Map<string, Map<number, number>>();
 
   async register(key: string, registration: Registration, capabilities: Capabilities): Promise<void> {
     await this.#track(registration.userObjectId, registration.spaceName);
@@ -273,7 +436,7 @@ export class ChatHookDriver extends DurableObject<Env> {
     try {
       // Asked afresh, so that another person is never held off by a yes the owner has outlived.
       if (!await this.#ownerJoined(incumbent.spaceName, incumbent.authority, true)) {
-        this.#dropRegistrations(registrations);
+        await this.#dropRegistrations(registrations);
       }
     } catch (error) {
       // A check overtaken by the incumbent's hooks being turned off has no hook left to answer for.
@@ -302,7 +465,7 @@ export class ChatHookDriver extends DurableObject<Env> {
         this.#hooks.entries().some(([, current]) => current.generation === registration.generation);
     }
     // A DM's hooks stay, to answer once the app is added back.
-    if (!app.dm) this.#dropRegistrations(registrations);
+    if (!app.dm) await this.#dropRegistrations(registrations);
     return false;
   }
 
@@ -322,18 +485,19 @@ export class ChatHookDriver extends DurableObject<Env> {
    * Drop the Chat bot hooks of an owner found to have left the conversation, as listed before that
    * check: one enabled again while it awaited, as on joining again, is a new registration and stays.
    */
-  #dropRegistrations(registrations: readonly (readonly [key: string, generation: string | undefined])[]): void {
+  async #dropRegistrations(registrations: readonly (readonly [key: string, generation: string | undefined])[]): Promise<void> {
     const current = new Map(this.#hooks.entries());
-    let dropped = false;
+    const dropped = new Set<string>();
     for (const [key, generation] of registrations) {
       const registration = current.get(key);
       if (!registration || registration.generation !== generation) continue;
       this.#hooks.remove(key);
-      dropped = true;
+      dropped.add(registration.app!.connectionId);
     }
-    if (dropped) {
+    if (dropped.size > 0) {
       logger.info("dropped the Chat bot hooks of an owner no longer in the conversation", { event: "chat.app.owner.left" });
       this.#forgetAppCheckRequiredIfUnused();
+      await this.#abandonQuestions(dropped);
     }
   }
 
@@ -343,7 +507,31 @@ export class ChatHookDriver extends DurableObject<Env> {
     if (registration?.app) {
       this.#resetOwnerChecks(registration.authority);
       this.#forgetAppCheckRequiredIfUnused();
+      await this.#abandonQuestions(new Set([registration.app.connectionId]));
     }
+  }
+
+  /**
+   * Drop the questions to the Chat bot connections in `connectionIds` that no hook here answers
+   * for any more, waiting or with a denied reply still being looked for, as #step() would once due:
+   * those whose status messages were posted, or may have been, are marked to have them deleted, by
+   * the alarm, woken for now. A connection that bound its hook again keeps its questions.
+   */
+  async #abandonQuestions(connectionIds: ReadonlySet<string>): Promise<void> {
+    // Read in full before writing, which would invalidate a live iterator.
+    const notes = [...this.ctx.storage.kv.list<Note>({ prefix: NOTE })];
+    let marked = false;
+    for (const [key, note] of notes) {
+      if ((note.outcome !== undefined && note.outcome !== "uncertain") || !connectionIds.has(note.connectionId) ||
+          this.#answers(note.connectionId)) continue;
+      marked = this.#abandon(key, note) || marked;
+    }
+    if (marked) await this.#wakeBy(Date.now());
+  }
+
+  /** Whether a Chat bot hook here answers for `connectionId`. */
+  #answers(connectionId: string): boolean {
+    return this.#hooks.entries().some(([, registration]) => registration.app?.connectionId === connectionId);
   }
 
   /** Once no Chat bot hook is left here, no check of the app's is owed to anyone's. */
@@ -455,7 +643,7 @@ export class ChatHookDriver extends DurableObject<Env> {
       if (!joined) {
         // A DM's hooks stay, to answer once the app is added back.
         if (dm) return;
-        this.#dropRegistrations(registrations);
+        await this.#dropRegistrations(registrations);
         // A hook enabled again while the check awaited answers here, so it is not true that nothing
         // is connected; this message, asked of the hooks found gone, goes unanswered.
         if (this.#hooks.entries().some(([, registration]) => registration.app)) return;
@@ -468,26 +656,42 @@ export class ChatHookDriver extends DurableObject<Env> {
       registration.app && registration.authority === owner && mayAsk(registration, user)
         ? [{ key, ...registration.app }] : []);
     if (candidates.length === 0) return;
-    const route = threadName === undefined ? undefined : kv.get<Route>(routeKey(threadName))?.connectionId;
+    const now = Date.now();
+    // A thread idle for ROUTE_TTL_MS has no gadget, though the alarm has not yet forgotten it.
+    const routed = threadName === undefined ? undefined : kv.get<Route>(routeKey(threadName));
+    const route = routed && routed.at > now - ROUTE_TTL_MS ? routed.connectionId : undefined;
     const addressee = resolveAddressee(message.argumentText ?? message.text ?? "", candidates, route);
     if (addressee.kind === "help") return answer(addresseeList("Gadgets in this conversation:", candidates, ADDRESSEE_FOOTER));
     if (addressee.kind === "ambiguous") return answer(addresseeList("Which gadget is this for?", candidates, ADDRESSEE_FOOTER));
-    const { key, connectionId } = addressee.target;
-    const now = Date.now();
+    const { key, connectionId, displayName } = addressee.target;
+    const note = noteKey(message.name!);
+    let noted = false;
     this.ctx.storage.transactionSync(() => {
       kv.put(seen, now);
       kv.put(seenAtKey(now, message.name!), true);
       // A question Google sends late still goes to the gadget it names, but routes its thread only
-      // if no later-written message has.
+      // if no later-written message has, while that route lasts.
       const existing = threadName === undefined ? undefined : kv.get<Route>(routeKey(threadName));
-      if (threadName !== undefined && (!existing || existing.messageTime === undefined ||
-          !Number.isFinite(messageTime) || messageTime >= existing.messageTime)) {
+      if (threadName !== undefined && (!existing || existing.at <= now - ROUTE_TTL_MS ||
+          existing.messageTime === undefined || !Number.isFinite(messageTime) || messageTime >= existing.messageTime)) {
+        if (existing) kv.delete(routeAtKey(existing.at, threadName));
         kv.put<Route>(routeKey(threadName),
           { connectionId, at: now, ...(Number.isFinite(messageTime) ? { messageTime } : {}) });
+        kv.put(routeAtKey(now, threadName), true);
       }
-      this.#hooks.enqueue(key, message.name!, { ...message, prompt: addressee.prompt }, now);
+      // A question resent once queued has its note already, which an answer may have deleted.
+      noted = this.#hooks.enqueue(key, message.name!, { ...message, prompt: addressee.prompt }, now);
+      if (noted) {
+        kv.put<Note>(note, {
+          spaceName, connectionId, displayName, ...(threadName !== undefined ? { threadName } : {}), dm,
+          ...(Number.isFinite(messageTime) ? { messageTime } : {}), askedAt: now,
+        });
+      }
     });
     await this.#wakeBy(now);
+    // Says THINKING at once. The owner check just passed is still trusted, so this asks Google
+    // nothing more about them; what fails or runs out of time here is left to the alarm.
+    if (noted) await this.#settleInline([note]);
   }
 
   /** Make sure the alarm will deliver what is queued, as a resend finds it after a lost alarm write. */
@@ -520,22 +724,48 @@ export class ChatHookDriver extends DurableObject<Env> {
   /**
    * Whether `authority` is still in the conversation, trusting a yes for OWNER_CHECK_TTL_MS, and
    * joining a check already in flight. `fresh` asks Google again regardless, and a check begun
-   * meanwhile joins it rather than an older one.
+   * meanwhile joins it rather than an older one. `signal` aborts this caller's wait, not the
+   * check, which others may have joined.
    */
-  async #ownerJoined(spaceName: string, authority: string, fresh = false): Promise<boolean> {
+  async #ownerJoined(spaceName: string, authority: string, fresh = false, signal?: AbortSignal): Promise<boolean> {
     if (!fresh && (this.#ownersJoined.get(authority) ?? 0) > Date.now()) return true;
+    signal?.throwIfAborted();
     // A check begun OWNER_CHECK_TTL_MS ago could say yes only of a time no longer trusted.
     if (fresh || (this.#ownerProbes.pending(authority) &&
         Date.now() - (this.#ownerProbeStartedAt.get(authority) ?? 0) >= OWNER_CHECK_TTL_MS)) {
       this.#ownerProbes.forget(authority);
     }
-    return this.#ownerProbes.run(authority, () => this.#probeOwner(spaceName, authority));
+    return raceAbort(this.#ownerProbes.run(authority, () => this.#probeOwner(spaceName, authority)), signal);
+  }
+
+  /** Budget for one sweep's writes to Google; tests can override it to abort on demand. */
+  protected sweepBudget(): { signal: AbortSignal; dispose(): void } {
+    const budget = new AbortController();
+    const timer = setTimeout(
+      () => budget.abort(new Error("The Chat app's notes took too long to write.")),
+      NOTE_SWEEP_BUDGET_MS,
+    );
+    return { signal: budget.signal, dispose: () => clearTimeout(timer) };
   }
 
   /**
-   * Ask Google whether `authority` is in the conversation. A yes that arrives once it is no longer
-   * trusted, or an answer to a check begun before their hooks here changed or the app was removed,
-   * throws, to be asked again, rather than saying yes or, wrongly, no.
+   * Budget for one check of whether a hook's owner is in the conversation; tests can override it
+   * to abort on demand.
+   */
+  protected ownerProbeBudget(): { signal: AbortSignal; dispose(): void } {
+    const timeout = new AbortController();
+    const timer = setTimeout(
+      () => timeout.abort(new DOMException("Chat membership check timed out.", "TimeoutError")),
+      OWNER_CHECK_TTL_MS,
+    );
+    return { signal: timeout.signal, dispose: () => clearTimeout(timer) };
+  }
+
+  /**
+   * Ask Google whether `authority` is in the conversation, giving up once ownerProbeBudget() runs
+   * out so that a stalled request does not hold every caller that joined it. A yes that arrives once
+   * it is no longer trusted, or an answer to a check begun before their hooks here changed or the
+   * app was removed, throws, to be asked again, rather than saying yes or, wrongly, no.
    */
   async #probeOwner(spaceName: string, authority: string): Promise<boolean> {
     const seq = (this.#ownerProbeSeq.get(authority) ?? 0) + 1;
@@ -544,7 +774,15 @@ export class ChatHookDriver extends DurableObject<Env> {
     const startedAt = Date.now();
     const expiresAt = startedAt + OWNER_CHECK_TTL_MS;
     this.#ownerProbeStartedAt.set(authority, startedAt);
-    const joined = (await this.#appApi().getMembership(spaceName, authority))?.state === "joined";
+    const timeout = this.ownerProbeBudget();
+    let joined: boolean;
+    try {
+      // Raced as well as aborted, so that the token, retries and response are bounded too.
+      joined = (await raceAbort(this.#appApi(timeout.signal).getMembership(spaceName, authority), timeout.signal))
+        ?.state === "joined";
+    } finally {
+      timeout.dispose();
+    }
     if (seq < (this.#ownerProbeReset.get(authority) ?? 0)) throw new Error(MEMBERSHIP_CHECK_RESET);
     const latest = this.#ownerProbeResult.get(authority);
     if (latest && seq < latest.seq) {
@@ -595,18 +833,581 @@ export class ChatHookDriver extends DurableObject<Env> {
   }
 
   /**
+   * A post of a Chat bot connection's in this conversation, its action `actionId`, queued at
+   * `queuedAt` in `threadName` when a reply in a thread, replying to `messageId` when a reply to
+   * one, is now waiting for approval: the questions it is for, as answered() picks them, say
+   * WAITING_APPROVAL APPROVAL_WAIT_DELAY_MS from now, when the queue took it, unless settled by
+   * then. Writes nothing to Google itself, so that a post approved at once never shows it.
+   */
+  async queued(connectionId: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
+               actionId: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const now = Date.now();
+    // Every row is written before anything awaits, so that none is written from a stale read.
+    let wakeAt = Infinity;
+    for (const [key, note] of this.#open(connectionId, threadName, queuedAt, messageId)) {
+      if (tracks(note, actionId)) continue;
+      // A failed write to the status message is superseded by this stage's.
+      const { retryAt: _retryAt, ...rest } = note;
+      const updated = awaitingApproval(note.outcome === undefined && note.posted !== undefined ? rest : note, actionId, now);
+      kv.put<Note>(key, updated);
+      wakeAt = Math.min(wakeAt, noteDueAt(updated));
+    }
+    if (wakeAt !== Infinity) await this.#wakeBy(wakeAt);
+  }
+
+  /**
+   * The post `actionId`, picked as queued() picks them, is being sent, having been approved: its
+   * questions' status messages stop changing until it is sent, denied or fails, so that none says
+   * WAITING_APPROVAL while Google is slow to take it, nor do those of the connection's posts
+   * queued behind it (see #busy()).
+   */
+  async applying(connectionId: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
+                 actionId: number): Promise<void> {
+    this.#sending.set(connectionId, (this.#sending.get(connectionId) ?? new Map()).set(actionId, Date.now()));
+    for (const [key, note] of this.#open(connectionId, threadName, queuedAt, messageId)) {
+      const rest = withoutAction(note, actionId);
+      this.ctx.storage.kv.put<Note>(key, { ...rest, applyingActions: [...rest.applyingActions ?? [], actionId] });
+    }
+  }
+
+  /**
+   * The post `actionId`, picked as queued() picks them, failed to be sent, and so waits for
+   * approval again: its questions' status messages move on as queued() has them, from now unless
+   * another post of theirs was waiting already.
+   */
+  async applyFailed(connectionId: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
+                    actionId: number): Promise<void> {
+    const wasApplying = this.#applyingIn(connectionId, actionId);
+    const now = Date.now();
+    let wakeAt = Infinity;
+    for (const [key, note] of this.#open(connectionId, threadName, queuedAt, messageId)) {
+      if (note.applyingActions?.includes(actionId) !== true) continue;
+      const updated = awaitingApproval(withoutAction(note, actionId), actionId, now);
+      this.ctx.storage.kv.put<Note>(key, updated);
+      wakeAt = Math.min(wakeAt, noteDueAt(updated));
+    }
+    if (wakeAt !== Infinity) await this.#wakeBy(wakeAt);
+    await this.#sent(connectionId, actionId, wasApplying);
+  }
+
+  /**
+   * The post `actionId`, queued at `before`, was sent at `replyTime`, in `threadName` when a reply
+   * in a thread, replying to `messageId` when a reply to one: the question it replies to is
+   * answered, or when it replies to none asked of the app, the questions to it there asked before
+   * both; so their status messages are deleted, or never posted, even where a denial is still
+   * being told or another post is still waiting. Never throws.
+   */
+  async answered(connectionId: string, threadName: string | undefined, replyTime: number | undefined, before: number,
+                 messageId: string | undefined, actionId: number): Promise<void> {
+    const wasApplying = this.#applyingIn(connectionId, actionId);
+    await this.#settleInline(this.#settleNotes(connectionId, threadName,
+      { outcome: "answered", replyTime, before, messageId }));
+    await this.#sent(connectionId, actionId, wasApplying);
+  }
+
+  /**
+   * The post `actionId`, picked as queued() picks them, was denied: the questions it would have
+   * answered say NOT_ALLOWED, unless another post for them is still waiting. Never throws.
+   */
+  async declined(connectionId: string, threadName: string | undefined, before: number, messageId: string | undefined,
+                 actionId: number): Promise<void> {
+    const wasApplying = this.#applyingIn(connectionId, actionId);
+    await this.#settleInline(this.#settleNotes(connectionId, threadName, { outcome: "declined", before, messageId, actionId }));
+    await this.#sent(connectionId, actionId, wasApplying);
+  }
+
+  /**
+   * Like declined(), for a post an earlier attempt may have sent as `messageName`: the questions
+   * are answered if Google has it, and declined, unless another post for them is still waiting, if
+   * it has not; while Google cannot say, nothing is told. Never throws.
+   */
+  async withdrawn(connectionId: string, threadName: string | undefined, messageName: string,
+                  before: number, messageId: string | undefined, actionId: number): Promise<void> {
+    const wasApplying = this.#applyingIn(connectionId, actionId);
+    await this.#settleInline(this.#settleNotes(connectionId, threadName,
+      { outcome: "uncertain", before, checkMessageName: messageName, messageId, actionId }));
+    await this.#sent(connectionId, actionId, wasApplying);
+  }
+
+  /**
+   * Whether a post of `connectionId`'s is being sent, as applying() was told within
+   * SENDING_TTL_MS, or as a question waiting on one records, should this object have been reset
+   * since.
+   */
+  #busy(connectionId: string): boolean {
+    const sending = this.#sending.get(connectionId);
+    if (sending) {
+      const staleBefore = Date.now() - SENDING_TTL_MS;
+      for (const [actionId, startedAt] of sending) if (startedAt < staleBefore) sending.delete(actionId);
+      if (sending.size === 0) this.#sending.delete(connectionId);
+    }
+    return (sending?.size ?? 0) > 0 || [...this.ctx.storage.kv.list<Note>({ prefix: NOTE })]
+      .some(([, note]) => note.connectionId === connectionId && note.outcome === undefined && note.applyingActions !== undefined);
+  }
+
+  /** Whether a question to `connectionId` records its post `actionId` as being sent. */
+  #applyingIn(connectionId: string, actionId: number): boolean {
+    return [...this.ctx.storage.kv.list<Note>({ prefix: NOTE })]
+      .some(([, note]) => note.connectionId === connectionId && note.applyingActions?.includes(actionId) === true);
+  }
+
+  /**
+   * The post `actionId` of `connectionId`'s, sent as applying() was told or, before this object
+   * was reset, as a question recorded when `wasApplying`, is no longer being sent. Once none of
+   * its posts is, the approval queue goes on to the next: the questions waiting on a post queued
+   * behind them start their APPROVAL_WAIT_DELAY_MS from now, so that one sent next never says
+   * WAITING_APPROVAL.
+   */
+  async #sent(connectionId: string, actionId: number, wasApplying: boolean): Promise<void> {
+    const sending = this.#sending.get(connectionId);
+    const removed = sending?.delete(actionId) === true;
+    if (sending?.size === 0) this.#sending.delete(connectionId);
+    if ((!removed && !wasApplying) || this.#busy(connectionId)) return;
+    const now = Date.now();
+    // Read in full before writing, which would invalidate a live iterator.
+    const notes = [...this.ctx.storage.kv.list<Note>({ prefix: NOTE })];
+    let refreshed = false;
+    for (const [key, note] of notes) {
+      if (note.connectionId !== connectionId || note.outcome !== undefined || note.pendingActions === undefined ||
+          note.shown === "waitingApproval") continue;
+      // Its stage's write, deferred while the connection was busy, is due at the new time instead.
+      const { retryAt: _retryAt, ...rest } = note;
+      this.ctx.storage.kv.put<Note>(key, { ...(note.posted === undefined ? note : rest), approvalQueuedAt: now });
+      refreshed = true;
+    }
+    if (refreshed) await this.#wakeBy(now + APPROVAL_WAIT_DELAY_MS);
+  }
+
+  /**
+   * The notes on questions to `connectionId` that a post in `threadName` is for. A reply to
+   * `messageId`, a question asked of the app, is for that question's alone, if it is still noted.
+   * Any other post is for those asked in that thread, or outside any thread for a post outside
+   * one, by `before`, when the post was queued, and, when it was sent at `replyTime`, sent before.
+   */
+  #questions(connectionId: string, threadName: string | undefined, before?: number, messageId?: string,
+             replyTime?: number): [string, Note][] {
+    const kv = this.ctx.storage.kv;
+    const asked = messageId === undefined ? undefined : kv.get<Note>(noteKey(messageId));
+    // A question's `seen:` row outlives its note, which an earlier reply may have settled.
+    const toQuestion = asked !== undefined || (messageId !== undefined && kv.get(seenKey(messageId)) !== undefined);
+    const candidates: [string, Note][] = toQuestion
+      ? asked === undefined ? [] : [[noteKey(messageId!), asked]]
+      : [...kv.list<Note>({ prefix: NOTE })].filter(([, note]) =>
+          note.threadName === threadName &&
+          !(before !== undefined && askedAt(note) > before) &&
+          !(replyTime !== undefined && note.messageTime !== undefined && note.messageTime > replyTime));
+    return candidates.filter(([, note]) => note.connectionId === connectionId);
+  }
+
+  /**
+   * The notes #questions() picks that a post may still answer: unsettled, or settled only as far
+   * as an earlier post's withdrawal, which Google may yet find unsent.
+   */
+  #open(connectionId: string, threadName: string | undefined, before: number, messageId: string | undefined): [string, Note][] {
+    return this.#questions(connectionId, threadName, before, messageId)
+      .filter(([, note]) => note.outcome === undefined || note.outcome === "uncertain");
+  }
+
+  /**
+   * Record a settlement on the notes on questions to `connectionId` that a post in `threadName`
+   * settles (see #questions()), answering with the keys of those it settled. An answer supersedes a
+   * denial or withdrawal still being settled. A denial or withdrawal of the post `actionId` stops
+   * the open questions (see #open()) waiting on it, and settles only the unsettled ones; a denial,
+   * only those for which no other post is still waiting or being sent.
+   */
+  #settleNotes(connectionId: string, threadName: string | undefined, settlement:
+                 | { outcome: "answered"; replyTime?: number; before?: number; messageId?: string }
+                 | { outcome: "declined" | "uncertain"; before: number; checkMessageName?: string; messageId?: string;
+                     actionId: number },
+  ): string[] {
+    const kv = this.ctx.storage.kv;
+    const now = Date.now();
+    const settled: string[] = [];
+    if (settlement.outcome === "answered") {
+      for (const [key, note] of this.#questions(connectionId, threadName, settlement.before, settlement.messageId,
+        settlement.replyTime)) {
+        if (note.outcome === "answered") continue;
+        kv.put<Note>(key, { ...note, outcome: "answered", settledAt: now, retryAt: now, checkMessageName: undefined });
+        settled.push(key);
+      }
+      return settled;
+    }
+    for (const [key, note] of this.#open(connectionId, threadName, settlement.before, settlement.messageId)) {
+      const rest = withoutAction(note, settlement.actionId);
+      if (note.outcome !== undefined ||
+          (settlement.outcome === "declined" && (rest.pendingActions !== undefined || rest.applyingActions !== undefined))) {
+        kv.put<Note>(key, rest);
+        continue;
+      }
+      kv.put<Note>(key,
+        { ...rest, outcome: settlement.outcome, settledAt: now, retryAt: now, checkMessageName: settlement.checkMessageName });
+      settled.push(key);
+    }
+    return settled;
+  }
+
+  /**
+   * Make the due writes of the notes just recorded or settled, within INLINE_SETTLE_BUDGET_MS. The
+   * alarm is armed first, so that it finishes what this leaves, or loses to an eviction.
+   */
+  async #settleInline(keys: readonly string[]): Promise<void> {
+    if (keys.length === 0) return;
+    await this.#wakeBy(Date.now());
+    const budget = new AbortController();
+    const timer = setTimeout(() => budget.abort(new Error("The Chat app's notes took too long to write.")),
+      INLINE_SETTLE_BUDGET_MS);
+    try {
+      for (const key of keys) {
+        if (budget.signal.aborted) break;
+        await this.#settle(key, budget.signal);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Make the due writes to the status messages of waiting questions, settle notes whose earlier
+   * writes failed, close those NOTE_TTL_MS on, and forget routes unused for ROUTE_TTL_MS. Writes to
+   * Google are bounded by MAX_NOTES_PER_SWEEP and NOTE_SWEEP_BUDGET_MS; what is left stays due.
+   * Once the deployment switches the Chat app off, notes are dropped unsaid. Never throws.
+   */
+  async #sweep(now: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    // Read in full before deleting; a run that hits the limit leaves the rest due at once.
+    const expired = [...kv.list<true>({
+      prefix: ROUTE_AT, end: routeAtKey(now - ROUTE_TTL_MS + 1, ""), limit: MAX_ROUTES_FORGOTTEN_PER_RUN,
+    })];
+    for (const [entry] of expired) {
+      const key = routeKey(entry.slice(ROUTE_AT.length + TIME_DIGITS + 1));
+      // A message routed by the thread since moved its route on, under a later time.
+      if (kv.get<Route>(key)?.at === routeAtTime(entry)) kv.delete(key);
+      kv.delete(entry);
+    }
+    // Listed up front, and each read again in its turn: an answer handled while a write awaits may
+    // have settled it.
+    const keys = [...kv.list<Note>({ prefix: NOTE })].map(([key]) => key);
+    if (!chatAppConfigured(this.env)) {
+      for (const key of keys) kv.delete(key);
+      return;
+    }
+    const budget = this.sweepBudget();
+    try {
+      let attempted = 0;
+      for (const key of keys) {
+        if (attempted >= MAX_NOTES_PER_SWEEP || budget.signal.aborted) break;
+        const note = kv.get<Note>(key);
+        // One being written already wakes the alarm itself when done (see #settle()).
+        if (!note || noteDueAt(note) > now || this.#settling.has(key)) continue;
+        attempted++;
+        await this.#settle(key, budget.signal);
+      }
+    } finally {
+      budget.dispose();
+    }
+  }
+
+  /**
+   * Make the note's due writes to Google, as #step() decides them, until it waits on something.
+   * One run per note at a time: a settlement recorded while a write awaits is acted on by the run
+   * that write belongs to, once it returns, which then wakes the alarm for whatever it left.
+   * `signal` aborts the writes.
+   */
+  async #settle(key: string, signal?: AbortSignal): Promise<void> {
+    if (this.#settling.has(key)) return;
+    this.#settling.add(key);
+    try {
+      while (await this.#step(key, signal)) {
+        // Stop once aborted: the note stays due, for the next alarm.
+        if (signal?.aborted) break;
+      }
+    } finally {
+      this.#settling.delete(key);
+      const remaining = this.ctx.storage.kv.get<Note>(key);
+      if (remaining !== undefined) await this.#wakeBy(noteDueAt(remaining));
+    }
+  }
+
+  /**
+   * Make the note's next due write to Google, if any, answering whether another may now be due
+   * because the note was settled, or its stage moved on, while it awaited.
+   * - Unsettled and due: post its status message as THINKING, or bring it up to its stage, unless
+   *   its gadget's hook is gone or its owner has left the conversation, when the question is
+   *   dropped, deleting the message if posted, or if it may have been.
+   * - Unsettled NOTE_TTL_MS after it was asked: expired, or dropped if its gadget's hook is gone.
+   * - Answered: delete the status message. Declined: say NOT_ALLOWED. Expired: say NO_ANSWER.
+   *   Uncertain: look for the post, to answer or decline.
+   * The row is deleted once Google has taken what settles it; a failure is tried again a minute
+   * on, for SETTLE_TTL_MS, after which it is dropped with nothing more said.
+   */
+  async #step(key: string, signal?: AbortSignal): Promise<boolean> {
+    const kv = this.ctx.storage.kv;
+    const note = kv.get<Note>(key);
+    if (!note) return false;
+    const now = Date.now();
+    if (!chatAppConfigured(this.env)) {
+      kv.delete(key);
+      return false;
+    }
+    if (note.outcome === undefined && now >= askedAt(note) + NOTE_TTL_MS) {
+      // A gadget whose hook is gone has nothing more to say, not even that it won't answer.
+      if (!this.#answers(note.connectionId)) return this.#abandon(key, note);
+      kv.put<Note>(key, { ...note, outcome: "expired", settledAt: now, retryAt: now });
+      return true;
+    }
+    if (noteDueAt(note) > now) return false;
+    if (note.outcome !== undefined) {
+      // Where a create's response was lost, the message it may have posted, by the name it asked for.
+      const status = note.posted ?? note.creating;
+      if (now >= (note.settledAt ?? askedAt(note) + NOTE_TTL_MS) + SETTLE_TTL_MS ||
+          (note.outcome === "answered" && status === undefined)) {
+        kv.delete(key);
+        return false;
+      }
+      switch (note.outcome) {
+        case "answered":
+          // Nothing supersedes an answer.
+          if (!await this.#unsay(status!, signal)) return this.#failed(key, "answered");
+          kv.delete(key);
+          return false;
+        case "declined":
+        case "expired": {
+          const told = await this.#sayClosed(key, note, note.outcome === "declined" ? NOT_ALLOWED : NO_ANSWER, signal);
+          const current = kv.get<Note>(key);
+          if (current?.outcome === "answered") {
+            // Answered while it was being closed: what it posted is to be deleted.
+            const posted = current.posted ?? (told.ok ? told.posted : undefined);
+            if (posted !== current.posted) kv.put<Note>(key, { ...current, posted });
+            return true;
+          }
+          if (!told.ok) return this.#failed(key, note.outcome);
+          kv.delete(key);
+          return false;
+        }
+        case "uncertain":
+          return this.#reconcile(key, note, signal);
+      }
+    }
+    // Its gadget's hook may have been turned off, or dropped, since the question was queued.
+    const registration = this.#hooks.entries()
+      .find(([, other]) => other.app?.connectionId === note.connectionId)?.[1];
+    if (!registration) return this.#abandon(key, note);
+    let current = note;
+    // A DM with the app is checked only once the app has been removed from it, until found back.
+    if (!note.dm || kv.get<boolean>(APP_CHECK_REQUIRED) === true) {
+      const registrations = this.#appRegistrations(registration.authority);
+      let joined: boolean;
+      try {
+        joined = await this.#ownerJoined(note.spaceName, registration.authority, false, signal);
+      } catch (error) {
+        logger.warn("failed to check a Chat bot hook's owner before a note", { event: "chat.app.note.owner.failed", error });
+        return this.#failed(key, undefined);
+      }
+      // A DM's hooks stay, to answer once the app is added back.
+      if (!joined && !note.dm) await this.#dropRegistrations(registrations);
+      // Read again, since it may have been settled, or a reply queued or sent, meanwhile.
+      const checked = kv.get<Note>(key);
+      if (!checked) return false;
+      if (checked.outcome !== undefined) return true;
+      if (!joined || !this.#answers(note.connectionId)) return this.#abandon(key, checked);
+      current = checked;
+    }
+    if (current.posted === undefined) return this.#post(key, signal);
+    const at = Date.now();
+    // No longer due, as when a reply began to be sent while the owner check awaited.
+    if (noteDueAt(current) > at) return false;
+    const stage = stageDue(current, at);
+    if (stage === "waitingApproval" && current.shown !== "waitingApproval" && this.#busy(current.connectionId)) {
+      // Its reply is queued behind a post being sent, not waiting on its owner: asked again once
+      // that is sent (see #sent()), or a minute on.
+      return this.#failed(key, undefined);
+    }
+    if (stage !== current.shown) {
+      try {
+        await this.#appApi(signal).updateRawMessageText(current.posted, statusText(current, STAGES[stage]));
+      } catch (error) {
+        // Deleted in Google Chat, which leaves nowhere to say anything more.
+        if (error instanceof ChatApiError && error.status === 404) {
+          kv.delete(key);
+          return false;
+        }
+        logger.warn("failed to update a question's status message", { event: "chat.app.note.update.failed", error });
+        return this.#failed(key, undefined);
+      }
+    }
+    const after = kv.get<Note>(key);
+    if (!after) return false;
+    return this.#shown(key, { ...after, shown: stage });
+  }
+
+  /**
+   * Post a waiting question's status message as THINKING. Every attempt sends the same request ID
+   * and asks for the same client-assigned name, recorded as `creating` first, so that an attempt
+   * whose response was lost is neither posted twice nor lost track of.
+   */
+  async #post(key: string, signal?: AbortSignal): Promise<boolean> {
+    const kv = this.ctx.storage.kv;
+    const { requestId, messageId } = await statusIds(key);
+    // Read again, since the request ID's digest awaited.
+    const note = kv.get<Note>(key);
+    if (!note) return false;
+    if (note.outcome !== undefined) return true;
+    if (note.creating === undefined) kv.put<Note>(key, { ...note, creating: `${note.spaceName}/messages/${messageId}` });
+    const posted = await this.#say(note.spaceName, statusText(note, STAGES.thinking),
+      { threadName: note.threadName, requestId, messageId, signal });
+    const current = kv.get<Note>(key);
+    if (!current) {
+      if (posted !== undefined) await this.#unsay(posted, signal);
+      return false;
+    }
+    if (posted === undefined) return this.#failed(key, undefined);
+    const { creating: _creating, ...rest } = current;
+    return this.#shown(key, { ...rest, posted, shown: "thinking" });
+  }
+
+  /**
+   * Store a note whose status message was just written, answering whether another write is due
+   * already: its settlement, recorded meanwhile, or its next stage.
+   */
+  #shown(key: string, note: Note): boolean {
+    if (note.outcome !== undefined) {
+      this.ctx.storage.kv.put<Note>(key, note);
+      return true;
+    }
+    const { retryAt: _retryAt, ...waiting } = note;
+    this.ctx.storage.kv.put<Note>(key, waiting);
+    return noteDueAt(waiting) <= Date.now();
+  }
+
+  /**
+   * Drop a waiting question, or one whose denied reply is still being looked for, whose gadget's
+   * hook is gone or whose owner has left: unsaid when its status message was never posted, and
+   * otherwise, or when it may have been, as answered, so that the message is deleted. Answers
+   * whether that is due.
+   */
+  #abandon(key: string, note: Note): boolean {
+    if (note.posted === undefined && note.creating === undefined) {
+      this.ctx.storage.kv.delete(key);
+      return false;
+    }
+    const now = Date.now();
+    this.ctx.storage.kv.put<Note>(key,
+      { ...note, outcome: "answered", settledAt: now, retryAt: now, checkMessageName: undefined });
+    return true;
+  }
+
+  /**
+   * Settle an "uncertain" note by whether Google has the post its denied send may have made:
+   * answered if it does, unless its question was sent after that post; declined if it has none,
+   * unless another post for the question is still waiting or being sent; and tried again later if
+   * it can't say. A question not settled so waits again.
+   */
+  async #reconcile(key: string, note: Note, signal?: AbortSignal): Promise<boolean> {
+    let outcome: "answered" | "declined";
+    let replyTime: number | undefined;
+    try {
+      const found = await this.#appApi(signal).getMessage(note.checkMessageName!);
+      outcome = "answered";
+      replyTime = found.createdAt.valueOf() || undefined;
+    } catch (error) {
+      if (!(error instanceof DeletedChatMessageError || (error instanceof ChatApiError && error.status === 404))) {
+        logger.warn("failed to tell whether a denied Chat post was sent", { event: "chat.app.note.reconcile.failed", error });
+        return this.#failed(key, "uncertain");
+      }
+      outcome = "declined";
+    }
+    const current = this.ctx.storage.kv.get<Note>(key);
+    if (!current) return false;
+    if (current.outcome === "uncertain") {
+      const askedAfter = outcome === "answered" && replyTime !== undefined && current.messageTime !== undefined &&
+        current.messageTime > replyTime;
+      const stillAwaited = outcome === "declined" &&
+        (current.pendingActions !== undefined || current.applyingActions !== undefined);
+      if (askedAfter || stillAwaited) {
+        const { outcome: _outcome, checkMessageName: _check, settledAt: _settledAt, retryAt: _retryAt, ...unsettled } =
+          current;
+        this.ctx.storage.kv.put<Note>(key, unsettled);
+      } else {
+        this.ctx.storage.kv.put<Note>(key,
+          { ...current, outcome, checkMessageName: undefined, settledAt: Date.now(), retryAt: Date.now() });
+      }
+    }
+    return true;
+  }
+
+  /**
+   * After a failed write for a note with `outcome`, try again a minute on; or, when it was settled
+   * meanwhile, act on that at once (answering true).
+   */
+  async #failed(key: string, outcome: Note["outcome"]): Promise<boolean> {
+    const current = this.ctx.storage.kv.get<Note>(key);
+    if (!current) return false;
+    if (current.outcome !== outcome) return true;
+    const retryAt = Date.now() + MINUTE_MS;
+    this.ctx.storage.kv.put<Note>(key, { ...current, retryAt });
+    await this.#wakeBy(retryAt);
+    return false;
+  }
+
+  /**
+   * Close a question with `text`, in place of its status message, which may have been posted
+   * though its create's response was lost, or in a new one when none was, answering with the
+   * message that says it.
+   */
+  async #sayClosed(key: string, note: Note, text: string, signal?: AbortSignal,
+  ): Promise<{ ok: true; posted?: string } | { ok: false }> {
+    const status = note.posted ?? note.creating;
+    if (status !== undefined) {
+      try {
+        await this.#appApi(signal).updateRawMessageText(status, statusText(note, text));
+        return { ok: true, posted: status };
+      } catch (error) {
+        if (!(error instanceof ChatApiError && error.status === 404)) {
+          logger.warn("failed to close a question's status message", { event: "chat.app.note.close.failed", error });
+          return { ok: false };
+        }
+        // Deleted in Google Chat meanwhile, which leaves nothing to correct; or never created.
+        if (note.posted !== undefined) return { ok: true };
+      }
+    }
+    // Asking for the status message's own client-assigned ID, so that this and a THINKING create
+    // that Google takes late never both post: whichever comes second is refused, and a refused
+    // close is tried again, finding the status message then.
+    const posted = await this.#say(note.spaceName, statusText(note, text),
+      { threadName: note.threadName, requestId: await requestIdFor(`closed:${key}`),
+        messageId: (await statusIds(key)).messageId, signal });
+    return posted === undefined ? { ok: false } : { ok: true, posted };
+  }
+
+  /** Delete a status message the Chat app posted, answering whether Google no longer has it. */
+  async #unsay(messageName: string, signal?: AbortSignal): Promise<boolean> {
+    try {
+      await this.#appApi(signal).deleteMessage(messageName);
+      return true;
+    } catch (error) {
+      if (error instanceof ChatApiError && error.status === 404) return true;
+      logger.warn("failed to delete a status message the Chat app posted", { event: "chat.app.note.delete.failed", error });
+      return false;
+    }
+  }
+
+  /**
    * The driver's one alarm, which #wakeBy() and #reschedule() set for the earliest time any of
    * these is due:
    * - delivering each queued message whose (re)try time has come, with backoff on failure;
    * - forgetting finished messages once the 24-hour dedupe window has passed;
    * - renewing each subscription some hook still uses, retrying soon if renewal fails;
    * - dropping expired subscriptions no hook uses any more;
-   * - forgetting which messages to the Chat app were routed once SEEN_TTL_MS has passed.
+   * - forgetting which messages to the Chat app were routed once SEEN_TTL_MS has passed;
+   * - updating the status messages of waiting questions, and closing them a day later (see
+   *   #sweep()), after delivering, so that notes never hold back what gadgets are told.
    */
   async alarm(): Promise<void> {
     await this.#trackAccounts();
     const now = Date.now();
     await this.#hooks.run(now);
+    await this.#sweep(Date.now());
     // Read in full before deleting; a run that hits the limit leaves the rest due at once.
     const expired = [...this.ctx.storage.kv.list<true>({
       prefix: SEEN_AT, end: seenAtKey(now - SEEN_TTL_MS + 1, ""), limit: MAX_SEEN_FORGOTTEN_PER_RUN,
@@ -726,34 +1527,50 @@ export class ChatHookDriver extends DurableObject<Env> {
   }
 
   async #reschedule(): Promise<void> {
-    const times: number[] = [];
+    let next = Infinity;
+    const wakeAt = (time: number) => {
+      next = Math.min(next, time);
+    };
     const queueDue = this.#hooks.nextDue();
-    if (queueDue !== undefined) times.push(queueDue);
+    if (queueDue !== undefined) wakeAt(queueDue);
     const authorities = new Set(this.#hooks.entries()
       .filter(([, registration]) => !registration.app).map(([, registration]) => registration.authority));
     for (const [key, subscription] of this.ctx.storage.kv.list<Subscription>({ prefix: "sub:" })) {
-      times.push(authorities.has(key.slice("sub:".length)) ? subscription.renewAt : subscription.expireTime);
+      wakeAt(authorities.has(key.slice("sub:".length)) ? subscription.renewAt : subscription.expireTime);
     }
     for (const [entry] of this.ctx.storage.kv.list<true>({ prefix: SEEN_AT, limit: 1 })) {
-      times.push(seenAtTime(entry) + SEEN_TTL_MS);
+      wakeAt(seenAtTime(entry) + SEEN_TTL_MS);
     }
-    if (times.length > 0) await this.ctx.storage.setAlarm(Math.min(...times));
+    const now = Date.now();
+    for (const [key, note] of this.ctx.storage.kv.list<Note>({ prefix: NOTE })) {
+      // One being written wakes the alarm itself when done (see #settle()); until then, a bounded
+      // wake recovers it should this object be reset mid-write, without waking at once.
+      wakeAt(this.#settling.has(key) ? Math.max(noteDueAt(note), now + INLINE_SETTLE_BUDGET_MS) : noteDueAt(note));
+    }
+    for (const [entry] of this.ctx.storage.kv.list<true>({ prefix: ROUTE_AT, limit: 1 })) {
+      wakeAt(routeAtTime(entry) + ROUTE_TTL_MS);
+    }
+    if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
 
-  #appApi(): ChatApi {
-    return new ChatApi(chatAppTokens(this.env));
+  /** The app's client, `signal` aborting its requests and the token exchanges they start. */
+  #appApi(signal?: AbortSignal): ChatApi {
+    return new ChatApi(chatAppTokens(this.env, signal), signal);
   }
 
   /**
    * Post as the Chat app, to `viewer` alone when set, and answer with the message's name. Never
    * throws, since a failed event is sent again, which would repeat whatever was said; `requestId`
-   * makes Google answer a repeat with the message the first attempt posted.
+   * makes Google answer a repeat with the message the first attempt posted, and `messageId` names
+   * it (`client-...`) before Google answers. `signal` aborts it.
    */
   async #say(spaceName: string, text: string,
-             to: { threadName?: string; viewer?: string; requestId?: string } = {}): Promise<string | undefined> {
+             to: { threadName?: string; viewer?: string; requestId?: string; messageId?: string; signal?: AbortSignal } = {},
+  ): Promise<string | undefined> {
     try {
-      const posted = await this.#appApi().createRawMessage(spaceName,
-        { text, threadName: to.threadName, privateMessageViewer: to.viewer }, { requestId: to.requestId });
+      const posted = await this.#appApi(to.signal).createRawMessage(spaceName,
+        { text, threadName: to.threadName, privateMessageViewer: to.viewer },
+        { requestId: to.requestId, messageId: to.messageId });
       return posted.name;
     } catch (error) {
       logger.warn("failed to post as the Chat app", { event: "chat.app.say.failed", error });
@@ -767,6 +1584,15 @@ async function requestIdFor(seed: string): Promise<string> {
   const hex = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed)))]
     .slice(0, 16).map(byte => byte.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * The `messages.create` request ID of a question's status message, under `key`, and the
+ * client-assigned ID (`client-...`) that every create of it asks for.
+ */
+async function statusIds(key: string): Promise<{ requestId: string; messageId: string }> {
+  const requestId = await requestIdFor(`status:${key}`);
+  return { requestId, messageId: `client-${requestId}` };
 }
 
 // ── Workspace Events API ────────────────────────────────────────────

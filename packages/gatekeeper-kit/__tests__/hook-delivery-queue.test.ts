@@ -21,12 +21,12 @@ describe("HookDeliveryQueue", () => {
 
   it("delivers each queued message once, and collapses a duplicate push", async () => {
     const queue = new HookDeliveryQueue<string>(fakeKv(), () => {});
-    queue.enqueue("hook", "m1", "first", Date.now());
-    queue.enqueue("hook", "m1", "duplicate", Date.now());
+    expect(queue.enqueue("hook", "m1", "first", Date.now())).toBe(true);
+    expect(queue.enqueue("hook", "m1", "duplicate", Date.now())).toBe(false);
     const deliver = vi.fn(async () => {});
 
     await queue.run(Date.now(), deliver);
-    queue.enqueue("hook", "m1", "redelivered", Date.now());
+    expect(queue.enqueue("hook", "m1", "redelivered", Date.now())).toBe(false);
     await queue.run(Date.now(), deliver);
 
     expect(deliver.mock.calls).toEqual([["hook", "first"]]);

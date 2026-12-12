@@ -138,9 +138,9 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
       ([key, registration]) => [key.slice(REGISTRATIONS.length), registration]);
   }
 
-  /** Queue `message` for hook `key`, as `HookDeliveryQueue.enqueue()` does. */
-  enqueue(key: string, messageId: string, message: Message, now: number): void {
-    this.#queue.enqueue(key, messageId, message, now);
+  /** Queue `message` for hook `key`, as `HookDeliveryQueue.enqueue()` does, answering whether it was queued. */
+  enqueue(key: string, messageId: string, message: Message, now: number): boolean {
+    return this.#queue.enqueue(key, messageId, message, now);
   }
 
   /**

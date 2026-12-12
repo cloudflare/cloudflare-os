@@ -504,7 +504,9 @@ export interface ChatSession extends RpcTarget {
  * line naming the gadget (do not repeat the gadget's name in your text). `includeOwnMessages`,
  * `ChatThread.subscribeNewMessages()`, `edit()`, and reactions throw on a Chat bot connection.
  * Answer with `message.reply()` when `info.threadId` is set and `conversation.post()` otherwise
- * (such as in 1:1 app DMs). Reads use the connecting person's own access.
+ * (such as in 1:1 app DMs). The gatekeeper automatically shows and updates a "Thinking..." /
+ * waiting status message while your gadget works, so do not post your own placeholder reply.
+ * Reads use the connecting person's own access.
  */
 export interface ChatSpace extends RpcTarget {
   /**
@@ -805,6 +807,14 @@ export interface ChatMessageHook {
    * queued for approval, and both are released when this call returns. A message may arrive more
    * than once or out of order, so key any work on `entry.info.id` to keep it idempotent; one this
    * throws for is retried with backoff, eight attempts in all. Disabling the hook ends its retries.
+   *
+   * On a Chat bot connection, the gatekeeper already posts and updates a "Thinking..." / waiting
+   * status message for each question, so post only the real answer (not a placeholder). For slow
+   * background work (such as calling a spawned agent), `await` durable queueing of the work (for
+   * example, awaiting the callable agent call, which resolves as soon as queued, or scheduling an
+   * alarm) before returning from `receiveMessage()` -- do not leave unawaited promises -- and
+   * later post through `(await env.GOOGLE_CHAT_BOT.getThread(info.threadId)).thread.post(...)`
+   * when `info.threadId` is set, or `env.GOOGLE_CHAT_BOT.post(...)` otherwise.
    */
   receiveMessage(entry: ChatNewMessageEntry): Promise<void>;
 }

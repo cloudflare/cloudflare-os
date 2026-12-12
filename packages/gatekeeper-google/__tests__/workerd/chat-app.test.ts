@@ -31,6 +31,13 @@ const PUSH_ACCOUNT = "push@test.iam.gserviceaccount.com";
 const NOT_CONNECTED = "No gadget is connected to this conversation yet. " +
   "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
 const HELLO = `Hi, I'm Cloudflare OS. ${NOT_CONNECTED}`;
+// A question's status message, headed by its gadget's name.
+const THINKING = "*Ping Bot*\nThinking...";
+const STILL_WORKING = "*Ping Bot*\nStill working...";
+const WAITING_APPROVAL = "*Ping Bot*\nFinished. Waiting for owner approval to post";
+const NOT_ALLOWED = "*Ping Bot*\nThis bot was not allowed to post its response.";
+const NO_ANSWER = "*Ping Bot*\nNo answer is coming for this question.";
+const STATUS = /^\*[^*\n]+\*\n(?:Thinking\.\.\.|Still working\.\.\.|Finished\. Waiting for owner approval to post|This bot was not allowed to post its response\.|No answer is coming for this question\.)$/;
 const ANOTHER_OWNER = "Someone else's gadget already answers as the Cloudflare OS app in this conversation. " +
   "Only one person's gadgets can answer in a conversation.";
 const NOT_CONFIGURED = "The Cloudflare OS Chat app is not configured on this deployment.";
@@ -40,6 +47,9 @@ const NAMES: Record<string, string> = {ada: "Ada Lovelace", bob: "Bob Builder"};
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 const chatError = (code: number, status: string) => json({error: {code, status}}, code);
+/** A transient failure, which the client may retry at once. */
+const transient = (code: number, status: string) => new Response(JSON.stringify({error: {code, status}}),
+  {status: code, headers: {"Content-Type": "application/json", "Retry-After": "0"}});
 
 let signingKey: CryptoKey;
 let jwks: unknown;
@@ -62,11 +72,16 @@ afterEach(() => {
 type Posted = {
   bearer: string | null;
   requestId: string | null;
+  /** The client-assigned ID the post asked for, if any. */
+  messageId?: string;
   replyOption: string | null;
   body: {text: string; thread?: {name: string}; privateMessageViewer?: {name: string}};
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** What the app posted, besides questions' status messages. */
+const said = (google: {posted: Posted[]}) => google.posted.filter(posted => !STATUS.test(posted.body.text));
 
 /**
  * Google: its token endpoint minting `app-token` for the app's key, its user info answering as
@@ -79,7 +94,39 @@ function mockGoogle() {
     assertions: [] as string[],
     /** Refuse the service account, as for a deleted key. */
     refuseTokens: false,
+    /**
+     * While set, the next token request stalls, whatever aborts it, until this is cleared;
+     * `heldToken` counts those stalled, and `tokenAborted` says its request was aborted
+     * meanwhile. Later ones are answered at once.
+     */
+    stallTokenOnce: false,
+    heldToken: 0,
+    tokenAborted: false,
     posted: [] as Posted[],
+    /** The message texts replaced, and the messages deleted, with the bearer each was asked with. */
+    patched: [] as {bearer: string | null; name: string; text: string}[],
+    deleted: [] as {bearer: string | null; name: string}[],
+    /**
+     * How the next posts fail, in order: each is still listed in `posted`, as sent, and one that
+     * `lands` is stored all the same, as when its response is lost.
+     */
+    failPosts: [] as {status: number; lands?: boolean}[],
+    /** While set, a post with this text is held before it is taken; `heldPosts` counts those held. */
+    holdPostOf: undefined as string | undefined,
+    heldPosts: 0,
+    /**
+     * While set, a read, or a delete, of the messages this matches is held until it is cleared or
+     * the request aborted; `heldReads` and `heldDeletes` count those held.
+     */
+    holdReadsOf: undefined as RegExp | undefined,
+    heldReads: 0,
+    holdDeletesOf: undefined as RegExp | undefined,
+    heldDeletes: 0,
+    /** Reads of the messages this matches fail, for now, with 503. */
+    failReadsOf: undefined as RegExp | undefined,
+    /** While set, Chat throttles every message delete, or text update, with 429. */
+    throttleDeletes: false,
+    throttlePatches: false,
     /** The conversation, as `spaces.get` answers for it. */
     space: {displayName: "Project", spaceType: "SPACE", spaceThreadingState: "THREADED_MESSAGES"} as ChatSpaceRaw,
     /** Whether the Chat app has been added to the conversation. */
@@ -99,8 +146,18 @@ function mockGoogle() {
     /** Likewise, the account whose answers that it is a member are held, and how many were. */
     holdJoined: undefined as string | undefined,
     heldJoined: 0,
+    /**
+     * While set, the next answer that this account is a member stalls, whatever aborts it, until
+     * this is cleared; `stalledJoined` counts those stalled, and `stallAborted` says its request
+     * was aborted meanwhile. Later ones are answered at once.
+     */
+    stallJoinedOnce: undefined as string | undefined,
+    stalledJoined: 0,
+    stallAborted: false,
     /** Called after each answer that an account is a member, as when they leave just after it. */
     afterJoined: undefined as ((member: string) => void) | undefined,
+    /** Called before each listing of the conversation's members, as when Google is slow to answer it. */
+    beforeListMembers: undefined as (() => void) | undefined,
     /** How many refresh tokens were revoked, as on disconnecting an account. */
     revoked: 0,
     /** How many times anyone asked whether an account is a member of the conversation. */
@@ -120,6 +177,14 @@ function mockGoogle() {
       }
       google.assertions.push(form.get("assertion")!);
       if (google.refuseTokens) return json({error: "invalid_grant"}, 400);
+      if (google.stallTokenOnce && google.heldToken === 0) {
+        google.heldToken++;
+        const stalling = () => google.stallTokenOnce;
+        while (stalling()) {
+          if (init.signal?.aborted) google.tokenAborted = true;
+          await scheduler.wait(5);
+        }
+      }
       return json({access_token: "app-token", expires_in: 3600, token_type: "Bearer"});
     }
     if (url.href === "https://oauth2.googleapis.com/revoke" && method === "POST") {
@@ -149,15 +214,27 @@ function mockGoogle() {
         }
         return chatError(404, "NOT_FOUND");
       }
+      if (google.stallJoinedOnce === member && google.stalledJoined === 0) {
+        google.stalledJoined++;
+        const stalling = () => google.stallJoinedOnce === member;
+        while (stalling()) {
+          if (init.signal?.aborted) google.stallAborted = true;
+          await scheduler.wait(5);
+        }
+      }
       if (google.holdJoined === member) {
         google.heldJoined++;
-        while (google.holdJoined === member) await scheduler.wait(5);
+        // Held until released or, as a fetch is, aborted.
+        const holding = () => google.holdJoined === member;
+        while (holding() && !init.signal?.aborted) await scheduler.wait(5);
+        init.signal?.throwIfAborted();
       }
       const answer = json({name: `${SPACE}/members/${member}`, state: "JOINED", member: {name: `users/${member}`, type: "HUMAN"}});
       google.afterJoined?.(member);
       return answer;
     }
     if (url.pathname === `/v1/${SPACE}/members` && method === "GET") {
+      google.beforeListMembers?.();
       return json({memberships: [...google.members].map(joined => ({
         name: `${SPACE}/members/${joined}`, state: "JOINED",
         member: {name: `users/${joined}`, displayName: NAMES[joined], type: "HUMAN"},
@@ -166,22 +243,71 @@ function mockGoogle() {
     if (url.pathname === "/v1/spaces:findDirectMessage" && app) {
       return google.appDm ? json({name: google.appDm, spaceType: "DIRECT_MESSAGE"}) : chatError(404, "NOT_FOUND");
     }
-    if (url.pathname === `/v1/${SPACE}/messages` && method === "GET") return json({messages: []});
+    if (url.pathname === `/v1/${SPACE}/messages` && method === "GET") {
+      // A thread's messages, as stored; any other listing finds none.
+      const filter = url.searchParams.get("filter") ?? "";
+      return json({messages: [...new Set(google.messages.values())]
+        .filter(message => message.thread?.name !== undefined && filter.includes(`thread.name = ${message.thread.name}`))});
+    }
     if (url.pathname === `/v1/${SPACE}/messages` && method === "POST") {
       const body = JSON.parse(init.body as string) as Posted["body"];
+      if (google.holdPostOf === body.text) {
+        google.heldPosts++;
+        // Held until released or, as a fetch is, aborted.
+        while (google.holdPostOf === body.text && !init.signal?.aborted) await scheduler.wait(5);
+        init.signal?.throwIfAborted();
+      }
       google.posted.push({
-        bearer, requestId: url.searchParams.get("requestId"),
+        bearer, requestId: url.searchParams.get("requestId"), messageId: url.searchParams.get("messageId") ?? undefined,
         replyOption: url.searchParams.get("messageReplyOption"), body,
       });
+      const failure = google.failPosts.shift();
+      if (failure && !failure.lands) return chatError(failure.status, "UNAVAILABLE");
+      // A post outside a thread starts its own, as in a threaded space.
       const posted: ChatMessageRaw = {
         name: `${SPACE}/messages/app-${google.posted.length}`, sender: {name: "users/app", type: "BOT"},
-        space: {name: SPACE}, createTime: new Date().toISOString(), ...body,
+        space: {name: SPACE}, createTime: new Date().toISOString(),
+        thread: {name: `${SPACE}/threads/app-${google.posted.length}`}, ...body,
       };
       google.messages.set(posted.name!, posted);
-      return json(posted);
+      // Also read by the name the request gave it.
+      const messageId = url.searchParams.get("messageId");
+      if (messageId) google.messages.set(`${SPACE}/messages/${messageId}`, posted);
+      return failure ? chatError(failure.status, "UNAVAILABLE") : json(posted);
     }
-    const message = method === "GET" && google.messages.get(url.pathname.slice("/v1/".length));
+    const named = url.pathname.slice("/v1/".length);
+    if (named.startsWith(`${SPACE}/messages/`) && method === "PATCH" && url.searchParams.get("updateMask") === "text") {
+      if (google.throttlePatches) return transient(429, "RESOURCE_EXHAUSTED");
+      const existing = google.messages.get(named);
+      if (!existing) return chatError(404, "NOT_FOUND");
+      const {text} = JSON.parse(init.body as string) as {text: string};
+      google.patched.push({bearer, name: named, text});
+      const updated = {...existing, text};
+      google.messages.set(named, updated);
+      return json(updated);
+    }
+    if (named.startsWith(`${SPACE}/messages/`) && method === "DELETE") {
+      if (google.holdDeletesOf?.test(named)) {
+        google.heldDeletes++;
+        const holding = () => google.holdDeletesOf?.test(named) === true;
+        while (holding() && !init.signal?.aborted) await scheduler.wait(5);
+        init.signal?.throwIfAborted();
+      }
+      if (google.throttleDeletes) return transient(429, "RESOURCE_EXHAUSTED");
+      if (!google.messages.delete(named)) return chatError(404, "NOT_FOUND");
+      google.deleted.push({bearer, name: named});
+      return json({});
+    }
+    if (method === "GET" && google.holdReadsOf?.test(named)) {
+      google.heldReads++;
+      const holding = () => google.holdReadsOf?.test(named) === true;
+      while (holding() && !init.signal?.aborted) await scheduler.wait(5);
+      init.signal?.throwIfAborted();
+    }
+    if (method === "GET" && google.failReadsOf?.test(named)) return transient(503, "UNAVAILABLE");
+    const message = method === "GET" && google.messages.get(named);
     if (message) return json(message);
+    if (method === "GET" && named.startsWith(`${SPACE}/messages/`)) return chatError(404, "NOT_FOUND");
     throw new Error(`Unexpected request: ${method} ${url}`);
   });
   return google;
@@ -265,8 +391,18 @@ const deliver = () => vi.waitFor(() => runInDurableObject(driver(), (_instance: 
   if (due.length > 0) throw new Error(`${due.length} deliveries due`);
 }));
 
-/** Run the space driver's alarm `ms` from now, on a faked clock the runtime will not wake it for. */
+/**
+ * Run the space driver's alarm `ms` from now, on a faked clock the runtime will not wake it for.
+ * An alarm the driver armed for now (as settling notes inline does) is first left to the runtime,
+ * which would otherwise run it on the faked clock alongside this one.
+ */
 async function later(ms: number): Promise<void> {
+  await vi.waitFor(async () => {
+    const {entries, alarm} = await driverState();
+    // Each of these keeps an alarm armed, so none means the runtime is running it.
+    const scheduled = entries.some(([key]) => /^(note|route|seenAt|msg):/.test(key));
+    if (scheduled && (alarm === null || alarm <= Date.now())) throw new Error("The driver's own alarm is due.");
+  });
   vi.setSystemTime(Date.now() + ms);
   try {
     await runDurableObjectAlarm(driver());
@@ -445,7 +581,12 @@ it("delivers a mention to the conversation's one gadget once, with the question 
 
   const {received} = await ada.hooks.readHook();
   expect(received.map(info => [info.id, info.prompt])).toEqual([[`${SPACE}/messages/m1`, "hi"]]);
-  expect(google.posted).toEqual([]);
+  // One status message for the one question, however often Google sent it.
+  expect(google.posted).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), messageId: expect.stringMatching(/^client-/),
+    replyOption: "REPLY_MESSAGE_OR_FAIL",
+    body: {text: THINKING, thread: {name: THREAD}},
+  }]);
 });
 
 it("sends a gadget's reply as the app, signed with its name and its owner's, in the question's thread", async () => {
@@ -459,8 +600,9 @@ it("sends a gadget's reply as the app, signed with its name and its owner's, in 
   const submissions = (await ada.hooks.readHook()).submissions as Submission[];
   expect(submissions.map(submission => submission.description.actionKind.tag)).toEqual(["chatAppReply", "chatAppPost"]);
   await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submissions[0].actionId);
-  expect(google.posted).toEqual([{
-    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), replyOption: "REPLY_MESSAGE_OR_FAIL",
+  expect(said(google)).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), messageId: expect.stringMatching(/^client-/),
+    replyOption: "REPLY_MESSAGE_OR_FAIL",
     body: {text: "*Ping Bot* · Ada Lovelace's gadget\nhi", thread: {name: THREAD}},
   }]);
 });
@@ -480,8 +622,8 @@ it("routes a message to the gadget it names, lists them privately when it names 
   await deliver();
   expect((await ping.hooks.readHook()).received).toEqual([]);
   expect((await echo.hooks.readHook()).received).toHaveLength(1);
-  expect(google.posted).toHaveLength(1);
-  const [list] = google.posted;
+  expect(said(google)).toHaveLength(1);
+  const [list] = said(google);
   expect(list).toMatchObject({
     bearer: "Bearer app-token", body: {thread: {name: elsewhere}, privateMessageViewer: {name: "users/bob"}},
   });
@@ -513,7 +655,7 @@ it("sends a resent question to the gadget it first went to, though its thread ha
 
   expect((await ping.hooks.readHook()).received.map(info => info.prompt)).toEqual(["status?"]);
   expect((await echo.hooks.readHook()).received.map(info => info.prompt)).toEqual(["hi", "and then?"]);
-  expect(google.posted).toEqual([]);
+  expect(said(google)).toEqual([]);
 });
 
 it("keeps a thread with the gadget it last named when an earlier question naming another is resent", async () => {
@@ -599,7 +741,7 @@ it("trusts for 10 s that the gadget's owner is in the conversation, and asks aga
   await pastOwnerCheck(() => ask(google, {name: `${SPACE}/messages/m3`}));
   expect(google.membershipChecks).toBe(2);
   expect((await ada.hooks.readHook()).received).toHaveLength(2);
-  expect(google.posted.map(posted => posted.body.text)).toEqual([NOT_CONNECTED]);
+  expect(said(google).map(posted => posted.body.text)).toEqual([NOT_CONNECTED]);
   expect((await driverState()).entries.filter(([key]) => key.startsWith("reg:"))).toEqual([]);
 });
 
@@ -970,9 +1112,10 @@ it("drops a queued question undelivered once its gadget's owner has left the con
   // Past the retry's backoff.
   await later(6 * 60_000);
   expect((await ada.hooks.readHook()).received).toEqual([]);
-  // Ada's gadget no longer answers here.
+  // Ada's gadget no longer answers here, and the question it was not told of has no note.
   await ask(google, {name: `${SPACE}/messages/m2`});
-  expect(google.posted.map(posted => posted.body.text)).toEqual([NOT_CONNECTED]);
+  expect(said(google).map(posted => posted.body.text)).toEqual([NOT_CONNECTED]);
+  expect((await driverState()).entries.filter(([key]) => key.startsWith("note:"))).toEqual([]);
 });
 
 it("says nothing to a resent question whose gadget has been turned off since it was asked", async () => {
@@ -986,7 +1129,7 @@ it("says nothing to a resent question whose gadget has been turned off since it 
   await deliver();
 
   expect((await ada.hooks.readHook()).received).toHaveLength(1);
-  expect(google.posted).toEqual([]);
+  expect(said(google)).toEqual([]);
 });
 
 it.each([
@@ -1034,7 +1177,7 @@ it("keeps a hook turned on again while a check that its owner had left was being
   await deliver();
   expect((await ada.hooks.readHook()).received.map(info => info.id)).toEqual([`${SPACE}/messages/m2`]);
   // Her gadget answered here throughout, so nobody was told that nothing is connected.
-  expect(google.posted).toEqual([]);
+  expect(said(google)).toEqual([]);
 });
 
 it("does not trust a late answer that the owner left over a later one that they are in the conversation", async () => {
@@ -1056,7 +1199,7 @@ it("does not trust a late answer that the owner left over a later one that they 
   await deliver();
   expect((await ada.hooks.readHook()).received.map(info => info.id))
     .toEqual([`${SPACE}/messages/m1`, `${SPACE}/messages/m2`]);
-  expect(google.posted).toEqual([]);
+  expect(said(google)).toEqual([]);
 });
 
 it("does not trust a late answer that the owner is in the conversation over a later one that they left", async () => {
@@ -1169,7 +1312,7 @@ it("stops every Chat bot connection once the deployment switches the app off", a
   // Switched back on, the question it was off for stays undelivered.
   await later(3_600_000);
   expect((await ada.hooks.readHook()).received.map(info => info.id)).toEqual([`${SPACE}/messages/m1`, `${SPACE}/messages/m2`]);
-  expect(google.posted).toHaveLength(1);
+  expect(said(google)).toHaveLength(1);
 });
 
 it("shows a pending post of a Chat bot connection as the app's in the conversation's messages", async () => {
@@ -1279,7 +1422,7 @@ it("answers in a conversation for one person's gadgets, each under its own name,
   await ask(google);
   await deliver();
   expect((await ada.hooks.readHook()).received).toHaveLength(1);
-  expect(google.posted).toEqual([]);
+  expect(said(google)).toEqual([]);
 });
 
 /** What a new Chat bot connection of Ada's to the space describes itself as, as the Workshop asks on connecting. */
@@ -1314,4 +1457,1240 @@ it("connects a conversation the app is in, and refuses one it may not answer in"
   await expect(describeConnection()).rejects.toThrow("This is not your direct message with the Cloudflare OS app.");
   google.appDm = SPACE;
   await expect(describeConnection()).resolves.toMatchObject({title: "Direct message with Cloudflare OS (bot: Ping Bot)"});
+});
+
+// ── Status messages ─────────────────────────────────────────────────
+
+const IN_DM: ChatSpaceRaw = {spaceType: "DIRECT_MESSAGE", spaceThreadingState: "UNTHREADED_MESSAGES"};
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** The name the mock gave the app's post with this text, in the order posted. */
+const postedNames = (google: {posted: Posted[]}, text: string) => google.posted
+  .flatMap((posted, index) => posted.body.text === text ? [`${SPACE}/messages/app-${index + 1}`] : []);
+
+/**
+ * The status messages' edits, by message and text, but for WAITING_APPROVAL, which a slow run may
+ * see where a reply waits for approval for longer than the 2 s before it is said.
+ */
+const edits = (google: {patched: {name: string; text: string}[]}) => google.patched
+  .filter(patched => patched.text !== WAITING_APPROVAL).map(patched => [patched.name, patched.text]);
+
+/** The space driver's note rows. */
+const noteRows = async () => (await driverState()).entries.filter(([key]) => key.startsWith("note:"));
+
+/**
+ * Run `act` on a clock an hour ahead of the runtime's, which therefore fires none of the driver's
+ * alarms itself: `tick(ms)` moves the clock on by `ms` and runs the driver's alarm.
+ */
+async function aheadOfRuntime(act: (tick: (ms: number) => Promise<void>) => Promise<void>): Promise<void> {
+  vi.setSystemTime(Date.now() + HOUR);
+  try {
+    await act(async ms => {
+      vi.setSystemTime(Date.now() + ms);
+      await runDurableObjectAlarm(driver());
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/** Ada asks her gadget in her direct message with the app. */
+async function askInDm(google: {messages: Map<string, ChatMessageRaw>}): Promise<Response> {
+  const event = mention({
+    user: {name: "users/ada", type: "HUMAN"}, space: IN_DM, message: {sender: {name: "users/ada", type: "HUMAN"}},
+  });
+  google.messages.set(event.chat.messagePayload.message.name!, event.chat.messagePayload.message);
+  return await send(event);
+}
+
+/** A reply to `messageName` queued by Ada's gadget on a session of its connection. */
+async function queueReply(ada: Awaited<ReturnType<typeof enabled>>, messageName: string): Promise<Submission> {
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  await ada.hooks.runChatOperation(ada.facetName, ada.id, ada.props, queueId, "message.reply", [messageName, "hi"]);
+  return (await ada.hooks.readQueue(queueId) as {submissions: Submission[]}).submissions.at(-1)!;
+}
+
+it.each([
+  {kind: "a threaded space", dm: false},
+  {kind: "a direct message", dm: true},
+])("says publicly at once that a gadget in $kind is thinking, and that it is still working a minute on", async ({dm}) => {
+  const google = mockGoogle();
+  if (dm) {
+    google.space = IN_DM;
+    google.appDm = SPACE;
+  }
+  const ada = await enabled("ada");
+  await (dm ? askInDm(google) : ask(google));
+  expect(google.posted).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), messageId: expect.stringMatching(/^client-[0-9a-f-]{36}$/),
+    replyOption: dm ? null : "REPLY_MESSAGE_OR_FAIL",
+    body: {text: THINKING, ...(dm ? {} : {thread: {name: THREAD}})},
+  }]);
+  await deliver();
+  expect((await ada.hooks.readHook()).received).toHaveLength(1);
+  const [status] = postedNames(google, THINKING);
+
+  await later(MINUTE - 1_000);
+  expect(google.patched).toEqual([]);
+  await later(MINUTE + 1_000);
+  await later(5 * MINUTE);
+
+  expect(google.patched).toEqual([{bearer: "Bearer app-token", name: status, text: STILL_WORKING}]);
+  expect(google.posted).toHaveLength(1);
+});
+
+it("tries a status message that failed to post again a minute later, with the same request ID", async () => {
+  const google = mockGoogle();
+  await enabled("ada");
+  google.failPosts = [{status: 403}];
+  await ask(google);
+  await deliver();
+  await later(30_000);
+  expect(google.posted).toHaveLength(1);
+
+  await later(MINUTE + 1_000);
+  const [refused, retried] = google.posted;
+  expect(google.posted).toHaveLength(2);
+  expect(retried).toEqual(refused);
+  expect(retried.body.text).toBe(THINKING);
+});
+
+it("deletes a question's status message once the gadget's reply in its thread is sent", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  const t2 = `${SPACE}/threads/T2`;
+  await ask(google);
+  await deliver();
+  await ask(google, {name: `${SPACE}/messages/m2`, thread: {name: t2}});
+  await deliver();
+  const [inThread, inT2] = postedNames(google, THINKING);
+  expect(google.posted.map(posted => posted.body.thread?.name)).toEqual([THREAD, t2]);
+
+  const [first, second] = (await ada.hooks.readHook()).submissions as Submission[];
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, first.actionId);
+  // The other thread's question is still waiting.
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: inThread}]);
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, second.actionId);
+  expect(google.deleted.map(deleted => deleted.name)).toEqual([inThread, inT2]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it.each([
+  {kind: "a reply in its thread", dm: false},
+  {kind: "a post in its DM", dm: true},
+])("says a question waits for approval once its gadget's $kind has waited 2 s, and never once sent by then", async ({dm}) => {
+  const google = mockGoogle();
+  if (dm) {
+    google.space = IN_DM;
+    google.appDm = SPACE;
+  }
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior(dm ? {post: "hi"} : {reply: "hi"});
+  const [asker, space] = dm ? ["ada", IN_DM] : ["bob", undefined];
+  await aheadOfRuntime(async tick => {
+    // Sent within 2 s: its status message is deleted, never having said the reply waits.
+    await ask(google, {}, asker, space);
+    await tick(0);
+    const [sent] = (await ada.hooks.readHook()).submissions as Submission[];
+    await tick(1_900);
+    await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, sent.actionId);
+    await tick(MINUTE);
+    const [first] = postedNames(google, THINKING);
+    expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: first}]);
+    expect(google.patched).toEqual([]);
+
+    // Still queued 2 s on: the same message says so.
+    await ask(google, {name: `${SPACE}/messages/m2`}, asker, space);
+    await tick(0);
+    await tick(1_900);
+    expect(google.patched).toEqual([]);
+    await tick(200);
+    const [, second] = postedNames(google, THINKING);
+    expect(google.patched).toEqual([{bearer: "Bearer app-token", name: second, text: WAITING_APPROVAL}]);
+  });
+});
+
+it("says a question still being worked on waits for approval 2 s after its reply is queued, and that it was not allowed once denied", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await tick(0);
+    await tick(MINUTE);
+    expect(google.patched.map(patched => patched.text)).toEqual([STILL_WORKING]);
+
+    const reply = await queueReply(ada, `${SPACE}/messages/m1`);
+    await tick(1_900);
+    expect(google.patched.map(patched => patched.text)).toEqual([STILL_WORKING]);
+    await tick(200);
+    await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  });
+
+  const [status] = postedNames(google, THINKING);
+  expect(google.patched).toEqual([STILL_WORKING, WAITING_APPROVAL, NOT_ALLOWED]
+    .map(text => ({bearer: "Bearer app-token", name: status, text})));
+  expect(await noteRows()).toEqual([]);
+});
+
+it("says nothing of approval while an approved reply is slow to send, and deletes the status message once it is sent", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await tick(0);
+    const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+
+    google.holdPostOf = "*Ping Bot* · Ada Lovelace's gadget\nhi";
+    const applied = Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId));
+    try {
+      await vi.waitFor(() => expect(google.heldPosts).toBe(1));
+      await tick(3_000);
+      expect(google.patched).toEqual([]);
+    } finally {
+      google.holdPostOf = undefined;
+    }
+    await applied;
+  });
+
+  const [status] = postedNames(google, THINKING);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: status}]);
+  expect(google.patched).toEqual([]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("says the gadget was not allowed to post in place of its status once its reply is denied, or posts that if it had none", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [status] = postedNames(google, THINKING);
+
+  const [first] = (await ada.hooks.readHook()).submissions as Submission[];
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, first.actionId);
+  expect(edits(google)).toEqual([[status, NOT_ALLOWED]]);
+
+  // Denied before its status message could be posted: one is posted saying so, once, under the
+  // client-assigned ID the status message asked for, so that the two can't both be posted.
+  const t2 = `${SPACE}/threads/T2`;
+  google.failPosts = [{status: 403}];
+  await ask(google, {name: `${SPACE}/messages/m2`, thread: {name: t2}});
+  await deliver();
+  const [, second] = (await ada.hooks.readHook()).submissions as Submission[];
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, second.actionId);
+  await later(MINUTE + 1_000);
+  const statusId = google.posted[1].messageId;
+  expect(statusId).toMatch(/^client-[0-9a-f-]{36}$/);
+  expect(google.posted.slice(2)).toEqual([{
+    bearer: "Bearer app-token", requestId: expect.stringMatching(UUID), messageId: statusId,
+    replyOption: "REPLY_MESSAGE_OR_FAIL", body: {text: NOT_ALLOWED, thread: {name: t2}},
+  }]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("says no answer is coming in place of the status message a day after a question no reply came for", async () => {
+  const google = mockGoogle();
+  await enabled("ada");
+  await ask(google);
+  await deliver();
+  const [status] = postedNames(google, THINKING);
+
+  await later(MINUTE + 1_000);
+  await later(24 * HOUR + 1_000);
+
+  expect(google.patched).toEqual([STILL_WORKING, NO_ANSWER]
+    .map(text => ({bearer: "Bearer app-token", name: status, text})));
+  expect(await noteRows()).toEqual([]);
+});
+
+it("posts no second status message for a question sent again after it was answered", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+
+  await ask(google);
+  await deliver();
+  await later(MINUTE + 1_000);
+
+  expect(google.posted.map(posted => posted.body.text)).toEqual([THINKING, "*Ping Bot* · Ada Lovelace's gadget\nhi"]);
+  expect(google.deleted.map(deleted => deleted.name)).toEqual(postedNames(google, THINKING));
+  expect((await ada.hooks.readHook()).received).toHaveLength(1);
+});
+
+it("drops the notes, saying nothing more, once the deployment switches the app off", async () => {
+  const google = mockGoogle();
+  await enabled("ada");
+  await ask(google);
+  await deliver();
+
+  const projectNumber = testEnv.CHAT_APP_PROJECT_NUMBER;
+  testEnv.CHAT_APP_PROJECT_NUMBER = "";
+  try {
+    await later(MINUTE + 1_000);
+  } finally {
+    testEnv.CHAT_APP_PROJECT_NUMBER = projectNumber;
+  }
+  await later(2 * MINUTE);
+
+  expect(google.posted.map(posted => posted.body.text)).toEqual([THINKING]);
+  expect(google.patched).toEqual([]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("forgets a week later which gadget a thread's questions went to, though nothing else wakes it", async () => {
+  const google = mockGoogle();
+  await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+  await ask(google, {argumentText: " echo-two: hi"});
+  await deliver();
+  // A day on, the question's note and its resends are done with.
+  await later(25 * 3_600_000);
+  const {entries, alarm} = await driverState();
+  expect(entries.filter(([key]) => /^(note|seen)/.test(key))).toEqual([]);
+  const route = entries.find(([key]) => key === `route:${THREAD}`)?.[1] as {at: number} | undefined;
+  const routedAt = route!.at;
+  expect(alarm).toBe(routedAt + 7 * 24 * 3_600_000);
+
+  // Past then, a bare mention in the thread is not routed by it, though it is still stored.
+  vi.setSystemTime(routedAt + 7 * 24 * 3_600_000 + 1_000);
+  try {
+    await ask(google, {name: `${SPACE}/messages/m2`, argumentText: " and then?"});
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(google.posted.at(-1)?.body.text.split("\n")[0]).toBe("Which gadget is this for?");
+
+  await later(7 * 24 * 3_600_000 + 1_000);
+  expect((await driverState()).entries.filter(([key]) => key.startsWith("route:"))).toEqual([]);
+});
+
+it("deletes a status message that was still being posted when the gadget's reply was sent", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  google.holdPostOf = THINKING;
+  const asked = ask(google);
+  try {
+    await vi.waitFor(() => expect(google.heldPosts).toBe(1));
+    await deliver();
+    const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+    await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  } finally {
+    google.holdPostOf = undefined;
+  }
+  expect((await asked).status).toBe(200);
+
+  const [status] = postedNames(google, THINKING);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: status}]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it.each([
+  {kind: "its gadget's hook is turned off", leaves: false},
+  {kind: "its gadget's owner leaves the conversation", leaves: true},
+])("deletes a question's status message once $kind", async ({leaves}) => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ask(google);
+  await deliver();
+  const [status] = postedNames(google, THINKING);
+  if (leaves) google.members.delete("ada");
+  else await ada.hooks.chatDisableHook();
+
+  await later(MINUTE + 1_000);
+
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: status}]);
+  expect(google.patched).toEqual([]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it.each([
+  {kind: "it says the gadget is still working", replies: false},
+  {kind: "it says a reply waits for approval", replies: true},
+])("deletes a question's status message at once when its gadget's hook is turned off once $kind", async ({replies}) => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  if (replies) await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [status] = postedNames(google, THINKING);
+  const shown = [replies ? WAITING_APPROVAL : STILL_WORKING];
+  await later(replies ? 3_000 : MINUTE + 1_000);
+  expect(google.patched.map(patched => patched.text)).toEqual(shown);
+
+  await ada.hooks.chatDisableHook();
+  await vi.waitFor(() => expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: status}]));
+  await later(25 * HOUR);
+
+  expect(google.patched.map(patched => patched.text)).toEqual(shown);
+  expect(await noteRows()).toEqual([]);
+});
+
+it.each([
+  {kind: "deletes it once its question is answered", answered: true},
+  {kind: "says in it that the gadget was not allowed to post once its reply is denied", answered: false},
+])("finds a status message Google took though its response was lost, and $kind", async ({answered}) => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  google.failPosts = [{status: 408, lands: true}];
+  await ask(google);
+  await deliver();
+  const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+
+  if (answered) await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  else await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+
+  // Known by the name the post asked for, as Google gave no other.
+  const status = expect.stringMatching(new RegExp(`^${SPACE}/messages/client-[0-9a-f-]{36}$`));
+  expect(google.posted.filter(posted => STATUS.test(posted.body.text)).map(posted => posted.body.text)).toEqual([THINKING]);
+  expect({deleted: google.deleted, edited: edits(google)}).toEqual(answered
+    ? {deleted: [{bearer: "Bearer app-token", name: status}], edited: []}
+    : {deleted: [], edited: [[status, NOT_ALLOWED]]});
+  expect(await noteRows()).toEqual([]);
+});
+
+it("says nothing of approval when a reply's sending began while a membership check for its status message awaited", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  const replyText = "*Ping Bot* · Ada Lovelace's gadget\nhi";
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await tick(0);
+    const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+
+    // Past the trust in the check the question passed, saying the reply waits needs another.
+    google.holdJoined = "ada";
+    google.holdPostOf = replyText;
+    vi.setSystemTime(Date.now() + 11_000);
+    const alarm = runDurableObjectAlarm(driver());
+    let applied: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(google.heldJoined).toBe(1));
+      applied = Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId));
+      await vi.waitFor(() => expect(google.heldJoined).toBe(2));
+      google.holdJoined = undefined;
+      await vi.waitFor(() => expect(google.heldPosts).toBe(1));
+      await alarm;
+      expect(google.patched).toEqual([]);
+    } finally {
+      google.holdJoined = undefined;
+      google.holdPostOf = undefined;
+    }
+    await applied;
+  });
+
+  const [status] = postedNames(google, THINKING);
+  expect(google.patched).toEqual([]);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: status}]);
+});
+
+it.each([
+  {kind: "never says it waits for approval when sent next", sentNext: true},
+  {kind: "says it waits for approval 2 s after the one before was sent, when not sent next", sentNext: false},
+])("holds a question's status while its reply is queued behind another being sent, and $kind", async ({sentNext}) => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  const replyText = "*Ping Bot* · Ada Lovelace's gadget\nhi";
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});
+    await tick(0);
+    const [first, second] = (await ada.hooks.readHook()).submissions as Submission[];
+
+    // The first reply is slow to send, and the second waits behind it, as the approval queue does.
+    google.holdPostOf = replyText;
+    const applied = Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, first.actionId));
+    try {
+      await vi.waitFor(() => expect(google.heldPosts).toBe(1));
+      await tick(3_000);
+      expect(google.patched).toEqual([]);
+    } finally {
+      google.holdPostOf = undefined;
+    }
+    await applied;
+
+    await tick(1_900);
+    expect(google.patched).toEqual([]);
+    if (sentNext) {
+      await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, second.actionId);
+      await tick(MINUTE);
+    } else {
+      await tick(200);
+    }
+  });
+
+  const [firsts, seconds] = postedNames(google, THINKING);
+  expect({deleted: google.deleted.map(deleted => deleted.name), patched: google.patched})
+    .toEqual(sentNext
+      ? {deleted: [firsts, seconds], patched: []}
+      : {deleted: [firsts], patched: [{bearer: "Bearer app-token", name: seconds, text: WAITING_APPROVAL}]});
+});
+
+/** The connection Ada's gadget's questions here were asked of, as the driver noted them. */
+const noteConnection = async () => ((await noteRows())[0][1] as {connectionId: string}).connectionId;
+
+/** Call the space driver as a gatekeeper does, inside it. */
+const callDriver = (call: (instance: ChatHookDriver) => Promise<void>) =>
+  runInDurableObject(driver(), (instance: unknown) => call(instance as ChatHookDriver));
+
+it("says a question waits for approval once a send whose end was never told has counted as busy for 2 minutes", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await tick(0);
+    // Another post of the connection's began to be sent, and the call saying it ended was lost.
+    const connectionId = await noteConnection();
+    await callDriver(instance => instance.applying(connectionId, `${SPACE}/threads/other`, Date.now(), undefined, 999));
+    await tick(3_000);
+    await tick(MINUTE);
+    expect(google.patched).toEqual([]);
+    await tick(MINUTE);
+  });
+
+  const [status] = postedNames(google, THINKING);
+  expect(google.patched).toEqual([{bearer: "Bearer app-token", name: status, text: WAITING_APPROVAL}]);
+});
+
+it.each([
+  {kind: "sent", failed: false},
+  {kind: "failed", failed: true},
+])("says a question waits for approval 2 s after a send that a reset forgot but for its note is $kind", async ({failed}) => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});
+    await tick(0);
+    const [first] = (await ada.hooks.readHook()).submissions as Submission[];
+    // The first reply's sending began before the driver was reset: only its question's note says so.
+    await runInDurableObject(driver(), (_instance: unknown, state: DurableObjectState) => {
+      const key = `note:${SPACE}/messages/m1`;
+      const {pendingActions: _pending, approvalQueuedAt: _queuedAt, ...note} = state.storage.kv.get<Record<string, unknown>>(key)!;
+      state.storage.kv.put(key, {...note, applyingActions: [first.actionId]});
+    });
+    await tick(3_000);
+    expect(google.patched).toEqual([]);
+
+    const connectionId = await noteConnection();
+    await callDriver(instance => failed
+      ? instance.applyFailed(connectionId, THREAD, Date.now(), `${SPACE}/messages/m1`, first.actionId)
+      : instance.answered(connectionId, THREAD, undefined, Date.now(), `${SPACE}/messages/m1`, first.actionId));
+    await tick(1_900);
+    expect(google.patched).toEqual([]);
+    await tick(200);
+  });
+
+  const [firsts, seconds] = postedNames(google, THINKING);
+  expect(google.patched.map(patched => [patched.name, patched.text]))
+    .toEqual([...failed ? [[firsts, WAITING_APPROVAL]] : [], [seconds, WAITING_APPROVAL]]);
+});
+
+it.each([
+  {kind: "sent on a later try", sent: true},
+  {kind: "then denied", sent: false},
+])("says a reply waits for approval 2 s after it failed to be sent, and settles it once $kind", async ({sent}) => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await aheadOfRuntime(async tick => {
+    await ask(google);
+    await tick(0);
+    const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+    // Unavailable for every one of the client's tries.
+    google.failPosts = [{status: 503}, {status: 503}, {status: 503}];
+    await expect(Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId)))
+      .rejects.toThrow();
+
+    await tick(1_900);
+    expect(google.patched).toEqual([]);
+    await tick(200);
+    expect(google.patched.map(patched => patched.text)).toEqual([WAITING_APPROVAL]);
+
+    if (sent) await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+    else await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  });
+
+  const [status] = postedNames(google, THINKING);
+  expect({deleted: google.deleted.map(deleted => deleted.name), edited: google.patched.map(patched => patched.text)})
+    .toEqual(sent ? {deleted: [status], edited: [WAITING_APPROVAL]} : {deleted: [], edited: [WAITING_APPROVAL, NOT_ALLOWED]});
+  expect(await noteRows()).toEqual([]);
+});
+
+it("keeps a question's status message while another reply to it waits, once one is denied, and deletes it once that is sent", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [status] = postedNames(google, THINKING);
+  const [first] = (await ada.hooks.readHook()).submissions as Submission[];
+  const second = await queueReply(ada, `${SPACE}/messages/m1`);
+
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, second.actionId);
+  expect(edits(google)).toEqual([]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.not.objectContaining({outcome: expect.anything()})]]);
+
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, first.actionId);
+  await later(MINUTE + 1_000);
+  expect(edits(google)).toEqual([]);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: status}]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("waits 2 s from when a reply entered the approval queue before saying so, however long naming its DM took", async () => {
+  const google = mockGoogle();
+  google.space = IN_DM;
+  google.appDm = SPACE;
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({post: "hi"});
+  await aheadOfRuntime(async tick => {
+    await askInDm(google);
+    // Naming the DM for the approval queue lists its members, which takes Google 3 s.
+    google.beforeListMembers = () => vi.setSystemTime(Date.now() + 3_000);
+    try {
+      await tick(0);
+    } finally {
+      google.beforeListMembers = undefined;
+    }
+    expect((await ada.hooks.readHook()).submissions).toHaveLength(1);
+    await tick(0);
+    await tick(1_900);
+    expect(google.patched).toEqual([]);
+    await tick(200);
+    expect(google.patched.map(patched => patched.text)).toEqual([WAITING_APPROVAL]);
+  });
+});
+
+/** Ada's gadget replies to Bob's question in the thread, whose status message then says the reply waits for approval. */
+async function noted(google: ReturnType<typeof mockGoogle>) {
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [note] = postedNames(google, THINKING);
+  await later(3_000);
+  expect(google.patched).toEqual([{bearer: "Bearer app-token", name: note, text: WAITING_APPROVAL}]);
+  const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+  return {ada, note, reply};
+}
+
+/** `noted()`, its reply's send failing so that it may or may not have reached Google. */
+async function attempted(google: ReturnType<typeof mockGoogle>, lands: boolean) {
+  const noting = await noted(google);
+  const {ada, reply} = noting;
+  google.failPosts = [{status: 408, lands}];
+  await expect(Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId)))
+    .rejects.toThrow();
+  return noting;
+}
+
+it("deletes a status message once a reply is sent though Chat throttled the first delete, trying again a minute on", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await noted(google);
+
+  google.throttleDeletes = true;
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  expect(google.deleted).toEqual([]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.objectContaining({outcome: "answered", posted: note})]]);
+
+  google.throttleDeletes = false;
+  await later(MINUTE + 1_000);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: note}]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("says the gadget was not allowed to post once a reply is denied though Chat throttled the first update", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await noted(google);
+
+  google.throttlePatches = true;
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  expect(edits(google)).toEqual([]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.objectContaining({outcome: "declined", posted: note})]]);
+
+  google.throttlePatches = false;
+  await later(MINUTE + 1_000);
+  expect(edits(google)).toEqual([[note, NOT_ALLOWED]]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("gives up posting a status message that Chat holds too long, answering Google and delivering the question", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+
+  google.holdPostOf = THINKING;
+  vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() + MINUTE});
+  try {
+    const asked = ask(google);
+    await vi.waitFor(() => expect(google.heldPosts).toBe(1));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await asked).status).toBe(200);
+    await runDurableObjectAlarm(driver());
+
+    expect((await ada.hooks.readHook()).received.map(info => info.id)).toEqual([`${SPACE}/messages/m1`]);
+    expect(google.posted).toEqual([]);
+    expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.objectContaining({retryAt: expect.any(Number)})]]);
+  } finally {
+    google.holdPostOf = undefined;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the note of a question asked in the thread after the reply was posted, before it was confirmed", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+  const [first] = postedNames(google, THINKING);
+
+  // The reply is posted, after the question's status message, and is read back only once a
+  // follow-up has been asked.
+  google.holdReadsOf = new RegExp(`^${SPACE}/messages/app-2$`);
+  const applied = Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId));
+  await vi.waitFor(() => expect(google.heldReads).toBe(1));
+  await ask(google, {name: `${SPACE}/messages/m2`, createTime: new Date(Date.now() + 1_000).toISOString()});
+  await deliver();
+  google.holdReadsOf = undefined;
+  await applied;
+
+  expect(google.deleted.map(deleted => deleted.name)).toEqual([first]);
+  expect((await noteRows()).map(([key]) => key)).toEqual([`note:${SPACE}/messages/m2`]);
+});
+
+it.each([
+  {kind: "it reached Google", lands: true, unreadable: false},
+  {kind: "it never reached Google", lands: false, unreadable: false},
+  {kind: "Google cannot say whether it did", lands: false, unreadable: true},
+])("settles the note of a reply denied after an attempt that failed, by whether $kind", async ({lands, unreadable}) => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await attempted(google, lands);
+  if (unreadable) google.failReadsOf = /\/messages\/client-/;
+
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+
+  expect({deleted: google.deleted.map(deleted => deleted.name), edited: edits(google).map(([, text]) => text)})
+    .toEqual(lands ? {deleted: [note], edited: []} : {deleted: [], edited: unreadable ? [] : [NOT_ALLOWED]});
+  expect(google.posted.filter(posted => posted.body.text === NOT_ALLOWED)).toEqual([]);
+  expect((await noteRows()).map(([, row]) => row)).toEqual(unreadable
+    ? [expect.objectContaining({outcome: "uncertain", posted: note})] : []);
+});
+
+it("deletes the status message of a question whose denied reply is still being looked for once its hook is turned off", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await attempted(google, false);
+  google.failReadsOf = /\/messages\/client-/;
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.objectContaining({outcome: "uncertain"})]]);
+
+  await ada.hooks.chatDisableHook();
+  await vi.waitFor(() => expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: note}]));
+  // Google could say now that the reply was never sent, which nothing is left to ask.
+  google.failReadsOf = undefined;
+  await later(2 * MINUTE);
+
+  expect(edits(google)).toEqual([]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("says a day on that no answer is coming though Chat throttled the first update", async () => {
+  const google = mockGoogle();
+  const {note} = await noted(google);
+
+  google.throttlePatches = true;
+  await later(24 * HOUR + 2 * MINUTE);
+  expect(edits(google)).toEqual([]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.objectContaining({outcome: "expired", posted: note})]]);
+
+  google.throttlePatches = false;
+  await later(24 * HOUR + 4 * MINUTE);
+  expect(edits(google)).toEqual([[note, NO_ANSWER]]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("arms the alarm before deleting a status message inline, and runs it meanwhile, waking for that note only to recover it", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await noted(google);
+  await ada.hooks.setHookBehavior({reply: undefined});
+  await ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});
+  await deliver();
+  const [, other] = postedNames(google, THINKING);
+
+  google.holdDeletesOf = new RegExp(`^${note}$`);
+  // Ahead of the runtime's clock, so that it fires no alarm of its own meanwhile, but before the
+  // other question's status message is due to change, which the alarm was armed for.
+  vi.setSystemTime(Date.now() + 30_000);
+  try {
+    const applied = Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId));
+    await vi.waitFor(() => expect(google.heldDeletes).toBe(1));
+    expect((await driverState()).alarm).toBeLessThanOrEqual(Date.now());
+
+    // The other question's status message changes while the delete awaits, and the alarm is left
+    // for a bounded wake that would recover the one being deleted, were the driver reset meanwhile.
+    vi.setSystemTime(Date.now() + MINUTE);
+    await runDurableObjectAlarm(driver());
+    expect(google.patched.at(-1)).toEqual({bearer: "Bearer app-token", name: other, text: STILL_WORKING});
+    const {alarm} = await driverState();
+    expect(alarm).toBeGreaterThan(Date.now());
+    expect(alarm).toBeLessThanOrEqual(Date.now() + 5_000);
+
+    google.holdDeletesOf = undefined;
+    await applied;
+  } finally {
+    google.holdDeletesOf = undefined;
+    vi.useRealTimers();
+  }
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: note}]);
+  expect((await noteRows()).map(([key]) => key)).toEqual([`note:${SPACE}/messages/m2`]);
+});
+
+it("deletes a status message once a later reply to its question is sent, though a denial was still being told there", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await noted(google);
+  google.throttlePatches = true;
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  const second = await queueReply(ada, `${SPACE}/messages/m1`);
+  google.throttlePatches = false;
+
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, second.actionId);
+  await later(2 * MINUTE);
+
+  expect(edits(google)).toEqual([]);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: note}]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("denies a reply without waiting long for Google to say whether it was sent, settling it later", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await attempted(google, true);
+
+  google.holdReadsOf = /\/messages\/client-/;
+  vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+  try {
+    const rejected = Promise.resolve(ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId));
+    await vi.waitFor(() => expect(google.heldReads).toBe(1));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rejected;
+  } finally {
+    google.holdReadsOf = undefined;
+    vi.useRealTimers();
+  }
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.objectContaining({outcome: "uncertain"})]]);
+
+  await later(2 * MINUTE);
+  expect(google.deleted).toEqual([{bearer: "Bearer app-token", name: note}]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("keeps the note of a question asked while a denied reply's send was being looked for", async () => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await attempted(google, false);
+
+  google.holdReadsOf = /\/messages\/client-/;
+  const rejected = Promise.resolve(ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId));
+  await vi.waitFor(() => expect(google.heldReads).toBe(1));
+  await ask(google, {name: `${SPACE}/messages/m2`});
+  await deliver();
+  google.holdReadsOf = undefined;
+  await rejected;
+
+  expect(edits(google)).toEqual([[note, NOT_ALLOWED]]);
+  expect(postedNames(google, THINKING)).toHaveLength(2);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m2`, expect.not.objectContaining({outcome: expect.anything()})]]);
+});
+
+it("keeps the note of a question asked after a denied reply that an earlier attempt sent", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  await ask(google);
+  await deliver();
+  const [first] = postedNames(google, THINKING);
+  const [reply] = (await ada.hooks.readHook()).submissions as Submission[];
+  google.failPosts = [{status: 408, lands: true}];
+  await expect(Promise.resolve(ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId)))
+    .rejects.toThrow();
+  // Asked in the thread after the reply reached it, before its owner denied the failed send.
+  await ask(google, {name: `${SPACE}/messages/m2`, createTime: new Date(Date.now() + 1_000).toISOString()});
+  await deliver();
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+
+  expect(google.deleted.map(deleted => deleted.name)).toEqual([first]);
+  expect(edits(google)).toEqual([]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m2`, expect.not.objectContaining({outcome: expect.anything()})]]);
+});
+
+it.each([
+  {kind: "never says", recovers: false},
+  {kind: "finds it later", recovers: true},
+])("says nothing more of a denied reply Google can't find or deny the send of, unless it $kind", async ({recovers}) => {
+  const google = mockGoogle();
+  const {ada, note, reply} = await attempted(google, true);
+  google.failReadsOf = /\/messages\/client-/;
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  if (recovers) google.failReadsOf = undefined;
+
+  await later(2 * MINUTE);
+  await later(2 * HOUR);
+  await later(25 * HOUR);
+
+  expect(edits(google)).toEqual([]);
+  expect(google.posted.filter(posted => posted.body.text === NOT_ALLOWED)).toEqual([]);
+  expect(google.deleted).toEqual(recovers ? [{bearer: "Bearer app-token", name: note}] : []);
+  expect(await noteRows()).toEqual([]);
+});
+
+/**
+ * Bob asks two questions in the thread, the second once Ada's gadget had queued its reply to the
+ * first, which it then replies to as well.
+ */
+async function twoQuestions(google: ReturnType<typeof mockGoogle>) {
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({reply: "hi"});
+  vi.setSystemTime(Date.now() - 1_000);
+  try {
+    await ask(google);
+    await deliver();
+  } finally {
+    vi.useRealTimers();
+  }
+  await ask(google, {name: `${SPACE}/messages/m2`});
+  await deliver();
+  const [first, second] = (await ada.hooks.readHook()).submissions as Submission[];
+  return {ada, first, second};
+}
+
+it.each([
+  {kind: "sent", sent: true},
+  {kind: "denied", sent: false},
+])("leaves a question asked after a reply was queued waiting, when that reply is $kind", async ({sent}) => {
+  const google = mockGoogle();
+  const {ada, first} = await twoQuestions(google);
+  const [firsts] = postedNames(google, THINKING);
+
+  if (sent) await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, first.actionId);
+  else await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, first.actionId);
+  expect(google.deleted.map(deleted => deleted.name)).toEqual(sent ? [firsts] : []);
+  expect(edits(google)).toEqual(sent ? [] : [[firsts, NOT_ALLOWED]]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m2`, expect.not.objectContaining({outcome: expect.anything()})]]);
+});
+
+it("leaves a question in a thread waiting when the gadget posts outside it", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ada.hooks.setHookBehavior({post: "hello all"});
+  await ask(google);
+  await deliver();
+  const [status] = postedNames(google, THINKING);
+  const [post] = (await ada.hooks.readHook()).submissions as Submission[];
+
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, post.actionId);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m1`, expect.not.objectContaining({outcome: expect.anything()})]]);
+
+  await later(MINUTE + 1_000);
+  expect(google.patched).toEqual([{bearer: "Bearer app-token", name: status, text: STILL_WORKING}]);
+});
+
+/** The space driver's `route:` and `routeAt:` rows. */
+const routeRows = async () => (await driverState()).entries.filter(([key]) => key.startsWith("route"));
+
+it("indexes a thread's route once by when it last moved, and forgets both a week on", async () => {
+  const google = mockGoogle();
+  await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+  vi.setSystemTime(Date.now() - 1_000);
+  try {
+    await ask(google, {argumentText: " echo-two: hi"});
+    await deliver();
+  } finally {
+    vi.useRealTimers();
+  }
+  await ask(google, {name: `${SPACE}/messages/m2`, argumentText: " ping-bot: and you?"});
+  await deliver();
+
+  const rows = await routeRows();
+  const {at} = rows.find(([key]) => key === `route:${THREAD}`)![1] as {at: number};
+  // Listed in key order.
+  expect(rows.map(([key]) => key))
+    .toEqual([`route:${THREAD}`, `routeAt:${String(at).padStart(15, "0")}:${THREAD}`]);
+
+  await later(25 * HOUR);
+  await later(7 * 24 * HOUR);
+  expect(await routeRows()).toEqual([]);
+});
+
+it("routes a thread by a question Google wrote before the one that last routed it, once that route is a week old", async () => {
+  const google = mockGoogle();
+  await enabled("ada", "Ping Bot");
+  await enabled("ada", "Echo Two");
+  const written = Date.now();
+  await ask(google, {argumentText: " echo-two: hi", createTime: new Date(written).toISOString()});
+  await deliver();
+  const before = (await routeRows()).find(([key]) => key === `route:${THREAD}`)?.[1] as {connectionId: string; at: number};
+
+  vi.setSystemTime(before.at + 7 * 24 * HOUR + 1_000);
+  try {
+    await ask(google, {
+      name: `${SPACE}/messages/m2`, argumentText: " ping-bot: hi", createTime: new Date(written - 1_000).toISOString(),
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  const rows = await routeRows();
+  const after = rows.find(([key]) => key === `route:${THREAD}`)?.[1] as {connectionId: string; at: number};
+  expect(after.connectionId).not.toBe(before.connectionId);
+  expect(rows.map(([key]) => key))
+    .toEqual([`route:${THREAD}`, `routeAt:${String(after.at).padStart(15, "0")}:${THREAD}`]);
+});
+
+/**
+ * Bob asks Ada's gadget a question in the thread, and Carol another there, before the gadget acts;
+ * answering with what it then queues on a session of its connection.
+ */
+async function askedTwice(google: ReturnType<typeof mockGoogle>) {
+  const ada = await enabled("ada");
+  await ask(google);
+  const carolsQuestion = mention({
+    user: {name: "users/carol", displayName: "Carol", type: "HUMAN"},
+    message: {name: `${SPACE}/messages/m2`, sender: {name: "users/carol", type: "HUMAN"}},
+  });
+  google.messages.set(carolsQuestion.chat.messagePayload.message.name!, carolsQuestion.chat.messagePayload.message);
+  await send(carolsQuestion);
+  await deliver();
+  const queueId = crypto.randomUUID();
+  await ada.hooks.chatStartSession(ada.facetName, ada.id, ada.props, queueId);
+  const queue = async (operation: "message.reply" | "thread.post", target: string) => {
+    await ada.hooks.runChatOperation(ada.facetName, ada.id, ada.props, queueId, operation, [target, "hi"]);
+    return (await ada.hooks.readQueue(queueId) as {submissions: Submission[]}).submissions.at(-1)!;
+  };
+  const [bobs, carols] = postedNames(google, THINKING);
+  return {ada, queue, statuses: {bobs, carols}};
+}
+
+it.each([
+  {kind: "sent", sent: true},
+  {kind: "denied", sent: false},
+])("settles only the question a reply to it answers, when that reply is $kind", async ({sent}) => {
+  const google = mockGoogle();
+  const {ada, queue, statuses} = await askedTwice(google);
+  const reply = await queue("message.reply", `${SPACE}/messages/m1`);
+
+  if (sent) await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  else await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, reply.actionId);
+  const denied = sent ? [] : [[statuses.bobs, NOT_ALLOWED]];
+  expect(edits(google)).toEqual(denied);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m2`, expect.not.objectContaining({outcome: expect.anything()})]]);
+
+  await later(MINUTE + 1_000);
+  expect(edits(google)).toEqual([...denied, [statuses.carols, STILL_WORKING]]);
+});
+
+it("settles no other question when a second reply to an answered one is denied", async () => {
+  const google = mockGoogle();
+  const {ada, queue} = await askedTwice(google);
+  const first = await queue("message.reply", `${SPACE}/messages/m1`);
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, first.actionId);
+  const second = await queue("message.reply", `${SPACE}/messages/m1`);
+
+  await ada.hooks.chatRejectAction(ada.facetName, ada.id, ada.props, second.actionId);
+  expect(edits(google)).toEqual([]);
+  expect(await noteRows()).toEqual([[`note:${SPACE}/messages/m2`, expect.not.objectContaining({outcome: expect.anything()})]]);
+});
+
+it("settles every question asked in a thread before a post there that replies to none", async () => {
+  const google = mockGoogle();
+  const {ada, queue, statuses} = await askedTwice(google);
+  const post = await queue("thread.post", THREAD);
+
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, post.actionId);
+  expect(await noteRows()).toEqual([]);
+  expect(google.deleted.map(deleted => deleted.name)).toEqual([statuses.bobs, statuses.carols]);
+});
+
+/**
+ * Make the space driver's sweeps wait for abortSweep() rather than their budget, and its owner
+ * checks for abortOwnerProbe() rather than their deadline; or with undefined, restore them.
+ */
+const tuneDriver = (knobs: {manualSweepAbort?: true; manualProbeAbort?: true}) =>
+  runInDurableObject(driver(), (_instance: unknown, state: DurableObjectState) => {
+    for (const [knob, value] of Object.entries(knobs)) {
+      if (value === undefined) state.storage.kv.delete(`test:${knob}`);
+      else state.storage.kv.put(`test:${knob}`, value);
+    }
+  });
+
+/** The space driver's test controls (see the test ChatHookDriver). */
+type TestDriver = {
+  appMessagesIngesting: number; abortSweep(): void; sweepWaiting(): boolean; abortOwnerProbe(): void;
+};
+const testDriver = <T>(act: (instance: TestDriver) => T) =>
+  runInDurableObject(driver(), (instance: unknown) => act(instance as TestDriver));
+
+/** How many of the Chat app's messages the space driver is handling. */
+const ingesting = () => testDriver(instance => instance.appMessagesIngesting);
+
+it("answers a question that joined a note's owner check, though the note's sweep gave up waiting on it", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ask(google);
+  await deliver();
+
+  // Its status message is due to say it is still being worked on, and the owner check its
+  // question passed has lapsed.
+  await tuneDriver({manualSweepAbort: true});
+  google.holdJoined = "ada";
+  google.membershipChecks = 0;
+  vi.setSystemTime(Date.now() + MINUTE + 1_000);
+  let asked: Promise<Response>;
+  try {
+    const alarm = runDurableObjectAlarm(driver());
+    await vi.waitFor(() => expect(google.heldJoined).toBe(1));
+    asked = ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});
+    await vi.waitFor(async () => expect(await ingesting()).toBe(1));
+    // Both the sweep and the question wait on the one held check.
+    expect({sweeping: await testDriver(instance => instance.sweepWaiting()), held: google.heldJoined,
+      checks: google.membershipChecks}).toEqual({sweeping: true, held: 1, checks: 1});
+
+    await testDriver(instance => instance.abortSweep());
+    await alarm;
+    // The sweep gave up, leaving the question waiting on the check, which is still held.
+    expect(google.patched).toEqual([]);
+    expect(await noteRows()).toContainEqual([`note:${SPACE}/messages/m1`, expect.objectContaining({retryAt: expect.any(Number)})]);
+    expect({held: google.heldJoined, checks: google.membershipChecks, ingesting: await ingesting()})
+      .toEqual({held: 1, checks: 1, ingesting: 1});
+  } finally {
+    google.holdJoined = undefined;
+    vi.useRealTimers();
+    await tuneDriver({manualSweepAbort: undefined});
+  }
+
+  expect((await asked).status).toBe(200);
+  expect(google.membershipChecks).toBe(1);
+  await later(MINUTE + 1_000);
+  expect((await ada.hooks.readHook()).received.map(info => info.id))
+    .toEqual([`${SPACE}/messages/m1`, `${SPACE}/messages/m2`]);
+});
+
+it("gives up on an owner check Google stalls on, so that a later question checks again", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ask(google);
+  await deliver();
+
+  // The note's owner check stalls, past the sweep's budget and its own deadline.
+  await tuneDriver({manualSweepAbort: true, manualProbeAbort: true});
+  google.stallJoinedOnce = "ada";
+  google.membershipChecks = 0;
+  vi.setSystemTime(Date.now() + MINUTE + 1_000);
+  try {
+    const alarm = runDurableObjectAlarm(driver());
+    await vi.waitFor(() => expect(google.stalledJoined).toBe(1));
+    await testDriver(instance => instance.abortSweep());
+    await alarm;
+    expect(await noteRows()).toContainEqual([`note:${SPACE}/messages/m1`, expect.objectContaining({retryAt: expect.any(Number)})]);
+    expect({stalled: google.stalledJoined, aborted: google.stallAborted}).toEqual({stalled: 1, aborted: false});
+
+    await testDriver(instance => instance.abortOwnerProbe());
+    await vi.waitFor(() => expect(google.stallAborted).toBe(true));
+    await tuneDriver({manualProbeAbort: undefined});
+
+    // Still stalled, the first check no longer holds a question asked now.
+    const asked = ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});
+    const status = await Promise.race([asked.then(response => response.status), scheduler.wait(2_000).then(() => "hung")]);
+    expect(status).toBe(200);
+    expect(google.membershipChecks).toBe(2);
+  } finally {
+    google.stallJoinedOnce = undefined;
+    vi.useRealTimers();
+    await tuneDriver({manualSweepAbort: undefined, manualProbeAbort: undefined});
+  }
+
+  expect((await driverState()).entries.filter(([key]) => key.startsWith("reg:"))).toHaveLength(1);
+  await later(MINUTE + 1_000);
+  expect((await ada.hooks.readHook()).received.map(info => info.id))
+    .toEqual([`${SPACE}/messages/m1`, `${SPACE}/messages/m2`]);
+});
+
+it("cancels the app's token exchange of an owner check that timed out, so that a later question mints again", async () => {
+  const google = mockGoogle();
+  const ada = await enabled("ada");
+  await ask(google);
+  await deliver();
+
+  // The app's token, minted now, has expired hours on, and its next exchange stalls past the
+  // check's deadline.
+  await chatAppTokens(testEnv)({forceRefresh: true});
+  await tuneDriver({manualProbeAbort: true});
+  google.stallTokenOnce = true;
+  google.membershipChecks = 0;
+  vi.setSystemTime(Date.now() + 2 * HOUR);
+  try {
+    const alarm = runDurableObjectAlarm(driver());
+    await vi.waitFor(() => expect(google.heldToken).toBe(1));
+    await testDriver(instance => instance.abortOwnerProbe());
+    await vi.waitFor(() => expect(google.tokenAborted).toBe(true));
+    await alarm;
+    expect(google.membershipChecks).toBe(0);
+    await tuneDriver({manualProbeAbort: undefined});
+
+    // Still stalled, the first exchange no longer holds a question asked now.
+    const asked = ask(google, {name: `${SPACE}/messages/m2`, thread: {name: `${SPACE}/threads/T2`}});
+    const status = await Promise.race([asked.then(response => response.status), scheduler.wait(2_000).then(() => "hung")]);
+    expect(status).toBe(200);
+    expect(google.membershipChecks).toBe(1);
+  } finally {
+    google.stallTokenOnce = false;
+    vi.useRealTimers();
+    await tuneDriver({manualProbeAbort: undefined});
+  }
+
+  await later(2 * HOUR + MINUTE);
+  expect((await ada.hooks.readHook()).received.map(info => info.id))
+    .toEqual([`${SPACE}/messages/m1`, `${SPACE}/messages/m2`]);
+});
+
+it.each([
+  {kind: "the app is not found back there", found: false},
+  {kind: "Google says its owner is not there", found: true},
+])("changes no status message in a DM the app was removed from, when $kind, keeping its gadget's hook there", async ({found}) => {
+  const google = mockGoogle();
+  google.space = IN_DM;
+  google.appDm = SPACE;
+  await enabled("ada");
+  // The first question finds the app in the DM; the second is delivered unchecked.
+  await ask(google, {}, "ada", IN_DM);
+  await deliver();
+  await ask(google, {name: `${SPACE}/messages/m2`}, "ada", IN_DM);
+  await deliver();
+
+  expect((await send({chat: {removedFromSpacePayload: {space: {name: SPACE, ...IN_DM}}}})).status).toBe(200);
+  if (found) google.members.delete("ada");
+  else google.appInSpace = false;
+  google.membershipChecks = 0;
+  await later(MINUTE + 1_000);
+
+  // Checked, rather than written unchecked: refused, the notes are tried again; denied, their
+  // status messages are deleted.
+  expect(google.membershipChecks).toBeGreaterThan(0);
+  expect(google.patched).toEqual([]);
+  expect(google.deleted.map(deleted => deleted.name)).toEqual(found ? postedNames(google, THINKING) : []);
+  expect((await noteRows()).map(([, row]) => row)).toEqual(found ? [] : [
+    expect.objectContaining({retryAt: expect.any(Number)}), expect.objectContaining({retryAt: expect.any(Number)}),
+  ]);
+  expect((await driverState()).entries.filter(([key]) => key.startsWith("reg:"))).toHaveLength(1);
 });
