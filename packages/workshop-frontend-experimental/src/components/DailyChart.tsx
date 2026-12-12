@@ -7,6 +7,8 @@ export type ChartTone = 'info' | 'brand' | 'neutral'
 
 const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', brand: 'stroke-kumo-brand', neutral: 'stroke-kumo-contrast/70' }
 const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand', neutral: 'fill-kumo-contrast/30' }
+// A bar pointed at, a step stronger than the rest.
+const HOVERED_FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand', neutral: 'fill-kumo-contrast/60' }
 const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', brand: 'bg-kumo-brand', neutral: 'bg-kumo-contrast/30' }
 
 export type DailySeries = {
@@ -166,7 +168,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
                 <path
                   key={index}
                   d={`M${x},${y + barHeight}V${y + r}Q${x},${y} ${x + r},${y}H${x + barWidth - r}Q${x + barWidth},${y} ${x + barWidth},${y + r}V${y + barHeight}Z`}
-                  className={cn(FILL[series[0]!.tone], 'transition-opacity duration-150 motion-reduce:transition-none', active !== undefined && active !== index && 'opacity-40')}
+                  className={cn(active === index ? HOVERED_FILL[series[0]!.tone] : FILL[series[0]!.tone], 'transition-[opacity,fill] duration-150 motion-reduce:transition-none', active !== undefined && active !== index && 'opacity-60')}
                 />
               )
             })}
