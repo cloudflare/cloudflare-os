@@ -1,0 +1,1083 @@
+{
+  "overlay": "1.0.0",
+  "slices": {
+    "account-observability": {
+      "id": "account-observability",
+      "title": "Cloudflare Account Observability",
+      "boundParams": ["account_id"],
+      "dualScope": {
+        "scopeParam": "account_id",
+        "oauthScopes": ["workers-observability.read"],
+        "apiTokenGroups": ["Account: Workers Observability: Read"],
+        "supportsResourceScopedGrants": false
+      },
+      "subresourceFragments": [{ "name": "account", "param": "account_id" }],
+      "observerStrategy": "account-or-role-check",
+      "remediation": {
+        "dashboardPath": "/{account_id}/workers-and-pages/observability",
+        "requiredPermissions": [
+          "Account: Workers Scripts: Read",
+          "Account: Workers Observability: Read"
+        ],
+        "enablementSummary": "Workers Observability must be enabled on the target Worker (observability.enabled = true) and the account must allow telemetry reads.",
+        "enablementSteps": [
+          "Open Workers Observability in the Cloudflare Dashboard for this account.",
+          "Ensure observability logging is enabled on the target Worker and the account role permits reading logs.",
+          "Reconnect your Cloudflare account in the Gatekeeper if the OAuth grant lacks Workers Observability Read scope."
+        ]
+      },
+      "lifecycle": {
+        "urlOrigin": "https://dash.cloudflare.com",
+        "urlPattern": "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
+        "urlTemplate": "/{accountId}/workers-and-pages/observability",
+        "urlParams": [
+          {
+            "name": "accountId",
+            "pattern": "^[a-f0-9]{32}$",
+            "flags": "i",
+            "normalize": "lowercase"
+          }
+        ],
+        "baselineOAuthScopes": ["workers-observability.read"],
+        "creatable": false
+      },
+      "configurator": {
+        "bindUi": {
+          "fileName": "cloudflare-account-configurator-ui.tsx",
+          "valuesTypeName": "CloudflareAccountConfiguratorValues",
+          "rpcTypeName": "CloudflareAccountConfiguratorRpc",
+          "fields": [
+            {
+              "name": "accountId",
+              "label": "Cloudflare account",
+              "description": "Queries telemetry across every Worker in this account.",
+              "placeholder": "Choose an account",
+              "loadMethod": "listAccounts"
+            }
+          ],
+          "urlOrigin": "https://dash.cloudflare.com",
+          "urlTemplate": "/{accountId}/workers-and-pages/observability",
+          "urlParams": [
+            {
+              "name": "accountId",
+              "pattern": "^[a-f0-9]{32}$",
+              "flags": "i",
+              "normalize": "lowercase"
+            }
+          ]
+        }
+      }
+    },
+    "worker-observability": {
+      "id": "worker-observability",
+      "title": "Cloudflare Worker Observability",
+      "parent": "account",
+      "boundParams": ["account_id", "worker_name"],
+      "dualScope": {
+        "scopeParam": "account_id",
+        "idParam": "worker_name",
+        "oauthScopes": ["workers-observability.read"],
+        "apiTokenGroups": ["Account: Workers Observability: Read"],
+        "supportsResourceScopedGrants": true
+      },
+      "subresourceFragments": [{ "name": "account", "param": "account_id" }],
+      "observerStrategy": "account-or-role-check",
+      "remediation": {
+        "dashboardPath": "/{account_id}/workers/services/view/{worker_name}/production/observability",
+        "requiredPermissions": ["Account: Workers Observability: Read"],
+        "enablementSummary": "Workers observability must be enabled for this Worker and the token must grant Workers Observability Read scope.",
+        "enablementSteps": [
+          "Open the Worker's Observability tab in the Cloudflare Dashboard.",
+          "Ensure observability logging is enabled on the Worker.",
+          "Reconnect Cloudflare if the token lacks Workers Observability Read scope."
+        ],
+        "errorCodes": {
+          "10104": {
+            "kind": "missing_permission",
+            "action": "reconnect_token",
+            "summary": "Cloudflare rejected the Workers observability request because the OAuth token lacks permission for this Worker or account (code 10104).",
+            "steps": [
+              "Reconnect Cloudflare so the OAuth grant includes Workers Observability Read scope.",
+              "Verify your Cloudflare user role grants access to the target Worker."
+            ],
+            "dashboardPath": "/{account_id}/workers/services/view/{worker_name}/production/observability"
+          }
+        }
+      },
+      "lifecycle": {
+        "urlOrigin": "https://dash.cloudflare.com",
+        "urlPattern": "https://dash.cloudflare.com/:accountId/workers/services/view/:workerName/production/observability",
+        "urlTemplate": "/{accountId}/workers/services/view/{workerName}/production/observability",
+        "urlParams": [
+          {
+            "name": "accountId",
+            "pattern": "^[a-f0-9]{32}$",
+            "flags": "i",
+            "normalize": "lowercase"
+          },
+          { "name": "workerName", "pattern": "^.+$" }
+        ],
+        "baselineOAuthScopes": ["workers-observability.read"],
+        "creatable": false
+      },
+      "configurator": {
+        "bindUi": {
+          "fileName": "cloudflare-worker-configurator-ui.tsx",
+          "valuesTypeName": "CloudflareWorkerConfiguratorValues",
+          "rpcTypeName": "CloudflareWorkerConfiguratorRpc",
+          "fields": [
+            {
+              "name": "accountId",
+              "label": "Cloudflare account",
+              "description": "Choose the account that owns the Worker.",
+              "placeholder": "Choose an account",
+              "loadMethod": "listAccounts",
+              "clearOnParentChange": ["workerName"]
+            },
+            {
+              "name": "workerName",
+              "label": "Worker",
+              "description": "Queries telemetry only for this Worker.",
+              "placeholder": "Choose a Worker",
+              "disabledPlaceholder": "Choose an account first",
+              "loadMethod": "listWorkers",
+              "dependsOn": "accountId"
+            }
+          ],
+          "urlOrigin": "https://dash.cloudflare.com",
+          "urlTemplate": "/{accountId}/workers/services/view/{workerName}/production/observability",
+          "urlParams": [
+            {
+              "name": "accountId",
+              "pattern": "^[a-f0-9]{32}$",
+              "flags": "i",
+              "normalize": "lowercase"
+            },
+            {
+              "name": "workerName",
+              "pattern": "^.+$"
+            }
+          ]
+        }
+      }
+    },
+    "worker-script": {
+      "id": "worker-script",
+      "title": "Cloudflare Worker Script",
+      "parent": "account",
+      "boundParams": ["account_id", "script_name", "worker_id"],
+      "dualScope": {
+        "scopeParam": "account_id",
+        "idParam": "script_name",
+        "oauthScopes": ["workers-scripts.metadata_read", "workers-scripts.edit"],
+        "oauthAnyOf": [
+          ["workers-scripts.metadata_read", "workers-scripts.edit"],
+          ["workers-scripts.metadata_read", "workers-scripts.edit", "workers-scripts.admin"]
+        ],
+        "apiTokenGroups": ["Workers Scripts Read", "Workers Scripts Write"],
+        "supportsResourceScopedGrants": true
+      },
+      "subresourceFragments": [
+        { "name": "account", "param": "account_id" },
+        { "name": "worker", "param": "script_name" }
+      ],
+      "observerStrategy": "per-resource-probe",
+      "remediation": {
+        "dashboardPath": "/{account_id}/workers-and-pages",
+        "requiredPermissions": [
+          "Account: Workers Scripts: Read",
+          "Account: Workers Scripts: Edit",
+          "Account: Workers Admin (for creating or deleting Workers, or writing Worker secrets)"
+        ],
+        "enablementSummary": "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts permissions (plus Workers Admin when creating or deleting a Worker, or writing Worker secrets).",
+        "enablementSteps": [
+          "Open Workers & Pages in the Cloudflare Dashboard for this account.",
+          "Confirm Workers is initialized and within your plan's script limit.",
+          "Reconnect Cloudflare with Workers Scripts Read/Edit permissions if needed."
+        ],
+        "errorCodes": {
+          "10023": {
+            "kind": "missing_permission",
+            "action": "reconnect_token",
+            "summary": "Cloudflare rejected the Workers request because the credential is not authorized for this action (code 10023).",
+            "steps": [
+              "Reconnect Cloudflare to grant Workers Scripts Read and Write permissions.",
+              "Verify your Cloudflare user role permits managing Workers on this account."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10037": {
+            "kind": "quota_exceeded",
+            "action": "open_dashboard",
+            "summary": "This account has reached the maximum number of Workers allowed on its current plan (code 10037).",
+            "steps": [
+              "Open Workers & Pages in the Cloudflare Dashboard to remove unused Workers or upgrade your Workers plan."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10007": {
+            "kind": "resource_not_found",
+            "action": "check_input",
+            "summary": "The target Worker script does not exist in this Cloudflare account (code 10007).",
+            "steps": [
+              "Verify the Worker script name in Workers & Pages and confirm it has been deployed."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10016": {
+            "kind": "invalid_request",
+            "action": "check_input",
+            "summary": "Cloudflare rejected the Worker name as invalid (code 10016).",
+            "steps": [
+              "Use 1 to 63 lowercase ASCII letters, digits, hyphens, or underscores starting with a letter or digit."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10040": {
+            "kind": "invalid_request",
+            "action": "check_input",
+            "summary": "A Worker with this name already exists in the Cloudflare account (code 10040).",
+            "steps": ["Connect the existing Worker instead, or choose a different Worker name."],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "100315": {
+            "kind": "invalid_request",
+            "action": "check_input",
+            "summary": "Cloudflare rejected the Worker name because preview URLs require names of 54 characters or fewer (code 100315).",
+            "steps": ["Choose a Worker name with 54 or fewer characters."],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10021": {
+            "kind": "invalid_request",
+            "action": "check_input",
+            "summary": "Cloudflare rejected the uploaded Worker script due to a JavaScript/module syntax or validation error (code 10021).",
+            "steps": [
+              "Check the uploaded module source for ES module syntax errors, invalid imports, or unsupported Worker runtime constructs and re-upload."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "100146": {
+            "kind": "resource_not_found",
+            "action": "check_input",
+            "summary": "The target Worker version ID does not exist for this Worker script (code 100146).",
+            "steps": [
+              "Call listVersions to retrieve valid immutable version UUIDs for this Worker script."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10215": {
+            "kind": "invalid_request",
+            "action": "check_input",
+            "summary": "Secrets cannot be modified while an undeployed newer Worker version or partial traffic split exists (code 10215).",
+            "steps": [
+              "Deploy the latest uploaded Worker version to 100% traffic with deployVersion (partial/canary splits also block secret writes).",
+              "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10056": {
+            "kind": "resource_not_found",
+            "action": "check_input",
+            "summary": "The target Worker secret does not exist on this Worker script (code 10056).",
+            "steps": [
+              "Call listSecrets to verify the exact secret name on this Worker script before retrying deleteSecret."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          },
+          "10210": {
+            "kind": "invalid_request",
+            "action": "check_input",
+            "summary": "Cloudflare rejected the Worker deployment request because one or more target version IDs or deployment parameters are invalid (code 10210).",
+            "steps": [
+              "Call listVersions to verify every target versionId exists for this Worker script and is deployable.",
+              "Confirm version split percentages are each greater than 0 and sum to 100, then retry deployVersion or rollbackDeployment."
+            ],
+            "dashboardPath": "/{account_id}/workers-and-pages"
+          }
+        }
+      },
+      "lifecycle": {
+        "urlOrigin": "https://dash.cloudflare.com",
+        "urlPattern": "https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName",
+        "urlTemplate": "/{accountId}/workers/services/view/{scriptName}",
+        "urlParams": [
+          {
+            "name": "accountId",
+            "pattern": "^[a-f0-9]{32}$",
+            "flags": "i",
+            "normalize": "lowercase"
+          },
+          {
+            "name": "scriptName",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "flags": "i",
+            "creatablePattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          }
+        ],
+        "baselineOAuthScopes": ["workers-scripts.metadata_read", "workers-scripts.edit"],
+        "incrementalGrant": {
+          "id": "worker-admin",
+          "grantPattern": "https://dash.cloudflare.com/workers-and-pages/admin",
+          "scopes": ["workers-scripts.admin"],
+          "requiredForCreate": true,
+          "optionalForBind": true,
+          "pollMs": 1500,
+          "waitMs": 180000
+        },
+        "creatable": true,
+        "creation": {
+          "operationKey": "POST /accounts/{account_id}/workers/workers",
+          "fenceStorageKey": "creation-fence",
+          "receiptStorageKey": "created-worker",
+          "fencePrefix": "pending-creation:",
+          "conflictHttpStatus": 409,
+          "forbiddenHttpStatus": 403,
+          "parentUrlTemplate": "/{accountId}/workers-and-pages",
+          "acceptedParentUrlTemplates": [
+            "/{accountId}/workers-and-pages",
+            "/{accountId}",
+            "/{accountId}/workers-and-pages/observability",
+            "/{accountId}/workers/services/view/{scriptName}",
+            "/{accountId}/workers/services/view/{scriptName}/production/observability"
+          ],
+          "transitions": [
+            { "from": "pending-creation", "to": "bound", "via": "applyCreation" },
+            { "from": "bound", "to": "deleted", "via": "deleteResource" }
+          ]
+        }
+      },
+      "configurator": {
+        "bindUi": {
+          "fileName": "cloudflare-worker-script-configurator-ui.tsx",
+          "valuesTypeName": "CloudflareWorkerScriptConfiguratorValues",
+          "rpcTypeName": "CloudflarePlatformConfiguratorRpc",
+          "fields": [
+            {
+              "name": "accountId",
+              "label": "Cloudflare account",
+              "description": "Choose the account that owns the Worker script.",
+              "placeholder": "Choose an account",
+              "loadMethod": "listAccounts",
+              "clearOnParentChange": ["scriptName"]
+            },
+            {
+              "name": "scriptName",
+              "label": "Worker script",
+              "description": "Upload versions, deploy traffic splits, inspect settings/deployments, and manage secrets for this Worker.",
+              "placeholder": "Choose a Worker script",
+              "disabledPlaceholder": "Choose an account first",
+              "loadMethod": "listWorkerScripts",
+              "dependsOn": "accountId",
+              "surfaceLoadErrorNotice": true
+            }
+          ],
+          "urlOrigin": "https://dash.cloudflare.com",
+          "urlTemplate": "/{accountId}/workers/services/view/{scriptName}",
+          "urlParams": [
+            {
+              "name": "accountId",
+              "pattern": "^[a-f0-9]{32}$",
+              "flags": "i",
+              "normalize": "lowercase"
+            },
+            {
+              "name": "scriptName",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+              "flags": "i"
+            }
+          ],
+          "noticeField": "notice",
+          "incrementalGrant": {
+            "checkMethod": "hasWorkerAdminAccess",
+            "grantPattern": "https://dash.cloudflare.com/workers-and-pages/admin",
+            "blocking": false,
+            "statusField": "adminAccess",
+            "errorField": "grantError",
+            "missingLabel": "Grant Workers Admin",
+            "retryLabel": "Retry",
+            "missingMessage": "Optional: Deleting a Worker script or writing Worker secrets requires Workers Admin permission (workers-scripts.admin). You can still upload versions and manage deployments without it.",
+            "waitingMessage": "Complete Workers Admin authorization in the Cloudflare pop-up window, or click Retry to open it again.",
+            "deniedFallbackMessage": "Workers Admin permission was not granted. Approve access in the Cloudflare pop-up, then try again.",
+            "timeoutMessage": "Workers Admin permission was not granted. Approve access in the Cloudflare pop-up, then try again."
+          }
+        },
+        "createUi": {
+          "fileName": "cloudflare-worker-creation-configurator-ui.tsx",
+          "valuesTypeName": "CloudflareWorkerCreationConfiguratorValues",
+          "rpcTypeName": "CloudflareWorkerCreationConfiguratorRpc",
+          "fields": [
+            {
+              "name": "accountId",
+              "label": "Cloudflare account",
+              "description": "Choose the Cloudflare account where this new Worker will be created.",
+              "placeholder": "Choose an account",
+              "loadMethod": "listAccounts"
+            }
+          ],
+          "urlOrigin": "https://dash.cloudflare.com",
+          "urlTemplate": "/{accountId}/workers-and-pages",
+          "acceptedPrefillTemplates": [
+            "/{accountId}/workers-and-pages",
+            "/{accountId}",
+            "/{accountId}/workers-and-pages/observability",
+            "/{accountId}/workers/services/view/{scriptName}",
+            "/{accountId}/workers/services/view/{scriptName}/production/observability"
+          ],
+          "urlParams": [
+            {
+              "name": "accountId",
+              "pattern": "^[a-f0-9]{32}$",
+              "flags": "i",
+              "normalize": "lowercase"
+            },
+            {
+              "name": "scriptName",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+              "flags": "i"
+            }
+          ],
+          "incrementalGrant": {
+            "checkMethod": "hasWorkerAdminAccess",
+            "grantPattern": "https://dash.cloudflare.com/workers-and-pages/admin",
+            "blocking": true,
+            "statusField": "adminAccess",
+            "errorField": "grantError",
+            "missingLabel": "Grant Workers Admin",
+            "retryLabel": "Retry",
+            "missingMessage": "Creating a new Cloudflare Worker requires Workers Admin permission (workers-scripts.admin) on this Cloudflare connection.",
+            "waitingMessage": "Complete Workers Admin authorization in the Cloudflare pop-up window, or click Retry to open it again.",
+            "deniedFallbackMessage": "Workers Admin permission was not granted.",
+            "timeoutMessage": "Workers Admin permission was not granted. Approve access in the Cloudflare pop-up, then try again."
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "POST /accounts/{account_id}/workers/observability/telemetry/query": {
+      "family": "Workers Observability",
+      "slice": "account-observability",
+      "methodName": "queryTelemetry",
+      "semantics": { "access": "dynamic", "dataExposure": "content" },
+      "actionKind": {
+        "tag": "observability.telemetry_query.save",
+        "label": "Save Telemetry Query"
+      },
+      "delivery": "await-decision",
+      "risk": {
+        "effect": "additive",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": false
+      },
+      "autoApprovable": false,
+      "quirks": { "dynamicEvaluator": "observability-telemetry-query" },
+      "confinement": {
+        "scopeField": "$metadata.service",
+        "boundParam": "worker_name",
+        "tokenScopeCoarserThanBoundResource": true,
+        "filterBounds": { "maxDepth": 3, "maxNodes": 100 },
+        "fieldAliases": [{ "stripPrefix": "source." }],
+        "filterUnreliable": false,
+        "postFilter": {
+          "rowField": "$metadata.service",
+          "dropPoisonedCount": true,
+          "logEvent": "observability.scope_filter.ignored"
+        },
+        "modePolicies": {
+          "traces": "reject-when-scoped",
+          "calculations": "filter-only-unverifiable"
+        },
+        "redactFilterErrors": true
+      },
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
+      "family": "Workers Observability",
+      "slice": "account-observability",
+      "methodName": "listTelemetryKeys",
+      "semantics": { "access": "read", "dataExposure": "metadata" },
+      "confinement": {
+        "scopeField": "$metadata.service",
+        "boundParam": "worker_name",
+        "tokenScopeCoarserThanBoundResource": true,
+        "filterBounds": { "maxDepth": 3, "maxNodes": 100 },
+        "fieldAliases": [{ "stripPrefix": "source." }],
+        "filterUnreliable": true,
+        "fallbackOperation": "POST /accounts/{account_id}/workers/observability/telemetry/query",
+        "postFilter": {
+          "rowField": "$metadata.service",
+          "dropPoisonedCount": true,
+          "logEvent": "observability.scope_filter.ignored"
+        },
+        "redactFilterErrors": true
+      }
+    },
+    "POST /accounts/{account_id}/workers/observability/telemetry/values": {
+      "family": "Workers Observability",
+      "slice": "account-observability",
+      "methodName": "listTelemetryValues",
+      "semantics": { "access": "read", "dataExposure": "metadata" },
+      "confinement": {
+        "scopeField": "$metadata.service",
+        "boundParam": "worker_name",
+        "tokenScopeCoarserThanBoundResource": true,
+        "filterBounds": { "maxDepth": 3, "maxNodes": 100 },
+        "fieldAliases": [{ "stripPrefix": "source." }],
+        "filterUnreliable": true,
+        "fallbackOperation": "POST /accounts/{account_id}/workers/observability/telemetry/query",
+        "postFilter": {
+          "rowField": "$metadata.service",
+          "dropPoisonedCount": true,
+          "logEvent": "observability.scope_filter.ignored"
+        },
+        "redactFilterErrors": true
+      }
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "getScriptContent",
+      "semantics": { "access": "read", "dataExposure": "content", "responseCodec": "multipart" },
+      "blobTransport": {
+        "direction": "download",
+        "mediaTypes": [
+          "multipart/form-data",
+          "application/javascript",
+          "application/javascript+module",
+          "application/octet-stream"
+        ],
+        "maxBytes": 2097152,
+        "timeoutMs": 30000,
+        "download": {
+          "binaryMediaTypes": ["application/wasm", "application/octet-stream"],
+          "binaryExtensions": [".wasm"],
+          "omitBinaryContent": true,
+          "allowNotFound": true
+        }
+      }
+    },
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "getSettings",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "getSubdomain",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "setSubdomain",
+      "semantics": { "access": "write", "dataExposure": "public" },
+      "actionKind": { "tag": "worker.subdomain.update", "label": "Update Worker subdomain" },
+      "delivery": "continue-with-simulation",
+      "risk": {
+        "effect": "modify",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": true,
+        "dataExposure": "public"
+      },
+      "autoApprovable": false,
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain"
+        ],
+        "patch": "setSubdomain",
+        "staleDiffGuard": true
+      },
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "listVersions",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "getVersion",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "POST /accounts/{account_id}/workers/scripts/{script_name}/versions": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "uploadVersion",
+      "semantics": { "access": "write", "dataExposure": "content", "requestCodec": "multipart" },
+      "actionKind": { "tag": "worker.version.upload", "label": "Upload Worker version" },
+      "delivery": "continue-with-simulation",
+      "risk": {
+        "effect": "additive",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": false,
+        "dataExposure": "content"
+      },
+      "autoApprovable": true,
+      "variants": {
+        "worker.version.upload_config": {
+          "actionKind": {
+            "tag": "worker.version.upload_config",
+            "label": "Upload Worker version (config change)"
+          },
+          "delivery": "continue-with-simulation",
+          "risk": {
+            "effect": "modify",
+            "reversibility": "manual",
+            "blastRadius": "resource",
+            "costImpact": "none",
+            "permissionChange": true,
+            "dataExposure": "content"
+          },
+          "autoApprovable": false
+        }
+      },
+      "quirks": {
+        "dynamicEvaluator": "worker-version-upload"
+      },
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets"
+        ],
+        "patch": "uploadVersion",
+        "provisionalId": {
+          "prefix": "prov:ver:",
+          "resultField": "provisionalVersionId",
+          "responsePath": "result.id"
+        },
+        "staleDiffGuard": true,
+        "fullReplace": {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "writePropertyPath": "metadata",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module",
+            "package_dependencies"
+          ],
+          "verifiedSpecOmissions": {
+            "limits": {
+              "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            },
+            "placement": {
+              "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            }
+          }
+        }
+      },
+      "blobTransport": {
+        "direction": "upload",
+        "mediaTypes": ["multipart/form-data"],
+        "maxBytes": 25165824,
+        "timeoutMs": 60000,
+        "upload": {
+          "metadataPartName": "metadata",
+          "metadataFilename": "metadata.json",
+          "reservedPartNames": ["metadata"],
+          "maxParts": 100,
+          "maxStoredTotalBytes": 100663296,
+          "fileSweepGraceMs": 3600000,
+          "maxPartPreviewBytes": 8192,
+          "maxTotalPreviewBytes": 16384,
+          "maxDescriptionBytes": 24576,
+          "storageStrategy": "action-file-store"
+        }
+      },
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 60000
+      }
+    },
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "listDeployments",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "deployVersion",
+      "semantics": { "access": "write", "dataExposure": "none" },
+      "actionKind": { "tag": "worker.deployment.deploy", "label": "Deploy Worker version" },
+      "delivery": "continue-with-simulation",
+      "risk": {
+        "effect": "modify",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "metered",
+        "permissionChange": false,
+        "dataExposure": "none"
+      },
+      "autoApprovable": false,
+      "variants": {
+        "rollback": {
+          "actionKind": {
+            "tag": "worker.deployment.rollback",
+            "label": "Rollback Worker deployment"
+          },
+          "delivery": "continue-with-simulation",
+          "risk": {
+            "effect": "modify",
+            "reversibility": "manual",
+            "blastRadius": "resource",
+            "costImpact": "none",
+            "permissionChange": false,
+            "dataExposure": "none"
+          },
+          "autoApprovable": false,
+          "stateMapping": {
+            "patch": "rollbackDeployment",
+            "dependsOn": []
+          }
+        }
+      },
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+        ],
+        "patch": "deployVersion",
+        "dependsOn": ["versions[].versionId"],
+        "staleDiffGuard": true
+      },
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "listSecrets",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "putSecret",
+      "semantics": { "access": "write", "dataExposure": "none" },
+      "actionKind": { "tag": "worker.secret.put", "label": "Set Worker secret" },
+      "delivery": "continue-with-simulation",
+      "risk": {
+        "effect": "modify",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": true,
+        "dataExposure": "none"
+      },
+      "autoApprovable": false,
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets"
+        ],
+        "patch": "putSecret",
+        "staleDiffGuard": true
+      },
+      "writeOnlyRedaction": {
+        "fields": ["text", "key_base64", "key_jwk"],
+        "redactedFormat": "length-only",
+        "redactInApprovalCard": true,
+        "redactInLogsAndErrors": true,
+        "neverReadBack": true
+      },
+      "requiredOAuthScopes": ["workers-scripts.admin"],
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "deleteSecret",
+      "semantics": { "access": "write", "dataExposure": "none" },
+      "actionKind": { "tag": "worker.secret.delete", "label": "Delete Worker secret" },
+      "delivery": "continue-with-simulation",
+      "risk": {
+        "effect": "destructive",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": true,
+        "dataExposure": "none"
+      },
+      "autoApprovable": false,
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets"
+        ],
+        "patch": "deleteSecret",
+        "staleDiffGuard": true
+      },
+      "requiredOAuthScopes": ["workers-scripts.admin"],
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "POST /accounts/{account_id}/workers/workers": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "createWorker",
+      "semantics": { "access": "write", "dataExposure": "none" },
+      "actionKind": { "tag": "worker.script.create", "label": "Create Worker" },
+      "delivery": "await-decision",
+      "risk": {
+        "effect": "additive",
+        "reversibility": "manual",
+        "blastRadius": "account",
+        "costImpact": "none",
+        "permissionChange": false,
+        "dataExposure": "none"
+      },
+      "autoApprovable": false,
+      "stateMapping": {
+        "patch": "createWorker",
+        "staleDiffGuard": false
+      },
+      "requiredOAuthScopes": ["workers-scripts.admin"],
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "GET /accounts/{account_id}/workers/workers/{worker_id}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "getWorker",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "listWorkerVersions",
+      "semantics": { "access": "read", "dataExposure": "metadata" }
+    },
+    "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "getWorkerVersion",
+      "semantics": { "access": "read", "dataExposure": "content" }
+    },
+    "POST /accounts/{account_id}/workers/workers/{worker_id}/versions": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "createWorkerVersion",
+      "semantics": { "access": "write", "dataExposure": "content" },
+      "actionKind": { "tag": "worker.resource.version.create", "label": "Create Worker version" },
+      "delivery": "continue-with-simulation",
+      "risk": {
+        "effect": "additive",
+        "reversibility": "manual",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": false,
+        "dataExposure": "content"
+      },
+      "autoApprovable": true,
+      "variants": {
+        "config": {
+          "actionKind": {
+            "tag": "worker.resource.version.create_config",
+            "label": "Create Worker version (config change)"
+          },
+          "delivery": "continue-with-simulation",
+          "risk": {
+            "effect": "modify",
+            "reversibility": "manual",
+            "blastRadius": "resource",
+            "costImpact": "none",
+            "permissionChange": true,
+            "dataExposure": "content"
+          },
+          "autoApprovable": false
+        },
+        "deploy": {
+          "actionKind": {
+            "tag": "worker.resource.version.deploy",
+            "label": "Create and deploy Worker version"
+          },
+          "delivery": "await-decision",
+          "risk": {
+            "effect": "modify",
+            "reversibility": "manual",
+            "blastRadius": "resource",
+            "costImpact": "metered",
+            "permissionChange": false,
+            "dataExposure": "public"
+          },
+          "autoApprovable": false
+        }
+      },
+      "quirks": {
+        "dynamicEvaluator": "worker-version-upload"
+      },
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/workers/{worker_id}",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings"
+        ],
+        "patch": "uploadVersion",
+        "provisionalId": {
+          "prefix": "prov:ver:",
+          "resultField": "provisionalVersionId",
+          "responsePath": "result.id"
+        },
+        "staleDiffGuard": true,
+        "fullReplace": {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules",
+            "package_dependencies"
+          ]
+        }
+      },
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 60000
+      }
+    },
+    "DELETE /accounts/{account_id}/workers/scripts/{script_name}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "deleteScript",
+      "semantics": { "access": "write", "dataExposure": "none" },
+      "actionKind": { "tag": "worker.script.delete", "label": "Delete Worker script" },
+      "delivery": "await-decision",
+      "risk": {
+        "effect": "destructive",
+        "reversibility": "irreversible",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": false,
+        "dataExposure": "none"
+      },
+      "autoApprovable": false,
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+        ],
+        "patch": "deleteScript",
+        "staleDiffGuard": true
+      },
+      "requiredOAuthScopes": ["workers-scripts.admin"],
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    },
+    "DELETE /accounts/{account_id}/workers/workers/{worker_id}": {
+      "family": "Workers Deploy",
+      "slice": "worker-script",
+      "methodName": "deleteWorker",
+      "semantics": { "access": "write", "dataExposure": "none" },
+      "actionKind": { "tag": "worker.resource.delete", "label": "Delete Worker" },
+      "delivery": "await-decision",
+      "risk": {
+        "effect": "destructive",
+        "reversibility": "irreversible",
+        "blastRadius": "resource",
+        "costImpact": "none",
+        "permissionChange": false,
+        "dataExposure": "none"
+      },
+      "autoApprovable": false,
+      "stateMapping": {
+        "fetch": [
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+          "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+        ],
+        "patch": "deleteScript",
+        "staleDiffGuard": true
+      },
+      "requiredOAuthScopes": ["workers-scripts.admin"],
+      "executionOutcome": {
+        "claimBeforeApply": true,
+        "retryableHttpStatuses": [401, 429],
+        "outcomeUnknownHttpStatuses": [408],
+        "retry5xx": false,
+        "unknownOnPostDispatchTransportError": true,
+        "preDispatchRetryableStatuses": [401, 408, 429],
+        "timeoutMs": 30000
+      }
+    }
+  }
+}
