@@ -411,12 +411,27 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #workspacesSubscribers = new UserSubscriptions<WorkspacesSubscriber>(this.ctx);
   #appDiscovery = new Map<number, Promise<void>>();
   #isGrantCacheWrite = false;
+  #nextGrantRefreshSeq = 0;
+  #appliedGrantRefreshSeq = new Map<number, number>();
   #accountGrantCacheListeners = new Set<(record: ConnectedAccountRecord) => void>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
 
     this.storage = makeUserStorage(ctx.storage);
+    this.storage.connectedAccounts.subscribe({
+      add: record => {
+        if (!this.#isGrantCacheWrite) {
+          this.#appliedGrantRefreshSeq.set(record.id, ++this.#nextGrantRefreshSeq);
+        }
+      },
+      update: (_old, record) => {
+        if (!this.#isGrantCacheWrite) {
+          this.#appliedGrantRefreshSeq.set(record.id, ++this.#nextGrantRefreshSeq);
+        }
+      },
+      remove: record => { this.#appliedGrantRefreshSeq.delete(record.id); },
+    });
     for (let cursor of this.storage.chatReadCursors.list()) {
       this.#readCursors.set(`${cursor.workspaceId}:${cursor.chatId}`, cursor);
     }
@@ -3051,6 +3066,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           if (supported.some(r => r.grantable)) {
             let grants: AccountResourceGrants | undefined;
             let gotGrants = false;
+            const grantRefreshSeq = ++this.#nextGrantRefreshSeq;
             try {
               grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
               gotGrants = true;
@@ -3069,11 +3085,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
             if (changed) return null;
             if (gotGrants && grants !== undefined) {
               let current = this.storage.connectedAccounts.get(accountId);
-              if (current && !sameResourceGrants(current.description, grants)) {
-                this.#persistAccountResourceGrants({
-                  ...current,
-                  description: applyResourceGrants(current.description, grants),
-                });
+              if (current && grantRefreshSeq > (this.#appliedGrantRefreshSeq.get(accountId) ?? 0)) {
+                this.#appliedGrantRefreshSeq.set(accountId, grantRefreshSeq);
+                if (!sameResourceGrants(current.description, grants)) {
+                  this.#persistAccountResourceGrants({
+                    ...current,
+                    description: applyResourceGrants(current.description, grants),
+                  });
+                }
               }
               return null;
             }
@@ -3120,124 +3139,137 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     const subscriberUserId = this.storage.profile.get().id;
     let localRevision = new Map<number, number>();
+    let inFlightFullRevision = new Map<number, number>();
     let bumpRevision = (id: number) => {
       localRevision.set(id, (localRevision.get(id) ?? 0) + 1);
     };
     let onGrantCacheUpdate = (newRecord: ConnectedAccountRecord) => {
-      bumpRevision(newRecord.id);
+      if (inFlightFullRevision.get(newRecord.id) === (localRevision.get(newRecord.id) ?? 0)) return;
       void notifyAdd(newRecord, true);
     };
     let notifyAdd = async (record: ConnectedAccountRecord, skipGrantRefresh = false) => {
       if (closed) return;
       const revision = localRevision.get(record.id) ?? 0;
-      // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
-      // nothing to manage, and "disabled" ones are dormant, so both are hidden.
-      // Forced accounts are included when observer verification explicitly requests them.
-      if (record.autoProvisioned) {
-        let mode = ambientGatekeeperMode(config, record.vendorId);
-        if (mode === "disabled" ||
-            (mode === "enabled" && !filter?.includeForcedAutoProvisionedAccounts)) {
+      if (!skipGrantRefresh) inFlightFullRevision.set(record.id, revision);
+      try {
+        // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
+        // nothing to manage, and "disabled" ones are dormant, so both are hidden.
+        // Forced accounts are included when observer verification explicitly requests them.
+        if (record.autoProvisioned) {
+          let mode = ambientGatekeeperMode(config, record.vendorId);
+          if (mode === "disabled" ||
+              (mode === "enabled" && !filter?.includeForcedAutoProvisionedAccounts)) {
+            return;
+          }
+        }
+        if (disabledGatekeeperSet.has(record.vendorId)) {
+          return;  // Whole gatekeeper disabled by admin.
+        }
+        if (filter?.expiredOnly && areCredentialsValid(record)) {
+          forget(record.id);
           return;
         }
-      }
-      if (disabledGatekeeperSet.has(record.vendorId)) {
-        return;  // Whole gatekeeper disabled by admin.
-      }
-      if (filter?.expiredOnly && areCredentialsValid(record)) {
-        forget(record.id);
-        return;
-      }
-      if (filter && !(await checkGatekeeperVendorFilter(
-          record.account, record.vendorId, filter))) {
-        return;
-      }
-      if (closed) return;
-      let vendor = vendors.get(record.vendorId);
-      if (!vendor) {
-        logger.error("no such service for connected account", {
-          event: "connected.account.service.missing",
-          accountId: record.id, vendorId: record.vendorId,
-        });
-        return;
-      }
-
-      let vendorDescription: VendorDescription;
-      try {
-        let vendorDescriptionPromise = vendorDescriptions.get(record.vendorId);
-        if (!vendorDescriptionPromise) {
-          vendorDescriptionPromise = vendor.describe().catch(err => {
-            vendorDescriptions.delete(record.vendorId);
-            throw err;
-          });
-          vendorDescriptions.set(record.vendorId, vendorDescriptionPromise);
+        if (filter && !(await checkGatekeeperVendorFilter(
+            record.account, record.vendorId, filter))) {
+          return;
         }
-        vendorDescription = await vendorDescriptionPromise;
-      } catch (err) {
-        logger.warn("failed to describe connected account", {
-          event: "connected.account.describe.failed",
-          accountId: record.id, vendorId: record.vendorId, error: err,
-        });
-        return;
-      }
-      if (closed) return;
+        if (closed) return;
+        let vendor = vendors.get(record.vendorId);
+        if (!vendor) {
+          logger.error("no such service for connected account", {
+            event: "connected.account.service.missing",
+            accountId: record.id, vendorId: record.vendorId,
+          });
+          return;
+        }
 
-      let rawSupportedResources: SupportedResource[] = [];
-      let supportedResources: SupportedResource[] = [];
-      try {
-        rawSupportedResources = await record.account.getSupportedResources();
-        supportedResources =
-            filterEnabledResources(config, record.vendorId, rawSupportedResources,
-              config.disabledResources[record.vendorId]?.length
-                ? await vendor.getSupportedResources({ userId: subscriberUserId })
-                : rawSupportedResources);
-      } catch (err) {
-        rawSupportedResources = [];
-        supportedResources = [];
-        logger.warn("failed to get supported resources for connected account", {
-          event: "connected.account.supported.resources.failed",
-          accountId: record.id, vendorId: record.vendorId, error: err,
-        });
-      }
-      if (closed) return;
-
-      // Sync grantable-resource state from the gatekeeper's local DO storage so scope requirement
-      // changes (especially narrowing) take effect without waiting for a reconnect or making any
-      // external provider HTTP calls. Caught so an un-upgraded gatekeeper during rolling deploy
-      // falls back cleanly to the cached description.
-      let grants: AccountResourceGrants | undefined;
-      if (!skipGrantRefresh && !filter?.expiredOnly && areCredentialsValid(record) &&
-          rawSupportedResources.some(r => r.grantable)) {
+        let vendorDescription: VendorDescription;
         try {
-          grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
+          let vendorDescriptionPromise = vendorDescriptions.get(record.vendorId);
+          if (!vendorDescriptionPromise) {
+            vendorDescriptionPromise = vendor.describe().catch(err => {
+              vendorDescriptions.delete(record.vendorId);
+              throw err;
+            });
+            vendorDescriptions.set(record.vendorId, vendorDescriptionPromise);
+          }
+          vendorDescription = await vendorDescriptionPromise;
         } catch (err) {
-          logger.warn("failed to get resource grants for connected account", {
-            event: "connected.account.resource.grants.failed",
+          logger.warn("failed to describe connected account", {
+            event: "connected.account.describe.failed",
+            accountId: record.id, vendorId: record.vendorId, error: err,
+          });
+          return;
+        }
+        if (closed) return;
+
+        let rawSupportedResources: SupportedResource[] = [];
+        let supportedResources: SupportedResource[] = [];
+        try {
+          rawSupportedResources = await record.account.getSupportedResources();
+          supportedResources =
+              filterEnabledResources(config, record.vendorId, rawSupportedResources,
+                config.disabledResources[record.vendorId]?.length
+                  ? await vendor.getSupportedResources({ userId: subscriberUserId })
+                  : rawSupportedResources);
+        } catch (err) {
+          rawSupportedResources = [];
+          supportedResources = [];
+          logger.warn("failed to get supported resources for connected account", {
+            event: "connected.account.supported.resources.failed",
             accountId: record.id, vendorId: record.vendorId, error: err,
           });
         }
-      }
-      if (closed) return;
+        if (closed) return;
 
-      // Re-read the record from synchronous DO storage after the async vendor/resource lookups
-      let current = connectedAccounts.get(record.id);
-      let credentialsValid = current != null && areCredentialsValid(current);
-      if (current == null || (filter?.expiredOnly && credentialsValid)) {
-        forget(record.id);
-        return;
-      }
+        // Sync grantable-resource state from the gatekeeper's local DO storage so scope requirement
+        // changes (especially narrowing) take effect without waiting for a reconnect or making any
+        // external provider HTTP calls. Caught so an un-upgraded gatekeeper during rolling deploy
+        // falls back cleanly to the cached description.
+        let grants: AccountResourceGrants | undefined;
+        let grantRefreshSeq: number | undefined;
+        if (!skipGrantRefresh && !filter?.expiredOnly && areCredentialsValid(record) &&
+            rawSupportedResources.some(r => r.grantable)) {
+          grantRefreshSeq = ++this.#nextGrantRefreshSeq;
+          try {
+            grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
+          } catch (err) {
+            logger.warn("failed to get resource grants for connected account", {
+              event: "connected.account.resource.grants.failed",
+              accountId: record.id, vendorId: record.vendorId, error: err,
+            });
+          }
+        }
+        if (closed) return;
+        if (skipGrantRefresh && (localRevision.get(record.id) ?? 0) !== revision) return;
 
-      if (grants !== undefined && credentialsValid &&
-          (localRevision.get(record.id) ?? 0) === revision &&
-          !sameResourceGrants(current.description, grants)) {
-        current = { ...current, description: applyResourceGrants(current.description, grants) };
-        this.#persistAccountResourceGrants(current, onGrantCacheUpdate);
-      }
+        // Re-read the record from synchronous DO storage after the async vendor/resource lookups
+        let current = connectedAccounts.get(record.id);
+        let credentialsValid = current != null && areCredentialsValid(current);
+        if (current == null || (filter?.expiredOnly && credentialsValid)) {
+          forget(record.id);
+          return;
+        }
 
-      seenIds.add(record.id);
-      subscriber.add(record.id, current.description, vendorDescription,
-          supportedResources, credentialsValid, record.vendorId).catch(unsubscribe)
+        if (grants !== undefined && grantRefreshSeq !== undefined && credentialsValid &&
+            (localRevision.get(record.id) ?? 0) === revision &&
+            grantRefreshSeq > (this.#appliedGrantRefreshSeq.get(record.id) ?? 0)) {
+          this.#appliedGrantRefreshSeq.set(record.id, grantRefreshSeq);
+          if (!sameResourceGrants(current.description, grants)) {
+            current = { ...current, description: applyResourceGrants(current.description, grants) };
+            this.#persistAccountResourceGrants(current, onGrantCacheUpdate);
+          }
+        }
+
+        seenIds.add(record.id);
+        subscriber.add(record.id, current.description, vendorDescription,
+            supportedResources, credentialsValid, record.vendorId).catch(unsubscribe);
+      } finally {
+        if (!skipGrantRefresh && inFlightFullRevision.get(record.id) === revision) {
+          inFlightFullRevision.delete(record.id);
+        }
+      }
     };
-
     let dbSubscriber = {
       add: async (record: ConnectedAccountRecord) => {
         if (this.#isGrantCacheWrite) return;

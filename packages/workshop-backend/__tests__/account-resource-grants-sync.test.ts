@@ -988,4 +988,151 @@ describe("UserDurableObject resource grant sync", () => {
       lease2[Symbol.dispose]();
     });
   });
+
+  it("persists narrowed grants when a concurrent subscription starts getResourceGrants after an earlier subscription commits broader grants", async () => {
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-concurrent-vendor-pause`;
+    await inDo(async (user) => {
+      const tabBEnteredVendor = Promise.withResolvers<void>();
+      const tabBReleaseVendor = Promise.withResolvers<void>();
+      let vendorDescribeCalls = 0;
+      const gatingVendor: GatekeeperVendor = {
+        async describe(): Promise<VendorDescription> {
+          vendorDescribeCalls++;
+          if (vendorDescribeCalls === 1) {
+            tabBEnteredVendor.resolve();
+            await tabBReleaseVendor.promise;
+          }
+          return { displayName: "Cloudflare", url: "https://cloudflare.example" };
+        },
+        async getSupportedResources(): Promise<SupportedResource[]> {
+          return GRANTABLE_RESOURCES;
+        },
+      };
+      user.vendors.set("cloudflare", gatingVendor as unknown as Fetcher<GatekeeperVendor>);
+
+      const broadGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      const narrowGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      };
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: broadGrants,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: [],
+          grantedResourceTypeIds: [],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      // Tab B captures its initial account revision and pauses in vendor.describe() before getResourceGrants().
+      const tabB = makeFakeSubscriber();
+      const leaseBPromise = user.subscribeConnectedAccounts(tabB.subscriber);
+      await tabBEnteredVendor.promise;
+      expect((await account.calls()).filter((c) => c === "getResourceGrants")).toHaveLength(0);
+
+      // Tab A completes a grant refresh and commits broadGrants while Tab B's vendor lookup is still pending.
+      const tabA = makeFakeSubscriber();
+      const leaseA = await user.subscribeConnectedAccounts(tabA.subscriber);
+      expect(tabA.added).toHaveLength(1);
+      expect(tabA.added[0].description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+
+      // Provider refreshes to narrower scopes before Tab B starts getResourceGrants().
+      await account.setResourceGrants(narrowGrants);
+      tabBReleaseVendor.resolve();
+      const leaseB = await leaseBPromise;
+
+      // Tab B's later getResourceGrants() must persist narrowGrants and propagate them to Tab A without an extra grant read.
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
+      expect(tabB.added).toHaveLength(1);
+      expect(tabB.added[0].description.grantedResourceTypeIds).toEqual([]);
+      await vi.waitFor(() => {
+        expect(tabA.added).toHaveLength(2);
+      });
+      expect(tabA.added[1].description.grantedResourceTypeIds).toEqual([]);
+      expect((await account.calls()).filter((c) => c === "getResourceGrants")).toHaveLength(2);
+
+      leaseA[Symbol.dispose]();
+      leaseB[Symbol.dispose]();
+    });
+  });
+
+  it("discards an older in-flight getResourceGrants response when a later grant read already committed narrower grants", async () => {
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-out-of-order-grants`;
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const broadGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      const narrowGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      };
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: broadGrants,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+          grantedResourceTypeIds: ["worker-observability"],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      // Hold Tab B's earlier getResourceGrants() call after it snapshots broadGrants.
+      await account.holdNextResourceGrants();
+      const tabB = makeFakeSubscriber();
+      const leaseBPromise = user.subscribeConnectedAccounts(tabB.subscriber);
+      await account.waitNextResourceGrantsEntered();
+
+      // Provider narrows scopes; Tab A starts a later getResourceGrants() and commits narrowGrants first.
+      await account.setResourceGrants(narrowGrants);
+      const tabA = makeFakeSubscriber();
+      const leaseA = await user.subscribeConnectedAccounts(tabA.subscriber);
+      expect(tabA.added).toHaveLength(1);
+      expect(tabA.added[0].description.grantedResourceTypeIds).toEqual([]);
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
+
+      // Release Tab B's older broadGrants response: it must not overwrite narrowGrants in storage or emit broadGrants.
+      await account.releaseHeldResourceGrants();
+      const leaseB = await leaseBPromise;
+      expect(user.storage.connectedAccounts.get(1)?.description.grantedResourceTypeIds).toEqual([]);
+      expect(tabB.added).toHaveLength(1);
+      expect(tabB.added[0].description.grantedResourceTypeIds).toEqual([]);
+      expect(tabA.added).toHaveLength(1);
+
+      leaseA[Symbol.dispose]();
+      leaseB[Symbol.dispose]();
+    });
+  });
 });

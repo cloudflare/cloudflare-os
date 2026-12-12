@@ -92,7 +92,13 @@ export class FakeGatekeeperVerifier
 
 /** What each FakeGatekeeperAccount has been asked to do, by its `name` prop. */
 const accountCalls = new Map<string, string[]>();
-const pausedDescriptions = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+const pausedDescriptions = new Map<string, PromiseWithResolvers<void>>();
+const overrideResourceGrants = new Map<string, AccountResourceGrants>();
+const armedHeldGrantReads = new Set<string>();
+const heldGrantReadHandles = new Map<string, {
+  entered: PromiseWithResolvers<void>;
+  release: PromiseWithResolvers<void>;
+}>();
 
 /** A ticket a FakeGatekeeperAccount redeems when its UI is next opened, by account name. */
 const stashedTickets = new Map<string, string>();
@@ -204,15 +210,43 @@ export class UnupgradedFakeGatekeeperAccount extends WorkerEntrypoint<
  * `failRevoke` / `failDescribe` / `failResourceGrants`, that method rejects after being recorded.
  */
 export class FakeGatekeeperAccount extends UnupgradedFakeGatekeeperAccount {
+  async setResourceGrants(grants: AccountResourceGrants): Promise<void> {
+    overrideResourceGrants.set(this.ctx.props.name, grants);
+  }
+
+  async holdNextResourceGrants(): Promise<void> {
+    armedHeldGrantReads.add(this.ctx.props.name);
+    heldGrantReadHandles.set(this.ctx.props.name, {
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+    });
+  }
+
+  async waitNextResourceGrantsEntered(): Promise<void> {
+    await heldGrantReadHandles.get(this.ctx.props.name)?.entered.promise;
+  }
+
+  async releaseHeldResourceGrants(): Promise<void> {
+    heldGrantReadHandles.get(this.ctx.props.name)?.release.resolve();
+    heldGrantReadHandles.delete(this.ctx.props.name);
+  }
+
   async getResourceGrants(): Promise<AccountResourceGrants> {
     recordAccountCall(this.ctx.props.name, "getResourceGrants");
+    if (armedHeldGrantReads.delete(this.ctx.props.name)) {
+      const held = heldGrantReadHandles.get(this.ctx.props.name);
+      const snapshot = overrideResourceGrants.get(this.ctx.props.name) ?? this.ctx.props.resourceGrants ?? {};
+      held?.entered.resolve();
+      await held?.release.promise;
+      if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
+      return snapshot;
+    }
     const paused = pausedDescriptions.get(this.ctx.props.name);
     if (paused) await paused.promise;
     if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
-    return this.ctx.props.resourceGrants ?? {};
+    return overrideResourceGrants.get(this.ctx.props.name) ?? this.ctx.props.resourceGrants ?? {};
   }
 }
-
 /** Test-only bridge to Workshop entrypoints that are otherwise reached through authenticated RPC. */
 export class GatekeeperUserPickerTestHooks extends DurableObject<Cloudflare.Env> {
   async createUser(userId: string, displayName: string): Promise<void> {
