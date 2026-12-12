@@ -94,6 +94,12 @@
       "new_sqlite_classes": [
         "FeedbackReportsDurableObject"
       ]
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": [
+        "UsageDurableObject"
+      ]
     }
   ]
 }

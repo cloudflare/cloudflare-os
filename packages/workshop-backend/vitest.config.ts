@@ -94,6 +94,8 @@ export default defineConfig({
           // Feedback reports on, as `pnpm dev-server` has them; a suite turns them off in its env.
           FEEDBACK_REPORTS: 'on',
           ...process.env.FAST_CHECK_SEED ? { FAST_CHECK_SEED: process.env.FAST_CHECK_SEED } : {},
+          // Runs usage-load.test.ts, which is too slow for every run.
+          ...process.env.USAGE_LOAD_TEST ? { USAGE_LOAD_TEST: process.env.USAGE_LOAD_TEST } : {},
         },
         // The overseer loads gadget code through this, so a test can run a real gadget facet.
         workerLoaders: { LOADER: {} },
@@ -114,6 +116,9 @@ export default defineConfig({
           TEST_ADMIN_SETTINGS: { className: 'AdminSettings', useSQLite: true },
           // The Overseer and AdminSettings also reach it through `ctx.exports`.
           TEST_ADMIN_AUDIT: { className: 'AdminAuditDurableObject', useSQLite: true },
+          // Addressed by name in its own suites; workspaces, user DOs and AdminSettings reach it
+          // through `ctx.exports`.
+          TEST_USAGE: { className: 'UsageDurableObject', useSQLite: true },
           // Addressed by name in its own suite; it asks AdminSettings for its retention through
           // `ctx.exports`.
           TEST_FEEDBACK_REPORTS: { className: 'FeedbackReportsDurableObject', useSQLite: true },

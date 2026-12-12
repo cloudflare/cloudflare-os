@@ -84,4 +84,6 @@ export const migrations: DurableObjectMigration[] = [
   { tag: "v4", new_sqlite_classes: ["AdminAuditDurableObject"] },
   // The deployment-wide store of feedback reports (feedback-reports.ts).
   { tag: "v5", new_sqlite_classes: ["FeedbackReportsDurableObject"] },
+  // The deployment's usage rollups (usage.ts).
+  { tag: "v6", new_sqlite_classes: ["UsageDurableObject"] },
 ];

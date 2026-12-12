@@ -26,7 +26,7 @@ import {
   createFeedbackReportError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
-  type AdminUsageBlueprint, type AdminUsageOverview, type AdminUsagePeoplePage,
+  type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageOverview, type AdminUsagePeoplePage,
   type AdminUsagePeopleQuery, type AdminUsageQuery,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
@@ -498,6 +498,12 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read blueprint usage",
         intro: "Read which blueprints this deployment's gadgets were made from.",
         args: {Options: options}}, () => this.#api.getUsageBlueprints(options));
+  }
+
+  getUsageConnections(options?: AdminUsageQuery): Promise<AdminUsageConnection[]> {
+    return this.#reads.read({title: "Read connection usage",
+        intro: "Read how much this deployment's connections were called, by vendor.",
+        args: {Options: options}}, () => this.#api.getUsageConnections(options));
   }
 
   listContentAccessRequests(query?: AdminContentRequestQuery): Promise<AdminContentRequest[]> {

@@ -1298,13 +1298,14 @@ export class LanguageModelGatekeeper
     let { initiator, metadata } = this.ctx.props;
     let model = getModel(this.env, config, initiator, { metadata });
     // Each call is added to the deployment's usage as the gadget's, charged to the person the
-    // binding was minted for, in the workspace that holds it.
+    // binding was minted for, in the workspace that holds it: one write a call, since a binding
+    // has no alarm of its own to gather them by, as the workspace has.
     let workspaceId = metadata?.gadgetId;
     let onUsage = workspaceId === undefined ? undefined : (usage: Usage) => {
       let row = chargeRow({ userId: initiator.id, model: config.model, purpose: "gadget", usage },
           usage.cost.total, false);
-      this.ctx.waitUntil(this.ctx.exports.UserDirectoryDurableObject.getByName("")
-          .recordUsage({ workspaceId, usage: [row] })
+      this.ctx.waitUntil(this.ctx.exports.UsageDurableObject.getByName("")
+          .record({ workspaceId, usage: [row] })
           .catch((error: unknown) => {
             bindingLogger.warn("failed to record model binding usage", {
               event: "usage.record.failed", error,

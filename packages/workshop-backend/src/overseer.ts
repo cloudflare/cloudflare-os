@@ -1,5 +1,5 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
-import { isAgentRun, type ChatTimelineHead, type GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
+import { isAgentRun, type AdminUsageConnectionSource, type ChatTimelineHead, type GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
@@ -1168,7 +1168,7 @@ class OverseerImpl implements AgentHooks {
   #chatSubscribers: Set<RpcStub<AiChatSubscriber>> = new Set();
   readonly cacheWarmer: ChatCacheWarmer;
 
-  // The workspace's usage, on its way to the deployment directory (see UsageRecorder).
+  // The workspace's usage, on its way to UsageDurableObject (see UsageRecorder).
   readonly usage: UsageRecorder;
   // Who each chat's turn is charged to, while it runs; absent for a turn billed to the user's own
   // Cloudflare account, which the deployment's usage leaves out.
@@ -1536,6 +1536,8 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
       times.push(this.#unreadRetryAt || Date.now() + 1_000);
     }
+    let usageDue = this.usage.dueAt();
+    if (usageDue !== undefined) times.push(usageDue);
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
     let hasAgentWork = this.#runningAgents.size > 0 ||
@@ -1616,6 +1618,7 @@ class OverseerImpl implements AgentHooks {
           this.drainAllPendingAgentCalls(),
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
+          this.usage.flush(true),
         ]);
         for (let result of results) {
           if (result.status === "rejected") throw result.reason;
@@ -2739,8 +2742,11 @@ class OverseerImpl implements AgentHooks {
         (gatekeeperId, select) => this.#applyStaged(gatekeeperId, select),
         gatekeeperId => this.#stagedRun(gatekeeperId));
     this.usage = new UsageRecorder(ctx.id.toString(),
-        batch => this.directories.getByName("").recordUsage(batch),
-        promise => ctx.waitUntil(promise));
+        batch => this.ctx.exports.UsageDurableObject.getByName("").record(batch),
+        {get: () => this.storage.usagePending.get(), put: pending => this.storage.usagePending.put(pending)},
+        () => this.#updateAlarm(),
+        () => [...this.storage.gadgets.list()]
+            .filter(record => record.type === "gadget" && !record.pending).length);
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) => {
       let warm = this.#warmCharges.get(chatId);
       this.#addRequestCost(
@@ -2763,6 +2769,12 @@ class OverseerImpl implements AgentHooks {
       },
       update: () => this.markListingDirty("outputs"),
       remove: () => this.markListingDirty("outputs"),
+    });
+    // The deployment's usage counts the gadgets a workspace holds.
+    this.storage.gadgets.subscribe({
+      add: () => this.usage.gadgetsChanged(),
+      update: () => this.usage.gadgetsChanged(),
+      remove: () => this.usage.gadgetsChanged(),
     });
 
     // Mirror the title into the deployment directory and collaborators' listings. The title
@@ -8459,6 +8471,7 @@ class OverseerImpl implements AgentHooks {
         }
       }
     });
+    this.#countConnectionCall(gatekeeperId, caller);
   }
 
   async getChatAttachmentData(chatId: number, id: string): Promise<Uint8Array> {
@@ -9234,6 +9247,7 @@ class OverseerImpl implements AgentHooks {
     });
     this.#branchChanged(record);
     this.#associateAction(caller, actionId);
+    this.#countConnectionCall(gatekeeperId, caller, description.actionKind?.label);
 
     // A connection's action IDs must increase in submission order (see BranchView). Checked
     // against this activation's submissions only, which is enough for a log.
@@ -9385,14 +9399,21 @@ class OverseerImpl implements AgentHooks {
     this.markListingDirty("activity");
 
     // The directory's activity is precise only to DIRECTORY_ACTIVITY_INTERVAL_MS, so it hears
-    // of activity far less often than the owner does, though on every UTC day the workspace is
-    // active, which it counts.
-    if (Date.now() - this.#directoryActivityAt >= DIRECTORY_ACTIVITY_INTERVAL_MS ||
-        usageDay(Date.now()) !== usageDay(this.#directoryActivityAt)) {
+    // of activity far less often than the owner does.
+    if (Date.now() - this.#directoryActivityAt >= DIRECTORY_ACTIVITY_INTERVAL_MS) {
       this.#directoryActivityAt = Date.now();
       this.syncDirectory(lastActive);
     }
+    // The deployment's usage counts the days a workspace is active.
+    let today = usageDay(Date.now());
+    if (today !== this.#usageOpenedDay) {
+      this.#usageOpenedDay = today;
+      this.usage.opened();
+    }
   }
+
+  // The last UTC day this instance told the deployment's usage it was active.
+  #usageOpenedDay?: string;
 
   // --- Outputs index -------------------------------------------------------------------
   //
@@ -9744,6 +9765,7 @@ class OverseerImpl implements AgentHooks {
         event: "workspace.directory.remove.failed", error: err,
       });
     }
+    await this.usage.deleted();
   }
 
   // Increment the code version and restart the affected gadgets so they reload. If
@@ -10882,6 +10904,51 @@ class OverseerImpl implements AgentHooks {
     let meta = this.storage.chatMeta.get(chatId);
     return initiator.type === "gadget" || callbackInitiated || (meta && isAgentRun(meta))
         ? "automation" : "chat";
+  }
+
+  // Count one read or action mediated for a connection in the deployment's usage, under its
+  // vendor, its resource type and `action` (an action kind's label): never what it read or did.
+  // Charged to the person whose turn made it, else to the workspace's owner. Never throws: a
+  // count is not worth failing the call for.
+  #countConnectionCall(gatekeeperId: number, caller: GatekeeperCaller, action?: string): void {
+    let spec = this.storage.gatekeepers.get(gatekeeperId)?.creationSpec;
+    let vendor = spec && "vendorId" in spec ? spec.vendorId.toLowerCase() : undefined;
+    if (!vendor) return;
+    let resource = spec?.type === "gatekeeper" ? spec.resourceTypeId : undefined;
+    let source: AdminUsageConnectionSource;
+    let userId: string | undefined;
+    if (caller.from === "agent") {
+      let turn = this.storage.activeAgents.get(caller.chatId);
+      let meta = this.storage.chatMeta.get(caller.chatId);
+      source = meta && isAgentRun(meta) ? "agent"
+        : turn && this.#turnPurpose(caller.chatId, turn.initiator, turn.callbackInitiated) === "chat"
+        ? "chat" : "automation";
+      if (turn?.initiator.type === "user") userId = turn.initiator.id;
+    } else {
+      source = caller.from === "hook" ? "automation" : "gadget";
+    }
+    let count = (person: string) => {
+      try {
+        this.usage.connectionCall({vendor, source, userId: person, resource, action});
+      } catch (error) {
+        this.logger.warn("failed to count a connection call", {
+          event: "usage.connection.count.failed", error,
+        });
+      }
+    };
+    if (userId !== undefined) count(userId);
+    else if (this.ownerId) this.getOwnerProfileId().then(count, () => {});
+  }
+
+  /** Count `profileId` opening gadget `gadgetId` today in the deployment's usage, as its owner or
+   * as someone else. */
+  recordGadgetOpen(gadgetId: WorkpieceId, profileId: string): void {
+    if (!this.ownerId) return;
+    this.getOwnerProfileId().then(owner => {
+      this.usage.gadgetOpened(String(gadgetId), profileId, profileId !== owner);
+    }).catch((error: unknown) => {
+      this.logger.warn("failed to count a gadget open", {event: "usage.gadget.open.failed", error});
+    });
   }
 
   #runAgentTurn(chatId: number, aiModel: UserAiModelRecord,
@@ -16197,7 +16264,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
     //     type system doesn't know this.
     return new GadgetClientImpl(this.impl, record.id, this.clientUserId,
-        this.#mintedCapabilityHolder());
+        this.clientProfileId, this.#mintedCapabilityHolder());
   }
 
   // A "build" session was verified for everything when the workspace opened, so there is nothing
@@ -16207,7 +16274,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.getGadgetRecord(id);  // validate it exists
     // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
     //     type system doesn't know this.
-    return new GadgetClientImpl(this.impl, id, this.clientUserId, this.#mintedCapabilityHolder());
+    return new GadgetClientImpl(this.impl, id, this.clientUserId, this.clientProfileId,
+        this.#mintedCapabilityHolder());
   }
 
   async isViewOnly(id: WorkpieceId): Promise<boolean> {
@@ -17909,6 +17977,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         open.refuse("no_gadget_access");
         throw new Error(`No such gadget: ${id}`);
       }
+      this.impl.recordGadgetOpen(id, this.clientProfileId);
       // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
       //     type system doesn't know this.
       return new GadgetSnapshotClientImpl(
@@ -18685,7 +18754,8 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: WorkpieceId,
-      private clientUserId: string, private joinedAs?: SessionHolder) {
+      private clientUserId: string, private clientProfileId: string,
+      private joinedAs?: SessionHolder) {
     super();
     if (joinedAs) this.#leaveSession = impl.joinSession(joinedAs);
   }
@@ -18729,6 +18799,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
       chat_id: chatId,
       interaction_type: "gadget_ui_connected",
     });
+    this.impl.recordGadgetOpen(this.id, this.clientProfileId);
     // The facet stub counts exactly as this capability does (joinedAs): it can outlive this
     // object, and it is the very stub a hook-enable widening's data flows through.
     return this.impl.getGadgetFacet(this.id, chatId, this.joinedAs);
@@ -18977,7 +19048,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
       user_id: this.#clientUser.id.toString(),
       blueprint_id: id,
     });
-    this.impl.usage.published(id, metadata.title, ownerProfile);
+    this.impl.usage.published(id, metadata.title, ownerProfile, this.impl.storage.createdAt.get());
 
     // Derive codeVersionDate from the exported commit.
     let codeVersionDate =
@@ -19064,6 +19135,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
       user_id: this.#clientUser.id.toString(),
       interaction_type: "gadget_ui_connected",
     });
+    this.impl.recordGadgetOpen(this.id, this.clientProfileId);
     // The facet stub counts as a "use" session for its own lifetime, like this interface: it can
     // outlive this object, and it is the very stub a hook-enable widening's data flows through.
     return this.impl.getGadgetFacet(this.id, undefined, {kind: "use", profileId: this.clientProfileId});

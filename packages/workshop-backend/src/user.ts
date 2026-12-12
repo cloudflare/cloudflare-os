@@ -458,8 +458,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   // Mirrors the profile into the deployment-wide user directory, with when the
   // account was created and, when `session` says a session is starting, its
-  // start, at most once per DIRECTORY_ACTIVITY_INTERVAL_MS and once per UTC day (the directory
-  // counts the user's active days). Best-effort and
+  // start, at most once per DIRECTORY_ACTIVITY_INTERVAL_MS. Best-effort and
   // does not block the caller. The `syncUser` call opens this DO's input gate,
   // so a rename can start a second sync while one is in flight, and the two can
   // reach the directory in either order. Each sync carries its `profileRev` and
@@ -470,9 +469,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #syncDirectory(session: boolean): void {
     const rev = this.storage.profileRev.get();
     const now = Date.now();
-    const loginAt = this.storage.directoryLoginAt.get();
-    const reportLogin = session && (now - loginAt >= DIRECTORY_ACTIVITY_INTERVAL_MS ||
-        usageDay(now) !== usageDay(loginAt));
+    if (session) this.#recordActiveDay(now);
+    const reportLogin =
+        session && now - this.storage.directoryLoginAt.get() >= DIRECTORY_ACTIVITY_INTERVAL_MS;
     if (rev === this.storage.directoryRev.get() && !reportLogin) return;
     const profile = this.storage.profile.get();
     const createdAt = this.storage.createdAt.get();
@@ -492,6 +491,23 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
             event: "user.directory.sync.failed",
             error,
           });
+        });
+  }
+
+  // The last UTC day this instance told the deployment's usage of a session on.
+  #usageActiveDay?: string;
+
+  // Tells the deployment's usage that a session started on `now`'s UTC day, once a day per
+  // instance. Best-effort and does not block the caller, like #syncDirectory().
+  #recordActiveDay(now: number): void {
+    const day = usageDay(now);
+    if (day === this.#usageActiveDay) return;
+    this.#usageActiveDay = day;
+    this.ctx.exports.UsageDurableObject.getByName("")
+        .recordActive(this.storage.profile.get().id, day)
+        .catch((error: unknown) => {
+          if (this.#usageActiveDay === day) this.#usageActiveDay = undefined;
+          logger.warn("failed to record active day", { event: "user.usage.active.failed", error });
         });
   }
 

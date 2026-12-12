@@ -26,6 +26,7 @@ import { OverseerDurableObject, GatekeeperLoopback, CodeModeTailLoopback, AgentS
 import { FetchLoopback } from "./fetch-loopback";
 import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
+import { UsageDurableObject } from "./usage.js";
 import { FeedbackReportsDurableObject } from "./feedback-reports.js";
 import { feedbackReportsEnabled } from "./admin-access.js";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
@@ -75,6 +76,7 @@ export { UserDirectoryDurableObject };
 
 // Re-export the deployment-wide admin audit log Durable Object.
 export { AdminAuditDurableObject };
+export { UsageDurableObject };
 
 // Re-export the deployment-wide feedback report store Durable Object.
 export { FeedbackReportsDurableObject };

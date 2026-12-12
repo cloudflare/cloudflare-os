@@ -509,7 +509,8 @@ describe("decision handoff using the existing execution row", () => {
         expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
         expect(impl.storage.activeAgents.get(CHAT)?.initiatorUserId).toBe(s.user.id.toString());
         await impl.deliverDirtyChats();
-        expect(await impl.ctx.storage.getAlarm()).toBeNull();
+        // The turn's usage waits for the alarm to send it, and nothing else does.
+        expect(await impl.ctx.storage.getAlarm()).toBe(impl.usage.dueAt() ?? null);
       });
     }
     await vi.waitFor(() => expect(notifications.filter(([, event]) => event.workspaceId === s.stub.id.toString()))
@@ -877,7 +878,7 @@ describe("decision handoff using the existing execution row", () => {
       // the cancelled agent.
       await impl.deliverDirtyChats();
       await impl.deliverUserUpdates();
-      expect(await impl.ctx.storage.getAlarm()).toBeNull();
+      expect(await impl.ctx.storage.getAlarm()).toBe(impl.usage.dueAt() ?? null);
       await expect(impl.runAlarmTasks()).resolves.toBeUndefined();
     });
   });

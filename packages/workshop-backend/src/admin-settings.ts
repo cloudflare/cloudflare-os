@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminUsageBlueprint, AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleQuery, AdminUsageQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminUsageBlueprint, AdminUsageConnection, AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleQuery, AdminUsageQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -1986,16 +1986,20 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   // --- Usage ---
-  // Aggregates over the directory, unrecorded as listUsers() is: counts and costs, no one's
+  // Aggregates from UsageDurableObject, unrecorded as listUsers() is: counts and costs, no one's
   // workspaces.
 
+  get #usage() {
+    return this.ctx.exports.UsageDurableObject.getByName("");
+  }
+
   async getUsageOverview(options: AdminUsageQuery = {}): Promise<AdminUsageOverview> {
-    return await this.directories.getByName("").usageOverview(adminUsageDays(options.days));
+    return await this.#usage.overview(adminUsageDays(options.days));
   }
 
   async getUsagePeople(options: AdminUsagePeopleQuery = {}): Promise<AdminUsagePeoplePage> {
-    // Built field by field, so that nothing else the client sent reaches the directory.
-    return await this.directories.getByName("").usagePeople({
+    // Built field by field, so that nothing else the client sent reaches the store.
+    return await this.#usage.people({
       days: adminUsageDays(options.days), sort: options.sort ?? "spend",
       query: options.query ?? "", offset: adminListOffset(options.offset),
       limit: adminListLimit(options.limit),
@@ -2003,7 +2007,25 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   async getUsageBlueprints(options: AdminUsageQuery = {}): Promise<AdminUsageBlueprint[]> {
-    return await this.directories.getByName("").usageBlueprints(adminUsageDays(options.days));
+    return await this.#usage.blueprints(adminUsageDays(options.days));
+  }
+
+  async getUsageConnections(options: AdminUsageQuery = {}): Promise<AdminUsageConnection[]> {
+    let connections = await this.#usage.connections(adminUsageDays(options.days));
+    // Named by what each vendor's gatekeeper says it is, where one is bound and answers.
+    let vendors = buildGatekeeperVendorMap(this.env);
+    let names = new Map(await Promise.all([...new Set(connections.map(row => row.vendorId))]
+        .map(async (id): Promise<[string, string | undefined]> => {
+          try {
+            return [id, (await vendors.get(id)?.describe())?.displayName];
+          } catch {
+            return [id, undefined];
+          }
+        })));
+    return connections.map(row => {
+      let name = names.get(row.vendorId);
+      return name === undefined ? row : { ...row, name };
+    });
   }
 
   // The retention the committed config and the environment give now: the log prunes with it, so a

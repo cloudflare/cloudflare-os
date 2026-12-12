@@ -35,6 +35,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { SpawnCallableOptions } from "../agent-spawner-binding";
 import type { ListingPart } from "../workspace-listing";
+import type { PendingUsage } from "../usage-recorder";
 
 // =======================================================================================
 // Workpieces
@@ -1646,6 +1647,9 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // OverseerImpl.bumpLastActive()), which the listing's `activity` sends. Absent until the
       // workspace is next active.
       lastActiveListed: <Date | undefined>undefined,
+
+      // The usage gathered for the deployment's usage and not yet sent (see UsageRecorder).
+      usagePending: <PendingUsage | undefined>undefined,
 
       // The listing revision: bumped once by every delivery pass (OverseerImpl.deliverUserUpdates()),
       // in the synchronous step that reads what the pass sends, and stamped on every listing it

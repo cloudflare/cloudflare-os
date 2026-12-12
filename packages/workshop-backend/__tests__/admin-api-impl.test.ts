@@ -68,6 +68,7 @@ function deployment(options: {
     AdminAuditDurableObject: namespace("audit"),
     UserDurableObject: namespace("user"),
     FeedbackReportsDurableObject: namespace("report"),
+    UsageDurableObject: namespace("usage"),
     OverseerDurableObject: {
       idFromString: (id: string) => {
         calls.push({ target: "overseers", method: "idFromString", args: [id] });
@@ -695,29 +696,34 @@ describe("AdminApiImpl audit log", () => {
 
   it("forwards a usage window, 30 days by default, and people's options field by field",
       async () => {
-    const { mint, callsTo } = deployment({ handlers: { directory: {
-      usageOverview: () => ({ days: 30 }), usagePeople: () => ({ people: [], total: 0 }),
-      usageBlueprints: () => [],
+    const { mint, callsTo } = deployment({ handlers: { usage: {
+      overview: () => ({ days: 30 }), people: () => ({ people: [], total: 0 }),
+      blueprints: () => [],
+      connections: () => [{ vendorId: "nobody-binds-this" }],
     } } });
     const api = mint();
     await api.getUsageOverview();
     await api.getUsageOverview({ days: 365 });
     await api.getUsageBlueprints({ days: 7 });
-    expect(callsTo("directory", "usageOverview").map(call => call.args)).toStrictEqual(
-        [[30], [365]]);
-    expect(callsTo("directory", "usageBlueprints")[0]!.args).toStrictEqual([7]);
+    expect(callsTo("usage", "overview").map(call => call.args)).toStrictEqual([[30], [365]]);
+    expect(callsTo("usage", "blueprints")[0]!.args).toStrictEqual([7]);
+    // A vendor no gatekeeper is bound for keeps no name.
+    expect(await api.getUsageConnections({ days: 90 }))
+        .toStrictEqual([{ vendorId: "nobody-binds-this" }]);
+    expect(callsTo("usage", "connections")[0]!.args).toStrictEqual([90]);
 
     await api.getUsagePeople();
-    await api.getUsagePeople({ days: 7, sort: "name", query: "ada", offset: 50, limit: 10,
+    await api.getUsagePeople({ days: 7, sort: "gadgetsUsed", query: "ada", offset: 50, limit: 10,
       extra: true } as Parameters<AdminApiImpl["getUsagePeople"]>[0]);
-    expect(callsTo("directory", "usagePeople").map(call => call.args[0])).toStrictEqual([
+    expect(callsTo("usage", "people").map(call => call.args[0])).toStrictEqual([
       { days: 30, sort: "spend", query: "", offset: 0, limit: 50 },
-      { days: 7, sort: "name", query: "ada", offset: 50, limit: 10 },
+      { days: 7, sort: "gadgetsUsed", query: "ada", offset: 50, limit: 10 },
     ]);
 
     for (let days of [0, 366, 2.5]) {
       expect(await rejection(api.getUsageOverview({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageBlueprints({ days }))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsageConnections({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsagePeople({ days }))).toBeInstanceOf(TypeError);
     }
     for (let offset of [-1, 1.5]) {
