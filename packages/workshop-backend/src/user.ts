@@ -410,6 +410,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #preferenceSubscribers = new UserSubscriptions<UserPreferencesSubscriber>(this.ctx);
   #workspacesSubscribers = new UserSubscriptions<WorkspacesSubscriber>(this.ctx);
   #appDiscovery = new Map<number, Promise<void>>();
+  #isGrantCacheWrite = false;
+  #accountGrantCacheListeners = new Set<(record: ConnectedAccountRecord) => void>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -2990,15 +2992,44 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * gatekeeper knows what it was granted, so it decides: it returns the URL of a consent flow that
    * widens the grant, opened here as a connect flow, or no URL when the grant already covers them.
    */
+  /**
+   * Best-effort cache write for refreshed `AccountResourceGrants`. Suppresses `typed-storage`'s
+   * pre-write `update()` hook so a throwing KV `put` (e.g. `SQLITE_FULL`) cannot bounce between
+   * open account subscriptions, and notifies sibling subscriptions with grant re-reads skipped
+   * only after the write commits.
+   */
+  #persistAccountResourceGrants(
+    updated: ConnectedAccountRecord,
+    originListener?: (record: ConnectedAccountRecord) => void,
+  ): void {
+    this.#isGrantCacheWrite = true;
+    try {
+      this.storage.connectedAccounts.put(updated);
+    } catch (err) {
+      logger.warn("failed to persist refreshed resource grants for connected account", {
+        event: "connected.account.resource.grants.persist.failed",
+        accountId: updated.id, vendorId: updated.vendorId, error: err,
+      });
+      return;
+    } finally {
+      this.#isGrantCacheWrite = false;
+    }
+    for (const listener of Array.from(this.#accountGrantCacheListeners)) {
+      if (listener !== originListener) listener(updated);
+    }
+  }
+
   async ensureAccountResources(accountId: number, resourceTypeIds: string[])
       : Promise<ConnectFlowStart | null> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     let changed = false;
     let watch = {
-      add: (rec: ConnectedAccountRecord) => { if (rec.id === accountId) changed = true; },
+      add: (rec: ConnectedAccountRecord) => {
+        if (!this.#isGrantCacheWrite && rec.id === accountId) changed = true;
+      },
       update: (_old: ConnectedAccountRecord, rec: ConnectedAccountRecord) => {
-        if (rec.id === accountId) changed = true;
+        if (!this.#isGrantCacheWrite && rec.id === accountId) changed = true;
       },
       remove: (rec: ConnectedAccountRecord) => { if (rec.id === accountId) changed = true; },
     };
@@ -3039,17 +3070,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
             if (gotGrants && grants !== undefined) {
               let current = this.storage.connectedAccounts.get(accountId);
               if (current && !sameResourceGrants(current.description, grants)) {
-                try {
-                  this.storage.connectedAccounts.put({
-                    ...current,
-                    description: applyResourceGrants(current.description, grants),
-                  });
-                } catch (err) {
-                  logger.warn("failed to persist refreshed resource grants for connected account", {
-                    event: "connected.account.resource.grants.persist.failed",
-                    accountId, vendorId: record.vendorId, error: err,
-                  });
-                }
+                this.#persistAccountResourceGrants({
+                  ...current,
+                  description: applyResourceGrants(current.description, grants),
+                });
               }
               return null;
             }
@@ -3096,8 +3120,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     const subscriberUserId = this.storage.profile.get().id;
     let localRevision = new Map<number, number>();
-    let selfUpdatingId: number | undefined;
-    async function notifyAdd(record: ConnectedAccountRecord) {
+    let bumpRevision = (id: number) => {
+      localRevision.set(id, (localRevision.get(id) ?? 0) + 1);
+    };
+    let onGrantCacheUpdate = (newRecord: ConnectedAccountRecord) => {
+      bumpRevision(newRecord.id);
+      void notifyAdd(newRecord, true);
+    };
+    let notifyAdd = async (record: ConnectedAccountRecord, skipGrantRefresh = false) => {
       if (closed) return;
       const revision = localRevision.get(record.id) ?? 0;
       // "optional" — i.e. the user opted in and can manage/remove it. "enabled" (forced) accounts have
@@ -3175,7 +3205,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       // external provider HTTP calls. Caught so an un-upgraded gatekeeper during rolling deploy
       // falls back cleanly to the cached description.
       let grants: AccountResourceGrants | undefined;
-      if (!filter?.expiredOnly && areCredentialsValid(record) &&
+      if (!skipGrantRefresh && !filter?.expiredOnly && areCredentialsValid(record) &&
           rawSupportedResources.some(r => r.grantable)) {
         try {
           grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
@@ -3200,52 +3230,41 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           (localRevision.get(record.id) ?? 0) === revision &&
           !sameResourceGrants(current.description, grants)) {
         current = { ...current, description: applyResourceGrants(current.description, grants) };
-        selfUpdatingId = record.id;
-        try {
-          connectedAccounts.put(current);
-        } catch (err) {
-          logger.warn("failed to persist refreshed resource grants for connected account", {
-            event: "connected.account.resource.grants.persist.failed",
-            accountId: record.id, vendorId: record.vendorId, error: err,
-          });
-        } finally {
-          selfUpdatingId = undefined;
-        }
+        this.#persistAccountResourceGrants(current, onGrantCacheUpdate);
       }
 
       seenIds.add(record.id);
       subscriber.add(record.id, current.description, vendorDescription,
           supportedResources, credentialsValid, record.vendorId).catch(unsubscribe)
-    }
-
-    let bumpRevision = (id: number) => {
-      localRevision.set(id, (localRevision.get(id) ?? 0) + 1);
     };
+
     let dbSubscriber = {
-      async add(record: ConnectedAccountRecord) {
+      add: async (record: ConnectedAccountRecord) => {
+        if (this.#isGrantCacheWrite) return;
         bumpRevision(record.id);
         await notifyAdd(record);
       },
-      async update(oldRecord: ConnectedAccountRecord, newRecord: ConnectedAccountRecord) {
-        if (newRecord.id === selfUpdatingId) return;
+      update: async (_oldRecord: ConnectedAccountRecord, newRecord: ConnectedAccountRecord) => {
+        if (this.#isGrantCacheWrite) return;
         bumpRevision(newRecord.id);
         await notifyAdd(newRecord);
       },
-      remove(record: ConnectedAccountRecord): void {
+      remove: (record: ConnectedAccountRecord): void => {
         bumpRevision(record.id);
         forget(record.id);
-      }
-    }
+      },
+    };
 
     let unsubscribe = () => {
       if (closed) return;
       closed = true;
+      this.#accountGrantCacheListeners.delete(onGrantCacheUpdate);
       connectedAccounts.unsubscribe(dbSubscriber);
       subscriber[Symbol.dispose]();
     };
 
+    this.#accountGrantCacheListeners.add(onGrantCacheUpdate);
     connectedAccounts.subscribe(dbSubscriber);
-
     // #connectedAccountRecords() skips any record that fails to load, so a single stale account
     // (e.g. one whose gatekeeper Worker is no longer bound) doesn't prevent surfacing the others.
     let promises = [...this.#connectedAccountRecords()].map(record => notifyAdd(record));

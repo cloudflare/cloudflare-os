@@ -813,16 +813,15 @@ describe("UserDurableObject resource grant sync", () => {
         credentialsExpired: false,
       });
 
-      const realPut = user.storage.connectedAccounts.put.bind(user.storage.connectedAccounts);
+      const realKvPut = user.ctx.storage.kv.put.bind(user.ctx.storage.kv) as typeof user.ctx.storage.kv.put;
       let failNextPut = true;
-      const putSpy = vi.spyOn(user.storage.connectedAccounts, "put").mockImplementation((record) => {
+      const putSpy = vi.spyOn(user.ctx.storage.kv, "put").mockImplementation(((...args: Parameters<typeof realKvPut>) => {
         if (failNextPut) {
           failNextPut = false;
           throw new Error("SQLITE_FULL: database or disk is full");
         }
-        return realPut(record);
-      });
-
+        return realKvPut(...args);
+      }) as typeof user.ctx.storage.kv.put);
       const { subscriber, added, removed, readyCount } = makeFakeSubscriber();
       const subscription = await user.subscribeConnectedAccounts(subscriber);
 
@@ -842,22 +841,20 @@ describe("UserDurableObject resource grant sync", () => {
         },
       ]);
 
-      // Trigger a live update whose grant-refresh cache write also throws synchronously.
-      const originalPut = realPut;
+      // Trigger a live update whose grant-refresh cache write also throws at KV put.
       let liveUpdateDone = false;
-      putSpy.mockImplementation((record) => {
+      putSpy.mockImplementation(((...args: Parameters<typeof realKvPut>) => {
         if (!liveUpdateDone) {
           liveUpdateDone = true;
           failNextPut = true;
-          return originalPut(record);
+          return realKvPut(...args);
         }
         if (failNextPut) {
           failNextPut = false;
           throw new Error("SQLITE_FULL: database or disk is full");
         }
-        return originalPut(record);
-      });
-
+        return realKvPut(...args);
+      }) as typeof user.ctx.storage.kv.put);
       user.storage.connectedAccounts.put({
         id: 1,
         account: account as unknown as Fetcher<GatekeeperUser>,
@@ -889,7 +886,7 @@ describe("UserDurableObject resource grant sync", () => {
       expect(added).toHaveLength(2);
 
       // ensureAccountResources also treats grant-cache persistence as best-effort without falling back to describe().
-      const ensurePutSpy = vi.spyOn(user.storage.connectedAccounts, "put").mockImplementationOnce(() => {
+      const ensurePutSpy = vi.spyOn(user.ctx.storage.kv, "put").mockImplementationOnce(() => {
         throw new Error("SQLITE_FULL: database or disk is full");
       });
       expect(await user.ensureAccountResources(1, [])).toBeNull();
@@ -908,6 +905,87 @@ describe("UserDurableObject resource grant sync", () => {
           }),
         );
       }
+    });
+  });
+
+  it("does not bounce grant-cache retries between two open subscriptions on persistent KV put failure and skips sibling grant re-reads once KV recovers", async () => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-two-subs-kv-full`;
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const refreshedGrants: AccountResourceGrants = {
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: refreshedGrants,
+          failDescribe: true,
+        },
+      });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: {
+          displayName: "Alice",
+          uniqueName: "alice@example.com",
+          avatar: { url: "" },
+          grantedResourceUrlPatterns: [],
+          grantedResourceTypeIds: [],
+        },
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      // Fail at the underlying KV `put` so `typed-storage` still runs its pre-write subscriber loop.
+      const kvPutSpy = vi.spyOn(user.ctx.storage.kv, "put").mockImplementation(() => {
+        throw new Error("SQLITE_FULL: database or disk is full");
+      });
+
+      const sub1 = makeFakeSubscriber();
+      const sub2 = makeFakeSubscriber();
+      const lease1 = await user.subscribeConnectedAccounts(sub1.subscriber);
+      const lease2 = await user.subscribeConnectedAccounts(sub2.subscriber);
+
+      expect(sub1.readyCount()).toBe(1);
+      expect(sub2.readyCount()).toBe(1);
+      expect(sub1.added).toHaveLength(1);
+      expect(sub2.added).toHaveLength(1);
+      expect(sub1.added[0].description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+      expect(sub2.added[0].description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+
+      // A third best-effort cache write from ensureAccountResources while KV is still full also does not trigger a loop.
+      expect(await user.ensureAccountResources(1, [])).toBeNull();
+
+      // Drain several RPC round-trips while KV `put` continues throwing so any unawaited background retry loop would surface.
+      for (let i = 0; i < 4; i++) {
+        await account.calls();
+      }
+      const grantReadsWhileFull = (await account.calls()).filter((c) => c === "getResourceGrants");
+      expect(grantReadsWhileFull).toHaveLength(3);
+      expect(sub1.added).toHaveLength(1);
+      expect(sub2.added).toHaveLength(1);
+      expect(warnings.mock.calls).toHaveLength(3);
+      // Once KV recovers, persisting updated grants notifies open subscriptions without re-reading getResourceGrants().
+      kvPutSpy.mockRestore();
+      expect(await user.ensureAccountResources(1, [])).toBeNull();
+      await vi.waitFor(() => {
+        expect(sub1.added).toHaveLength(2);
+        expect(sub2.added).toHaveLength(2);
+      });
+      expect(sub1.added[1].description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+      expect(sub2.added[1].description.grantedResourceTypeIds).toEqual(["worker-observability"]);
+
+      const grantReadsAfterRecovery = (await account.calls()).filter((c) => c === "getResourceGrants");
+      expect(grantReadsAfterRecovery).toHaveLength(4);
+
+      lease1[Symbol.dispose]();
+      lease2[Symbol.dispose]();
     });
   });
 });
