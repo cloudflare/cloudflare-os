@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { AdminUsageBlueprint, AdminUsagePerson } from '@gadgets/workshop-shared/api'
+import type { AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, binnedRanges, callsBySource, changeOf, nameOfId, isInactive, savedPerCopy, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  binned, binnedRanges, callsBySource, changeOf, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -150,17 +150,6 @@ describe('windowDays and binnedRanges', () => {
     expect(days).toEqual(['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'])
     expect(binnedRanges(days, 7)[6]).toBe('Dec 4')
     expect(binnedRanges(days, 3)).toEqual(['Nov 28', 'Nov 29 – Dec 1', 'Dec 2 – 4'])
-  })
-})
-
-const blueprint = (instantiations: number, buildCost?: number, saved?: number): AdminUsageBlueprint => ({
-  ref: instantiations, title: 'A', bundled: buildCost === undefined, instantiations: { value: instantiations, previous: 0 }, adopters: 1, buildCost, saved, byDay: [],
-})
-
-describe('savedPerCopy', () => {
-  it('averages over copies of blueprints with a build cost alone', () => {
-    expect(savedPerCopy([blueprint(4, 10, 36), blueprint(27), blueprint(2, 5, 8)])).toBeCloseTo(44 / 6)
-    expect(savedPerCopy([blueprint(27)])).toBeUndefined()
   })
 })
 

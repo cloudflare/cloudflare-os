@@ -2,7 +2,7 @@ import type { AdminUsageBlueprint, AdminUsageOverview } from '@gadgets/workshop-
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, SettingsCard } from '@gadgets/ui'
 import { MiniBars } from '@/components/MiniBars'
-import { binned, binnedRanges, changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, formatMoney, savedPerCopy, UNKNOWN, windowDays } from './usageFigures'
+import { binned, binnedRanges, changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, formatMoney, UNKNOWN, windowDays } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { Figure, Summary } from './UsageSummary'
 import { useUsageRead } from './useUsageRead'
@@ -39,22 +39,22 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
   const ranges = binnedRanges(windowDays(from, days))
   const runs = blueprints?.map(({ byDay }) => binned(byDay)) ?? []
   const most = Math.max(0, ...runs.flat())
-  const perCopy = blueprints && savedPerCopy(blueprints)
+  const copies = totals.instantiations.value
 
   return (
     <section aria-label="Blueprints" className="flex flex-col gap-4">
       <Summary
         label="Blueprint savings"
-        footer={<p className="text-sm text-kumo-subtle">An estimate: what building each blueprint cost, less what adapting each copy cost. Built-in blueprints have no build cost, so they aren’t counted.</p>}
+        footer={<p className="text-sm text-kumo-subtle">An estimate: what building each blueprint cost, times the copies made. Built-in blueprints have no build cost, so they aren’t counted.</p>}
       >
-        <Figure label="Saved (est.)" value={formatMoney(totals.saved)} days={days} />
+        <Figure label={<UsageHint hint="Build cost times copies made, for blueprints whose build cost is known">Saved (est.)</UsageHint>} value={formatMoney(totals.saved)} days={days} />
         <Figure
           label={<UsageHint hint="New gadgets made from a blueprint, and blueprints applied to existing ones">Copies made</UsageHint>}
           value={formatCount(totals.instantiations.value)}
           change={compare ? totals.instantiations : undefined}
           days={days}
         />
-        <Figure label={<UsageHint hint="Over copies of blueprints whose build cost is known">Saved per copy</UsageHint>} value={perCopy === undefined ? UNKNOWN : formatMoney(perCopy)} days={days} />
+        <Figure label={<UsageHint hint="The estimate over the copies made beside it">Saved per copy</UsageHint>} value={copies > 0 ? formatMoney(totals.saved / copies) : UNKNOWN} days={days} />
       </Summary>
       {blueprints === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading blueprints…</p>}
       {failed !== undefined && (
@@ -81,10 +81,10 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                           <UsageHint hint="Spent building it, up to when it was published">Build cost</UsageHint>
                         </th>
                         <th scope="col" className={cn(HEADING, WIDE, 'w-24 text-right')}>
-                          <UsageHint hint="Spent on average adapting a copy afterwards">Adapt / copy</UsageHint>
+                          <UsageHint hint="Spent on average adapting a copy afterwards; not taken off the saving">Adapt / copy</UsageHint>
                         </th>
                         <th scope="col" className={cn(HEADING, 'w-20 text-right')}>
-                          <UsageHint hint="Build cost less adapting, for each copy">Saved (est.)</UsageHint>
+                          <UsageHint hint="Build cost times copies made">Saved (est.)</UsageHint>
                         </th>
                         <th scope="col" className={cn(HEADING, WIDE, 'w-26 ps-4 text-right')}>
                           <UsageHint hint="Copies made, on one scale for every row">Last {days} days</UsageHint>

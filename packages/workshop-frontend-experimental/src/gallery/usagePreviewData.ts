@@ -187,7 +187,7 @@ export const fakeUsageBlueprints = (fake: UsageFake, { days = 30 }: AdminUsageQu
       adopters: Math.max(value > 0 ? 1 : 0, Math.round(value * 0.7)),
       buildCost: build,
       adaptCost: adapt,
-      saved: build === undefined ? undefined : Number((Math.max(0, build - (adapt ?? 0)) * value).toFixed(2)),
+      saved: build === undefined ? undefined : Number((build * value).toFixed(2)),
       lastUsed: lastIndex < 0 ? undefined : dayOf(TODAY - (days - 1 - lastIndex) * DAY_MS),
       byDay,
     }

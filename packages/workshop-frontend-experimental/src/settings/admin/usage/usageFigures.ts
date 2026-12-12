@@ -1,5 +1,5 @@
 import {
-  SUGGESTED_MODELS, type AdminUsageBlueprint, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsagePerson, type AdminUsagePurpose,
+  SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsagePerson, type AdminUsagePurpose,
 } from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
@@ -254,17 +254,6 @@ export const binnedRanges = (days: string[], points = 15) => {
     ranges.unshift(first === last ? formatDay(last) : `${formatDay(first)} – ${firstMonth === lastMonth ? lastDate : formatDay(last)}`)
   }
   return ranges
-}
-
-/**
- * The estimated saving per copy over the blueprints that have a build cost, as the others save
- * nothing that can be said: none where no copy of one was made.
- */
-export const savedPerCopy = (blueprints: AdminUsageBlueprint[]) => {
-  const costed = blueprints.filter(({ buildCost }) => buildCost !== undefined)
-  const copies = costed.reduce((total, { instantiations }) => total + instantiations.value, 0)
-  const saved = costed.reduce((total, { saved: each }) => total + (each ?? 0), 0)
-  return copies > 0 ? saved / copies : undefined
 }
 
 /** Whether someone did nothing in the window: no session, no turn, no spend, no gadget opened. */
