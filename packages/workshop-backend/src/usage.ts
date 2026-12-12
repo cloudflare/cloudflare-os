@@ -2,12 +2,14 @@ import type {
   AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetPage, AdminUsageGadgetSort,
   AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort, AdminUsageSortDirection,
 } from "@gadgets/workshop-shared/api";
+import { recordUsage } from "@gadgets/observability/metrics";
 import { DurableObject } from "cloudflare:workers";
 import { isBundledBlueprint } from "./bundled-blueprints.js";
 import { createWorkshopLogger } from "./observability.js";
 import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
 import { seedUsageDemo } from "./usage-demo-seed.js";
 import { validateQuery } from "./user-directory.js";
+import { UsageAnalytics, usagePoints } from "./usage-analytics.js";
 import { UsageStore, usageWindow, type BlueprintRefInfo, type UsageBatch } from "./usage-store.js";
 
 const logger = createWorkshopLogger("workshop.usage");
@@ -32,15 +34,33 @@ const FOLDS_PER_ALARM = 12;
  * here copies the directory's users (docs/admin-access.md says why the directory keeps them
  * alone): rollups are keyed by canonical id, and the directory is asked for its counts and its
  * people when an answer is computed, at most once a minute per question.
+ *
+ * Where the deployment binds both Analytics Engine's `METRICS` dataset and the Analytics SQL
+ * binding `USAGE_ANALYTICS`, each batch's detail (who opened, woke and called what) is written
+ * there as `usage/v1` points instead of to the store, and read back from there (UsageAnalytics),
+ * named here; everything else, money first, the store keeps exactly as it does without them.
  */
 export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   #store: UsageStore;
   #answers = new Map<string, { at: number; answer: Promise<unknown> }>();
   #alarmChecked = false;
+  #analytics: UsageAnalytics | undefined;
+  // User Durable Object ids by canonical id, which `usage/v1` points name people by.
+  #userRefs = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.#store = ctx.storage.transactionSync(() => new UsageStore(ctx.storage.sql));
+    if (env.METRICS && env.USAGE_ANALYTICS) this.#analytics = new UsageAnalytics(env.USAGE_ANALYTICS);
+  }
+
+  #userRef(userId: string): string {
+    let ref = this.#userRefs.get(userId);
+    if (ref === undefined) {
+      this.#userRefs.set(userId,
+          ref = this.ctx.exports.UserDurableObject.idFromName(userId).toString());
+    }
+    return ref;
   }
 
   get #directory() {
@@ -50,7 +70,9 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Add one workspace's usage (see UsageBatch). A blueprint seen for the first time is named from
    * its stored metadata where that can be read, else from what the batch says; one the
-   * deployment ships with has no author. Applied whole, after any metadata reads.
+   * deployment ships with has no author. Applied whole, after any metadata reads. With Analytics
+   * Engine, its points are written with any an earlier batch could not write, and what one
+   * invocation may not write waits for the next batch.
    */
   async record(batch: UsageBatch): Promise<void> {
     let known = new Map<string, BlueprintRefInfo>();
@@ -74,7 +96,13 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
         known.set(id, { title, bundled });
       }
     }));
-    this.ctx.storage.transactionSync(() => this.#store.record(batch, known));
+    this.ctx.storage.transactionSync(() => {
+      this.#store.record(batch, known, !this.#analytics);
+      if (!this.#analytics) return;
+      let points = [...this.#store.takeQueuedPoints(),
+        ...usagePoints(batch, userId => this.#userRef(userId))];
+      this.#store.queuePoints(points.slice(recordUsage(points)));
+    });
     this.#ensureAlarm();
   }
 
@@ -106,8 +134,15 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     return await this.#answer(["people", days, sort, direction, query, offset, limit],
         async now => {
-          let people = await this.#directory.usagePeople(query);
-          return this.#store.people({ days, sort, direction, offset, limit }, now, people);
+          let { from, to } = usageWindow(days, now);
+          let [people, detail] = await Promise.all([this.#directory.usagePeople(query),
+            this.#analytics?.people(from, to)]);
+          let byId = (counts: Map<string, number>) => new Map(people.map(person =>
+            [person.id, counts.get(this.#userRef(person.id)) ?? 0]));
+          return this.#store.people({ days, sort, direction, offset, limit }, now, people,
+              detail && {
+                gadgetsUsed: byId(detail.gadgetsUsed), peopleReached: byId(detail.peopleReached),
+              });
         });
   }
 
@@ -120,8 +155,13 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#seedDemoOnce();
     let { days, sort, direction, query, offset, limit } = options;
     return await this.#answer(["gadgets", days, sort, direction, query, offset, limit],
-        async now => this.#store.gadgets(
-            { days, sort, direction, query, offset, limit }, now, await this.#names()));
+        async now => {
+          let { from, to } = usageWindow(days, now);
+          let [names, detail] = await Promise.all([this.#names(),
+            this.#analytics?.gadgets(from, to)]);
+          return this.#store.gadgets(
+              { days, sort, direction, query, offset, limit }, now, names, detail);
+        });
   }
 
   // Every account's display name, by canonical id, for owners the store knows by id alone.
@@ -138,7 +178,10 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   /** AdminApi.getUsageConnections() for a validated `days`, less vendors' names. */
   async connections(days: number): Promise<Omit<AdminUsageConnection, "name">[]> {
     await this.#seedDemoOnce();
-    return await this.#answer(["connections", days], async now => this.#store.connections(days, now));
+    return await this.#answer(["connections", days], async now => {
+      let { from, to } = usageWindow(days, now);
+      return this.#store.connections(days, now, await this.#analytics?.connections(from, to));
+    });
   }
 
   // Dev only: under `pnpm dev-server` with USAGE_DEMO_SEED set, fill the rollups with synthetic
