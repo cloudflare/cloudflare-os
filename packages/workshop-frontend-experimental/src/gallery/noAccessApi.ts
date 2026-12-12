@@ -25,17 +25,17 @@ export const NO_ACCESS_CASES: { id: NoAccessCase; label: string; description: st
   {
     id: 'not-invited',
     label: 'Not invited',
-    description: 'A link to an app in a workspace nobody shared with you.',
+    description: 'A link to a gadget in a workspace nobody shared with you.',
   },
   {
     id: 'link-off',
     label: 'Link turned off',
-    description: 'A shared link the workspace no longer takes: its sharing was turned off, or it holds restricted data. Continue goes on to the app without it, where you have no access.',
+    description: 'A shared link the workspace no longer takes: its sharing was turned off, or it holds restricted data. Continue goes on to the gadget without it, where you have no access.',
   },
   {
     id: 'gone',
     label: 'Deleted',
-    description: 'A link to an app whose workspace was deleted.',
+    description: 'A link to a gadget whose workspace was deleted.',
   },
   {
     id: 'connections',

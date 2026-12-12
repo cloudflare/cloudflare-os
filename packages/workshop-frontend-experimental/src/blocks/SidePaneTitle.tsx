@@ -33,7 +33,7 @@ const Bubble = ({ title, icon: kind, onOpenSettings }: SidePaneTitleProps) => {
       <button
         type="button"
         onClick={onOpenSettings}
-        title="App settings"
+        title="Gadget settings"
         className={cn(
           BUBBLE,
           'cursor-pointer gap-2 pe-(--control-pad) outline-none transition-colors duration-150 hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-ring',

@@ -55,8 +55,8 @@ export const usePreferenceSettings = () => {
     kind: 'toggle',
     section: 'preferences',
     title: 'Auto-open outputs',
-    description: 'Open apps, documents and other outputs in the side pane as soon as the assistant creates them. Saved in this browser.',
-    keywords: ['side pane', 'apps', 'documents', 'open'],
+    description: 'Open gadgets and other outputs in the side pane as soon as the assistant creates them. Saved in this browser.',
+    keywords: ['side pane', 'gadgets', 'apps', 'documents', 'open'],
     icon: PanelLeftIcon,
     checked: opensNewOutputs,
     set: (next) => {

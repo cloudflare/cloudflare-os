@@ -52,7 +52,7 @@ export const MadeTemplateSettings = ({ template, title, onOpen, busy = false, on
             title={unfinishedWords(template.unfinished).status}
             description={template.unfinished === 'delete'
               ? 'It couldn’t be confirmed as deleted, so it may still be listed, or open from its link. Finish deleting it to remove it.'
-              : 'It may not show everywhere it is listed yet, or show there as it was. Publishing again sends out its last version, not what the app has changed since. If you were deleting it, delete it instead.'}
+              : 'It may not show everywhere it is listed yet, or show there as it was. Publishing again sends out its last version, not what the gadget has changed since. If you were deleting it, delete it instead.'}
           >
             <Button variant="primary" disabled={busy} onClick={onRetry}>{unfinishedWords(template.unfinished).action}</Button>
           </SettingRow>

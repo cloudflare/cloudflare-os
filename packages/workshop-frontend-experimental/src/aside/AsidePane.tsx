@@ -454,7 +454,7 @@ const openPage = (item: AsideItem, onOpenPage: (() => void) | undefined) => {
     const href = webUrl(item.connection.url)
     return href ? { label: item.connection.service ? `Open in ${item.connection.service.name}` : 'Open in a new tab', onOpen: () => window.open(href, '_blank', 'noopener,noreferrer') } : undefined
   }
-  return onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open app' : 'Open in Library', onOpen: onOpenPage }
+  return onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open gadget' : 'Open in Library', onOpen: onOpenPage }
 }
 
 // How long the Share button shows how copying the template's link went.

@@ -119,7 +119,7 @@ const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: numb
       <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-kumo-fill text-kumo-subtle">
         <FormatIcon name={app.icon} className="size-4" />
       </span>
-      <span className="min-w-0 flex-1 truncate text-kumo-default">{app.title || 'Untitled app'}</span>
+      <span className="min-w-0 flex-1 truncate text-kumo-default">{app.title || 'Untitled gadget'}</span>
       <span className="shrink-0 text-sm text-kumo-subtle">{[app.created && 'New', app.files ? plural(app.files, 'file') : undefined].filter(Boolean).join(' · ')}</span>
     </>
   )

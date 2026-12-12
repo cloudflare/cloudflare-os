@@ -745,7 +745,7 @@ const MessageListPage = () => (
 const WholePagesPage = () => (
   <p className="text-base text-kumo-subtle">
     Whole pages, over a fake backend:{' '}
-    <Link to="/gallery/no-access" className="underline underline-offset-2">opening a link to an app without access</Link>
+    <Link to="/gallery/no-access" className="underline underline-offset-2">opening a link to a gadget without access</Link>
   </p>
 )
 
@@ -787,9 +787,9 @@ const PAGES: GalleryPage[] = [
   { id: 'templates', group: 'Library', name: 'Templates', Page: TemplateStorePreview },
   { id: 'export', group: 'Library', name: 'Export', Page: ExportPreview },
 
-  { id: 'gadget-page', group: 'Apps', name: 'App page', Page: GadgetPagePreview },
-  { id: 'gadget-settings', group: 'Apps', name: 'App settings', Page: GadgetSettingsPreview },
-  { id: 'gadget-asks', group: 'Apps', name: 'App asks', Page: GadgetAskPreview },
+  { id: 'gadget-page', group: 'Gadgets', name: 'Gadget page', Page: GadgetPagePreview },
+  { id: 'gadget-settings', group: 'Gadgets', name: 'Gadget settings', Page: GadgetSettingsPreview },
+  { id: 'gadget-asks', group: 'Gadgets', name: 'Gadget asks', Page: GadgetAskPreview },
 
   { id: 'connections', group: 'Connections', name: 'Connections', Page: ConnectionsPreview },
   { id: 'set-up-connection', group: 'Connections', name: 'Set up a connection', Page: SetUpConnectionPreview },

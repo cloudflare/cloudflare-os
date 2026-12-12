@@ -189,7 +189,7 @@ export const LibraryView = ({
           <EmptyState
             icon={LibrariesIcon}
             title="Nothing in your library yet"
-            description="The apps, documents and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a blueprint."
+            description="The gadgets and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a blueprint."
             actions={[
               formats.length > 0
                 ? { label: 'Make something', icon: PlusSignIcon, variant: 'primary', menu: newItems }

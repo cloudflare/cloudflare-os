@@ -36,7 +36,7 @@ export const HeaderPreview = () => {
     </Section>
     <Section title="IconSwitch (two views of one thing, each an icon at an end of a pill as tall as the header’s buttons; the thumb slides under the one that is on, and clicking it anywhere switches it. Here, what an app looks like and its code, beside a button to show they are the same height)">
       <div className="flex items-center gap-2">
-        <IconSwitch aria-label="Show the code" title={code ? 'Show the app' : 'Show the code'} icons={{ off: ViewIcon, on: CodeIcon }} checked={code} onCheckedChange={setCode} />
+        <IconSwitch aria-label="Show the code" title={code ? 'Show the gadget' : 'Show the code'} icons={{ off: ViewIcon, on: CodeIcon }} checked={code} onCheckedChange={setCode} />
         <Button icon={Settings02Icon} aria-label="Settings" />
         <Button>A button</Button>
         <span className="text-sm text-kumo-subtle">{code ? 'Code' : 'Preview'}</span>

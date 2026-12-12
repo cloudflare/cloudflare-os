@@ -158,8 +158,8 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
             icon={Layout01Icon}
             title="No blueprints yet"
             description={onUpload
-              ? 'Blueprints are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create blueprint, or upload one saved as a file.'
-              : 'Blueprints are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create blueprint.'}
+              ? 'Blueprints are gadgets shared to start from, by you or others in this deployment. Make one from a gadget of yours with Create blueprint, or upload one saved as a file.'
+              : 'Blueprints are gadgets shared to start from, by you or others in this deployment. Make one from a gadget of yours with Create blueprint.'}
             actions={[
               { label: 'Back to library', icon: ArrowLeft01Icon, onClick: onBack },
               ...(onUpload ? [{ label: uploading ? 'Uploading…' : 'Upload blueprint', icon: Upload01Icon, onClick: chooseFile }] : []),

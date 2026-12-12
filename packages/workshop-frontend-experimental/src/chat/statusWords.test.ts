@@ -4,7 +4,7 @@ import { toolStatus } from './statusWords'
 describe('toolStatus', () => {
   it('names what is being made when a gadget is created', () => {
     expect(toolStatus('createGadget', 'Document')).toBe('Creating your document')
-    expect(toolStatus('createGadget')).toBe('Creating your app')
+    expect(toolStatus('createGadget')).toBe('Creating your gadget')
   })
 
   it('says nothing technical for a call it has no words for', () => {

@@ -99,7 +99,7 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
           tinted
           icon={LibrariesIcon}
           title="Nothing made here yet"
-          description="The apps, documents and files this workspace’s chats make show here, to open beside the page."
+          description="The gadgets and files this workspace’s chats make show here, to open beside the page."
           actions={onMake && [
             formats.length > 0
               ? { label: 'Make something', icon: PlusSignIcon, variant: 'primary', menu: <NewOutputItems formats={formats} onNew={onMake} /> }

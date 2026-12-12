@@ -36,7 +36,7 @@ const TOOLS: Partial<Record<ToolName, string>> = {
   writeFile: CHANGING,
   editFile: CHANGING,
   createWorktree: CHANGING,
-  createGadget: 'Creating your app',
+  createGadget: 'Creating your gadget',
   setBindingHook: CONNECTING,
   setGadgetBinding: CONNECTING,
   saveCapsuleAsBinding: CONNECTING,

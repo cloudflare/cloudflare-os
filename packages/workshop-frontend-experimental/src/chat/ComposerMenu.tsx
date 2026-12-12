@@ -31,7 +31,7 @@ type ModeChoice = { mode: ChatMode; label: string; description: string }
 const REVIEW: ModeChoice = { mode: 'review', label: 'Review', description: 'The agent asks before changing gadgets or acting for you.' }
 const AUTO: ModeChoice = { mode: 'auto', label: 'Auto', description: 'The agent goes ahead, asking only where your organization requires it.' }
 // Offered in developer mode alone, and listed for a chat already in it, to be read and left.
-const FORK: ModeChoice = { mode: 'fork', label: 'Fork', description: 'Like Review, and what you do in apps here waits too.' }
+const FORK: ModeChoice = { mode: 'fork', label: 'Fork', description: 'Like Review, and what you do in gadgets here waits too.' }
 const RESTRICTED = 'Off here: this workspace has read sensitive data.'
 
 // More than are easily read through: the menu of them has a field that narrows them.

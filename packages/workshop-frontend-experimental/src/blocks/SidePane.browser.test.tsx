@@ -57,7 +57,7 @@ const sizeItem = (name: string) => sizeItems().find((item) => item.textContent =
 const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((item) => `${item.textContent}${item.getAttribute('aria-selected') === 'true' ? ' ✓' : ''}`)
 
 describe('SidePane header', () => {
-  it('has the way to the code in more, and back to the app once it is shown, never in the header', async () => {
+  it('has the way to the code in more, and back to the gadget once it is shown, never in the header', async () => {
     await page.viewport(1024, 640)
     const onViewCode = vi.fn<() => void>()
     const container = mount({ placement: 'beside', onHide: () => {}, onShrink: () => {}, besideChat: true, onViewCode })
@@ -72,7 +72,7 @@ describe('SidePane header', () => {
 
     const showingCode = mount({ placement: 'beside', onHide: () => {}, onViewCode, viewingCode: true })
     await openMore(showingCode)
-    await expect.element(page.getByRole('menuitem', { name: 'Show the app' })).toBeVisible()
+    await expect.element(page.getByRole('menuitem', { name: 'Show the gadget' })).toBeVisible()
   })
 
   it('starts with the way to have the page back where it took all of its room, named for the page it is', async () => {

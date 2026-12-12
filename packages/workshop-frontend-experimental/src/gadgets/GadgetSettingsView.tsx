@@ -171,7 +171,7 @@ export const GadgetSettingsView = ({
     <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
       {workspace && onOpenWorkspace && <WorkspaceCrumb id={workspace.id} title={workspace.title} label={workspace.label} look={workspace.look} onOpen={onOpenWorkspace} />}
       <HeaderBubble>
-        <Button icon={ArrowLeft01Icon} onClick={onBack}>Back to app</Button>
+        <Button icon={ArrowLeft01Icon} onClick={onBack}>Back to gadget</Button>
       </HeaderBubble>
     </nav>
   )
@@ -197,7 +197,7 @@ export const GadgetSettingsView = ({
               icon={Share08Icon}
               title={`${title || 'This gadget'} was shared with you`}
               description="Its settings are for whoever builds in its workspace."
-              action={{ label: 'Back to app', onClick: onBack }}
+              action={{ label: 'Back to gadget', onClick: onBack }}
             />
           )}
         </div>
@@ -358,7 +358,7 @@ export const GadgetSettingsView = ({
                 {template && offersCreate && (
                   <SettingRow
                     title="Create blueprint"
-                    description="Let others copy your app. They get their own separate copy to start from, connected to their own accounts."
+                    description="Let others copy your gadget. They get their own separate copy to start from, connected to their own accounts."
                   >
                     <Button onClick={template.onCreate}>Create blueprint…</Button>
                   </SettingRow>

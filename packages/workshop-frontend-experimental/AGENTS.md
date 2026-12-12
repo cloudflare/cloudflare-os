@@ -962,7 +962,7 @@ workspace's is (see The Workspaces page): Open, Open in new tab, Copy link and P
 then for whoever builds in its workspace (`library/libraryEdits.ts`'s
 `mayChange`, plain and tested: the workspace list's role where it is listed, else the role the
 library kept, which a shared one must say) Rename, typed where the title is (`EditableTitle`'s
-`autoFocus`), Invite user… (`ShareWorkspaceDialog` for the gadget, as the pane's), App settings,
+`autoFocus`), Invite user… (`ShareWorkspaceDialog` for the gadget, as the pane's), Gadget settings,
 Create blueprint…, and Delete…, asked first (`DeleteGadgetDialog`). Docs and sheets are gadgets too, and have the same.
 A rename and a deletion go through the gadget (`gadgets/gadgetChanges.ts`: `getGadget()` pipelined
 on `openWorkspace()`, both let go of after) and show at once, over the library as it was read
@@ -1754,7 +1754,7 @@ to move it, or out of them to unpin it. A copy of the icon lifts off and floats 
 jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when let go
 of over the tiles (`usePinZone`), back to where it came from on Escape or elsewhere, or fades
 once unpinned. Meanwhile the area is tinted, its height springs to what it holds (from nothing
-while none is pinned, when it says Pin workspace or Pin app), and the tiles make way for the place
+while none is pinned, when it says Pin workspace or Pin gadget), and the tiles make way for the place
 it would take (`CardGridMotion`, which also moves them with Alt and an arrow key, and drags
 nothing itself here). What is pinned already can still be picked up, but the area does not open
 for it and it only goes back. A finger does not drag: a long press is the menu. Workspaces and apps
@@ -1807,7 +1807,7 @@ with it, as using it with the agent (a slides gadget whose agent builds the deck
 carrying on building it both happen in a chat. For whoever builds in its workspace (not
 `role === 'use'`), its header ends with Chat (`GadgetChatMenu`), its one primary button, an icon
 alone, at its far end, however the page was come to. It opens
-to the chat the page was opened from, first, as the way back (`?chat=`, which More's Open app
+to the chat the page was opened from, first, as the way back (`?chat=`, which More's Open gadget
 beside a chat names: back in the history when it was the step before, else to that chat with it
 beside it), then New chat (`/?workspace=<id>&open=`, greeted "what should we do with Slides?"
 through the `gadgetTitle` history state), then up to four of the workspace's other chats to carry
@@ -1854,15 +1854,15 @@ gallery has it as "GadgetAsk". The design record, with what the backend can't sa
 ## A gadget's settings
 
 For whoever may build in a gadget's workspace, the way between what it looks like and its code is
-in more, first in it, wherever the gadget is shown: Show the code, or Show the app once its code is
+in more, first in it, wherever the gadget is shown: Show the code, or Show the gadget once its code is
 shown. It is never a control of the header's own, which starts with Chat where no chat is in sight.
 Switching to the code shows it in the gadget's place in the pane (`GadgetCodeView`), at once and
 with nothing of the gadget showing, which is hidden rather than gone, so that it keeps running. The
 title says nothing of it: more's first item is the one place that says which is on. The code opened again
 is at the file it was left at. The pull tab only has the header to do with. After that the menu is, beside the
-page, the way to its own page (Open app, Open in Library for what else was made, Open on its
+page, the way to its own page (Open gadget, Open in Library for what else was made, Open on its
 own for a file), then Reload and Export (a submenu of `ExportItems`, for whoever can use it, as in
-the settings), then after a separator, at its foot, App settings for whoever may build there (a
+the settings), then after a separator, at its foot, Gadget settings for whoever may build there (a
 file has Download in place of Export and the settings). That goes to its settings page
 (`/app/<id>/settings`, `GadgetSettingsPane`), as does the title's bubble, a button ending in a
 chevron as a chat's title is, beside a chat as much as on the gadget's own page. Everything else done to a gadget, such as renaming, exporting (which more has too), making a template of it,
@@ -1923,7 +1923,7 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
 
 There is one settings page. As the page itself it is the route; beside the page the same page
 (`GadgetSettingsPane`, never a second layout) takes the whole pane's place, header and all, from the
-title's bubble or the More menu, with Back to app as its header. The pane stays mounted and
+title's bubble or the More menu, with Back to gadget as its header. The pane stays mounted and
 hidden behind it, so that the gadget keeps running.
 
 A gadget that follows a template is updated from it (`UpdateFromTemplate`, over
@@ -2252,7 +2252,7 @@ pane's header while the pane is open, beside a chat as much as anywhere, and at 
 (`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there. It slides from the one to
 the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
 one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
-but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the app" back), never in the
+but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the
 header. At its far end: who else has the workspace
 open, more (its own page, reload, its settings), the Share menu where the one shown can be shared, or else a link
 to copy, and its size. Beside the page that is one menu, last of all, of the sizes it can have, each with the

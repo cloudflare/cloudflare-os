@@ -147,7 +147,7 @@ export const ConnectionsPane = ({ requested, onRequestHandled }: {
           <EmptyState
             icon={PuzzleIcon}
             title="Nothing to connect yet"
-            description="Services like email, calendars and documents show here once this deployment offers them. Connected, your chats and apps can use them on your behalf."
+            description="Services like email, calendars and documents show here once this deployment offers them. Connected, your chats and gadgets can use them on your behalf."
           />
         )}
         {all.length > 0 && shown.length === 0 && <NoMatches noun="connections" onShowAll={list.showAll} />}

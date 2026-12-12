@@ -44,7 +44,7 @@ const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => res
 // What an agent made for a gadget can be given: the gadget and what it is bound to, given unless
 // switched off, then the rest of what the workspace has, left out unless switched on.
 const ACCESS: AgentAccessChoice[] = [
-  { id: 7, title: 'Tip jar', detail: 'This app', kind: 'app', name: 'GADGET', given: true },
+  { id: 7, title: 'Tip jar', detail: 'This gadget', kind: 'app', name: 'GADGET', given: true },
   { id: 3, title: 'cloudflare/gadgets', detail: 'GitHub', service: GITHUB, name: 'GITHUB', given: true },
   { id: 5, title: 'Claude Haiku', detail: 'AI model', kind: 'model', name: 'LLM', given: true },
   { id: 9, title: 'Team calendar', detail: 'Google', service: { name: 'Google' }, name: 'GOOGLE' },
