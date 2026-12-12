@@ -421,13 +421,15 @@ describe("gadget snapshots", () => {
   });
 
   // Freeing one copy may not bring the actor under its limit, so the next instance frees them all
-  // before it writes anything, a pending migration's writes included. The storage and facet APIs
+  // before it writes anything, a pending migration's writes included. The space counts as freed
+  // only once the deletes commit, so those writes wait for that too. The storage and facet APIs
   // are patched on their prototypes, since the instance deletes the snapshots in its constructor.
   it("are all freed by the next instance before it writes anything", async () => {
     let stub = workspace();
     let facetNames: string[] = [];
     let kv: SyncKvStorage | undefined;
     let facets: DurableObjectFacets | undefined;
+    let storage: DurableObjectStorage | undefined;
     await withImpl(stub, async impl => {
       await seedGadget(impl, GADGET_ID);
       using gadget = await impl.getGadgetFacet(GADGET_ID);
@@ -439,32 +441,48 @@ describe("gadget snapshots", () => {
       await impl.ctx.storage.sync();
       kv = Object.getPrototypeOf(impl.ctx.storage.kv);
       facets = Object.getPrototypeOf(impl.ctx.facets);
+      storage = Object.getPrototypeOf(impl.ctx.storage);
     });
     await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
         .rejects.toThrow("Injected reset");
 
     let deletes: string[] = [];
+    let freed = () => facetNames.every(name => deletes.includes(`facet ${name}`));
+    let committed = false;
     let refuseWhileFull = () => {
-      if (facetNames.some(name => !deletes.includes(`facet ${name}`))) {
-        throw new Error("Exceeded the maximum database size.");
-      }
+      if (!freed()) throw new Error("Exceeded the maximum database size.");
+    };
+    let refuseUntilCommitted = () => {
+      if (!committed) throw new Error("Exceeded the maximum database size.");
     };
     let kvPut = kv!.put;
     let kvDelete = kv!.delete;
     let facetDelete = facets!.delete;
+    let getCurrentBookmark = storage!.getCurrentBookmark;
     kv!.put = function(this: SyncKvStorage, key: string, value: unknown) {
-      refuseWhileFull();
+      refuseUntilCommitted();
       kvPut.call(this, key, value);
     };
     kv!.delete = function(this: SyncKvStorage, key: string) {
       let facetName = facetNames.find(name => key.endsWith(name));
-      if (facetName !== undefined) deletes.push(`record ${facetName}`);
-      refuseWhileFull();
+      if (facetName === undefined) {
+        refuseUntilCommitted();
+      } else {
+        deletes.push(`record ${facetName}`);
+        refuseWhileFull();
+      }
       return kvDelete.call(this, key);
     };
     facets!.delete = function(this: DurableObjectFacets, name: string) {
       if (facetNames.includes(name)) deletes.push(`facet ${name}`);
       facetDelete.call(this, name);
+    };
+    // Only a wait that started once both facets were gone covers their deletes.
+    storage!.getCurrentBookmark = async function(this: DurableObjectStorage) {
+      let waitedForDeletes = freed();
+      let bookmark = await getCurrentBookmark.call(this);
+      if (waitedForDeletes) committed = true;
+      return bookmark;
     };
     try {
       await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
@@ -480,6 +498,7 @@ describe("gadget snapshots", () => {
       kv!.put = kvPut;
       kv!.delete = kvDelete;
       facets!.delete = facetDelete;
+      storage!.getCurrentBookmark = getCurrentBookmark;
     }
     expect(deletes).toEqual([...facetNames.map(name => `facet ${name}`),
                              ...facetNames.map(name => `record ${name}`)]);
