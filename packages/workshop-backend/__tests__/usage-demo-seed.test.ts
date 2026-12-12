@@ -59,7 +59,7 @@ describe("seedUsageDemo", () => {
 
   it("writes a plausible quarter of usage", async () => {
     const now = Date.UTC(2026, 11, 12, 12);
-    let { overview, people, blueprints, connections, gadgets } =
+    let { overview, people, blueprints, connections, gadgets, detail } =
       await seeded(now, (store, directory) => ({
         overview: store.overview(30, now, directory.counts, directory.people),
         people: store.people({ days: 30, sort: "spend", direction: "desc", offset: 0, limit: 50 },
@@ -68,6 +68,10 @@ describe("seedUsageDemo", () => {
         connections: store.connections(30, now),
         gadgets: store.gadgets({ days: 30, sort: "usersBesidesOwner", direction: "desc",
           query: "", offset: 0, limit: 200 }, now),
+        // The person most spent on, as getUsagePerson() reads them.
+        detail: store.person(directory.people.find(person => person.id === store.people(
+          { days: 30, sort: "spend", direction: "desc", offset: 0, limit: 1 }, now,
+          directory.people).people[0].id)!, 30, now, false),
       }));
     expect(overview.people.total).toBe(40);
     expect(overview.trackingSince).toBe("2026-09-14");
@@ -101,6 +105,10 @@ describe("seedUsageDemo", () => {
     expect(bySource.gadget).toBeGreaterThan(bySource.agent);
     expect(connections[0].topResourceTypes.length).toBeGreaterThan(0);
     expect(overview.byDay.at(-2)!.connectionCalls).toBeGreaterThan(0);
+    let yesterday = overview.byDay.at(-2)!;
+    expect(yesterday.connectionCallsBySource.reduce((sum, entry) => sum + entry.calls, 0))
+        .toBe(yesterday.connectionCalls);
+    expect(overview.gadgets.runs.value).toBeGreaterThan(0);
     // Some only chat; a few build what others open; most come weekly or more.
     let { tiers } = overview.people;
     expect(overview.people.chattedOnly.value).toBeGreaterThan(0);
@@ -133,6 +141,17 @@ describe("seedUsageDemo", () => {
         .toBe(true);
     expect(people.people.some(person => person.peopleReached > 0)).toBe(true);
     expect(people.people.some(person => person.blueprintCopies > 0)).toBe(true);
+    // A person with spend has it broken down by source, model and workspace, and their calls by
+    // vendor, each adding up to their row.
+    let sum = (values: number[]) => Math.round(values.reduce((a, b) => a + b, 0) * 100) / 100;
+    let spent = Math.round(detail.person.spend * 100) / 100;
+    expect(spent).toBeGreaterThan(0);
+    expect(sum(detail.spendBySource.map(entry => entry.cost))).toBe(spent);
+    expect(sum(detail.spendByModel.map(entry => entry.cost))).toBe(spent);
+    expect(sum(detail.workspaces.map(entry => entry.cost))).toBe(spent);
+    expect(sum(detail.byDay.map(day => day.spend))).toBe(spent);
+    expect(detail.connections.length).toBeGreaterThan(0);
+    expect(detail.byDay.filter(day => day.active)).toHaveLength(detail.person.activeDays);
     // Gadgets have titles of their own, none their workspace's, each used by a few people at most
     // (some 300 gadgets share 130 titles); some are shared, some by a link.
     let uses = new Map<string, number>();
