@@ -82,7 +82,7 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
       <div className="grid gap-6 sm:grid-cols-2">
         <Part title="By source">
           {topSource === 0
-            ? <Quiet>No spend in this time.</Quiet>
+            ? <Quiet>{total === 0 ? 'No spend in this time.' : 'Not split by source for this time.'}</Quiet>
             : (
                 <ul className="flex flex-col">
                   {detail.spendBySource.filter(({ cost }) => cost > 0).map(({ purpose, cost }) => (
