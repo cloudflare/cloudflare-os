@@ -1372,6 +1372,27 @@ describe('ChatSession', () => {
       expect(ready(session).mode).toBe('auto')
     })
 
+    it('stays as asked once the chat answers, though its metadata has yet to say so', async () => {
+      const { session } = await workingOn([])
+      await session.setMode('auto')
+      expect(ready(session).mode).toBe('auto')
+    })
+
+    it('shows the last of several asked for, whichever is answered first', async () => {
+      const { fake, session } = await workingOn([])
+      const answers: (() => void)[] = []
+      fake.setChatMode.mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve()) }))
+      const asked = [session.setMode('auto'), session.setMode('review'), session.setMode('auto')]
+      answers[0]()
+      await asked[0]
+      answers[1]()
+      await asked[1]
+      expect(ready(session).mode).toBe('auto')
+      answers[2]()
+      await asked[2]
+      expect(ready(session).mode).toBe('auto')
+    })
+
     it('puts it back, with why, where the workspace refuses it', async () => {
       const { fake, session } = await workingOn([])
       fake.setChatMode.mockRejectedValueOnce(new Error('every change must be reviewed'))

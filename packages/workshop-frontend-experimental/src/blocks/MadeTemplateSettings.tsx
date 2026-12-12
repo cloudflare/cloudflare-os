@@ -7,7 +7,7 @@ import type { PreparePicture } from './TemplateScreenshotField'
 
 export type MadeTemplateSettingsProps = {
   template: MadeTemplate
-  /** What the group is called: "Template", or "Your template" on the template's own page. */
+  /** What the group is called: "Blueprint", or "Your blueprint" on the blueprint's own page. */
   title: string
   /** Goes to the template's page, from a button across from the title. Left out on that page. */
   onOpen?: () => void

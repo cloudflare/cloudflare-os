@@ -81,13 +81,14 @@ export const startConversation = async (
     // result and the connections wait on it.
     const metadata = overseer.getMetadata().then((read) => read)
     // A workspace that has read sensitive data permits no Auto, which it would refuse the chat for.
-    const asked: Promise<ChatMode> = mode === 'auto' ? metadata.then(({ containsRestrictedData }) => (containsRestrictedData ? 'review' : 'auto')) : Promise.resolve(mode)
+    // Asked as the chat is made, so that nothing waits on the workspace that is not then waited on.
+    const allowed = async (): Promise<ChatMode> => (mode === 'auto' && (await metadata).containsRestrictedData ? 'review' : mode)
     const [chatId, { id: workspaceId }] = await Promise.all([
       command
         ? overseer.listSlashCommands().then((choices) => {
             const request = slashRequestFor(choices, command, text)
             if (!request) throw new Error(missingCommand(command))
-            return asked.then((chosen) => overseer.newChat(request, modelId, chosen))
+            return allowed().then((chosen) => overseer.newChat(request, modelId, chosen))
           })
         : Promise.all([
             uploadAttachments(overseer, files),
@@ -100,7 +101,7 @@ export const startConversation = async (
             }),
           ]).then(([attachments, made]) => {
             const { text: written, capsules } = withCapsules(text, made)
-            return asked.then((chosen) => overseer.newChat(written, modelId, chosen, messageOptions({ capsules, attachments, formats, focus })))
+            return allowed().then((chosen) => overseer.newChat(written, modelId, chosen, messageOptions({ capsules, attachments, formats, focus })))
           }),
       metadata,
     ])

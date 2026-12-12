@@ -246,7 +246,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                       <DropdownMenu
                         label="Switch to Auto mode"
                         triggerVariant="ghost"
-                        triggerClassName={`h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default -ms-2`}
+                        triggerClassName="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
                         side="bottom"
                         align="start"
                       >
@@ -298,7 +298,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
               <div className="-mx-4 flex flex-col gap-3 border-t border-kumo-line px-4 pt-3">
                 {reason && open && <p id={`${id}-reason`} className="text-sm text-kumo-subtle">{reason}</p>}
                 {(apps.length > 0 || requests.length > 0) && (
-                  <ul aria-label="What keeping does" className="-mx-1.5 flex flex-col gap-0.5">
+                  <ul aria-label={onDeny ? 'What approving does' : 'What keeping does'} className="-mx-1.5 flex flex-col gap-0.5">
                     {apps.map((app) => <li key={app.gadgetId}><AppRow app={app} onOpen={onOpen} /></li>)}
                     {sameRequests(requests).map(({ request, count }, index) => <li key={index}><RequestRow request={request} count={count} /></li>)}
                   </ul>

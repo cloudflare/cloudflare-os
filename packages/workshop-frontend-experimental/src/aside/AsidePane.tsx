@@ -285,16 +285,16 @@ export const AsidePane = (props: AsidePaneProps) => {
             }}
           />
         ) : (
-        <GadgetView
-          key={item.key}
-          title={title}
-          ui={snapshot.ui}
-          frame={frame}
-          question={question}
-          offer={blocked && templateId ? () => void navigate({ to: '/library/templates/$templateId', params: { templateId } }) : undefined}
-          onReload={connection?.reload}
-          onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
-        />
+          <GadgetView
+            key={item.key}
+            title={title}
+            ui={snapshot.ui}
+            frame={frame}
+            question={question}
+            offer={blocked && templateId ? () => void navigate({ to: '/library/templates/$templateId', params: { templateId } }) : undefined}
+            onReload={connection?.reload}
+            onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
+          />
         )}
       </div>
       {viewingCode && gadget && (

@@ -274,7 +274,7 @@ export class ChatSession {
   #agentActive = false
   #mode: ChatMode | undefined
   // The mode last asked for, shown in place of the metadata's until the ask is answered.
-  #modeAsked: ChatMode | undefined
+  #modeAsked: { mode: ChatMode } | undefined
   // Set once a live metadata update was applied, so the metadata read on loading cannot overwrite it.
   #liveMetadata = false
   #messages = new Map<number, AiChatMessage>()
@@ -665,12 +665,16 @@ export class ChatSession {
    * waits is kept at the end of the next turn.
    */
   setMode = (mode: ChatMode) => {
-    if (mode === (this.#modeAsked ?? this.#mode)) return Promise.resolve()
-    this.#modeAsked = mode
+    if (mode === (this.#modeAsked?.mode ?? this.#mode)) return Promise.resolve()
+    const asked = (this.#modeAsked = { mode })
     this.#publishReady()
-    return this.#ask((overseer) => overseer.setChatMode(this.chatId, mode)).finally(() => {
+    return this.#ask(async (overseer) => {
+      await overseer.setChatMode(this.chatId, mode)
+      // Its metadata says so too, which may come after the answer.
+      this.#mode = mode
+    }).finally(() => {
       // A later ask is still on its way, and answers for itself.
-      if (this.#modeAsked !== mode) return
+      if (this.#modeAsked !== asked) return
       this.#modeAsked = undefined
       if (this.#loaded) this.#publishReady()
     })
@@ -686,7 +690,7 @@ export class ChatSession {
    * private to the chat alone (a worktree's), as Review would have kept it but for them.
    */
   denyActions = (actionIds: readonly number[]) => this.#answer(async (overseer) => {
-    for (const actionId of actionIds) await overseer.rejectAction(actionId)
+    await Promise.all(actionIds.map((actionId) => overseer.rejectAction(actionId)))
     await this.#merge(overseer)
   })
 
@@ -1154,7 +1158,7 @@ export class ChatSession {
       pinned: this.#feed.pinned,
       sendError: this.#sendError,
       keep: this.#agentActive ? undefined : this.#keep,
-      mode: this.#modeAsked ?? this.#mode,
+      mode: this.#modeAsked?.mode ?? this.#mode,
       actionError: this.#actionError,
       hasEarlier: this.#nextBeforeSequence !== undefined,
       loadingEarlier: this.#loadingEarlier,
