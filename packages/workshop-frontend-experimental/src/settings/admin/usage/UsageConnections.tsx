@@ -94,7 +94,14 @@ export const UsageConnections = ({ days, reloads, byDay, firstKnown, compare }: 
   const used = connections.filter(({ calls }) => calls.value > 0)
   const most = Math.max(0, ...connections.map(({ calls }) => calls.value))
   const serviceOf = (vendorId: string) => services.find(({ id }) => id === vendorId)
-  const typeName = (vendorId: string, id: string) => serviceOf(vendorId)?.supportedResources.find((type) => type.id === id)?.title ?? nameOfId(id)
+  // Under the service's own name, so without it: GitHub's "GitHub Issue" is "Issue".
+  const typeName = (vendorId: string, id: string) => {
+    const service = serviceOf(vendorId)
+    const title = service?.supportedResources.find((type) => type.id === id)?.title
+    if (!title) return nameOfId(id)
+    const prefix = `${service!.description.displayName} `
+    return title.startsWith(prefix) && title.length > prefix.length ? title.charAt(prefix.length).toUpperCase() + title.slice(prefix.length + 1) : title
+  }
 
   return (
     <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
