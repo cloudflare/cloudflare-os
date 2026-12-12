@@ -123,6 +123,13 @@ export function untilAborted<T>(wait: Promise<T>, signal: AbortSignal | null | u
   });
 }
 
+const transportErrors = new WeakSet<object>();
+
+/** Whether `error` was thrown by `fetch()` after `fetchWithAuthRetry` exhausted its retries. */
+export function isTransportError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && transportErrors.has(error);
+}
+
 /** Waits out `ms` milliseconds, rejecting with `signal`'s reason as soon as it aborts. */
 function pause(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -239,6 +246,7 @@ export async function fetchWithAuthRetry(
         attempt++;
         continue;
       }
+      if (!init.signal?.aborted && typeof error === "object" && error !== null) transportErrors.add(error);
       throw error;
     }
     // Every answer is counted, one that is then retried with another token included.

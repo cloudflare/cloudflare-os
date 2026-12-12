@@ -6,14 +6,14 @@ import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery
 import { GoogleCalendarApi, hasCalendarReadRole, hasCalendarWriteRole } from "./calendar-api";
 import type { GoogleCalendarInfo } from "./calendar-types";
 import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
-import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
+import { ChatApi, ChatApiError, chatSpaceIdFromReference, isChatNoAccessError, validateChatSpaceId } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleAccountProfile, getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
 import { CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup } from "./cloud-identity-api";
 import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
 } from "./gmail-group-admission";
-import { AccessTokenProvider, AccessTokenRequest } from "./auth-retry";
+import { AccessTokenProvider, AccessTokenRequest, isTransportError } from "./auth-retry";
 import { sanitizeTokenRefreshError } from "./tasks";
 import {
   DriveApi, DriveApiDisabledError, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, isFileInvisible,
@@ -38,7 +38,7 @@ import type {
   ChatAccountConfiguratorRpc,
 } from "./configurator/chat-account-configurator-types";
 import type { ChatSpaceConfiguratorRpc } from "./configurator/chat-space-configurator-types";
-import type { ChatAppSpaceConfiguratorRpc } from "./configurator/chat-app-space-configurator-types";
+import type { ChatAppSpaceConfiguratorRpc, ChatSpaceMembersResult } from "./configurator/chat-app-space-configurator-types";
 import type { ChatThreadConfiguratorRpc } from "./configurator/chat-thread-configurator-types";
 import type {
   DriveConfiguratorRpc, DriveNode, DriveNodeAncestor, DriveNodePage, DriveWriteAccess,
@@ -48,6 +48,12 @@ import {
   BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GROUP_MAIL_GRANT, OFFICE_IMPORT_GRANT,
   parseResourceUrl, SHARED_DRIVES_GRANT, type ResourceTarget,
 } from "./resources";
+import { obsContext } from "./observability";
+import { CHAT_ASKER_ID_RE, MAX_CHAT_BOT_ASKERS } from "./chat-names";
+import { withDeadline } from "./chat-app";
+import { raceAbort } from "./chat-hooks";
+
+const logger = obsContext.createLogger({ component: "gatekeeper.google.configurators", vendorId: "google" });
 
 /**
  * Mints an access token for a configurator, forwarding `AccessTokenRequest` to the `UserAccount`
@@ -168,13 +174,18 @@ function optionMatches(parts: (string | undefined)[], query: string): boolean {
   return lowerQuery.split(/\s+/).every(term => corpus.includes(term));
 }
 
+/** `text` as the configurator runtime shows it, folded to compare: no controls or invisible marks, single spaces, lowercase. */
+function foldedText(text: string): string {
+  return (displayText(text) ?? "").normalize("NFKC").replace(/\p{C}/gu, "").replace(/\p{Z}+/gu, " ").trim().toLowerCase();
+}
+
 /**
  * When two names would look the same in the picker. First the name as the configurator runtime
  * shows it, so any two the runtime shows identically match; then folded further, past what the
  * runtime strips, because a false match costs only an ID tail.
  */
 function sameNameKey(title: string): string {
-  return (displayText(title) ?? "").normalize("NFKC").replace(/[\p{C}\p{Z}]/gu, "").toLowerCase();
+  return foldedText(title).replaceAll(" ", "");
 }
 
 /** Whether each title looks like another's among `titles` (see `sameNameKey`). */
@@ -794,15 +805,128 @@ export async function listChatSpaceOptions(
   return options.slice(0, 100);
 }
 
+/**
+ * Membership pages, of MEMBER_PICKER_PAGE_SIZE joined people each, read for the allowed-people
+ * picker within MEMBER_PICKER_DEADLINE_MS: up to 8,000 people.
+ */
+const MEMBER_PICKER_PAGES = 8;
+const MEMBER_PICKER_PAGE_SIZE = 1000;
+const MEMBER_PICKER_DEADLINE_MS = 4_000;
+/**
+ * How long a room's whole member list serves searches before one reads it again, so that a list
+ * a space manager has since hidden, or changed, is not served for the rest of the dialog.
+ */
+const ROSTER_TTL_MS = 60_000;
+/** As ROSTER_TTL_MS, for a list Google refused, cut short, or rate-limited outright. */
+const ROSTER_RETRY_COOLDOWN_MS = 15_000;
+/** The most rooms' member lists one picker keeps, the least recently searched making room. */
+const MAX_CACHED_ROSTERS = 4;
+/** Bounds the lookups that pre-fill the picker, which Edit's first render waits for. */
+const PREFILL_DEADLINE_MS = 3_000;
+/** The most people Chat leaves unnamed whose profiles are read, in one request, within PEOPLE_ENRICH_DEADLINE_MS. */
+const PEOPLE_ENRICH_CAP = 200;
+const PEOPLE_ENRICH_DEADLINE_MS = 1_000;
+/** The most people one search of the allowed-people picker offers. */
+const MAX_SEARCH_MEMBER_OPTIONS = 50;
+
+/** What the picker knows of one person in a room, from Chat and, where it named them not, their profile. */
+type RoomPerson = { name?: string; email?: string };
+type ProfileDetails = Map<string, RoomPerson>;
+/**
+ * A room's members as read: refused by Google Chat, or each joined person besides the person
+ * themself by `users/{id}`, whether pages were left unread, the options they make, and whether time
+ * or quota cut the reading short, so a search reads them again soon.
+ */
+type RoomRoster =
+  | { unavailable: true }
+  | { unavailable?: false; people: Map<string, RoomPerson>; pagesIncomplete: boolean; members: ConfiguratorOption[]; cutShort: boolean };
+
+/** The picker's options for `people`, by name: two alike show their emails, else their ids. */
+function formatRoomMembers(people: ReadonlyMap<string, RoomPerson>): ConfiguratorOption[] {
+  const options = [...people].map(([user, person]) => {
+    const bareId = user.slice("users/".length);
+    return { value: bareId, title: person.name ?? bareId, email: person.email };
+  });
+  const collides = sameNamed(options.map(option => option.title));
+  return options.map(({ email, ...option }, index) => ({
+    ...option,
+    ...(email ? { subtitle: email } : collides[index] ? { subtitle: option.value } : {}),
+  })).toSorted((a, b) => a.title.localeCompare(b.title));
+}
+
+/** A name as the configurator runtime shows it, or undefined where nothing would be left to show. */
+const shownName = (name: string | undefined) => displayText(name)?.trim() || undefined;
+
+/** `person` with what `profile` adds, keeping what Chat already said. */
+const withProfile = (person: RoomPerson, profile: RoomPerson): RoomPerson =>
+  ({ name: person.name ?? profile.name, email: person.email ?? profile.email });
+
+/**
+ * The People profiles of `users` (`users/{id}`, at most 200), or undefined where they can't be
+ * read: names and emails only make the picker easier to read.
+ */
+async function memberProfiles(api: ChatApi, users: readonly string[], options: { retries?: number } = {},
+): Promise<ProfileDetails | undefined> {
+  try {
+    const profiles = await api.profileDetails(users, options);
+    for (const profile of profiles.values()) profile.name = shownName(profile.name);
+    return profiles;
+  } catch (error) {
+    logger.warn("failed to read the profiles of a Google Chat conversation's members",
+      { event: "chat.app.members.profiles.failed", error });
+    return undefined;
+  }
+}
+
+/**
+ * How closely an option's folded name, email and id `fields` match the folded search `term`: 0
+ * where one is the term, 1 where one starts with it or each of its words starts one of those or a
+ * word of the name, else 2.
+ */
+function matchTier(fields: readonly string[], term: string): number {
+  if (fields.includes(term)) return 0;
+  const titleWords = fields[0].split(" ");
+  const starts = (token: string) => fields.some(field => field.startsWith(token)) || titleWords.some(word => word.startsWith(token));
+  return fields.some(field => field.startsWith(term)) || term.split(" ").every(starts) ? 1 : 2;
+}
+
+/** A picked conversation as the Chat bot picker names it, or a bare Chat space id. */
+const SPACE_CHOICE_RE = /^(?:(dm|room):)?([A-Za-z0-9_-]{1,128})$/;
+
+/**
+ * The options of both lookups, or, where one failed, those of the other if it found any, so that a
+ * broken lookup hides nothing the other found; otherwise the failure, the second's first.
+ */
+async function eitherOptions(first: Promise<ConfiguratorOption[]>, second: Promise<ConfiguratorOption[]>,
+): Promise<ConfiguratorOption[]> {
+  const settled = await Promise.allSettled([first, second]);
+  const [a, b] = settled;
+  if (a.status === "fulfilled" && b.status === "fulfilled") return [...a.value, ...b.value];
+  const failure = (b.status === "rejected" ? b : a as PromiseRejectedResult).reason;
+  for (const result of settled) {
+    if (result.status === "fulfilled" && result.value.length > 0) {
+      logger.warn("one of two Google Chat conversation lookups failed",
+        { event: "chat.app.spaces.lookup.partial_failed", error: failure });
+      return result.value;
+    }
+  }
+  throw failure;
+}
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class ChatAppSpaceConfiguratorUI extends RpcTarget implements ChatAppSpaceConfiguratorRpc {
   #appTokens: AccessTokenProvider;
-  #getCredentialsId: () => Promise<string | undefined>;
+  /** Each room's members, read once per frame and account until `expiresAt` (see #loadRoomMembers()). */
+  #memberRosters = new Map<string, { loading: Promise<RoomRoster>; expiresAt: number }>();
+  /** The person's bare Chat user ID, once found. */
+  #ownerId?: string;
+  #getCredentialsId?: () => Promise<string | undefined>;
+  /** The credentials the caches above were filled with. */
+  #credentialsId?: string;
 
   /** `getToken` loads the person's token only while their account grants a Chat bot connection. */
   constructor(getToken: (opts?: AccessTokenRequest) => Promise<GoogleAccessToken>, appTokens: AccessTokenProvider,
-    getCredentialsId: () => Promise<string | undefined>) {
+    getCredentialsId?: () => Promise<string | undefined>) {
     super();
     googleTokenGetters.set(this, getToken);
     this.#appTokens = appTokens;
@@ -810,38 +934,252 @@ export class ChatAppSpaceConfiguratorUI extends RpcTarget implements ChatAppSpac
   }
 
   /**
+   * The account's credentials now, forgetting what was read with others: Allow access may reconnect
+   * the account as someone else. Undefined where they can't be told. Asked until `signal` aborts,
+   * else for PEOPLE_ENRICH_DEADLINE_MS.
+   */
+  async #currentCredentialsId(signal?: AbortSignal): Promise<string | undefined> {
+    if (!this.#getCredentialsId) return undefined;
+    if (!signal) return withDeadline(PEOPLE_ENRICH_DEADLINE_MS, deadline => this.#currentCredentialsId(deadline));
+    const current = await raceAbort(this.#getCredentialsId(), signal);
+    if (this.#credentialsId !== undefined && this.#credentialsId !== current) {
+      this.#ownerId = undefined;
+      this.#memberRosters.clear();
+    }
+    this.#credentialsId = current;
+    return current;
+  }
+
+  /** Throws if the account's credentials are no longer `expected`, so nothing read with them is used. */
+  async #assertCredentialsCurrent(expected: string | undefined, signal?: AbortSignal): Promise<void> {
+    if (await this.#currentCredentialsId(signal) !== expected) throw new Error("Google account changed; please retry.");
+  }
+
+  /**
    * The person's own conversations, as the conversation picker lists them, less their direct
-   * messages with other people, where the app can't answer. Their direct message with the app,
-   * pasted, is found as findAppDm() finds it. Neither is returned once their account, meanwhile,
-   * was reconnected, as without the Chat bot grant or as someone else.
+   * messages with other people, where the app can't answer, each as `room:{id}`, after their direct
+   * message with the app if the query can only mean it, as findAppDm() finds it, by `dm:{id}`, link
+   * or `spaces/{id}`: a bare word names rooms, and the frame offers the DM for an empty search.
+   * A `room:{id}`, as a pre-filled picker searches for its value, finds that conversation alone.
+   * Neither is returned once their account, meanwhile, was reconnected.
    */
   async listChatSpaces(query: string): Promise<ConfiguratorOption[]> {
-    return this.#underSameCredentials(async () => {
-      const spaces = await listChatSpaceOptions(new ChatApi(googleTokenProvider(this)), query, { includeDirectMessages: false });
-      const exact = spaces.length === 0 ? chatSpaceIdFromReference(query) : undefined;
-      return exact === undefined ? spaces : (await this.#findAppDm()).filter(option => option.value === exact);
+    const expected = await this.#currentCredentialsId();
+    const [, kind, id] = SPACE_CHOICE_RE.exec(query.trim()) ?? [];
+    const dmId = kind === "dm" ? id : kind === undefined ? chatSpaceIdFromReference(query) : undefined;
+    const dm = dmId === undefined ? undefined
+      : this.findAppDm().then(options => options.filter(option => option.value === `dm:${dmId}`));
+    const spaces = kind === "dm" ? undefined
+      : listChatSpaceOptions(new ChatApi(googleTokenProvider(this)), kind === "room" ? `spaces/${id}` : query,
+        { includeDirectMessages: false }).then(options => options.map(option => ({ ...option, value: `room:${option.value}` })));
+    const options = await (dm && spaces ? eitherOptions(dm, spaces) : (dm ?? spaces)!);
+    await this.#assertCredentialsCurrent(expected);
+    return options;
+  }
+
+  /**
+   * The person's direct message with the Chat app, as `dm:{id}`, which only the app can look up:
+   * the frame tells it apart by that, since nobody else is there to allow to prompt a gadget.
+   */
+  async findAppDm(): Promise<ConfiguratorOption[]> {
+    const expected = await this.#currentCredentialsId();
+    const dm = await withDeadline(PREFILL_DEADLINE_MS, async signal => {
+      // Asked with the person's token each time, rather than from #ownerId, so that the app looks
+      // nothing up for them once Google has revoked their grant.
+      const { sub } = await getGoogleAccountProfile(googleTokenProvider(this), { signal });
+      return new ChatApi(this.#appTokens, signal).findDirectMessage(`users/${sub}`);
+    });
+    // Not the direct message of whom the account was connected as before.
+    await this.#assertCredentialsCurrent(expected);
+    if (!dm) return [];
+    const option = chatSpaceOption(dm);
+    return [{ ...option, value: `dm:${option.value}`, title: "Direct message with Cloudflare OS" }];
+  }
+
+  /** The person's bare Chat user ID, within PREFILL_DEADLINE_MS. */
+  connectedUserId(): Promise<string> {
+    return withDeadline(PREFILL_DEADLINE_MS, signal => this.#ownerIdWithin(signal));
+  }
+
+  /**
+   * The person's bare Chat user ID, asked once found; aborting `signal` ends the asking. Rejected
+   * where the account reconnects as someone else meanwhile.
+   */
+  async #ownerIdWithin(signal: AbortSignal): Promise<string> {
+    const expected = await this.#currentCredentialsId(signal);
+    if (this.#ownerId !== undefined) return this.#ownerId;
+    const { sub } = await getGoogleAccountProfile(googleTokenProvider(this), { signal });
+    await this.#assertCredentialsCurrent(expected, signal);
+    this.#ownerId = sub;
+    return sub;
+  }
+
+  /**
+   * Up to MAX_SEARCH_MEMBER_OPTIONS people besides this person who have joined the conversation
+   * `spaceId` (no `spaces/`) and match `query`, as bare Chat user IDs, by name, to choose who else
+   * may prompt a gadget (see #loadRoomMembers()): exact matches first, then prefixes, then the rest,
+   * each by name. `rosterTruncated` where some may be missing, or unnamed so a search by name
+   * misses them.
+   */
+  async searchChatSpaceMembers(spaceId: string, query: string): Promise<ChatSpaceMembersResult> {
+    const roster = await this.#loadRoomMembers(spaceId);
+    if (roster.unavailable) return { members: [], rosterUnavailable: true };
+    // As people see names and emails, past invisible marks.
+    const term = foldedText(query);
+    const matches = roster.members.flatMap(option => {
+      const fields = [foldedText(option.title), foldedText(option.subtitle ?? ""), option.value.toLowerCase()];
+      return optionMatches(fields, term) ? [[fields, option] as const] : [];
+    });
+    const ranked = term
+      ? matches.map(([fields, option]) => [matchTier(fields, term), option] as const).toSorted(([a], [b]) => a - b)
+      : matches;
+    const members = ranked.slice(0, MAX_SEARCH_MEMBER_OPTIONS).map(([, option]) => option);
+    const truncated = roster.pagesIncomplete || [...roster.people.values()].some(person => !person.name);
+    return truncated ? { members, rosterTruncated: true } : { members };
+  }
+
+  /**
+   * The people `userIds` (bare Chat user IDs, at most MAX_CHAT_BOT_ASKERS) name, as the picker shows
+   * them: from the room's members where Chat names them, else from their profiles, read once within
+   * PEOPLE_ENRICH_DEADLINE_MS, as for someone who has left. What a profile adds to a member is kept
+   * for later searches. Anyone found in neither is left out.
+   */
+  async resolveChatSpaceMembers(spaceId: string, userIds: string[]): Promise<ConfiguratorOption[]> {
+    validateChatSpaceId(spaceId);
+    const ids = [...new Set(userIds)].filter(id => CHAT_ASKER_ID_RE.test(id)).slice(0, MAX_CHAT_BOT_ASKERS);
+    if (ids.length === 0) return [];
+    const expected = await this.#currentCredentialsId();
+    // Without the member list, profiles still name people.
+    const roster: RoomRoster = await this.#loadRoomMembers(spaceId).catch((error: unknown) => {
+      logger.warn("failed to list a Google Chat conversation's members", { event: "chat.app.members.list.failed", error });
+      return { unavailable: true };
+    });
+    const needsProfile = ids.filter(id => roster.unavailable || !roster.people.get(`users/${id}`)?.name);
+    const profiles: ProfileDetails = await withDeadline(PEOPLE_ENRICH_DEADLINE_MS, signal => memberProfiles(
+      new ChatApi(googleTokenProvider(this), signal), needsProfile.map(id => `users/${id}`), { retries: 1 })) ?? new Map();
+    // Nothing another account read is kept, or shown.
+    await this.#assertCredentialsCurrent(expected);
+    // By id, as others may have changed the roster meanwhile.
+    if (!roster.unavailable) {
+      let changed = false;
+      for (const [user, profile] of profiles) {
+        const person = roster.people.get(user);
+        if (!person) continue;
+        const merged = withProfile(person, profile);
+        if (merged.name === person.name && merged.email === person.email) continue;
+        roster.people.set(user, merged);
+        changed = true;
+      }
+      if (changed) roster.members = formatRoomMembers(roster.people);
+    }
+    const listed = new Map(roster.unavailable ? [] : roster.members.map(option => [option.value, option]));
+    return ids.flatMap(id => {
+      const option = listed.get(id);
+      if (option) return [option];
+      const profile = profiles.get(`users/${id}`);
+      return profile ? [{ value: id, title: profile.name ?? id, ...(profile.email ? { subtitle: profile.email } : {}) }] : [];
     });
   }
 
-  /** The person's direct message with the Chat app, which only the app can look up. */
-  async findAppDm(): Promise<ConfiguratorOption[]> {
-    return this.#underSameCredentials(() => this.#findAppDm());
-  }
-
-  async #findAppDm(): Promise<ConfiguratorOption[]> {
-    const { sub } = await getGoogleAccountProfile(googleTokenProvider(this));
-    const dm = await new ChatApi(this.#appTokens).findDirectMessage(`users/${sub}`);
-    return dm ? [{ ...chatSpaceOption(dm), title: "Direct message with Cloudflare OS" }] : [];
-  }
-
-  /** What `run` answers, refused once the account was reconnected while it ran. */
-  async #underSameCredentials<T>(run: () => Promise<T>): Promise<T> {
-    const credentialsId = await this.#getCredentialsId();
-    const result = await run();
-    if (await this.#getCredentialsId() !== credentialsId) {
-      throw new Error("Google account credentials changed; reopen the picker to continue.");
+  /**
+   * The people besides this person who have joined the conversation `spaceId`, from up to
+   * MEMBER_PICKER_PAGES pages read within MEMBER_PICKER_DEADLINE_MS (`pagesIncomplete` where more
+   * remained, or time, quota, the network or Google's errors ended the reading), or `unavailable`
+   * where Google Chat refuses to list them. Names come from Chat, else from the profiles of up to
+   * PEOPLE_ENRICH_CAP people it leaves unnamed, or names like another's without an email. Read once
+   * per frame and account for ROSTER_TTL_MS, or ROSTER_RETRY_COOLDOWN_MS where it was refused, cut
+   * short or rate-limited; rejected where the account reconnects as someone else meanwhile.
+   */
+  async #loadRoomMembers(spaceId: string): Promise<RoomRoster> {
+    const id = validateChatSpaceId(spaceId);
+    const expected = await this.#currentCredentialsId();
+    const rosters = this.#memberRosters;
+    const cached = rosters.get(id);
+    // Taken out and put back last, as the most recently searched.
+    rosters.delete(id);
+    if (cached && Date.now() < cached.expiresAt) {
+      rosters.set(id, cached);
+      return cached.loading;
     }
-    return result;
+    if (rosters.size >= MAX_CACHED_ROSTERS) rosters.delete(rosters.keys().next().value!);
+    const entry = { loading: this.#readRoomMembers(`spaces/${id}`, expected), expiresAt: Infinity };
+    rosters.set(id, entry);
+    entry.loading.then(roster => {
+      entry.expiresAt = Date.now() + (roster.unavailable || roster.cutShort ? ROSTER_RETRY_COOLDOWN_MS : ROSTER_TTL_MS);
+    }, error => {
+      // Backing off from a rate limit, as Google asks; any other failure the next search reads again.
+      if (error instanceof ChatApiError && error.status === 429) entry.expiresAt = Date.now() + ROSTER_RETRY_COOLDOWN_MS;
+      else if (rosters.get(id) === entry) rosters.delete(id);
+    });
+    return entry.loading;
+  }
+
+  async #readRoomMembers(spaceName: string, expected: string | undefined): Promise<RoomRoster> {
+    const people = new Map<string, RoomPerson>();
+    // A token left over is a page not read.
+    let pageToken: string | undefined;
+    let pagesRead = 0;
+    try {
+      await withDeadline(MEMBER_PICKER_DEADLINE_MS, async signal => {
+        const self = `users/${await this.#ownerIdWithin(signal)}`;
+        await this.#assertCredentialsCurrent(expected, signal);
+        const api = new ChatApi(googleTokenProvider(this), signal);
+        for (let page = 0; page < MEMBER_PICKER_PAGES && !signal.aborted; page++) {
+          let result;
+          try {
+            result = await api.listRawMembers(spaceName, {
+              pageSize: MEMBER_PICKER_PAGE_SIZE, filter: 'member.type = "HUMAN"', showGroups: false, showInvited: false,
+              ...(pageToken ? { pageToken } : {}),
+            });
+          } catch (error) {
+            // Out of time, out of quota, unanswered or failing after the first page, offer the people read
+            // so far; a refusal is still one, however late it comes.
+            const refused = error instanceof ChatApiError && error.status === 403;
+            const transient = !refused && (signal.aborted || isTransportError(error) ||
+              error instanceof ChatApiError && (error.status === 429 || error.status >= 500));
+            if (page > 0 && transient) return;
+            throw error;
+          }
+          pagesRead++;
+          for (const { state, member } of result.items) {
+            if (state === "JOINED" && member?.type === "HUMAN" && member.name?.startsWith("users/") && member.name !== self) {
+              // A blank name or email is none, so that the picker shows, and asks People for, the person's id.
+              people.set(member.name, { name: shownName(member.displayName), email: member.email?.trim() || undefined });
+            }
+          }
+          pageToken = result.nextPageToken;
+          if (!pageToken) return;
+        }
+        // Out of time before a page: not an empty room.
+        if (pagesRead === 0) signal.throwIfAborted();
+      });
+    } catch (error) {
+      // Some conversations keep their member list from their members.
+      if (!(error instanceof ChatApiError && error.status === 403)) throw error;
+      await this.#assertCredentialsCurrent(expected);
+      return { unavailable: true };
+    }
+    // Those unnamed first, then namesakes an email would tell apart; once, briefly: without, people show their ids.
+    const entries = [...people];
+    const collides = sameNamed(entries.map(([, person]) => person.name ?? ""));
+    const unnamed = entries.flatMap(([user, person]) => person.name ? [] : [user]);
+    const namesakes = entries.flatMap(([user, person], index) => person.name && !person.email && collides[index] ? [user] : []);
+    const wanted = [...unnamed, ...namesakes].slice(0, PEOPLE_ENRICH_CAP);
+    if (wanted.length > 0) {
+      const profiles = await withDeadline(PEOPLE_ENRICH_DEADLINE_MS, signal => memberProfiles(
+        new ChatApi(googleTokenProvider(this), signal), wanted, { retries: 1 }));
+      for (const [user, profile] of profiles ?? []) {
+        const person = people.get(user);
+        if (person) people.set(user, withProfile(person, profile));
+      }
+    }
+    // Not another account's members, nor this one's less the other account's person.
+    await this.#assertCredentialsCurrent(expected);
+    return {
+      people, pagesIncomplete: Boolean(pageToken), members: formatRoomMembers(people),
+      // Fewer pages than allowed, with more left: time, quota or an error ended it, which a later search may not.
+      cutShort: Boolean(pageToken) && pagesRead < MEMBER_PICKER_PAGES,
+    };
   }
 }
 

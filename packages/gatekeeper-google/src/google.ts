@@ -1709,7 +1709,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         await this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(userObjectId))
           .getGrantedCredentialSnapshot([resource.urlPattern]);
         let props: GoogleChatGatekeeperImplProps = {
-          userObjectId, spaceId: target.spaceId, app: { displayName: target.displayName },
+          userObjectId, spaceId: target.spaceId, app: {
+            displayName: target.displayName,
+            ...(target.allowedAskers !== undefined ? { allowedAskers: target.allowedAskers } : {}),
+          },
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
       }

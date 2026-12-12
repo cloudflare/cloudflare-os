@@ -409,9 +409,9 @@ class HookBindingQueue extends TestApprovalQueue {
     super();
   }
 
-  override async bindHook(controller: unknown, _hook?: unknown, bound?: { description: string }): Promise<void> {
+  override async bindHook(controller: unknown, _hook?: unknown, description?: unknown): Promise<void> {
     this.storage.kv.put("hookController", controller);
-    if (bound) this.storage.kv.put("hookDescription", bound.description);
+    this.storage.kv.put("hookDescription", description);
   }
 }
 
@@ -1440,8 +1440,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       received: this.#hook.received, failures: this.#hook.failures, submissions,
       observations: observations as Array<{ title: string; subresources?: string[] }>,
       holding: this.#hook.holding === true, starting: this.#hook.starting === true, firings: this.#firings,
-      description: this.ctx.storage.kv.get<string>("hookDescription"),
+      description: this.readHookDescription()?.description,
     };
+  }
+
+  /** The title and description the last subscription bound its hook with. */
+  readHookDescription(): { title: string; description: string } | undefined {
+    return this.ctx.storage.kv.get("hookDescription");
   }
 
   setGmailHookBehavior(behavior: Partial<Omit<GmailHookState, "received">>): void {
