@@ -233,8 +233,9 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
     }
   }
 
-  // The model, and how thinking is shown, before the send button.
-  const modelPicker = <ComposerMenu mode={{ mode: restricted && mode === 'auto' ? 'review' : mode, restricted, onChange: setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
+  // The model, and how thinking is shown, before the send button. How its changes are kept too,
+  // until the first message goes, which takes the one chosen: the chat it becomes changes it after.
+  const modelPicker = <ComposerMenu mode={{ mode: restricted && mode === 'auto' ? 'review' : mode, restricted, onChange: pending ? undefined : setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
   const composerProblem = problem === undefined ? undefined : { message: problem, onDismiss: () => setProblem(undefined) }
 
   // Once something is said, it is shown as the conversation it becomes; if it could not be sent,

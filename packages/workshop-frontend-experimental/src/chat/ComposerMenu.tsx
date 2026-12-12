@@ -13,7 +13,8 @@ export type ComposerMode = {
   mode: ChatMode
   /** The workspace has read sensitive data, which permits no Auto: every change waits for a person. */
   restricted: boolean
-  onChange: (mode: ChatMode) => void
+  /** Left out while it cannot be changed: as a first message goes, which has taken the one chosen. */
+  onChange?: (mode: ChatMode) => void
 }
 
 export type ComposerMenuProps = {
@@ -59,7 +60,7 @@ export const ComposerMenu = ({ mode, modelId, onProblem }: ComposerMenuProps) =>
   }
   const chooseMode = (next: ChatMode) => {
     if (next === mode.mode || connection?.blocked()) return
-    mode.onChange(next)
+    mode.onChange?.(next)
   }
   const thinkingLabel = THINKING_OPTIONS.find(({ id }) => id === thinking)?.label
 
@@ -84,7 +85,7 @@ export const ComposerMenu = ({ mode, modelId, onProblem }: ComposerMenuProps) =>
               {modes.map(({ mode: value, label, description }) => {
                 const refused = value === 'auto' && mode.restricted
                 return (
-                  <DropdownMenu.RadioItem key={value} value={value} disabled={refused} description={refused ? RESTRICTED : description}>
+                  <DropdownMenu.RadioItem key={value} value={value} disabled={refused || (!mode.onChange && value !== mode.mode)} description={refused ? RESTRICTED : description}>
                     {label}
                   </DropdownMenu.RadioItem>
                 )

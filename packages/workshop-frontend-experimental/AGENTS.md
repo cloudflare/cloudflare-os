@@ -1460,7 +1460,8 @@ for you) or Auto (it goes ahead, asking only where the organization requires it,
 this chat alone (`setChatMode`, shown at once and put back with why where it is refused); Fork,
 which also holds what the user does in a gadget opened in the chat, is offered in developer mode
 alone, and listed for a chat already in it. A new chat starts in Review unless Auto is picked before
-it is sent (`startConversation`'s `mode`). A workspace that has read sensitive data permits no
+it is sent (`startConversation`'s `mode`), and the menu holds the one sent with while the first
+message is on its way (`ComposerMode.onChange`, left out). A workspace that has read sensitive data permits no
 Auto: the server delivers such a chat as Review, the menu has Auto off with why, and a new chat
 asked for in Auto starts in Review there. Choosing a model is choosing it in the settings
 (`setPreferred`, which tells `useDefaultModel`), so it is the model for every chat from the next
@@ -2034,7 +2035,8 @@ gadget's settings, Blueprints and a blueprint) goes back on Escape as on that bu
 (`hooks/useEscapeBack.ts`, called by its route with what the button does, and by `AsidePane` for
 a gadget's settings shown beside a chat). Escape is first for
 whatever else would take it: a dialog, menu or list open over the page, a field being written in,
-and anything that prevented the key's default.
+and anything that prevented the key's default, as a pin being dragged does (`pinDrag`), which
+Escape puts back.
 
 A workspace's page (`/workspace/<id>`) is laid out as a chat's settings page is: its icon and its
 title, renamed where it is (`EditableTitle`) by whoever may build in it, then tabs (`?tab=`, kept
