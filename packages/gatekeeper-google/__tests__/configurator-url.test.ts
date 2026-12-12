@@ -189,8 +189,7 @@ describe("Calendar configurator URLs", () => {
   it("keeps a requested connection's access through the form", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canReadCalendar: vi.fn(async () => true),
-      canWriteCalendar: vi.fn(async () => true),
+      getCalendarAccess: vi.fn(async () => "write" as const),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
     const roundTrip = async (resourceUrl: string) => parseResourceUrl(calendarConfigurator.resourceUrl!({
@@ -208,8 +207,7 @@ describe("Calendar configurator URLs", () => {
 
   it("leaves the access to the user when a request's can't be read for certain", async () => {
     const ui = {
-      canReadCalendar: vi.fn(async () => true),
-      canWriteCalendar: vi.fn(async () => true),
+      getCalendarAccess: vi.fn(async () => "write" as const),
     } as unknown as CalendarConfiguratorRpc;
     for (const query of ["access=readonly", "access=write&access=read"]) {
       const values = await calendarConfigurator.initialValuesFromResourceUrl!({
@@ -236,7 +234,7 @@ describe("Calendar configurator URLs", () => {
   it("leaves a suggested calendar unselected when the recipient cannot read it", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canReadCalendar: vi.fn(async () => false),
+      getCalendarAccess: vi.fn(async () => "none" as const),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -249,15 +247,14 @@ describe("Calendar configurator URLs", () => {
 
     expect(values).toEqual({ availabilityMode: "thisCalendar", access: "read" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
-    expect(ui.canReadCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
+    expect(ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
 
   // Every change the connection was asked for would fail on it.
   it("leaves a suggested calendar unselected on a request for changes when the recipient can only read it", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canReadCalendar: vi.fn(async () => true),
-      canWriteCalendar: vi.fn(async () => false),
+      getCalendarAccess: vi.fn(async () => "read" as const),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -270,7 +267,7 @@ describe("Calendar configurator URLs", () => {
 
     expect(values).toEqual({ availabilityMode: "thisCalendar", access: "write" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
-    expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
+    expect(ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
 
   // The runtime discards every seeded value when the initializer throws, which silently turned a
@@ -278,7 +275,7 @@ describe("Calendar configurator URLs", () => {
   it("keeps the requested availability mode when the calendar lookup fails", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canWriteCalendar: vi.fn(async () => { throw new Error("[http=503]"); }),
+      getCalendarAccess: vi.fn(async () => { throw new Error("[http=503]"); }),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -296,7 +293,7 @@ describe("Calendar configurator URLs", () => {
   it("keeps a suggested calendar when the recipient can change it", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canWriteCalendar: vi.fn(async () => true),
+      getCalendarAccess: vi.fn(async () => "write" as const),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -313,7 +310,7 @@ describe("Calendar configurator URLs", () => {
       access: "write",
     });
     expect(calendarConfigurator.isReady!({ values })).toBe(true);
-    expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("shared@example.com");
+    expect(ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("shared@example.com");
   });
 });
 

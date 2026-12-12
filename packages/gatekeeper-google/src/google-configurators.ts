@@ -334,12 +334,10 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     return calendarId;
   }
 
-  async canReadCalendar(calendarId: string): Promise<boolean> {
-    return (await calendarApi(this)).hasCalendarRole(calendarId, hasCalendarReadRole);
-  }
-
-  async canWriteCalendar(calendarId: string): Promise<boolean> {
-    return (await calendarApi(this)).hasCalendarRole(calendarId, hasCalendarWriteRole);
+  async getCalendarAccess(calendarId: string): Promise<"none" | "read" | "write"> {
+    let calendar = await (await calendarApi(this)).findCalendar(calendarId);
+    if (!calendar || !hasCalendarReadRole(calendar)) return "none";
+    return hasCalendarWriteRole(calendar) ? "write" : "read";
   }
 
   async listCalendars(query: string): Promise<ConfiguratorOption[]> {

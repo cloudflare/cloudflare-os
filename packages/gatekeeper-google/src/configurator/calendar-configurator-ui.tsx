@@ -47,7 +47,9 @@ function ensureWritability(
   const request = ++checkRequest;
   checkedCalendar = { id: calendarId, state: "loading" };
   const known = knownWritability.get(calendarId);
-  const check = known !== undefined ? Promise.resolve(known) : ui.canWriteCalendar(calendarId);
+  const check = known !== undefined
+    ? Promise.resolve(known)
+    : ui.getCalendarAccess(calendarId).then(role => role === "write");
   check.then(
     canWrite => {
       if (request !== checkRequest) return;
@@ -86,15 +88,12 @@ async function usableCalendar(suggested: string, access: "read" | "write", ui: C
     return { calendarId: id };
   }
   if (!suggested) return {};
-  if (access === "write") {
-    const canWrite = await ui.canWriteCalendar(suggested);
-    knownWritability.set(suggested, canWrite);
-    return canWrite ? { calendarId: suggested } : {};
-  }
-  if (!await ui.canReadCalendar(suggested)) return {};
-  // Let the read-only form mount immediately without blocking on a second Google round-trip;
-  // render probes writability in the background while keeping Write disabled.
-  return { calendarId: suggested, writeRestriction: "unknown" as const };
+  const role = await ui.getCalendarAccess(suggested);
+  if (role === "none") return {};
+  const canWrite = role === "write";
+  knownWritability.set(suggested, canWrite);
+  if (access === "write") return canWrite ? { calendarId: suggested } : {};
+  return { calendarId: suggested, ...(canWrite ? {} : { writeRestriction: "readOnly" as const }) };
 }
 
 export default {

@@ -47,18 +47,18 @@ type OpenOptions = {
   openOn?: string;
   calendars?: ConfiguratorOption[];
   listCalendars?: (query: string) => Promise<ConfiguratorOption[]>;
-  canReadCalendar?: (calendarId: string) => Promise<boolean>;
-  canWriteCalendar?: (calendarId: string) => Promise<boolean>;
+  getCalendarAccess?: (calendarId: string) => Promise<"none" | "read" | "write">;
 };
 
 async function open({
   openOn,
   calendars = CALENDARS,
   listCalendars = async () => calendars,
-  canReadCalendar = async id => calendars.some(calendar => calendar.value === id),
-  canWriteCalendar = async id => {
+  getCalendarAccess = async id => {
     const meta = calendars.find(calendar => calendar.value === id)?.meta;
-    return meta === "owner" || meta === "writer" || meta === "writerWithoutPrivateAccess";
+    if (meta === "owner" || meta === "writer" || meta === "writerWithoutPrivateAccess") return "write";
+    if (meta === "reader") return "read";
+    return "none";
   },
 }: OpenOptions = {}) {
   vi.resetModules();
@@ -66,8 +66,7 @@ async function open({
   const spec = (await import("../src/configurator/calendar-configurator-ui")).default as unknown as Spec;
   const ui: CalendarConfiguratorRpc = {
     listCalendars: vi.fn(listCalendars),
-    canReadCalendar: vi.fn(canReadCalendar),
-    canWriteCalendar: vi.fn(canWriteCalendar),
+    getCalendarAccess: vi.fn(getCalendarAccess),
     getPrimaryCalendarId: vi.fn(async () => "own@example.com"),
   };
   const prefilled = openOn === undefined ? undefined : await spec.initialValuesFromResourceUrl({
@@ -126,8 +125,8 @@ describe("Calendar configurator UI", () => {
     frame.chooseAccess("write");
     expect(frame.accessCards().value).toBe("read");
     expect(frame.url()).toMatchObject({ readOnly: true });
-    // Role came from listCalendars meta without an extra canWriteCalendar RPC.
-    expect(frame.ui.canWriteCalendar).not.toHaveBeenCalled();
+    // Role came from listCalendars meta without an extra getCalendarAccess RPC.
+    expect(frame.ui.getCalendarAccess).not.toHaveBeenCalled();
   });
 
   it.each(["own@example.com", "team@example.com", "limited@example.com"])(
@@ -189,8 +188,12 @@ describe("Calendar configurator UI", () => {
       openOn: "https://calendar.google.com/calendar/events%40group.calendar.google.com/?availability=thisCalendar&access=read",
     });
 
+    expect(frame.ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("events@group.calendar.google.com");
     expect(frame.accessCards().value).toBe("read");
-    expect(frame.writeOption().disabled).toBe(true);
+    expect(frame.writeOption()).toMatchObject({
+      disabled: true,
+      description: "Your account can only read this calendar.",
+    });
     expect(frame.ready()).toBe(true);
     expect(frame.url()).toMatchObject({
       calendarId: "events@group.calendar.google.com",
@@ -203,6 +206,7 @@ describe("Calendar configurator UI", () => {
       openOn: "https://calendar.google.com/calendar/team%40example.com/?availability=thisCalendar&access=read",
     });
 
+    expect(frame.ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("team@example.com");
     expect(frame.accessCards().value).toBe("read");
     expect(frame.writeOption().disabled).toBe(false);
     expect(frame.ready()).toBe(true);
@@ -215,15 +219,18 @@ describe("Calendar configurator UI", () => {
     });
   });
 
-  it("opens a read-only prefill immediately while canWriteCalendar is still pending", async () => {
-    const probe = Promise.withResolvers<boolean>();
+  it("keeps Read and change events disabled while an unknown-role selection probe is pending and updates on settle", async () => {
+    const probe = Promise.withResolvers<"none" | "read" | "write">();
     const frame = await open({
-      openOn: "https://calendar.google.com/calendar/events%40group.calendar.google.com/?availability=thisCalendar&access=read",
-      canWriteCalendar: () => probe.promise,
+      calendars: [{ value: "events@group.calendar.google.com", title: "CF Internal Events Calendar" }],
+      getCalendarAccess: () => probe.promise,
     });
 
-    // Form mounted without waiting for canWriteCalendar; Read only is ready and Write is disabled.
-    expect(frame.ui.canWriteCalendar).toHaveBeenCalledOnce();
+    frame.chooseAccess("read");
+    await frame.loadCalendars();
+    frame.chooseCalendar("events@group.calendar.google.com");
+
+    expect(frame.ui.getCalendarAccess).toHaveBeenCalledOnce();
     expect(frame.accessCards().value).toBe("read");
     expect(frame.writeOption()).toMatchObject({
       disabled: true,
@@ -234,7 +241,7 @@ describe("Calendar configurator UI", () => {
     expect(frame.accessCards().value).toBe("read");
     expect(frame.url()).toMatchObject({ readOnly: true });
 
-    probe.resolve(false);
+    probe.resolve("read");
     await answered();
 
     expect(frame.accessCards().value).toBe("read");
@@ -245,32 +252,16 @@ describe("Calendar configurator UI", () => {
     expect(frame.ready()).toBe(true);
   });
 
-  it("re-enables Read and change events once a pending writability check confirms write access", async () => {
-    const probe = Promise.withResolvers<boolean>();
+  it("keeps Read and change events disabled when the unknown-role probe fails", async () => {
+    const probe = Promise.withResolvers<"none" | "read" | "write">();
     const frame = await open({
-      openOn: "https://calendar.google.com/calendar/team%40example.com/?availability=thisCalendar&access=read",
-      canWriteCalendar: () => probe.promise,
+      calendars: [{ value: "events@group.calendar.google.com", title: "CF Internal Events Calendar" }],
+      getCalendarAccess: () => probe.promise,
     });
 
-    expect(frame.writeOption().disabled).toBe(true);
-    probe.resolve(true);
-    await answered();
-
-    expect(frame.writeOption()).toMatchObject({
-      disabled: false,
-      description: "Also create and change events where your account can edit the calendar.",
-    });
-    frame.chooseAccess("write");
-    expect(frame.accessCards().value).toBe("write");
-    expect(frame.url()).toMatchObject({ calendarId: "team@example.com", readOnly: false });
-  });
-
-  it("keeps Read and change events disabled when the writability probe fails", async () => {
-    const probe = Promise.withResolvers<boolean>();
-    const frame = await open({
-      openOn: "https://calendar.google.com/calendar/events%40group.calendar.google.com/?availability=thisCalendar&access=read",
-      canWriteCalendar: () => probe.promise,
-    });
+    frame.chooseAccess("read");
+    await frame.loadCalendars();
+    frame.chooseCalendar("events@group.calendar.google.com");
 
     expect(frame.writeOption().disabled).toBe(true);
     probe.reject(new Error("[http=503]"));
@@ -307,22 +298,26 @@ describe("Calendar configurator UI", () => {
     expect(frame.url()).toMatchObject({ calendarId: "team@example.com", readOnly: true });
   });
 
-  it("recovers from a failed or pending writability probe when search confirms the role, ignoring the late probe", async () => {
-    const probe = Promise.withResolvers<boolean>();
+  it("recovers from a pending unknown-role probe when search confirms the role, ignoring the late probe", async () => {
+    const probe = Promise.withResolvers<"none" | "read" | "write">();
+    let searches = 0;
     const frame = await open({
-      openOn: "https://calendar.google.com/calendar/team%40example.com/?availability=thisCalendar&access=read",
-      canWriteCalendar: () => probe.promise,
-      listCalendars: async () => [
-        { value: "team@example.com", title: "Team Calendar", meta: "writer" },
-      ],
+      getCalendarAccess: () => probe.promise,
+      listCalendars: async () => searches++ === 0
+        ? [{ value: "team@example.com", title: "Team Calendar" }]
+        : [{ value: "team@example.com", title: "Team Calendar", meta: "writer" }],
     });
 
-    expect(frame.writeOption().disabled).toBe(true);
+    frame.chooseAccess("read");
     await frame.loadCalendars();
+    frame.chooseCalendar("team@example.com");
+    expect(frame.writeOption().disabled).toBe(true);
 
+    await frame.loadCalendars("team");
     expect(frame.writeOption().disabled).toBe(false);
+
     // The superseded probe resolving later cannot overwrite the role search learned.
-    probe.resolve(false);
+    probe.resolve("read");
     await answered();
 
     expect(frame.writeOption().disabled).toBe(false);
@@ -331,10 +326,10 @@ describe("Calendar configurator UI", () => {
   });
 
   it("withholds write readiness when selecting a calendar with unknown writability until confirmed", async () => {
-    const check = Promise.withResolvers<boolean>();
+    const check = Promise.withResolvers<"none" | "read" | "write">();
     const frame = await open({
       calendars: [{ value: "unknown@example.com", title: "Unknown Role Calendar" }],
-      canWriteCalendar: () => check.promise,
+      getCalendarAccess: () => check.promise,
     });
 
     frame.chooseAccess("write");
@@ -345,7 +340,7 @@ describe("Calendar configurator UI", () => {
     expect(frame.writeOption().disabled).toBe(true);
     expect(frame.ready()).toBe(false);
 
-    check.resolve(true);
+    check.resolve("write");
     await answered();
 
     expect(frame.accessCards().value).toBe("write");

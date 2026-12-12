@@ -19,11 +19,8 @@ export interface CalendarConfiguratorRpc {
   /** List readable calendars matching the search query. */
   listCalendars(query: string): Promise<ConfiguratorOption[]>;
 
-  /** Return whether the connected account can read the exact calendar. */
-  canReadCalendar(calendarId: string): Promise<boolean>;
-
-  /** Return whether the connected account can create and change events on the exact calendar. */
-  canWriteCalendar(calendarId: string): Promise<boolean>;
+  /** Return the connected account's access level on the exact calendar. */
+  getCalendarAccess(calendarId: string): Promise<"none" | "read" | "write">;
 
   /** Resolve the connected account's primary calendar to its stable calendar ID. */
   getPrimaryCalendarId(): Promise<string>;
