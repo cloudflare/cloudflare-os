@@ -1410,8 +1410,7 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   so, counting only copies of blueprints with a build cost), then each, most made first, their
   copies by day as tiny bars on one scale (`components/MiniBars`). One colour means one thing
   throughout (`usage/usagePalette.ts` over `components/chartTones.ts`): a source, money or people;
-  money follows one rule (`formatMoney`). `usage/usageCompat.ts` fills in what a backend answering
-  the earlier usage API leaves out, and goes once every backend answers as defined. The view and
+  money follows one rule (`formatMoney`). The view and
   window are in the address beside the part (`?section=admin-insights&view=people&days=7`, read by
   `usageShownOf`, plain and tested), replaced as the audit log's filters are. The overview is read
   whichever view shows, as it says when the figures were read, how far the data reaches and

@@ -117,7 +117,11 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                 kind="bar"
                 days={byDay.map(({ day }) => formatDay(day))}
                 dayNames={byDay.map(({ day }) => formatLongDay(day))}
-                series={[{ label: 'Calls', values: byDay.map(({ connectionCalls }) => connectionCalls), tone: 'strong' }]}
+                series={ADMIN_USAGE_CONNECTION_SOURCES.map((source) => ({
+                  label: SOURCE_NAMES[source],
+                  values: byDay.map(({ connectionCallsBySource }) => connectionCallsBySource.find((part) => part.source === source)?.calls ?? 0),
+                  tone: SOURCE_TONES[source],
+                }))}
                 formatValue={formatCount}
                 formatTick={formatCompactCount}
                 integer

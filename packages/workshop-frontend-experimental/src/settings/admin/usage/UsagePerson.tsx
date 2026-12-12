@@ -10,7 +10,6 @@ import { Button, Dialog } from '@gadgets/ui'
 import {
   formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMaybeMoney, formatMoney, formatShare, modelName, SOURCE_NAMES, UNKNOWN, utcDay,
 } from './usageFigures'
-import { compatGadgets } from './usageCompat'
 import { UsageGadget } from './UsageGadget'
 import { ReadFailed } from './UsageList'
 import { TIER_NAMES } from './UsageOverview'
@@ -82,7 +81,7 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
       <div className="grid gap-6 sm:grid-cols-2">
         <Part title="By source">
           {topSource === 0
-            ? <Quiet>{total === 0 ? 'No spend in this time.' : 'Not split by source for this time.'}</Quiet>
+            ? <Quiet>No spend in this time.</Quiet>
             : (
                 <ul className="flex flex-col">
                   {detail.spendBySource.filter(({ cost }) => cost > 0).map(({ purpose, cost }) => (
@@ -158,7 +157,7 @@ const PersonDetail = ({ person, days, onGadget }: { person: AdminUsagePerson; da
     admin.getUsagePerson(person.id, { days }))
   // Owners are searched by id among titles and names too, so only theirs are kept.
   const { value: gadgets, failed: gadgetsFailed, reload: reloadGadgets } = useUsageRead(JSON.stringify(['gadgets', person.id, days]), (admin) =>
-    admin.getUsageGadgets({ days, query: person.id, sort: 'usersBesidesOwner', limit: GADGETS_READ }).then(compatGadgets))
+    admin.getUsageGadgets({ days, query: person.id, sort: 'usersBesidesOwner', limit: GADGETS_READ }))
   const { value: blueprints, failed: blueprintsFailed, reload: reloadBlueprints } = useUsageRead(JSON.stringify(['blueprints', days]), (admin) =>
     admin.getUsageBlueprints({ days }))
   const theirs = gadgets?.gadgets

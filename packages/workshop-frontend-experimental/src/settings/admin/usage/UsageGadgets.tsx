@@ -6,7 +6,6 @@ import { cn } from '@cloudflare/kumo/utils'
 import type { AdminUsageGadget, AdminUsageGadgetFilter, AdminUsageGadgetSort, AdminUsageOverview } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, shownColumns, UNKNOWN, utcDay } from './usageFigures'
-import { compatGadgets } from './usageCompat'
 import { SHARING_DETAILS, SHARING_NAMES, UsageGadget, workspaceLine } from './UsageGadget'
 import { Briefs, DashLegend, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
 import { useServices, vendorFace } from './useServices'
@@ -87,7 +86,7 @@ export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
   const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
-    admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, filter: filter === 'all' ? undefined : filter, offset, limit: USAGE_GADGETS_PAGE_SIZE }).then(compatGadgets))
+    admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, filter: filter === 'all' ? undefined : filter, offset, limit: USAGE_GADGETS_PAGE_SIZE }))
   const today = utcDay(Date.now())
 
   const shown = shownColumns(COLUMNS, choices)

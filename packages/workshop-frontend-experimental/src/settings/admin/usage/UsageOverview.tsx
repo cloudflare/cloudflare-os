@@ -174,6 +174,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
             <Line label="Built" change={against(gadgets.created)} days={days}>{formatCount(gadgets.created.value)}</Line>
             <Line label={<UsageHint hint="People who opened any gadget">Using gadgets</UsageHint>} change={against(gadgets.users)} days={days}>{formatCount(gadgets.users.value)}</Line>
             <Line label={<UsageHint hint="People who own a gadget someone else opened">Their makers</UsageHint>} change={against(people.reachBuilders)} days={days}>{formatCount(people.reachBuilders.value)}</Line>
+            <Line label={<UsageHint hint="Times a schedule, event or callback woke a gadget">Automation runs</UsageHint>} change={against(gadgets.runs)} days={days}>{formatCount(gadgets.runs.value)}</Line>
           </Tile>
         </div>
       </div>

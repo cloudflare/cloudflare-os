@@ -29,6 +29,19 @@ const recordedBackFor = (fake: UsageFake) => (fake === 'recent' ? 11 : 400)
 // Each purpose's share of a day's spend, in ADMIN_USAGE_PURPOSES order.
 const PURPOSE_SHARES = [0.66, 0.07, 0.15, 0.09, 0.03]
 
+// Each source's share of a day's connection calls, in ADMIN_USAGE_CONNECTION_SOURCES order.
+const CALL_SHARES = [0.45, 0.2, 0.15, 0.2]
+
+// A day's `calls` split by source, the last taking what rounding leaves.
+const callsBySourceOf = (calls: number): AdminUsageDay['connectionCallsBySource'] => {
+  let left = calls
+  return ADMIN_USAGE_CONNECTION_SOURCES.map((source, index) => {
+    const part = index === CALL_SHARES.length - 1 ? left : Math.round(calls * CALL_SHARES[index]!)
+    left -= part
+    return { source, calls: part }
+  })
+}
+
 // Usage on each day `daysBack` before today: busier on weekdays, and growing a little.
 const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay, 'day'> => {
   const weekday = new Date(TODAY - daysBack * DAY_MS).getUTCDay()
@@ -38,6 +51,7 @@ const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay,
   const chatters = Math.round(active * (0.7 + random() * 0.2))
   const builders = Math.round(active * (0.2 + random() * 0.15))
   const spend = round2(chatters * (1.1 + random() * 1.6))
+  const connectionCalls = Math.round(active * (4 + random() * 4))
   return {
     active,
     builders,
@@ -46,12 +60,14 @@ const dayFigures = (daysBack: number, random: () => number): Omit<AdminUsageDay,
     weeklyActive: Math.round(active * (1.6 + random() * 0.3)),
     spend,
     spendBySource: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: round2(spend * PURPOSE_SHARES[index]!) })),
-    connectionCalls: Math.round(active * (4 + random() * 4)),
+    connectionCalls,
+    connectionCallsBySource: callsBySourceOf(connectionCalls),
   }
 }
 
 const NOTHING: Omit<AdminUsageDay, 'day'> = {
   active: 0, builders: 0, chatters: 0, gadgetUsers: 0, weeklyActive: 0, spend: 0, spendBySource: ADMIN_USAGE_PURPOSES.map((purpose) => ({ purpose, cost: 0 })), connectionCalls: 0,
+  connectionCallsBySource: callsBySourceOf(0),
 }
 
 // The days of a window `days` long ending `endBack` days before today, oldest first. Days before
@@ -319,6 +335,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       used: { value: count(gadgets, ({ users }) => users > 0), previous: 6 },
       usedByOthers: { value: count(gadgets, ({ usersBesidesOwner }) => usersBesidesOwner > 0), previous: 4 },
       users: { value: Math.round(active.length * 0.7), previous: Math.round(active.length * 0.6) },
+      runs: { value: total(gadgets, ({ runs }) => runs), previous: Math.round(total(gadgets, ({ runs }) => runs) * 0.8) },
     },
     spend: {
       total: { value: spend, previous: spendBefore },

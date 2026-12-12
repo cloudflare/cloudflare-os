@@ -13,7 +13,7 @@ export const SHARING_NAMES: Record<AdminUsageSharing, string> = { private: 'Priv
 export const SHARING_DETAILS: Record<AdminUsageSharing, string> = {
   private: 'Only its owner can reach it',
   shared: 'Collaborators its owner added can reach it',
-  link: 'Anyone with its share link can reach it',
+  link: 'Anyone with a share link to it can reach it',
 }
 
 /** Where a gadget lives, said as a workspace: "in Platform team workspace". */

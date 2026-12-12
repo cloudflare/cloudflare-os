@@ -5,7 +5,6 @@ import { cn } from '@cloudflare/kumo/utils'
 import type { AdminUsagePeopleSort, AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, UNKNOWN, utcDay } from './usageFigures'
-import { compatPeople } from './usageCompat'
 import { Briefs, DashLegend, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
 import { TIER_NAMES } from './UsageOverview'
 import { UsagePerson } from './UsagePerson'
@@ -84,7 +83,7 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
   const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
-    admin.getUsagePeople({ days, sort: order.by, direction: order.direction, query: query || undefined, offset, limit: USAGE_PEOPLE_PAGE_SIZE }).then(compatPeople))
+    admin.getUsagePeople({ days, sort: order.by, direction: order.direction, query: query || undefined, offset, limit: USAGE_PEOPLE_PAGE_SIZE }))
   const now = new Date()
 
   const shown = shownColumns(COLUMNS, choices)
