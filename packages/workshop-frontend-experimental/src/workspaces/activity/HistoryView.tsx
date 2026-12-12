@@ -61,8 +61,8 @@ export const HistoryView = ({ history, viewerId, chatOf, chatHref, onOpenChat, o
   useEffect(() => {
     const end = endRef.current
     if (!scrolls || !end || !read || !more || reading || problem) return
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) onLoadOlder()
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)!.isIntersecting) onLoadOlder()
     }, { root: scrollRef.current, rootMargin: '0px 0px 300px 0px' })
     observer.observe(end)
     return () => observer.disconnect()

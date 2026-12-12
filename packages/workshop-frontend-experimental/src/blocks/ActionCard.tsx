@@ -1,6 +1,7 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { Badge } from '@cloudflare/kumo'
+import { cn } from '@cloudflare/kumo/utils'
 import { Alert02Icon, SecurityCheckIcon, SecurityWarningIcon } from '@/components/icons'
 import { Button, Markdown, useReducedMotion } from '@gadgets/ui'
 import { Card } from '@/components/Card'
@@ -42,6 +43,8 @@ export type ActionCardProps = Request & {
       state: 'queued'
       /** It is why a chat in Auto asks at all: the organization requires approval for it. */
       required?: boolean
+      /** A chat in Auto applies it by itself, with nobody asked: it says Auto where it will say it was approved. */
+      automatic?: boolean
       incomplete?: boolean
       restricted?: boolean
     }
@@ -80,6 +83,11 @@ export const ActionCard = (props: ActionCardProps) => {
   const [pending, run] = usePending()
   const id = useId()
   const hasRequest = description !== '' || fields.length > 0
+  // It says Auto, or said so before it was decided: its word then changes where it is.
+  const automatic = props.state === 'queued' && props.automatic === true
+  const decided = props.state === 'approved' || props.state === 'denied'
+  const [saidAuto, setSaidAuto] = useState(false)
+  if (automatic && !saidAuto) setSaidAuto(true)
   const request = hasRequest && (
     <Disclosure open={open} onToggle={onToggle} summary="Request" className="-mx-2 -my-1">
       <div id={`${id}-request`} className="mx-2 mt-2 mb-1 flex flex-col gap-3">
@@ -95,11 +103,25 @@ export const ActionCard = (props: ActionCardProps) => {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <h3 id={`${id}-title`} className="font-medium text-kumo-default">{title}</h3>
-          {(props.state === 'approved' || props.state === 'denied') && (
-            <Badge variant={props.state === 'approved' ? 'success' : 'error'}>{props.resolution}</Badge>
-          )}
-          {/* Where how it was decided will be, so the card keeps its shape once it is. */}
-          {props.state === 'queued' && (props.required ? <StatusPill words="Needs approval" tone="warning" /> : <Badge variant="outline">Waiting</Badge>)}
+          {automatic || (saidAuto && decided)
+            ? (
+              // One over the other, in the room the wider takes, which is how it was decided: the
+              // card is as wide before it is applied as after, and the one word gives way to the other.
+              <span className="inline-grid items-center justify-items-start">
+                <Badge variant={props.state === 'denied' ? 'error' : 'success'} aria-hidden={!decided} className={cn(LAYER, !decided && 'opacity-0')}>
+                  {decided ? props.resolution : AUTO_APPROVED}
+                </Badge>
+                <Badge variant="outline" aria-hidden={decided} className={cn(LAYER, '-my-px', decided && 'opacity-0')}>Auto</Badge>
+              </span>
+            )
+            : (
+              <>
+                {decided && <Badge variant={props.state === 'approved' ? 'success' : 'error'}>{props.resolution}</Badge>}
+                {/* Where how it was decided will be, so the card keeps its shape once it is: an outlined
+                    badge is its outline taller than the one that follows it, which it gives back. */}
+                {props.state === 'queued' && (props.required ? <StatusPill words="Needs approval" tone="warning" /> : <Badge variant="outline" className="-my-px">Waiting</Badge>)}
+              </>
+            )}
         </div>
         {resource ? <ResourceLink {...resource} /> : props.state === 'pending' && <span className="text-sm text-kumo-subtle">Needs your approval</span>}
       </div>
@@ -120,7 +142,9 @@ export const ActionCard = (props: ActionCardProps) => {
   ].filter(Boolean).join(' ') || undefined
 
   return (
-    <Card>
+    // As wide as the conversation lets it be from the start, as the question about the chat's
+    // changes is: neither how it was decided nor its request opening makes it any wider.
+    <Card className="w-full">
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
         <Fold shown={restricted}>
@@ -147,6 +171,10 @@ export const ActionCard = (props: ActionCardProps) => {
     </Card>
   )
 }
+
+// What a chat in Auto says of an action once it has applied it, which its card keeps room for.
+const AUTO_APPROVED = 'Auto-approved'
+const LAYER = '[grid-area:1/1] transition-opacity duration-300 motion-reduce:transition-none'
 
 const FOLD_TRANSITION = { duration: 0.24, ease: [0.25, 0.1, 0.25, 1] } as const
 // Shut, it gives back the card's `gap-3` too, as a part that was never there would not have it.

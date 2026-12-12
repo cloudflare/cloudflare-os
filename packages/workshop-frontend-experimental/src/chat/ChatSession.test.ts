@@ -205,7 +205,8 @@ const log = (change: Partial<ActionLogEntry & { type: 'action' }> = {}): ActionL
   resourceTitle: 'Jira',
   createdAt: new Date(0),
   state: 'pending',
-  description: { title: 'Create issue', description: '', implementsRevert: false, autoApprovable: false },
+  // The agent waits on it, so it asks under the conversation, by itself.
+  description: { title: 'Create issue', description: '', implementsRevert: false, autoApprovable: false, awaitDecision: true },
   ...change,
 })
 
@@ -754,6 +755,23 @@ describe('ChatSession', () => {
       expect(ready(session)).toMatchObject({ activity: 'Floating ideas', work: [{ type: 'thinking', text: 'The window is a constant.' }] })
     })
 
+    it('gives what was thought as the same step while the reply after it is written, and a new one when more is thought', async () => {
+      const { session, stream } = await working()
+      stream({ type: 'reasoningDelta', delta: 'The window is a constant.' })
+      const thinking = ready(session).work[0]
+      expect(thinking).toMatchObject({ type: 'thinking', running: true })
+
+      stream({ type: 'textDelta', delta: 'It is ' })
+      const thought = ready(session).work[0]
+      expect(thought).toMatchObject({ type: 'thinking', running: false })
+      stream({ type: 'textDelta', delta: 'thirty days.' })
+      expect(ready(session).work).toMatchObject([{ type: 'thinking' }, { type: 'writing', text: 'It is thirty days.' }])
+      expect(ready(session).work[0]).toBe(thought)
+
+      stream({ type: 'reasoningDelta', delta: ' Or is it?' })
+      expect(ready(session).work[0]).not.toBe(thought)
+    })
+
     it('says what a call is doing while it is written: what it is, its file, its content so far, and when its input is complete', async () => {
       const { session, stream } = await working()
 
@@ -1046,7 +1064,7 @@ describe('ChatSession', () => {
       fake.actions().entry(log({ state: 'approved', resolvedBy: userAuthor, autoApproved: true }))
 
       expect(ready(session).pinned).toEqual([])
-      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'approved', resolution: 'Auto-approved (User’s rule)' })
+      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'approved', resolution: 'Auto-approved' })
     })
 
     it('ignores a record no loaded message shows', async () => {

@@ -22,7 +22,7 @@ export type TemplatesState =
 /** The part of the user's API the templates are read and kept through. */
 export type TemplatesApi = Pick<
   RpcStub<AuthenticatedApi>,
-  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint' | 'importBlueprint'
+  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint' | 'importBlueprint' | 'removeBlueprintFromLibrary'
 >
 
 /** A gadget to make a template from, by where it is and what it is called. */
@@ -375,6 +375,16 @@ export class TemplateStore {
    */
   removeOrphan = async (templateId: string): Promise<void> => {
     await this.#connected().deleteOrphanedBlueprint(templateId)
+    await this.reload()
+  }
+
+  /**
+   * Takes someone else's template out of the user's library (`removeBlueprintFromLibrary()`,
+   * which takes its star with it), then reads the saved again. It stays where it is for everyone
+   * else, and can be starred again from its link.
+   */
+  unsave = async (templateId: string): Promise<void> => {
+    await this.#connected().removeBlueprintFromLibrary(templateId)
     await this.reload()
   }
 

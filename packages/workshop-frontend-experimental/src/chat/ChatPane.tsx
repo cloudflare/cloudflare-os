@@ -343,6 +343,16 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     setNotice(`${focus.title} can’t be shown here.`)
   })
 
+  // Whoever answers a question goes on in the draft: what they answered with goes away, and the
+  // focus would go with it. Not on a touch screen, where a cursor there brings up the keyboard.
+  const answered = useHandler(() => {
+    if (!window.matchMedia('(pointer: coarse)').matches) composer.current?.focus()
+  })
+  const answering = useCallback(<Args extends unknown[], Result>(answer: (...args: Args) => Result) => (...args: Args) => {
+    answered()
+    return answer(...args)
+  }, [answered])
+
   const handlers = useMemo((): ChatItemHandlers => {
     const unavailable = (what: string) => () => setNotice(`${what} isn’t available in this app yet.`)
     return {
@@ -362,25 +372,25 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       outputHref,
       // What is in the library, which a draft or a worktree is not.
       outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon })),
-      onApprove: (action) => {
+      onApprove: answering((action) => {
         const { creation } = action
         if (!creation || !onApproveCreation) return actions.approveAction(action.actionId)
         return onApproveCreation({ actionId: action.actionId, title: action.title, gatekeeperId: creation.gatekeeperId }).catch((error: unknown) => setNotice(messageOf(error)))
-      },
-      onDeny: actions.rejectAction,
-      onAlwaysApprove: onAlwaysApprove ?? actions.alwaysApprove,
+      }),
+      onDeny: answering(actions.rejectAction),
+      onAlwaysApprove: answering(onAlwaysApprove ?? actions.alwaysApprove),
       onHookEnabledChange: actions.setHookEnabled,
       onSetUpConnection: onSetUpConnection ?? unavailable('Setting up connections'),
-      onDenyConnection: actions.denyConnection,
-      onApproveWebFetch: actions.approveWebFetches,
-      onDenyWebFetch: actions.denyWebFetch,
+      onDenyConnection: answering(actions.denyConnection),
+      onApproveWebFetch: answering(actions.approveWebFetches),
+      onDenyWebFetch: answering(actions.denyWebFetch),
       onSendSuggestion: sendSuggestion,
       compactionSummary: actions.compactionSummary,
       blocked: () => connection?.blocked() ?? false,
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, onApproveCreation, sendSuggestion, answering])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
@@ -547,7 +557,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
               after it. These come and go, each in a row that opens and closes around it. */}
           <LiveRows>
             {chat.pinned.map((item) => (
-              <LiveRows.Row key={item.key}>
+              <LiveRows.Row key={item.key} id={item.key}>
                 <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} automatic={automatic} />
               </LiveRows.Row>
             ))}
@@ -557,13 +567,13 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   changes={keepChangeLines({ ...chat.keep, actions: Math.max(0, chat.keep.actions - queued.length) }, (gadgetId) => outputTitle([...chat.items, ...chat.pinned], gadgetId) ?? keepGadgets.get(gadgetId)?.title, (gadgetId, name) => keepBindings.get(bindingKey(gadgetId, name)), false)}
                   reason={keepReason(chat.keep)}
                   automatic={automatic}
-                  onKeepAlways={chat.mode === 'review' && !restricted ? actions.keepAlways : undefined}
+                  onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
                   requests={queued.map((action) => ({ title: action.title, resource: action.resource, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
                   // In Auto, those it asks about alone: what else waits goes ahead, as Auto would have had it.
-                  onDenyRequests={() => actions.denyActions(queued.filter(({ needsApproval }) => !automatic || needsApproval).map(({ actionId }) => actionId))}
-                  onKeep={actions.keepChanges}
+                  onDenyRequests={answering(() => actions.denyActions(queued.filter(({ needsApproval }) => !automatic || needsApproval).map(({ actionId }) => actionId)))}
+                  onKeep={answering(actions.keepChanges)}
                   sending={chat.keep.sending}
-                  onDiscard={() => void actions.discardChanges()}
+                  onDiscard={answering(() => void actions.discardChanges())}
                   apps={keepApps}
                   onOpen={onOpenOutput && keeping ? (gadgetId) => onOpenOutput(keptOutput([...chat.items, ...chat.pinned], keeping, gadgetId, keepApps.find((app) => app.gadgetId === gadgetId)?.title)) : undefined}
                   open={keepOpen.has(keepKey(chat.keep))}

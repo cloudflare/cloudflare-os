@@ -257,8 +257,12 @@ export class MockOverseer {
         }
         if (name === 'getGatekeeperById') {
           return (id: number) => {
-            if (id !== this.#doc?.gatekeeperId) throw new Error('No such connection in this scenario.')
-            return mockDocConnection(() => this.#readDoc())
+            if (id === this.#doc?.gatekeeperId) return mockDocConnection(() => this.#readDoc())
+            // As a stub to one that is not there: given all the same, and each call of it refused.
+            const refused = async (): Promise<never> => {
+              throw new Error('No such connection in this scenario.')
+            }
+            return { describe: refused, getUiBundle: refused, connectToGadget: refused, [Symbol.dispose]: () => {} }
           }
         }
         if (name === 'getGadget') {
@@ -1075,14 +1079,35 @@ export class MockOverseer {
     }
   }
 
+  // In Auto a turn ends by keeping what it changed, where all of it may be kept without a person,
+  // before the chat goes idle, as the server's does (`autoAcceptBranch`): its actions one by one,
+  // each approved automatically, then its code.
   #endTurn() {
+    if (!this.#autoAcceptable()) return this.#goIdle()
+    void (async () => {
+      for (const id of this.#queued()) {
+        await new Promise((resolve) => setTimeout(resolve, 700))
+        // One decided meanwhile is no longer there to apply.
+        if (this.#queued().includes(id)) this.#resolve(id, { state: 'approved', resolvedBy: VIEWER, autoApproved: true })
+      }
+      await this.mergeChanges(CHAT_ID)
+      this.#goIdle()
+    })()
+  }
+
+  #autoAcceptable() {
+    if (this.#metadata.mode !== 'auto') return false
+    const pending = this.#messages.flatMap((message) => (message.type === 'action' && message.actionLog?.type === 'action' && message.actionLog.state === 'pending' ? [message.actionLog] : []))
+    return pending.every(({ description, creation }) => description.autoApprovable === true && !description.awaitDecision && !creation) &&
+      (pending.length > 0 || this.#code.proposes || this.#waiting.size > 0)
+  }
+
+  #goIdle() {
     const unread = this.#metadata.queuedSteers ?? []
     this.#setMetadata({ activeAgent: undefined, queuedSteers: undefined })
     // A steer the agent never read prompts the next turn as an ordinary message.
     for (const { text, author, focus } of unread) this.#append({ type: 'message', message: text, author, ...(focus && { focus }) })
     if (unread.length) this.player.fire('onSend')
-    // In Auto, what the turn changed is kept as it ends, unless an action waits on the user.
-    else if (this.#metadata.mode === 'auto' && !this.#messages.some((message) => message.type === 'action' && message.actionLog?.state === 'pending')) void this.mergeChanges(CHAT_ID)
   }
 
   #append(source: MessageSource) {
@@ -1101,7 +1126,8 @@ export class MockOverseer {
   #autoApproves(message: AiChatMessage): message is ActionMessage & { actionLog: ActionLogEntry & { type: 'action' } } {
     if (message.type !== 'action' || message.actionLog?.type !== 'action') return false
     const { state, gatekeeperId, description } = message.actionLog
-    return state === 'pending' && description.autoApprovable === true && (this.#metadata.mode === 'auto' ||
+    // In Auto, only one the agent waits on is applied as it is made: the rest wait for the turn's end.
+    return state === 'pending' && description.autoApprovable === true && ((this.#metadata.mode === 'auto' && description.awaitDecision === true) ||
       this.#rules.has(`${gatekeeperId}:${description.actionKind?.tag}`))
   }
 

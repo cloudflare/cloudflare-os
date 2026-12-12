@@ -11,6 +11,8 @@ export type OutputCardProps = {
   kind: 'gadget' | 'worktree'
   /** Created in this chat and not accepted yet. */
   draft?: boolean
+  /** Not accepted yet, it waits for someone to keep it, which it says. Not in a chat that keeps its changes by itself. */
+  waits?: boolean
   /** What the gadget is, when its blueprint says; otherwise it reads as a gadget. */
   format?: { noun: string; icon: FormatIconName }
   /** The output's own page, so that it can be opened in another tab. */
@@ -28,7 +30,7 @@ const caption = ({ kind, draft, format }: Pick<OutputCardProps, 'kind' | 'draft'
 }
 
 /** Something the agent made that can be opened: a document, an app, a checkout of code. */
-export const OutputCard = ({ title, kind, draft, format, href, onOpen, pin }: OutputCardProps) => (
+export const OutputCard = ({ title, kind, draft, waits = true, format, href, onOpen, pin }: OutputCardProps) => (
   <PinTrigger source={pin}>
     <LinkButton
       href={href}
@@ -42,8 +44,9 @@ export const OutputCard = ({ title, kind, draft, format, href, onOpen, pin }: Ou
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate font-medium text-kumo-default">{title}</span>
           {/* Waiting for someone to keep it, as an action card says beside its title. Without the
-              ring Kumo gives a badge in a link that is pointed at: the card says that already. */}
-          {draft && <Badge variant="outline" className="shrink-0 [a:hover_&]:ring-0">Waiting</Badge>}
+              ring Kumo gives a badge in a link that is pointed at: the card says that already. And
+              without the height of its outline, so the title's line is as tall with it as without. */}
+          {draft && waits && <Badge variant="outline" className="-my-px shrink-0 [a:hover_&]:ring-0">Waiting</Badge>}
         </span>
         <span className="truncate text-sm text-kumo-subtle">{caption({ kind, draft, format })}</span>
       </span>

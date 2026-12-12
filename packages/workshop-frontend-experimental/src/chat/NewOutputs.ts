@@ -43,7 +43,8 @@ export class NewChanges {
       return undefined
     }
     let shown: ActionItem | undefined
-    for (const action of pinned.filter(isAction)) {
+    // Wherever it is: one that waits to be kept is in the conversation, where it was made.
+    for (const action of [...items, ...pinned].filter(isAction)) {
       if (!action.waitsForKeep || action.gatekeeperId === undefined || this.#seen.has(where(action))) continue
       if (asks(action) && !draws(action)) continue
       this.#seen.add(where(action))

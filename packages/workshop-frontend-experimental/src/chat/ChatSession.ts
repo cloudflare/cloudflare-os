@@ -19,7 +19,7 @@ import { ChatCode, NotSent } from './code/ChatCode'
 import type { StreamRow } from './code/changeStream'
 import { epochCode } from './code/epochCode'
 import { proposedChanges, type ProposedChanges } from './proposedChanges'
-import { COMPACTING, THINKING, toolStatus, WRITING } from './statusWords'
+import { COMPACTING, SAVING, THINKING, toolStatus, WRITING } from './statusWords'
 import { liveToolLabel, liveToolSections, toolIcon } from './toolCalls'
 import { messageOptions } from './messageOptions'
 import { messageFiles } from './messageFiles'
@@ -315,6 +315,10 @@ export class ChatSession {
   // The steps since the last message with the step being written joined on, rebuilt only when
   // either changes.
   #work: WorkEntry[] | undefined
+  // Its reply is written and it is applying what the turn queued, being in Auto (`#rebuildFeed`).
+  #saving = false
+  // The thinking of the step being written, as last given (`#liveWork`).
+  #liveThinking: Extract<WorkEntry, { type: 'thinking' }> | undefined
   #generation: number | undefined
   #sendError: string | undefined
   #actionError: string | undefined
@@ -1032,12 +1036,19 @@ export class ChatSession {
       agentActive: this.#agentActive,
       steers: this.#steers,
       compactedTo: this.#compactedTo,
+      automatic: this.#mode === 'auto',
       outputFormats: this.#outputFormats,
       waitingBefore,
       isRun: this.#agent !== undefined,
     }
     this.#feed = toChatFeed(loaded, context, this.#feed)
     this.#work = undefined
+    // In Auto the turn ends by applying what it queued, which can take the services a while,
+    // after the reply is written: the agent has said its last (a reply that calls nothing, with
+    // nothing sent since for it to read), and something waits that the chat applies by itself.
+    const last = loaded.at(-1)
+    this.#saving = context.automatic && last?.type === 'message' && last.author.type === 'agent' && !last.toolCalls?.length &&
+      !this.#steers.some(({ unread }) => unread) && this.#feed.items.some((item) => item.kind === 'action' && item.goesAhead)
   }
 
   #discardProvisional() {
@@ -1065,7 +1076,13 @@ export class ChatSession {
     const withCall = this.#streaming === '' && this.#calls.length > 0
     const live: WorkEntry[] = []
     // It is still thinking only until it starts to write.
-    if (this.#reasoning && !withCall) live.push({ type: 'thinking', key: 'live:thinking', text: this.#reasoning, running: this.#streaming === '' })
+    if (this.#reasoning && !withCall) {
+      // The same entry for as long as it says the same, so that what was thought is not drawn
+      // again for every word written after it.
+      const running = this.#streaming === ''
+      const was = this.#liveThinking
+      live.push(this.#liveThinking = was && was.text === this.#reasoning && was.running === running ? was : { type: 'thinking', key: 'live:thinking', text: this.#reasoning, running })
+    }
     if (this.#streaming) {
       // The views in it are named rather than drawn, until it is a message.
       const parts = answerParts(this.#streaming, { streaming: true })
@@ -1079,7 +1096,8 @@ export class ChatSession {
     if (this.#compacting) return COMPACTING
     const call = this.#calls.at(-1)
     if (call) return toolStatus(call.toolName, call.noun)
-    return this.#streaming === '' ? THINKING : WRITING
+    if (this.#streaming !== '') return WRITING
+    return this.#reasoning === '' && this.#saving ? SAVING : THINKING
   }
 
   #reset() {

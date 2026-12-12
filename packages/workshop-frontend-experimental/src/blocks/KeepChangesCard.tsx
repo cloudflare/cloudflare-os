@@ -4,7 +4,7 @@ import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
 import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
-import { Button, ConfirmMenu, DropdownMenu } from '@gadgets/ui'
+import { Button, ConfirmMenu } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
@@ -57,9 +57,9 @@ export type KeepChangesCardProps = {
   open: boolean
   onToggle: () => void
   /**
-   * Keeps them, and has the chat keep what it changes from now on without asking: offered as
-   * Switch to Auto mode, once the user has said so again in the menu it opens, as the chat then
-   * takes most actions without asking too. Left out where the chat keeps its changes already, or
+   * Keeps them, and has the chat keep what it changes from now on without asking: offered under
+   * the question as "Keep and switch to Auto", which does both at once, as Auto is as easily
+   * switched back in the composer's menu. Left out where the chat keeps its changes already, or
    * may not.
    */
   onKeepAlways?: () => ActionResult
@@ -243,17 +243,16 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                     {/* One run of words, which wraps as words do. */}
                     {notes.length > 0 && <span className={cn(onKeepAlways && "after:ms-1.5 after:content-['·']")}>{notes.join(' · ')}</span>}
                     {onKeepAlways && (
-                      <DropdownMenu
-                        label="Switch to Auto mode"
-                        triggerVariant="ghost"
-                        triggerClassName="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
-                        side="bottom"
-                        align="start"
+                      // Said in full, as it is done at once: it answers the question too.
+                      <Button
+                        variant="ghost"
+                        className="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
+                        title="From now on this chat goes ahead, asking only where your organization requires it."
+                        disabled={pending}
+                        onClick={() => answer('keep', onKeepAlways)}
                       >
-                        <DropdownMenu.Item disabled={pending} onSelect={() => answer('keep', onKeepAlways)} description="From now on this chat goes ahead, asking only where your organization requires it.">
-                          {onDeny ? 'Approve, and switch to Auto' : 'Keep, and switch to Auto'}
-                        </DropdownMenu.Item>
-                      </DropdownMenu>
+                        {onDeny ? 'Approve and switch to Auto' : 'Keep and switch to Auto'}
+                      </Button>
                     )}
                   </span>
                 )}

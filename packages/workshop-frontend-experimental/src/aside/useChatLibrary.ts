@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { useChatBeside } from '@/chat/useChatSession'
+import { useChatOutline } from '@/chat/useChatSession'
 import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
 import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import { useLibrary } from '@/library/OutputsFeedContext'
@@ -35,7 +35,8 @@ const NONE: readonly OutputSummary[] = []
 export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   const workspaceId = beside?.workspaceId
   const chatId = beside?.chatId
-  const { chat: snapshot } = useChatBeside(workspaceId === undefined || chatId === undefined ? undefined : { workspaceId, chatId })
+  // Its outline, and not all of it: this is read by the app's frame, which a word of a reply must not draw again.
+  const snapshot = useChatOutline(workspaceId === undefined || chatId === undefined ? undefined : { workspaceId, chatId })
   const library = useLibrary()
   const outputs = library.status === 'ready' ? library.outputs : undefined
   // The connections the chat's actions go through, which may draw what they reach, beside it.

@@ -261,6 +261,19 @@ gone the moment they open and, as they close, wait for the mascot to be there be
 (`.presence-label`, told by `useFlight`'s `onArrive`); they are 10px from it. The steps are put away by the
 heading or the mascot, and focus that was on the words goes to the heading.
 
+A chat's first message is shown by three pages in turn: the page it was sent from, the chat while its
+history is read, and the chat. Each draws its own presence, and a mascot grows in from nothing where
+it starts, so the cloud would grow in three times in a third of a second. The presence's mascot says
+what it stands for (`Mascot`'s `continues`), and one that takes another's place within a moment goes
+on from where that one was (`startMascotMotion`'s `presence`).
+
+The mascot rests while it is off screen, told by an `IntersectionObserver`. A browser hands such an
+observer everything that happened since it was last told in one go, oldest first, so something that
+left and came back within a moment (the end of a long conversation, as a message arrives and the view
+follows) is told `[out, in]` at once: what holds is the last, never the first, or the mascot stays
+at rest, a dot where it had begun to grow, until it is scrolled away and back. The same goes for
+every such observer here (`MessagePage`, the lists that load more).
+
 A reply becomes a message only once it is written. Its steps then go with it (`AssistantItem.trace`), out of the
 conversation but there for whoever asks. How it came about is shown above the message, as the history that led
 up to it, the steps as the indicator draws them (`thinkingOf`, `MessageBubble`'s `trace`, as wide as the
@@ -349,8 +362,9 @@ card draws what was answered, as it closes too. An action decided after its turn
 say stays among the turn's cards where it waited (`toChatFeed`), rather than moving up out of them,
 and what its answer takes off its card (the buttons, the notes) folds shut.
 
-In Review, the question has Switch to Auto mode under it, quieter than the answers, which opens to "Keep, and
-switch to Auto" (`ChatSession.keepAlways`, which switches only once they are kept): the prompt to go
+In Review, the question has "Keep and switch to Auto" under it ("Approve and…" where it asks about
+actions), quieter than the answers, which does both at once, with no second question
+(`ChatSession.keepAlways`, which switches only once they are kept): the prompt to go
 to Auto comes where the user is keeping changes, not before. A chat in Auto keeps its changes itself
 at the end of each turn, so where it asks, it is for a reason. Most often an action the organization
 requires approval for (`ActionItem.needsApproval`: not `autoApprovable`): the card asks about that
@@ -358,6 +372,51 @@ alone, by its title, with Deny and Approve, saying "Required by your organizatio
 kept with it is in what it opens to; Deny keeps the rest, as Auto would have; its own card
 says Needs approval, in the colour of what waits on someone, where the others say Waiting. Otherwise,
 as for conflicts, the question says "Held back from Auto".
+
+A card asking about an action comes in once and stays where it is, in every mode. One that waits
+for Keep (it does not hold the agent up, `awaitDecision`, and is no creation) is in the conversation
+where it was made (`ActionItem.inline`), since the Keep question lists it: under the turn, every
+step the turn took afterwards would have to hop over it to reach the reply, moving it. Under the
+turn are only those that ask there and then, with Approve and Deny on the card: one the agent waits
+on, and a creation. Once such a one is decided and the turn goes on, it is a row of the conversation
+at the place it waited; the two change places in one frame, with nothing leaving and nothing arriving
+(`LiveRows.Row`'s `id`, which `MessageList` looks for). A card still under the turn when the reply
+lands, such as a new gadget's, slides down past the reply's steps on the row's own clock. The card is
+the conversation's width whatever its badge says (`ActionCard`), so "Waiting" becoming "Approved by
+…" does not resize it, and the preview a new change opens beside the chat opens once the card has
+arrived (`useOpenNewChanges`' `AFTER_ARRIVAL`), not across its arrival; new changes are looked for
+through the whole conversation (`NewChanges`). Whoever answers one, or the Keep question, goes on
+in the draft: what they answered with goes away, and the focus would go with it, so the cursor is
+put in the message (`ChatPane`'s `answering`), except on a touch screen, where that would bring up the
+keyboard over the conversation.
+
+What Auto does by itself never moves. The server applies an Auto turn's actions as the turn ends,
+while the agent still counts as working, so an action the chat will apply (`ActionItem.goesAhead`:
+pending, auto-approvable, not a creation, not tried and failed) is in the conversation where it was
+made from the start, saying Auto, and that word becomes "Auto-approved" on the same card once it is
+applied; it is not pinned below as one that waits, to be drawn again above once decided. Once
+there it stays there (`ActionItem.inline`), though a person then applies it with one that needed
+them, or applying it fails. The label
+is "Auto-approved" and no more, in any mode: the record does not tell a rule's doing from Auto's
+(`ActionLogEntry.autoApproved` is set for both), so it does not change when the chat's mode does.
+A new gadget says no Waiting. The badges on a card's
+title row are one height (`-my-px` on the outlined ones), and Auto is written in the room
+"Auto-approved" takes, the one word giving way to the other where it is (`ActionCard`), so the card
+is the same size before and after. Applying them can take the services a while, after the reply is
+written, with the agent still counted as working: the status then says "Saving changes" (`SAVING`,
+`ChatSession`'s `#saving`) rather than going back to thinking. The server posts what a call queued
+together, once the call returns, and the mock does the same, then applies them a moment apart:
+`/mock/auto-edits`.
+
+A reply is written many times a second, and each word is a new snapshot of its chat
+(`ChatSession.getSnapshot`). Only the conversation's own pane reads that. Whatever else shows
+something of a chat reads its outline (`useChatOutline`: its rows, title, mode and whether its
+agent works, the same object until one of those changes), above all the app's frame
+(`useChatLibrary`, `useGhostChats`), which would otherwise draw the sidebar, every row in it and
+all beside the page again for every word, and the mascot, which is drawn by frames on the same
+thread, would stutter. In the pane, a step of the work is drawn again only when it changes
+(`WorkLog`'s memoized step; what was thought is one entry while it says the same), not for each
+word of the step after it.
 
 A message sent while the agent works ends the conversation, dimmed, until the agent reads it. It
 is the same row before and after, so being read only brings it to full strength. Its key is its
@@ -435,10 +494,13 @@ why, with Try again; opened while the connection is down, the line stays shut
 metadata names (`compactedTo`). The `steer-slash` scenario ends on one.
 
 Nothing in the conversation jumps. A row that arrives while the chat is open opens to its height
-as the bubble or card in it grows in (`Arrival.css`; the message list marks the row), and a row of
-the live output opens as it arrives and closes as it leaves (`LiveRows`), so one taking another's
-place, as "You kept changes" takes the question's, moves nothing. Give a new block that can arrive the `arrives`
-class, and put what can come and go in the live output in a `LiveRows.Row`.
+as the bubble or card in it grows in (`Arrival.css`; the message list marks the row), a row of the
+live output included, which closes as it leaves (`LiveRows`), so one taking another's place, as
+"You kept changes" takes the question's, moves nothing. One thing opens a row, the message list: a
+row that also opened itself was measured shut by the list and held there for as long as an arrival
+takes, then sprang open in one frame, taking the scroll with it (the Keep question did, for a
+while). Give a new block that can arrive the `arrives` class, and put what can come and go in the
+live output in a `LiveRows.Row`.
 
 The view follows the end of the conversation only for a reader who is at it; one reading further
 up is left where they are, with a button to the latest. Sending a message is the exception: it
@@ -962,6 +1024,11 @@ offered only where `isBlueprintFeatured()` says it can be; the templates are rea
 changed, as the featured are the organization's own. A template of the user's with no workspace
 to change it from (`templateHold`: one whose workspace is gone, which the page says, or one they
 uploaded) has Delete alone, which takes it out of their account (`deleteOrphanedBlueprint()`).
+Starring someone else's saves it to the user's library (`setBlueprintPinned()` does), where it
+stays once unstarred, so the more menu of one they saved (`Template.saved`, and not one the
+organization features, which is listed either way) ends in Remove from library
+(`TemplateStore.unsave` over `removeBlueprintFromLibrary()`), which asks nothing, as it deletes
+nothing and its link stars it again, and goes back to the templates.
 
 The templates are the deployment's featured blueprints (`listFeaturedBlueprints()`), which are the
 organization's own, then the user's saved and uploaded ones (`listLibraryBlueprints()`), then those
@@ -2389,7 +2456,8 @@ as it does for a pointer that is only beside one.
 ### A connection beside the chat
 
 What a chat's actions change through a connection whose gatekeeper draws what it reaches
-(`describe().hasGadgetUi`, asked once per connection, `useConnectionPreviews`; an action that names
+(`describe().hasGadgetUi`, asked once per connection, and a few times more, further apart, where it
+refuses, as its service may only be slow, `useConnectionPreviews`; an action that names
 the item it changes, `ActionDescription.location`, is itself the offer of that item) opens beside
 the chat as a connection item (`connection-<id>`, or `connection-<id>:<anchor>` for one file of a
 folder): a Google Doc, Sheet or Slides deck drawn by its gatekeeper's own code in the gadget

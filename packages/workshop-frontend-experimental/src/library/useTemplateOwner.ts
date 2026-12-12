@@ -108,5 +108,10 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
       await templateStore.removeOrphan(id)
       onRemoved?.()
     }),
+    /** Takes one that is someone else's out of the viewer's library, where starring it put it. */
+    unsave: (id: string) => run(id, 'remove the blueprint', async () => {
+      await templateStore.unsave(id)
+      onRemoved?.()
+    }),
   }
 }

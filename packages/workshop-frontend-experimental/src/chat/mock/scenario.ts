@@ -112,6 +112,8 @@ export type ActionOptions = {
   creation?: true
   /** The connection it goes through, where it is not the Jira board's. */
   gatekeeperId?: number
+  /** Applying it was tried and failed, with this to say (`ActionLogEntry.applyError`). */
+  applyError?: string
 }
 
 export const action = ({
@@ -127,6 +129,7 @@ export const action = ({
   resource = {},
   creation,
   gatekeeperId,
+  applyError,
 }: ActionOptions): Authored<'action'> => {
   const resolver = autoApprovedBy ?? resolvedBy ?? (state === 'pending' ? undefined : VIEWER)
   return actionMessage({
@@ -146,6 +149,7 @@ export const action = ({
     autoApproved: autoApprovedBy ? true : undefined,
     appliedAt: resolver ? new Date(0) : undefined,
     creation,
+    applyError: applyError === undefined ? undefined : { message: applyError, retryable: true },
   })
 }
 

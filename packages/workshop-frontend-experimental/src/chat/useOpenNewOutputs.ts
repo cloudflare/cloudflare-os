@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isNarrowScreen } from '@gadgets/ui'
 import { readLayoutPrefs } from '@/prefs/layoutPrefs'
 import type { ActionItem, ChatFeed, OutputItem } from './chatItems'
@@ -34,11 +34,20 @@ export const useOpenNewChanges = (
   preview: (action: ActionItem) => (() => void) | undefined,
 ) => {
   const [changes] = useState(() => new NewChanges())
+  const opening = useRef<ReturnType<typeof setTimeout>>(undefined)
   const items = feed?.items
   const pinned = feed?.pinned
   useEffect(() => {
     if (!items || !pinned) return
     const changed = changes.take({ items, pinned }, asks, (action) => preview(action) !== undefined)
-    if (changed && readLayoutPrefs().opensNewOutputs !== false && !isNarrowScreen()) preview(changed)?.()
+    if (!changed || readLayoutPrefs().opensNewOutputs === false || isNarrowScreen()) return
+    // Once its card has arrived, rather than as it does: opening it moves the conversation over
+    // and starts its service's page, which is one thing after another, not both at once.
+    clearTimeout(opening.current)
+    opening.current = setTimeout(() => preview(changed)?.(), AFTER_ARRIVAL)
   }, [changes, items, pinned, asks, preview])
+  useEffect(() => () => clearTimeout(opening.current), [])
 }
+
+// A little longer than a card takes to arrive (`--arrival-duration` in Arrival.css).
+const AFTER_ARRIVAL = 480

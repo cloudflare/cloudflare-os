@@ -151,6 +151,8 @@ describe('templatesOf', () => {
       ['b', { kind: 'orphaned' }],
       ['d', { kind: 'workspace', workspaceId: 'notes' }],
     ])
+    // Which is the one to take out of the library again, not to delete.
+    expect(templates.flatMap(({ id, saved }) => (saved ? [id] : []))).toEqual(['e'])
   })
 
   it('names the services its bindings are to as the deployment does', () => {

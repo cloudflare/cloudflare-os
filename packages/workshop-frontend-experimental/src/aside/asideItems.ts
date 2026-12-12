@@ -1,5 +1,5 @@
 import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
-import type { ChatSnapshot } from '@/chat/ChatSession'
+import type { ChatOutline } from '@/chat/useChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
 /** An output, as what is needed to show it: where it is, and what it is. */
@@ -191,7 +191,7 @@ export const keptVersion = (item: AsideItem): AsideItem =>
 const NO_IDS: readonly number[] = []
 
 /** The connections a chat's actions go through, as far as it is loaded, each once, in a stable order. */
-export const actedThrough = (chat: ChatSnapshot): readonly number[] => {
+export const actedThrough = (chat: ChatOutline): readonly number[] => {
   if (chat.status !== 'ready') return NO_IDS
   const ids = new Set<number>()
   for (const row of [...chat.items, ...chat.pinned]) if (row.kind === 'action' && row.gatekeeperId !== undefined) ids.add(row.gatekeeperId)
@@ -207,7 +207,7 @@ export const actedThrough = (chat: ChatSnapshot): readonly number[] => {
 export const chatAsideItems = (
   workspaceId: string,
   chatId: number,
-  chat: ChatSnapshot,
+  chat: ChatOutline,
   previews: (gatekeeperId: number, named: boolean) => boolean = (_, named) => named,
 ): AsideItem[] => {
   if (chat.status !== 'ready') return []

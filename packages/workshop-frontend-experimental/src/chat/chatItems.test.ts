@@ -203,7 +203,9 @@ describe('toChatFeed', () => {
     it('hides what is only for the model, and agent steps that left nothing to show', () => {
       const nudge: MessageDraft = { type: 'agentNudge', text: 'continue', author: AGENT }
       const catalog: MessageDraft = { type: 'catalogChange', resources: [], author: AGENT }
-      expect(rows(feed(nudge, catalog, agent(), agent({ reasoning: 'only thinking' })))).toEqual([])
+      // What the agent is told of an action someone denied, which the action's own card says.
+      const denied: MessageDraft = { type: 'actionDenied', actionId: 1, title: 'Edit "Sheet1"', author: AGENT }
+      expect(rows(feed(nudge, catalog, denied, agent(), agent({ reasoning: 'only thinking' })))).toEqual([])
     })
 
     it('gives a kind it does not know a quiet row instead of failing', () => {
@@ -343,11 +345,11 @@ describe('toChatFeed', () => {
       expect(only(feed(agent({ toolCalls: [worktree] })), 'output')).toMatchObject([{ type: 'worktree', workpieceId: 9, draft: false }])
     })
 
-    it('leaves an approval where it was decided: below what was written while it waited, above what came after', () => {
+    it('leaves an approval the agent waited on where it was decided: below what was written while it waited, above what came after', () => {
       const messages = history([
         user('file it'),
         agent({ text: 'Filing' }),
-        action({ title: 'Post', state: 'approved' }),
+        action({ title: 'Post', state: 'approved', awaitDecision: true }),
         agent({ text: 'Written while it waited' }),
         agent({ text: 'Written after' }),
         agent({ toolCalls: [createGadget(1)] }),
@@ -373,16 +375,30 @@ describe('toChatFeed', () => {
       expect(next.pinned).toEqual([])
     })
 
-    it('keeps an approval under the answer while it waits, and takes one decided before anything else was said as decided where it was asked', () => {
-      const waiting = feed(user('file it'), agent({ text: 'Filing' }), action({ title: 'Create issue' }), agent({ text: 'Meanwhile' }))
+    it('keeps an action that waits for the changes to be kept where it was made, before and after it is decided', () => {
+      const made = [user('file it'), agent({ text: 'Filing' })]
+      const waiting = feed(...made, action({ title: 'Post' }), agent({ text: 'Meanwhile' }))
+      expect(waiting.pinned).toEqual([])
+      expect(waiting.items.map(({ kind }) => kind)).toEqual(['user', 'assistant', 'action', 'assistant'])
+      expect(only(waiting, 'action')).toMatchObject([{ state: 'pending', waitsForKeep: true, inline: true }])
+
+      for (const state of ['approved', 'denied'] as const) {
+        const decided = toChatFeed(history([...made, action({ title: 'Post', state }), agent({ text: 'Meanwhile' })]), viewer, waiting)
+        expect(decided.pinned).toEqual([])
+        expect(decided.items.map(({ key }) => key)).toEqual(waiting.items.map(({ key }) => key))
+      }
+    })
+
+    it('keeps an approval the agent waits on under the answer while it waits, and takes one decided before anything else was said as decided where it was asked', () => {
+      const waiting = feed(user('file it'), agent({ text: 'Filing' }), action({ title: 'Create issue', awaitDecision: true }), agent({ text: 'Meanwhile' }))
       expect(kinds(waiting)).toEqual(['user', 'assistant', 'assistant', 'action'])
       expect(waiting.pinned).toMatchObject([{ kind: 'action', state: 'pending', resolution: undefined }])
 
       const decided = feed(
         user('file it'),
         agent({ text: 'Filing' }),
-        action({ title: 'Create issue', state: 'approved' }),
-        action({ title: 'Post', state: 'denied' }),
+        action({ title: 'Create issue', state: 'approved', awaitDecision: true }),
+        action({ title: 'Post', state: 'denied', awaitDecision: true }),
         agent({ text: 'Done' }),
       )
       expect(kinds(decided)).toEqual(['user', 'assistant', 'action', 'action', 'assistant'])
@@ -396,7 +412,7 @@ describe('toChatFeed', () => {
     it('shows an action a standing rule approved where it happened, already decided', () => {
       const result = feed(agent({ text: 'Labelling' }), action({ title: 'Label', kind: LABEL, autoApprovedBy: VIEWER }), agent({ text: 'Labelled' }))
       expect(kinds(result)).toEqual(['assistant', 'action', 'assistant'])
-      expect(only(result, 'action')).toMatchObject([{ title: 'Label', state: 'approved', resolution: 'Auto-approved (Ada Lovelace’s rule)', rule: undefined }])
+      expect(only(result, 'action')).toMatchObject([{ title: 'Label', state: 'approved', resolution: 'Auto-approved', rule: undefined }])
     })
 
     it('offers a standing approval only for a pending action whose gatekeeper allows one', () => {
@@ -426,6 +442,60 @@ describe('toChatFeed', () => {
       const result = feed(action({ title: 'Send email' }), action({ title: 'Label', kind: LABEL }), action({ title: 'Sent', state: 'approved' }))
       expect(Object.fromEntries(only(result, 'action').map(({ title, needsApproval }) => [title, needsApproval])))
         .toEqual({ 'Send email': true, Label: false, Sent: false })
+    })
+
+    describe('in Auto', () => {
+      const auto = { ...viewer, automatic: true }
+
+      it('keeps an action the chat applies by itself where it was made, before and after it is applied', () => {
+        const before = toChatFeed(history([agent({ text: 'Labelling' }), action({ title: 'Label', kind: LABEL }), agent({ text: 'Labelled' })]), auto)
+        expect(before.pinned).toEqual([])
+        expect(before.items.map(({ kind }) => kind)).toEqual(['assistant', 'action', 'assistant'])
+        expect(only(before, 'action')).toMatchObject([{ title: 'Label', state: 'pending', goesAhead: true }])
+
+        const after = toChatFeed(history([agent({ text: 'Labelling' }), action({ title: 'Label', kind: LABEL, autoApprovedBy: VIEWER }), agent({ text: 'Labelled' })]), auto, before)
+        expect(after.pinned).toEqual([])
+        expect(after.items.map(({ key }) => key)).toEqual(before.items.map(({ key }) => key))
+        expect(only(after, 'action')).toMatchObject([{ state: 'approved', goesAhead: false, resolution: 'Auto-approved' }])
+      })
+
+      it('does not go ahead with an action a person is required for, a creation, or one that was tried and failed', () => {
+        const result = toChatFeed(
+          history([
+            action({ title: 'Send email' }),
+            action({ title: 'Create Document', kind: LABEL, creation: true }),
+            action({ title: 'Relabel', kind: LABEL, applyError: 'The board is read-only.' }),
+            action({ title: 'Label', kind: LABEL }),
+          ]),
+          auto,
+        )
+        expect(Object.fromEntries(only(result, 'action').map(({ title, goesAhead }) => [title, goesAhead])))
+          .toEqual({ 'Send email': false, 'Create Document': false, Relabel: false, Label: true })
+        // The creation asks where, under the turn: the others are where they were made, for the keep to ask about.
+        expect(result.pinned.map((item) => item.kind === 'action' && item.title)).toEqual(['Create Document'])
+      })
+
+      it('leaves one that was to go ahead where it is, though a person then applied it, or applying it failed', () => {
+        const before = toChatFeed(history([agent({ text: 'Labelling' }), action({ title: 'Label', kind: LABEL }), agent({ text: 'Labelled' })]), auto)
+        for (const then of [action({ title: 'Label', kind: LABEL, state: 'approved' }), action({ title: 'Label', kind: LABEL, applyError: 'The board is read-only.' })]) {
+          const after = toChatFeed(history([agent({ text: 'Labelling' }), then, agent({ text: 'Labelled' })]), auto, before)
+          expect(after.pinned).toEqual([])
+          expect(after.items.map(({ key }) => key)).toEqual(before.items.map(({ key }) => key))
+          expect(only(after, 'action')).toMatchObject([{ goesAhead: false, inline: true }])
+        }
+      })
+
+      it('says the same of one applied automatically whatever the chat’s mode is now', () => {
+        const applied = history([action({ title: 'Label', kind: LABEL, autoApprovedBy: VIEWER })])
+        const inAuto = toChatFeed(applied, auto)
+        const inReview = toChatFeed(applied, viewer, inAuto)
+        expect([inAuto, inReview].map((result) => only(result, 'action')[0].resolution)).toEqual(['Auto-approved', 'Auto-approved'])
+      })
+
+      it('goes ahead with nothing in Review', () => {
+        const result = feed(action({ title: 'Label', kind: LABEL }))
+        expect(only(result, 'action')).toMatchObject([{ goesAhead: false, waitsForKeep: true }])
+      })
     })
 
     it('warns when a pending action’s description leaves out part of what it sends', () => {
