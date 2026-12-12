@@ -485,8 +485,13 @@ export default function GadgetEditor() {
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
 
-  const { chat: chatParam, agent: agentParam, w: workpieceParam, at: atParam, showChat: showChatParam } =
-    useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  const search = useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  // A link reads only the spot in its gadget (validated by its route): the workspace's own
+  // parameters would act on the workspace, which the link doesn't open (?showChat= would even
+  // navigate there), and the router passes them through whatever the route validates.
+  const { chat: chatParam, agent: agentParam, w: workpieceParam, showChat: showChatParam } =
+    linkedUrlId === null ? search : {}
+  const atParam = search.at
   const urlChatId = chatParam !== undefined ? chatParam : null
   const agentChatId = agentParam !== undefined ? agentParam : null
 
