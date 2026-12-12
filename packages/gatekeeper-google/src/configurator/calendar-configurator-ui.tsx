@@ -1,12 +1,100 @@
 import { Autocomplete, Field, h, RadioCards, Section, type ConfiguratorUISpec } from "@gadgets/configurator-ui";
-import type { CalendarConfiguratorRpc, CalendarConfiguratorValues } from "./calendar-configurator-types";
+import type {
+  CalendarConfiguratorRpc, CalendarConfiguratorValues, ConfiguratorOption,
+} from "./calendar-configurator-types";
+
+// Mirrors `hasCalendarWriteRole` in calendar-api.ts; this module is transpiled on its own.
+const WRITABLE_ROLES: Record<string, true> = {
+  owner: true,
+  writer: true,
+  writerWithoutPrivateAccess: true,
+};
+
+/**
+ * Latest known writability per calendar ID from the current search or pre-fill, used when
+ * snapshotting `calendarReadOnly` into form values and to avoid redundant lookups.
+ */
+const knownWritability = new Map<string, boolean>();
+let searchRequest = 0;
+let checkRequest = 0;
+let checkedCalendar: { id: string; state: "loading" | "failed" } | null = null;
+/** Currently rendered non-primary calendar selection, so fresh search replies can update it. */
+let currentSelection: { calendarId: string | null; writeRestriction: "readOnly" | "unknown" | null } = {
+  calendarId: null,
+  writeRestriction: null,
+};
+
+function recordCalendarOptions(options: ConfiguratorOption[]): Set<string> {
+  const updated = new Set<string>();
+  for (const option of options) {
+    if (option.meta === "reader") {
+      knownWritability.set(option.value, false);
+      updated.add(option.value);
+    } else if (option.meta && Object.hasOwn(WRITABLE_ROLES, option.meta)) {
+      knownWritability.set(option.value, true);
+      updated.add(option.value);
+    }
+  }
+  return updated;
+}
+
+function ensureWritability(
+  calendarId: string,
+  ui: CalendarConfiguratorRpc,
+  setValues: (patch: Partial<CalendarConfiguratorValues>) => void,
+): void {
+  if (checkedCalendar?.id === calendarId) return;
+  const request = ++checkRequest;
+  checkedCalendar = { id: calendarId, state: "loading" };
+  const known = knownWritability.get(calendarId);
+  const check = known !== undefined ? Promise.resolve(known) : ui.canWriteCalendar(calendarId);
+  check.then(
+    canWrite => {
+      if (request !== checkRequest) return;
+      knownWritability.set(calendarId, canWrite);
+      checkedCalendar = null;
+      setValues({ writeRestriction: canWrite ? null : "readOnly" });
+    },
+    () => {
+      if (request !== checkRequest) return;
+      checkedCalendar = { id: calendarId, state: "failed" };
+      setValues({});
+    },
+  );
+}
+
+/**
+ * Effective connection access for the current form values. A reader-only calendar is kept
+ * read-only via `writeRestriction` without overwriting `values.access`, so switching back to a
+ * writable calendar restores the user's prior choice (or leaves a blank form unset), and
+ * `isReady` / `resourceUrl` always match the values rendered on screen. Unconfirmed writability
+ * (`"unknown"`) refuses write access until confirmed while still allowing read-only.
+ */
+function effectiveAccess(values: CalendarConfiguratorValues): "read" | "write" | null {
+  if (values.calendarId && values.calendarId !== "primary") {
+    if (values.writeRestriction === "readOnly") return "read";
+    if (values.writeRestriction === "unknown") return values.access === "read" ? "read" : null;
+  }
+  return values.access === "read" || values.access === "write" ? values.access : null;
+}
 
 /** The suggested calendar if the account's role allows `access`, with `primary` resolved to a stable ID. */
-async function usableCalendarId(suggested: string, access: "read" | "write", ui: CalendarConfiguratorRpc) {
-  if (suggested === "primary") return ui.getPrimaryCalendarId();
-  if (!suggested) return undefined;
-  return await (access === "write" ? ui.canWriteCalendar(suggested) : ui.canReadCalendar(suggested))
-    ? suggested : undefined;
+async function usableCalendar(suggested: string, access: "read" | "write", ui: CalendarConfiguratorRpc) {
+  if (suggested === "primary") {
+    const id = await ui.getPrimaryCalendarId();
+    knownWritability.set(id, true);
+    return { calendarId: id };
+  }
+  if (!suggested) return {};
+  if (access === "write") {
+    const canWrite = await ui.canWriteCalendar(suggested);
+    knownWritability.set(suggested, canWrite);
+    return canWrite ? { calendarId: suggested } : {};
+  }
+  if (!await ui.canReadCalendar(suggested)) return {};
+  // Let the read-only form mount immediately without blocking on a second Google round-trip;
+  // render probes writability in the background while keeping Write disabled.
+  return { calendarId: suggested, writeRestriction: "unknown" as const };
 }
 
 export default {
@@ -17,7 +105,7 @@ export default {
   isReady({ values }) {
     return typeof values.calendarId === "string" &&
       values.calendarId.length > 0 && values.calendarId !== "primary" &&
-      (values.access === "read" || values.access === "write");
+      effectiveAccess(values) !== null;
   },
 
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
@@ -31,22 +119,36 @@ export default {
       : given.length === 1 && (given[0] === "read" || given[0] === "write") ? given[0] : undefined;
     // A failed lookup leaves the calendar for the user to choose, without dropping the modes, as
     // does one the account can't change on a request for changes, which would all fail.
-    const calendarId = await usableCalendarId(
+    const calendar = await usableCalendar(
       decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), access ?? "write", ui,
-    ).catch(() => undefined);
-    return { ...(calendarId ? { calendarId } : {}), availabilityMode, ...(access ? { access } : {}) };
+    ).catch(() => ({}));
+    return { ...calendar, availabilityMode, ...(access ? { access } : {}) };
   },
 
   resourceUrl({ values }) {
     const calendarId = encodeURIComponent(values.calendarId ?? "");
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
-    const access = values.access === "write" ? "" : "&access=read";
+    const access = effectiveAccess(values) === "write" ? "" : "&access=read";
     return `https://calendar.google.com/calendar/${calendarId}/?availability=${availabilityMode}${access}`;
   },
 
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
-    const access = values.access === "read" || values.access === "write" ? values.access : null;
+    const calendarId = typeof values.calendarId === "string" &&
+      values.calendarId.length > 0 && values.calendarId !== "primary"
+      ? values.calendarId : null;
+    const writeRestriction = calendarId !== null ? (values.writeRestriction ?? null) : null;
+    currentSelection = { calendarId, writeRestriction };
+    if (calendarId && writeRestriction === "unknown") ensureWritability(calendarId, ui, setValues);
+    const writeDisabled = writeRestriction === "readOnly" || writeRestriction === "unknown";
+    const writeDescription = writeRestriction === "readOnly"
+      ? "Your account can only read this calendar."
+      : writeRestriction === "unknown"
+        ? (checkedCalendar?.id === calendarId && checkedCalendar.state === "failed"
+          ? "Couldn't confirm whether your account can edit this calendar."
+          : "Checking whether your account can edit this calendar...")
+        : "Also create and change events where your account can edit the calendar.";
+    const access = effectiveAccess(values);
     return <Section>
       <Field
         label="Calendar"
@@ -56,8 +158,36 @@ export default {
           name="calendarId"
           value={values.calendarId}
           placeholder="Search your calendars, or paste a colleague's full email..."
-          loadOptions={query => ui.listCalendars(query)}
-          onChange={calendarId => setValues({ calendarId })}
+          loadOptions={query => {
+            const request = ++searchRequest;
+            return ui.listCalendars(query).then(options => {
+              if (request !== searchRequest) return options;
+              const updated = recordCalendarOptions(options);
+              const selectedId = currentSelection.calendarId;
+              if (selectedId && updated.has(selectedId)) {
+                const nextRestriction = knownWritability.get(selectedId) ? null : "readOnly";
+                checkRequest++;
+                checkedCalendar = null;
+                if (nextRestriction !== currentSelection.writeRestriction) {
+                  setValues({ writeRestriction: nextRestriction });
+                }
+              }
+              return options;
+            });
+          }}
+          onChange={nextCalendarId => {
+            checkRequest++;
+            checkedCalendar = null;
+            const known = nextCalendarId ? knownWritability.get(nextCalendarId) : undefined;
+            const nextRestriction = !nextCalendarId || known === true ? null
+              : known === false ? "readOnly" : "unknown";
+            const nextSelectedId = nextCalendarId && nextCalendarId !== "primary" ? nextCalendarId : null;
+            currentSelection = {
+              calendarId: nextSelectedId,
+              writeRestriction: nextSelectedId ? nextRestriction : null,
+            };
+            setValues({ calendarId: nextCalendarId, writeRestriction: nextRestriction });
+          }}
         />
       </Field>
 
@@ -76,11 +206,14 @@ export default {
             {
               value: "write",
               title: "Read and change events",
-              description: "Also create and change events where your account can edit the calendar.",
+              description: writeDescription,
+              disabled: writeDisabled,
             },
           ]}
           onChange={nextAccess => {
             if (nextAccess !== "read" && nextAccess !== "write") return;
+            if (writeRestriction === "readOnly") return;
+            if (writeRestriction === "unknown" && nextAccess === "write") return;
             setValues({ access: nextAccess });
           }}
         />

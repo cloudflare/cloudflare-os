@@ -22,8 +22,15 @@ export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProp
       <Radio.Group appearance="card" value={value ?? null} onValueChange={onValueChange}>
         {fieldLabel && <Radio.Legend className="sr-only">{fieldLabel}</Radio.Legend>}
         {options.map(option => (
-          <Field.Item key={option.value}>
-            <Radio.Item value={option.value} label={option.title} description={option.description} />
+          // Keying on disabled remounts an option when it toggles disabled so Base UI's
+          // CompositeRoot moves the roving Tab stop off a newly disabled item.
+          <Field.Item key={`${option.value}:${Boolean(option.disabled)}`}>
+            <Radio.Item
+              value={option.value}
+              label={option.title}
+              description={option.description}
+              disabled={option.disabled}
+            />
           </Field.Item>
         ))}
       </Radio.Group>
@@ -39,10 +46,15 @@ export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProp
       className="flex min-w-0 flex-col gap-px rounded-lg border border-kumo-line bg-kumo-base p-1"
     >
       {options.map(option => (
-        <Field.Item key={option.value}>
-          <label className="group/choice flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm hover:bg-kumo-tint has-data-checked:bg-kumo-tint">
+        <Field.Item key={`${option.value}:${Boolean(option.disabled)}`}>
+          <label
+            className={`group/choice flex items-center gap-3 rounded-md px-2 py-2 text-sm has-data-checked:bg-kumo-tint ${
+              option.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-kumo-tint"
+            }`}
+          >
             <RadioPrimitive.Root
               value={option.value}
+              disabled={option.disabled}
               className={state => `${radioMark(state.checked ? "checked" : "unchecked")} outline-none focus-visible:ring-2 focus-visible:ring-kumo-focus`}
             />
             <span className="flex min-w-0 gap-1.5">

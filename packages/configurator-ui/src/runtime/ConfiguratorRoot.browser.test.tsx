@@ -303,6 +303,77 @@ describe("RadioCards", () => {
     await expect.element(page.getByRole("radio", { name: /^All tools/ })).toBeChecked();
     await expect.element(page.getByRole("radio", { name: /^All tools/ })).toHaveFocus();
   });
+
+  it.each([false, true])("keeps a disabled option unselectable by click and arrow key (compact: %s)", async compact => {
+    await mount({
+      initial: { mode: "read" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => (
+        <Field label="Access">
+          <RadioCards compact={compact} value={values.mode} onChange={mode => setValues({ mode })} options={[
+            { value: "read", title: "Read only", description: "Read events." },
+            { value: "write", title: "Read and change events", description: "Your account can only read this calendar.", disabled: true },
+          ]} />
+        </Field>
+      ),
+    });
+    const read = page.getByRole("radio", { name: /^Read only/ });
+    const write = page.getByRole("radio", { name: /^Read and change events/ });
+    await expect.element(read).toBeChecked();
+    await expect.element(write).toBeDisabled();
+    await userEvent.click(page.getByText("Read and change events"), { force: true });
+    await expect.element(read).toBeChecked();
+    await expect.element(write).not.toBeChecked();
+    await userEvent.click(page.getByText("Read only"));
+    await expect.element(read).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(read).toBeChecked();
+    await expect.element(read).toHaveFocus();
+    await expect.element(write).not.toBeChecked();
+  });
+
+  it.each([false, true])("moves the Tab stop off an option that becomes disabled after being selected (compact: %s)", async compact => {
+    await mount({
+      initial: { mode: "write", readOnly: "0" },
+      resourceUrl: () => "https://example.com/",
+      render: ({ values, setValues }) => {
+        const readOnly = values.readOnly === "1";
+        return (
+          <div>
+            <button type="button" onClick={() => setValues({ readOnly: "1" })}>Pick reader</button>
+            <Field label="Access">
+              <RadioCards
+                compact={compact}
+                value={readOnly ? "read" : values.mode}
+                onChange={mode => setValues({ mode })}
+                options={[
+                  { value: "read", title: "Read only", description: "Read events." },
+                  { value: "write", title: "Read and change events", description: "Change events.", disabled: readOnly },
+                ]}
+              />
+            </Field>
+          </div>
+        );
+      },
+    });
+    const read = page.getByRole("radio", { name: /^Read only/ });
+    const write = page.getByRole("radio", { name: /^Read and change events/ });
+    await userEvent.click(page.getByText("Read and change events"));
+    await expect.element(write).toBeChecked();
+    await expect.element(write).toHaveAttribute("tabindex", "0");
+
+    await userEvent.click(page.getByRole("button", { name: "Pick reader" }));
+    await expect.element(read).toBeChecked();
+    await expect.element(write).toBeDisabled();
+    await expect.element(read).toHaveAttribute("tabindex", "0");
+    await expect.element(write).toHaveAttribute("tabindex", "-1");
+
+    await userEvent.tab();
+    await expect.element(read).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(read).toBeChecked();
+    await expect.element(read).toHaveFocus();
+  });
 });
 
 const autocompleteSpec = (loadOptions: (query: string) => Promise<ConfiguratorUIOption[]>, onClear?: () => void): Spec => ({
