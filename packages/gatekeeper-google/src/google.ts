@@ -274,6 +274,7 @@ export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
 export { GoogleSlidesGatekeeperImpl } from "./slides";
 import { handlePubSubPush, type PushHooksEnv } from "./pubsub-push";
+import { handleChatAppEvent, type ChatAppEnv } from "./chat-app";
 
 // Vendor id = GATEKEEPER_<NAME> binding suffix (lowercased).
 const VENDOR_ID = "google";
@@ -333,7 +334,7 @@ function generateToken(): string {
 
 
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
-type Env = Cloudflare.Env & GoogleOAuthEnv & PushHooksEnv & {
+type Env = Cloudflare.Env & GoogleOAuthEnv & PushHooksEnv & ChatAppEnv & {
   // OAuth app credentials (wrangler secrets / .dev.vars); not in wrangler.jsonc.
   CLIENT_ID?: string;
   CLIENT_SECRET?: string;
@@ -436,6 +437,8 @@ export default {
       return Response.redirect(newUrl.toString(), 302);
     } else if (relPath === "/pubsub" && req.method === "POST") {
       return handlePubSubPush(req, env, ctx.exports);
+    } else if (relPath === "/chat/events" && req.method === "POST") {
+      return handleChatAppEvent(req, env, ctx.exports);
     } else if (relPath === "/oauth") {
       // Completion redirect.
 

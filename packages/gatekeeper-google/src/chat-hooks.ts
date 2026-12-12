@@ -17,14 +17,15 @@ import { HookRegistry, type HookCapabilities, type HookDelivery } from "@gadgets
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import type { HookController, HookInitiator, HookTargetMetadata } from "@gadgets/workshop-shared/gatekeeper";
 import { fetchWithAuthRetry, type AccessTokenProvider } from "./auth-retry";
-import { ChatApiError, chatApiFailure, type ChatMessageRaw } from "./chat-api";
+import { ChatApi, ChatApiError, chatApiFailure, type ChatMessageRaw, type ChatSpaceRaw, type ChatUserRaw } from "./chat-api";
+import { chatAppTokens, type ChatAppEnv } from "./chat-app";
 import type { ChatMessageHook } from "./chat-types";
 import { obsContext } from "./observability";
 import type { PushHooksEnv } from "./pubsub-push";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.chat-hooks", vendorId: "google" });
 
-type Env = Cloudflare.Env & PushHooksEnv;
+type Env = Cloudflare.Env & PushHooksEnv & ChatAppEnv;
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -97,6 +98,16 @@ const forgottenKey = (userObjectId: string) => `forgotten:${userObjectId}`;
 
 const DISCONNECTED = "This Google account has been disconnected.";
 
+// What the Chat app writes itself.
+const HELLO = "Hi, I'm Cloudflare OS. No gadget is connected to this conversation yet. " +
+  "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
+const NOT_CONNECTED = "No gadget is connected to this conversation yet. " +
+  "To connect one, open a gadget's Connections in Cloudflare OS, add \"Google Chat Bot\", and turn on its hook.";
+
+/** Whether the space's messages have threads (as `chatSpaceInfoFromRaw` decides). */
+const threaded = (space: ChatSpaceRaw) =>
+  space.spaceThreadingState === "THREADED_MESSAGES" || space.spaceThreadingState === "GROUPED_MESSAGES";
+
 export class ChatHookDriver extends DurableObject<Env> {
   /** Subscription creations in flight, by account, which concurrent enables and renewals join. */
   #subscribing = new SingleFlight();
@@ -157,6 +168,30 @@ export class ChatHookDriver extends DurableObject<Env> {
       }
     }
     await this.#wakeBy(now);
+  }
+
+  /** The Chat app was added to this conversation, at `eventTime` as the event reports it. */
+  async greet(space: ChatSpaceRaw, eventTime?: string): Promise<void> {
+    await this.#say(space.name!, HELLO,
+      { requestId: eventTime ? await requestIdFor(`hello:${space.name}:${eventTime}`) : undefined });
+  }
+
+  /**
+   * A message that mentions the Chat app, or is sent to it directly, in this conversation. Anyone
+   * can add the app to any conversation, so one with nothing connected stores nothing.
+   */
+  async ingestAppMessage({ space, message, user }: {
+    space: ChatSpaceRaw; message: ChatMessageRaw; user?: ChatUserRaw;
+  }): Promise<void> {
+    // Only people may ask: never another app, nor a gadget posting as its owner through a
+    // connection, which gives every message it sends a client-assigned name (chat.ts).
+    if (user?.type !== "HUMAN" || !user.name || message.sender?.type === "BOT" ||
+        message.clientAssignedMessageId !== undefined) return;
+    const dm = space.spaceType === "DIRECT_MESSAGE";
+    const threadName = threaded(space) ? message.thread?.name : undefined;
+    const viewer = dm ? undefined : user.name;
+    await this.#say(space.name!, NOT_CONNECTED,
+      { threadName, viewer, requestId: await requestIdFor(`reply:${message.name}`) });
   }
 
   /**
@@ -287,6 +322,34 @@ export class ChatHookDriver extends DurableObject<Env> {
     }
     if (times.length > 0) await this.ctx.storage.setAlarm(Math.min(...times));
   }
+
+  #appApi(): ChatApi {
+    return new ChatApi(chatAppTokens(this.env));
+  }
+
+  /**
+   * Post as the Chat app, to `viewer` alone when set, and answer with the message's name. Never
+   * throws, since a failed event is sent again, which would repeat whatever was said; `requestId`
+   * makes Google answer a repeat with the message the first attempt posted.
+   */
+  async #say(spaceName: string, text: string,
+             to: { threadName?: string; viewer?: string; requestId?: string } = {}): Promise<string | undefined> {
+    try {
+      const posted = await this.#appApi().createRawMessage(spaceName,
+        { text, threadName: to.threadName, privateMessageViewer: to.viewer }, { requestId: to.requestId });
+      return posted.name;
+    } catch (error) {
+      logger.warn("failed to post as the Chat app", { event: "chat.app.say.failed", error });
+      return undefined;
+    }
+  }
+}
+
+/** A UUID-shaped `messages.create` request ID, the same for every send of what `seed` names. */
+async function requestIdFor(seed: string): Promise<string> {
+  const hex = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed)))]
+    .slice(0, 16).map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 // ── Workspace Events API ────────────────────────────────────────────
