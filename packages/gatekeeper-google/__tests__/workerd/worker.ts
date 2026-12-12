@@ -70,11 +70,26 @@ export class GmailHookDriver extends GoogleGmailHookDriver {
   }
 }
 
-/** The space's driver, unreachable as GmailHookDriver above is. */
+/**
+ * The space's driver, unreachable as GmailHookDriver above is, and counting the Chat app's
+ * messages it is handling, so that a test can act once one waits on another's check.
+ */
 export class ChatHookDriver extends GoogleChatHookDriver {
+  appMessagesIngesting = 0;
+
   override async forgetAccount(userObjectId: string): Promise<void> {
     if (this.ctx.storage.kv.get("test:unreachable")) throw new Error(UNREACHABLE);
     await super.forgetAccount(userObjectId);
+  }
+
+  override async ingestAppMessage(event: Parameters<GoogleChatHookDriver["ingestAppMessage"]>[0]): Promise<void> {
+    // Counted in the same turn as it starts, which runs to its first wait.
+    this.appMessagesIngesting++;
+    try {
+      await super.ingestAppMessage(event);
+    } finally {
+      this.appMessagesIngesting--;
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BIGQUERY_RESOURCE, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
-  GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
+  GOOGLE_CHAT_APP_SPACE_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
   GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
@@ -9,7 +9,7 @@ import {
   LEGACY_GRANTED_RESOURCE_URL_PATTERNS, OFFICE_IMPORT_GRANT, RESOURCE_BY_KIND, RESOURCE_SCOPES,
   SCOPE_DERIVED_RESOURCE_URL_PATTERNS, SHARED_DRIVES_GRANT, SUPPORTED_RESOURCES, creatableKind,
   driveResourceUrl, grantedResourceUrlPatterns, groupResourceUrl, hasDriveResourceGrant, isPrivateGrant,
-  nativeFileUrl, parseResourceUrl,
+  nativeFileUrl, parseResourceUrl, supportedResources,
   recordedResourceUrlPatterns, resourceUrlPatternsToOAuthScopes, resourcesCoveredByScopes,
   validateResourceUrlPatterns, withDriveWrites,
 } from "../src/resources";
@@ -46,6 +46,7 @@ describe("resource declarations", () => {
       "https://chat.google.com/",
       "https://chat.google.com/:kind(room|dm)/:spaceId",
       "https://chat.google.com/:kind(room|dm)/:spaceId/:threadId{/:messageId}?",
+      "https://chat.google.com/app/:kind(room|dm)/:spaceId/:name",
       "https://bigquery.googleapis.com/:projectId/*",
       "https://tasks.google.com/#list/:listId",
       "https://tasks.google.com/#",
@@ -150,6 +151,16 @@ describe("resource declarations", () => {
     expect(new Set(Object.values(RESOURCE_BY_KIND)).size).toBe(SUPPORTED_RESOURCES.length);
   });
 
+  // Merging to main deploys the gatekeeper to production, which has no Chat app: there the Chat bot
+  // must be offered nowhere, so nobody can connect one.
+  it("offers the Chat bot only where the deployment has configured the Chat app", () => {
+    expect(supportedResources(false)).toEqual(
+      SUPPORTED_RESOURCES.filter(resource => resource.id !== "chat-app-space"));
+    expect(supportedResources(false).map(resource => resource.id)).not.toContain("chat-app-space");
+    expect(supportedResources(true)).toContain(GOOGLE_CHAT_APP_SPACE_RESOURCE);
+    expect(supportedResources(true)).toEqual(SUPPORTED_RESOURCES);
+  });
+
   // The gatekeeper is deliberately a user-authenticated Chat client: `chat.bot` and the
   // `chat.app.*` family would make it post as a configured Chat app instead of as the person,
   // `chat.admin.*` would reach conversations the connected user cannot open, and `chat.import`
@@ -171,6 +182,8 @@ describe("resource declarations", () => {
       [GOOGLE_CHAT_RESOURCE, [...conversation, ...accountOnly]],
       [GOOGLE_CHAT_SPACE_RESOURCE, conversation],
       [GOOGLE_CHAT_THREAD_RESOURCE, conversation],
+      // The Chat app's own credentials are the deployment's, never part of a person's grant.
+      [GOOGLE_CHAT_APP_SPACE_RESOURCE, conversation],
     ] as const) {
       const scopes = RESOURCE_SCOPES.find(entry => entry.resource === resource)!.scopes;
       expect(scopes).toEqual(expected);
@@ -781,8 +794,29 @@ describe("parseResourceUrl", () => {
         { kind: "chatSpace", spaceId: "AAAA1234" }],
       ["one thread from a direct message's link", "https://chat.google.com/dm/AAAA1234/TTT/MMM?cls=10",
         { kind: "chatThread", spaceId: "AAAA1234", threadId: "TTT" }],
+      ["the Chat app in one conversation", "https://chat.google.com/app/room/AAAA1234/Deploy%20Status",
+        { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Deploy Status" }],
+      ["the Chat app in a direct message", "https://chat.google.com/app/dm/AAAA1234/Ping-Bot-2/",
+        { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Ping-Bot-2" }],
     ] as const)("scopes to %s", (_name, url, expected) => {
       expect(parseResourceUrl(url)).toEqual(expected);
+    });
+
+    it.each([
+      ["help", "\"help\", \"ask\" and \"approve\" are reserved. Choose another name."],
+      ["Ask", "\"help\", \"ask\" and \"approve\" are reserved. Choose another name."],
+      ["approve-", "\"help\", \"ask\" and \"approve\" are reserved. Choose another name."],
+      ["a%2Ab", "Show in Chat as must be 1 to 40 letters, digits, spaces or hyphens."],
+      ["Name%20", "Show in Chat as must be 1 to 40 letters, digits, spaces or hyphens."],
+      ["-lead", "Show in Chat as must be 1 to 40 letters, digits, spaces or hyphens."],
+      ["x".repeat(41), "Show in Chat as must be 1 to 40 letters, digits, spaces or hyphens."],
+    ])("refuses the Chat bot name %s", (name, message) => {
+      expect(messageFor(`https://chat.google.com/app/room/AAAA1234/${name}`)).toBe(message);
+    });
+
+    it("names the Chat bot with up to 40 characters", () => {
+      expect(parseResourceUrl(`https://chat.google.com/app/room/AAAA1234/${"x".repeat(40)}`))
+        .toEqual({ kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "x".repeat(40) });
     });
 
     // The id is interpolated into every Chat request path, so anything outside Google's alphabet
@@ -800,6 +834,11 @@ describe("parseResourceUrl", () => {
       "https://chat.google.com/room/AAAA1234?cls=7&tab=1",
       "https://chat.google.com/?tab=1",
       "https://chat.google.com/room/AAAA1234#frag",
+      // The Chat bot needs a name, and its conversation's id is checked as any other's.
+      "https://chat.google.com/app/room/AAAA1234",
+      "https://chat.google.com/app/room/AAAA1234/",
+      "https://chat.google.com/app/room/AAA%2F..%2FBBB/Bot",
+      "https://chat.google.com/app/room/AAAA1234/Bot/extra",
     ])("rejects %s", url => {
       expect(() => parseResourceUrl(url)).toThrow(/Google Chat/);
     });
@@ -812,6 +851,8 @@ describe("parseResourceUrl", () => {
         ["https://chat.google.com/room/AAAA1234/TTT/MMM", GOOGLE_CHAT_THREAD_RESOURCE],
         ["https://chat.google.com/dm/AAAA1234", GOOGLE_CHAT_SPACE_RESOURCE],
         ["https://chat.google.com/dm/AAAA1234/TTT/MMM", GOOGLE_CHAT_THREAD_RESOURCE],
+        ["https://chat.google.com/app/room/AAAA1234/Ping%20Bot", GOOGLE_CHAT_APP_SPACE_RESOURCE],
+        ["https://chat.google.com/app/dm/AAAA1234/Ping%20Bot", GOOGLE_CHAT_APP_SPACE_RESOURCE],
       ] as const) {
         for (const resource of SUPPORTED_RESOURCES) {
           expect(new URLPattern(resource.urlPattern).test(url)).toBe(resource === expected);

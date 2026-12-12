@@ -10,6 +10,7 @@ import { findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import type { AvatarImage, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
+import { validateChatBotName } from "./chat-names";
 import { validateGroupMemberAddress } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
 import { validateTaskListId } from "./tasks-api";
@@ -190,6 +191,23 @@ export const GOOGLE_CHAT_THREAD_RESOURCE: SupportedResource = {
   title: "Google Chat Thread",
   description:
       "Read and reply in one selected thread as you, including its reactions and attachments.",
+  grantable: true,
+};
+
+/**
+ * One conversation where the deployment's Chat app answers for the connecting person's gadget,
+ * under a name chosen on the connect screen (the URL's last segment). Only on deployments that
+ * configure the app (see {@link supportedResources}).
+ */
+export const GOOGLE_CHAT_APP_SPACE_RESOURCE: SupportedResource = {
+  id: "chat-app-space",
+  urlPattern: "https://chat.google.com/app/:kind(room|dm)/:spaceId/:name",
+  title: "Google Chat Bot",
+  description:
+      "Use this (not chat-space) when building a Google Chat bot. People in one conversation " +
+      "@mention the Cloudflare OS app, or message it directly, and your gadget replies as the " +
+      "app under a name the user chooses on the connect screen (where they also pick the " +
+      "conversation). Reads the conversation as the connecting user.",
   grantable: true,
 };
 
@@ -460,6 +478,10 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
     scopes: CHAT_SCOPES,
   },
   {
+    resource: GOOGLE_CHAT_APP_SPACE_RESOURCE,
+    scopes: CHAT_SCOPES,
+  },
+  {
     resource: BIGQUERY_RESOURCE,
     scopes: [
       // `bigquery` (not `bigquery.readonly`): dry-runs go through `jobs.insert` for scope
@@ -573,6 +595,17 @@ const DRIVE_RESOURCE_PATTERNS = new Set([
 
 /** Every grantable resource, in declaration order. */
 export const SUPPORTED_RESOURCES: SupportedResource[] = RESOURCE_SCOPES.map(entry => entry.resource);
+
+/**
+ * The grantable resources this deployment offers: every one but the Chat bot unless the deployment
+ * has configured the Chat app.
+ */
+export function supportedResources(chatAppConfigured: boolean): SupportedResource[] {
+  return chatAppConfigured
+    ? SUPPORTED_RESOURCES
+    : SUPPORTED_RESOURCES.filter(resource => resource !== GOOGLE_CHAT_APP_SPACE_RESOURCE);
+}
+
 const KNOWN_RESOURCE_PATTERNS = new Set(GRANT_SCOPES.map(entry => entry.urlPattern));
 const PRIVATE_GRANT_PATTERNS = new Set(PRIVATE_GRANT_SCOPES.map(entry => entry.urlPattern));
 
@@ -798,6 +831,8 @@ export type ResourceTarget =
   | { kind: "chatAccount" }
   | { kind: "chatSpace"; spaceId: string }
   | { kind: "chatThread"; spaceId: string; threadId: string }
+  /** The Chat app answering in one conversation, signed `displayName`. */
+  | { kind: "chatAppSpace"; spaceId: string; displayName: string }
   | { kind: "tasksAccount" }
   | { kind: "taskList"; listId: string };
 
@@ -816,6 +851,7 @@ export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource>
   chatAccount: GOOGLE_CHAT_RESOURCE,
   chatSpace: GOOGLE_CHAT_SPACE_RESOURCE,
   chatThread: GOOGLE_CHAT_THREAD_RESOURCE,
+  chatAppSpace: GOOGLE_CHAT_APP_SPACE_RESOURCE,
   tasksAccount: GOOGLE_TASKS_RESOURCE,
   taskList: GOOGLE_TASK_LIST_RESOURCE,
 };
@@ -1061,6 +1097,15 @@ function parseChatUrl(parsed: URL): ResourceTarget {
         "Google Chat resource URLs must not include fragments or query parameters other than cls.");
   }
   if (/^\/?$/.test(parsed.pathname)) return { kind: "chatAccount" };
+
+  let app = /^\/app\/(?:room|dm)\/([^/]+)\/([^/]+)\/?$/.exec(parsed.pathname);
+  if (app) {
+    return {
+      kind: "chatAppSpace",
+      spaceId: validateChatSpaceId(decodeURIComponent(app[1])),
+      displayName: validateChatBotName(decodeURIComponent(app[2])),
+    };
+  }
 
   let room = /^\/(?:room|dm)\/([^/]+)\/?$/.exec(parsed.pathname);
   if (room) {

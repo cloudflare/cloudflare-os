@@ -8,7 +8,7 @@ import type { GoogleCalendarInfo } from "./calendar-types";
 import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
-import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
+import { getGoogleAccountProfile, getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
 import { CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup } from "./cloud-identity-api";
 import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
@@ -38,6 +38,7 @@ import type {
   ChatAccountConfiguratorRpc,
 } from "./configurator/chat-account-configurator-types";
 import type { ChatSpaceConfiguratorRpc } from "./configurator/chat-space-configurator-types";
+import type { ChatAppSpaceConfiguratorRpc } from "./configurator/chat-app-space-configurator-types";
 import type { ChatThreadConfiguratorRpc } from "./configurator/chat-thread-configurator-types";
 import type {
   DriveConfiguratorRpc, DriveNode, DriveNodeAncestor, DriveNodePage, DriveWriteAccess,
@@ -746,44 +747,85 @@ export class ChatSpaceConfiguratorUI extends RpcTarget implements ChatSpaceConfi
     googleTokenGetters.set(this, getToken);
   }
 
+  /** See {@link listChatSpaceOptions}. */
+  async listChatSpaces(query: string): Promise<ConfiguratorOption[]> {
+    return listChatSpaceOptions(new ChatApi(googleTokenProvider(this)), query);
+  }
+}
+
+/**
+ * Named conversations the account behind `api` has joined, matched by name, or (unless
+ * `includeDirectMessages` is false, when no direct message is offered) the direct message with a
+ * person given by email.
+ *
+ * Chat's own space search only matches named spaces, so scan a bounded five provider pages
+ * instead, stopping once the picker has its 100 visible options. DMs and most group chats have
+ * no name of their own, and naming them costs a membership read each, so they are reached only
+ * by email or by pasting a link.
+ */
+export async function listChatSpaceOptions(
+  api: ChatApi, query: string, { includeDirectMessages = true } = {},
+): Promise<ConfiguratorOption[]> {
+  const options: ConfiguratorOption[] = [];
+  const email = query.trim();
+  if (includeDirectMessages && CHAT_EMAIL_RE.test(email)) {
+    const dm = await api.findDirectMessage(email);
+    return dm ? [chatSpaceOption(dm, email)] : [];
+  }
+  // Exact references bypass the bounded discovery scan, including conversations on later pages.
+  const exact = chatSpaceIdFromReference(query);
+  if (exact !== undefined) {
+    try {
+      const space = await api.getSpace(`spaces/${exact}`);
+      return includeDirectMessages || space.type !== "directMessage" ? [chatSpaceOption(space)] : [];
+    } catch (error) {
+      if (isChatNoAccessError(error)) return [];
+      throw error;
+    }
+  }
+  let pageToken: string | undefined;
+  for (let pageNumber = 0; pageNumber < 5 && options.length < 100; pageNumber++) {
+    const page = await api.listSpaces({ pageSize: query.trim() ? 200 : 100, ...(pageToken ? { pageToken } : {}) });
+    options.push(...page.items
+      .filter(space => space.name && optionMatches([space.name], query) &&
+        (includeDirectMessages || space.type !== "directMessage"))
+      .map(space => chatSpaceOption(space)));
+    pageToken = page.nextPageToken;
+    if (!pageToken) break;
+  }
+  return options.slice(0, 100);
+}
+
+/** The Chat app's tokens for each Chat bot picker, beside the person's own in googleTokenGetters. */
+const chatAppTokenProviders = new WeakMap<object, AccessTokenProvider>();
+
+// RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
+@validateRpc()
+export class ChatAppSpaceConfiguratorUI extends RpcTarget implements ChatAppSpaceConfiguratorRpc {
+  constructor(getToken: () => Promise<GoogleAccessToken>, appTokens: AccessTokenProvider) {
+    super();
+    googleTokenGetters.set(this, getToken);
+    chatAppTokenProviders.set(this, appTokens);
+  }
+
   /**
-   * Named conversations this account has joined, matched by name, or the direct message with a
-   * person given by email.
-   *
-   * Chat's own space search only matches named spaces, so scan a bounded five provider pages
-   * instead, stopping once the picker has its 100 visible options. DMs and most group chats have
-   * no name of their own, and naming them costs a membership read each, so they are reached only
-   * by email or by pasting a link.
+   * The person's own conversations, as the conversation picker lists them, less their direct
+   * messages with other people, where the app can't answer. Their direct message with the app,
+   * pasted, is found as findAppDm() finds it.
    */
   async listChatSpaces(query: string): Promise<ConfiguratorOption[]> {
-    const api = new ChatApi(googleTokenProvider(this));
-    const options: ConfiguratorOption[] = [];
-    const email = query.trim();
-    if (CHAT_EMAIL_RE.test(email)) {
-      const dm = await api.findDirectMessage(email);
-      return dm ? [chatSpaceOption(dm, email)] : [];
-    }
-    // Exact references bypass the bounded discovery scan, including conversations on later pages.
-    const exact = chatSpaceIdFromReference(query);
-    if (exact !== undefined) {
-      try {
-        const space = await api.getSpace(`spaces/${exact}`);
-        return [chatSpaceOption(space)];
-      } catch (error) {
-        if (isChatNoAccessError(error)) return [];
-        throw error;
-      }
-    }
-    let pageToken: string | undefined;
-    for (let pageNumber = 0; pageNumber < 5 && options.length < 100; pageNumber++) {
-      const page = await api.listSpaces({ pageSize: query.trim() ? 200 : 100, ...(pageToken ? { pageToken } : {}) });
-      options.push(...page.items
-        .filter(space => space.name && optionMatches([space.name], query))
-        .map(space => chatSpaceOption(space)));
-      pageToken = page.nextPageToken;
-      if (!pageToken) break;
-    }
-    return options.slice(0, 100);
+    const spaces = await listChatSpaceOptions(new ChatApi(googleTokenProvider(this)), query, { includeDirectMessages: false });
+    const exact = spaces.length === 0 ? chatSpaceIdFromReference(query) : undefined;
+    return exact === undefined ? spaces : (await this.findAppDm()).filter(option => option.value === exact);
+  }
+
+  /** The person's direct message with the Chat app, which only the app can look up. */
+  async findAppDm(): Promise<ConfiguratorOption[]> {
+    const appTokens = chatAppTokenProviders.get(this);
+    if (!appTokens) throw new Error("Google configurator is not initialized.");
+    const { sub } = await getGoogleAccountProfile(googleTokenProvider(this));
+    const dm = await new ChatApi(appTokens).findDirectMessage(`users/${sub}`);
+    return dm ? [{ ...chatSpaceOption(dm), title: "Direct message with Cloudflare OS" }] : [];
   }
 }
 

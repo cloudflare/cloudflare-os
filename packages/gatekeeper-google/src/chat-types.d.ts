@@ -496,6 +496,15 @@ export interface ChatSession extends RpcTarget {
 /**
  * A session bound to one Google Chat space, group chat, or direct message: its messages,
  * threads, and members. Call `post()` to send a new message to it.
+ *
+ * A Chat bot connection (binding suggested as `GOOGLE_CHAT_BOT`) is also a `ChatSpace`. There,
+ * `subscribeNewMessages()` delivers only messages that @mention the Cloudflare OS app (or are sent
+ * to it in its direct message) and are addressed to this gadget, from anyone in the conversation
+ * (including the connecting user). `post()` and `message.reply()` send as the app with a first
+ * line naming the gadget (do not repeat the gadget's name in your text). `includeOwnMessages`,
+ * `ChatThread.subscribeNewMessages()`, `edit()`, and reactions throw on a Chat bot connection.
+ * Answer with `message.reply()` when `info.threadId` is set and `conversation.post()` otherwise
+ * (such as in 1:1 app DMs). Reads use the connecting person's own access.
  */
 export interface ChatSpace extends RpcTarget {
   /**
@@ -504,7 +513,11 @@ export interface ChatSpace extends RpcTarget {
    */
   getMetadata(): Promise<ChatSpaceInfo>;
 
-  /** Return the connected account's own Chat identity, the sender of anything posted here. */
+  /**
+   * Return the connected account's own Chat identity. On an ordinary connection this is the sender
+   * of anything posted here; on a Chat bot connection this is the connecting owner (posts are sent
+   * as the Cloudflare OS app).
+   */
   getCurrentUser(): Promise<ChatUser>;
 
   /**
@@ -555,8 +568,9 @@ export interface ChatSpace extends RpcTarget {
   findMember(user: string): Promise<ChatMembership | null>;
 
   /**
-   * Post a top-level message to this conversation as the connected user.
-   *
+   * Post a top-level message to this conversation (as the connected user, or as the Cloudflare OS
+   * app signed with the gadget's name on a Chat bot connection; do not prefix `text` with the
+   * gadget's name).
    * `text` uses Google Chat's formatting syntax: `*bold*`, `_italic_`, `~strikethrough~`,
    * `` `code` ``, ```` ``` ```` code blocks, lines starting with `* ` or `- ` for bullets,
    * `<https://example.com|label>` for a link, `<users/{user}>` to @mention someone, and
@@ -573,12 +587,13 @@ export interface ChatSpace extends RpcTarget {
   post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry>;
 
   /**
-   * Have `hook.receiveMessage()` called with each new message anyone else posts in this
-   * conversation, including thread replies. Set `options.includeOwnMessages` to also receive the
-   * messages the connected user writes in Google Chat. The hook starts disabled, and nothing is
-   * delivered until the user enables it. Every call creates a distinct hook, so subscribe once per
-   * conversation or thread to watch.
-   *
+   * Have `hook.receiveMessage()` called with each new message in this conversation, including
+   * thread replies. On an ordinary connection, messages from others are delivered and
+   * `options.includeOwnMessages` adds the connected user's own messages. On a Chat bot connection,
+   * only messages addressed to this gadget (via @mention of the app or a direct message to it) are
+   * delivered (including the connected user's own), and passing `options.includeOwnMessages`
+   * throws. The hook starts disabled, and nothing is delivered until the user enables it. Every
+   * call creates a distinct hook, so subscribe once per conversation or thread to watch.
    * `hook` must be a persistent stub that restores through a Gadget's `[restore]()` method: inside
    * the Gadget, create it with `this.ctx.restore(params)`; from `executeCode`, through the Gadget's
    * binding, as "Persistent Stubs and `ctx.restore()`" in your instructions describes. The
@@ -596,7 +611,14 @@ export interface ChatSpace extends RpcTarget {
    *   async [restore](params) {
    *     if (params.type === "chat") return new StatusHook(params.name);
    *     if (params.type === "report") return new Reporter(params.callback);
+   *     if (params.type === "chat-bot") return new BotHook();
    *     throw new TypeError(`Unknown restore type: ${params.type}`);
+   *   }
+   *   async setupBot() {
+   *     // Subscribe once (no `options`; `includeOwnMessages` throws on a Chat bot connection):
+   *     await this.env.GOOGLE_CHAT_BOT.subscribeNewMessages(
+   *       await this.ctx.restore({ type: "chat-bot" }),
+   *     );
    *   }
    * }
    * class StatusHook extends RpcTarget {
@@ -620,11 +642,25 @@ export interface ChatSpace extends RpcTarget {
    *     await this.callback.newMessage(info);
    *   }
    * }
+   * // Chat bot connection (`chat-app-space`, suggested binding `GOOGLE_CHAT_BOT`):
+   * // - Read the question from `info.prompt ?? info.text ?? ""` (strips `@App` and `slug:`).
+   * // - Reply in the thread when `info.threadId` is set, else `conversation.post()` (for 1:1 DMs).
+   * // - Do NOT pass `includeOwnMessages` (throws on bot connections; owner @mentions already arrive).
+   * class BotHook extends RpcTarget {
+   *   async receiveMessage({ info, message, conversation }) {
+   *     const question = info.prompt ?? info.text ?? "";
+   *     const answer = `You asked: ${question}`;
+   *     if (info.threadId) await message.reply(answer);
+   *     else await conversation.post(answer);
+   *   }
+   * }
+   * // Call `setupBot()` once (or subscribe from `constructor` with a storage guard).
    *
-   * // executeCode: one hook per conversation, told apart by its params, and one that reports
-   * // each ops message back to this chat through `self`. `standupHook`, `opsHook` and
-   * // `reportHook` are persistent stubs for the params `{ type: "chat", name: "standup" }`,
-   * // `{ type: "chat", name: "ops" }` and `{ type: "report", callback: self }`.
+   * // executeCode (ordinary `chat-space` connections): one hook per conversation, told apart by
+   * // its params, and one that reports each ops message back to this chat through `self`.
+   * // `standupHook`, `opsHook` and `reportHook` are persistent stubs for the params
+   * // `{ type: "chat", name: "standup" }`, `{ type: "chat", name: "ops" }` and
+   * // `{ type: "report", callback: self }`.
    * await env.STANDUP_CHAT.subscribeNewMessages(standupHook);
    * await env.OPS_CHAT.subscribeNewMessages(opsHook);
    * await env.OPS_CHAT.subscribeNewMessages(reportHook);
@@ -643,7 +679,10 @@ export interface ChatThread extends RpcTarget {
    */
   getMetadata(): Promise<ChatThreadInfo>;
 
-  /** Return the connected account's own Chat identity, the sender of anything posted here. */
+  /**
+   * Return the connected account's own Chat identity (the connecting owner on a Chat bot
+   * connection, where posts are sent as the Cloudflare OS app).
+   */
   getCurrentUser(): Promise<ChatUser>;
 
   /** Return the thread's first message, or `null` if it was deleted or is hidden from you. */
@@ -653,14 +692,16 @@ export interface ChatThread extends RpcTarget {
   listMessages(options?: ChatListMessagesOptions): Promise<Cursor<ChatMessageEntry>>;
 
   /**
-   * Reply in this thread as the connected user. `text` and `options` are as for
-   * `ChatSpace.post()`. Fails rather than starting a new thread.
+   * Reply in this thread (as the connected user, or as the Cloudflare OS app on a Chat bot
+   * connection). `text` and `options` are as for `ChatSpace.post()`. Fails rather than starting a
+   * new thread.
    */
   post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry>;
 
   /**
    * As `ChatSpace.subscribeNewMessages()`, for replies in this thread only. Throws while the
-   * thread's first message is still pending.
+   * thread's first message is still pending, and throws on a Chat bot connection (subscribe on the
+   * `ChatSpace` instead).
    */
   subscribeNewMessages(hook: RpcStub<ChatMessageHook>, options?: ChatSubscribeOptions): Promise<void>;
 }
@@ -683,9 +724,10 @@ export interface ChatMessage extends RpcTarget {
   getThread(): Promise<ChatThreadEntry>;
 
   /**
-   * Reply in this message's thread as the connected user. `text` and `options` are as for
-   * `ChatSpace.post()`. Throws where the conversation's `supportsThreads` is false; post a new
-   * message with `ChatSpace.post()` there.
+   * Reply in this message's thread (as the connected user, or as the Cloudflare OS app on a Chat
+   * bot connection). `text` and `options` are as for `ChatSpace.post()`. Throws where the
+   * conversation's `supportsThreads` is false (including 1:1 app DMs); use `ChatSpace.post()`
+   * there.
    */
   reply(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry>;
 
@@ -693,7 +735,7 @@ export interface ChatMessage extends RpcTarget {
    * Replace the text of one of your own messages, including one that is still pending. `text`
    * uses the formatting described on `ChatSpace.post()`; start from the message's
    * `formattedText`, not its `text`, to keep its links and mentions. Throws for anyone else's
-   * message.
+   * message, and throws on a Chat bot connection.
    */
   edit(text: string): Promise<void>;
 
@@ -702,11 +744,11 @@ export interface ChatMessage extends RpcTarget {
 
   /**
    * React to this message as the connected user with one Unicode emoji. Throws while the
-   * message is still pending.
+   * message is still pending, and throws on a Chat bot connection.
    */
   addReaction(emoji: string): Promise<void>;
 
-  /** Remove the connected user's own reaction with this Unicode emoji. */
+  /** Remove the connected user's own reaction with this Unicode emoji. Throws on a Chat bot connection. */
   removeReaction(emoji: string): Promise<void>;
 
   /**
@@ -738,6 +780,9 @@ export type ChatSubscribeOptions = {
    * `getCurrentUser()` returns, so that they can address the Gadget there. Off by default. Messages
    * sent as the connected account through this API, by you or any Gadget, are never delivered, so a
    * hook never receives its own replies.
+   *
+   * Not available on a Chat bot connection (setting this throws): on a Chat bot connection, the
+   * connected user's own @mentions and app DMs are already delivered.
    */
   includeOwnMessages?: boolean;
 };
