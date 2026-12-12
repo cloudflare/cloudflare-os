@@ -10,8 +10,10 @@ import {
   createRouter,
   Outlet,
   RouterProvider,
+  type AnyRouter,
 } from "@tanstack/react-router";
 import { afterEach, describe, expect, it } from "vitest";
+import { MAX_FOCUS_ANCHOR_LENGTH } from "@gadgets/workshop-shared/api";
 import { Route as GadgetRouteImport } from "./routes/gadget.$id";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -86,5 +88,16 @@ describe("/gadget/ addresses", () => {
     expect(router.state.location.pathname).toBe(`/gadget/ws1-${URL_ID}`);
     expect(router.state.location.hash).toBe("share=k3y");
     expect(router.state.matches.at(-1)?.params).toEqual({ id: "ws1", urlId: URL_ID });
+  });
+
+  it("reads a link's spot only as a string within bounds", async () => {
+    const spotOf = (router: AnyRouter) => {
+      const search: object = router.state.matches.at(-1)?.search ?? {};
+      return "at" in search ? search.at : undefined;
+    };
+    expect(spotOf(await renderAt(`/gadget/ws1-${URL_ID}?at=x`))).toBe("x");
+    expect(spotOf(await renderAt(`/gadget/ws1-${URL_ID}?at=42`))).toBeUndefined();
+    expect(spotOf(await renderAt(`/gadget/ws1-${URL_ID}?at=${"a".repeat(MAX_FOCUS_ANCHOR_LENGTH + 1)}`)))
+      .toBeUndefined();
   });
 });

@@ -812,6 +812,17 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     expect(localStorage.getItem(key)).toBe(JSON.stringify({ mode: 'app', appId: GADGET.id }))
   })
 
+  it("ignores the workspace's own parameters on a link to one gadget", async () => {
+    mocks.navigate.mockClear()
+    mocks.search = { showChat: true, w: GADGET.id, chat: PROPOSAL_CHAT_ID }
+    mocks.urlId = BUDGET.urlId
+    await openEditor('desktop')
+    await act(async () => admissions.at(-1)!.resolve())
+    expect(shownClient()).toMatchObject({ gadgetId: BUDGET.id })
+    expect(mocks.navigate.mock.calls.filter(([options]) => 'to' in options && options.to === '/workspace/$id'))
+      .toEqual([])
+  })
+
   it('shows nothing while a gadget it left is admitted again', async () => {
     mocks.search = { w: GADGET.id }
     await openEditor('desktop')
