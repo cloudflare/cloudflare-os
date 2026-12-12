@@ -2494,7 +2494,8 @@ once for the one approval, the page staying until the new one takes its place, t
 where the connection is held back until its workspace restarts (`pendingRestart`). So
 whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
-opens it at its service, and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
+opens it at its service (a file made in the chat at the address its saving gave it, which the
+changes made to it before have none of), and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
 library's picker beside the chat, and, once for each thing a chat changes while it is open, by
 itself as the change is queued, on the terms a new gadget opens on, in Auto as in Review, the
 later of the two where both come together, and one that Auto applied before its connection

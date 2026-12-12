@@ -83,6 +83,16 @@ describe('aside refs', () => {
 })
 
 describe('chatAsideItems', () => {
+
+  it('opens a file made in the chat at its service once it is saved, though the changes made to it since have no address', () => {
+    const made = { ...action(1, 7), state: 'approved' as const }
+    const edit = { ...action(2, 7), resource: { title: 'Doc 7' } }
+    const [item] = chatAsideItems('w', 3, ready([made, edit]), () => true)
+    expect(item).toMatchObject({ title: 'Doc 7', connection: { gatekeeperId: 7, url: 'https://docs.example.com/7', waiting: true } })
+    // One file of a folder is never opened at its folder's address.
+    expect(chatAsideItems('w', 3, ready([action(1, 8), { ...action(2, 8, 'doc-1'), resource: { title: 'Folder' } }]), () => true).find(({ key }) => key.includes('doc-1'))).toMatchObject({ connection: { item: 'doc-1', url: undefined } })
+  })
+
   it('lists what the chat made and was sent, as far as it is loaded, most recent first, each once with its latest title', () => {
     const chat = ready([output(0, 7, 'Report'), user(1, new Date(5), ['notes.txt']), user(2, new Date(10)), output(3, 8, 'App'), output(4, 7, 'Report v2')], [output(5, 9, 'Slides')])
     expect(chatAsideItems('w', 3, chat).map(({ key, title }) => [key, title])).toEqual([

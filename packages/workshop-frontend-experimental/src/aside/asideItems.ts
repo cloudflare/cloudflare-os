@@ -239,7 +239,11 @@ export const chatAsideItems = (
       if (row.gatekeeperId === undefined || !previews(row.gatekeeperId, row.location !== undefined)) continue
       const key = formatAsideRef({ kind: 'connection', gatekeeperId: row.gatekeeperId, item: row.location?.anchor })
       if (row.state === 'pending') waiting.add(key)
-      if (!found.has(key)) {
+      const later = found.get(key)
+      // A file made in the chat has its address only on the action that made it, once it is saved:
+      // the changes made to it since were logged before it had one.
+      if (later?.kind === 'connection' && !later.connection.url && !row.location && row.resource?.url) found.set(key, { ...later, connection: { ...later.connection, url: row.resource.url } })
+      if (!later) {
         found.set(key, {
           key,
           title: row.location?.label ?? row.resource?.title ?? 'Connection',
