@@ -38,6 +38,8 @@ import {
   type AiGatewayLogRoute,
 } from "./ai-gateway.js";
 import { completeText } from "./ai-invoke.js";
+import { createWorkshopLogger } from "./observability.js";
+import { chargeRow } from "./usage-recorder.js";
 import { bridgePdfAttachments } from "./chat-attachment-pdf.js";
 import {
   estimateSharedHeadTokens, hasGpt56PromptCaching, splitSystemPrompt,
@@ -1258,6 +1260,8 @@ async function bindingConfig(
   return pool ? { ...config, autoRouterPool: pool } : config;
 }
 
+const bindingLogger = createWorkshopLogger("workshop.ai.model-binding");
+
 export class LanguageModelGatekeeper
     extends DurableObject<Cloudflare.Env, AiModelGatekeeperProps>
     implements Gatekeeper<LanguageModelBinding> {
@@ -1291,10 +1295,23 @@ export class LanguageModelGatekeeper
     // A binding makes one-shot calls, which ask for no reasoning level. Without the level it was
     // minted with, its model is described as one with none set, whatever the admin has set since.
     let { reasoning, ...config } = await bindingConfig(this.env, this.ctx.props);
-    let model = getModel(this.env, config, this.ctx.props.initiator, {
-      metadata: this.ctx.props.metadata,
-    });
-    return new LanguageModelBindingImpl(model);
+    let { initiator, metadata } = this.ctx.props;
+    let model = getModel(this.env, config, initiator, { metadata });
+    // Each call is added to the deployment's usage as the gadget's, charged to the person the
+    // binding was minted for, in the workspace that holds it.
+    let workspaceId = metadata?.gadgetId;
+    let onUsage = workspaceId === undefined ? undefined : (usage: Usage) => {
+      let row = chargeRow({ userId: initiator.id, model: config.model, purpose: "gadget", usage },
+          usage.cost.total, false);
+      this.ctx.waitUntil(this.ctx.exports.UserDirectoryDurableObject.getByName("")
+          .recordUsage({ workspaceId, usage: [row] })
+          .catch((error: unknown) => {
+            bindingLogger.warn("failed to record model binding usage", {
+              event: "usage.record.failed", error,
+            });
+          }));
+    };
+    return new LanguageModelBindingImpl(model, onUsage);
   }
 
   applyAction(action: number): Promise<void> {
@@ -1320,19 +1337,21 @@ export class LanguageModelGatekeeper
 
 @validateRpc()
 class LanguageModelBindingImpl extends RpcTarget implements LanguageModelBinding {
-  constructor(private model: ModelHandle) {
+  constructor(private model: ModelHandle, private onUsage?: (usage: Usage) => void) {
     super();
   }
 
   async run(options: {prompt: string, systemPrompt?: string}): Promise<string> {
     // TODO: Should we be calling authorizeObservation() here? It's not really observing anything,
     //   but you might want the audit logs?
-    // TODO: Account LLM costs back to the calling gadget.
-    // A gadget may call its binding many times with the same system prompt.
+    // A gadget may call its binding many times with the same system prompt. Its cost is the
+    // workspace's in the deployment's usage, not any one gadget's: a binding can be held by
+    // several.
     return await completeText(this.model, {
       prompt: options.prompt,
       systemPrompt: options.systemPrompt,
       cache: true,
+      onUsage: this.onUsage,
     });
   }
 }

@@ -1,8 +1,15 @@
 import {
-  MAX_DIRECTORY_TEXT_LENGTH, type AdminUserRecord, type AdminWorkspacePage,
-  type AdminWorkspaceRecord, type UserDirectoryRecord,
+  MAX_DIRECTORY_TEXT_LENGTH, type AdminUsageBlueprint, type AdminUsageOverview,
+  type AdminUsagePeoplePage, type AdminUsagePeopleSort, type AdminUserRecord,
+  type AdminWorkspacePage, type AdminWorkspaceRecord, type UserDirectoryRecord,
 } from "@gadgets/workshop-shared/api";
 import { DurableObject } from "cloudflare:workers";
+import { isBundledBlueprint } from "./bundled-blueprints.js";
+import { createWorkshopLogger } from "./observability.js";
+import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
+import { UsageStore, usageDay, type BlueprintRefInfo, type UsageBatch } from "./usage-store.js";
+
+const logger = createWorkshopLogger("workshop.directory");
 
 const SEARCH_RESULT_LIMIT = 10;
 // Every authenticated user can reach this one DO, so a search bounds what it is asked to scan.
@@ -111,6 +118,9 @@ function collectPage<Row, Item extends { id: string }>(
  * is bounded by its text as well as by its count.
  */
 export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
+  // The deployment's usage, beside the listings it counts (see AdminApi.getUsageOverview()).
+  #usage: UsageStore;
+
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS users (
@@ -136,6 +146,7 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
     ) STRICT`);
     ctx.storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS workspaces_by_owner ON workspaces (owner_id, id)");
+    this.#usage = new UsageStore(ctx.storage.sql);
   }
 
   /**
@@ -143,7 +154,8 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
    * text built from the clamped name and the id's first MAX_DIRECTORY_TEXT_LENGTH characters, the
    * id whole. `rev` is the user DO's profile revision: a record already at a higher revision is
    * left alone, so syncs that arrive out of order still converge on the newest profile.
-   * `activity` is merged whatever `rev` is, as UserDirectoryActivity says.
+   * `activity` is merged whatever `rev` is, as UserDirectoryActivity says, and a `lastLogin`
+   * counts its UTC day as one of the user's active days.
    */
   syncUser(record: UserDirectoryRecord, rev: number, activity?: UserDirectoryActivity): void {
     const name = clamp(record.name);
@@ -162,6 +174,9 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
                             coalesce(excluded.last_login, user_activity.last_login))`,
         record.id, epochMs(activity.created), epochMs(activity.lastLogin));
     }
+    if (activity?.lastLogin) {
+      this.#usage.recordActiveDay(record.id, usageDay(activity.lastLogin.getTime()));
+    }
   }
 
   /**
@@ -169,7 +184,8 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
    * are. `rev` is the Overseer's time-based directory revision, so a workspace reinitialised under
    * the same id outranks what its earlier life reported: a higher `rev` replaces the title, the
    * owner and (when the sync carries one) `created`; a lower or equal one changes none of them but
-   * fills a `created` the row lacks. `lastActive` only moves forward.
+   * fills a `created` the row lacks. `lastActive` only moves forward, and counts its UTC day as
+   * one of the workspace's active days.
    */
   syncWorkspace(entry: WorkspaceDirectoryEntry, rev: number): void {
     const title = clamp(entry.title);
@@ -191,6 +207,53 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
       entry.id, title, entry.ownerId,
       `${entry.id}\n${title}\n${clamp(entry.ownerId)}`.toLowerCase(),
       epochMs(entry.created), epochMs(entry.lastActive), rev);
+    if (entry.lastActive) {
+      this.#usage.recordWorkspaceDay(entry.id, usageDay(entry.lastActive.getTime()));
+    }
+  }
+
+  /**
+   * Add one workspace's usage (see UsageBatch), rolled up by day. A blueprint seen for the first
+   * time is named from its stored metadata where that can be read, else from what the batch
+   * says; one the deployment ships with has no author. Applied whole, after any metadata reads.
+   */
+  async recordUsage(batch: UsageBatch): Promise<void> {
+    let known = new Map<string, BlueprintRefInfo>();
+    await Promise.all(this.#usage.unknownBlueprints(batch).map(async id => {
+      let bundled = isBundledBlueprint(id);
+      try {
+        let record = await this.env.BLUEPRINTS.get<BlueprintKvRecord>(id, "json");
+        if (record) {
+          let { title, author } = record.metadata;
+          known.set(id, { title, author: { id: author.id, name: author.name }, bundled });
+          return;
+        }
+      } catch (error) {
+        logger.warn("failed to read blueprint metadata for usage", {
+          event: "directory.usage.blueprint.read.failed", error,
+        });
+      }
+      if (bundled) known.set(id, { title: batchTitle(batch, id), bundled });
+    }));
+    this.#usage.record(batch, known);
+  }
+
+  /** AdminApi.getUsageOverview() for a validated `days`. */
+  usageOverview(days: number): AdminUsageOverview {
+    return this.#usage.overview(days, Date.now());
+  }
+
+  /** AdminApi.getUsagePeople() for validated options. */
+  usagePeople(options: {
+    days: number; sort: AdminUsagePeopleSort; query: string; offset: number; limit: number;
+  }): AdminUsagePeoplePage {
+    validateQuery(options.query);
+    return this.#usage.people(options, Date.now());
+  }
+
+  /** AdminApi.getUsageBlueprints() for a validated `days`. */
+  usageBlueprints(days: number): AdminUsageBlueprint[] {
+    return this.#usage.blueprints(days, Date.now());
   }
 
   /** Forget a workspace: its Overseer, deleting it, or AdminApiImpl on finding it gone. */
@@ -321,4 +384,10 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
         + workspace.owner.name.length);
     return nextCursor === undefined ? { workspaces: items } : { workspaces: items, nextCursor };
   }
+}
+
+// The title `batch` gives the blueprint `id`.
+function batchTitle(batch: UsageBatch, id: string): string {
+  return [...batch.blueprintUses ?? [], ...batch.published ?? []]
+      .find(use => use.blueprintId === id)?.title ?? "";
 }

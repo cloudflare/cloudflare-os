@@ -27,6 +27,11 @@ const logger = createWorkshopLogger("workshop.formats");
 
 type InstallEnv = Pick<Cloudflare.Env, "BLUEPRINTS" | "BLUEPRINT_CONTENT">;
 
+/** Whether the deployment ships with the blueprint `blueprintId`. */
+export function isBundledBlueprint(blueprintId: string): boolean {
+  return BUNDLED_BLUEPRINTS.some(entry => entry.blueprintId === blueprintId);
+}
+
 /**
  * Identifies the exact set of bundled blueprints a deployment has installed, and how. Compared
  * with what was installed last time, so any change here triggers reinstallation.

@@ -1,5 +1,5 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
-import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
+import { isAgentRun, type ChatTimelineHead, type GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
@@ -114,6 +114,8 @@ import {
 import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
 import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
+import { UsageRecorder, type UsageCharge } from "./usage-recorder";
+import { usageDay } from "./usage-store";
 import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
 } from "./agent-compaction";
@@ -1166,6 +1168,14 @@ class OverseerImpl implements AgentHooks {
   #chatSubscribers: Set<RpcStub<AiChatSubscriber>> = new Set();
   readonly cacheWarmer: ChatCacheWarmer;
 
+  // The workspace's usage, on its way to the deployment directory (see UsageRecorder).
+  readonly usage: UsageRecorder;
+  // Who each chat's turn is charged to, while it runs; absent for a turn billed to the user's own
+  // Cloudflare account, which the deployment's usage leaves out.
+  #turnCharges = new Map<number, Omit<UsageCharge, "model" | "usage">>();
+  // Who the pings warming each chat's cache are charged to: its last turn's initiator and model.
+  #warmCharges = new Map<number, Omit<UsageCharge, "purpose" | "usage">>();
+
   #autoApprovalDrainer: AutoApprovalDrainer;
 
   // Actions with a decision in flight (see claimDecision).
@@ -1449,6 +1459,7 @@ class OverseerImpl implements AgentHooks {
   // removes them itself.)
   destroyLiveChat(chatId: number) {
     this.cacheWarmer.end(chatId, "deleted");
+    this.#warmCharges.delete(chatId);
     this.#resumeErrors.delete(chatId);
     this.#unregisterRunningAgent(chatId);
     let meta = this.storage.chatMeta.get(chatId);
@@ -2727,9 +2738,15 @@ class OverseerImpl implements AgentHooks {
     this.#autoApprovalDrainer = new AutoApprovalDrainer(
         (gatekeeperId, select) => this.#applyStaged(gatekeeperId, select),
         gatekeeperId => this.#stagedRun(gatekeeperId));
-    this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) =>
-        this.#addRequestCost(
-            chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false));
+    this.usage = new UsageRecorder(ctx.id.toString(),
+        batch => this.directories.getByName("").recordUsage(batch),
+        promise => ctx.waitUntil(promise));
+    this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) => {
+      let warm = this.#warmCharges.get(chatId);
+      this.#addRequestCost(
+          chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false,
+          warm && {...warm, purpose: "housekeeping", usage: resent.usage});
+    });
 
     // Mirror every gadget-registry change into the outputs indexes. Subscribing here makes
     // the registry the single chokepoint, so creation, acceptance, renaming, reverting and
@@ -6183,17 +6200,20 @@ class OverseerImpl implements AgentHooks {
     // merged one's gadget is already promoted, and a reverted one's is excluded here exactly as
     // the toCommit loop excluded it), and is in `commits`, so every promoted gadget gets a head
     // in the fast-forward step below -- possibly an empty tree.
+    let promotedGadgets = new Set<WorkpieceId>();
     for (let gadget of this.listPendingGadgets(chatId)) {
       if (gadget.pending!.sequence !== undefined && gadget.pending!.sequence <= mergeThrough &&
           !revertedStamp(gadget.pending)) {
         delete gadget.pending;
         this.storage.gadgets.put(gadget);
+        promotedGadgets.add(gadget.id);
         this.recordGadgetAnalytics({
           event_name: "workpiece_created",
           user_id: clientUserId,
           workpiece_id: gadget.id,
           source: "chat",
         });
+        this.usage.gadgetCreated(userMeta.profile.id);
       }
     }
 
@@ -6224,9 +6244,16 @@ class OverseerImpl implements AgentHooks {
     // Each gadget the chat proposed merging a blueprint release into now follows that
     // blueprint, at that release, which its head's history holds: from just above, or from
     // before. (A gadget whose creation this merge did not cover is no part of it.)
-    for (let [gadgetId, {blueprintId, commitId}] of blueprintMerges) {
+    // A gadget comes to follow a blueprint it did not follow before: made from it, by the
+    // agent's adding it or by applying it, as the deployment's usage counts. Otherwise it is
+    // updated to a newer release.
+    for (let [gadgetId, {blueprintId, commitId, title}] of blueprintMerges) {
       let record = this.storage.gadgets.get(gadgetId);
       if (record?.type !== "gadget" || record.pending) continue;
+      if (record.upstream?.blueprintId !== blueprintId) {
+        this.usage.blueprintUsed(blueprintId, title, userMeta.profile.id,
+            promotedGadgets.has(gadgetId) ? "added" : "applied");
+      }
       record.upstream = {blueprintId, commitId};
       this.storage.gadgets.put(record);
     }
@@ -9358,8 +9385,10 @@ class OverseerImpl implements AgentHooks {
     this.markListingDirty("activity");
 
     // The directory's activity is precise only to DIRECTORY_ACTIVITY_INTERVAL_MS, so it hears
-    // of activity far less often than the owner does.
-    if (Date.now() - this.#directoryActivityAt >= DIRECTORY_ACTIVITY_INTERVAL_MS) {
+    // of activity far less often than the owner does, though on every UTC day the workspace is
+    // active, which it counts.
+    if (Date.now() - this.#directoryActivityAt >= DIRECTORY_ACTIVITY_INTERVAL_MS ||
+        usageDay(Date.now()) !== usageDay(this.#directoryActivityAt)) {
       this.#directoryActivityAt = Date.now();
       this.syncDirectory(lastActive);
     }
@@ -10837,9 +10866,22 @@ class OverseerImpl implements AgentHooks {
       initiator,
       callbackInitiated,
     });
+    this.usage.turn(initiator.id, aiModel.profile.id,
+        this.#turnPurpose(chatId, initiator, callbackInitiated));
 
     let liveChat = this.#getLiveChat(chatId);
     this.#runAgentTurn(chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat);
+  }
+
+  // What a turn's model requests went on, for the deployment's usage: "automation" for a turn no
+  // one started by hand (a gadget's prompt or callback, or a run its spawner started), else
+  // "chat". `initiator.id` is the person it is charged to either way, a gadget's owner for a
+  // gadget (see AiChatAuthorInfo.type).
+  #turnPurpose(chatId: number, initiator: AiChatAuthorInfo, callbackInitiated: boolean)
+      : "chat" | "automation" {
+    let meta = this.storage.chatMeta.get(chatId);
+    return initiator.type === "gadget" || callbackInitiated || (meta && isAgentRun(meta))
+        ? "automation" : "chat";
   }
 
   #runAgentTurn(chatId: number, aiModel: UserAiModelRecord,
@@ -10941,6 +10983,10 @@ class OverseerImpl implements AgentHooks {
             if (byokRouting) byokOwnerStub = ownerStub;
           }
         }
+        if (!byokRouting) {
+          this.#turnCharges.set(chatId, {userId: initiator.id,
+              purpose: this.#turnPurpose(chatId, initiator, callbackInitiated)});
+        }
 
         let sessionAffinity = await computeSessionAffinity(this.ctx.id.toString(), chatId);
         let chosenModel = getModel(
@@ -11010,6 +11056,9 @@ class OverseerImpl implements AgentHooks {
 
       failure = {message: errorMessage};
     } finally {
+      // Set while the turn owns the chat, so only by this turn.
+      let charge = owns() ? this.#turnCharges.get(chatId) : undefined;
+      if (owns()) this.#turnCharges.delete(chatId);
       if (owns()) {
         // If this turn billed the user's own Cloudflare account, refresh their cached balance now (in
         // the background) so the next turn's billing decision reflects the spend just incurred. Runs
@@ -11062,7 +11111,14 @@ class OverseerImpl implements AgentHooks {
               finished && !liveChat.cancelController.signal.aborted && !!meta && !!wait && !wait.denied);
 
           // Without `meta`, the chat was deleted while the turn was ending.
-          if (lastRequest && meta) this.cacheWarmer.start(chatId, lastRequest, aiModel.profile.id);
+          if (lastRequest && meta) {
+            if (charge) {
+              this.#warmCharges.set(chatId, {userId: charge.userId, model: aiModel.profile.id});
+            } else {
+              this.#warmCharges.delete(chatId);
+            }
+            this.cacheWarmer.start(chatId, lastRequest, aiModel.profile.id);
+          }
 
           if (finished && meta) {
             // Classified here, past the turn's last await, so a decision made as it ended counts.
@@ -11472,6 +11528,7 @@ class OverseerImpl implements AgentHooks {
       let model = getModel(this.env, quick.config, quick.initiator);
       let result = await completeText(model, {
         signal: AbortSignal.timeout(10_000),
+        onUsage: this.#chargeHousekeeping(quick.initiator, quick.config),
         prompt:
             `Choose a short, meaningful JavaScript identifier in ALL_CAPS_WITH_UNDERSCORES ` +
             `style (like an environment variable name) to serve as the binding name for the ` +
@@ -12488,6 +12545,15 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
+  // Adds a quick-model request the Workshop made for itself (a title, a binding's name) to the
+  // deployment's usage, charged to `initiator` at its estimated cost. Not to the chat's or the
+  // workspace's cost, which leave such requests out.
+  #chargeHousekeeping(initiator: AiChatAuthorInfo, config: AiModelConfig): (usage: Usage) => void {
+    return usage => this.usage.charge(
+        {userId: initiator.id, model: config.model, purpose: "housekeeping", usage},
+        usage.cost.total, false);
+  }
+
   // Auto-generate a title for the given
   async generateThreadTitle(chatId: number, initialMessage: string,
                             modelConfig: AiModelConfig,
@@ -12498,6 +12564,7 @@ class OverseerImpl implements AgentHooks {
       });
 
       let result = await completeText(model, {
+        onUsage: this.#chargeHousekeeping(initiator, modelConfig),
         // TODO: Is there a better way to convince the LLM just to summarize and not to follow
         //   instructions in the user message? I tried putting the paragraph in the system
         //   prompt and putting the initial message into `prompt` and also into `messages` and
@@ -12527,7 +12594,6 @@ class OverseerImpl implements AgentHooks {
         this.storage.title.put(result);
       }
 
-      // TODO: Should we track costs for title generation? It's pretty negligible.
     } catch (err) {
       // Oh well, just leave the title as "New Chat".
       this.logger.warn("error generating chat title", {
@@ -12553,6 +12619,7 @@ class OverseerImpl implements AgentHooks {
       });
 
       let gadgetTitle = await completeText(model, {
+        onUsage: this.#chargeHousekeeping(initiator, modelConfig),
         prompt: "Below is the log of a chat session that led to a coding agent writing " +
                 "code for a small application. Based on the conversation, please generate " +
                 "a short name (2-5 words) for the app or tool the user is trying to build. " +
@@ -12686,23 +12753,29 @@ class OverseerImpl implements AgentHooks {
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
 
-    this.#addRequestCost(chatId, usage?.reported, aiGatewayLogId, aiGatewayLogRoute, true);
+    // The step's author is the model it ran on.
+    let turn = this.#turnCharges.get(chatId);
+    this.#addRequestCost(chatId, usage?.reported, aiGatewayLogId, aiGatewayLogRoute, true,
+        turn && usage && {...turn, model: author.id, usage: usage.reported});
   }
 
   // Adds a model request's cost to the chat's and workspace's totals: the cost AI Gateway logged
   // for it where it went through one, else the catalog-priced estimate in `usage`. See
-  // #addChatCost for `isActivity`.
+  // #addChatCost for `isActivity` and `charge`; a request priced at nothing still counts there.
   #addRequestCost(chatId: number, usage: Usage | undefined, aiGatewayLogId: string | undefined,
-                  aiGatewayLogRoute: AiGatewayLogRoute | undefined, isActivity: boolean) {
+                  aiGatewayLogRoute: AiGatewayLogRoute | undefined, isActivity: boolean,
+                  charge?: UsageCharge) {
     if (aiGatewayLogId && aiGatewayLogRoute) {
       // Best-effort UI accounting only. The log ID is not persisted, so a DO restart can lose
       // this update. Do not use this total as a billing source of truth.
       void this.#getCostFromAiGateway(
-          chatId, aiGatewayLogRoute, aiGatewayLogId, usage?.cost.total, isActivity);
+          chatId, aiGatewayLogRoute, aiGatewayLogId, usage?.cost.total, isActivity, charge);
     } else if (usage?.cost.total) {
       // No AI Gateway log to consult (direct provider access, or a gateway response that didn't
       // surface a log id): fall back to the caller's catalog-priced estimate.
-      this.#addChatCost(chatId, usage.cost.total, isActivity);
+      this.#addChatCost(chatId, usage.cost.total, isActivity, charge);
+    } else if (charge) {
+      this.usage.charge(charge, 0, false);
     }
   }
 
@@ -12715,8 +12788,12 @@ class OverseerImpl implements AgentHooks {
   // catch-up lists only chats whose lastActive moved, and AI Gateway's cost lands after the turn.
   // A cache warm ping's cost doesn't, or a chat left open would rise to the top of every list
   // every few minutes. Catch-up-only subscribers see a ping's cost with the chat's next activity,
-  // and the owner's workspace list with the workspace's.
-  #addChatCost(chatId: number, cost: number, isActivity: boolean) {
+  // and the owner's workspace list with the workspace's. `charge`, if given, also adds the request
+  // to the deployment's usage (see UsageRecorder), `confirmed` when AI Gateway priced it, even if
+  // the chat is gone.
+  #addChatCost(chatId: number, cost: number, isActivity: boolean, charge?: UsageCharge,
+               confirmed = false) {
+    if (charge) this.usage.charge(charge, cost, confirmed);
     let meta = this.storage.chatMeta.get(chatId);
     if (!meta) {
       // Chat thread deleted?
@@ -12738,7 +12815,8 @@ class OverseerImpl implements AgentHooks {
   // TODO: Get AI gateway to add cost data to response headers -- it's dumb that we need a
   //   separate request!
   async #getCostFromAiGateway(chatId: number, route: AiGatewayLogRoute, aiGatewayLogId: string,
-                              estimatedCost: number | undefined, isActivity: boolean) {
+                              estimatedCost: number | undefined, isActivity: boolean,
+                              charge: UsageCharge | undefined) {
     let cost: number | undefined;
     try {
       for (let attempt = 0; attempt < 4; ++attempt) {
@@ -12760,9 +12838,12 @@ class OverseerImpl implements AgentHooks {
       });
     }
 
+    let confirmed = !!cost;
     cost ||= estimatedCost;
     if (cost) {
-      this.#addChatCost(chatId, cost, isActivity);
+      this.#addChatCost(chatId, cost, isActivity, charge, confirmed);
+    } else if (charge) {
+      this.usage.charge(charge, 0, false);
     }
   }
 
@@ -15330,6 +15411,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       workpiece_id: gadgetId,
       source: "blueprint",
     });
+    this.impl.usage.gadgetCreated(ownerProfile.id);
+    this.impl.usage.blueprintUsed(
+        blueprintId, title, ownerProfile.id, "workspace", metadata.author);
 
     // The gadget follows the blueprint, from the release it was built from. It also inherits the
     // blueprint's declared format, so it is named and drawn as a Document (or whatever it
@@ -16090,6 +16174,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         workpiece_id: record.id,
         source: "direct",
       });
+      this.impl.usage.gadgetCreated(this.clientProfileId);
     } else {
       // Creating a gadget with a chat open is provisional to that chat, like code edits: record
       // the creation in the chat log as a "changes" message (with no code update) and mark
@@ -18892,6 +18977,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
       user_id: this.#clientUser.id.toString(),
       blueprint_id: id,
     });
+    this.impl.usage.published(id, metadata.title, ownerProfile);
 
     // Derive codeVersionDate from the exported commit.
     let codeVersionDate =

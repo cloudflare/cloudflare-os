@@ -38,6 +38,7 @@ import {
   type DeviceSessionCredential, type DeviceSessionHandoff,
 } from "./auth/device-session-handoff.js";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryActivity } from "./user-directory.js";
+import { usageDay } from "./usage-store.js";
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
@@ -457,7 +458,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   // Mirrors the profile into the deployment-wide user directory, with when the
   // account was created and, when `session` says a session is starting, its
-  // start, at most once per DIRECTORY_ACTIVITY_INTERVAL_MS. Best-effort and
+  // start, at most once per DIRECTORY_ACTIVITY_INTERVAL_MS and once per UTC day (the directory
+  // counts the user's active days). Best-effort and
   // does not block the caller. The `syncUser` call opens this DO's input gate,
   // so a rename can start a second sync while one is in flight, and the two can
   // reach the directory in either order. Each sync carries its `profileRev` and
@@ -468,8 +470,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #syncDirectory(session: boolean): void {
     const rev = this.storage.profileRev.get();
     const now = Date.now();
-    const reportLogin =
-        session && now - this.storage.directoryLoginAt.get() >= DIRECTORY_ACTIVITY_INTERVAL_MS;
+    const loginAt = this.storage.directoryLoginAt.get();
+    const reportLogin = session && (now - loginAt >= DIRECTORY_ACTIVITY_INTERVAL_MS ||
+        usageDay(now) !== usageDay(loginAt));
     if (rev === this.storage.directoryRev.get() && !reportLogin) return;
     const profile = this.storage.profile.get();
     const createdAt = this.storage.createdAt.get();
