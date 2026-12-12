@@ -5,11 +5,11 @@ import { dayAfterKey, dayAt, labelledDays, niceTicks } from './chartScale'
 /** A series' colour: one accent each, from Kumo's tokens, so it holds in light and dark. */
 export type ChartTone = 'info' | 'brand' | 'neutral'
 
-const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', brand: 'stroke-kumo-brand', neutral: 'stroke-kumo-contrast/70' }
-const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand', neutral: 'fill-kumo-contrast/30' }
+const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', brand: 'stroke-kumo-brand', neutral: 'stroke-kumo-contrast/60' }
+const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand/70', neutral: 'fill-kumo-contrast/60' }
 // A bar pointed at, a step stronger than the rest.
-const HOVERED_FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand', neutral: 'fill-kumo-contrast/60' }
-const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', brand: 'bg-kumo-brand', neutral: 'bg-kumo-contrast/30' }
+const HOVERED_FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand', neutral: 'fill-kumo-contrast/80' }
+const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', brand: 'bg-kumo-brand/70', neutral: 'bg-kumo-contrast/60' }
 
 export type DailySeries = {
   label: string

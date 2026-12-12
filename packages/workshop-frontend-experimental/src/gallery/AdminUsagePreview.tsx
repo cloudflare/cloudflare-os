@@ -76,16 +76,16 @@ export const AdminUsagePreview = () => {
               kind="line"
               days={WEEK}
               dayNames={WEEK_NAMES}
-              series={[{ label: 'Active', values: [8, 31, 28, 35, 33, 29, 10], tone: 'info' }, { label: 'Builders', values: [3, 14, 16, 19, 15, 12, 4], tone: 'brand' }]}
+              series={[{ label: 'Active', values: [8, 31, 28, 35, 33, 29, 10], tone: 'neutral' }, { label: 'Builders', values: [3, 14, 16, 19, 15, 12, 4], tone: 'info' }]}
               formatValue={String}
               integer
             />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
-            <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'neutral' }]} formatValue={money} />
+            <DailyChart aria-label="Spend by day" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [4.2, 38.1, 41.7, 52.03, 47.9, 36.2, 6.4], tone: 'brand' }]} formatValue={money} />
           </div>
           <div className="rounded-3xl bg-kumo-tint px-5 py-4">
-            <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'neutral' }]} formatValue={money} />
+            <DailyChart aria-label="Spend by day, none" kind="bar" days={WEEK} dayNames={WEEK_NAMES} series={[{ label: 'Spend', values: [0, 0, 0, 0, 0, 0, 0], tone: 'brand' }]} formatValue={money} />
           </div>
         </div>
       </Section>

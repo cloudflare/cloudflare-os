@@ -41,8 +41,8 @@ const Heading = ({ children, sort, by, onSort, className }: { children: ReactNod
 const WIDE = 'hidden @xl:table-cell'
 
 /**
- * The people who used the deployment in the last `days` days, a page at a time, ordered and
- * searched by the server: when each was last active, on how many days, in how many workspaces,
+ * Everyone on the deployment, with their use of it in the last `days` days, a page at a time,
+ * ordered and searched by the server: when each was last active, on how many days, in how many workspaces,
  * how many agent turns they started, what those cost and on which model most. Ordered from the
  * menu or a column's heading. On a narrow list the columns that do not fit are left out, the day
  * last active said under the name.
@@ -69,7 +69,7 @@ export const UsagePeople = ({ days, reloads }: { days: number; reloads: number }
   return (
     <SettingsGroup
       title="People"
-      description={page ? `${formatCount(page.total)} ${page.total === 1 ? 'person' : 'people'}${query ? ` matching “${query}”` : ` active in the last ${days} days`}` : undefined}
+      description={page ? `${formatCount(page.total)} ${page.total === 1 ? 'person' : 'people'}${query ? ` matching “${query}”` : ''} · last ${days} days` : undefined}
       plain
     >
       <div className="px-5">
@@ -87,7 +87,7 @@ export const UsagePeople = ({ days, reloads }: { days: number; reloads: number }
           <div aria-busy={busy || undefined} className={cn('@container transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
             <SettingsCard>
               {page.people.length === 0
-                ? <p className="py-4 text-kumo-subtle">{query ? `No one matches “${query}”.` : offset > 0 ? 'No more people.' : `No one was active in the last ${days} days.`}</p>
+                ? <p className="py-4 text-kumo-subtle">{query ? `No one matches “${query}”.` : offset > 0 ? 'No more people.' : 'No one has an account yet.'}</p>
                 : (
                     <table className="w-full table-fixed border-collapse text-left">
                       <thead className="border-b border-kumo-line">

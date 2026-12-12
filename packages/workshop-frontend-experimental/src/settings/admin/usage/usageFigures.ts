@@ -14,7 +14,8 @@ export const formatCompactCount = (value: number) => COMPACT.format(value)
 
 /**
  * Dollars to the precision they are read at: $0 for nothing, <$0.01 for less than a cent, cents
- * below a thousand ($0.42, $12.30, $812.05), and a thousand on in short ($1.2k, $14k, $1.3M).
+ * below a thousand ($0.42, $12.30, $812.05), whole dollars below ten thousand ($1,042), and three
+ * figures from there ($12.3k, $142k, $1.23M).
  */
 export const formatMoney = (dollars: number) => {
   if (dollars === 0) return '$0'
@@ -22,12 +23,13 @@ export const formatMoney = (dollars: number) => {
   const size = Math.abs(dollars)
   if (size < 0.01) return `${sign}<$0.01`
   if (size < 999.995) return `${sign}$${size.toFixed(2)}`
-  if (size < 999_950) return `${sign}$${trimmed(size / 1000)}k`
-  return `${sign}$${trimmed(size / 1_000_000)}M`
+  if (size < 9999.5) return `${sign}$${COUNT.format(Math.round(size))}`
+  if (size < 999_500) return `${sign}$${threeFigures(size / 1000)}k`
+  return `${sign}$${threeFigures(size / 1_000_000)}M`
 }
 
-// One decimal under ten, none from there: 1.2, 14, 140.
-const trimmed = (value: number) => (value < 9.95 ? String(Number(value.toFixed(1))) : String(Math.round(value)))
+// Three significant figures, without trailing zeros: 12.3, 142, 1.23.
+const threeFigures = (value: number) => String(Number(value.toPrecision(3)))
 
 /** `formatMoney`, or `UNKNOWN` for none. */
 export const formatMaybeMoney = (dollars: number | undefined) => (dollars === undefined ? UNKNOWN : formatMoney(dollars))
@@ -70,8 +72,12 @@ export const describeChange = (change: Change, days: number) => {
   return `${change.percent > 0 ? 'up' : 'down'} ${formatCount(Math.abs(change.percent))}% on ${before}`
 }
 
-/** A part of a whole as a whole percentage, or `UNKNOWN` of nothing: 82%. */
-export const formatShare = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : UNKNOWN)
+/** A part of a whole as a whole percentage, <1% for a sliver, or `UNKNOWN` of nothing: 82%. */
+export const formatShare = (part: number, whole: number) => {
+  if (whole <= 0) return UNKNOWN
+  const percent = Math.round((part / whole) * 100)
+  return percent === 0 && part > 0 ? '<1%' : `${percent}%`
+}
 
 /** What each purpose of spend is called. */
 export const PURPOSE_NAMES: Record<AdminUsagePurpose, string> = {
@@ -189,4 +195,17 @@ export const firstRecordedDay = (days: string[], trackingSince: string | undefin
   if (trackingSince === undefined) return days.length
   const index = days.findIndex((day) => day >= trackingSince)
   return index < 0 ? days.length : index
+}
+
+/**
+ * A count a day summed into at most `points` runs of equal length, counted back from the last day,
+ * so that a sparkline of sparse days shows a trend rather than a comb. The oldest run may be short.
+ */
+export const binned = (values: number[], points = 15) => {
+  const size = Math.max(1, Math.ceil(values.length / points))
+  const runs: number[] = []
+  for (let end = values.length; end > 0; end -= size) {
+    runs.unshift(values.slice(Math.max(0, end - size), end).reduce((total, value) => total + value, 0))
+  }
+  return runs
 }

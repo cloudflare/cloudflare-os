@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Analytics01Icon, RefreshCwIcon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
-import { Button, EmptyState, formatActivity, Select, Tabs } from '@gadgets/ui'
+import { Button, EmptyState, formatActivity, Select, Tabs, useNarrowScreen } from '@gadgets/ui'
 import { useNow } from '@/hooks/useNow'
 import { UsageBlueprints } from './usage/UsageBlueprints'
 import {
@@ -41,6 +41,7 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
   const [reloads, setReloads] = useState(0)
   const { value: overview, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageOverview({ days }))
   const now = useNow()
+  const narrow = useNarrowScreen()
 
   if (overview === undefined && failed === undefined) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading usage…</p>
   if (overview === undefined) {
@@ -87,7 +88,10 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
         <span aria-live="polite" className="min-w-0 text-sm text-kumo-subtle">
           {failed ? `Couldn’t update: ${failed}` : note}
         </span>
-        <Button icon={RefreshCwIcon} disabled={busy} onClick={() => setReloads((count) => count + 1)} className="ms-auto">Refresh</Button>
+        {/* Its icon alone on a narrow screen, so that the line stays one. */}
+        <Button icon={RefreshCwIcon} aria-label={narrow ? 'Refresh' : undefined} disabled={busy} onClick={() => setReloads((count) => count + 1)} className="ms-auto">
+          {narrow ? undefined : 'Refresh'}
+        </Button>
       </div>
       <Tabs.Panel value="overview" className="flex flex-col gap-12">
         <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>

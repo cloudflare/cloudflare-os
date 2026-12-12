@@ -6,7 +6,7 @@ import { DailyChart } from '@/components/DailyChart'
 import { formatTokenCount } from '@/components/usageFormat'
 import {
   changeOf, comparesWithBefore, describeChange, firstRecordedDay, formatAxisMoney, formatChange, formatCompactCount, formatCount, formatDay, formatLongDay,
-  formatMoney, formatMonth, formatShare, modelName, PURPOSE_DETAILS, PURPOSE_NAMES,
+  formatMoney, formatMonth, formatShare, modelName, PURPOSE_DETAILS, PURPOSE_NAMES, UNKNOWN,
 } from './usageFigures'
 
 // How a count moved, in a few characters, with the same in words for whatever reads it out.
@@ -62,7 +62,7 @@ const Tile = ({ title, value, unit, change, days, children }: TileProps) => (
 // A share of the largest, as a bar under a row's name: the largest fills the row.
 const Meter = ({ part, whole }: { part: number; whole: number }) => (
   <span aria-hidden="true" className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-kumo-contrast/6">
-    <span className="block h-full rounded-full bg-kumo-contrast/30" style={{ width: `${whole > 0 ? Math.max(part > 0 ? 1.5 : 0, (part / whole) * 100) : 0}%` }} />
+    <span className="block h-full rounded-full bg-kumo-brand/60" style={{ width: `${whole > 0 ? Math.max(part > 0 ? 1.5 : 0, (part / whole) * 100) : 0}%` }} />
   </span>
 )
 
@@ -77,7 +77,7 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
  * where the spend went, by model and by purpose.
  */
 export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) => {
-  const { days, from, trackingSince, people, spend, blueprints, gadgets, byDay } = overview
+  const { days, from, trackingSince, people, spend, blueprints, byDay } = overview
   // Against a window before that was not recorded all through, every change would read as growth.
   const compare = comparesWithBefore(from, days, trackingSince)
   const firstKnown = firstRecordedDay(byDay.map(({ day }) => day), trackingSince)
@@ -92,7 +92,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
     <>
       {/* Side by side where the part is wide enough for all three. */}
       <div className="@container">
-        <div className="grid items-start gap-3 @2xl:grid-cols-3">
+        <div className="grid gap-3 @2xl:grid-cols-3">
           <Tile title="People" value={formatCount(people.active.value)} unit="active" change={against(people.active)} days={days}>
             <Line label="Builders">
               {compare && <ChangeNote count={people.builders} days={days} className="text-sm text-kumo-subtle" />}
@@ -111,7 +111,9 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               {compare && <ChangeNote count={blueprints.instantiations} days={days} className="text-sm text-kumo-subtle" />}
               {formatCount(blueprints.instantiations.value)}
             </Line>
-            <Line label="All new gadgets">{formatCount(gadgets.created.value)}</Line>
+            <Line label="Saved per gadget">
+              {blueprints.instantiations.value > 0 ? formatMoney(blueprints.saved / blueprints.instantiations.value) : UNKNOWN}
+            </Line>
           </Tile>
         </div>
       </div>
@@ -124,8 +126,8 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               days={dayLabels}
               dayNames={dayNames}
               series={[
-                { label: 'Active', values: byDay.map(({ active }) => active), tone: 'info' },
-                { label: 'Builders', values: byDay.map(({ builders }) => builders), tone: 'brand' },
+                { label: 'Active', values: byDay.map(({ active }) => active), tone: 'neutral' },
+                { label: 'Builders', values: byDay.map(({ builders }) => builders), tone: 'info' },
               ]}
               formatValue={formatCount}
               formatTick={formatCompactCount}
@@ -143,7 +145,7 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               kind="bar"
               days={dayLabels}
               dayNames={dayNames}
-              series={[{ label: 'Spend', values: byDay.map(({ spend: cost }) => cost), tone: 'neutral' }]}
+              series={[{ label: 'Spend', values: byDay.map(({ spend: cost }) => cost), tone: 'brand' }]}
               formatValue={formatMoney}
               formatTick={formatAxisMoney}
               firstKnown={firstKnown}

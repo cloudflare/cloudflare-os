@@ -1,20 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import {
-  changeOf, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
+  binned, changeOf, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
 describe('formatMoney', () => {
-  it('keeps cents below a thousand and goes short from there', () => {
+  it('keeps cents below a thousand, whole dollars below ten thousand, and three figures from there', () => {
     expect(formatMoney(0)).toBe('$0')
     expect(formatMoney(0.004)).toBe('<$0.01')
     expect(formatMoney(0.42)).toBe('$0.42')
     expect(formatMoney(12.3)).toBe('$12.30')
     expect(formatMoney(999.99)).toBe('$999.99')
-    expect(formatMoney(999.996)).toBe('$1k')
-    expect(formatMoney(1234)).toBe('$1.2k')
-    expect(formatMoney(14_200)).toBe('$14k')
-    expect(formatMoney(1_250_000)).toBe('$1.3M')
+    expect(formatMoney(999.996)).toBe('$1,000')
+    expect(formatMoney(1042.4)).toBe('$1,042')
+    expect(formatMoney(9999.4)).toBe('$9,999')
+    expect(formatMoney(12_340)).toBe('$12.3k')
+    expect(formatMoney(142_000)).toBe('$142k')
+    expect(formatMoney(1_234_000)).toBe('$1.23M')
   })
 
   it('writes a negative amount with a minus sign', () => {
@@ -28,7 +30,7 @@ describe('formatAxisMoney', () => {
     expect(formatAxisMoney(0.25)).toBe('$0.25')
     expect(formatAxisMoney(5)).toBe('$5')
     expect(formatAxisMoney(2.5)).toBe('$2.5')
-    expect(formatAxisMoney(2000)).toBe('$2k')
+    expect(formatAxisMoney(2000)).toBe('$2,000')
   })
 })
 
@@ -55,6 +57,8 @@ describe('formatShare', () => {
   it('is unknown of nothing', () => {
     expect(formatShare(41, 50)).toBe('82%')
     expect(formatShare(0, 0)).toBe('—')
+    expect(formatShare(1.73, 463.53)).toBe('<1%')
+    expect(formatShare(0, 463.53)).toBe('0%')
   })
 })
 
@@ -122,5 +126,14 @@ describe('firstRecordedDay', () => {
     expect(firstRecordedDay(['2026-12-01', '2026-12-02', '2026-12-03'], '2026-12-02')).toBe(1)
     expect(firstRecordedDay(['2026-12-01', '2026-12-02'], '2026-01-01')).toBe(0)
     expect(firstRecordedDay(['2026-12-01', '2026-12-02'], undefined)).toBe(2)
+  })
+})
+
+describe('binned', () => {
+  it('sums days into runs counted back from the last', () => {
+    expect(binned([1, 2, 3, 4, 5], 5)).toEqual([1, 2, 3, 4, 5])
+    expect(binned([1, 0, 0, 1, 1, 0, 2], 3)).toEqual([1, 1, 3])
+    expect(binned(Array(90).fill(1), 15)).toEqual(Array(15).fill(6))
+    expect(binned([], 15)).toEqual([])
   })
 })

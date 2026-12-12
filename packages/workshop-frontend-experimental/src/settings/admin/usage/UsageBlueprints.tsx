@@ -2,7 +2,7 @@ import type { AdminUsageBlueprint } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, SettingsCard, SettingsGroup } from '@gadgets/ui'
 import { Sparkline } from '@/components/Sparkline'
-import { changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, UNKNOWN } from './usageFigures'
+import { binned, changeOf, describeChange, formatChange, formatCount, formatDay, formatMaybeMoney, UNKNOWN } from './usageFigures'
 import { useUsageRead } from './useUsageRead'
 
 // Shown in a column only where the list is wide enough for it.
@@ -76,7 +76,7 @@ export const UsageBlueprints = ({ days, reloads, compare }: { days: number; relo
                             <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.adaptCost)}</td>
                             <td className="py-3 text-right align-top text-kumo-default tabular-nums">{formatMaybeMoney(blueprint.saved)}</td>
                             <td className={cn(WIDE, 'py-3 ps-5 align-middle')}>
-                              <Sparkline values={blueprint.byDay} width={56} />
+                              <Sparkline values={binned(blueprint.byDay)} width={56} />
                             </td>
                           </tr>
                         )
