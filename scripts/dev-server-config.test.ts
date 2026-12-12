@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   devAdmins,
+  devSuperAdmins,
   getDevServerConfig,
   getWranglerPortFromBackendHost,
 } from "./dev-server-config.ts";
@@ -92,5 +93,21 @@ describe("devAdmins", () => {
 
   it("trims each username and drops the empty entries", () => {
     assert.deepEqual(devAdmins(" admin , grace ,"), ["admin", "grace"]);
+  });
+});
+
+describe("devSuperAdmins", () => {
+  it("leaves only admin while SUPER_ADMINS is unset", () => {
+    assert.deepEqual(devSuperAdmins(undefined), ["admin"]);
+  });
+
+  for (const value of ["", "   ", ","]) {
+    it(`names nobody when SUPER_ADMINS is set to nobody: ${JSON.stringify(value)}`, () => {
+      assert.deepEqual(devSuperAdmins(value), []);
+    });
+  }
+
+  it("replaces the list with the usernames SUPER_ADMINS names", () => {
+    assert.deepEqual(devSuperAdmins(" grace , ada"), ["grace", "ada"]);
   });
 });

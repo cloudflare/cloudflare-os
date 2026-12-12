@@ -176,10 +176,11 @@ test("write-workspace's own help says what each action does, and what refuses th
   for (const refusal of ["notAdmin", "writesOff"]) assert.ok(doc.includes(`\`${refusal}\``), refusal);
 });
 
-test("request-content-access's own help says another admin approves it, and what refuses it", () => {
+test("request-content-access's own help says a super admin approves it, and what refuses it", () => {
   const { doc, args } = real.nodes.AdminApi!.commands["request-content-access"]!;
   assert.deepEqual(args.map(({ name }) => name), ["workspaceId", "reason"]);
-  assert.ok(doc.includes("an admin other than its requester approves it"));
+  assert.ok(doc.includes("A super admin's request is approved at"));
+  assert.ok(doc.includes("until a super admin approves it"));
   for (const refusal of ["contentOff", "workspaceNotFound", "workspaceUnlisted", "requestPending", "tooManyRequests"]) {
     assert.ok(doc.includes(`\`${refusal}\``), refusal);
   }

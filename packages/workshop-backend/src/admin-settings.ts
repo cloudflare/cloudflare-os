@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, getAdminGrantErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -22,7 +22,7 @@ import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
 import type { FeedbackReportsDurableObject } from './feedback-reports.js';
 import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser, type AdminCaller, adminAgentOf } from './admin-access.js';
-import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
+import { isDeploymentAdmin, isSuperAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployServiceInstall, deploymentUpdateStatus, fetchLatestRelease, updateCheckDue } from './deployment-updates.js';
@@ -580,7 +580,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
    * Data gatekeeper) only reveal their resources to users with the right permission — so without it
    * they'd be hidden from the admin Gatekeepers tab.
    */
-  async getSettings(adminUserId: string): Promise<AdminSettingsView> {
+  async getSettings(adminUserId: string): Promise<Omit<AdminSettingsView, "superAdmin">> {
     let config = this.#config();
     let policy = adminAccessPolicy(config, this.env);
     return {
@@ -748,13 +748,17 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   }
 
   /** Records the request, then stores it (state "pending"). Refused, recording nothing,
-   * `requestPending` while the workspace has a pending request and `tooManyRequests` while
+   * `requestPending` while the workspace has a request pending or approved without the workspace's
+   * answer, so that no second approval runs beside one, and `tooManyRequests` while
    * MAX_PENDING_CONTENT_REQUESTS are pending. */
   requestContentAccess(request: AdminContentRequest, actor: AdminGrantActor): Promise<void> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
-      let pending = this.#sweepContentRequests().filter(stored => stored.state === "pending");
-      if (pending.some(stored => stored.workspaceId === request.workspaceId)) {
+      let requests = this.#sweepContentRequests();
+      let pending = requests.filter(stored => stored.state === "pending");
+      if (requests.some(stored => stored.workspaceId === request.workspaceId
+          && (stored.state === "pending"
+              || (stored.state === "approved" && stored.grantId === undefined)))) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestPending);
       }
       if (pending.length >= MAX_PENDING_CONTENT_REQUESTS) {
@@ -803,8 +807,9 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   /**
    * Claims the pending request `id` for `actor`'s approval: "pending" becomes "approved", once.
    * Refused `requestNotPending` for a request that has left "pending", an overdue one included,
-   * `secondAdminRequired` for its requester (see sameDeploymentAdmin()), which leaves it pending,
-   * and `contentOff` while the level in force is below "content". Not recorded: the workspace
+   * `superAdminRequired` for an admin who is not a super admin (isSuperAdmin()), which leaves it
+   * pending, and `contentOff` while the level in force is below "content". A super admin may claim
+   * any request, their own included. Not recorded: the workspace
    * records the approval before it stores the grant. Returns the request.
    */
   claimContentAccess(id: string, actor: AdminGrantActor): Promise<AdminContentRequest> {
@@ -815,8 +820,8 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       if (request.state !== "pending") {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
       }
-      if (sameDeploymentAdmin(actor.admin, request.requestedBy)) {
-        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+      if (!isSuperAdmin(this.env, actor.admin)) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
       }
       if (adminAccessPolicy(await this.committedAdminConfig(), this.env).access !== "content") {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
@@ -1610,8 +1615,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     return { admin: this.adminUserId, sessionId: this.#sessionId, via: this.via, method };
   }
 
-  getSettings(): Promise<AdminSettingsView> {
-    return this.admin.getSettings(this.adminUserId);
+  async getSettings(): Promise<AdminSettingsView> {
+    // Decided here, by the check approveContentAccess() makes, so that what the caller is offered
+    // matches what this Worker enforces.
+    return { ...await this.admin.getSettings(this.adminUserId),
+      superAdmin: isSuperAdmin(this.env, this.adminUserId) };
   }
 
   async setSignupsEnabled(enabled: boolean): Promise<void> {
@@ -2077,8 +2085,35 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       expiresAt: new Date(requestedAt.getTime() + ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000),
       state: "pending",
     };
-    await this.admin.requestContentAccess(request, this.#grantActor());
-    return request;
+    let stored = this.admin.requestContentAccess(request, this.#grantActor());
+    if (!isSuperAdmin(this.env, this.adminUserId)) {
+      await stored;
+      return request;
+    }
+    // A super admin's request is approved at once, through the path any approval takes, which
+    // records the approval before the workspace gives any grant. The whole chain runs under waitUntil(),
+    // as an approval's does, so that a client hanging up once the request is stored does not
+    // leave it pending.
+    let settled = stored.then(() => this.#approveOwnRequest(request.id));
+    this.ctx.waitUntil(settled.catch(() => {}));
+    return await settled;
+  }
+
+  // Approves a super admin's own request `id`, just stored. Where the claim is refused for the
+  // request's state or the level, the caller gets the request as stored: still pending, or decided
+  // by another admin in between. Any other refusal, `notAdmin` included, is the caller's.
+  async #approveOwnRequest(id: string): Promise<AdminContentRequest> {
+    try {
+      return await this.approveContentAccess(id);
+    } catch (error) {
+      let code = getAdminAccessErrorCode(error) ?? getAdminGrantErrorCode(error);
+      if (code !== ADMIN_ACCESS_ERROR_CODES.contentOff
+          && code !== ADMIN_GRANT_ERROR_CODES.superAdminRequired
+          && code !== ADMIN_GRANT_ERROR_CODES.requestNotPending) {
+        throw error;
+      }
+      return await this.admin.getContentAccessRequest(id);
+    }
   }
 
   async listContentAccessRequests(query: AdminContentRequestQuery = {})
@@ -2097,6 +2132,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   async approveContentAccess(requestId: string): Promise<AdminContentRequest> {
     this.#requireAdmin();
+    // Checked here too, so that an AdminSettings or a workspace still on an older version, which
+    // took any admin but the requester, is never asked by an admin who is not a super admin.
+    if (!isSuperAdmin(this.env, this.adminUserId)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    }
     // A claim spends the request, so the claim and the grant it asks for both go on even if this
     // client hangs up: the session's Worker is otherwise free to drop work nobody is waiting for.
     // The caller hears of a refused claim, so waitUntil() is not also handed the rejection.
@@ -2108,7 +2148,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   // Has the workspace give the grant a claimed request asks for, and stores what came of it. The
   // one caller of OverseerDurableObject.grantAdminContent(), reached only once AdminSettings has
-  // claimed the request for an admin other than its requester. The workspace is asked once: a
+  // claimed the request for a super admin. The workspace is asked once: a
   // call whose answer is lost is failed by the next sweep, never asked again.
   async #grantContent(request: AdminContentRequest): Promise<AdminContentRequest> {
     let workspace = this.overseers.idFromString(request.workspaceId);

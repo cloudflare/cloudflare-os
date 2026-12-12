@@ -27,7 +27,7 @@ it('keeps an empty status region in the page before any decision', async () => {
     listContentAccessRequests: async () => [],
   } as unknown as AdminCapability
   root.render(
-    <AuditLog admin={admin} userId="ada" contentLevel onDecided={() => {}} filter={{}}
+    <AuditLog admin={admin} userId="ada" contentLevel superAdmin onDecided={() => {}} filter={{}}
       onFilterChange={() => {}} admins={[]} reloads={0} restarts={0} />,
   )
   await vi.waitFor(() => {

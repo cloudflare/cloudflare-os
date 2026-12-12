@@ -1,7 +1,7 @@
 // The deployment-wide store of requests to read a workspace's content without its owner
 // (AdminSettings): a request and a denial recorded before they are stored, the one pending request
-// per workspace and the deployment-wide cap, the claim an approval makes for an admin other than
-// the requester at level "content", the settling of the workspace's answer, and the sweep that
+// per workspace and the deployment-wide cap, the claim an approval makes for a super admin at
+// level "content", the settling of the workspace's answer, and the sweep that
 // expires, fails and forgets requests as they are read.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,9 @@ import type { AdminGrantActor } from "../src/admin-access.js";
 import type { AdminSettings } from "../src/admin-settings.js";
 import { DEFAULT_ADMIN_CONFIG } from "../src/storage-schema/admin-settings-storage.js";
 import { ADMIN, OTHER_ADMIN, adminSettingsHarness } from "./admin-settings-harness";
+
+// A deployment admin who is not a super admin, where a test adds one.
+const THIRD_ADMIN = "third-admin@example.test";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
@@ -118,6 +121,21 @@ describe("a request", () => {
     await request({ workspaceId: "b".repeat(64) });
   });
 
+  it("is refused while the workspace's approval awaits its answer, and taken once it has one",
+      async () => {
+    const claimed = await request();
+    await harness.inDo(admin => admin.claimContentAccess(claimed.id, actor(OTHER_ADMIN)));
+    const again = () => harness.inDo(admin => admin.requestContentAccess(
+        pendingRequest({ requestedBy: OTHER_ADMIN }), actor(OTHER_ADMIN)));
+
+    // No second approval runs beside the first.
+    expect(await codeOf(again())).toBe(ADMIN_GRANT_ERROR_CODES.requestPending);
+
+    await harness.inDo(admin =>
+        admin.settleContentAccess(claimed.id, { grantId: crypto.randomUUID() }));
+    await again();
+  });
+
   it("is refused once MAX_PENDING_CONTENT_REQUESTS are pending", async () => {
     await harness.inDo(admin => {
       for (let i = 0; i < MAX_PENDING_CONTENT_REQUESTS; i++) {
@@ -140,7 +158,7 @@ describe("a request", () => {
 });
 
 describe("the claim of an approval", () => {
-  it("leaves pending once, for an admin other than the requester, recording nothing", async () => {
+  it("leaves pending once, for a super admin, recording nothing", async () => {
     const made = await request();
     const claimed = await harness.inDo(admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN)));
     expect(claimed).toStrictEqual({
@@ -154,12 +172,27 @@ describe("the claim of an approval", () => {
         .toBe(ADMIN_GRANT_ERROR_CODES.requestNotPending);
   });
 
-  it.each([ADMIN, "Admin@Example.test"])(
-      "refuses the requester (%s), leaving the request pending", async requester => {
+  it("leaves pending for a super admin who made the request", async () => {
+    const made = await request({ requestedBy: OTHER_ADMIN });
+    expect(await harness.inDo(admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN))))
+        .toMatchObject({ state: "approved", resolvedBy: OTHER_ADMIN });
+  });
+
+  it.each([[ADMIN, "the requester"], [THIRD_ADMIN, "another admin"]])(
+      "refuses an admin who is not a super admin (%s, %s), leaving the request pending",
+      async approver => {
     const made = await request();
-    expect(await codeOf(harness.inDo(admin => admin.claimContentAccess(made.id, actor(requester)),
-        { ADMINS: [ADMIN, OTHER_ADMIN, requester] })))
-        .toBe(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+    expect(await codeOf(harness.inDo(admin => admin.claimContentAccess(made.id, actor(approver)),
+        { ADMINS: [ADMIN, OTHER_ADMIN, THIRD_ADMIN] })))
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    expect((await stored(made.id))?.state).toBe("pending");
+  });
+
+  it("refuses everyone while there are no super admins", async () => {
+    const made = await request();
+    expect(await codeOf(harness.inDo(admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN)),
+        { SUPER_ADMINS: undefined })))
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
     expect((await stored(made.id))?.state).toBe("pending");
   });
 

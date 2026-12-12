@@ -129,13 +129,16 @@ const FilterMenu = ({ filter, admins, targets, offerPending, onFilterChange }: F
 
 export type AuditLogProps = {
   admin: AdminCapability
-  /** The signed-in admin, by canonical user id, who may not approve their own request. */
+  /** The signed-in admin, by canonical user id, who withdraws rather than denies their own request. */
   userId: string
   /**
    * Whether the level in force is Content, at which requests are made and approved: Pending
    * requests only is offered, and a pending request's Approve.
    */
   contentLevel: boolean
+  /** Whether the signed-in admin is a super admin, who alone is offered Approve; undefined from a
+   * backend older than super admins (see RequestDecision). */
+  superAdmin: boolean | undefined
   /** Called once a decision on a request has settled, to load what it changed again. */
   onDecided: () => void
   filter: AuditFilter
@@ -159,7 +162,7 @@ export type AuditLogProps = {
  * load also lists which of the page's content access requests are pending, and a pending request
  * offers its decision in its record's details; what came of the last decision is said above.
  */
-export const AuditLog = ({ admin, userId, contentLevel, onDecided, filter, onFilterChange, admins, reloads, restarts }: AuditLogProps) => {
+export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, filter, onFilterChange, admins, reloads, restarts }: AuditLogProps) => {
   // The cursors of the pages turned to under this filter, the oldest page last. Forgotten once the
   // filter changes, or the log starts again, during that render.
   const under = JSON.stringify([filterKey(filter), restarts])
@@ -331,7 +334,7 @@ export const AuditLog = ({ admin, userId, contentLevel, onDecided, filter, onFil
                             key={`${cursor ?? ''}:${keys[index]}`}
                             record={record}
                             decision={pendingRequest && (
-                              <RequestDecision admin={admin} request={pendingRequest} userId={userId} approvable={contentLevel} onDecided={decide} />
+                              <RequestDecision admin={admin} request={pendingRequest} userId={userId} approvable={contentLevel} superAdmin={superAdmin} onDecided={decide} />
                             )}
                             onFilterBy={(added) => onFilterChange({ ...filter, ...added })}
                           />

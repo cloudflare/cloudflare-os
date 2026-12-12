@@ -62,9 +62,12 @@ const RETENTION_LABEL = 'Keep audit records for (days)'
 const settingsWith = (patch: {
   access?: Partial<AuditSettings['adminWorkspaceAccess']>
   retention?: Partial<AuditSettings['adminAuditRetentionDays']>
+  superAdmin?: boolean
 } = {}): AuditSettings => ({
   adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata', ...patch.access },
   adminAuditRetentionDays: { effective: 90, chosen: 90, min: 90, ...patch.retention },
+  // Left out only where a test passes it undefined, as a backend older than super admins does.
+  ...('superAdmin' in patch && patch.superAdmin === undefined ? {} : { superAdmin: patch.superAdmin ?? false }),
 })
 
 // The deployment allows no inspection, which holds the admins' choice of Metadata down to Off.
@@ -1361,8 +1364,10 @@ describe('AdminAuditPanel', () => {
   })
 
   describe('content access requests', () => {
-    // The level at which requests can be made and approved.
-    const contentLevel = () => settingsWith({ access: { effective: 'content', chosen: 'content', max: 'content' } })
+    // The level at which requests can be made and approved, seen by a super admin, who alone
+    // approves, or by an admin who is not one.
+    const contentLevel = ({ superAdmin = true } = {}) =>
+      settingsWith({ access: { effective: 'content', chosen: 'content', max: 'content' }, superAdmin })
     // A request still pending, the approval of an earlier one, and a request no longer pending.
     const requestPage = () => testPage([
       grantRecord(),
@@ -1551,10 +1556,11 @@ describe('AdminAuditPanel', () => {
       expect(document.activeElement).toBe(within(card('Activity log'), 'Retry'))
     })
 
-    it('offers only Withdraw on the signed-in admin’s own request, whatever the case of its ASCII letters', async () => {
-      const { denyContentAccess, approveContentAccess } = await render(contentLevel(), withRequests(), {}, 'ADMIN')
+    it('offers Withdraw on the signed-in admin’s own request, whatever the case of its ASCII letters', async () => {
+      const { denyContentAccess, approveContentAccess } =
+        await render(contentLevel({ superAdmin: false }), withRequests(), {}, 'ADMIN')
       const details = await expand(0)
-      expect(details.textContent).toContain('Your request is waiting for another admin')
+      expect(details.textContent).toContain('Waiting for a super admin to approve it')
       expect([...details.querySelectorAll('button')].map((b) => b.textContent?.trim()).slice(-1)).toEqual(['Withdraw'])
       expect(hasButton('Approve')).toBe(false)
 
@@ -1564,10 +1570,42 @@ describe('AdminAuditPanel', () => {
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Withdrawn: Quarterly report' }))
     })
 
-    it('offers only Deny until the signed-in admin is confirmed', async () => {
+    it('offers a super admin Approve on their own request too', async () => {
+      const { approveContentAccess } = await render(contentLevel(), withRequests(), {}, 'admin')
+      const details = await expand(0)
+      expect(within(details, 'Withdraw')).toBeDefined()
+      await click(within(details, 'Approve'))
+      expect(approveContentAccess).toHaveBeenCalledExactlyOnceWith('request-1')
+    })
+
+    it('offers an admin who is not a super admin only Deny on another admin’s request', async () => {
+      await render(contentLevel({ superAdmin: false }), withRequests(), {}, 'second-admin')
+      const details = await expand(0)
+      expect(details.textContent).toContain('Waiting for a super admin to approve it')
+      expect(hasButton('Approve')).toBe(false)
+      expect(within(details, 'Deny')).toBeDefined()
+    })
+
+    it('keeps the older rule where the backend predates super admins: Approve on another admin’s request only', async () => {
+      const older = () => settingsWith({ access: { effective: 'content', chosen: 'content', max: 'content' }, superAdmin: undefined })
+      await render(older(), withRequests(), {}, 'second-admin')
+      const details = await expand(0)
+      expect(details.textContent).toContain('Waiting for an admin to approve it')
+      expect(within(details, 'Approve')).toBeDefined()
+    })
+
+    it('keeps the older rule’s Withdraw alone on one’s own request where the backend predates super admins', async () => {
+      const older = () => settingsWith({ access: { effective: 'content', chosen: 'content', max: 'content' }, superAdmin: undefined })
+      await render(older(), withRequests(), {}, 'admin')
+      const details = await expand(0)
+      expect(details.textContent).toContain('Your request is waiting for another admin')
+      expect(hasButton('Approve')).toBe(false)
+    })
+
+    it('offers Deny rather than Withdraw until the signed-in admin is confirmed', async () => {
       await render(contentLevel(), withRequests(), {}, null)
       const details = await expand(0)
-      expect(hasButton('Approve')).toBe(false)
+      expect(within(details, 'Approve')).toBeDefined()
       expect(within(details, 'Deny')).toBeDefined()
     })
 
@@ -1775,7 +1813,7 @@ describe('AdminAuditPanel', () => {
 
       expect(card('Inspection access').textContent).toContain(
         'Content lets an admin also read what Metadata withholds of a workspace, but only under a live ' +
-          'grant: one its owner or someone who can edit it gave, or one a second admin approved. Never ' +
+          'grant: one its owner or someone who can edit it gave, or one given through an approved content access request. Never ' +
           'without one. Each such read is recorded here with the grant it ran under.')
     })
 
