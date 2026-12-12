@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionItem, ChatFeed, OutputItem } from './chatItems'
-import { laterOf, NewChanges, NewOutputs } from './NewOutputs'
+import { laterOf, NewChanges, NewOutputs, NewToShow } from './NewOutputs'
 
 const output = (id: number, type: OutputItem['type'] = 'gadget') => ({ kind: 'output', key: `output:${id}`, id, workpieceId: id, title: `Output ${id}`, type, draft: true }) as OutputItem
 const feed = (items: OutputItem[], pinned: OutputItem[]): Pick<ChatFeed, 'items' | 'pinned'> => ({ items, pinned })
@@ -77,6 +77,17 @@ describe('NewChanges', () => {
     expect(queuedNow.take(changes([queued(1, 7), queued(2, 9, { goesAhead: true })]), always)?.actionId).toBe(2)
   })
 
+  it('takes one applied before its connection said it draws it, and not one denied by then', () => {
+    const queuedNow = new NewChanges()
+    queuedNow.take(changes([]), always)
+    let draws = false
+    expect(queuedNow.take(changes([queued(1, 7), queued(2, 8)]), () => draws)).toBeUndefined()
+    draws = true
+    const since = changes([queued(1, 7, { state: 'approved', waitsForKeep: false }), queued(2, 8, { state: 'denied', waitsForKeep: false })])
+    expect(queuedNow.take(since, () => draws)?.actionId).toBe(1)
+    expect(queuedNow.take(since, () => draws)).toBeUndefined()
+  })
+
   it('takes no action the agent waits on, which its own card asks about', () => {
     const queuedNow = new NewChanges()
     queuedNow.take(changes([]), always)
@@ -93,5 +104,19 @@ describe('laterOf', () => {
     expect(laterOf(output(3), queued(5, 7))?.kind).toBe('action')
     // One message that made a gadget and changed a document: the change, which is asked about.
     expect(laterOf(output(4), queued(4, 7))?.kind).toBe('action')
+  })
+})
+
+describe('NewToShow', () => {
+  it('tells the later of what is made and what is changed, and no change from before it that is found to be drawn afterwards', () => {
+    const arrivals = new NewToShow()
+    arrivals.take({ items: [], pinned: [] }, always)
+    let draws = false
+    // A change whose connection has yet to answer, and then a gadget.
+    expect(arrivals.take({ items: [], pinned: [queued(3, 7)] }, () => draws)).toBeUndefined()
+    expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5)] }, () => draws)?.kind).toBe('output')
+    draws = true
+    expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5)] }, () => draws)).toBeUndefined()
+    expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5), queued(8, 9)] }, () => draws)?.kind).toBe('action')
   })
 })

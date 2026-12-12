@@ -2484,7 +2484,8 @@ works on a document sees what it says without another tab. It is not edited here
 opens it at its service, and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
 library's picker beside the chat, and, once for each thing a chat changes while it is open, by
 itself as the change is queued, on the terms a new gadget opens on, in Auto as in Review, the
-later of the two where both come together (`useOpenNewOutputs`, `laterOf`). Answers stay
+later of the two where both come together, and one that Auto applied before its connection
+said it draws it as any other (`useOpenNewOutputs`, `NewToShow`). Answers stay
 in the chat: the Keep card is the one place a change is approved or denied. What an applied change
 did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
 The `doc-edit` scenario has one.

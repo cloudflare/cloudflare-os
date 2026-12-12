@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isNarrowScreen } from '@gadgets/ui'
 import { readLayoutPrefs } from '@/prefs/layoutPrefs'
 import type { ActionItem, ChatFeed, OutputItem } from './chatItems'
-import { laterOf, NewChanges, NewOutputs } from './NewOutputs'
+import { NewToShow } from './NewOutputs'
 
 /**
  * Has what the chat makes while it is open shown beside it (`onOpen`), and what a change it queues
@@ -17,8 +17,7 @@ export const useOpenNewOutputs = (
   onOpen: ((output: OutputItem) => void) | undefined,
   preview: (action: ActionItem) => (() => void) | undefined,
 ) => {
-  const [outputs] = useState(() => new NewOutputs())
-  const [changes] = useState(() => new NewChanges())
+  const [arrivals] = useState(() => new NewToShow())
   const opening = useRef<ReturnType<typeof setTimeout>>(undefined)
   const items = feed?.items
   const pinned = feed?.pinned
@@ -26,14 +25,14 @@ export const useOpenNewOutputs = (
   useEffect(() => {
     if (!items || !pinned) return
     // Taken whether or not it is shown, so that switching this back on shows nothing made before.
-    const latest = laterOf(outputs.take({ items, pinned }), changes.take({ items, pinned }, (action) => preview(action) !== undefined))
+    const latest = arrivals.take({ items, pinned }, (action) => preview(action) !== undefined)
     if (!latest || readLayoutPrefs().opensNewOutputs === false || isNarrowScreen()) return
     // Once its card has arrived, rather than as it does: opening it moves the conversation over
     // and starts what it shows, which is one thing after another, not both at once. One that
     // comes meanwhile is shown in its place.
     clearTimeout(opening.current)
     opening.current = setTimeout(() => (latest.kind === 'output' ? onOpen?.(latest) : preview(latest)?.()), AFTER_ARRIVAL)
-  }, [outputs, changes, items, pinned, onOpen, preview])
+  }, [arrivals, items, pinned, onOpen, preview])
   useEffect(() => () => clearTimeout(opening.current), [])
 }
 

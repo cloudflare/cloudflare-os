@@ -1123,7 +1123,12 @@ function tabsOf({ saved, pending }) {
 
 // Lists `sheets`, as saved and as the pending changes leave them, with `opened` the one shown.
 function renderOutline(sheets = info.sheets, opened = sheet) {
-  const tabs = tabsOf(sheets);
+  const all = tabsOf(sheets);
+  const changed = all.filter(tab => tab.added || tab.renamed || tab.moved || tab.deleted || tab.sheet.touched);
+  // With the changes not shown, the sheets are listed as the changes leave them: none deleted, and
+  // none marked.
+  const marked = marking.on();
+  const tabs = marked ? all : all.filter(tab => !tab.deleted).map(tab => ({ sheet: tab.sheet }));
   // The sheet whose name holds the keyboard: the name drawn in its place is to hold it again.
   const held = document.activeElement?.dataset.sheet;
   const listing = ({ sheet: listed, added, renamed, moved, deleted }) => {
@@ -1136,7 +1141,7 @@ function renderOutline(sheets = info.sheets, opened = sheet) {
     name.append(lineIcon(SHEET_ICON), make('span', '', listed.title),
       make('span', 'dims', drawn ? `${listed.rowCount} × ${listed.columnCount}` : 'Chart'));
     // A sheet added or deleted is that whatever else is done to it; any other a change touches is edited.
-    const kind = added ? 'added' : deleted ? 'removed' : listed.touched && 'changed';
+    const kind = marked && (added ? 'added' : deleted ? 'removed' : listed.touched && 'changed');
     const dot = touch(name, kind ? [kind] : [], ITSELF);
     const says = [
       added && 'new, not yet added', renamed && `renamed from “${renamed}”`, moved && 'moved',
@@ -1157,11 +1162,10 @@ function renderOutline(sheets = info.sheets, opened = sheet) {
     }
     return row;
   };
-  const changed = tabs.filter(tab => tab.added || tab.renamed || tab.moved || tab.deleted || tab.sheet.touched);
   const others = tabs.filter(tab => !changed.includes(tab));
   lift(changed.length > 0);
   marking.offer(changed.length > 0);
-  outlineList.replaceChildren(...tabs.length > GROUPED && changed.length && others.length
+  outlineList.replaceChildren(...marked && tabs.length > GROUPED && changed.length && others.length
     ? [make('h3', '', `${changed.length} changed`), ...changed.map(listing), make('h3', '', 'Unchanged'), ...others.map(listing)]
     : tabs.map(listing));
   setOutline('Sheets', tabs.length > 1);
@@ -1649,6 +1653,8 @@ export default {
       // The strip says the cell picked as the view now draws it.
       showPick(picked);
       saySpot();
+      // And the sheets are listed as it does, once there is one drawn.
+      if (loaded) renderOutline();
     });
     saySpot = reportSpot(host, here, UNSAVED, '#grid', '.picked, .ranged');
     loadOnRefresh(load);

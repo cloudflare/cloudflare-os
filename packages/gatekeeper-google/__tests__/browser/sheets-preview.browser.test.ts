@@ -1130,6 +1130,17 @@ it('lists the sheets as tabs, marking the ones added, renamed, moved and deleted
   await expect.poll(() => cell('A1')?.textContent).toBe('Plan A1')
   expect(reads).toEqual(["'Spend'!A1:C4", "'Plan'!A1:C4"])
   expect(tabs().map(tab => tab.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false', 'true'])
+
+  // With the changes not shown, they are listed as the changes leave them: none deleted, and
+  // none marked. Shown again, they are marked as they were.
+  const toggle = doc.querySelector<HTMLElement>('.switch')!
+  toggle.click()
+  expect(tabs().map(tab => tab.title)).toEqual(['Notes', 'Sales', 'Spend', 'Plan'])
+  expect(tabs().map(tab => tab.dataset.touched)).toEqual([undefined, undefined, undefined, undefined])
+  expect(doc.querySelectorAll('#outline .said')).toHaveLength(0)
+  expect(tabs().map(tab => tab.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'true'])
+  toggle.click()
+  expect(tabs().map(tab => tab.dataset.touched)).toEqual([undefined, undefined, 'changed', 'removed', 'added'])
 })
 
 it('lists the sheets the changes touch first, under a heading of their own, when there are many', async () => {

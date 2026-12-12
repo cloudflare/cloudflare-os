@@ -31,10 +31,13 @@ const where = (action: ActionItem) => `${action.gatekeeperId} ${action.location?
  * as `NewOutputs` does what it makes: an action that waits to be kept (`waitsForKeep`), however
  * the chat's changes are kept, whose connection draws what it changes (`draws`), once for each
  * thing it changes, so that what the change does is seen beside the chat as it is made. One whose
- * connection has not said yet whether it draws is looked at again next time.
+ * connection has not said yet whether it draws is looked at again next time, whatever became of
+ * it meanwhile but denied: in Auto it may be applied before its connection answers.
  */
 export class NewChanges {
   #seen?: Set<string>
+  // What was changed before its connection said whether it draws.
+  #asked = new Set<string>()
 
   /** The latest such action since this was last asked. None the first time, when all of them are what the chat had. */
   take({ items, pinned }: Pick<ChatFeed, 'items' | 'pinned'>, draws: (action: ActionItem) => boolean): ActionItem | undefined {
@@ -45,9 +48,14 @@ export class NewChanges {
     let shown: ActionItem | undefined
     // Wherever it is: one that waits to be kept is in the conversation, where it was made.
     for (const action of [...items, ...pinned].filter(isAction)) {
-      if (!action.waitsForKeep || action.gatekeeperId === undefined || this.#seen.has(where(action)) || !draws(action)) continue
-      this.#seen.add(where(action))
-      shown = action
+      const changed = where(action)
+      if (action.gatekeeperId === undefined || this.#seen.has(changed) || !(action.waitsForKeep || this.#asked.has(changed))) continue
+      if (!draws(action)) {
+        this.#asked.add(changed)
+        continue
+      }
+      this.#seen.add(changed)
+      if (action.state !== 'denied') shown = action
     }
     return shown
   }
@@ -55,3 +63,21 @@ export class NewChanges {
 
 /** Which to show of what a chat made and what it changed, taken together: the later in the conversation, the change where one message has both. */
 export const laterOf = (made: OutputItem | undefined, changed: ActionItem | undefined) => (changed && (!made || changed.id >= made.id) ? changed : made)
+
+/**
+ * Tells what to show beside a chat by itself: what it makes and what it changes while it is open
+ * (`NewOutputs`, `NewChanges`), the later of the two, and none from before the last one told, as
+ * a change is whose connection says only afterwards that it draws it.
+ */
+export class NewToShow {
+  #outputs = new NewOutputs()
+  #changes = new NewChanges()
+  #latest = -1
+
+  take(feed: Pick<ChatFeed, 'items' | 'pinned'>, draws: (action: ActionItem) => boolean): OutputItem | ActionItem | undefined {
+    const next = laterOf(this.#outputs.take(feed), this.#changes.take(feed, draws))
+    if (!next || next.id < this.#latest) return undefined
+    this.#latest = next.id
+    return next
+  }
+}
