@@ -69,3 +69,12 @@ it('does nothing where there is nowhere to go back to, and stops once the page i
   press(document.body)
   expect(onBack).not.toHaveBeenCalled()
 })
+
+it('goes back once for a key held down, which says itself again', () => {
+  const onBack = vi.fn<() => void>()
+  act(() => root.render(<Page onBack={onBack} />))
+  press(document.body)
+  press(document.body, { repeat: true })
+  press(document.body, { repeat: true })
+  expect(onBack).toHaveBeenCalledOnce()
+})

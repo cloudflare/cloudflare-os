@@ -174,7 +174,11 @@ export class TemplateStore {
     const changed = [...new Set([...before, ...after])].filter((id) => before.has(id) !== after.has(id))
     this.#publish({ ...current, stars })
     const api = this.#api
-    Promise.all(changed.map((id) => api.setBlueprintPinned(id, after.has(id)))).catch(() => {
+    // Someone else's, starred from its link, is saved by that: the saved are read again to have it.
+    const saves = changed.some((id) => after.has(id) && !current.templates.some((template) => template.id === id))
+    Promise.all(changed.map((id) => api.setBlueprintPinned(id, after.has(id)))).then(() => {
+      if (saves) void this.reload()
+    }, () => {
       // Put back, rather than shown as kept.
       const now = this.#state
       if (now.status === 'ready') this.#publish({ ...now, stars: current.stars })

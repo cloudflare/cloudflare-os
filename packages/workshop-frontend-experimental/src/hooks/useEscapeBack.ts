@@ -8,10 +8,11 @@ const WRITTEN_IN = 'input, textarea, select, [contenteditable]:not([contentedita
 
 /**
  * Whether a key pressed goes back from a page: Escape alone, which nothing took before it reached
- * the window, pressed with nothing open over the page and outside any field.
+ * the window, pressed with nothing open over the page and outside any field. Pressed, not held:
+ * a key held down says itself again, after what took it first is gone, and on the page gone back to.
  */
 export const goesBack = (event: KeyboardEvent) =>
-  event.key === 'Escape' && !event.defaultPrevented && !event.isComposing &&
+  event.key === 'Escape' && !event.repeat && !event.defaultPrevented && !event.isComposing &&
   !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) &&
   !(event.target instanceof Element && event.target.closest(WRITTEN_IN)) &&
   !document.querySelector(OVER_THE_PAGE)

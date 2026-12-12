@@ -189,7 +189,7 @@ export const CardBlocksPreview = () => {
           <ActionCard {...request} state="denied" resolution="Denied by Ada Lovelace" {...of('denied')} />
         </Column>
       </Section>
-      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, two apps' code, an app made with an action, a worktree's actions alone (Deny and Approve), and, in Auto, an email the organization requires approval for, with a gadget kept with it; the first open)">
+      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, two apps' code, an app made with an action, a worktree's actions alone (Deny and Approve), and, in Auto, an email the organization requires approval for, with a gadget kept with it; and one that waits for an action that failed for good to be denied; the first open)">
         <Column>
           <KeepChangesCard
             changes={['Creates “Standup notes”', 'Connects “Standup notes” to “Jira · Platform board”']}
@@ -252,6 +252,17 @@ export const CardBlocksPreview = () => {
             onDenyRequests={after('denied')}
             automatic
             {...keep.of('auto')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 8, title: 'Blue Screen', files: 2 }]}
+            requests={[{ title: 'Rename the sheet', resource: { title: 'Budget' }, service: { name: 'Google Sheets' } }]}
+            onOpen={() => {}}
+            onKeep={after('kept')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            stuck="Deny the action that failed first"
+            {...keep.of('stuck')}
           />
         </Column>
       </Section>

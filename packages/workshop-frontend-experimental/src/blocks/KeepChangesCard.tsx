@@ -218,6 +218,8 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
   // Under the question, quieter: why Auto asks, what the changes are, and the way to stop asking.
   // What Auto keeps with what it asks about is in what the card opens to, as it would be kept anyway.
   const notes = [
+    // What Keep waits on someone for, said where a finger or the keyboard finds it, not on the button alone.
+    stuck,
     required.length > 0 && 'Required by your organization',
     automatic && required.length === 0 && 'Held back from Auto',
     mixed && `${plural(shared.length, 'gadget')} and ${plural(requests.length, 'action')}`,

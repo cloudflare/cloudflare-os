@@ -2036,7 +2036,7 @@ gadget's settings, Blueprints and a blueprint) goes back on Escape as on that bu
 a gadget's settings shown beside a chat). Escape is first for
 whatever else would take it: a dialog, menu or list open over the page, a field being written in,
 and anything that prevented the key's default, as a pin being dragged does (`pinDrag`), which
-Escape puts back.
+Escape puts back. A key held down goes back once.
 
 A workspace's page (`/workspace/<id>`) is laid out as a chat's settings page is: its icon and its
 title, renamed where it is (`EditableTitle`) by whoever may build in it, then tabs (`?tab=`, kept

@@ -155,6 +155,21 @@ describe('TemplateStore keeping the user’s own', () => {
     expect(ready(store).stars).toEqual(['a'])
   })
 
+  it('reads the saved again once someone else’s is starred, which saves it, and not for one it has', async () => {
+    const { api, listeners, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await vi.waitFor(() => expect(listeners).toHaveLength(1))
+    await listeners[0].snapshot([own('a', 'Counter')])
+    await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
+    const before = reads()
+    store.setStars(['a'])
+    await Promise.resolve()
+    expect(reads()).toBe(before)
+    store.setStars(['a', 'theirs'])
+    await vi.waitFor(() => expect(reads()).toBe(before + 1))
+  })
+
   it('subscribes again over a new connection, letting go of the old, and ignores what the old is told', async () => {
     const first = fakeApi()
     const second = fakeApi()
