@@ -1399,8 +1399,8 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   Gadgets: ordered both ways from a heading, searched and paged by the server (`usage/UsageList`);
   the columns are chosen in `components/ColumnPicker` and kept on this device
   (`prefs/insightsColumns.ts`, as choices, so a new column shows by default); a person opens a
-  panel built from the lists (`UsagePerson`), as there is no read of one person. Connections:
-  calls and actions to each service by source (`components/SegmentBar`), with the services' names,
+  panel built from the lists (`UsagePerson`), as there is no read of one person. Gatekeepers
+  (`view=gatekeepers`): calls and actions to each gatekeeper by source (`components/SegmentBar`), with the services' names,
   logos and resource types from `listGatekeeperVendors`. Blueprints: what they saved (an estimate,
   said so, counting only copies of blueprints with a build cost), then each, most made first,
   their copies by day as tiny bars on one scale (`components/MiniBars`). One colour means one

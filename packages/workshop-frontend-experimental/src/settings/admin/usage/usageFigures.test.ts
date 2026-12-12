@@ -181,7 +181,7 @@ describe('nameOfId', () => {
 })
 
 describe('callsBySource', () => {
-  it('adds up every connection’s calls by source', () => {
+  it('adds up every gatekeeper’s calls by source', () => {
     const one = { bySource: [{ source: 'chat' as const, calls: 3 }, { source: 'gadget' as const, calls: 1 }] }
     const two = { bySource: [{ source: 'chat' as const, calls: 2 }, { source: 'gadget' as const, calls: 0 }] }
     expect(callsBySource([one, two])).toEqual([{ source: 'chat', calls: 5 }, { source: 'gadget', calls: 1 }])

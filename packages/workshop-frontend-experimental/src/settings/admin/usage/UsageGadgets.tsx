@@ -40,7 +40,7 @@ const COLUMNS: Column[] = [
   { id: 'opens', label: 'Opens', hint: 'Counted once per person a day', shown: true, width: 'w-20', figure: true, sort: 'opens', value: (g) => formatCount(g.opens), brief: (g) => plural(g.opens, 'open', 'opens') },
   { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: false, width: 'w-18', figure: true, value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
   { id: 'workspaceSpend', label: 'Workspace spend', hint: 'Spend in its workspace, shared by every gadget there', shown: false, width: 'w-36', figure: true, sort: 'spend', value: (g) => formatMoney(g.workspaceSpend), brief: (g) => `${formatMoney(g.workspaceSpend)} in its workspace` },
-  { id: 'services', label: 'Services', hint: 'Connections it called in this time', shown: true, width: 'w-34', value: () => '' },
+  { id: 'services', label: 'Services', hint: 'Gatekeepers it called in this time', shown: true, width: 'w-34', value: () => '' },
 ]
 
 const DEFAULT_ORDER: Order<AdminUsageGadgetSort> = { by: 'usersBesidesOwner', direction: 'desc' }

@@ -33,7 +33,7 @@ const Legend = ({ shares }: { shares?: Map<AdminUsageConnectionSource, string> }
 const sourcesSaid = (bySource: AdminUsageConnection['bySource'], total: number) =>
   bySource.filter(({ calls }) => calls > 0).map(({ source, calls }) => `${SOURCE_NAMES[source]} ${formatShare(calls, total)}`).join(', ')
 
-export type UsageConnectionsProps = {
+export type UsageGatekeepersProps = {
   days: number
   reloads: number
   /** The window's days, for calls by day. */
@@ -47,18 +47,18 @@ export type UsageConnectionsProps = {
 }
 
 /**
- * The services the deployment relies on, over the last `days` days: every call a workspace made
- * for a connection, a read or an action, and the actions alone, at a glance, by day, and where
+ * The gatekeepers the deployment relies on, over the last `days` days: every call a workspace
+ * made through one, a read or an action, and the actions alone, at a glance, by day, and where
  * they came from, under the one key to the sources' colours; then each service, most called
  * first, with its calls by source on bars to one scale, the people and workspaces they were for,
  * its reads and actions, and the resource types and actions called most.
  */
-export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnown, compare }: UsageConnectionsProps) => {
+export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnown, compare }: UsageGatekeepersProps) => {
   const { value: connections, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageConnections({ days }))
   const services = useServices()
 
-  if (connections === undefined && failed === undefined) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading connections…</p>
-  if (connections === undefined) return <ReadFailed what="connections" onRetry={reload} />
+  if (connections === undefined && failed === undefined) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading gatekeepers…</p>
+  if (connections === undefined) return <ReadFailed what="gatekeepers" onRetry={reload} />
 
   const total = connections.reduce((sum, { calls }) => sum + calls.value, 0)
   const before = connections.reduce((sum, { calls }) => sum + calls.previous, 0)
@@ -79,7 +79,7 @@ export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnow
   return (
     <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
       <Summary
-        label="Connection calls"
+        label="Calls to gatekeepers"
         footer={total > 0 && (
           <div className="flex flex-col gap-3">
             <SegmentBar segments={sources.map(({ source, calls }) => ({ id: source, value: calls, tone: SOURCE_TONES[source] }))} />
@@ -89,7 +89,7 @@ export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnow
         )}
       >
         <Figure
-          label={<UsageHint hint="Reads and actions a workspace made for a connection">Calls</UsageHint>}
+          label={<UsageHint hint="Reads and actions a workspace made through a gatekeeper">Calls</UsageHint>}
           value={formatCount(total)}
           change={compare ? { value: total, previous: before } : undefined}
           days={days}
@@ -100,14 +100,14 @@ export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnow
           change={compare ? actionsTaken : undefined}
           days={days}
         />
-        <Figure label="Services used" value={formatCount(used.length)} days={days} />
+        <Figure label="Gatekeepers used" value={formatCount(used.length)} days={days} />
       </Summary>
       {total > 0 && (
         <SettingsGroup title="Calls" plain>
           <SettingsCard>
             <div className="py-4">
               <DailyChart
-                aria-label="Connection calls by day"
+                aria-label="Calls to gatekeepers by day"
                 kind="bar"
                 days={byDay.map(({ day }) => formatDay(day))}
                 dayNames={byDay.map(({ day }) => formatLongDay(day))}
@@ -122,12 +122,12 @@ export const UsageConnections = ({ days, reloads, byDay, actionsTaken, firstKnow
           </SettingsCard>
         </SettingsGroup>
       )}
-      <SettingsGroup title="Services" plain>
+      <SettingsGroup title="Gatekeepers" plain>
         <SettingsCard>
           {connections.length === 0
-            ? <p className="py-4 text-kumo-subtle">No connections were used in the last {days} days.</p>
+            ? <p className="py-4 text-kumo-subtle">No gatekeepers were used in the last {days} days.</p>
             : (
-                <ul aria-label="Services, most called first" className="flex flex-col @container">
+                <ul aria-label="Gatekeepers, most called first" className="flex flex-col @container">
                   {connections.map((connection) => {
                     const service = serviceOf(connection.vendorId)
                     const name = connection.name ?? service?.description.displayName ?? nameOfId(connection.vendorId)

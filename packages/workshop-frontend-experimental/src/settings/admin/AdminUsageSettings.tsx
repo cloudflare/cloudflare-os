@@ -9,7 +9,7 @@ import {
   comparesWithBefore, DEFAULT_USAGE_WINDOW, firstRecordedDay, formatClock, formatDayWithYear, trackingStartIn, updatedNote, USAGE_WINDOWS, usageShownFor,
   type UsageShown, type UsageView, type UsageWindow,
 } from './usage/usageFigures'
-import { UsageConnections } from './usage/UsageConnections'
+import { UsageGatekeepers } from './usage/UsageGatekeepers'
 import { UsageGadgets } from './usage/UsageGadgets'
 import { ReadFailed } from './usage/UsageList'
 import { UsageOverview } from './usage/UsageOverview'
@@ -27,7 +27,7 @@ const VIEWS: { value: UsageView; label: string }[] = [
   { value: 'overview', label: 'Overview' },
   { value: 'people', label: 'People' },
   { value: 'gadgets', label: 'Gadgets' },
-  { value: 'connections', label: 'Connections' },
+  { value: 'gatekeepers', label: 'Gatekeepers' },
   { value: 'blueprints', label: 'Blueprints' },
 ]
 
@@ -55,7 +55,7 @@ const Loading = () => (
 /**
  * Insights into how the deployment is used, over a window of the last 7, 30 or 90 days that every
  * view follows: an overview of people, spend and reach, the people who used it, its gadgets, the
- * services its connections called, and the blueprints gadgets were made from and what they saved.
+ * gatekeepers its workspaces called, and the blueprints gadgets were made from and what they saved.
  * The overview is read whichever view shows, as it says when the figures were read and whether
  * usage has been recorded at all; until it has, that is all there is to say. The views and the
  * controls stay put while it is read, and a refresh that fails keeps what was shown. What is
@@ -126,9 +126,9 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
       <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
         {panel((read) => <UsageGadgets days={days} reloads={reloads} totals={read.gadgets} />)}
       </Tabs.Panel>
-      <Tabs.Panel value="connections" className="flex flex-col gap-12">
+      <Tabs.Panel value="gatekeepers" className="flex flex-col gap-12">
         {panel((read) => (
-          <UsageConnections
+          <UsageGatekeepers
             days={read.days}
             reloads={reloads}
             byDay={read.byDay}

@@ -88,7 +88,7 @@ export const formatShare = (part: number, whole: number) => {
 }
 
 /**
- * Where activity came from, the same on every view, for spend and connection calls alike: what each
+ * Where activity came from, the same on every view, for spend and calls to gatekeepers alike: what each
  * is called.
  */
 export const SOURCE_NAMES: Record<AdminUsagePurpose, string> = {
@@ -211,7 +211,7 @@ export type UsageWindow = (typeof USAGE_WINDOWS)[number]
 export const DEFAULT_USAGE_WINDOW: UsageWindow = 30
 
 /** The views of the Usage part, and the one shown first. */
-export const USAGE_VIEWS = ['overview', 'people', 'gadgets', 'connections', 'blueprints'] as const
+export const USAGE_VIEWS = ['overview', 'people', 'gadgets', 'gatekeepers', 'blueprints'] as const
 export type UsageView = (typeof USAGE_VIEWS)[number]
 
 /**
@@ -322,7 +322,7 @@ export const nameOfId = (id: string) => {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** Every connection's calls added up by where they came from, in the sources' order. */
+/** Every gatekeeper's calls added up by where they came from, in the sources' order. */
 export const callsBySource = <Source extends AdminUsagePurpose>(connections: { bySource: { source: Source; calls: number }[] }[]) => {
   const totals = new Map<Source, number>()
   for (const { bySource } of connections) for (const { source, calls } of bySource) totals.set(source, (totals.get(source) ?? 0) + calls)
