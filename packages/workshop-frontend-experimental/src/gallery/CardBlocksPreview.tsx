@@ -107,7 +107,7 @@ const WorkspaceRowsPreview = () => {
 /** What an answer produces or asks for: the cards kept under it. */
 export const CardBlocksPreview = () => {
   const { of } = useOpen()
-  const keep = useOpen(['connection', 'mixed'])
+  const keep = useOpen(['connection', 'mixed', 'actions'])
   const { report, say, after, later } = useReport()
   const [hookEnabled, setHookEnabled] = useState(true)
   const [documentStarred, setDocumentStarred] = useState(true)
@@ -221,24 +221,30 @@ export const CardBlocksPreview = () => {
           <KeepChangesCard
             changes={[]}
             apps={[{ gadgetId: 5, title: 'Hello World', files: 2, created: true }, { gadgetId: 7, title: 'White Screen', files: 2, created: true }]}
-            requests={[{ title: 'Append to Google Doc', resource: { title: 'another test doc', url: 'https://docs.google.com/' }, service: { name: 'Google Docs' } }]}
+            requests={[
+              { id: 1, title: 'Edit Google Doc', resource: { title: 'another test doc', url: 'https://docs.google.com/' }, service: { name: 'Google Docs' } },
+              { id: 2, title: 'Edit Google Doc', resource: { title: 'another test doc', url: 'https://docs.google.com/' }, service: { name: 'Google Docs' } },
+              { id: 3, title: 'Send email: Launch notes', resource: { title: 'Gmail Inbox' }, service: { name: 'Gmail' } },
+            ]}
             onOpen={() => {}}
             onKeep={after('kept')}
             onDiscard={() => void after('discarded')()}
             onKeepAlways={after('kept, and switched to Auto')}
+            onDenyRequest={(ids) => after(`denied ${ids.join(' and ')}`)()}
             {...keep.of('mixed')}
           />
           <KeepChangesCard
             changes={[]}
             apps={[{ gadgetId: 6, title: 'Stratus (staging)', files: 3, worktree: true }]}
             requests={[
-              { title: 'Push e3a71e8f4d9b to remove-account-home-site-insights-banner', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
-              { title: 'Create merge request Remove Site Insights Sharing banner from Account Home', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
+              { id: 4, title: 'Push e3a71e8f4d9b to remove-account-home-site-insights-banner', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
+              { id: 5, title: 'Create merge request Remove Site Insights Sharing banner from Account Home', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
             ]}
             onOpen={() => {}}
             onKeep={after('approved')}
             onDiscard={() => void after('discarded')()}
             onDenyRequests={after('denied')}
+            onDenyRequest={(ids) => after(`denied ${ids.join(' and ')}`)()}
             onKeepAlways={after('approved, and switched to Auto')}
             {...keep.of('actions')}
           />

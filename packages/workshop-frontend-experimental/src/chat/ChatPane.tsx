@@ -569,8 +569,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   automatic={automatic}
                   onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
                   // One file of a folder is said by its own name, which its folder's link would not open.
-                  requests={queued.map((action) => ({ title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
+                  requests={queued.map((action) => ({ id: action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
                   onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
+                  onDenyRequest={answering((ids: number[]) => actions.rejectActions(ids))}
                   onKeep={answering(actions.keepChanges)}
                   sending={chat.keep.sending}
                   // One that failed for good is denied on its own card first: keeping would stop at it again.

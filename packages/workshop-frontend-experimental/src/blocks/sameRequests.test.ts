@@ -19,6 +19,11 @@ describe('sameRequests', () => {
       .toEqual([['slides:a', 2], ['slides:b', 1]])
   })
 
+  it('says which actions a row stands for, each by its id, for the row to be denied by', () => {
+    const rows = sameRequests([edit('Notes', { id: 4 }), edit('Plan', { id: 5 }), edit('Notes', { id: 7 }), edit('Plan')])
+    expect(rows.map(({ ids, count }) => [ids, count])).toEqual([[[4, 7], 2], [[5], 2]])
+  })
+
   it('asks for approval on a row where any request it stands for does', () => {
     const [row] = sameRequests([edit('Notes'), edit('Notes', { required: true })])
     expect([row.count, row.request.required]).toEqual([2, true])

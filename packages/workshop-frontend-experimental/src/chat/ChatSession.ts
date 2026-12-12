@@ -712,6 +712,15 @@ export class ChatSession {
   rejectAction = (actionId: number) => this.#ask((overseer) => overseer.rejectAction(actionId))
 
   /**
+   * Denies some of the actions that wait to be kept, and keeps nothing: the rest wait as they
+   * did. The latest first, one after another, so that none is denied from under one made on top
+   * of it, which its service would then have to make again, or deny along with it.
+   */
+  rejectActions = (actionIds: readonly number[]) => this.#ask(async (overseer) => {
+    for (const actionId of actionIds.toSorted((a, b) => b - a)) await overseer.rejectAction(actionId)
+  })
+
+  /**
    * Denies the actions keeping would apply (`actionIds`), and keeps what is left, which is code
    * private to the chat alone (a worktree's), as Review would have kept it but for them.
    */

@@ -1409,6 +1409,13 @@ describe('ChatSession', () => {
       expect(fake.revertChanges).not.toHaveBeenCalled()
     })
 
+    it('denies some of the actions, the latest first, and keeps nothing', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.rejectActions([4, 7, 5])
+      expect(fake.rejectAction.mock.calls).toEqual([[7], [5], [4]])
+      expect(fake.mergeChanges).not.toHaveBeenCalled()
+    })
+
     it('discards all of them', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       await session.discardChanges()

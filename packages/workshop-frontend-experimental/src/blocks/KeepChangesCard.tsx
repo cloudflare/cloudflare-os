@@ -1,4 +1,4 @@
-import { useId, useState, type MouseEvent } from 'react'
+import { useId, useState, type MouseEvent, type ReactNode } from 'react'
 import { useIsPresent } from 'motion/react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
@@ -29,6 +29,8 @@ export type KeepChangesApp = {
 
 /** An action keeping carries out: what it does, and where, with a link there where there is one. */
 export type KeepChangesRequest = {
+  /** Which action it is, for `onDenyRequest` to be told of. */
+  id?: number
   title: string
   resource?: { title: string; url?: string }
   /** Which item of what it goes through it changes, such as one file of a folder: two alike on different items are two rows. */
@@ -79,6 +81,12 @@ export type KeepChangesCardProps = {
    * about, it asks about them in their own words, with Deny and Approve.
    */
   onDenyRequests?: () => ActionResult
+  /**
+   * Denies the actions of one row alone (`KeepChangesRequest.id`), and leaves the rest waiting:
+   * offered on each row where the answers cannot tell it from the rest, which is wherever there
+   * is more than one row. A row that stands for several alike denies them all, as it says how many.
+   */
+  onDenyRequest?: (ids: number[]) => ActionResult
 }
 
 // A click on the card that is not on something of its own, nor among its answers (a disabled one
@@ -132,6 +140,15 @@ const AppRow = ({ app, onOpen }: { app: KeepChangesApp; onOpen?: (gadgetId: numb
 // the shield of an action card, in place of a format's icon, and where it goes, opened from the
 // row: beside the chat where its service draws it, its change marked, as an app opens; else at its link.
 // Several alike are one row, with how many beside what they do.
+// A row with room at its end for its own Deny, which is beside what opens the row, not in it. A
+// row with none keeps the room, so that every row ends where the others do.
+const DeniedRow = ({ deny, children }: { deny?: ReactNode; children: ReactNode }) => (
+  <span className="flex items-center gap-1">
+    <span className="min-w-0 flex-1">{children}</span>
+    <span className="flex w-16 shrink-0 justify-end">{deny}</span>
+  </span>
+)
+
 const RequestRow = ({ request, count }: { request: KeepChangesRequest; count: number }) => {
   const { resource } = request
   const content = (
@@ -139,11 +156,14 @@ const RequestRow = ({ request, count }: { request: KeepChangesRequest; count: nu
       <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-kumo-fill text-kumo-subtle">
         {request.service ? <ServiceLogo bare name={request.service.name} src={request.service.logoUrl} /> : <SecurityCheckIcon aria-hidden="true" className="size-4" />}
       </span>
-      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span className="min-w-0 truncate text-kumo-default">{plainTitle(request.title)}</span>
-        {count > 1 && <span className="shrink-0 text-sm text-kumo-subtle tabular-nums" aria-label={`${count} times`}>×{count}</span>}
+      {/* Where it goes is beside what it does where there is room, and under it where there is not. */}
+      <span className="flex min-w-0 flex-1 flex-col @md:flex-row @md:items-center @md:gap-2.5">
+        <span className="flex min-w-0 items-baseline gap-1.5 @md:flex-1">
+          <span className="min-w-0 truncate text-kumo-default">{plainTitle(request.title)}</span>
+          {count > 1 && <span className="shrink-0 text-sm text-kumo-subtle tabular-nums" aria-label={`${count} times`}>×{count}</span>}
+        </span>
+        {resource && <span className="truncate text-sm text-kumo-subtle @md:max-w-[45%] @md:shrink-0">{resource.title}</span>}
       </span>
-      {resource && <span className="max-w-[45%] shrink-0 truncate text-sm text-kumo-subtle">{resource.title}</span>}
     </>
   )
   if (request.onOpen) {
@@ -188,17 +208,20 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
   // Which answer is being carried out, which shows it working, and what was asked when it was
   // given: carrying it out changes what waits (the actions are applied before the code), and the
   // card says what was answered until it goes, rather than turning into another question meanwhile.
-  const [pressed, setPressed] = useState<{ which: 'keep' | 'deny'; asked: KeepChangesCardProps }>()
-  const answer = (which: 'keep' | 'deny', action: () => ActionResult) => {
+  const [pressed, setPressed] = useState<{ which: 'keep' | 'deny' | 'row'; row?: number; asked: KeepChangesCardProps }>()
+  const answer = (which: 'keep' | 'deny' | 'row', action: () => ActionResult, row?: number) => {
     if (pending) return
-    setPressed({ which, asked: props })
+    setPressed({ which, row, asked: props })
     run(action)
   }
   // Also while it leaves once answered, which it goes on drawing as it closes.
   const leaving = !useIsPresent()
   const working = pending || leaving ? pressed?.which : undefined
   const held = working && pressed ? { ...pressed.asked, open: props.open, onToggle: props.onToggle } : props
-  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests, stuck } = held
+  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests, onDenyRequest, stuck } = held
+  const rows = sameRequests(requests)
+  // One row is what the answers are about: its own Deny would say nothing they do not.
+  const eachDenied = onDenyRequest && apps.length + rows.length > 1 ? onDenyRequest : undefined
   // Why Keep waits, where it does, said on the answers that keep.
   const waits = sending ? 'Your edits are still being saved' : stuck
   // What is asked about: the apps others use, not a worktree, which is the chat's own.
@@ -272,7 +295,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
             {/* Read straight after the question, as they are set beside it; set out last where they are not. */}
             <div data-answers className="order-last grid grid-cols-2 gap-2 @md:order-none @md:col-start-2 @md:row-start-1 @md:flex @md:items-center">
               {onDeny ? (
-                <Button variant="secondary" className="relative w-full @md:w-auto" disabled={sending || working === 'keep'} title={sending ? 'Your edits are still being saved' : undefined} aria-busy={working === 'deny' || undefined} onClick={() => answer('deny', onDeny)}>
+                <Button variant="secondary" className="relative w-full @md:w-auto" disabled={sending || (working !== undefined && working !== 'deny')} title={sending ? 'Your edits are still being saved' : undefined} aria-busy={working === 'deny' || undefined} onClick={() => answer('deny', onDeny)}>
                   <Busy working={working === 'deny'}>Deny</Busy>
                 </Button>
               ) : (
@@ -292,7 +315,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
               <Button
                 variant="primary"
                 className="relative w-full @md:w-auto"
-                disabled={waits !== undefined || working === 'deny'}
+                disabled={waits !== undefined || (working !== undefined && working !== 'keep')}
                 aria-busy={working === 'keep' || undefined}
                 title={waits}
                 aria-describedby={reason ? `${id}-reason` : undefined}
@@ -300,7 +323,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
               >
                 <Busy working={working === 'keep'}>{onDeny ? 'Approve' : 'Keep'}</Busy>
               </Button>
-              <span role="status" className="sr-only">{working === 'keep' ? (onDeny ? 'Approving…' : 'Keeping changes…') : working === 'deny' ? 'Denying…' : ''}</span>
+              <span role="status" className="sr-only">{working === 'keep' ? (onDeny ? 'Approving…' : 'Keeping changes…') : working ? 'Denying…' : ''}</span>
             </div>
             {/* Folded, what to know first still describes Keep, unseen. */}
             {reason && !open && <p id={`${id}-reason`} className="sr-only">{reason}</p>}
@@ -309,8 +332,31 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                 {reason && open && <p id={`${id}-reason`} className="text-sm text-kumo-subtle">{reason}</p>}
                 {(apps.length > 0 || requests.length > 0) && (
                   <ul aria-label={onDeny ? 'What approving does' : 'What keeping does'} className="-mx-1.5 flex flex-col gap-0.5">
-                    {apps.map((app) => <li key={app.gadgetId}><AppRow app={app} onOpen={onOpen} /></li>)}
-                    {sameRequests(requests).map(({ request, count }, index) => <li key={index}><RequestRow request={request} count={count} /></li>)}
+                    {apps.map((app) => <li key={app.gadgetId}>{eachDenied ? <DeniedRow><AppRow app={app} onOpen={onOpen} /></DeniedRow> : <AppRow app={app} onOpen={onOpen} />}</li>)}
+                    {rows.map(({ request, count, ids }, index) => (
+                      <li key={index}>
+                        {eachDenied ? (
+                          <DeniedRow
+                            deny={ids.length > 0 && (
+                              // Quiet beside the row, as it is the lesser answer: for this row alone, and at
+                              // once. One that stands for several says it denies them all.
+                              <Button
+                                variant="ghost"
+                                className="relative h-7 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
+                                disabled={pending}
+                                aria-busy={(working === 'row' && pressed?.row === index) || undefined}
+                                aria-label={`Deny ${plainTitle(request.title)}${count > 1 ? `, all ${count}` : ''}`}
+                                onClick={() => answer('row', () => eachDenied(ids), index)}
+                              >
+                                <Busy working={working === 'row' && pressed?.row === index}>{count > 1 ? 'Deny all' : 'Deny'}</Busy>
+                              </Button>
+                            )}
+                          >
+                            <RequestRow request={request} count={count} />
+                          </DeniedRow>
+                        ) : <RequestRow request={request} count={count} />}
+                      </li>
+                    ))}
                   </ul>
                 )}
                 {changes.length > 0 && (

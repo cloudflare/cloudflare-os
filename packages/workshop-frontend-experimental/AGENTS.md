@@ -375,7 +375,12 @@ says Needs approval, in the colour of what waits on someone, where the others sa
 as for conflicts, the question says "Held back from Auto". Deny refuses what the question asked
 about (`askedActions`). Actions that do the same to the same thing are one row, counted
 (`sameRequests`); the same to two files of one folder are two, each by its file's name
-(`ActionDescription.location`) and opening its own. An action kept while what it changes was still
+(`ActionDescription.location`) and opening its own. Each such row has a Deny of its own at its
+end, quiet beside the answers, wherever there is more than one row, so that one action can be
+refused and the rest kept: it denies what the row stands for ("Deny all" where that is several)
+and keeps nothing (`onDenyRequest`, `ChatSession.rejectActions`, the latest first, so that none
+is denied from under one made on top of it). The cards in the conversation ask nothing still.
+In a narrow card a row says where it goes under what it does. An action kept while what it changes was still
 to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
 still says Waiting, and no later question lists it or denies it. One that could not be applied
 says why on its card while it waits (`ActionItem.failure`), and that it may have gone through
