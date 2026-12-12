@@ -28,16 +28,16 @@ const where = (action: ActionItem) => `${action.gatekeeperId} ${action.location?
 
 /**
  * Tells the changes a chat queues on its connections while it is open from those it had by then,
- * as `NewOutputs` does what it makes: an action that waits to be kept (`waitsForKeep`), that the
- * keep `asks` about, and whose connection draws what it changes (`draws`), once for each thing it
- * changes, so that what the change does is seen beside the chat as it is asked about. One whose
+ * as `NewOutputs` does what it makes: an action that waits to be kept (`waitsForKeep`), however
+ * the chat's changes are kept, whose connection draws what it changes (`draws`), once for each
+ * thing it changes, so that what the change does is seen beside the chat as it is made. One whose
  * connection has not said yet whether it draws is looked at again next time.
  */
 export class NewChanges {
   #seen?: Set<string>
 
   /** The latest such action since this was last asked. None the first time, when all of them are what the chat had. */
-  take({ items, pinned }: Pick<ChatFeed, 'items' | 'pinned'>, asks: (action: ActionItem) => boolean, draws: (action: ActionItem) => boolean): ActionItem | undefined {
+  take({ items, pinned }: Pick<ChatFeed, 'items' | 'pinned'>, draws: (action: ActionItem) => boolean): ActionItem | undefined {
     if (this.#seen === undefined) {
       this.#seen = new Set([...items, ...pinned].filter(isAction).map(where))
       return undefined
@@ -45,11 +45,13 @@ export class NewChanges {
     let shown: ActionItem | undefined
     // Wherever it is: one that waits to be kept is in the conversation, where it was made.
     for (const action of [...items, ...pinned].filter(isAction)) {
-      if (!action.waitsForKeep || action.gatekeeperId === undefined || this.#seen.has(where(action))) continue
-      if (asks(action) && !draws(action)) continue
+      if (!action.waitsForKeep || action.gatekeeperId === undefined || this.#seen.has(where(action)) || !draws(action)) continue
       this.#seen.add(where(action))
-      if (asks(action)) shown = action
+      shown = action
     }
     return shown
   }
 }
+
+/** Which to show of what a chat made and what it changed, taken together: the later in the conversation, the change where one message has both. */
+export const laterOf = (made: OutputItem | undefined, changed: ActionItem | undefined) => (changed && (!made || changed.id >= made.id) ? changed : made)

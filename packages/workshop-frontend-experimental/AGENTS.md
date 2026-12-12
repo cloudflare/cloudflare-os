@@ -395,9 +395,9 @@ at the place it waited; the two change places in one frame, with nothing leaving
 (`LiveRows.Row`'s `id`, which `MessageList` looks for). A card still under the turn when the reply
 lands, such as a new gadget's, slides down past the reply's steps on the row's own clock. The card is
 the conversation's width whatever its badge says (`ActionCard`), so "Waiting" becoming "Approved by
-…" does not resize it, and the preview a new change opens beside the chat opens once the card has
-arrived (`useOpenNewChanges`' `AFTER_ARRIVAL`), not across its arrival; new changes are looked for
-through the whole conversation (`NewChanges`). Whoever answers one, or the Keep question, goes on
+…" does not resize it, and what a new gadget or a new change opens beside the chat opens once the
+card has arrived (`useOpenNewOutputs`' `AFTER_ARRIVAL`), not across its arrival; new changes are
+looked for through the whole conversation (`NewChanges`). Whoever answers one, or the Keep question, goes on
 in the draft: what they answered with goes away, and the focus would go with it, so the cursor is
 put in the message (`ChatPane`'s `answering`), except on a touch screen, where that would bring up the
 keyboard over the conversation.
@@ -2483,8 +2483,8 @@ whoever reviews a change sees it in the document rather than imagining it from a
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
 opens it at its service, and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
 library's picker beside the chat, and, once for each thing a chat changes while it is open, by
-itself as the change is queued, on the terms new gadgets open on, and only where the keep asks
-about it (in Auto, what the organization requires approval for) (`useOpenNewChanges`). Answers stay
+itself as the change is queued, on the terms a new gadget opens on, in Auto as in Review, the
+later of the two where both come together (`useOpenNewOutputs`, `laterOf`). Answers stay
 in the chat: the Keep card is the one place a change is approved or denied. What an applied change
 did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
 The `doc-edit` scenario has one.

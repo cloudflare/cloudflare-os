@@ -57,7 +57,7 @@ import { canShowFocus, messageFocusOf, offersUpToNow } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
-import { useOpenNewChanges, useOpenNewOutputs } from './useOpenNewOutputs'
+import { useOpenNewOutputs } from './useOpenNewOutputs'
 import { useCapturedLogs } from './useCapturedLogs'
 import { firstMessageOf } from './firstMessage'
 import { CapturedLogsChip } from '@/blocks/CapturedLogsChip'
@@ -309,11 +309,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     return () => document.removeEventListener('visibilitychange', markIfShown)
   }, [actions, builds, latestRow])
   const commands = useChatCommands(workspaceId, actions.listCommands, chat.status === 'ready')
-  useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput)
-  // What a change it queues does, beside it, as it is asked about: in Auto, only what still asks.
-  const mode = chat.status === 'ready' ? chat.mode : undefined
-  const asks = useCallback((action: ActionItem) => mode !== 'auto' || action.needsApproval, [mode])
-  useOpenNewChanges(chat.status === 'ready' ? chat : undefined, asks, previewOf)
+  // What it makes, and what a change it queues does, beside it as each comes.
+  useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput, previewOf)
 
   // What a view in an answer suggested, once the viewer clicked Send under it: a message of their
   // own, as from the composer, leaving the draft as it is.

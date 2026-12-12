@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionItem, ChatFeed, OutputItem } from './chatItems'
-import { NewChanges, NewOutputs } from './NewOutputs'
+import { laterOf, NewChanges, NewOutputs } from './NewOutputs'
 
 const output = (id: number, type: OutputItem['type'] = 'gadget') => ({ kind: 'output', key: `output:${id}`, id, workpieceId: id, title: `Output ${id}`, type, draft: true }) as OutputItem
 const feed = (items: OutputItem[], pinned: OutputItem[]): Pick<ChatFeed, 'items' | 'pinned'> => ({ items, pinned })
@@ -60,27 +60,38 @@ const always = () => true
 describe('NewChanges', () => {
   it('takes nothing the chat had queued by the time it was opened, and what it queues after, once for what it changes', () => {
     const queuedNow = new NewChanges()
-    expect(queuedNow.take(changes([queued(1, 7)]), always, always)).toBeUndefined()
-    expect(queuedNow.take(changes([queued(1, 7), queued(2, 8)]), always, always)?.actionId).toBe(2)
+    expect(queuedNow.take(changes([queued(1, 7)]), always)).toBeUndefined()
+    expect(queuedNow.take(changes([queued(1, 7), queued(2, 8)]), always)?.actionId).toBe(2)
     // Another change to the same thing is seen there already.
-    expect(queuedNow.take(changes([queued(1, 7), queued(2, 8), queued(3, 8)]), always, always)).toBeUndefined()
-    expect(queuedNow.take(changes([queued(4, 8, { location: { anchor: 'other', label: 'Other' } })]), always, always)?.actionId).toBe(4)
+    expect(queuedNow.take(changes([queued(1, 7), queued(2, 8), queued(3, 8)]), always)).toBeUndefined()
+    expect(queuedNow.take(changes([queued(4, 8, { location: { anchor: 'other', label: 'Other' } })]), always)?.actionId).toBe(4)
   })
 
-  it('takes one whose connection says it draws it only once it does, and none the keep does not ask about', () => {
+  it('takes one whose connection says it draws it only once it does, and one that goes ahead by itself as any other', () => {
     const queuedNow = new NewChanges()
-    queuedNow.take(changes([]), always, always)
+    queuedNow.take(changes([]), always)
     let draws = false
-    expect(queuedNow.take(changes([queued(1, 7)]), always, () => draws)).toBeUndefined()
+    expect(queuedNow.take(changes([queued(1, 7)]), () => draws)).toBeUndefined()
     draws = true
-    expect(queuedNow.take(changes([queued(1, 7)]), always, () => draws)?.actionId).toBe(1)
-    expect(queuedNow.take(changes([queued(2, 9)]), () => false, always)).toBeUndefined()
-    expect(queuedNow.take(changes([queued(2, 9)]), always, always)).toBeUndefined()
+    expect(queuedNow.take(changes([queued(1, 7)]), () => draws)?.actionId).toBe(1)
+    expect(queuedNow.take(changes([queued(1, 7), queued(2, 9, { goesAhead: true })]), always)?.actionId).toBe(2)
   })
 
   it('takes no action the agent waits on, which its own card asks about', () => {
     const queuedNow = new NewChanges()
-    queuedNow.take(changes([]), always, always)
-    expect(queuedNow.take(changes([queued(1, 7, { waitsForKeep: false })]), always, always)).toBeUndefined()
+    queuedNow.take(changes([]), always)
+    expect(queuedNow.take(changes([queued(1, 7, { waitsForKeep: false })]), always)).toBeUndefined()
+  })
+})
+
+describe('laterOf', () => {
+  it('is whichever there is, and of both the later in the conversation', () => {
+    expect(laterOf(undefined, undefined)).toBeUndefined()
+    expect(laterOf(output(3), undefined)?.kind).toBe('output')
+    expect(laterOf(undefined, queued(3, 7))?.kind).toBe('action')
+    expect(laterOf(output(5), queued(3, 7))?.kind).toBe('output')
+    expect(laterOf(output(3), queued(5, 7))?.kind).toBe('action')
+    // One message that made a gadget and changed a document: the change, which is asked about.
+    expect(laterOf(output(4), queued(4, 7))?.kind).toBe('action')
   })
 })
