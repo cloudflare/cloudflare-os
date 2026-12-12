@@ -37,6 +37,8 @@ export type ConnectionPreviewOptions = {
 const UI_TIMEOUT = 20_000
 // Long enough to fold a burst of queued edits into one redraw.
 const REFRESH_DELAY = 300
+// After its workspace was lost, it is drawn again at once, then after these, doubling.
+const RETRY_DELAY = { first: 1000, most: 10_000 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -60,6 +62,8 @@ export class ConnectionPreview {
   #link: { session: Disposable; server: Disposable } | undefined
   #frame: () => Window | null | undefined = () => undefined
   #refresh: ReturnType<typeof setTimeout> | undefined
+  #retryDelay = 0
+  #retry: ReturnType<typeof setTimeout> | undefined
 
   /** `open` connects to the connection's workspace; the preview disposes what it returns. */
   constructor(
@@ -91,26 +95,36 @@ export class ConnectionPreview {
     this.#run++
     window.removeEventListener('message', this.#received)
     clearTimeout(this.#refresh)
+    clearTimeout(this.#retry)
     this.#close()
   }
 
   /** Loads it again from the start, as after it could not be. */
   reload = () => {
     const run = ++this.#run
+    clearTimeout(this.#retry)
+    this.#retryDelay = 0
     this.#close()
     void this.#load(run)
   }
 
   /**
    * Run `run` lost the connection, such as when its workspace restarted, and with it the page's
-   * reads. A page that is shown is loaded again, staying until the new one takes its place;
-   * anything else is left to the load, which says why it failed.
+   * reads. A page that is shown is loaded again, again and again until one loads, staying until
+   * the new one takes its place; anything else is left to the load, which says why it failed.
    */
   #lost(run: number) {
     if (run !== this.#run || this.#ui.status !== 'ready') return
     const next = ++this.#run
     this.#close()
-    void this.#load(next, true)
+    // At once the first time, then after growing waits until one loads: with the workspace still
+    // away, each new connection to it is lost as soon as it is made.
+    const delay = this.#retryDelay
+    this.#retryDelay = Math.min(delay ? delay * 2 : RETRY_DELAY.first, RETRY_DELAY.most)
+    if (delay === 0) return void this.#load(next, true)
+    this.#retry = setTimeout(() => {
+      if (next === this.#run) void this.#load(next, true)
+    }, delay)
   }
 
   #publish(ui: ConnectionUi) {
@@ -138,6 +152,7 @@ export class ConnectionPreview {
         }),
       ])
       if (run !== this.#run) return
+      this.#retryDelay = 0
       if (!bundle) throw new Error('Its service draws nothing for it.')
       this.#publish({ status: 'ready', page: gadgetPage(bundle).html, load })
     } catch (error) {

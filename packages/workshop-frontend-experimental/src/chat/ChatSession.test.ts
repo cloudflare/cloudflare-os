@@ -1425,6 +1425,17 @@ describe('ChatSession', () => {
       expect(ready(session).mode).toBe('auto')
     })
 
+    it('asks nothing, and shows nothing, of a chat that has yet to load', async () => {
+      const fake = fakeOverseer(deferred<AiChatMetadata[]>().promise)
+      fake.getChatHistory.mockReturnValueOnce(deferred<AiChatHistoryPage>().promise)
+      const session = new ChatSession(() => fake.overseer, 0)
+      session.start()
+      await session.setMode('auto')
+      expect(session.getSnapshot()).toEqual({ status: 'loading' })
+      expect(fake.setChatMode).not.toHaveBeenCalled()
+      session.stop()
+    })
+
     it('puts it back, with why, where the workspace refuses it', async () => {
       const { fake, session } = await workingOn([])
       fake.setChatMode.mockRejectedValueOnce(new Error('every change must be reviewed'))

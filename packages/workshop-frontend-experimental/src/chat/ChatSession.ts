@@ -683,7 +683,8 @@ export class ChatSession {
    * waits is kept at the end of the next turn.
    */
   setMode = (mode: ChatMode) => {
-    if (mode === (this.#modeAsked?.mode ?? this.#mode)) return Promise.resolve()
+    // Not before it has loaded, or while it reconnects: nothing would be asked of the workspace.
+    if (!this.#loaded || mode === (this.#modeAsked?.mode ?? this.#mode)) return Promise.resolve()
     const asked = (this.#modeAsked = { mode })
     this.#publishReady()
     return this.#ask(async (overseer) => {

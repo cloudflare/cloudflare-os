@@ -36,7 +36,7 @@ import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
 import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
-import { keepChangeLines, keepReason } from './keepChanges'
+import { askedActions, keepChangeLines, keepReason } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
 import { useGadgetTitles, type GadgetTitle } from './useGadgetTitles'
 import type { ProposedChanges } from './proposedChanges'
@@ -569,8 +569,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   automatic={automatic}
                   onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
                   requests={queued.map((action) => ({ title: action.title, resource: action.resource, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
-                  // In Auto, those it asks about alone: what else waits goes ahead, as Auto would have had it.
-                  onDenyRequests={answering(() => actions.denyActions(queued.filter(({ needsApproval }) => !automatic || needsApproval).map(({ actionId }) => actionId)))}
+                  onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
                   onKeep={answering(actions.keepChanges)}
                   sending={chat.keep.sending}
                   onDiscard={answering(() => void actions.discardChanges())}

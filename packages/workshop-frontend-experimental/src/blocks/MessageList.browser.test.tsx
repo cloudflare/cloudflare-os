@@ -3,7 +3,7 @@
 // the conversation and becomes a row of it changes places without leaving or arriving, which takes
 // layout and the rows' own animations.
 
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { LiveRows } from './LiveRows'
@@ -101,4 +101,42 @@ it('opens a row that joins the live output from nothing to its height, and not a
   // measured shut, and held there.
   const heights = joined.getAnimations().flatMap((animation) => (animation.effect as KeyframeEffect).getKeyframes()).map(({ height }) => height)
   expect(heights).toEqual(['0px', '80px'])
+})
+
+// A card under the conversation with something to open, as the card for changes to keep has.
+const Opening = () => {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Changes</button>
+      {open && <div style={{ height: 120 }}>What changed</div>}
+      <button type="button" onClick={() => setOpen(!open)}>Other</button>
+    </div>
+  )
+}
+const long = Array.from({ length: 30 }, (_, index) => row(`user:${index}`, index))
+const scroller = () => container.querySelector<HTMLElement>('[aria-label="Conversation messages"]')!
+const fromEnd = () => scroller().scrollHeight - scroller().clientHeight - scroller().scrollTop
+// The lightest scroll up, as a trackpad gives: the end is let go of, a few pixels short of it.
+const nudgeUp = async () => {
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -20, bubbles: true }))
+  scroller().scrollTop -= 20
+  await new Promise((resolve) => setTimeout(resolve, 100))
+}
+const press = (name: string) => act(() => [...container.querySelectorAll('button')].find((button) => button.textContent === name)!.click())
+
+it('takes the end up again when something is opened there from a little short of it', async () => {
+  act(() => root.render(<MessageList messages={long}><Opening /></MessageList>))
+  await nudgeUp()
+  press('Changes')
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+})
+
+it('leaves the view where it was let go of when what grows there was not opened', async () => {
+  act(() => root.render(<MessageList messages={long}><Opening /></MessageList>))
+  await nudgeUp()
+  press('Other')
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(fromEnd()).toBeGreaterThan(120)
 })

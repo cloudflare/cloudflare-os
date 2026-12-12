@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProposedChanges } from './proposedChanges'
-import { keepChangeLines, keepReason } from './keepChanges'
+import { askedActions, keepChangeLines, keepReason } from './keepChanges'
 
 const none: ProposedChanges = { created: [], edited: [], bindings: [], updates: [], mainline: false, conflicts: [], files: {} }
 const ask = (changes: Partial<ProposedChanges>, actions = 0) => ({ changes: { ...none, ...changes }, actions, sending: false, epoch: undefined })
@@ -70,5 +70,22 @@ describe('keepReason', () => {
 
   it('has nothing to say of code alone', () => {
     expect(keepReason(ask({ edited: [3] }))).toBeUndefined()
+  })
+})
+
+describe('askedActions', () => {
+  const held = { actionId: 1, needsApproval: false }
+  const required = { actionId: 2, needsApproval: true }
+
+  it('asks about every waiting action in Review', () => {
+    expect(askedActions([held, required], false)).toEqual([held, required])
+  })
+
+  it('asks in Auto about those that need approval alone', () => {
+    expect(askedActions([held, required], true)).toEqual([required])
+  })
+
+  it('asks in Auto about all that it held back when none needs approval, so Deny refuses them', () => {
+    expect(askedActions([held], true)).toEqual([held])
   })
 })

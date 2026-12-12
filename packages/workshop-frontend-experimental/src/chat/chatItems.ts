@@ -545,10 +545,6 @@ const observationEntry = (log: ActionLogEntry & { type: 'observation' }): Omit<O
 
 type CreationState = 'pending' | 'merged' | 'reverted'
 
-/**
- * Whether each gadget a chat created is still a draft. A creation is recorded by a `changes`
- * message; a later merge accepts it and a revert covering it deletes the gadget.
- */
 // What people do to the changes, which is said after the turn's cards rather than among them, or,
 // for the record of an action they denied, not said at all: the turn does not go on from one.
 const isAct = (message: AiChatMessage) =>
@@ -562,6 +558,10 @@ const opensTurn = (message: AiChatMessage, previous: AiChatMessage | undefined) 
   (message.type === 'message' && message.author.type !== 'agent' && !message.steered) ||
   (message.type === 'agentCallback' && previous?.type !== 'agentCallback')
 
+/**
+ * Whether each gadget a chat created is still a draft. A creation is recorded by a `changes`
+ * message; a later merge accepts it and a revert covering it deletes the gadget.
+ */
 const creationStates = (messages: AiChatMessage[]) => {
   const states = new Map<number, CreationState>()
   const merges: number[] = []

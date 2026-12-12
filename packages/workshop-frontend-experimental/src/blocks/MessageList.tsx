@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react'
 import { ArrowDown02Icon } from '@/components/icons'
 import { Button, isMotionOff, readMotionLevel, useScrollFadeFallback } from '@gadgets/ui'
 import { MessageScrollContext } from './messageScroll'
@@ -71,7 +71,7 @@ const markArriving = (row: Element, under?: Element | null) => {
 
 /** A chat-specific, page-windowed list. Fetching and durable message state belong to the caller. */
 export const MessageList = ({ messages, children, history, streaming, ref }: MessageListProps) => {
-  const { scrollRef, contentRef, atBottom, scrollToBottom, reconcile, followNow, keepPlace } = useMessageScroll()
+  const { scrollRef, contentRef, atBottom, scrollToBottom, reconcile, followNow, rejoin, keepPlace } = useMessageScroll()
   useImperativeHandle(ref, () => ({ scrollToLatest: scrollToBottom }), [scrollToBottom])
   const scroll = useMemo(() => ({ keepPlace }), [keepPlace])
   const startRef = useRef<HTMLDivElement>(null)
@@ -125,10 +125,20 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   // held to the end in step with it, in the same frame, rather than by the library's eased catching-up,
   // which would trail it and have the end of the conversation sway.
   useEffect(() => {
-    const observer = new ResizeObserver(followNow)
+    let height: number | undefined
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry!.contentRect.height
+      followNow(next - (height ?? next))
+      height = next
+    })
     observer.observe(liveRef.current!)
     return () => observer.disconnect()
   }, [followNow])
+  // Opening something in the live output from within a little of the end is being at the end: the view
+  // takes the end up again, so what opened keeps its room above the composer.
+  const onLivePress = (event: ReactMouseEvent) => {
+    if (event.target instanceof Element && event.target.closest('[aria-expanded]')) rejoin()
+  }
   const { hasMore, loading, error, onLoadEarlier } = history ?? {}
   useEffect(() => {
     if (!hasMore || loading || error || !onLoadEarlier) return
@@ -174,7 +184,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
           <MessageScrollContext value={scroll}>
             {pages.map((page) => <MessagePage key={page.id} page={page} scrollRef={scrollRef} onLayout={reconcile} />)}
           </MessageScrollContext>
-          <div ref={liveRef} data-message-anchor="live" className="flex flex-col gap-2">{children}</div>
+          <div ref={liveRef} data-message-anchor="live" className="flex flex-col gap-2" onClickCapture={onLivePress}>{children}</div>
         </div>
       </div>
       {!atBottom && (

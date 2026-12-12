@@ -105,6 +105,36 @@ describe('ConnectionPreview', () => {
     expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
   })
 
+  it('waits before drawing it again when the new connection to its workspace is lost too, longer each time', async () => {
+    const { preview, overseer, broken } = setUp()
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    vi.useFakeTimers()
+    try {
+      broken[0](new Error('The workspace restarted.'))
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(2)
+      // Still away: the connection just made goes as well, before anything loaded over it.
+      broken[1](new Error('Still away.'))
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(2)
+      vi.advanceTimersByTime(999)
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(2)
+      vi.advanceTimersByTime(1)
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(3)
+      broken[2](new Error('Still away.'))
+      vi.advanceTimersByTime(1999)
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(3)
+      vi.advanceTimersByTime(1)
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(4)
+      // Put away meanwhile, it is not drawn again.
+      broken[3](new Error('Still away.'))
+      preview.stop()
+      vi.advanceTimersByTime(10_000)
+      expect(overseer.getGatekeeperById).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('draws it again when the page’s session goes, and says why where the new one cannot be drawn', async () => {
     const { preview, gatekeeper, handshake, sessionBroken } = setUp()
     preview.start()

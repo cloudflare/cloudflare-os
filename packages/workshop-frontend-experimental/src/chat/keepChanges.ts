@@ -52,3 +52,13 @@ export const keepReason = ({ changes }: KeepAsk): string | undefined => {
   if (changes.updates.length || changes.mainline) return 'Look the updates over before you keep them.'
   return undefined
 }
+
+/**
+ * The waiting actions the keep card asks about, which its Deny refuses: all of them, but in Auto those
+ * its organization requires approval for alone when there are some, as what else waits goes ahead
+ * with them, as Auto would have had it (`KeepChangesCard`, which words its question the same way).
+ */
+export const askedActions = <Action extends { needsApproval: boolean }>(queued: readonly Action[], automatic: boolean): readonly Action[] => {
+  const required = automatic ? queued.filter(({ needsApproval }) => needsApproval) : []
+  return required.length > 0 ? required : queued
+}
