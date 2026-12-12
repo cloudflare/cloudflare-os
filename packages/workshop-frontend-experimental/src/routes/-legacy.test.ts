@@ -34,7 +34,7 @@ describe('legacyTarget', () => {
   })
 
   it('leaves a link to one gadget alone where it is, the same page in both apps, with the key it carries', () => {
-    const urlId = '0123456789abcdef0123456789abcdef'
+    const urlId = '0123456789abcdef'
     expect(legacyTarget(`/gadget/abc-${urlId}`, {})).toBeUndefined()
     expect(legacyTarget(`/gadget/abc-${urlId}/`, { at: 'slide-3' }, 'share=k3y')).toBeUndefined()
     // Anything else after a dash is no link id, and is the workspace's address it always was.

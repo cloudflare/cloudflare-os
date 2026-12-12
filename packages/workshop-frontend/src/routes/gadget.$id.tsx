@@ -2,8 +2,8 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { MAX_FOCUS_ANCHOR_LENGTH } from '@gadgets/workshop-shared/api'
 import GadgetEditor from '../GadgetEditor'
 
-// A link id (GadgetSummary.urlId) is 32 lowercase hex digits, after the last dash.
-const LINK_ID = /^(.+)-([0-9a-f]{32})$/
+// A link id (GadgetSummary.urlId) is 16 lowercase hex digits, after the last dash.
+const LINK_ID = /^(.+)-([0-9a-f]{16})$/
 
 /**
  * A link to one gadget: `/gadget/<workspaceId>-<urlId>`, its workspace and its link id

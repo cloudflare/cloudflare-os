@@ -85,8 +85,8 @@ describe('the workspace a page shows', () => {
   it('is the one in its address, or the one its item or linked gadget is in, and none elsewhere', () => {
     expect(viewedWorkspace('/workspace/abc/chat/4')).toBe('abc')
     expect(viewedWorkspace('/app/abc-5/settings')).toBe('abc')
-    expect(viewedWorkspace('/gadget/abc-0123456789abcdef0123456789abcdef')).toBe('abc')
-    expect(viewedWorkspace('/app/abc-0123456789abcdef0123456789abcdef')).toBeUndefined()
+    expect(viewedWorkspace('/gadget/abc-0123456789abcdef')).toBe('abc')
+    expect(viewedWorkspace('/app/abc-0123456789abcdef')).toBeUndefined()
     expect(viewedWorkspace('/gadget/abc')).toBeUndefined()
     expect(viewedWorkspace('/settings')).toBeUndefined()
     expect(viewedWorkspace('/library/templates/t1')).toBeUndefined()

@@ -22,7 +22,7 @@ describe('old addresses', () => {
   })
 
   it('opens a link to one gadget alone where it is, its link page, with its key and its spot', async () => {
-    const urlId = '0123456789abcdef0123456789abcdef'
+    const urlId = '0123456789abcdef'
     const router = await opened(`/gadget/abc-${urlId}?at=cell%2FB7#share=k3y`)
     const { pathname, search, hash } = router.state.location
     expect({ pathname, search, hash }).toEqual({ pathname: `/gadget/abc-${urlId}`, search: { at: 'cell/B7' }, hash: 'share=k3y' })
@@ -38,7 +38,7 @@ describe('old addresses', () => {
   })
 
   it('has no app page for a link id', async () => {
-    const router = await opened('/app/abc-0123456789abcdef0123456789abcdef')
+    const router = await opened('/app/abc-0123456789abcdef')
     expect(router.state.matches.find(({ routeId }) => routeId === '/_app/app/$itemId')?.status).toBe('notFound')
   })
 

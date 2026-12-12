@@ -89,7 +89,7 @@ describe('a page asking to show one of its runs', () => {
 })
 
 const LinkedProbe = () => {
-  useGadgetConnection({ workspaceId: 'w1', workpieceId: 7, type: 'gadget', urlId: '0123456789abcdef0123456789abcdef' }, { onEscape: () => {}, onOpenAgentChat: () => {} })
+  useGadgetConnection({ workspaceId: 'w1', workpieceId: 7, type: 'gadget', urlId: '0123456789abcdef' }, { onEscape: () => {}, onOpenAgentChat: () => {} })
   return null
 }
 
@@ -106,7 +106,7 @@ describe('a gadget come to by its link alone', () => {
       </ApiContext>,
     ))
     expect(made.open!()).toBe('session')
-    expect(openGadget).toHaveBeenCalledWith('w1', '0123456789abcdef0123456789abcdef')
+    expect(openGadget).toHaveBeenCalledWith('w1', '0123456789abcdef')
     expect(openWorkspace).not.toHaveBeenCalled()
     expect(made.options!.mayBeViewOnly!()).toBe(true)
     expect(made.options!.onOpenAgentChat).toBeUndefined()

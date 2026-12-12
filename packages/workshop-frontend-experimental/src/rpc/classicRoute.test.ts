@@ -40,14 +40,14 @@ describe('classicRoute', () => {
   })
 
   it('keeps a link page, the same page there, at the spot the user is at in it', () => {
-    const page = '/gadget/ws1-0123456789abcdef0123456789abcdef'
+    const page = '/gadget/ws1-0123456789abcdef'
     expect(classicRoute(page, '')).toBe(page)
     expect(classicRoute(page, '?at=slide-3')).toBe(`${page}?at=slide-3`)
     expect(classicRoute(page, '?at=sheet%2Fq3%2Fcell%2FB7')).toBe(`${page}?at=sheet%2Fq3%2Fcell%2FB7`)
     // A spot that is all digits is written so that it is read back as the words it is.
     expect(classicRoute(page, '?at=%2242%22')).toBe(`${page}?at=%2242%22`)
     // A link id no longer names a gadget on an app's page here.
-    expect(classicRoute('/app/ws1-0123456789abcdef0123456789abcdef', '')).toBe('/')
+    expect(classicRoute('/app/ws1-0123456789abcdef', '')).toBe('/')
   })
 
   it('goes to the old UI’s page of the same name', () => {
