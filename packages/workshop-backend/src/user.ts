@@ -3018,18 +3018,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           let supported = await record.account.getSupportedResources();
           if (changed) return null;
           if (supported.some(r => r.grantable)) {
+            let grants: AccountResourceGrants | undefined;
+            let gotGrants = false;
             try {
-              let grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
-              if (!changed) {
-                let current = this.storage.connectedAccounts.get(accountId);
-                if (current && !sameResourceGrants(current.description, grants)) {
-                  this.storage.connectedAccounts.put({
-                    ...current,
-                    description: applyResourceGrants(current.description, grants),
-                  });
-                }
-              }
-              return null;
+              grants = await (record.account as unknown as ResourceGrantsStub).getResourceGrants();
+              gotGrants = true;
             } catch (err) {
               // Only fall back to `describe()` when an older gatekeeper Worker lacks
               // `getResourceGrants()`. Other failures on an upgraded Worker keep the cached
@@ -3041,7 +3034,24 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
                 });
                 return null;
               }
-              if (changed) return null;
+            }
+            if (changed) return null;
+            if (gotGrants && grants !== undefined) {
+              let current = this.storage.connectedAccounts.get(accountId);
+              if (current && !sameResourceGrants(current.description, grants)) {
+                try {
+                  this.storage.connectedAccounts.put({
+                    ...current,
+                    description: applyResourceGrants(current.description, grants),
+                  });
+                } catch (err) {
+                  logger.warn("failed to persist refreshed resource grants for connected account", {
+                    event: "connected.account.resource.grants.persist.failed",
+                    accountId, vendorId: record.vendorId, error: err,
+                  });
+                }
+              }
+              return null;
             }
           }
           let description = await record.account.describe();
@@ -3193,6 +3203,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         selfUpdatingId = record.id;
         try {
           connectedAccounts.put(current);
+        } catch (err) {
+          logger.warn("failed to persist refreshed resource grants for connected account", {
+            event: "connected.account.resource.grants.persist.failed",
+            accountId: record.id, vendorId: record.vendorId, error: err,
+          });
         } finally {
           selfUpdatingId = undefined;
         }

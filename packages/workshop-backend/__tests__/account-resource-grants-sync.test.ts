@@ -778,4 +778,136 @@ describe("UserDurableObject resource grant sync", () => {
       });
     });
   });
+
+  it("emits refreshed grants and returns a disposable subscription when cache persistence throws on initial load or live update", async () => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { id, inDo } = freshUser();
+    const accountName = `${id}-persist-failure`;
+
+    await inDo(async (user) => {
+      user.vendors.set("cloudflare", makeFakeVendor("Cloudflare", GRANTABLE_RESOURCES));
+      const account = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: accountName,
+          supportedResources: GRANTABLE_RESOURCES,
+          resourceGrants: {
+            grantedResourceUrlPatterns: [],
+            grantedResourceTypeIds: [],
+          },
+          failDescribe: true,
+        },
+      });
+      const staleDescription: AccountDescription = {
+        displayName: "Alice",
+        uniqueName: "alice@example.com",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/*/workers/services/view/*"],
+        grantedResourceTypeIds: ["worker-observability"],
+      };
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: staleDescription,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+
+      const realPut = user.storage.connectedAccounts.put.bind(user.storage.connectedAccounts);
+      let failNextPut = true;
+      const putSpy = vi.spyOn(user.storage.connectedAccounts, "put").mockImplementation((record) => {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error("SQLITE_FULL: database or disk is full");
+        }
+        return realPut(record);
+      });
+
+      const { subscriber, added, removed, readyCount } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber);
+
+      expect(readyCount()).toBe(1);
+      expect(added).toEqual([
+        {
+          id: 1,
+          vendorId: "cloudflare",
+          credentialsValid: true,
+          description: {
+            displayName: "Alice",
+            uniqueName: "alice@example.com",
+            avatar: { url: "" },
+            grantedResourceUrlPatterns: [],
+            grantedResourceTypeIds: [],
+          },
+        },
+      ]);
+
+      // Trigger a live update whose grant-refresh cache write also throws synchronously.
+      const originalPut = realPut;
+      let liveUpdateDone = false;
+      putSpy.mockImplementation((record) => {
+        if (!liveUpdateDone) {
+          liveUpdateDone = true;
+          failNextPut = true;
+          return originalPut(record);
+        }
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error("SQLITE_FULL: database or disk is full");
+        }
+        return originalPut(record);
+      });
+
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: staleDescription,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+      await vi.waitFor(() => expect(added).toHaveLength(2));
+      expect(added[1].description).toEqual({
+        displayName: "Alice",
+        uniqueName: "alice@example.com",
+        avatar: { url: "" },
+        grantedResourceUrlPatterns: [],
+        grantedResourceTypeIds: [],
+      });
+
+      // Disposing the returned lease still unsubscribes dbSubscriber cleanly.
+      putSpy.mockRestore();
+      const callsBeforeDispose = (await account.calls()).length;
+      subscription[Symbol.dispose]();
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: account as unknown as Fetcher<GatekeeperUser>,
+        description: staleDescription,
+        vendorId: "cloudflare",
+        credentialsExpired: false,
+      });
+      expect(await account.calls()).toHaveLength(callsBeforeDispose);
+      expect(added).toHaveLength(2);
+
+      // ensureAccountResources also treats grant-cache persistence as best-effort without falling back to describe().
+      const ensurePutSpy = vi.spyOn(user.storage.connectedAccounts, "put").mockImplementationOnce(() => {
+        throw new Error("SQLITE_FULL: database or disk is full");
+      });
+      expect(await user.ensureAccountResources(1, [])).toBeNull();
+      ensurePutSpy.mockRestore();
+
+      user.storage.connectedAccounts.delete(1);
+      expect(removed).toEqual([]);
+
+      expect(warnings.mock.calls).toHaveLength(3);
+      for (const call of warnings.mock.calls) {
+        expect(call).toContainEqual(
+          expect.objectContaining({
+            event: "connected.account.resource.grants.persist.failed",
+            vendorId: "cloudflare",
+            accountId: 1,
+          }),
+        );
+      }
+    });
+  });
 });
