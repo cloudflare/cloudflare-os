@@ -13,7 +13,7 @@ const user = (id: number, sentAt?: Date, files: string[] = []): UserItem => ({
 })
 const action = (id: number, gatekeeperId: number, location?: string): ActionItem => ({
   kind: 'action', id, key: `action:${id}`, actionId: id, title: `Action ${id}`, description: '', fields: [], state: 'pending', incomplete: false,
-  waitsForKeep: true, needsApproval: false, goesAhead: false, inline: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
+  waitsForKeep: true, kept: false, needsApproval: false, goesAhead: false, inline: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
   location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
 })
 const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({

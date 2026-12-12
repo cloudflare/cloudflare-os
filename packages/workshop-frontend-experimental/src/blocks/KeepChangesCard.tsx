@@ -31,6 +31,8 @@ export type KeepChangesApp = {
 export type KeepChangesRequest = {
   title: string
   resource?: { title: string; url?: string }
+  /** Which item of what it goes through it changes, such as one file of a folder: two alike on different items are two rows. */
+  item?: string
   /** The service it goes through, drawn by its logo, where it is known. */
   service?: { name: string; logoUrl?: string }
   /** The organization requires approval for it: what a chat in Auto asks about. */
@@ -261,7 +263,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
             {/* Read straight after the question, as they are set beside it; set out last where they are not. */}
             <div data-answers className="order-last grid grid-cols-2 gap-2 @md:order-none @md:col-start-2 @md:row-start-1 @md:flex @md:items-center">
               {onDeny ? (
-                <Button variant="secondary" className="relative w-full @md:w-auto" disabled={working === 'keep'} aria-busy={working === 'deny' || undefined} onClick={() => answer('deny', onDeny)}>
+                <Button variant="secondary" className="relative w-full @md:w-auto" disabled={sending || working === 'keep'} title={sending ? 'Your edits are still being saved' : undefined} aria-busy={working === 'deny' || undefined} onClick={() => answer('deny', onDeny)}>
                   <Busy working={working === 'deny'}>Deny</Busy>
                 </Button>
               ) : (

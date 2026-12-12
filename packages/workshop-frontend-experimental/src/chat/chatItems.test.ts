@@ -444,6 +444,22 @@ describe('toChatFeed', () => {
         .toEqual({ 'Send email': true, Label: false, Sent: false })
     })
 
+    it('leaves out of the keep one kept already, which waits only for what it changes to be created', () => {
+      const result = feed(action({ title: 'Create Document', creation: true }), action({ title: 'Write intro', accepted: true }), action({ title: 'Label' }))
+      expect(only(result, 'action').map(({ title, kept, waitsForKeep, needsApproval }) => [title, kept, waitsForKeep, needsApproval])).toEqual([
+        ['Write intro', true, false, false], ['Label', false, true, true], ['Create Document', false, false, true],
+      ])
+      expect(only(toChatFeed(history([action({ title: 'Write intro', kind: LABEL, accepted: true })]), { ...viewer, automatic: true }), 'action'))
+        .toMatchObject([{ kept: true, goesAhead: false }])
+    })
+
+    it('says why one could not be applied, while it still waits', () => {
+      const [failed, fine] = only(feed(action({ title: 'Relabel', applyError: 'The board is read-only' }), action({ title: 'Label' })), 'action')
+      expect(failed.failure).toBe('Couldn’t apply this: The board is read-only.')
+      expect(fine.failure).toBeUndefined()
+      expect(only(feed(action({ title: 'Relabel', state: 'denied', applyError: 'The board is read-only.' })), 'action')[0].failure).toBeUndefined()
+    })
+
     describe('in Auto', () => {
       const auto = { ...viewer, automatic: true }
 
@@ -483,6 +499,17 @@ describe('toChatFeed', () => {
           expect(after.items.map(({ key }) => key)).toEqual(before.items.map(({ key }) => key))
           expect(only(after, 'action')).toMatchObject([{ goesAhead: false, inline: true }])
         }
+      })
+
+      it('asks about one the agent waits on that Auto left to a person, which nothing else would', () => {
+        const waited = history([action({ title: 'Send email' }), action({ title: 'Rename', kind: LABEL, awaitDecision: true })])
+        // As it is made, before the chat says anyone is waited on: Auto is about to apply it.
+        expect(only(toChatFeed(waited, auto), 'action').map(({ goesAhead }) => goesAhead)).toEqual([false, true])
+        // Held behind the email, which needs approval: the agent waits, and its row has the answers.
+        const held = only(toChatFeed(waited, { ...auto, awaited: true }), 'action')
+        expect(held.map(({ goesAhead, waitsForKeep }) => [goesAhead, waitsForKeep])).toEqual([[false, true], [false, false]])
+        // What it does not wait on still goes ahead as the turn ends.
+        expect(only(toChatFeed(history([action({ title: 'Label', kind: LABEL })]), { ...auto, awaited: true }), 'action')).toMatchObject([{ goesAhead: true }])
       })
 
       it('says the same of one applied automatically whatever the chat’s mode is now', () => {

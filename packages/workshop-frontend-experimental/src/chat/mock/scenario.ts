@@ -114,6 +114,8 @@ export type ActionOptions = {
   gatekeeperId?: number
   /** Applying it was tried and failed, with this to say (`ActionLogEntry.applyError`). */
   applyError?: string
+  /** Kept while what it changes was still to be created (`ActionLogEntry.accepted`). */
+  accepted?: true
 }
 
 export const action = ({
@@ -130,6 +132,7 @@ export const action = ({
   creation,
   gatekeeperId,
   applyError,
+  accepted,
 }: ActionOptions): Authored<'action'> => {
   const resolver = autoApprovedBy ?? resolvedBy ?? (state === 'pending' ? undefined : VIEWER)
   return actionMessage({
@@ -150,6 +153,7 @@ export const action = ({
     appliedAt: resolver ? new Date(0) : undefined,
     creation,
     applyError: applyError === undefined ? undefined : { message: applyError, retryable: true },
+    accepted: accepted && { by: VIEWER, at: new Date(0), autoApproved: false },
   })
 }
 

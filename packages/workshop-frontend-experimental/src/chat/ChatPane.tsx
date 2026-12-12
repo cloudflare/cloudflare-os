@@ -568,7 +568,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   reason={keepReason(chat.keep)}
                   automatic={automatic}
                   onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
-                  requests={queued.map((action) => ({ title: action.title, resource: action.resource, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
+                  // One file of a folder is said by its own name, which its folder's link would not open.
+                  requests={queued.map((action) => ({ title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
                   onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
                   onKeep={answering(actions.keepChanges)}
                   sending={chat.keep.sending}

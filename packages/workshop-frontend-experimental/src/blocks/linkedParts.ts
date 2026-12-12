@@ -11,26 +11,30 @@ const isGap = (part: ShownPart | undefined) => part?.type === 'text' && !part.te
 
 const placeOf = (url: string) => {
   try {
-    const { hostname, pathname } = new URL(url)
-    return { host: hostname.replace(/^www\./, ''), path: pathname.split('/').filter(Boolean) }
+    const { hostname, pathname, searchParams } = new URL(url)
+    return { host: hostname.replace(/^www\./, ''), path: pathname.split('/').filter(Boolean), asked: searchParams }
   } catch {
     return undefined
   }
 }
+
+// Whether two addresses of one place ask for different things there: something both name, differently.
+const differ = (one: URLSearchParams, other: URLSearchParams) => [...one.keys()].some((name) => other.has(name) && other.get(name) !== one.get(name))
 
 // A step of an address that names one thing wherever it is kept, as a file's id does.
 const ID = /^[\w-]{20,}$/
 const siteOf = (host: string) => host.split('.').slice(-2).join('.')
 
 /**
- * Whether two addresses are of one thing: the same place, whatever is asked of it there (`?tab=…`,
- * `#slide=…`), or places on one site named by the same id, as a file is in Google Slides and in
+ * Whether two addresses are of one thing: the same place, whatever more one asks of it there
+ * (`?tab=…`, `#slide=…`) but not where they name different things there, as two calendars are
+ * (`?cid=…`); or places on one site named by the same id, as a file is in Google Slides and in
  * Drive.
  */
 export const sameThing = (one: string, other: string) => {
   const [a, b] = [placeOf(one), placeOf(other)]
   if (!a || !b) return false
-  if (a.host === b.host && a.path.join('/') === b.path.join('/')) return true
+  if (a.host === b.host && a.path.join('/') === b.path.join('/') && !differ(a.asked, b.asked)) return true
   return siteOf(a.host) === siteOf(b.host) && a.path.some((step) => ID.test(step) && b.path.includes(step))
 }
 

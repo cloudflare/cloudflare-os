@@ -334,7 +334,8 @@ nothing for code alone), each app they change with its format's icon and how man
 written, plain and tested), opened beside the chat from its row, and what else they make, give and
 bring in (`chat/keepChanges.ts`, plain and tested), each gadget named and drawn as the workspace
 has it (`useGadgetTitles`) where the conversation does not. Keep waits while edits typed beside the
-chat are on their way (`KeepAsk.sending`), as it would leave them out, and brings in what was kept
+chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep and
+switch to Auto", which keep too), and brings in what was kept
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the
 conversation, as a discard is, naming what it kept where the conversation made it ("You kept
 changes to “Tip Jar”", or how many apps).
@@ -371,7 +372,14 @@ requires approval for (`ActionItem.needsApproval`: not `autoApprovable`): the ca
 alone, by its title, with Deny and Approve, saying "Required by your organization", while what is
 kept with it is in what it opens to; Deny keeps the rest, as Auto would have; its own card
 says Needs approval, in the colour of what waits on someone, where the others say Waiting. Otherwise,
-as for conflicts, the question says "Held back from Auto".
+as for conflicts, the question says "Held back from Auto". Deny refuses what the question asked
+about (`askedActions`). Actions that do the same to the same thing are one row, counted
+(`sameRequests`); the same to two files of one folder are two, each by its file's name
+(`ActionDescription.location`) and opening its own. An action kept while what it changes was still
+to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
+still says Waiting, and no later question lists it or denies it. One that could not be applied
+says why on its card while it waits (`ActionItem.failure`), and that it may have gone through
+anyway where nobody can tell.
 
 A card asking about an action comes in once and stays where it is, in every mode. One that waits
 for Keep (it does not hold the agent up, `awaitDecision`, and is no creation) is in the conversation
@@ -392,7 +400,9 @@ keyboard over the conversation.
 
 What Auto does by itself never moves. The server applies an Auto turn's actions as the turn ends,
 while the agent still counts as working, so an action the chat will apply (`ActionItem.goesAhead`:
-pending, auto-approvable, not a creation, not tried and failed) is in the conversation where it was
+pending, auto-approvable, not a creation, not tried and failed, and not one the agent waits on that
+Auto left to a person, `FeedContext.awaited`, which keeps its Approve and Deny as nothing else would
+ask) is in the conversation where it was
 made from the start, saying Auto, and that word becomes "Auto-approved" on the same card once it is
 applied; it is not pinned below as one that waits, to be drawn again above once decided. Once
 there it stays there (`ActionItem.inline`), though a person then applies it with one that needed

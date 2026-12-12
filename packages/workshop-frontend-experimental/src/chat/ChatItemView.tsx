@@ -197,10 +197,12 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }
+      // Kept already, and waiting only for what it changes to be created: nothing is asked.
+      if (item.kept) return <ActionCard {...request} state="queued" incomplete={item.incomplete} failure={item.failure} />
       // Applied by the chat itself, in Auto: nothing is asked, by it or about it.
       if (item.goesAhead) return <ActionCard {...request} state="queued" automatic incomplete={item.incomplete} />
       // Kept with the chat's changes, which the end of the conversation asks about once.
-      if (item.waitsForKeep) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} />
+      if (item.waitsForKeep) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} failure={item.failure} />
       const { rule } = item
       return (
         <ActionCard
@@ -208,6 +210,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           state="pending"
           incomplete={item.incomplete}
           restricted={restricted}
+          failure={item.failure}
           onApprove={() => handlers.onApprove(item)}
           onDeny={() => handlers.onDeny(item.actionId)}
           onAlwaysApprove={rule && (() => handlers.onAlwaysApprove(rule))}

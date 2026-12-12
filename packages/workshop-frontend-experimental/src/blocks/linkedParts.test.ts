@@ -9,11 +9,20 @@ const OTHER = 'https://drive.google.com/file/d/1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
 const text = (words: string): UserMessagePart => ({ type: 'text', text: words })
 const capsule = (title: string, url?: string): UserMessagePart => ({ type: 'capsule', title, url, snippet: 'Read and write' })
 
+const calendar = (id: string, more = '') => `https://calendar.google.com/calendar/u/0/r?cid=${id}${more}`
+
 describe('sameThing', () => {
   it('knows a place whatever is asked of it there', () => {
     expect(sameThing('https://www.example.com/a/b/?tab=1#top', 'https://example.com/a/b')).toBe(true)
     expect(sameThing('https://example.com/a/b', 'https://example.com/a')).toBe(false)
     expect(sameThing('https://example.com/a', 'https://example.org/a')).toBe(false)
+  })
+
+  it('tells apart two things one place names differently, as two calendars are', () => {
+    expect(sameThing(calendar('team'), calendar('holidays'))).toBe(false)
+    expect(sameThing(calendar('team'), calendar('team', '&pli=1'))).toBe(true)
+    // A file is still the one its id names, whatever tab of it each address asks for.
+    expect(sameThing(`${SLIDE.split('?')[0]}?tab=t.0`, `${SLIDE.split('?')[0]}?tab=t.1`)).toBe(true)
   })
 
   it('knows a file by its id, in the editor it opens in and in Drive', () => {
@@ -44,6 +53,13 @@ describe('linkedParts', () => {
   it('says which is which where the words name two', () => {
     expect(linkedParts([text(`Compare ${OTHER} with ${SLIDE} `), capsule('Photo album', FILE), text(' '), capsule('Budget', OTHER)])).toEqual([
       text('Compare '), { ...capsule('Budget'), url: OTHER }, text(' with '), { ...capsule('Photo album'), url: SLIDE },
+    ])
+  })
+
+  it('names each of two calendars by its own name', () => {
+    const [team, holidays] = [calendar('team'), calendar('holidays')]
+    expect(linkedParts([text(`Compare ${team} with ${holidays} `), capsule('Team', team), text(' '), capsule('Holidays', holidays)])).toEqual([
+      text('Compare '), capsule('Team', team), text(' with '), capsule('Holidays', holidays),
     ])
   })
 

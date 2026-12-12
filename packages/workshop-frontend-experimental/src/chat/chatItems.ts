@@ -142,6 +142,17 @@ export type ActionItem = Row & {
    */
   waitsForKeep: boolean
   /**
+   * Kept already, while what it changes was still to be created (`ActionLogEntry.accepted`): it
+   * has left the chat's changes and applies once that is created, so it still waits, but no keep
+   * asks about it, and none denies it.
+   */
+  kept: boolean
+  /**
+   * Why it could not be applied when last tried (`ActionLogEntry.applyError`), in words to show,
+   * with that it may have gone through all the same where nobody can tell: only while pending.
+   */
+  failure?: string
+  /**
    * The item of its connection it changes, as the connection's own code names it
    * (`ActionDescription.location`), which that code draws where it draws its resource.
    */
@@ -156,8 +167,10 @@ export type ActionItem = Row & {
   /**
    * The chat applies it by itself, being in Auto (`FeedContext.automatic`): as it is made, where
    * the agent waits on it, else as the turn ends. Pending, with nothing a person is required for
-   * (`needsApproval`, a creation), and not tried and failed. It asks nothing, and is in the
-   * conversation where it was made from the start, which is where it stays once applied.
+   * (`needsApproval`, a creation), and not tried and failed. Nor one the agent waits on that Auto
+   * left to a person (`FeedContext.awaited`), as it does behind another on its connection that
+   * needs approval: its row asks, or nothing would. It asks nothing, and is in the conversation
+   * where it was made from the start, which is where it stays once applied.
    */
   goesAhead: boolean
   /**
@@ -293,6 +306,8 @@ export type FeedContext = {
   compactedTo?: number
   /** The chat keeps its changes and applies its actions by itself (`AiChatMetadata.mode` is Auto). */
   automatic?: boolean
+  /** The agent waits on a person's decision (`AiChatMetadata.awaitingDecision`), which Auto did not make for it. */
+  awaited?: boolean
   /** Formats seen while their `createGadget` call streamed, by tool call id. */
   outputFormats?: ReadonlyMap<string, OutputFormat>
   /**
@@ -466,10 +481,15 @@ const resolutionOf = ({ state, autoApproved, resolvedBy }: ActionLog): string | 
   return `${state === 'approved' ? 'Approved' : 'Denied'}${resolvedBy ? ` by ${resolvedBy.name}` : ''}`
 }
 
-const actionItem = (id: number, log: ActionLog, automatic = false): Omit<ActionItem, 'key'> => {
+// As the old Workshop says it. Whether it went through is the provider's to say, so it is checked there.
+const failureOf = ({ message, outcomeUnknown }: NonNullable<ActionLog['applyError']>) =>
+  `Couldn’t apply this: ${message}${/[.!?]$/.test(message) ? '' : '.'}${outcomeUnknown ? ' It may have gone through anyway, so check before you deny it or try again.' : ''}`
+
+const actionItem = (id: number, log: ActionLog, automatic = false, awaited = false): Omit<ActionItem, 'key'> => {
   const { description, gatekeeperId } = log
   const state = log.state === 'rejected' ? 'denied' : log.state
   const { actionKind } = description
+  const kept = state === 'pending' && log.accepted !== undefined
   return {
     kind: 'action',
     id,
@@ -487,10 +507,13 @@ const actionItem = (id: number, log: ActionLog, automatic = false): Omit<ActionI
         ? { gatekeeperId, actionKind }
         : undefined,
     creation: state === 'pending' && log.creation && gatekeeperId !== undefined ? { gatekeeperId } : undefined,
-    waitsForKeep: state === 'pending' && description.awaitDecision !== true && !log.creation,
-    needsApproval: state === 'pending' && description.autoApprovable !== true,
+    waitsForKeep: state === 'pending' && description.awaitDecision !== true && !log.creation && !kept,
+    kept,
+    failure: state === 'pending' && log.applyError ? failureOf(log.applyError) : undefined,
+    needsApproval: state === 'pending' && description.autoApprovable !== true && !kept,
     gatekeeperId,
-    goesAhead: automatic && state === 'pending' && description.autoApprovable === true && !log.creation && !log.applyError,
+    goesAhead: automatic && state === 'pending' && description.autoApprovable === true && !log.creation && !log.applyError && !kept &&
+      !(awaited && description.awaitDecision === true),
     inline: log.autoApproved === true || (description.awaitDecision !== true && !log.creation),
     location: description.location && { anchor: description.location.anchor, label: description.location.label },
   }
@@ -646,7 +669,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // On the last of several waiting, the others, so all can be approved at once.
   const othersWaiting = (requestId: string) =>
     waitingFetches.length > 1 && waitingFetches.at(-1) === requestId ? waitingFetches.slice(0, -1) : undefined
-  const { viewerId, compactedTo, automatic = false } = context
+  const { viewerId, compactedTo, automatic = false, awaited = false } = context
   const actor = ({ id, name }: AiChatAuthorInfo) => (id === viewerId ? 'You' : name)
 
   const items: ChatItem[] = []
@@ -840,8 +863,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             enabled: log.enabled,
           })))
         } else {
-          const item = emit<ActionItem>(`action:${id}`, [message, automatic], (was) => {
-            const made = actionItem(id, log, automatic)
+          const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited], (was) => {
+            const made = actionItem(id, log, automatic, awaited)
             return { ...made, inline: made.inline || made.goesAhead || was?.inline === true }
           })
           // One the agent waits on, and a creation, waits under the answer; once decided it is
@@ -963,7 +986,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // message is not known until it loads, so it is placed as the steers are: at the end.
   const earlier: ArtefactItem[] = []
   for (const log of context.waitingBefore ?? []) {
-    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic], () => actionItem(after, log, automatic)))
+    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited)))
   }
   const tail = [...earlier, ...pinned, ...acts]
   return {

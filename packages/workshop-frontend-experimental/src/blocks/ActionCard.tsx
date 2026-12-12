@@ -33,6 +33,8 @@ export type ActionCardProps = Request & {
        * approving, and cannot be folded away.
        */
       restricted?: boolean
+      /** Why it could not be applied when last tried, in a sentence or two. */
+      failure?: string
       onApprove: () => ActionResult
       onDeny: () => ActionResult
       /** Approve this kind of action from now on. Not offered in a restricted workspace. */
@@ -47,6 +49,8 @@ export type ActionCardProps = Request & {
       automatic?: boolean
       incomplete?: boolean
       restricted?: boolean
+      /** Why it could not be applied when last tried, in a sentence or two. */
+      failure?: string
     }
   | {
       state: 'approved' | 'denied'
@@ -133,12 +137,14 @@ export const ActionCard = (props: ActionCardProps) => {
   const waiting = props.state === 'pending' || props.state === 'queued'
   const restricted = waiting && props.restricted === true
   const incomplete = waiting && props.incomplete === true
+  const failure = waiting ? props.failure : undefined
   // The notices and the request are what the buttons act on, so they describe them: the request
   // while it is there to be read.
   const describedBy = [
     restricted && `${id}-restricted`,
     hasRequest && (restricted || open) && `${id}-request`,
     incomplete && `${id}-incomplete`,
+    failure && `${id}-failure`,
   ].filter(Boolean).join(' ') || undefined
 
   return (
@@ -163,6 +169,9 @@ export const ActionCard = (props: ActionCardProps) => {
           <Note id={`${id}-incomplete`} tone="caution">
             This description is incomplete: part of what this action will send isn’t shown.
           </Note>
+        </Fold>
+        <Fold shown={failure !== undefined}>
+          {failure && <Note id={`${id}-failure`} tone="caution">{failure}</Note>}
         </Fold>
         <Fold shown={props.state === 'pending'}>
           {props.state === 'pending' && <Answers {...props} pending={pending} run={run} describedBy={describedBy} />}

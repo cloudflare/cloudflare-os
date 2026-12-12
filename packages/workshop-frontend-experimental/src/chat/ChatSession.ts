@@ -1055,6 +1055,7 @@ export class ChatSession {
       steers: this.#steers,
       compactedTo: this.#compactedTo,
       automatic: this.#mode === 'auto',
+      awaited: this.#awaitingDecision === true,
       outputFormats: this.#outputFormats,
       waitingBefore,
       isRun: this.#agent !== undefined,
