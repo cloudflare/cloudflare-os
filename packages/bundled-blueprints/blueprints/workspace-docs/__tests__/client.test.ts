@@ -1534,6 +1534,31 @@ describe("focus", () => {
     await reported({ anchor: "block/fp1..fp2", label: "Section › 2 blocks", context: "Plain words\n\nSecond line" });
   });
 
+  // Pressing Escape on a parent checklist item selects the item and its nested subtasks together;
+  // caret focus stays scoped to the parent item, while unit selection includes the selected subtasks.
+  it("includes selected subtasks when selecting whole list items", async () => {
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{
+        id: "fsub",
+        html: '<ul class="checklist"><li data-checked="true">Ship it<ul class="checklist"><li>Notify support</li></ul></li><li>Publish release notes</li></ul>',
+        version: 1,
+      }],
+      deletedIds: [], order: [...ids(), "fsub"],
+    });
+    const firstItem = block("fsub").children[0]!;
+    select(firstItem.firstChild!, 0);
+    await reported({ anchor: "block/fsub#item0", label: "Later › “Ship it”", context: "[x] Ship it" });
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fsub#item0", label: "Later › “Ship it”", context: "[x] Ship it\n[ ] Notify support" });
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fsub", label: "Later › 2 items", context: "[x] Ship it\n[ ] Notify support\n[ ] Publish release notes" });
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [], deletedIds: ["fsub"], order: ids().filter((id) => id !== "fsub"),
+    });
+  });
+
   // Pressing Escape in a cell of a skewed large table selects the table and reports its unpadded
   // TSV excerpt instead of padding every row to the widest cell via tableToMarkdown().
   it("reports a selected skewed table without padding blowup", async () => {

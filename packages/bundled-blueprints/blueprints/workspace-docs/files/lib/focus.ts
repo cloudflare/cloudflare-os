@@ -325,14 +325,31 @@ export function describeImage(editor: Element, image: HTMLElement): FocusSpot | 
   return block && describeTarget({ block, image });
 }
 
+// Plain text of a list item and any items nested under it, each on its own line, stopping once
+// `budget` characters are accumulated.
+function itemTreeText(item: Element, budget: number): string {
+  let out = "";
+  const visit = (li: Element) => {
+    const todo = !!li.closest("ul.checklist");
+    const mark = todo ? (li.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
+    const line = mark + textOf(li, { skipLists: true });
+    if (line) out = out ? `${out}\n${line}` : line;
+    if (out.length > budget) return;
+    for (const sub of subItemsOf(li)) {
+      visit(sub);
+      if (out.length > budget) return;
+    }
+  };
+  visit(item);
+  return out;
+}
+
 // Unpadded plain text for a run of selected units, stopping once the host's context budget is full.
 function unitsText(editor: Element, units: Element[]): string {
   let out = "", prevList: Element | null = null;
   for (const u of units) {
     const list = u.parentElement !== editor ? u.parentElement : null;
-    const todo = list?.classList.contains("checklist");
-    const mark = todo ? (u.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
-    const chunk = mark + textOf(u, { skipLists: !!list });
+    const chunk = list && u.tagName === "LI" ? itemTreeText(u, MAX_FOCUS_CONTEXT_LENGTH - out.length) : textOf(u);
     if (chunk) {
       if (out) out += list && list === prevList ? "\n" : "\n\n";
       out += chunk;
@@ -352,7 +369,10 @@ export function describeUnits(editor: Element, units: Element[]): FocusSpot | nu
   const block = first && topBlock(editor, first), end = last && topBlock(editor, last);
   if (!block || !end) return null;
   if (units.length === 1) {
-    return describeTarget(first === block ? { block } : { block, item: first as HTMLLIElement });
+    const spot = describeTarget(first === block ? { block } : { block, item: first as HTMLLIElement });
+    return spot && first !== block && first.tagName === "LI"
+      ? { ...spot, context: itemTreeText(first, MAX_FOCUS_CONTEXT_LENGTH) }
+      : spot;
   }
   const anchor = anchorOf(block, block === end ? undefined : end);
   return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: unitsText(editor, units) } : null;

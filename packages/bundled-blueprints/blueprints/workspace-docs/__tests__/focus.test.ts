@@ -195,6 +195,19 @@ describe("descriptions", () => {
     expect(describeUnits(list, [l!.children[0]!, l!.children[1]!])).toEqual({ anchor: "block/l", label: "Title › 2 items", context: "a\nb" });
     expect(describeUnits(list, [l!.children[1]!])).toEqual({ anchor: "block/l#item1", label: "Title › “b”", context: "b" });
     expect(describeUnits(list, [l!.children[1]!, p!])).toEqual({ anchor: "block/l..p", label: "Title › 2 blocks", context: "b\n\nc" });
+    // Selecting a whole list item (or items) includes its nested subtasks on separate lines, in
+    // both standard nested DOM and Chrome's sibling-list indent DOM, while keeping caret scope separate.
+    const nested = editorWith('<h1 data-block-id="t">Plan</h1><ul class="checklist" data-block-id="c"><li data-checked="true">Ship it<ul class="checklist"><li>Notify support</li></ul></li><li>Publish release notes</li></ul>');
+    const c = at(nested, "c");
+    const [ship, publish] = Array.from(c.children) as HTMLLIElement[];
+    expect(describeTarget({ block: c, item: ship! })).toEqual({ anchor: "block/c#item0", label: "Plan › “Ship it”", context: "[x] Ship it" });
+    expect(describeUnits(nested, [ship!])).toEqual({ anchor: "block/c#item0", label: "Plan › “Ship it”", context: "[x] Ship it\n[ ] Notify support" });
+    expect(describeUnits(nested, [ship!, publish!])).toEqual({ anchor: "block/c", label: "Plan › 2 items", context: "[x] Ship it\n[ ] Notify support\n[ ] Publish release notes" });
+    const sibling = editorWith('<ul class="checklist" data-block-id="s"><li data-checked="true">Ship it</li><ul><li>Notify support</li></ul><li>Publish release notes</li></ul>');
+    const s = at(sibling, "s");
+    const [sShip, , sPublish] = Array.from(s.children) as HTMLElement[];
+    expect(describeUnits(sibling, [sShip!])).toEqual({ anchor: "block/s#item0", label: "“Ship it”", context: "[x] Ship it\n[ ] Notify support" });
+    expect(describeUnits(sibling, [sShip!, sPublish!])).toEqual({ anchor: "block/s", label: "2 items", context: "[x] Ship it\n[ ] Notify support\n[ ] Publish release notes" });
     // A selected table with one huge cell and thousands of short rows stays unpadded (no Markdown
     // padEnd blowup), and a long multi-block selection stops once the context budget is full.
     const skewedRows = `<tr><td>${"w".repeat(72_000)}</td><td>wide</td></tr>` + "<tr><td>a</td><td>b</td></tr>".repeat(7900);
