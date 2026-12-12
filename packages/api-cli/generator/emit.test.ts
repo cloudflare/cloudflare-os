@@ -673,9 +673,9 @@ test("keeps an optional parameter named answer clear of --answer", () => {
 
 test("the real table passes open-workspace's configureObservers, whose configure is answered", () => {
   const open = real.nodes.AuthenticatedApi!.commands["open-workspace"]!;
-  const { name, index, encoding, callback } = open.args[2]!;
+  const { name, index, encoding, callback } = open.args[1]!;
   assert.deepEqual({ name, index, encoding, callback },
-    { name: "configureObservers", index: 2, encoding: "callback", callback: "ObserverConfigCallback" });
+    { name: "configureObservers", index: 1, encoding: "callback", callback: "ObserverConfigCallback" });
   assert.deepEqual(open.returns, { kind: "stub", node: "Overseer", nullable: false });
   const methods = real.callbacks.ObserverConfigCallback!.methods;
   assert.deepEqual(methods.map((method) => [method.name, method.params]), [["configure", ["needs"]]]);

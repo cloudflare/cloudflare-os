@@ -5,17 +5,17 @@
 // alone. Their Outputs index is filtered the same way.
 //
 // Runs against a real OverseerDurableObject (the TEST_OVERSEER binding) with the real sharing
-// graph; a forged UseOverseerInterface (openFakeOverseer) delegates to it, and gatekeeper facets
+// manager; a forged UseOverseerInterface (openFakeOverseer) delegates to it, and gatekeeper facets
 // and User DOs are the only fakes.
 
 import { describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type {
-  CollaboratorAccess, GadgetClient, PermissionEdge, WorkpieceSummary, WorkpiecesSubscriber,
+  CollaboratorAccess, GadgetClient, WorkpieceSummary, WorkpiecesSubscriber,
 } from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
-import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
+import type { GatekeeperRecord, InvitedGrant } from "../src/storage-schema/overseer-storage.js";
 import type { WorkspaceListing } from "../src/workspace-listing.js";
 import { openFakeOverseer } from "./fixtures.js";
 
@@ -69,10 +69,10 @@ function seedGadget(impl: ObserverImpl, id: number,
 
 // The owner's grants of single gadgets to the viewer.
 function shareGadgets(impl: ObserverImpl, gadgetIds: number[]): void {
-  let addedBy: PermissionEdge[] = gadgetIds.map(gadgetId => ({
-    type: "user", sharer: OWNER, created: new Date(0), role: "use", gadgetId,
+  let invited: InvitedGrant[] = gadgetIds.map(gadgetId => ({
+    grant: { gadgetId }, by: OWNER, at: new Date(0),
   }));
-  impl.storage.collaborators.put({ profile: { id: VIEWER, name: "Viewer" }, addedBy });
+  impl.storage.collaborators.put({ profile: { id: VIEWER, name: "Viewer" }, invited, link: [] });
 }
 
 // Legacy-protocol facets recording which connections the viewer was registered on, refusing
@@ -103,16 +103,38 @@ const viewerUser = {
   whoami: async () => ({ type: "user", id: VIEWER, name: "Viewer" }),
   recordSharedWorkspaceOpen: async () => {},
 };
+const viewerUsers = { idFromString: (id: string) => id, get: () => viewerUser };
+
+// What open() hands a non-owner's listing to: OverseerImpl's own, to run over a forged impl.
+function listingMethods(impl: ObserverImpl): Pick<ObserverImpl, "listSharedWorkspace" | "ownerUserDo"> {
+  let proto = Object.getPrototypeOf(impl) as ObserverImpl;
+  return { listSharedWorkspace: proto.listSharedWorkspace, ownerUserDo: proto.ownerUserDo };
+}
+
+async function sharedListing(): Promise<Pick<ObserverImpl, "listSharedWorkspace" | "ownerUserDo">> {
+  let methods!: Pick<ObserverImpl, "listSharedWorkspace" | "ownerUserDo">;
+  await runInDurableObject(env.TEST_OVERSEER.getByName("use-gadget-access-proto"),
+      (instance: OverseerDurableObject) => { methods = listingMethods(instance["impl"]); });
+  return methods;
+}
 
 // A "use" session over the real impl's access check, verification and session counting.
-function openViewer(impl: ObserverImpl, access: CollaboratorAccess, extra: object = {}) {
+async function openViewer(impl: ObserverImpl, access: CollaboratorAccess, extra: object = {}) {
   return openFakeOverseer({ gadgets: impl.storage.gadgets }, { role: "use", access, impl: {
-    users: { idFromString: (id: string) => id, get: () => viewerUser },
+    users: viewerUsers,
     joinSession: (holder: unknown, gadgetId?: number) => impl.joinSession(holder as never, gadgetId),
     authorizeGadget: (...args: Parameters<ObserverImpl["authorizeGadget"]>) =>
         impl.authorizeGadget(...args),
     ...extra,
   } });
+}
+
+// withImpl, with the viewer's User DO reached by the real impl's per-gadget verification.
+function withViewerImpl(fn: (impl: ObserverImpl) => Promise<void>): Promise<void> {
+  return withImpl(async impl => {
+    impl.users = viewerUsers as unknown as ObserverImpl["users"];
+    await fn(impl);
+  });
 }
 
 function dispose(value: unknown): void {
@@ -121,7 +143,7 @@ function dispose(value: unknown): void {
 
 describe("UseOverseerInterface.getGadget", () => {
   it("refuses a gadget the viewer's access doesn't include, revealing nothing", () =>
-      withImpl(async impl => {
+      withViewerImpl(async impl => {
     seedGatekeeper(impl, 1);
     seedGadget(impl, 100);
     seedGadget(impl, 101, { target: 1 });
@@ -138,7 +160,7 @@ describe("UseOverseerInterface.getGadget", () => {
   }));
 
   it("refuses a still-provisional gadget even when a grant names it", () =>
-      withImpl(async impl => {
+      withViewerImpl(async impl => {
     seedGadget(impl, 100, { pending: true });
     shareGadgets(impl, [100]);
     legacyFacets(impl);
@@ -149,7 +171,7 @@ describe("UseOverseerInterface.getGadget", () => {
   }));
 
   it("re-reads live access rather than trusting what the shell was opened with", () =>
-      withImpl(async impl => {
+      withViewerImpl(async impl => {
     seedGadget(impl, 100);
     seedGadget(impl, 101);
     shareGadgets(impl, [100]);
@@ -162,7 +184,7 @@ describe("UseOverseerInterface.getGadget", () => {
     dispose(client);
   }));
 
-  it("verifies the viewer for only the gadget they get", () => withImpl(async impl => {
+  it("verifies the viewer for only the gadget they get", () => withViewerImpl(async impl => {
     seedGatekeeper(impl, 1);
     seedGatekeeper(impl, 2);
     seedGadget(impl, 100, { target: 1 });
@@ -181,7 +203,7 @@ describe("UseOverseerInterface.getGadget", () => {
   }));
 
   it("a failure on one gadget leaves the viewer's other gadgets alone", () =>
-      withImpl(async impl => {
+      withViewerImpl(async impl => {
     seedGatekeeper(impl, 1);
     seedGatekeeper(impl, 2);
     seedGadget(impl, 100, { target: 1 });
@@ -256,6 +278,7 @@ describe("what a use session lists", () => {
       }),
     } as unknown as ObserverImpl["users"];
     let client = await openViewer(impl, { role: "use", gadgetIds: [101] }, {
+      ...listingMethods(impl),
       joinOutputsFanout: (userId: string) => impl.joinOutputsFanout(userId),
       resyncListingTo: (userId: string, profileId?: string) => impl.resyncListingTo(userId, profileId),
     });
@@ -274,9 +297,9 @@ describe("what a use session lists", () => {
     seedGadget(impl, 100);
     seedGadget(impl, 101);
     shareGadgets(impl, [100]);
-    impl.storage.collaborators.put({ profile: { id: "other-user", name: "Other" }, addedBy: [{
-      type: "user", sharer: OWNER, created: new Date(0), role: "use", gadgetId: 101,
-    }] });
+    impl.storage.collaborators.put({ profile: { id: "other-user", name: "Other" }, invited: [{
+      grant: { gadgetId: 101 }, by: OWNER, at: new Date(0),
+    }], link: [] });
     impl.ownerId = "owner-user";
     let pushes = new Map<string, PromiseWithResolvers<number[] | undefined>>(
         ["owner-user", VIEWER_USER, "other-user"].map(id => [id, Promise.withResolvers()]));
@@ -360,6 +383,7 @@ describe("recording a shared open", () => {
     let access: CollaboratorAccess | undefined = { role: "use", gadgetIds: [] };
     let storage = {};
     using _client = await openFakeOverseer(storage, { role: "use", access, impl: {
+      ...await sharedListing(),
       getSharingManager: async () => ({ getEffectiveAccess: () => access }),
       users: { idFromString: (id: string) => id, get: () => ({
         whoami: async () => { asked.resolve(); await release.promise; return { type: "user", id: OWNER, name: "Owner" }; },
@@ -389,12 +413,14 @@ describe("recording a shared open", () => {
       chatMeta: { list: () => [meta] },
       nextChatSequences: { get: () => ({ visibleThroughSequence: 3 }) },
     }, { role: "build", access, userId: VIEWER_USER, impl: {
+      ...await sharedListing(),
       authorizeCollaborator: async () => access,
       getSharingManager: async () => ({ getEffectiveAccess: () => access }),
       // Admits anyone, so the role alone must withhold them.
       mayReadChatState: async () => true,
       nextChatSequencePeek: () => 4,
       chatHead: () => undefined,
+      chatHeadUpdatedAt: () => undefined,
       chatParticipationDefault: () => true,
       users: { idFromString: (id: string) => id, get: () => ({
         whoami: async () => { asked.resolve(); await release.promise; return { type: "user", id: OWNER, name: "Owner" }; },
@@ -417,6 +443,7 @@ describe("recording a shared open", () => {
     let access: CollaboratorAccess | undefined = { role: "use", gadgetIds: [] };
     let calls: unknown[][] = [];
     using _client = await openFakeOverseer({}, { role: "use", access, userId: VIEWER_USER, impl: {
+      ...await sharedListing(),
       getSharingManager: async () => ({ getEffectiveAccess: () => access }),
       resyncListingTo: (...args: unknown[]) => { calls.push(["resync", ...args]); },
       queueCollaboratorRole: (...args: unknown[]) => { calls.push(["role", ...args]); },

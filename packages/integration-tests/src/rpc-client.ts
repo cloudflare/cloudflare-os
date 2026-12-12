@@ -162,7 +162,7 @@ export async function restartWorkspace(baseUrl: URL, ws: RpcStub<Overseer>): Pro
   using _api = await signUp(publicApi, collaborator);
   const added = await ws.addCollaborator(collaborator, "workspace");
   if (!added) throw new Error(`Failed to share the workspace with ${collaborator}`);
-  await ws.removeCollaborator(added.profile.id, []);
+  await ws.removeCollaborator(added.profile.id);
 }
 
 class GenerationRecorder extends RpcTarget implements AiChatSubscriber {

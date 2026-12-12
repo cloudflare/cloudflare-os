@@ -1,42 +1,42 @@
 import { describe, expect, it } from 'vitest'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import type {
-  AffectedCollaborator,
   AiChatAuthorInfo,
   CollaboratorAccess,
+  CollaboratorGrant,
+  CollaboratorGrantInfo,
   CollaboratorInfo,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   ObserverBindingPathStep,
-  PermissionEdge,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import {
-  canChange,
+  appliesTo,
   covers,
   gadgetLinkOfPath,
   grantOf,
   holdsOnlyView,
-  invitedBy,
+  howAdmitted,
   inviteRefusal,
+  linkTargetOf,
   listed,
-  removalOutcome,
   sharedPage,
   type ShareTarget,
-  shareKeyOf,
   shareStanding,
   protectedResources,
   resourceTree,
   type ResourceTreeEntry,
-  withShareKey,
+  shareKeyOf,
   workspaceOfPath,
 } from './sharingRules'
 
 const person = (id: string, name = id): AiChatAuthorInfo => ({ type: 'user', id, name })
-const by = (sharer: string): PermissionEdge => ({ type: 'user', sharer, created: new Date(0) })
+const invited = (grant: CollaboratorGrant, invitedBy: string): CollaboratorGrantInfo => ({ grant, via: 'invite', invitedBy, created: new Date(0) })
+const byLink = (grant: CollaboratorGrant): CollaboratorGrantInfo => ({ grant, via: 'link', created: new Date(0) })
 const BUILD: CollaboratorAccess = { role: 'build' }
 const uses = (...gadgetIds: number[]): CollaboratorAccess => ({ role: 'use', gadgetIds })
-const collaborator = (id: string, access: CollaboratorAccess = BUILD, addedBy: PermissionEdge[] = [by('ada')]): CollaboratorInfo => ({ profile: person(id), addedBy, access })
+const collaborator = (id: string, access: CollaboratorAccess = BUILD, grants: CollaboratorGrantInfo[] = [invited('workspace', 'ada')]): CollaboratorInfo => ({ profile: person(id), grants, access })
 const WHOLE: ShareTarget = { kind: 'workspace' }
 const URL_ID = '0123456789abcdef'
 const gadget = (gadgetId: number, title = 'Budget'): ShareTarget => ({ kind: 'gadget', gadgetId, title })
@@ -45,7 +45,7 @@ const ada = person('ada', 'Ada Lovelace')
 
 describe('shareStanding', () => {
   it('takes the viewer to own a workspace whose metadata names no owner', () => {
-    expect(shareStanding(metadata(), ada)).toEqual({ owner: ada, isOwner: true, canShare: true, ownerOnly: false })
+    expect(shareStanding(metadata(), ada)).toEqual({ owner: ada, isOwner: true, canShare: true, canManage: true, ownerOnly: false })
   })
 
   it('lets someone who can edit share until only the owner may', () => {
@@ -55,8 +55,14 @@ describe('shareStanding', () => {
     expect(shareStanding(metadata({ ownerInvitesOnly: true }), ada).canShare).toBe(true)
   })
 
-  it('never lets someone who can only use it share', () => {
-    expect(shareStanding(metadata({ owner: person('grace'), role: 'use' }), ada).canShare).toBe(false)
+  it('lets anyone who can edit change or take away access, even once only the owner may invite', () => {
+    expect(shareStanding(metadata({ owner: person('grace'), role: 'build', ownerInvitesOnly: true }), ada).canManage).toBe(true)
+  })
+
+  it('never lets someone who can only use it share, or change who has it', () => {
+    const standing = shareStanding(metadata({ owner: person('grace'), role: 'use' }), ada)
+    expect(standing.canShare).toBe(false)
+    expect(standing.canManage).toBe(false)
   })
 })
 
@@ -86,14 +92,25 @@ describe('access', () => {
   })
 })
 
-describe('canChange', () => {
-  const owner = shareStanding(metadata(), ada)
-  const asMember = shareStanding(metadata({ owner: person('grace'), role: 'build' }), ada)
+describe('howAdmitted', () => {
+  const names = new Map([['grace', 'Grace Hopper']])
 
-  it('lets the owner change anyone, and anyone else only who they added', () => {
-    expect(canChange(collaborator('alan', BUILD, [by('grace')]), owner, 'ada')).toBe(true)
-    expect(canChange(collaborator('alan', BUILD, [by('grace')]), asMember, 'ada')).toBe(false)
-    expect(canChange(collaborator('alan', BUILD, [by('ada')]), asMember, 'ada')).toBe(true)
+  it('names who invited them to what is shared, the viewer as you', () => {
+    expect(howAdmitted(collaborator('alan', BUILD, [invited('workspace', 'grace')]), WHOLE, names, 'ada')).toBe('Invited by Grace Hopper')
+    expect(howAdmitted(collaborator('alan', BUILD, [invited('workspace', 'ADA')]), WHOLE, names, 'ada')).toBe('Invited by you')
+    expect(howAdmitted(collaborator('alan', BUILD, [invited('workspace', 'edsger')]), WHOLE, names, 'ada')).toBe('Invited by edsger')
+  })
+
+  it('says the link let them in, or both', () => {
+    expect(howAdmitted(collaborator('alan', uses(3), [byLink({ gadgetId: 3 })]), gadget(3), names, 'ada')).toBe('By the link')
+    expect(howAdmitted(collaborator('alan', uses(3), [invited({ gadgetId: 3, mode: 'view' }, 'grace'), byLink({ gadgetId: 3 })]), gadget(3), names, 'ada'))
+      .toBe('Invited by Grace Hopper, and by the link')
+  })
+
+  it('says nothing of their grants of anything else', () => {
+    const alan = collaborator('alan', uses(3, 4), [invited({ gadgetId: 4 }, 'grace'), byLink('workspace')])
+    expect(howAdmitted(alan, gadget(3), names, 'ada')).toBeUndefined()
+    expect(howAdmitted(alan, gadget(4), names, 'ada')).toBe('Invited by Grace Hopper')
   })
 })
 
@@ -121,22 +138,18 @@ describe('inviteRefusal', () => {
 })
 
 describe('links', () => {
-  it('carries the key in the fragment, and reads it back', () => {
-    const url = withShareKey('https://os.example/app/ws-3', 'k3y')
-    expect(url).toBe('https://os.example/app/ws-3#share=k3y')
-    expect(shareKeyOf(new URL(url).hash)).toBe('k3y')
+  it('reads the key an old shared link carries in its fragment', () => {
+    expect(shareKeyOf('#share=k3y')).toBe('k3y')
     expect(shareKeyOf('#share=')).toBeUndefined()
     expect(shareKeyOf('#other')).toBeUndefined()
   })
 
-  it('links to a gadget alone at its page in both apps once its link id is known, and to a workspace from where it is shared', () => {
-    const gadget: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-    const page = sharedPage('https://os.example/app/ws1-3?chat=2', 'ws1', gadget, URL_ID)
+  it('is the page’s address: a gadget alone at its page in both apps once its link id is known, and a workspace’s own page, with nothing else of where it is shared from', () => {
+    const page = sharedPage('https://os.example/app/ws1-3?chat=2#share=k3y', 'ws1', gadget(3), URL_ID)
     expect(page).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
-    expect(withShareKey(page!, 'k3y')).toBe(`https://os.example/gadget/ws1-${URL_ID}#share=k3y`)
-    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget, URL_ID)).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
-    expect(sharedPage('https://os.example/app/ws1-3', 'ws1', gadget, undefined)).toBeUndefined()
-    expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' }, undefined)).toBe('https://os.example/workspace/ws1')
+    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget(3), URL_ID)).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
+    expect(sharedPage('https://os.example/app/ws1-3', 'ws1', gadget(3), undefined)).toBeUndefined()
+    expect(sharedPage('https://os.example/workspace/ws1?tab=members#share=k3y', 'ws1', WHOLE, undefined)).toBe('https://os.example/workspace/ws1')
   })
 
   it('finds the workspace a shared page is in', () => {
@@ -158,31 +171,15 @@ describe('links', () => {
     expect(gadgetLinkOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
     expect(gadgetLinkOfPath(`/library/ws1-${URL_ID}`)).toBeUndefined()
   })
-})
 
-const affected = (id: string, sharers: string[], newAccess: CollaboratorAccess | null = null): AffectedCollaborator => ({
-  profile: person(id),
-  addedBy: sharers.map(by),
-  oldAccess: BUILD,
-  newAccess,
-})
-
-describe('removalOutcome', () => {
-  it('separates who is removed from who would lose access through them', () => {
-    const outcome = removalOutcome('grace', [affected('grace', ['ada']), affected('alan', ['grace'])])
-    expect(outcome.left).toBe('nothing')
-    expect(outcome.dependents.map(({ profile }) => profile.id)).toEqual(['alan'])
-  })
-
-  it('says when they keep using it, or keep all they had', () => {
-    expect(removalOutcome('grace', [affected('grace', ['ada'], uses(3))]).left).toBe('use')
-    expect(removalOutcome('grace', []).left).toBe('unchanged')
-  })
-
-  it('names who added each, or the link', () => {
-    const names = new Map([['grace', 'Grace Hopper']])
-    expect(invitedBy(affected('alan', ['grace', 'ada']), names)).toBe('Grace Hopper, ada')
-    expect(invitedBy({ ...affected('alan', []), addedBy: [{ type: 'shareKey', keyId: 'k', created: new Date(0) }] }, names)).toBe('A link')
+  it('names the target of a link policy, and finds whose one is', () => {
+    expect(linkTargetOf(WHOLE)).toBe('workspace')
+    expect(linkTargetOf(gadget(3))).toEqual({ gadgetId: 3 })
+    expect(appliesTo('workspace', WHOLE)).toBe(true)
+    expect(appliesTo({ gadgetId: 3 }, gadget(3))).toBe(true)
+    expect(appliesTo({ gadgetId: 4 }, gadget(3))).toBe(false)
+    expect(appliesTo('workspace', gadget(3))).toBe(false)
+    expect(appliesTo({ gadgetId: 3 }, WHOLE)).toBe(false)
   })
 })
 

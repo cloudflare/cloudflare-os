@@ -92,7 +92,7 @@ const addReader = async (fixture: Fixture, opened = true, withheld = false) => {
       impl.storage.nextChatSequences.put({...counter, notificationParticipants: [...counter.notificationParticipants, profile.id]});
     }
     impl.storage.collaborators.put({profile,
-      addedBy: [{type: "user", sharer: owner.id, role: "build", created: new Date()}]});
+      invited: [{grant: "workspace", by: owner.id, at: new Date()}], link: []});
   });
   await reader.recordSharedWorkspaceOpen(fixture.workspaceId, "Workspace", owner, "build",
     withheld ? null : await notificationBaselines(fixture, reader));
@@ -1933,7 +1933,7 @@ describe("source authorization and removal", () => {
         ? async () => { throw new Error("Cleanup unavailable"); } : undefined);
       try {
         impl.storage.collaborators.delete(profile.id);
-        await impl.refreshAffectedCollaboratorListings([{profile, addedBy: [], oldAccess: {role: "build"}, newAccess: null}]);
+        await impl.refreshAffectedCollaboratorListings([{profile, oldAccess: {role: "build"}, newAccess: null}]);
         expect([...impl.storage.pendingUserUpdates.list()]).toHaveLength(1);
         const recipients: string[] = [];
         const delivery = interceptDelivery(impl, async (user, ...args) => {
@@ -2138,7 +2138,7 @@ describe("source authorization and removal", () => {
     expect((await reader.getUnreadSummary()).unreadMessageCount).toBe(1);
     await withImpl(fixture.workspace, async impl => {
       impl.storage.collaborators.delete(profile.id);
-      await impl.refreshAffectedCollaboratorListings([{profile, addedBy: [], oldAccess: {role: "build"}, newAccess: null}]);
+      await impl.refreshAffectedCollaboratorListings([{profile, oldAccess: {role: "build"}, newAccess: null}]);
     });
     expect(await reader.getUnreadSummary()).toEqual({workspaces: [], unreadChatCount: 0, unreadMessageCount: 0});
     expect(await reader.getWorkspaceUnreadState(fixture.workspaceId)).toEqual([]);
@@ -2220,7 +2220,7 @@ describe("unread counts property", () => {
       await impl.deliverDirtyChats();
     });
     await withImpl(second.workspace, async impl => {
-      impl.storage.collaborators.put({profile, addedBy: [{type: "user", sharer: owner.id, role: "build", created: new Date()}]});
+      impl.storage.collaborators.put({profile, invited: [{grant: "workspace", by: owner.id, at: new Date()}], link: []});
       const counter = impl.storage.nextChatSequences.get(1)!;
       impl.storage.nextChatSequences.put({...counter, notificationParticipants: undefined});
     });

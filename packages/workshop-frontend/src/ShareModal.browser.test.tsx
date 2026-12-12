@@ -11,8 +11,8 @@ import { cdp, page, userEvent } from 'vitest/browser'
 import { TooltipProvider, Toasty } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import type {
-  AiChatAuthorInfo, AiChatMetadata, AuthenticatedApi, CollaboratorInfo, ObserverBindingNeed, Overseer,
-  ShareLinkInfo,
+  AiChatAuthorInfo, AiChatMetadata, AuthenticatedApi, CollaboratorInfo, LinkPolicyInfo, ObserverBindingNeed,
+  Overseer,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import ShareModal, { type ShareTarget } from './ShareModal'
@@ -20,17 +20,13 @@ import './styles.css'
 
 const OWNER: AiChatAuthorInfo = { type: 'user', id: 'dan@cloudflare.com', name: 'Dan' }
 
-// What a link to every gadget became once frozen to the gadgets its workspace then held.
-const FROZEN_LINK: ShareLinkInfo = {
-  linkId: 'link-frozen', note: 'Old link', created: new Date(), createdBy: OWNER, role: 'use',
-  gadgets: [{ id: 0, title: 'Packing list' }, { id: 1, title: 'Budget tracker' }],
-}
-
 const BEA = {
   profile: { type: 'user', id: 'bea@cloudflare.com', name: 'Bea' },
-  addedBy: [{ type: 'user', sharer: OWNER.id, created: new Date(), role: 'build' }],
+  grants: [{ grant: 'workspace', created: new Date(), via: 'invite', invitedBy: OWNER.id }],
   access: { role: 'build' },
 } satisfies CollaboratorInfo
+
+const VIEW_POLICY: LinkPolicyInfo = { target: { gadgetId: 0 }, access: 'view', updated: new Date() }
 
 const CRM_REQUIREMENT: ObserverBindingNeed = {
   gatekeeperId: 8, vendorId: 'salesforce', resourceTitle: 'Pipeline dashboard',
@@ -44,12 +40,6 @@ const DOC_REQUIREMENT: ObserverBindingNeed = {
 let root: Root | undefined
 let container: HTMLElement | undefined
 let previousViewport: { width: number, height: number } | undefined
-
-const countButton = (count = 2) => page.getByRole('button', { name: new RegExp(`^${count} gadgets`) })
-// Every test works on the dialog's Advanced page, where links other than the viewer's default
-// link live, so the dialog is named for it.
-const dialog = () => page.getByRole('dialog', { name: 'Advanced' })
-const openAdvanced = () => userEvent.click(page.getByRole('button', { name: 'Advanced settings', exact: true }))
 
 // Importing Playwright's CDP augmentation would add Node globals to the browser TS project.
 const sendCdp = async (method: string, params: object) => {
@@ -74,7 +64,7 @@ type ChatUsing = Pick<AiChatMetadata, 'id' | 'title'>
 const chat = (id: number, title: string): ChatUsing => ({ id, title })
 
 const renderModal = (
-  link = FROZEN_LINK, initiallyOpen = true, metadata = {}, requirements: ObserverBindingNeed[] = [],
+  policies: LinkPolicyInfo[] = [], metadata = {}, requirements: ObserverBindingNeed[] = [],
   {
     target = { kind: 'workspace' }, snapshot, remove = async () => {}, listChatsUsing = async () => [],
     deleteChat = async () => {}, listObserverRequirements = async () => requirements,
@@ -89,7 +79,7 @@ const renderModal = (
 ) => {
   const overseer = {
     listCollaborators: async () => [BEA],
-    listShareLinks: async () => [link],
+    listLinkPolicies: async () => policies,
     listObserverRequirements,
     // The snapshot page's preview, left taking its snapshot unless the test gives one.
     getGadgetSnapshot: () => Object.assign(
@@ -99,9 +89,8 @@ const renderModal = (
     deleteChat,
   } as unknown as RpcStub<Overseer>
   const Harness = () => {
-    const [open, setOpen] = useState(initiallyOpen)
-    return <>
-      <button type="button" onClick={() => setOpen(true)}>Open sharing</button>
+    const [open, setOpen] = useState(true)
+    return (
       <ShareModal
         open={open}
         onClose={() => setOpen(false)}
@@ -111,13 +100,18 @@ const renderModal = (
         currentUser={OWNER}
         authenticatedApi={{ getAvatar: async () => null } as unknown as RpcStub<AuthenticatedApi>}
       />
-    </>
+    )
   }
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
   flushSync(() => root!.render(
     <TooltipProvider><Toasty><Harness /></Toasty></TooltipProvider>,
   ))
+}
+
+const isOnTop = (element: Element) => {
+  const box = element.getBoundingClientRect()
+  return element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
 }
 
 // Assistive technology must reach a menu the way a pointer does: by role and name, painted on top.
@@ -132,7 +126,7 @@ const expectReachableMenuItem = async (role: 'menuitem' | 'menuitemradio', name:
 it('keeps the protected-resources pill readable in a narrow viewport', async () => {
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(320, 640)
-  renderModal(FROZEN_LINK, true, {}, [CRM_REQUIREMENT])
+  renderModal([], {}, [CRM_REQUIREMENT])
   const pill = page.getByRole('button', { name: /Protected resources/ })
   await expect.element(pill).toBeVisible()
 
@@ -152,24 +146,19 @@ it('keeps the protected-resources pill readable in a narrow viewport', async () 
 })
 
 it('moves focus into a dialog page and back to the button that opened it', async () => {
-  renderModal(FROZEN_LINK, true, {}, [CRM_REQUIREMENT])
+  renderModal([], {}, [CRM_REQUIREMENT])
   const back = page.getByRole('button', { name: 'Back to sharing' })
-  for (const name of ['Advanced settings', /Protected resources/]) {
-    const opener = page.getByRole('button', { name })
-    await expect.element(opener).toBeVisible()
-    ;(opener.element() as HTMLElement).focus()
-    await userEvent.keyboard('{Enter}')
-    await expect.element(back).toHaveFocus()
-    await userEvent.keyboard('{Enter}')
-    await expect.element(opener).toHaveFocus()
-  }
+  const opener = page.getByRole('button', { name: /Protected resources/ })
+  await expect.element(opener).toBeVisible()
+  ;(opener.element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(back).toHaveFocus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(opener).toHaveFocus()
 })
 
 it('moves focus into the snapshot page and back to its card', async () => {
-  const viewLink: ShareLinkInfo = {
-    linkId: 'link-view', created: new Date(), createdBy: OWNER, role: 'use', gadgetId: 0, mode: 'view',
-  }
-  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, urlId: 'url-0', title: 'Packing list' } })
+  renderModal([VIEW_POLICY], {}, [], { target: { kind: 'gadget', gadgetId: 0, urlId: 'url-0', title: 'Packing list' } })
   const card = page.getByRole('button', { name: /Viewers can see a snapshot/ })
   await expect.element(card).toBeVisible()
   ;(card.element() as HTMLElement).focus()
@@ -180,9 +169,6 @@ it('moves focus into the snapshot page and back to its card', async () => {
 })
 
 it('covers the window with the full-screen preview, keeps focus inside it, and puts the dialog back', async () => {
-  const viewLink: ShareLinkInfo = {
-    linkId: 'link-view', created: new Date(), createdBy: OWNER, role: 'use', gadgetId: 0, mode: 'view',
-  }
   // A snapshot with no UI, so the preview holds no frame to tab into.
   const snapshot: object = {
     dup: () => snapshot,
@@ -193,7 +179,7 @@ it('covers the window with the full-screen preview, keeps focus inside it, and p
   // A desktop window, where the dialog is centred by a translate that would confine the overlay.
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(1280, 800)
-  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, urlId: 'url-0', title: 'Packing list' }, snapshot })
+  renderModal([VIEW_POLICY], {}, [], { target: { kind: 'gadget', gadgetId: 0, urlId: 'url-0', title: 'Packing list' }, snapshot })
   await userEvent.click(page.getByRole('button', { name: /Viewers can see a snapshot/ }))
   await userEvent.click(page.getByRole('button', { name: 'Enter full screen' }))
   const overlay = page.getByRole('dialog', { name: 'Snapshot full screen' })
@@ -230,7 +216,7 @@ const pressDelete = async (title: string) => {
 }
 
 it('confirms a deletion in its row and hands focus on through the list', async () => {
-  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT, CRM_REQUIREMENT])
+  renderModal([], {}, [DOC_REQUIREMENT, CRM_REQUIREMENT])
   await openResources()
   const deleteDoc = page.getByRole('button', { name: 'Delete Q3 planning from workspace' })
 
@@ -264,7 +250,7 @@ it('confirms a deletion in its row and hands focus on through the list', async (
 it('requires confirmation again when another chat read through the connection meanwhile', async () => {
   let chats = [chat(10, 'Quarterly review')]
   let refused = false
-  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+  renderModal([], {}, [DOC_REQUIREMENT], {
     listChatsUsing: async () => chats,
     deleteChat: async chatId => { chats = chats.filter(({ id }) => id !== chatId) },
     // As the server: the connection is kept while a chat that read through it remains.
@@ -291,7 +277,7 @@ it('requires confirmation again when another chat read through the connection me
 it('keeps the connection and refreshes the confirmation when a chat deletion fails', async () => {
   let chats = [chat(10, 'Quarterly review'), chat(11, 'New research')]
   let removals = 0
-  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+  renderModal([], {}, [DOC_REQUIREMENT], {
     listChatsUsing: async () => chats,
     deleteChat: async chatId => {
       if (chatId === 11) throw new Error('The hook could not be disabled.')
@@ -313,7 +299,7 @@ it('waits for the chat list before deleting, and keeps both actions in view of a
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(320, 640)
   const reply = Promise.withResolvers<ChatUsing[]>()
-  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], { listChatsUsing: () => reply.promise })
+  renderModal([], {}, [DOC_REQUIREMENT], { listChatsUsing: () => reply.promise })
   await openResources()
   ;(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }).element() as HTMLElement).focus()
   await userEvent.keyboard('{Enter}')
@@ -337,7 +323,7 @@ it('waits for the chat list before deleting, and keeps both actions in view of a
 it('holds the confirmation open while a deletion is in flight', async () => {
   const removal = Promise.withResolvers<void>()
   let removals = 0
-  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT, CRM_REQUIREMENT], { remove: () => {
+  renderModal([], {}, [DOC_REQUIREMENT, CRM_REQUIREMENT], { remove: () => {
     removals++
     return removal.promise
   } })
@@ -359,7 +345,7 @@ it('holds the confirmation open while a deletion is in flight', async () => {
 
 it('leaves focus where the user moved it while a deletion was in flight', async () => {
   const removal = Promise.withResolvers<void>()
-  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT, CRM_REQUIREMENT], { remove: () => removal.promise })
+  renderModal([], {}, [DOC_REQUIREMENT, CRM_REQUIREMENT], { remove: () => removal.promise })
   await openResources()
   await pressDelete('Q3 planning')
   await userEvent.click(confirmButton('Q3 planning'))
@@ -374,7 +360,7 @@ it('leaves focus where the user moved it while a deletion was in flight', async 
 it('keeps an in-flight deletion in its row when refreshing the resources fails', async () => {
   const removal = Promise.withResolvers<void>()
   let refreshes = 0
-  renderModal(FROZEN_LINK, true, {}, [], {
+  renderModal([], {}, [], {
     remove: () => removal.promise,
     listObserverRequirements: async () => {
       if (refreshes++ > 0) throw new Error('offline')
@@ -399,7 +385,7 @@ it('keeps an in-flight deletion in its row when refreshing the resources fails',
 
 it('moves focus to Back to sharing when Cancel collapses the only row a failed refresh left', async () => {
   let refreshes = 0
-  renderModal(FROZEN_LINK, true, {}, [], {
+  renderModal([], {}, [], {
     listObserverRequirements: async () => {
       if (refreshes++ > 0) throw new Error('offline')
       return [DOC_REQUIREMENT, CRM_REQUIREMENT]
@@ -423,7 +409,7 @@ it('keeps the row the user moved to in view when the chat lookup of another fini
   const requirements = Array.from({ length: 20 }, (_, i): ObserverBindingNeed => ({
     gatekeeperId: 100 + i, vendorId: 'google', resourceTitle: `Planning doc ${i}`,
   }))
-  renderModal(FROZEN_LINK, true, {}, requirements, { listChatsUsing: () => reply.promise })
+  renderModal([], {}, requirements, { listChatsUsing: () => reply.promise })
   await openResources()
   const first = page.getByRole('button', { name: 'Delete Planning doc 0 from workspace' })
   await expect.element(first).toBeVisible()
@@ -442,7 +428,7 @@ it('keeps the row the user moved to in view when the chat lookup of another fini
 
 it('stays on the sharing view when a refresh lists a connection after the last was deleted', async () => {
   const requirements = [CRM_REQUIREMENT]
-  renderModal(FROZEN_LINK, true, {}, requirements)
+  renderModal([], {}, requirements)
   const pill = page.getByRole('button', { name: /Protected resources/ })
   await openResources()
   await pressDelete('Pipeline dashboard')
@@ -462,7 +448,7 @@ it('stays on the sharing view when a refresh lists a connection after the last w
 })
 
 it.each(['click', 'touch'] as const)('shows why an ambient connection can’t be deleted on %s', async (method) => {
-  renderModal(FROZEN_LINK, true, {}, [AMBIENT_CRM_REQUIREMENT])
+  renderModal([], {}, [AMBIENT_CRM_REQUIREMENT])
   const pill = page.getByRole('button', { name: /Protected resources/ })
   await expect.element(pill).toBeVisible()
   await userEvent.click(pill)
@@ -479,11 +465,6 @@ it.each(['click', 'touch'] as const)('shows why an ambient connection can’t be
   await activate(ambient.element())
   await expect.element(status).not.toBeInTheDocument()
 })
-
-const isOnTop = (element: Element) => {
-  const box = element.getBoundingClientRect()
-  return element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
-}
 
 // CDP supplies native touch input; mouse clicks would also hover the trigger and could hide a
 // touch-only failure. Its coordinates are in the outer page, not Vitest's test iframe.
@@ -505,7 +486,7 @@ const touch = async (element: Element) => {
 
 it('keeps the access menus in the dialog’s accessibility tree and above it', async () => {
   renderModal()
-  await userEvent.click(page.getByRole('button', { name: 'Anyone with your link: Requires invite' }))
+  await userEvent.click(page.getByRole('button', { name: 'Anyone with link: Requires invite' }))
   await expectReachableMenuItem('menuitemradio', 'Can join')
 
   await userEvent.click(page.getByRole('button', { name: 'Bea: Member' }))
@@ -516,114 +497,17 @@ it('keeps the access menus in the dialog’s accessibility tree and above it', a
 
 it('puts a warning card exactly the size of the link row in its place once links are off', async () => {
   renderModal()
-  const linkTitle = page.getByText('Anyone with your link')
-  await expect.element(linkTitle).toBeVisible()
-  const linkRow = linkTitle.element().closest('.group')!
-  const rowHeight = linkRow.getBoundingClientRect().height
+  const accessMenu = page.getByRole('button', { name: 'Anyone with link: Requires invite' })
+  await expect.element(accessMenu).toBeVisible()
+  const accessRow = accessMenu.element().closest('.group')!
+  const rowHeight = accessRow.getBoundingClientRect().height
   root!.unmount()
   container!.remove()
 
-  renderModal(FROZEN_LINK, true, { containsRestrictedData: true, ownerInvitesOnly: true })
+  renderModal([], { containsRestrictedData: true, ownerInvitesOnly: true })
   const card = page.getByRole('note', { name: 'Share links are off' })
   await expect.element(card).toBeVisible()
-  expect(page.getByText('Anyone with your link').query()).toBeNull()
+  expect(page.getByRole('button', { name: /^Anyone with link: / }).query()).toBeNull()
   // To the nearest pixel: fractional heights can round apart, but a second line added 4px.
   expect(card.element().getBoundingClientRect().height).toBeCloseTo(rowHeight, 0)
-})
-
-it("shows a link's gadgets above the dialog when its label is hovered", async () => {
-  renderModal()
-  await openAdvanced()
-
-  await userEvent.hover(page.getByText('2 gadgets · Cannot edit'))
-  const title = page.getByText('Packing list')
-  await expect.element(title).toBeVisible()
-
-  // Visible is not enough: a list painted underneath the opaque dialog is visible too. The title
-  // has to be what is actually on top at its own position.
-  await expect.poll(() => isOnTop(title.element())).toBe(true)
-  await expect.element(page.getByText('Budget tracker')).toBeVisible()
-})
-
-it('opens after mounting closed and exposes the gadget list to keyboard and assistive technology', async () => {
-  renderModal(FROZEN_LINK, false)
-  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument()
-  await userEvent.click(page.getByRole('button', { name: 'Open sharing' }))
-  await openAdvanced()
-  await expect.element(countButton()).toBeVisible()
-
-  for (let presses = 0; presses < 15 && document.activeElement !== countButton().element(); presses++) {
-    await userEvent.tab()
-  }
-  await expect.element(countButton()).toHaveFocus()
-  for (const name of ['Packing list', 'Budget tracker']) {
-    const title = page.getByText(name, { exact: true })
-    await expect.element(title).toBeVisible()
-    expect(title.element().closest('[aria-hidden="true"], [inert]')).toBeNull()
-    await expect.poll(() => isOnTop(title.element())).toBe(true)
-  }
-
-  await userEvent.tab()
-  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
-  await userEvent.tab({ shift: true })
-  await expect.element(countButton()).toHaveFocus()
-  await expect.element(page.getByText('Packing list')).toBeVisible()
-  await userEvent.keyboard('{Escape}')
-  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
-  await expect.element(dialog()).toBeVisible()
-})
-
-it.each(['click', 'touch'] as const)('toggles the gadget list with %s and dismisses it outside without closing sharing', async (method) => {
-  renderModal()
-  await openAdvanced()
-  await expect.element(countButton()).toBeVisible()
-  const heading = page.getByRole('heading', { name: 'Advanced' })
-  await userEvent.hover(heading)
-  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
-  const activate = (element: Element) => method === 'touch' ? touch(element) : userEvent.click(element)
-
-  await activate(countButton().element())
-  await expect.element(page.getByText('Packing list')).toBeVisible()
-  await expect.element(page.getByText('Budget tracker')).toBeVisible()
-  await activate(countButton().element())
-  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
-
-  await activate(countButton().element())
-  await expect.element(page.getByText('Packing list')).toBeVisible()
-  await activate(heading.element())
-  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
-  await expect.element(dialog()).toBeVisible()
-})
-
-it('keeps fifty gadgets inside a small viewport and scrolls the list to the last gadget', async () => {
-  previousViewport = { width: window.innerWidth, height: window.innerHeight }
-  await page.viewport(640, 480)
-  renderModal({
-    ...FROZEN_LINK,
-    gadgets: Array.from({ length: 50 }, (_, id) => ({ id, title: `Gadget ${String(id + 1).padStart(2, '0')}` })),
-  })
-  await openAdvanced()
-  await expect.element(countButton(50)).toBeVisible()
-  await userEvent.click(countButton(50))
-  const popup = page.getByRole('tooltip')
-  const first = page.getByText('Gadget 01', { exact: true })
-  const last = page.getByText('Gadget 50', { exact: true })
-  await expect.element(first).toBeVisible()
-  await expect.poll(() => isOnTop(first.element())).toBe(true)
-  await expect.poll(() => popup.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
-  await expect.poll(() => popup.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
-  const bounds = popup.element().getBoundingClientRect()
-  expect(bounds.left).toBeGreaterThanOrEqual(0)
-  expect(bounds.right).toBeLessThanOrEqual(window.innerWidth)
-  expect(last.element().getBoundingClientRect().top).toBeGreaterThan(bounds.bottom)
-
-  await userEvent.wheel(first, { delta: { y: 10_000 } })
-
-  await expect.poll(() => isOnTop(last.element())).toBe(true)
-  const lastBox = last.element().getBoundingClientRect()
-  const scrolledBounds = popup.element().getBoundingClientRect()
-  // Within a pixel: fractional layout rounds the two boxes independently.
-  expect(lastBox.top).toBeGreaterThanOrEqual(scrolledBounds.top - 1)
-  expect(lastBox.bottom).toBeLessThanOrEqual(scrolledBounds.bottom + 1)
-  expect(scrolledBounds.bottom).toBeLessThanOrEqual(window.innerHeight)
 })

@@ -99,7 +99,7 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
       let impl = getImpl(instance);
       seedGatekeeper(impl, 1);
 
-      // containsRestrictedData alone restricts the workspace but leaves share links working.
+      // containsRestrictedData alone restricts the workspace but leaves link sharing working.
       await impl.authorizeObservation(1, {
         title: "Read a thing", description: "d", containsRestrictedData: true,
       }, { from: "user" });
@@ -114,26 +114,27 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
 
       // The flag is enforced by the memoized sharing manager.
       let sharing = await impl.getSharingManager();
-      await expect(sharing.createShareLink({
-        caller: { profileId: OWNER, isOwner: true }, grant: "workspace",
-      })).rejects.toThrow(/Share links are disabled/);
+      expect(() => sharing.setLinkPolicy({
+        caller: { profileId: OWNER, isOwner: true }, target: "workspace", access: "join",
+        keepUsers: [],
+      })).toThrow(/Link sharing is off/);
     });
   });
 
-  it("revokes access for people the owner did not add directly when ownerInvitesOnly is set",
+  it("revokes access for people the owner did not invite when ownerInvitesOnly is set",
       async () => {
     let stub = env.TEST_OVERSEER.getByName("owner-invites-only-revokes-indirect");
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = getImpl(instance);
       seedGatekeeper(impl, 1);
-      impl.storage.shareKeys.put({ id: "k1", created: new Date(), createdBy: OWNER, role: "build" });
+      impl.storage.linkPolicies.put({ target: "workspace", access: "join", updated: new Date() });
       impl.storage.collaborators.put({
         profile: { id: "bob", name: "Bob" },
-        addedBy: [{ type: "user", sharer: OWNER, created: new Date(), role: "build" }],
+        invited: [{ grant: "workspace", by: OWNER, at: new Date() }], link: [],
       });
       impl.storage.collaborators.put({
         profile: { id: "dave", name: "Dave" },
-        addedBy: [{ type: "shareKey", keyId: "k1", created: new Date(), role: "build" }],
+        invited: [], link: [{ grant: "workspace", at: new Date() }],
       });
       impl.storage.observers.put(
           { profileId: "bob", observerId: "obs-b", accountChoices: { 1: { accountId: 10 } } });
@@ -151,12 +152,14 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
         title: "Read a thing", description: "d", ownerInvitesOnly: true,
       }, { from: "user" });
 
-      // Dave joined through a link, so he loses access: the workspace restarts and his observer
-      // record is torn down. Bob, whom the owner added directly, keeps both.
+      // Dave joined through the link, so he loses access: the workspace restarts, his observer
+      // record is torn down and the link is turned off. Bob, whom the owner invited, keeps both.
       expect(restarts).toHaveLength(1);
       let sharing = await impl.getSharingManager();
       expect(sharing.getEffectiveAccess("dave")).toBeUndefined();
+      expect(sharing.getAdmissibleAccess("dave")).toBeUndefined();
       expect(sharing.getEffectiveAccess("bob")).toEqual({ role: "build" });
+      expect(Array.from(impl.storage.linkPolicies.list())).toEqual([]);
       expect(impl.storage.observers.get("dave")).toBeUndefined();
       expect(impl.storage.observers.get("bob")).toBeDefined();
 
@@ -168,7 +171,7 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
     });
   });
 
-  it("does not restart when only direct collaborators are present", async () => {
+  it("does not restart when only the owner's invitees are present", async () => {
     let stub = env.TEST_OVERSEER.getByName("owner-invites-only-direct-only");
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = getImpl(instance);
@@ -179,7 +182,7 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
       });
       impl.storage.collaborators.put({
         profile: { id: "bob", name: "Bob" },
-        addedBy: [{ type: "user", sharer: OWNER, created: new Date(), role: "use", gadgetId: 100 }],
+        invited: [{ grant: { gadgetId: 100 }, by: OWNER, at: new Date() }], link: [],
       });
 
       let restarts: string[] = [];

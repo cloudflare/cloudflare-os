@@ -436,7 +436,7 @@ describe("decision handoff using the existing execution row", () => {
       const gate = Promise.withResolvers<void>();
       const approver = {...USER, id: "approver", name: "Approver"};
       impl.storage.collaborators.put({profile: approver,
-        addedBy: [{type: "user", sharer: USER.id, role: "build", created: new Date()}]});
+        invited: [{grant: "workspace", by: USER.id, at: new Date()}], link: []});
       modelLookup(impl, async () => { await gate.promise; return {profile: USER, aiModel: MODEL}; });
       using client = await decisionClient(impl, approver);
       await client.acceptConnectionRequest("1:connection", {gatekeeperId: 31});

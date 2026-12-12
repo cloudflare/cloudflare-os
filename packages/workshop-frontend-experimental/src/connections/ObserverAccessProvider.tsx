@@ -232,9 +232,9 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   const asking = askable(queued, hosts)
   const holder = asking && holderOf(asking, hosts)
   const questions = useMemo<Questions>(() => ({ asking, holder, answer, host, waiting }), [asking, holder, answer, host, waiting])
-  // A workspace's asked where nothing else can ask it, before the app's frame is there (a shared
-  // link being let in by), is the whole window, as the first run is: what is there stays under it,
-  // out of sight, so that what waits on the answer is there to have it.
+  // A workspace's asked where nothing else can ask it, before the app's frame is there, is the
+  // whole window, as the first run is: what is there stays under it, out of sight, so that what
+  // waits on the answer is there to have it.
   const whole = asking !== undefined && holder === undefined
 
   return (

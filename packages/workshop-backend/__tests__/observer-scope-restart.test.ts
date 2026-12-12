@@ -1468,22 +1468,22 @@ describe("gadget facet stubs count as sessions", () => {
 // cross-DO cleanup, which can stall or hang.
 describe("revocation restart ordering", () => {
   let affected = [{
-    profile: { type: "user", id: "carol", name: "Carol" }, addedBy: [],
+    profile: { type: "user", id: "carol", name: "Carol" },
     oldAccess: { role: "use", gadgetIds: [100] }, newAccess: null,
   }];
-  let changed = { key: "key", linkId: "new-link", affected };
   // Each RPC that revokes access, with what its SharingManager method returns.
   it.each([
-    ["removeCollaborator", affected, (client: Overseer) => client.removeCollaborator("carol", [])],
-    ["revokeShareLink", affected, (client: Overseer) => client.revokeShareLink("link", [])],
-    ["changeDefaultShareLink", changed,
-      (client: Overseer) => client.changeDefaultShareLink("link", { gadgetId: 100 }, [])],
-  ] as const)("%s acknowledges before cleanup can stall the restart", async (method, result, call) => {
+    ["removeCollaborator", (client: Overseer) => client.removeCollaborator("carol")],
+    ["changeCollaboratorAccess",
+      (client: Overseer) => client.changeCollaboratorAccess("carol", 100, "use")],
+    ["setLinkPolicy", (client: Overseer) => client.setLinkPolicy({ gadgetId: 100 }, null, [])],
+  ] as const)("%s acknowledges before cleanup can stall the restart", async (method, call) => {
     let restarts: string[] = [];
     let cleanup = Promise.withResolvers<void>();
     let background: Promise<unknown>[] = [];
     let client = await openFakeOverseer({}, { impl: {
-      getSharingManager: async () => ({[method]: () => result}),
+      getSharingManager: async () => ({[method]: () => affected}),
+      logger: { info: () => {} },
       ctx: {waitUntil: (work: Promise<unknown>) => { background.push(work); }},
       // Neither gatekeeper teardown nor User DO delivery can hold up the response.
       tearDownLostObservers: () => cleanup.promise,
@@ -1495,7 +1495,7 @@ describe("revocation restart ordering", () => {
     } });
 
     try {
-      expect(await call(client)).toEqual(result);
+      expect(await call(client)).toEqual(affected);
       expect(restarts).toHaveLength(1);
       expect(background).toHaveLength(1);
     } finally {

@@ -18,6 +18,7 @@ export type WorkshopObservabilityFields = {
   changeFileCount: number;
   changeEmptyPathCount: number;
   claimedType: string;
+  collaboratorCount: number;
   commitCount: number;
   costUsd: number;
   credentialKind: "workshop" | "cloudflare-access";
@@ -30,6 +31,7 @@ export type WorkshopObservabilityFields = {
   gatekeeperId: number | string;
   handoffKind: "connect" | "restore";
   hookId: number;
+  linkAccess: "join" | "use" | "view" | "off";
   logBytes: number;
   missCostUsd: number;
   modelId: string;
@@ -44,6 +46,7 @@ export type WorkshopObservabilityFields = {
   resourceTitle: string;
   resendCostUsd: number;
   sequence: number;
+  shareTarget: "workspace" | "gadget";
   size: number;
   status: number;
   statusCode: number;

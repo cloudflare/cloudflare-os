@@ -550,12 +550,12 @@ export class MockOverseer {
     return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted, storageBytes: this.#storageBytes }
   }
 
-  /** Everyone with access but the owner: whoever else is there, each let in by the owner to edit. */
+  /** Everyone with access but the owner: whoever else is there, each invited by the owner to edit. */
   async listCollaborators(): Promise<CollaboratorInfo[]> {
     const owner = this.#owner ?? VIEWER
     return [VIEWER, ...COLLABORATORS]
       .filter(({ id }) => id !== owner.id)
-      .map((profile) => ({ profile, addedBy: [{ type: 'user', sharer: owner.id, created: new Date(0) }], access: { role: 'build' } }))
+      .map((profile) => ({ profile, grants: [{ grant: 'workspace', via: 'invite', invitedBy: owner.id, created: new Date(0) }], access: { role: 'build' } }))
   }
 
   /** Set once the workspace has deleted itself, which takes it out of the list. */

@@ -367,8 +367,8 @@ export function workshopRoot(log: ServerLog, options: WorkshopOptions = {}): Rpc
 
   class Authed extends RpcTarget {
     // The callback is used only within the call, so it is not kept (no `dup()`).
-    async openWorkspace(id: string, shareKey?: string, configureObservers?: Remote): Promise<Overseer> {
-      record("openWorkspace", [id, shareKey ?? null, configureObservers !== undefined]);
+    async openWorkspace(id: string, configureObservers?: Remote): Promise<Overseer> {
+      record("openWorkspace", [id, configureObservers !== undefined]);
       if (needs.length > 0) {
         if (configureObservers === undefined) {
           throw new Error("To open this workspace, you must choose connected accounts for the services it uses, " +

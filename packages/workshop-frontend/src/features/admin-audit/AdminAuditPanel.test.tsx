@@ -1733,7 +1733,7 @@ describe('AdminAuditPanel', () => {
       await render()
 
       expect(card('Inspection access').textContent).toContain(
-        'Titles, file names, commit authors, share links’ notes, blueprint descriptions, and the ' +
+        'Titles, file names, commit authors, blueprint descriptions, and the ' +
           'names and hashes of attachments stay, and can echo content.')
     })
 

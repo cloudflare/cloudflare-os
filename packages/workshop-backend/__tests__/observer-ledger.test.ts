@@ -184,6 +184,9 @@ async function inOverseer(name: string, fn: (world: World) => Promise<void>): Pr
       },
       computeEffectiveAccess: () => new Map(
           [...world.roles].map(([id, access]) => [id, effectiveAccess(access)])),
+      // Setting ownerInvitesOnly narrows nobody, unless a test says otherwise.
+      snapshotAccess: () => ({ access: new Map(), profiles: new Map() }),
+      applyOwnerInvitesOnly: () => [],
     });
     world.impl.users = {
       idFromName: (name: string) => name,
@@ -319,7 +322,8 @@ describe("observation persistence", () => {
     seedConnection(impl);
     let sharing = await impl.getSharingManager();
     // A collaborator who joined through a link loses access once the owner invites only directly.
-    sharing.computeAffectedByOwnerInvitesOnly = () => ["link-user"];
+    sharing.applyOwnerInvitesOnly = () => [{ profile: { type: "user", id: "link-user", name: "Link" },
+      oldAccess: { role: "build" }, newAccess: null }];
     impl.getSharingManager = async () => sharing;
     let before = impl.storage.nextActionId.get();
     let put = impl.storage.actions.put.bind(impl.storage.actions);
@@ -2262,10 +2266,6 @@ describe("pending creation", () => {
       impl.storage.chatMeta.put({ id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
       impl.traceAgentActionApproval = () => {};
       impl.wrapUserDo = (user: unknown) => user;
-      let sharing = await impl.getSharingManager();
-      impl.getSharingManager = async () => ({
-        ...sharing, computeAffectedByOwnerInvitesOnly: () => [],
-      });
       impl.users = {
         idFromName: (id: string) => id,
         idFromString: (id: string) => id,

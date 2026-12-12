@@ -1,12 +1,13 @@
 import type {
-  AffectedCollaborator,
   AiChatAuthorInfo,
   CollaboratorAccess,
   CollaboratorGrant,
   CollaboratorInfo,
   GatekeeperVendorInfo,
+  LinkAccess,
   ObserverBindingNeed,
   ObserverBindingPathStep,
+  ShareTarget as LinkTarget,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
@@ -22,17 +23,24 @@ export type ShareStanding = {
    * workspace has read data that each person must be let in to by the owner, only the owner.
    */
   canShare: boolean
-  /** The owner alone can add people (`ownerInvitesOnly`), which a link cannot get round either. */
+  /**
+   * The viewer can change or take away anyone's access but the owner's, and set what its links
+   * give: the owner and whoever can edit, even once only the owner may let anyone in.
+   */
+  canManage: boolean
+  /** The owner alone can add people (`ownerInvitesOnly`), and every link is off. */
   ownerOnly: boolean
 }
 
 export const shareStanding = (metadata: WorkspaceMetadata, viewer: AiChatAuthorInfo): ShareStanding => {
   const isOwner = metadata.owner === undefined
   const ownerOnly = metadata.ownerInvitesOnly === true
+  const canManage = metadata.role !== 'use'
   return {
     owner: metadata.owner ?? viewer,
     isOwner,
-    canShare: metadata.role !== 'use' && (isOwner || !ownerOnly),
+    canShare: canManage && (isOwner || !ownerOnly),
+    canManage,
     ownerOnly,
   }
 }
@@ -56,6 +64,17 @@ export const ACCESS_LABELS: Record<GadgetAccess, string> = { use: 'Can use', vie
 /** What sharing `target` gives whoever it is shared with, the server's way: a gadget for `access`, to use it unless said. */
 export const grantOf = (target: ShareTarget, access: GadgetAccess = 'use'): CollaboratorGrant =>
   target.kind !== 'gadget' ? 'workspace' : access === 'view' ? { gadgetId: target.gadgetId, mode: 'view' } : { gadgetId: target.gadgetId }
+
+/** Whose link it is, the server's way: the workspace's, or one gadget's. */
+export const linkTargetOf = (target: ShareTarget): LinkTarget =>
+  target.kind === 'gadget' ? { gadgetId: target.gadgetId } : 'workspace'
+
+/** Whether a link policy, or a grant, the server lists is of `target`. */
+export const appliesTo = (what: LinkTarget, target: ShareTarget) =>
+  target.kind === 'gadget' ? what !== 'workspace' && what.gadgetId === target.gadgetId : what === 'workspace'
+
+/** What a link gives, as a person's access is said: a workspace's lets anyone join it. */
+export const LINK_LABELS: Record<LinkAccess, string> = { join: 'Can join', ...ACCESS_LABELS }
 
 /** Whether someone may only view the gadget, as a snapshot. Not whoever edits, who has every gadget in full. */
 export const holdsOnlyView = (access: CollaboratorAccess, gadgetId: number) =>
@@ -83,13 +102,6 @@ client.js can tell it is running as a snapshot, including in a browser-mode expo
 export const covers = (access: CollaboratorAccess, target: ShareTarget) =>
   access.role === 'build' || (target.kind === 'gadget' && access.gadgetIds.includes(target.gadgetId))
 
-/**
- * Whether the viewer may take someone's access away: the owner may take anyone's, and anyone else
- * who can share only what they gave themselves.
- */
-export const canChange = (person: CollaboratorInfo, standing: ShareStanding, viewerId: string) =>
-  standing.isOwner || (standing.canShare && person.addedBy.some((edge) => edge.type === 'user' && edge.sharer === viewerId))
-
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 /**
@@ -108,29 +120,33 @@ export const inviteRefusal = (userId: string, target: ShareTarget, owner: AiChat
   return `${existing.profile.name} can already use ${target.title}.`
 }
 
-const SHARE = 'share='
-
 /**
- * The page a link to `target` lets people in to, given `page`, the one it is shared from. A
- * gadget's is the gadget alone (`/gadget/<workspace>-<urlId>`), named by its link id
- * (`GadgetSummary.urlId`), the same page in this app and the old one, so that the link works for
- * whoever is served either, and opens that gadget alone whatever else of its workspace they are
- * given later; unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to
- * the old one.
+ * The address a link to `target` is, on the origin of `page`, the one it is shared from, and with
+ * nothing else of it: the address is the link, and its policy says who it lets in. A workspace's
+ * is its page; a gadget's is the gadget alone (`/gadget/<workspace>-<urlId>`), named by its link
+ * id (`GadgetSummary.urlId`), the same page in this app and the old one, so that the link works
+ * for whoever is served either; unknown until that id is. Its own page here (`/app/`,
+ * `/library/`) is unknown to the old one.
  */
 export const sharedPage = (page: string, workspaceId: string, target: ShareTarget, urlId: string | undefined) =>
-  target.kind !== 'gadget' ? page
+  target.kind !== 'gadget' ? new URL(`/workspace/${encodeURIComponent(workspaceId)}`, page).href
     : urlId === undefined ? undefined
     : new URL(`/gadget/${encodeURIComponent(workspaceId)}-${urlId}`, page).href
 
+const SHARE = 'share='
+
 /**
- * An address that lets whoever opens it in: `page`, with the link's key in its fragment, which a
- * browser never sends to a server.
+ * How someone came to have what is shared, as their row says it under their name: who invited
+ * them (the viewer as "you"; `names` by profile id), or the link, which let them in when they
+ * opened it, or both. Their grants of anything else are not said. Undefined where neither.
  */
-export const withShareKey = (page: string, key: string) => {
-  const url = new URL(page)
-  url.hash = `${SHARE}${key}`
-  return url.href
+export const howAdmitted = (person: CollaboratorInfo, target: ShareTarget, names: ReadonlyMap<string, string>, viewerId: string) => {
+  const held = person.grants.filter(({ grant }) => appliesTo(grant, target))
+  const invite = held.find((each) => each.via === 'invite')
+  const invited = invite && `Invited by ${sameId(invite.invitedBy, viewerId) ? 'you' : names.get(invite.invitedBy) ?? invite.invitedBy}`
+  const byLink = held.some(({ via }) => via === 'link')
+  if (invited && byLink) return `${invited}, and by the link`
+  return invited ?? (byLink ? 'By the link' : undefined)
 }
 
 /** The key a shared link carries in its fragment (`#share=…`), if it carries one. */
@@ -158,29 +174,6 @@ export const gadgetLinkOfPath = (pathname: string) => {
   const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
   return page ? parseGadgetLinkId(decodeURIComponent(page[1])) : undefined
 }
-
-/** What taking someone's access away would do, from the server's preview of it. */
-export type RemovalOutcome = {
-  /**
-   * What is left to them: nothing, only using some of its gadgets (they still have those some
-   * other way), or all they had, as they have it some other way too.
-   */
-  left: 'nothing' | 'use' | 'unchanged'
-  /** Those who have it only through them, who lose it too unless kept. */
-  dependents: AffectedCollaborator[]
-}
-
-export const removalOutcome = (profileId: string, affected: readonly AffectedCollaborator[]): RemovalOutcome => {
-  const target = affected.find(({ profile }) => profile.id === profileId)
-  return {
-    left: !target ? 'unchanged' : target.newAccess === null ? 'nothing' : 'use',
-    dependents: affected.filter(({ profile }) => profile.id !== profileId),
-  }
-}
-
-/** Who added someone, by name, as the removal's list says it: "Ada, Grace", or by a link. */
-export const invitedBy = (person: AffectedCollaborator, names: ReadonlyMap<string, string>) =>
-  person.addedBy.filter((edge) => edge.type === 'user').map((edge) => names.get(edge.sharer) ?? edge.sharer).join(', ') || 'A link'
 
 /**
  * One of what a workspace reads that someone given it must be able to see with their own account,

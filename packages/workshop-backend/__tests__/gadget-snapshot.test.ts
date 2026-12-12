@@ -3,9 +3,10 @@
 // stored. Since it reaches nothing, a "use" viewer granted only the gadget's snapshot opens one
 // without observer verification; a viewer granted the gadget live gets no snapshot, only the live
 // gadget through verification. Writes stay on their own side of the copy, a refresh takes a new
-// one, and a copy is deleted with its session, its gadget, or the instance. While the deployment
-// forbids snapshot sharing, nobody opens or refreshes a snapshot, makes a view grant or mints a view
-// link's key, and the view grants already made open again once it is allowed.
+// one, and a copy is deleted with its session, its gadget, or the instance. A gadget's "view" link
+// policy admits anyone to its snapshot, recording their link grant on the first open. While the
+// deployment forbids snapshot sharing, nobody opens or refreshes a snapshot or makes a view grant
+// or policy, and the view grants already made open again once it is allowed.
 //
 // Runs real gadget code, loaded from a real commit, inside a real OverseerDurableObject; a forged
 // UseOverseerInterface (openFakeOverseer) delegates to it, and gatekeeper facets and User DOs are
@@ -16,11 +17,11 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
   SNAPSHOT_SHARING_ERROR_CODES, getSnapshotSharingErrorCode,
-  type GadgetSnapshotClient, type Overseer, type PermissionEdge,
+  type GadgetSnapshotClient, type Overseer,
 } from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import { DEFAULT_ADMIN_CONFIG } from "../src/storage-schema/admin-settings-storage.js";
-import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
+import type { GatekeeperRecord, InvitedGrant } from "../src/storage-schema/overseer-storage.js";
 import { serializeAdminConfig } from "../src/admin-config.js";
 import { openFakeOverseer } from "./fixtures.js";
 
@@ -116,20 +117,23 @@ async function seedGadget(impl: Impl, id: number,
     bindings: opts.target === undefined ? {} : { DB: { target: opts.target } }, commitId,
   });
   if (opts.shared === false) return;
-  let addedBy: PermissionEdge[] = [
-    ...impl.storage.collaborators.get(VIEWER)?.addedBy ?? [],
-    { type: "user", sharer: OWNER, created: new Date(0), role: "use", gadgetId: id,
-      ...opts.shared === "live" ? {} : { mode: "view" as const } },
+  let invited: InvitedGrant[] = [
+    ...impl.storage.collaborators.get(VIEWER)?.invited ?? [],
+    { grant: opts.shared === "live" ? { gadgetId: id } : { gadgetId: id, mode: "view" },
+      by: OWNER, at: new Date(0) },
   ];
-  impl.storage.collaborators.put({ profile: { id: VIEWER, name: "Viewer" }, addedBy });
+  impl.storage.collaborators.put({ profile: { id: VIEWER, name: "Viewer" }, invited, link: [] });
 }
 
-// A "use" session whose access check and snapshots are the real impl's.
+// A "use" session whose access checks, link admissions and snapshots are the real impl's.
 function openViewer(impl: Impl): Promise<Overseer> {
   return openFakeOverseer(
       { gadgets: impl.storage.gadgets, gadgetSnapshots: impl.storage.gadgetSnapshots },
       { role: "use", access: { role: "use", gadgetIds: "all" }, impl: {
         gitCache: impl.gitCache,
+        getSharingManager: () => impl.getSharingManager(),
+        recordLinkAdmission: (...args: Parameters<Impl["recordLinkAdmission"]>) =>
+            impl.recordLinkAdmission(...args),
         gadgetOpenMode: (...args: Parameters<Impl["gadgetOpenMode"]>) => impl.gadgetOpenMode(...args),
         authorizeGadget: (...args: Parameters<Impl["authorizeGadget"]>) => impl.authorizeGadget(...args),
         createGadgetSnapshot: (id: number) => impl.createGadgetSnapshot(id),
@@ -249,6 +253,39 @@ describe("gadget snapshots", () => {
     expect(snapshotNames(impl)).toHaveLength(1);
   }));
 
+  it.each(["bound", "historical"] as const)(
+      "open snapshots of gadgets with a %s legacy connection, which refuse live admission", source =>
+      withImpl(workspace(), async impl => {
+    impl.storage.gatekeepers.put({
+      id: 7, resourceTitle: "Legacy connection", class: fakeGatekeeperClass,
+    });
+    await seedGadget(impl, GADGET_ID, { shared: "live", ...source === "bound" ? { target: 7 } : {} });
+    if (source === "historical") {
+      let id = impl.storage.nextActionId.get();
+      impl.storage.nextActionId.put(id + 1);
+      impl.storage.actions.put({
+        id, gatekeeperId: 7, caller: { from: "gadget", gadgetId: GADGET_ID },
+        createdAt: new Date(0), state: "approved", type: "observation",
+        description: { title: "Read", description: "Cached data", subresources: ["document"] },
+      });
+    }
+    using gadget = await impl.getGadgetFacet(GADGET_ID);
+    await gadget.write("note", "cached data");
+    using client = await openViewer(impl);
+
+    // Held live, the gadget is refused, with no snapshot to fall back to.
+    await expect(client.getGadget(GADGET_ID)).rejects.toThrow();
+    await expect(client.getGadgetSnapshot(GADGET_ID)).rejects.toThrow();
+    expect(impl.storage.observers.get(VIEWER)).toBeUndefined();
+    // Held as a view, it opens with what the gadget stored.
+    let record = impl.storage.collaborators.get(VIEWER)!;
+    record.invited = [{ grant: { gadgetId: GADGET_ID, mode: "view" }, by: OWNER, at: new Date(0) }];
+    impl.storage.collaborators.put(record);
+    using snapshot = await client.getGadgetSnapshot(GADGET_ID);
+    using copy = await snapshot.connectToGadget();
+    expect(await copy.read("note")).toBe("cached data");
+  }));
+
   it("open only as snapshots for a view grant, refusing live admission unverified", () =>
       withImpl(workspace(), async impl => {
     impl.storage.gatekeepers.put({
@@ -274,14 +311,42 @@ describe("gadget snapshots", () => {
     using copy = await snapshot.connectToGadget();
     expect(await copy.read("note")).toBeNull();
 
-    // A live grant from anyone covers the view grant, and then opens no snapshot: not a new
+    // A live grant of any kind covers the view invitation, and then opens no snapshot: not a new
     // one, nor a refresh of one taken before.
     let record = impl.storage.collaborators.get(VIEWER)!;
-    record.addedBy.push({ type: "user", sharer: OWNER, created: new Date(0), role: "use",
-      gadgetId: GADGET_ID });
+    record.link.push({ grant: { gadgetId: GADGET_ID }, at: new Date(0) });
     impl.storage.collaborators.put(record);
     expect(await client.isViewOnly(GADGET_ID)).toBe(false);
     await expect(client.getGadgetSnapshot(GADGET_ID)).rejects.toThrow(`No such gadget: ${GADGET_ID}`);
+    await expect(snapshot.refresh()).rejects.toThrow(`No such gadget: ${GADGET_ID}`);
+  }));
+
+  it("open for anyone a view link policy admits, recording their link grant once opened", () =>
+      withImpl(workspace(), async impl => {
+    await seedGadget(impl, GADGET_ID, { shared: false });
+    let profile = { type: "user" as const, id: VIEWER, name: "Viewer" };
+    impl.users = {
+      idFromString: (id: string) => id,
+      get: () => ({ whoami: async () => profile }),
+    } as unknown as Impl["users"];
+    let sharing = await impl.getSharingManager();
+    sharing.setLinkPolicy({ caller: { profileId: OWNER, isOwner: true },
+      target: { gadgetId: GADGET_ID }, access: "view", keepUsers: [] });
+    // Nothing is recorded for someone who has only opened the workspace.
+    using client = await openViewer(impl);
+    expect(impl.storage.collaborators.get(VIEWER)).toBeUndefined();
+
+    using snapshot = await client.getGadgetSnapshot(GADGET_ID);
+    expect(impl.storage.collaborators.get(VIEWER)).toEqual({
+      profile, invited: [], link: [{ grant: { gadgetId: GADGET_ID, mode: "view" }, at: expect.any(Date) }],
+    });
+    expect(sharing.getEffectiveAccess(VIEWER))
+        .toEqual({ role: "use", gadgetIds: [GADGET_ID], viewOnly: [GADGET_ID] });
+
+    // Turning the policy off deletes the grant it recorded, and the snapshot refreshes no more.
+    sharing.setLinkPolicy({ caller: { profileId: OWNER, isOwner: true },
+      target: { gadgetId: GADGET_ID }, access: null, keepUsers: [] });
+    expect(impl.storage.collaborators.get(VIEWER)).toBeUndefined();
     await expect(snapshot.refresh()).rejects.toThrow(`No such gadget: ${GADGET_ID}`);
   }));
 
@@ -295,8 +360,8 @@ describe("gadget snapshots", () => {
     using snapshot = await viewer.getGadgetSnapshot(GADGET_ID);
     let takenAt = await snapshot.getRefreshedAt();
     let view = { gadgetId: GADGET_ID, mode: "view" } as const;
-    let viewLink = await owner.createShareLink(view);
-    let useLink = await owner.createShareLink({ gadgetId: GADGET_ID }, undefined, { default: true });
+    impl.storage.linkPolicies.put(
+        { target: { gadgetId: GADGET_ID }, access: "view", updated: new Date(0) });
 
     allowSnapshotSharing(impl, false);
     let refused = "Sharing gadget snapshots is disabled on this deployment by an administrator.";
@@ -308,19 +373,16 @@ describe("gadget snapshots", () => {
     expect(await snapshot.getRefreshedAt()).toEqual(takenAt);
     expect(snapshotNames(impl)).toHaveLength(1);
 
-    // No view grant is made, nor is anyone narrowed to one: refused before anything is severed.
-    // A view link mints no key a new recipient could redeem, while a live link still does.
+    // No view grant or policy is made, nor is anyone narrowed to one: refused before anything is
+    // severed.
     let grants = impl.storage.collaborators.get(VIEWER);
-    let keys = Array.from(impl.storage.shareKeys.list());
+    let policies = Array.from(impl.storage.linkPolicies.list());
     await expect(owner.addCollaborator("someone", view)).rejects.toThrow(refused);
-    await expect(owner.createShareLink(view)).rejects.toThrow(refused);
-    await expect(owner.newShareLinkKey(viewLink.linkId)).rejects.toThrow(refused);
-    await expect(owner.removeCollaborator(VIEWER, [], GADGET_ID, true)).rejects.toThrow(refused);
-    await expect(owner.changeDefaultShareLink(useLink.linkId, view, [])).rejects.toThrow(refused);
+    await expect(owner.setLinkPolicy({ gadgetId: GADGET_ID }, "view", [])).rejects.toThrow(refused);
+    await expect(owner.changeCollaboratorAccess(VIEWER, GADGET_ID, "view"))
+        .rejects.toThrow(refused);
     expect(impl.storage.collaborators.get(VIEWER)).toEqual(grants);
-    expect(Array.from(impl.storage.shareKeys.list())).toEqual(keys);
-    await owner.newShareLinkKey(useLink.linkId);
-    expect(Array.from(impl.storage.shareKeys.list())).toHaveLength(keys.length + 1);
+    expect(Array.from(impl.storage.linkPolicies.list())).toEqual(policies);
 
     // The view grant is kept, and opens what the gadget now holds once allowed again.
     expect(await viewer.isViewOnly(GADGET_ID)).toBe(true);

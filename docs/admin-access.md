@@ -212,7 +212,7 @@ shaped as the matching `Overseer` reads are where there is one:
   [The five content reads](#the-five-content-reads)): `getChat()`, `readChatAttachment()`,
   `readFile()`, `readFileAtCommit()` and `readPendingFile()`.
 - **Connections and sharing**: `listGatekeepers()`, `listObservers()`,
-  `listObserverRequirements()`, `listShareLinks()`, `listAutoApprovals()` and `listBlueprints()`.
+  `listObserverRequirements()`, `listLinkPolicies()`, `listShareLinks()`, `listAutoApprovals()` and `listBlueprints()`.
   `listObservers()` lists which collaborators hold an observer record, and the account each chose
   for each connection. `listObserverRequirements()` lists what a recipient of a share would have
   to verify: the connections that sharing the workspace, or one gadget, asks them to pass.
@@ -284,8 +284,7 @@ An admin read never reaches a connection, and reads only what the workspace stor
   from their records.
 
 Beyond the workspace's own storage, a view asks only its owner's account, for two things. One is
-the owner's profile: in `describe()`, and in `listShareLinks()`, which uses the same lookup and
-only when the owner created a link. The other is the owner's account-wide grant, asked for only
+the owner's profile, in `describe()`. The other is the owner's account-wide grant, asked for only
 when a call that would return content finds no live grant in the workspace's own storage (see
 [The account-wide grant](#the-account-wide-grant)). That question is the one outward call content
 reads add.
@@ -1005,10 +1004,10 @@ and of a user's account:
   link to code the view withholds), the ids of the blueprints the workspace publishes (an id is a
   share link to the blueprint's code, as `upstream` is), and the descriptions and fields of
   actions, observations and hooks. Kept: titles (of the workspace, chats, gadgets, actions and
-  resources), collaborators with the notes on their grants, observer records and their account
+  resources), collaborators with their grants and who invited them, observer records and their account
   ids, connections with their resource URLs and who created each, file names and changed paths,
   commit ids, authors and times, attachment names, types and sizes and each attachment's `oid`,
-  share links' notes, blueprint titles and descriptions, and diagnostics. Titles, names, notes and
+  link policies, blueprint titles and descriptions, and diagnostics. Titles, names, notes and
   a blueprint's description are written by members and agents and can echo content, restricted
   data included. A blueprint's description is kept, where the description of an action, an
   observation or a hook is withheld.
@@ -1258,8 +1257,9 @@ place, and the rest (messages, an attachment's bytes, files) comes from
 | `listGatekeepers()` | Each connection's resource title and URL, vendor, creation spec, creator, bindings and hooks | Each hook's `description.description`, and a creation spec's `configuration`, which an agent wrote |
 | `listObservers()` | The collaborators holding an observer record, with their account choices | Nothing |
 | `listObserverRequirements()` | The connections a grant's recipient would have to pass | Nothing |
-| `listShareLinks()` | Each link's id, note, creator, role, gadget or gadgets, and whether it is its creator's default link | Nothing: the listing holds no key that redeems a link |
-| `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on | Nothing |
+| `listLinkPolicies()` | Each link policy that is on: its target (the workspace or a gadget), the access it gives, and when it was set | Nothing: a target's link is its own URL, and the listing adds no secret |
+| `listShareLinks()` | Each share link that still works: its id, note, creator, and the workspace or the gadgets it gives | Nothing: the listing holds no key that redeems a link |
+| `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on (the rules no longer decide anything) | Nothing |
 | `listBlueprints()` | Each published blueprint's title, description, version and code date | Each `id`, and `screenshotUrl`, which holds the id |
 | `getDiagnostics()` | Counts, the chats with an agent turn recorded, the storage's version and size, times and who is present | Nothing |
 

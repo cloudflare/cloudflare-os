@@ -1933,10 +1933,10 @@ export type ObservationDescription = {
 
   /**
    * If true, then once any observation carrying this flag is authorized, only collaborators the
-   * owner added directly keep access: share links stop granting anything (none can be created,
-   * copied, or redeemed), and people who joined through a link or through another collaborator
-   * lose access, restarting the gadget if any are present. After that, only the owner can add
-   * collaborators, one at a time. Those who remain are still subject to `addObserver()`
+   * owner invited keep access: every link policy is turned off and can't be turned on again, and
+   * people who joined through a link or were invited by another collaborator lose access,
+   * restarting the gadget if any are present. After that, only the owner can add collaborators,
+   * one at a time. Those who remain are still subject to `addObserver()`
    * verification on every open.
    *
    * Typically paired with `containsRestrictedData`, for data sources whose own sharing model

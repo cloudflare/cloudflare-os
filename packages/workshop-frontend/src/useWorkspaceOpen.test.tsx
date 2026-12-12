@@ -75,7 +75,6 @@ function WorkspaceProbe({ authenticatedApi }: { authenticatedApi: RpcStub<Authen
   const state = useWorkspaceOpen({
     id: 'workspace-1',
     authenticatedApi,
-    onInvalidShareKey: () => {},
     onMetadata: () => {},
     onShareKeyConsumed: () => {},
   })
@@ -119,7 +118,6 @@ describe('useWorkspaceOpen', () => {
       useWorkspaceOpen({
         id: 'workspace-1',
         authenticatedApi,
-        onInvalidShareKey: () => {},
         onMetadata: () => {},
         onShareKeyConsumed: () => {},
       })
@@ -173,22 +171,23 @@ describe('useWorkspaceOpen', () => {
     expect(deniedOverseerDispose).toHaveBeenCalledOnce()
   })
 
-  it('shows the share-links-disabled page when a new redeemer is refused', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const overseer = disposableStub({
-      subscribeToMetadata: vi.fn<() => Promise<RpcStub<{}>>>(async () => {
-        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled)
-      }),
-    }) as unknown as RpcStub<Overseer>
+  it('redeems an old share-link fragment when opening the workspace', async () => {
+    window.history.replaceState(null, '', '#share=abc123')
+    const openWorkspace = vi.fn<(...args: unknown[]) => RpcStub<Overseer>>(() => openOverseer())
+    const authenticatedApi = { openWorkspace } as unknown as RpcStub<AuthenticatedApi>
 
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-    await act(async () => root!.render(<WorkspaceProbe authenticatedApi={api(overseer)} />))
+    try {
+      container = document.createElement('div')
+      document.body.append(container)
+      root = createRoot(container)
+      await act(async () => root!.render(<WorkspaceProbe authenticatedApi={authenticatedApi} />))
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
 
-    expect(container.textContent).toContain('Share links are turned off for this workspace')
-    expect(container.textContent)
-      .toContain('Ask the workspace owner to add you directly, then try again.')
+    expect(container.textContent).toBe('Quarterly planning')
+    expect(openWorkspace).toHaveBeenCalledOnce()
+    expect(openWorkspace.mock.calls[0]).toEqual(['workspace-1', 'abc123', expect.anything()])
   })
 
   it('retries a reopen that fails on a live connection until it succeeds', async () => {
@@ -272,7 +271,6 @@ describe('useWorkspaceOpen', () => {
         const workspace = useWorkspaceOpen({
           id: 'workspace-1',
           authenticatedApi,
-          onInvalidShareKey: () => {},
           onMetadata: () => {},
           onShareKeyConsumed: () => {},
         })

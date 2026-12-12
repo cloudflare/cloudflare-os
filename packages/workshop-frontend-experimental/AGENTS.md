@@ -1926,24 +1926,36 @@ which goes to the members, and Invite, for whoever may
 (`workspaces/sharingRules.ts`, plain and tested): the owner, and whoever can edit until its data
 says only the owner may let anyone in (`ownerInvitesOnly`). Someone who can only use it is not
 told who else can. `SharingSession` (plain, tested, like `ChatSession`) holds the workspace while
-the dialog is open: people are invited one at a time, a name that would change nothing says why
-without asking, and access is taken away from a person's row, the server first saying what that
-does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
-(each sharer has one default link for what they share) lets anyone in the deployment get it from
-the page it was copied on (from a gadget, that gadget alone, `/gadget/<workspace>-<urlId>`, by
-its link id, `GadgetSummary.urlId`, which the dialog is given by the gadget's pane or reads from
-the workspace, `useGadgetUrlId`, and which only Copy link waits for: people and the link's access
-are shown and changed without it. It is the same page in this app and the old one, so that
-whoever is served either UI is let in, `sharedPage`), its key in the fragment, which `ShareLinkGate` sends
-with the one call that opens the workspace (`openWorkspace(id, key)`), or on a link page the
-gadget alone (`openGadget(id, urlId, key)`), before anything is shown, forgetting it from
-the address once the server has said what it did, so that a dead link (the workspace takes no
-links, `shareLinksDisabled`, or refuses the viewer even with the key, as an unknown or turned-off
-one comes to), a confirmation declined, which is asked only of someone the key has let in, and a
-dropped connection, which keeps the key to try again, are each said as what they are. It is
-found among `listShareLinks()` (the viewer's `default` link for what is shared), and Copy link mints its key only when chosen
-(`SharingSession.linkToCopy`). Turned off, whoever came in by it keeps what it gave them, decided
-by the server as it turns it off (`revokeShareLink(linkId, "everyone")`).
+the dialog is open: people are invited one at a time (`addCollaborator(username, grant)`), a name
+that would change nothing says why without asking, and each row says who invited them, or that the
+link let them in, from their `grants` (`howAdmitted`). Whoever can edit can take anyone's access
+away but the owner's (`ShareStanding.canManage`), even once only the owner may invite: at once,
+from their row (`removeCollaborator(profileId, gadgetId?)`), with no question first, as it takes
+nobody else's, those they invited included; from a gadget, they lose that gadget alone, and a
+gadget's row switches between Can use and Can view (`changeCollaboratorAccess`), use given only by
+whoever may invite. The link is the page's own address, the workspace's or, from a gadget, that
+gadget alone, `/gadget/<workspace>-<urlId>`, by its link id, `GadgetSummary.urlId`, which the
+dialog is given by the gadget's pane or reads from the workspace, `useGadgetUrlId`, and which only
+Copy link waits for: people and the link's access are shown and changed without it. It is the
+same page in this app and the old one, so that whoever is served either UI gets in
+(`sharedPage`), and Copy link copies it as it is. What opening it gives is what is shared's one
+link policy (`listLinkPolicies()`), whoever set it: General access, Restricted or Can join for a
+workspace, Restricted, Can use or, while the deployment allows snapshots, Can view for a gadget,
+set by whoever can edit (`setLinkPolicy(target, access, "everyone")`), and off and not to be
+changed once only the owner may invite. Turned off or narrowed, whoever came in by it keeps what
+it gave them, as the viewer's invitation, decided by the server in the same step. The workspace
+opens as any other (`openWorkspace(id)`): a policy that admits the viewer lets them in, and
+records it.
+
+Share links made before link policies can no longer be made, but still let in whoever opens one:
+its key in the fragment (`#share=<key>`, kept by `routes/-legacy.ts` as it takes an old address
+to its page here), which `ShareLinkGate` sends with the one call that opens the workspace
+(`openWorkspace(id, key)`), or on a link page the gadget alone (`openGadget(id, urlId, key)`),
+before anything is shown, forgetting it from the address once the server has said what it did,
+so that a dead link (the workspace takes no links, `shareLinksDisabled`, or refuses the viewer
+even with the key, as an unknown or deleted one comes to), a confirmation declined, which is
+asked only of someone the key has let in, and a dropped connection, which keeps the key to try
+again, are each said as what they are.
 
 A link to one gadget opens it alone, at its link page, `/gadget/<workspace>-<urlId>`, the same
 address as the old UI's (`routes/_app/gadget.$linkId.tsx`, which takes only ids
@@ -1985,7 +1997,7 @@ the gadget being opened, which shows it while it loads (`useAccessQuestion`), or
 where no pane is showing one of its gadgets, in the page's place beside the sidebar
 (`usePageAccessQuestion`, which `_app` puts where the page or an item's own page would be), with
 what it covers kept out of sight under it, the sidebar there to go elsewhere by, and Cancel. Only
-before the app's frame is there (a shared link being let in by) is it the whole window. A gadget's
+before the app's frame is there is it the whole window. A gadget's
 question is asked only in its own pane (`connections/accessQuestions.ts`, plain and tested): what
 reads a gadget in the background, such as its agents' bindings, waits unasked until it is shown or
 its workspace is left, and what can be asked meanwhile is. Each service once (`accessServices`, in
@@ -2017,8 +2029,8 @@ today that is never someone who can't open the app: it is offered wherever it ca
 
 What a link to an app shows someone who can't simply open it is at `/gallery/no-access`
 (`?case=`, `&template=off`, development only): the real page in the app's frame, over a fake
-backend that refuses or asks as the real one does (`gallery/noAccessApi.ts`): not invited, a share
-link it no longer takes (`BrokenShareLink`), deleted, and shared to use with a dozen resources to
+backend that refuses or asks as the real one does (`gallery/noAccessApi.ts`): not invited (its
+link restricted or turned off), deleted, and shared to use with a dozen resources to
 confirm, first and again after an account was refused, with the real `ObserverAccessProvider`
 (given the workspace on screen as `viewing`, which the address does not say there), through to the
 app, and the template offered as it would be were the backend to say so.

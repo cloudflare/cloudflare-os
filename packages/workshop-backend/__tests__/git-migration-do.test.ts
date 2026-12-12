@@ -13,8 +13,8 @@
 //
 // The version-3 action-index backfill, the version-4 workpiece-type stamp, the version-5
 // blueprint-upstream backfill, the version-6 spawner-bindings move, the version-7 gadget-grant
-// freeze and the version-12 removal of connections with no creation spec ride the same
-// constructor trigger, so their tests live here too.
+// freeze, the version-12 removal of connections with no creation spec and the version-14
+// link-policy migration ride the same constructor trigger, so their tests live here too.
 
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
@@ -26,6 +26,8 @@ import { HISTORY_COMMIT_GAP_MS } from "../src/storage-schema/overseer-git-migrat
 import {
   OVERSEER_STORAGE_VERSION, UPSTREAM_BACKFILL_MESSAGE_LIMIT, migrateToBlueprintUpstreams,
 } from "../src/storage-schema/overseer-migrations";
+import type { CollaboratorRecord } from "../src/storage-schema/overseer-storage.js";
+import { makeUserStorage } from "../src/storage-schema/user-storage.js";
 import {
   LegacyWorkspace, MINUTE, T0, USER, expectHeadsMatchDoc, readDocFiles, setFile,
 } from "./legacy-workspace";
@@ -444,6 +446,14 @@ describe("the spawner-bindings move via the Overseer constructor", () => {
   });
 });
 
+// The graph is rooted at the owner's profile.id, which version 12 asks the owner's account for.
+async function seedOwner(impl: any, name: string, profileId: string): Promise<void> {
+  let owner = env.TEST_USER.getByName(name);
+  await runInDurableObject(owner, (_instance, ctx) =>
+    makeUserStorage(ctx.storage).profile.put({ type: "user", id: profileId, name: "Owner" }));
+  impl.storage.ownerId.put(owner.id.toString());
+}
+
 describe("the gadget-grant freeze via the Overseer constructor", () => {
   it("freezes each grant of every gadget to the permanent gadgets before anything reads it",
       async () => {
@@ -461,6 +471,7 @@ describe("the gadget-grant freeze via the Overseer constructor", () => {
         { type: "user", sharer: "owner", created, role: "use", note: "trip" },
         { type: "shareKey", keyId: "link", created, role: "use" },
       ] });
+      await seedOwner(impl, "gadget-grants-owner", "owner");
       impl.storage.version.put(6);
     });
 
@@ -468,12 +479,15 @@ describe("the gadget-grant freeze via the Overseer constructor", () => {
 
     await inOverseer("gadget-grants", async impl => {
       expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION);
-      // Gadget 101 is still provisional to a chat, so it is not among them.
-      expect(impl.storage.shareKeys.get("link")).toMatchObject({ role: "use", gadgetIds: [100, 102] });
-      expect(impl.storage.collaborators.get("bob").addedBy).toEqual([100, 102].map(gadgetId =>
-          ({ type: "user", sharer: "owner", created, role: "use", note: "trip", gadgetId }))
-          .concat([100, 102].map(gadgetId =>
-              ({ type: "shareKey", keyId: "link", created, role: "use", gadgetId }))));
+      // Gadget 101 is still provisional to a chat, so it is not among them. Version 14 then turns
+      // the frozen grants into the owner's invitations, which cover the link's; the link stays.
+      expect(impl.storage.collaborators.get("bob")).toEqual({
+        profile: { type: "user", id: "bob", name: "Bob" },
+        invited: [100, 102].map(gadgetId => ({ grant: { gadgetId }, by: "owner", at: created })),
+        link: [],
+      });
+      expect(Array.from(impl.storage.shareKeys.list(), (record: { id: string }) => record.id))
+          .toEqual(["link"]);
       impl.ownerProfileId = "owner";
       expect((await impl.getSharingManager()).getEffectiveAccess("bob"))
           .toEqual({ role: "use", gadgetIds: [100, 102] });
@@ -536,6 +550,70 @@ describe("the removal of connections with no creation spec via the Overseer cons
       expect(impl.storage.boundHooks.get(5)).toBeUndefined();
       expect(impl.storage.actions.get(3)).toMatchObject({ enabled: false });
       expect(impl.storage.actions.get(3)).not.toHaveProperty("hookId");
+    });
+  });
+});
+
+describe("the link-policy migration via the Overseer constructor", () => {
+  it("freezes the access the permission graph gave into invitations and share link grants, " +
+      "with no link policies", async () => {
+    let created = new Date(0);
+    let at = new Date(1000);
+    let profile = (id: string) => ({ type: "user", id, name: id });
+    await inOverseer("link-policies", async impl => {
+      impl.storage.gadgets.put({
+        type: "gadget", id: 100, title: "Trip", created, bindingName: "TRIP", bindings: {},
+      });
+      impl.storage.shareKeys.put({ id: "live", created, createdBy: "carol", role: "use", gadgetId: 100 });
+      impl.storage.shareKeys.put({ id: "copy", alias: "live" });
+      impl.storage.shareKeys.put({ id: "revoked", created, createdBy: "owner", revoked: true });
+      let put = (id: string, addedBy: unknown[]) =>
+        impl.storage.collaborators.put({ profile: profile(id), addedBy });
+      // Carol builds through the owner; what she shared counts, and is frozen as hers.
+      put("carol", [{ type: "user", sharer: "owner", created: at, role: "build", note: "hi" }]);
+      put("dave", [{ type: "user", sharer: "carol", created: at, role: "use", gadgetId: 100,
+        mode: "view" }]);
+      put("erin", [{ type: "shareKey", keyId: "live", created: at, role: "use", gadgetId: 100 }]);
+      // The owner's edge wins over another sharer's of the same target.
+      put("gina", [
+        { type: "user", sharer: "carol", created: at, role: "build" },
+        { type: "user", sharer: "owner", created, role: "build" },
+      ]);
+      // A revoked link's, an unreachable sharer's and a "use" sharer's grants count for nothing.
+      put("frank", [{ type: "shareKey", keyId: "revoked", created: at }]);
+      put("hal", [{ type: "user", sharer: "nobody", created: at, role: "build" }]);
+      put("ivan", [{ type: "user", sharer: "dave", created: at, role: "use", gadgetId: 100 }]);
+      await seedOwner(impl, "link-policies-owner", "owner");
+      impl.storage.version.put(11);
+    });
+
+    await abortAllDurableObjects();
+
+    await inOverseer("link-policies", async impl => {
+      expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION);
+      let records = Object.fromEntries(Array.from(impl.storage.collaborators.list(),
+          (record: CollaboratorRecord) => [record.profile.id, record]));
+      expect(records).toEqual({
+        carol: { profile: profile("carol"), invited: [{ grant: "workspace", by: "owner", at }], link: [] },
+        dave: { profile: profile("dave"),
+          invited: [{ grant: { gadgetId: 100, mode: "view" }, by: "carol", at }], link: [] },
+        erin: { profile: profile("erin"), invited: [],
+          link: [{ grant: { gadgetId: 100 }, at, shareLink: "live" }] },
+        gina: { profile: profile("gina"),
+          invited: [{ grant: "workspace", by: "owner", at: created }], link: [] },
+      });
+      // The revoked link is deleted; the live one and its copy keep working.
+      expect(Array.from(impl.storage.shareKeys.list(), (record: { id: string }) => record.id).sort())
+          .toEqual(["copy", "live"]);
+      expect(Array.from(impl.storage.linkPolicies.list())).toEqual([]);
+
+      // Nothing stays transitive: removing Carol leaves what she shared.
+      impl.ownerProfileId = "owner";
+      let sharing = await impl.getSharingManager();
+      sharing.removeCollaborator({ profileId: "owner", isOwner: true }, "carol");
+      expect(sharing.getEffectiveAccess("dave"))
+          .toEqual({ role: "use", gadgetIds: [100], viewOnly: [100] });
+      expect(sharing.getEffectiveAccess("erin")).toEqual({ role: "use", gadgetIds: [100] });
     });
   });
 });

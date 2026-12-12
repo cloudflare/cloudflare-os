@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, LinkAccess, LinkPolicyInfo, ShareLinkInfo, ShareTarget, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -62,8 +62,8 @@ import {
   OVERSEER_STORAGE_VERSION, migrateToActionIndexes, migrateToBlueprintUpstreams,
   migrateToBranchIndex, migrateToChatIndexes, migrateToCreationSpecs, migrateToFrozenGadgetGrants,
   migrateToGadgetUrlIds, migrateToGitStorage,
-  migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
-  migrateToWorkpieceTypes,
+  migrateToHeldStaging, migrateToLinkPolicies, migrateToMultiGadget, migrateToRejectedOrphans,
+  migrateToSpawnerBindings, migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -1130,7 +1130,7 @@ class OverseerImpl implements AgentHooks {
   defaultGadgetId?: WorkpieceId;
 
   // The owner's profile.id (username/email). Cached in memory (not persisted) for use
-  // in permission graph calculations. Populated when the owner calls open(), or lazily
+  // in sharing calculations. Populated when the owner calls open(), or lazily
   // via an RPC to the owner's UserDO when needed.
   ownerProfileId?: string;
 
@@ -2818,9 +2818,10 @@ class OverseerImpl implements AgentHooks {
         if (headState && !this.storage.nextChatSequences.get(chatId)?.headStateAt) this.#headStateChanged(chatId);
       }
       // Last, through the removal path, once interrupted applies are recorded and the tracking it
-      // announces through is installed (see migrateToCreationSpecs). The version after it follows.
+      // announces through is installed (see migrateToCreationSpecs). The versions after it follow.
       migrateToCreationSpecs(this);
       migrateToGadgetUrlIds(this);
+      await migrateToLinkPolicies(this);
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
@@ -8397,8 +8398,8 @@ class OverseerImpl implements AgentHooks {
       await this.#enforceExcludeObservers(gatekeeperId, description.excludeObservers);
     }
 
-    // Setting ownerInvitesOnly narrows access to direct owner grants (see
-    // SharingManager.computeEffectiveAccess), so the first observation to set it snapshots who had
+    // Setting ownerInvitesOnly narrows access to the owner's invitations (see
+    // SharingManager.applyOwnerInvitesOnly), so the first observation to set it snapshots who had
     // access beforehand. The manager may need an RPC on first use; from the flag read below through
     // the diff after the writes, nothing awaits.
     let sharing = description.ownerInvitesOnly && !this.storage.ownerInvitesOnly.get()
@@ -8410,7 +8411,8 @@ class OverseerImpl implements AgentHooks {
         gatekeeperId, description, caller, executionId, subresources => {
       if (hookId !== undefined) requireLiveHook(this, hookId);
       let baseline = sharing && !this.storage.ownerInvitesOnly.get()
-          ? sharing.computeEffectiveAccess() : undefined;
+          ? sharing.snapshotAccess() : undefined;
+      let affected: AffectedCollaborator[] = [];
 
       // One transaction: a failed audit write must not leave a policy flag latched without the
       // revocation below, nor an action ID spent.
@@ -8423,6 +8425,7 @@ class OverseerImpl implements AgentHooks {
         }
         if (description.ownerInvitesOnly) {
           this.storage.ownerInvitesOnly.put(true);
+          if (sharing && baseline) affected = sharing.applyOwnerInvitesOnly(baseline);
         }
 
         let actionId = this.storage.nextActionId.get();
@@ -8448,24 +8451,21 @@ class OverseerImpl implements AgentHooks {
       });
       this.#associateAction(caller, actionId);
 
-      if (sharing && baseline) {
-        let affected = sharing.computeAffectedByOwnerInvitesOnly(baseline);
-        if (affected.length > 0) {
-          let refresh = this.refreshAffectedCollaboratorListings(affected);
-          // Anyone who joined through a link or through another collaborator just lost access (or
-          // was downgraded), so sever live sessions as removeCollaborator does, after the writes
-          // above. The observation doesn't wait for cleanup: User DO updates are journaled before
-          // the restart, while observer teardown remains best-effort (see removeCollaborator).
-          this.scheduleAccessRestart(
-              "Gadget restarted to revoke access for people the owner did not add directly.");
-          this.tearDownLostObservers(affected)
-              .then(() => refresh)
-              .catch(err => {
-                this.logger.warn("failed to clean up after ownerInvitesOnly revoked access", {
-                  event: "sharing.owner.invites.only.cleanup.failed", error: err,
-                });
+      if (affected.length > 0) {
+        let refresh = this.refreshAffectedCollaboratorListings(affected);
+        // Anyone who joined through a link or was invited by another collaborator just lost access
+        // (or was downgraded), so sever live sessions as removeCollaborator does, after the writes
+        // above. The observation doesn't wait for cleanup: User DO updates are journaled before the
+        // restart, while observer teardown remains best-effort (see removeCollaborator).
+        this.scheduleAccessRestart(
+            "Gadget restarted to revoke access for people the owner did not invite.");
+        this.tearDownLostObservers(affected)
+            .then(() => refresh)
+            .catch(err => {
+              this.logger.warn("failed to clean up after ownerInvitesOnly revoked access", {
+                event: "sharing.owner.invites.only.cleanup.failed", error: err,
               });
-        }
+            });
       }
     });
   }
@@ -9777,7 +9777,7 @@ class OverseerImpl implements AgentHooks {
   // what its holder is entitled to. Both checks that gate a session run only at open() (see the
   // sharing docs), so without this a stale session would survive until something else happened to
   // disconnect it. Two kinds of change need it:
-  // - Access removed or downgraded (removeCollaborator, revokeShareLink, workspace deletion):
+  // - Access removed or downgraded (removeCollaborator, setLinkPolicy, workspace deletion):
   //   someone who just lost access could keep using the session they already have.
   // - Verification scope widened (see #restartIfSessionsAffected): a collaborator's live session
   //   was verified against a smaller set of gatekeepers than the workspace now holds.
@@ -9788,9 +9788,9 @@ class OverseerImpl implements AgentHooks {
   // We restart by aborting the whole DO. Aborting propagates to clients: the `notifyClosed` stub
   // handed to each session is disposed without being called, which AuthenticatedApiImpl detects
   // and reacts to by killing the browser WebSocket, forcing a reconnect that re-runs open() and
-  // re-checks the (now-changed) permission graph. These events are rare, so the disruption is
-  // acceptable -- and DOs restart unpredictably anyway, so reconnects need to be made as painless
-  // as possible regardless.
+  // re-checks the (now-changed) invitations and link policies. These events are rare, so the
+  // disruption is acceptable -- and DOs restart unpredictably anyway, so reconnects need to be
+  // made as painless as possible regardless.
   //
   // Two precautions before the abort:
   // - `ctx.abort()` does not respect the output gate, so we explicitly flush the triggering change
@@ -9800,7 +9800,7 @@ class OverseerImpl implements AgentHooks {
   //   further writes in the same turn -- those would be racing the abort.
   // - We delay the abort briefly so the triggering RPC's response can reach the caller (typically
   //   the owner, who is also connected and will be disconnected) before their connection drops.
-  //   Without the delay their own removeCollaborator()/revokeShareLink() call might reject with a
+  //   Without the delay their own removeCollaborator()/setLinkPolicy() call might reject with a
   //   connection error even though it succeeded.
   async scheduleAccessRestart(reason: string): Promise<void> {
     await this.ctx.storage.sync();
@@ -13890,7 +13890,7 @@ class OverseerImpl implements AgentHooks {
 
   // The authorization gate every non-owner entry point (open(), and resumed agent turns in
   // #resumeAgent) must pass through, but for open() of a gadget link, whose "use" shell is
-  // unverified alike: resolve the caller's effective access, then verify a "build"
+  // unverified alike: resolve the caller's access, then verify a "build"
   // collaborator as an observer of everything this workspace has read. Returns null for no access;
   // verification failures throw. Collaborators with "use" access are not verified here: what they
   // are admitted to is a workspace shell showing nothing any gadget read, and they are verified for
@@ -13900,6 +13900,12 @@ class OverseerImpl implements AgentHooks {
   // initiator to build access. `configureCb` is forwarded to ensureObserver to prompt for
   // unconfigured account choices; without it, verification is non-interactive and an unconfigured
   // binding denies access. `open` is the open this is for, if any (see SharingOpen).
+  //
+  // Only an open, which is the caller opening the workspace's link, passes `viaLinkFor` (the
+  // caller's user id): their access is then what the link policies admit them to as well as their
+  // stored grants (see SharingManager.getAdmissibleAccess), and "build" from the workspace's policy
+  // alone is recorded as their link grant once verified (see recordLinkAdmission). Anything else,
+  // such as a resumed agent turn, acts on stored grants alone.
   async authorizeCollaborator(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
@@ -13907,9 +13913,11 @@ class OverseerImpl implements AgentHooks {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
         open?: SharingOpen;
+        viaLinkFor?: string;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
-    let access = sharing.getEffectiveAccess(profileId);
+    let access = opts.viaLinkFor === undefined
+        ? sharing.getEffectiveAccess(profileId) : sharing.getAdmissibleAccess(profileId);
     if (!access || (opts.requireBuild && access.role !== "build")) return null;
     if (access.role !== "build") return access;
 
@@ -13923,7 +13931,10 @@ class OverseerImpl implements AgentHooks {
     // observe the count dip to zero across the handoff.
     let leaveSession = this.joinSession({kind: "build", profileId});
     try {
-      await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
+      await this.#admitObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
+      if (opts.viaLinkFor !== undefined && sharing.getEffectiveAccess(profileId)?.role !== "build") {
+        await this.recordLinkAdmission(opts.viaLinkFor, profileId, "workspace");
+      }
     } finally {
       leaveSession();
     }
@@ -13931,12 +13942,13 @@ class OverseerImpl implements AgentHooks {
   }
 
   // How `profileId` may open gadget `gadgetId`: "live", only to "view" it as a snapshot, or not at
-  // all (null). Their effective access decides -- re-read live, since the workspace shell they
-  // hold was admitted with whatever access they had then -- and the gadget must be one that can be
-  // opened.
+  // all (null). Their access decides -- re-read live, since the workspace shell they hold was
+  // admitted with whatever access they had then -- and the gadget must be one that can be opened.
+  // Every caller acts for a session that opened the workspace's link, so what the link policies
+  // admit anyone to counts (see SharingManager.getAdmissibleAccess).
   async gadgetOpenMode(profileId: string, gadgetId: WorkpieceId)
       : Promise<"live" | "view" | null> {
-    let access = (await this.getSharingManager()).getEffectiveAccess(profileId);
+    let access = (await this.getSharingManager()).getAdmissibleAccess(profileId);
     if (!access || !accessIncludesGadget(access, gadgetId) || !this.isShareableGadget(gadgetId)) {
       return null;
     }
@@ -13949,11 +13961,12 @@ class OverseerImpl implements AgentHooks {
   // revealing whether the gadget exists; verification failures throw. A failure denies only this
   // gadget: the others they hold keep the access their own gets verified. `configureCb` is as for
   // authorizeCollaborator. The in-flight session lease and its handoff are too: it counts as a
-  // session holding this gadget, so widening the gadget's scope mid-verification restarts it.
+  // session holding this gadget, so widening the gadget's scope mid-verification restarts it. Live
+  // access from the gadget's link policy alone is recorded as their link grant once verified.
   // `open` is the open this is for, if any (see SharingOpen).
   async authorizeGadget(
       profileId: string,
-      clientUser: DurableObjectStub<UserDurableObject>,
+      userId: string,
       gadgetId: WorkpieceId,
       configureCb?: RpcStub<ObserverConfigCallback>,
       open?: SharingOpen): Promise<boolean> {
@@ -13962,13 +13975,164 @@ class OverseerImpl implements AgentHooks {
       open?.refuse(mode === "view" ? "view_only" : "no_gadget_access");
       return false;
     }
+    let clientUser = this.users.get(this.users.idFromString(userId));
     let leaveSession = this.joinSession({kind: "use", profileId}, gadgetId);
     try {
-      await this.ensureObserver(profileId, clientUser, {gadgetId}, configureCb, open);
+      await this.#admitObserver(profileId, clientUser, {gadgetId}, configureCb, open);
+      let stored = (await this.getSharingManager()).getEffectiveAccess(profileId);
+      if (!stored || !accessIncludesLiveGadget(stored, gadgetId)) {
+        if (await this.recordLinkAdmission(userId, profileId, {gadgetId})) {
+          this.listSharedWorkspace(userId, profileId);
+        }
+      }
     } finally {
       leaveSession();
     }
     return true;
+  }
+
+  // ensureObserver(), for an admission. One a link policy allowed for someone holding no stored
+  // grant leaves an observer record and gatekeeper registrations that nothing else would tear
+  // down when it fails, since they never had access to lose (see tearDownLostObservers), so drop
+  // them here.
+  async #admitObserver(profileId: string, clientUser: DurableObjectStub<UserDurableObject>,
+                       grant: CollaboratorGrant, configureCb?: RpcStub<ObserverConfigCallback>,
+                       open?: SharingOpen): Promise<void> {
+    try {
+      await this.ensureObserver(profileId, clientUser, grant, configureCb, open);
+    } catch (err) {
+      await this.#dropUnadmittedObserver(profileId);
+      throw err;
+    }
+  }
+
+  // Delete `profileId`'s observer record and de-register it from every gatekeeper, if they hold no
+  // stored grant: what an admission a link policy allowed them left, once it failed.
+  async #dropUnadmittedObserver(profileId: string): Promise<void> {
+    if ((await this.getSharingManager()).getEffectiveAccess(profileId)) return;
+    let observer = this.storage.observers.get(profileId);
+    if (!observer) return;
+    this.storage.observers.delete(profileId);
+    await this.#removeObserverFromGatekeepers(
+        observer.observerId, [...this.storage.gatekeepers.list()].map(gk => gk.id));
+  }
+
+  // Record that a link policy admitted `profileId` (user `userId`) to what `grant` gives, once
+  // that admission has passed (see SharingManager.recordLinkAdmission). Refused if the policy no
+  // longer gives it, as when it was turned off while they were being verified; the observer
+  // registration the admission made for someone with no stored grant is then dropped. Returns
+  // whether this is their first stored grant, for which the caller lists the workspace on their
+  // home page (see listSharedWorkspace) unless it is about to anyway.
+  async recordLinkAdmission(userId: string, profileId: string, grant: CollaboratorGrant)
+      : Promise<boolean> {
+    let clientUser = this.users.get(this.users.idFromString(userId));
+    let profile = await retryOnDoReset(() => clientUser.whoami(), this.logger);
+    let sharing = await this.getSharingManager();
+    let first = !sharing.getEffectiveAccess(profileId);
+    let shareTarget = grant === "workspace" ? "workspace" as const : "gadget" as const;
+    try {
+      sharing.recordLinkAdmission(profile, grant);
+    } catch (err) {
+      this.logger.info("refused a link admission its policy no longer gives", {
+        event: "sharing.link.admission.refused", shareTarget,
+      });
+      await this.#dropUnadmittedObserver(profileId);
+      throw err;
+    }
+    this.logger.info("recorded a link admission", {event: "sharing.link.admitted", shareTarget});
+    return first;
+  }
+
+  // List this workspace on collaborator `profileId`'s (user `userId`'s) home page, or refresh it
+  // there, in the background, if they hold a stored grant. Called each time they open it, and when
+  // a link policy records their first grant of a gadget.
+  listSharedWorkspace(userId: string, profileId: string): void {
+    let gadgetId = this.ctx.id.toString();
+    let clientUser = this.users.get(this.users.idFromString(userId));
+    void (async () => {
+      let lateRole: CollaboratorRole | null | undefined;
+      // Whether their chats' starting points were handed over: "build", and admitted.
+      let seeded = false;
+      try {
+        const ownerProfile = await this.ownerUserDo().whoami();
+        // Access may have been revoked or changed (or the workspace deleted) during the await.
+        let sharing = await this.getSharingManager();
+        let current = sharing.getEffectiveAccess(profileId);
+        if (!current || !this.ownerId || this.storage.deleting.get()) return;
+        // Initial admission skips earlier alerts. Carry the timeline boundaries in this existing
+        // callback so the User DO can initialize under its thread mutex without another RPC.
+        // Enrollment is best-effort: events racing this first registration are not guaranteed;
+        // subsequent arrivals fan out normally once the User DO has recorded the listing. The
+        // starting points carry chat heads, so they are chat state: read with the readers that
+        // cover them, and sent only if mayReadChatState() admits the collaborator through them
+        // ("build" only prunes), never read again after it. Withheld (null), the listing is
+        // recorded without them, and a later open seeds them.
+        let notificationBaselines = current.role !== "build" ? null : [...this.storage.chatMeta.list()]
+          .filter(meta => {
+            let participants = this.storage.nextChatSequences.get(meta.id)?.notificationParticipants;
+            return participants === undefined || participants.includes(profileId);
+          })
+          .map(meta => ({
+          chatId: meta.id, notifiedThroughSequence: this.nextChatSequencePeek(meta.id) - 1,
+          head: this.chatHead(meta.id),
+          headUpdatedAt: this.chatHeadUpdatedAt(meta),
+          hasParticipated: this.chatParticipationDefault(meta.id),
+          readThroughVisibleSequence: this.storage.nextChatSequences.get(meta.id)?.visibleThroughSequence ?? 0,
+        }));
+        if (notificationBaselines) {
+          try {
+            if (!await this.mayReadChatState(userId, profileId, this.chatStateReaders(sharing))) {
+              notificationBaselines = null;
+            }
+          } catch (error) {
+            notificationBaselines = null;
+            this.logger.warn("withheld chat state from a shared gadget open", {
+              event: "shared.gadget.open.admission.failed", gadgetId, error,
+            });
+          }
+        }
+        // Checked again after that check's awaits, in the same synchronous step as the reads, so
+        // a later title never reaches a non-member, the role recorded is current, and their
+        // listing takes nothing read before this check.
+        current = sharing.getEffectiveAccess(profileId);
+        if (!current || !this.ownerId || this.storage.deleting.get()) return;
+        // A chat deleted during the check is dropped, its starting point not read again: not
+        // listed yet, they ignored its deletion notice, so its head would come back.
+        let seed = current.role !== "build" ? null :
+            notificationBaselines?.filter(({chatId}) => this.storage.chatMeta.get(chatId)) ?? null;
+        let recorded = current.role;
+        await clientUser.recordSharedWorkspaceOpen(gadgetId, this.storage.title.get(), ownerProfile,
+            recorded, seed, this.storage.listingRev.get());
+        seeded = seed !== null;
+        // A role change or removal landing during the record was queued before the listing
+        // existed, and their User DO ignored it; queue it again now that the listing does.
+        let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
+        if (role !== recorded) lateRole = role;
+      } catch (err) {
+        this.logger.warn("failed to record shared gadget open", {
+          event: "shared.gadget.open.record.failed", gadgetId, error: err,
+        });
+        return;
+      }
+      // Catch up whatever happened while they were away, once listed (their User DO ignores a
+      // listing it doesn't have), their outputs as their access stands when sent, even if this
+      // session has ended by then; changes from here on reach them as they happen, their
+      // outputs while a session of theirs lasts (joinOutputsFanout).
+      this.resyncListingTo(userId, profileId);
+      if (lateRole !== undefined) this.queueCollaboratorRole(userId, profileId, lateRole);
+      // A chat that asked them for a decision without enrolling them is outside the starting
+      // points; its head may have changed while their chat state was withheld, so send it
+      // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
+      else if (seeded) {
+        for (let counter of this.storage.nextChatSequences.list()) {
+          if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
+              !counter.notificationParticipants.includes(profileId) &&
+              this.storage.chatMeta.get(counter.chatId)) {
+            this.queueChatRecipient(counter.chatId, userId, {headState: true});
+          }
+        }
+      }
+    })();
   }
 
   // Bring a non-owner `profileId` into compliance as an observer for `grant`, so that they may
@@ -14418,53 +14582,28 @@ class OverseerImpl implements AgentHooks {
     return this.#sharingManager;
   }
 
-  // The workspace's active share links (see Overseer.listShareLinks()). `ownerProfile` reads the
-  // owner's profile from their account, and is called only when the owner created a link.
+  // The workspace's share links that still work (see Overseer.listShareLinks()). `ownerProfile`
+  // reads the owner's profile from their account, and is called only when the owner created one.
   async shareLinkInfos(ownerProfile: () => Promise<AiChatAuthorInfo>): Promise<ShareLinkInfo[]> {
     let sharing = await this.getSharingManager();
-
-    // Collect all records synchronously to release the kv.list() iterator before any await
-    // points below. Only one kv.list() iterator can be active at a time, and concurrent RPC
-    // calls (e.g. listCollaborators) may start their own.
-    let records = sharing.listShareLinkRecords();
-
-    let result: ShareLinkInfo[] = [];
-    // Cache profile lookups.
-    let profileCache = new Map<string, AiChatAuthorInfo>();
-
-    for (let record of records) {
-      let createdBy = profileCache.get(record.createdBy);
-      if (!createdBy) {
-        // Check if the creator is the owner (requires an RPC to the owner's DO).
-        let ownerProfileId = await this.getOwnerProfileId();
-        if (ownerProfileId === record.createdBy) {
-          createdBy = await ownerProfile();
-        }
-        // Check if the creator is a collaborator (resolved locally).
-        if (!createdBy) {
-          createdBy = sharing.getCreatorProfile(record.createdBy);
-        }
-        // Fallback.
-        if (!createdBy) {
-          createdBy = { type: "user", id: record.createdBy, name: record.createdBy };
-        }
-        profileCache.set(record.createdBy, createdBy);
-      }
-      result.push({
-        linkId: record.id,
-        note: record.note,
-        created: record.created,
-        createdBy,
-        role: record.role ?? "build",
-        ...(record.gadgetId !== undefined ? {gadgetId: record.gadgetId} : {}),
-        ...(record.mode !== undefined ? {mode: record.mode} : {}),
-        ...(record.gadgetIds !== undefined ? {gadgets: record.gadgetIds
-          .filter(id => this.isShareableGadget(id))
-          .map(id => ({id, title: this.getGadgetRecord(id).title}))} : {}),
-        ...(record.default ? {default: true} : {}),
-      });
-    }
-    return result;
+    let ownerProfileId = await this.getOwnerProfileId();
+    let links = sharing.listShareLinks();
+    let owner = links.some(({link}) => link.createdBy === ownerProfileId)
+        ? await ownerProfile() : undefined;
+    return links.map(({link, grants}) => ({
+      linkId: link.id,
+      ...link.note !== undefined ? {note: link.note} : {},
+      created: link.created,
+      createdBy: link.createdBy === ownerProfileId ? owner!
+          : this.storage.collaborators.get(link.createdBy)?.profile ??
+            {type: "user", id: link.createdBy, name: link.createdBy},
+      grant: grants.includes("workspace") ? "workspace" : {
+        gadgets: grants.flatMap(grant => grant === "workspace" ? [] : [{
+          id: grant.gadgetId, title: this.storage.gadgets.get(grant.gadgetId)?.title ?? "",
+        }]),
+        ...link.mode === "view" ? {mode: "view" as const} : {},
+      },
+    }));
   }
 
   #codeIdMap = new Map<string, WorkerLoaderWorkerCode>;
@@ -14756,12 +14895,14 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       // The caller's effective access. The owner always has "build".
       let access: CollaboratorAccess = {role: "build"};
 
+      // Whether the caller held nothing stored when they opened, so that a link admitted them.
+      let admittedByLink = false;
       if (!isOwner) {
         open.stage = "access";
         let sharing = await this.impl.getSharingManager();
 
-        // If a share key was provided, redeem it. The owner already has full access and should not
-        // appear in the collaborators table.
+        // If a legacy share key was provided, redeem it. The owner already has full access and
+        // should not appear in the collaborators table.
         let unredeemed: UnredeemedShareKey | undefined;
         if (shareKey) {
           open.stage = "redeem";
@@ -14777,21 +14918,24 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // the observer snapshot so every capability exposed to this collaborator has an observer.
         await ensureCapsules;
 
-        // Check authorization: compute the caller's effective access from the permission graph,
-        // then verify a "build" collaborator may observe everything this Gadget has read through its
+        // Check authorization: the caller's stored grants, widened by what the link policies give
+        // anyone who opens the workspace's link (see SharingManager.getAdmissibleAccess), then
+        // verify a "build" collaborator may observe everything this Gadget has read through its
         // in-scope gatekeepers, configuring their connected accounts if needed. Observer
         // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
         // resource metadata to an unauthorized user. A "use" session -- a "use" collaborator's, or
         // any collaborator's from openGadget(), which therefore skips this gate -- is verified for
         // each gadget it gets instead (see UseOverseerInterface.getGadget).
         //
-        // An unauthorized caller (no effective access -- never had any, or was removed) gets a
-        // distinct denial without workspace metadata. A removed collaborator who reconnects after
-        // their session is force-restarted lands here and sees the terminal access-denied page.
+        // An unauthorized caller (no access -- never had any, was removed, or the policy that
+        // admitted them is off) gets a distinct denial without workspace metadata. A removed
+        // collaborator who reconnects after their session is force-restarted lands here and sees
+        // the terminal access-denied page.
+        admittedByLink = !sharing.getEffectiveAccess(profileId);
         let effectiveAccess = gadgetUrlId === undefined
             ? await this.impl.authorizeCollaborator(
-                profileId, clientUser, {configureCb: configureObservers, open})
-            : sharing.getEffectiveAccess(profileId);
+                profileId, clientUser, {configureCb: configureObservers, open, viaLinkFor: userId})
+            : sharing.getAdmissibleAccess(profileId);
         if (!effectiveAccess) {
           // A share key that granted nothing explains the denial better than its code does.
           open.refuseAccess(unredeemed);
@@ -14800,99 +14944,16 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         access = effectiveAccess;
         if (access.role === "use" || gadgetUrlId !== undefined) open.grant = "shell";
 
-        // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
-        // (or is refreshed on) their home page.
-        let gadgetId = this.impl.ctx.id.toString();
-        void (async () => {
-          let lateRole: CollaboratorRole | null | undefined;
-          // Whether their chats' starting points were handed over: "build", and admitted.
-          let seeded = false;
-          try {
-            const ownerProfile = await owner.whoami();
-            // Access may have been revoked or changed (or the workspace deleted) during the await.
-            let sharing = await this.impl.getSharingManager();
-            let current = sharing.getEffectiveAccess(profileId);
-            if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
-            // Initial admission skips earlier alerts. Carry the timeline boundaries in this existing
-            // callback so the User DO can initialize under its thread mutex without another RPC.
-            // Enrollment is best-effort: events racing this first registration are not guaranteed;
-            // subsequent arrivals fan out normally once the User DO has recorded the listing. The
-            // starting points carry chat heads, so they are chat state: read with the readers that
-            // cover them, and sent only if mayReadChatState() admits the collaborator through them
-            // ("build" only prunes), never read again after it. Withheld (null), the listing is
-            // recorded without them, and a later open seeds them.
-            let notificationBaselines = current.role !== "build" ? null : [...this.impl.storage.chatMeta.list()]
-              .filter(meta => {
-                let participants = this.impl.storage.nextChatSequences.get(meta.id)?.notificationParticipants;
-                return participants === undefined || participants.includes(profileId);
-              })
-              .map(meta => ({
-              chatId: meta.id, notifiedThroughSequence: this.impl.nextChatSequencePeek(meta.id) - 1,
-              head: this.impl.chatHead(meta.id),
-              headUpdatedAt: this.impl.chatHeadUpdatedAt(meta),
-              hasParticipated: this.impl.chatParticipationDefault(meta.id),
-              readThroughVisibleSequence: this.impl.storage.nextChatSequences.get(meta.id)?.visibleThroughSequence ?? 0,
-            }));
-            if (notificationBaselines) {
-              try {
-                if (!await this.impl.mayReadChatState(userId, profileId, this.impl.chatStateReaders(sharing))) {
-                  notificationBaselines = null;
-                }
-              } catch (error) {
-                notificationBaselines = null;
-                this.impl.logger.warn("withheld chat state from a shared gadget open", {
-                  event: "shared.gadget.open.admission.failed", gadgetId, error,
-                });
-              }
-            }
-            // Checked again after that check's awaits, in the same synchronous step as the reads, so
-            // a later title never reaches a non-member, the role recorded is current, and their
-            // listing takes nothing read before this check.
-            current = sharing.getEffectiveAccess(profileId);
-            if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
-            // A chat deleted during the check is dropped, its starting point not read again: not
-            // listed yet, they ignored its deletion notice, so its head would come back.
-            let seed = current.role !== "build" ? null :
-                notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
-            let recorded = current.role;
-            await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
-                recorded, seed, this.impl.storage.listingRev.get());
-            seeded = seed !== null;
-            // A role change or removal landing during the record was queued before the listing
-            // existed, and their User DO ignored it; queue it again now that the listing does.
-            let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
-            if (role !== recorded) lateRole = role;
-          } catch (err) {
-            this.impl.logger.warn("failed to record shared gadget open", {
-              event: "shared.gadget.open.record.failed", gadgetId, error: err,
-            });
-            return;
-          }
-          // Catch up whatever happened while they were away, once listed (their User DO ignores a
-          // listing it doesn't have), their outputs as their access stands when sent, even if this
-          // session has ended by then; changes from here on reach them as they happen, their
-          // outputs while a session of theirs lasts (joinOutputsFanout).
-          this.impl.resyncListingTo(userId, profileId);
-          if (lateRole !== undefined) this.impl.queueCollaboratorRole(userId, profileId, lateRole);
-          // A chat that asked them for a decision without enrolling them is outside the starting
-          // points; its head may have changed while their chat state was withheld, so send it
-          // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
-          else if (seeded) {
-            for (let counter of this.impl.storage.nextChatSequences.list()) {
-              if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
-                  !counter.notificationParticipants.includes(profileId) &&
-                  this.impl.storage.chatMeta.get(counter.chatId)) {
-                this.impl.queueChatRecipient(counter.chatId, userId, {headState: true});
-              }
-            }
-          }
-        })();
+        // The workspace appears on (or is refreshed on) their home page, once they hold a stored
+        // grant: a link policy records their first only once an admission passes (see
+        // OverseerImpl.recordLinkAdmission).
+        this.impl.listSharedWorkspace(userId, profileId);
       }
 
       this.impl.recordGadgetAnalytics({
         event_name: "gadget_opened",
         user_id: userId,
-        source: shareKey ? "share_key" : "direct",
+        source: shareKey || admittedByLink ? "link" : "direct",
       });
 
       if (access.role === "use" || (gadgetUrlId !== undefined && !isOwner)) {
@@ -17543,7 +17604,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return (await this.impl.getSharingManager()).listCollaborators();
   }
 
-  async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)
+  async addCollaborator(username: string, grant: CollaboratorGrant)
       : Promise<CollaboratorInfo | null> {
     if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
     // Look up the user DO to check if the account exists.
@@ -17558,41 +17619,60 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       caller: this.#sharingCaller(),
       profile,
       grant,
-      note,
     });
   }
 
-  async previewRemoveCollaborator(profileId: string, gadgetId?: WorkpieceId)
+  async changeCollaboratorAccess(profileId: string, gadgetId: WorkpieceId, mode: "use" | "view")
       : Promise<AffectedCollaborator[]> {
-    return (await this.impl.getSharingManager())
-        .previewRemoveCollaborator(this.#sharingCaller(), profileId, gadgetId);
+    if (mode === "view") await this.impl.requireSnapshotSharing();
+    let affected = (await this.impl.getSharingManager()).changeCollaboratorAccess(
+        {caller: this.#sharingCaller(), profileId, gadgetId, mode});
+    this.#afterAccessNarrowed(affected, "a collaborator whose access changed");
+    return affected;
   }
 
-  async removeCollaborator(profileId: string, keepUsers: string[], gadgetId?: WorkpieceId,
-                           keepView?: boolean): Promise<AffectedCollaborator[]> {
-    // Before the mutation, which severs their grants in the same step as it gives the view.
-    if (keepView) await this.impl.requireSnapshotSharing();
+  async removeCollaborator(profileId: string, gadgetId?: WorkpieceId)
+      : Promise<AffectedCollaborator[]> {
     let affected = (await this.impl.getSharingManager())
-        .removeCollaborator(this.#sharingCaller(), profileId, keepUsers, gadgetId, keepView);
-    let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
-    // Schedule the restart in the same synchronous step as the sharing mutation: the revoked
-    // collaborator's live sessions must not outlive the cleanup below, which crosses gatekeeper
-    // and User-DO round trips that can stall or hang. Only restart if someone actually lost
-    // access or was downgraded (kept users are already excluded) -- a no-op removal, e.g.
-    // severing a share-link edge nobody relied on, shouldn't disconnect everyone.
-    if (affected.length > 0) {
-      this.impl.scheduleAccessRestart(
-          "Gadget restarted to revoke access for a removed collaborator.");
-    }
-    // The reset's ~100ms delay gives observer cleanup a head start. A leftover observer is lazily
-    // cleaned at exclusion time or by a later open; journaled User DO updates resume on the alarm.
-    // Acknowledge the durable sharing change before that restart severs the caller's socket.
-    this.impl.ctx.waitUntil(Promise.all([this.impl.tearDownLostObservers(affected), refresh]).catch(error => {
-      this.impl.logger.warn("failed to clean up after collaborator removal", {
-        event: "sharing.collaborator.removal.cleanup.failed", error,
-      });
-    }));
+        .removeCollaborator(this.#sharingCaller(), profileId, gadgetId);
+    this.#afterAccessNarrowed(affected, "a removed collaborator");
     return affected;
+  }
+
+  async listLinkPolicies(): Promise<LinkPolicyInfo[]> {
+    return (await this.impl.getSharingManager()).listLinkPolicies();
+  }
+
+  async previewSetLinkPolicy(target: ShareTarget, access: LinkAccess | null)
+      : Promise<AffectedCollaborator[]> {
+    return (await this.impl.getSharingManager())
+        .previewSetLinkPolicy(this.#sharingCaller(), target, access);
+  }
+
+  async setLinkPolicy(target: ShareTarget, access: LinkAccess | null,
+                      keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]> {
+    if (access === "view") await this.impl.requireSnapshotSharing();
+    let affected = (await this.impl.getSharingManager())
+        .setLinkPolicy({caller: this.#sharingCaller(), target, access, keepUsers});
+    this.impl.logger.info("set a link policy", {
+      event: "sharing.link.policy.changed",
+      shareTarget: target === "workspace" ? "workspace" : "gadget",
+      linkAccess: access ?? "off", collaboratorCount: affected.length,
+    });
+    this.#afterAccessNarrowed(affected, "people a link policy no longer admits");
+    return affected;
+  }
+
+  async listShareLinks(): Promise<ShareLinkInfo[]> {
+    return this.impl.shareLinkInfos(
+        () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
+  }
+
+  async newShareLinkKey(linkId: string): Promise<{ key: string }> {
+    return (await this.impl.getSharingManager()).newShareLinkKey({
+      caller: this.#sharingCaller(), linkId,
+      requireViewSharing: () => this.impl.requireSnapshotSharing(),
+    });
   }
 
   async previewRevokeShareLink(linkId: string): Promise<AffectedCollaborator[]> {
@@ -17603,59 +17683,29 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async revokeShareLink(linkId: string, keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {
     let affected = (await this.impl.getSharingManager())
-        .revokeShareLink(this.#sharingCaller(), linkId, keepUsers);
-    this.#afterShareLinkRevoked(affected);
+        .revokeShareLink({caller: this.#sharingCaller(), linkId, keepUsers});
+    this.#afterAccessNarrowed(affected, "people a deleted share link admitted");
     return affected;
   }
 
-  async changeDefaultShareLink(linkId: string, grant: CollaboratorGrant, keepUsers: string[])
-      : Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
-    if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
-    let result = await (await this.impl.getSharingManager()).changeDefaultShareLink(
-        { caller: this.#sharingCaller(), linkId, grant, keepUsers });
-    this.#afterShareLinkRevoked(result.affected);
-    return result;
-  }
-
-  // Run as soon as a link's revocation, which reported `affected`, has been written.
-  #afterShareLinkRevoked(affected: AffectedCollaborator[]): void {
+  // Run as soon as a sharing change, which reported `affected`, has been written. Schedule the
+  // restart in the same synchronous step as the mutation: the narrowed collaborators' live
+  // sessions must not outlive the cleanup below, which crosses gatekeeper and User-DO round trips
+  // that can stall or hang. Only restart if someone actually lost access or was downgraded (kept
+  // users are already excluded) -- a no-op change shouldn't disconnect everyone. The reset's
+  // ~100ms delay gives observer cleanup a head start. A leftover observer is lazily cleaned at
+  // exclusion time or by a later open; journaled User DO updates resume on the alarm. The caller
+  // is acknowledged before that restart severs their socket.
+  #afterAccessNarrowed(affected: AffectedCollaborator[], whose: string): void {
     let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
-    // User DO cleanup is already journaled; restart live sessions before observer teardown.
     if (affected.length > 0) {
-      this.impl.scheduleAccessRestart(
-          "Gadget restarted to revoke access for a revoked share link.");
+      this.impl.scheduleAccessRestart(`Gadget restarted to revoke access for ${whose}.`);
     }
     this.impl.ctx.waitUntil(Promise.all([this.impl.tearDownLostObservers(affected), refresh]).catch(error => {
-      this.impl.logger.warn("failed to clean up after share link revocation", {
-        event: "sharing.link.revocation.cleanup.failed", error,
+      this.impl.logger.warn("failed to clean up after a sharing change", {
+        event: "sharing.access.narrowing.cleanup.failed", error,
       });
     }));
-  }
-
-  // --- Share link management ---
-
-  async createShareLink(grant: CollaboratorGrant, note?: string, options?: {default?: boolean})
-      : Promise<{ key: string; linkId: string }> {
-    if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
-    return (await this.impl.getSharingManager()).createShareLink(
-        { caller: this.#sharingCaller(), grant, note, default: options?.default });
-  }
-
-  async newShareLinkKey(linkId: string): Promise<{ key: string }> {
-    return (await this.impl.getSharingManager()).newShareLinkKey({
-      caller: this.#sharingCaller(), linkId,
-      requireViewSharing: () => this.impl.requireSnapshotSharing(),
-    });
-  }
-
-  async listShareLinks(): Promise<ShareLinkInfo[]> {
-    return this.impl.shareLinkInfos(
-        () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
-  }
-
-  async updateShareLink(linkId: string, note?: string): Promise<void> {
-    (await this.impl.getSharingManager())
-        .updateShareLink(this.#sharingCaller(), linkId, note);
   }
 }
 
@@ -17835,7 +17885,6 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // workspace. Each call is recorded as a `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
-    let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
     let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
       if (!this.#inScope(id)) {
@@ -17843,7 +17892,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         throw new Error(`No such gadget: ${id}`);
       }
       if (!await this.impl.authorizeGadget(
-          this.clientProfileId, clientUser, id, configureObservers, open)) {
+          this.clientProfileId, this.clientUserId, id, configureObservers, open)) {
         throw new Error(`No such gadget: ${id}`);
       }
       // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
@@ -17870,8 +17919,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // Unlike getGadget(), verifies nothing: a snapshot reaches none of what its gadget can (see
   // GadgetSnapshotClientImpl). Open only to a view grant alone: a live grant opens the live
   // gadget, through verification, and nothing else. Any other gadget is refused the same way, as
-  // is a refresh once the grant is no longer a view alone. Each call is recorded as a
-  // `sharing/v1` `open` of the snapshot.
+  // is a refresh once the grant is no longer a view alone. A view from the gadget's link policy
+  // alone is recorded as their link grant, as getGadget() records live use. Each call is recorded
+  // as a `sharing/v1` `open` of the snapshot.
   async getGadgetSnapshot(id: WorkpieceId): Promise<RpcStub<GadgetSnapshotClient>> {
     let open = new SharingOpen(this.impl, this.clientUserId, "snapshot", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetSnapshotClient>> => {
@@ -17880,6 +17930,13 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       if (!this.#inScope(id) || !await mayOpen()) {
         open.refuse("no_gadget_access");
         throw new Error(`No such gadget: ${id}`);
+      }
+      let stored = (await this.impl.getSharingManager()).getEffectiveAccess(this.clientProfileId);
+      if (!stored || !accessIncludesGadget(stored, id)) {
+        if (await this.impl.recordLinkAdmission(
+            this.clientUserId, this.clientProfileId, {gadgetId: id, mode: "view"})) {
+          this.impl.listSharedWorkspace(this.clientUserId, this.clientProfileId);
+        }
       }
       // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
       //     type system doesn't know this.
@@ -18039,30 +18096,30 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async listObserverRequirements(
       _grant: CollaboratorGrant): Promise<ObserverBindingNeed[]> { this.#deny(); }
   async listCollaborators(): Promise<CollaboratorInfo[]> { this.#deny(); }
-  async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
+  async addCollaborator(_username: string, _grant: CollaboratorGrant)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
-  async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,
-                           _keepView?: boolean): Promise<AffectedCollaborator[]> { this.#deny(); }
-  async previewRemoveCollaborator(_profileId: string, _gadgetId?: WorkpieceId)
+  async changeCollaboratorAccess(_profileId: string, _gadgetId: WorkpieceId,
+                                 _mode: "use" | "view"): Promise<AffectedCollaborator[]> {
+    this.#deny();
+  }
+  async removeCollaborator(_profileId: string, _gadgetId?: WorkpieceId)
+      : Promise<AffectedCollaborator[]> { this.#deny(); }
+  async listLinkPolicies(): Promise<LinkPolicyInfo[]> { this.#deny(); }
+  async setLinkPolicy(_target: ShareTarget, _access: LinkAccess | null,
+                      _keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]> {
+    this.#deny();
+  }
+  async previewSetLinkPolicy(_target: ShareTarget, _access: LinkAccess | null)
       : Promise<AffectedCollaborator[]> {
     this.#deny();
   }
-  async createShareLink(_grant: CollaboratorGrant, _note?: string)
-      : Promise<{ key: string; linkId: string }> {
-    this.#deny();
-  }
-  async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
   async listShareLinks(): Promise<ShareLinkInfo[]> { this.#deny(); }
-  async updateShareLink(_linkId: string, _note?: string): Promise<void> { this.#deny(); }
+  async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
+  async previewRevokeShareLink(_linkId: string): Promise<AffectedCollaborator[]> { this.#deny(); }
   async revokeShareLink(_linkId: string, _keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {
     this.#deny();
   }
-  async changeDefaultShareLink(_linkId: string, _grant: CollaboratorGrant, _keepUsers: string[])
-      : Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
-    this.#deny();
-  }
-  async previewRevokeShareLink(_linkId: string): Promise<AffectedCollaborator[]> { this.#deny(); }
 }
 
 // A deployment admin's read-only view of the workspace (see AdminWorkspaceView in api.ts and
@@ -18070,7 +18127,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
 // no presence or fan-out, and never reads through a connection: its reads of trees, files,
 // history, attachments and a chat's pending content never pull, and what a connection could
 // tell it, it reads from the workspace's own records instead. Beyond the workspace's storage it
-// asks only the owner's account: for their profile (describe() and listShareLinks()), and, when
+// asks only the owner's account: for their profile (describe()), and, when
 // a call that would return content finds no live grant stored here, for their account-wide
 // grant (OverseerImpl.contentGrant()). Every method runs through #call, which reads the call's
 // answer and records the call in the deployment-wide log before returning anything.
@@ -18230,7 +18287,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         (commit, path) => impl.gitCache.readLocalFileAtCommitIfExists(commit, path), only);
   }
 
-  // The owner's profile, from their account (describe() and listShareLinks()).
+  // The owner's profile, from their account (describe()).
   #ownerProfile(): Promise<AiChatAuthorInfo> {
     return retryOnDoReset(() => this.#impl.ownerUserDo().whoami(), this.#impl.logger);
   }
@@ -18526,7 +18583,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
 
   // Each entry names the fields its type declares, since a stored record also holds the observer
   // id, the handle connections know the collaborator by. A profile the collaborator table lacks
-  // is made of the id alone, as a share link's creator's is. Choices come in connection id
+  // is made of the id alone, as a link policy's setter's is. Choices come in connection id
   // order, as an object lists integer keys, and one outlives its connection, which then gives it
   // no vendor. A connection whose verifier the Workshop mints has no account chosen, so its null
   // entry is left out. The listing is read to its end before the connections are read.
@@ -18535,7 +18592,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       let storage = this.#impl.storage;
       let sharing = await this.#impl.getSharingManager();
       return [...storage.observers.list()].map((record): AdminObserver => ({
-        profile: sharing.getCreatorProfile(record.profileId) ??
+        profile: sharing.getCollaboratorProfile(record.profileId) ??
             {type: "user", id: record.profileId, name: record.profileId},
         accountChoices: Object.entries(record.accountChoices).flatMap(([id, {accountId}]) =>
           accountId === null ? [] : [{
@@ -18553,6 +18610,11 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     return this.#call("listObserverRequirements",
         grant === "workspace" ? {grant} : {gadgetId: grant.gadgetId},
         () => this.#impl.listObserverRequirements(grant));
+  }
+
+  async listLinkPolicies(): Promise<LinkPolicyInfo[]> {
+    return this.#call("listLinkPolicies", {},
+        async () => (await this.#impl.getSharingManager()).listLinkPolicies());
   }
 
   // The owner's account is asked only when the owner created a link, as for a member's session.

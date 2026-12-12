@@ -829,8 +829,9 @@ test("a JSON argument of the wrong type fails before connecting, naming the type
   assert.equal(h.server.opened, 0);
 
   const real = harness(t, { table: realTable });
-  // revoke-share-link is Overseer's: on the root it would fail as an unknown command, before any check.
-  await usageError(real.api("open-workspace", "g1", "revoke-share-link", "L1", "false", "--dry-run"), '<keepUsers> must be string[] | "everyone"; got false.');
+  // set-link-policy is Overseer's: on the root it would fail as an unknown command, before any check.
+  await usageError(real.api("open-workspace", "g1", "set-link-policy", '"workspace"', "join", "false", "--dry-run"),
+    '<keepUsers> must be string[] | "everyone"; got false.');
   await usageError(real.api("connect-account", "google", "--resource-type-ids", "false", "--dry-run"),
     "--resource-type-ids must be string[]; got false.");
   assert.equal(real.server.opened, 0);
@@ -850,7 +851,7 @@ test("open-workspace passes its configuration callback, which the owner's open n
   const h = workshop(t);
   assert.equal(await h.api("open-workspace", "g1", "get-metadata"), 0);
   assert.deepEqual(h.json, [{ id: "g1", title: "Workspace g1" }]);
-  assert.deepEqual(callsOf(h.log, "openWorkspace"), [["g1", null, true]]);
+  assert.deepEqual(callsOf(h.log, "openWorkspace"), [["g1", true]]);
   assert.deepEqual(callsOf(h.log, "configure"), []);
   await eventually(() => ["overseer", "authed", "root"].every((name) => h.log.disposed.includes(name)), "disposal");
 });
@@ -911,7 +912,7 @@ test("--dry-run prints the answers beside the chain, connecting to nothing", asy
     url: "wss://os.example.com/api",
     auth: { mode: "token" },
     on: "AuthenticatedApi",
-    chain: [{ method: "openWorkspace", args: ["g1", null, { $callback: "ObserverConfigCallback" }] }, { method: "getMetadata", args: [] }],
+    chain: [{ method: "openWorkspace", args: ["g1", { $callback: "ObserverConfigCallback" }] }, { method: "getMetadata", args: [] }],
     answers: { [CONFIGURE]: [{ gatekeeperId: 3, accountId: 7 }] },
   }]);
   assert.equal(h.server.opened, 0);

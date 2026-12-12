@@ -149,10 +149,13 @@ async function asOwner<T>(ws: Workspace, fn: (client: Overseer) => Promise<T>): 
 async function asCollaborator<T>(ws: Workspace, role: CollaboratorRole,
                                  fn: (client: Overseer) => Promise<T>): Promise<T> {
   // What open() consults for someone who is not the owner: their access, and the sharing manager,
-  // which it reaches only to redeem a share key.
-  let authorize = vi.spyOn(ws.impl, "authorizeCollaborator")
-      .mockResolvedValue(role === "use" ? { role, gadgetIds: "all" } : { role });
-  let sharing = vi.spyOn(ws.impl, "getSharingManager").mockResolvedValue({});
+  // which it reaches to tell whether a link policy admitted them. Listing the workspace on their
+  // home page is not what these tests check.
+  let access = role === "use" ? { role, gadgetIds: "all" } : { role };
+  let authorize = vi.spyOn(ws.impl, "authorizeCollaborator").mockResolvedValue(access);
+  let sharing = vi.spyOn(ws.impl, "getSharingManager")
+      .mockResolvedValue({ getEffectiveAccess: () => access });
+  let listing = vi.spyOn(ws.impl, "listSharedWorkspace").mockImplementation(() => {});
   try {
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
     using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
@@ -160,6 +163,7 @@ async function asCollaborator<T>(ws: Workspace, role: CollaboratorRole,
   } finally {
     authorize.mockRestore();
     sharing.mockRestore();
+    listing.mockRestore();
   }
 }
 

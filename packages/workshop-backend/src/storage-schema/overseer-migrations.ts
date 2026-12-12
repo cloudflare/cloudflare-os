@@ -12,11 +12,15 @@
 // bump of OVERSEER_STORAGE_VERSION.
 
 import type {
-  AgentSpawnerConfig, CollaboratorRole, CommitIdentity, GadgetUpstream, WorkpieceId,
+  AgentSpawnerConfig, CollaboratorGrant, CollaboratorRole, CommitIdentity, GadgetUpstream,
+  WorkpieceId,
 } from "@gadgets/workshop-shared/api";
+import type { Collection } from "@gadgets/typed-storage";
 import {
-  chatKeyPrefix, newGadgetUrlId, STAGING_KEY, type AgentSpawnerBindingProps,
-  type BindingRecord, type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig,
+  chatKeyPrefix, newGadgetUrlId, STAGING_KEY, type AgentSpawnerBindingProps, type BindingRecord,
+  type CollaboratorRecord, type GadgetRecord, type GatekeeperRecord, type InvitedGrant,
+  type LegacyAgentSpawnerConfig, type LegacyCollaboratorRecord, type LegacyPermissionEdge,
+  type LinkGrant, type ShareLinkRecord,
   type OverseerStorage,
 } from "./overseer-storage";
 import { migrateCodeLogToGit } from "./overseer-git-migration";
@@ -30,7 +34,7 @@ import type { UserDurableObject } from "../user";
  * new workspace is born at (so it has nothing to migrate). The migrations themselves name
  * their versions literally, since each one's source and target are fixed for good.
  */
-export const OVERSEER_STORAGE_VERSION = 13;
+export const OVERSEER_STORAGE_VERSION = 14;
 
 /**
  * The most chat messages that migrateToBlueprintUpstreams() reads, over all of a workspace's
@@ -424,11 +428,12 @@ export function migrateToFrozenGadgetGrants(host: OverseerMigrationHost): void {
       host.storage.shareKeys.put(link);
     }
 
-    for (let record of Array.from(host.storage.collaborators.list())) {
+    let collaborators = legacyCollaborators(host);
+    for (let record of Array.from(collaborators.list())) {
       if (!record.addedBy.some(isWorkspaceWide)) continue;
       record.addedBy = record.addedBy.flatMap(edge =>
           isWorkspaceWide(edge) ? gadgetIds.map(gadgetId => ({...edge, gadgetId})) : [edge]);
-      host.storage.collaborators.put(record);
+      collaborators.put(record);
     }
     host.storage.version.put(7);
   });
@@ -605,4 +610,151 @@ export function migrateToGadgetUrlIds(host: OverseerMigrationHost): void {
   host.logger.info("gave every gadget a link id", {
     event: "storage.migration.gadget-url-ids.completed",
   });
+}
+
+// The collaborators collection as stored before version 14: its rows have the legacy shape until
+// migrateToLinkPolicies() rewrites them, whatever the collection's declared type says.
+function legacyCollaborators(host: OverseerMigrationHost): Collection<LegacyCollaboratorRecord> {
+  return host.storage.collaborators as unknown as Collection<LegacyCollaboratorRecord>;
+}
+
+/**
+ * Version 13 -> 14: the permission graph (collaborators' permission edges) is replaced by
+ * invitations, link policies and share link grants. Each collaborator keeps exactly the access the
+ * graph gave them, one grant per target (the workspace, or each gadget they held) and source: an
+ * invitation for what a sharer gave, and a share link grant for what each share link gave, which
+ * deleting the link deletes. An invitation is the owner's when an owner edge gave its grant, so
+ * that `ownerInvitesOnly` keeps it, and otherwise that of the sharer who gave it. Grants the graph
+ * no longer counted (a removed or unreachable collaborator's, a revoked link's, a sharer's or a
+ * link creator's without "build") are dropped, along with the collaborators left with none.
+ * Revoked links and their keys are deleted; the rest keep working. No link policy is created.
+ *
+ * Asynchronous, since the graph is rooted at the owner's profile.id, which only the owner's
+ * account knows: asked only of a workspace that has collaborators. The rewrite itself, with the
+ * stamp, is one transaction.
+ */
+export async function migrateToLinkPolicies(host: OverseerMigrationHost): Promise<void> {
+  if (host.storage.version.get() !== 13) return;
+  let collaborators = legacyCollaborators(host);
+  let hasGraph = [...collaborators.list({limit: 1})].length > 0;
+  // A workspace never initialized (or being deleted) has no owner to ask, and nobody can open it.
+  let ownerProfileId = hasGraph && host.ownerId !== undefined
+      ? (await retryOnDoReset(() => host.ownerUserDo().whoami(), host.logger)).id : undefined;
+  let frozen = ownerProfileId === undefined ? [] : frozenGrants(host, ownerProfileId);
+  host.ctx.storage.transactionSync(() => {
+    for (let key of Array.from(collaborators.listKeys())) collaborators.delete(key);
+    for (let record of frozen) host.storage.collaborators.put(record);
+    let {shareKeys} = host.storage;
+    for (let record of Array.from(shareKeys.list())) {
+      if (record.alias !== undefined || !record.revoked) continue;
+      shareKeys.byAlias.delete(record.id);
+      shareKeys.deleteRecord(record);
+    }
+    host.storage.version.put(14);
+  });
+  host.logger.info("replaced the permission graph with invitations", {
+    event: "storage.migration.link-policies.completed", collaboratorCount: frozen.length,
+  });
+}
+
+// One grant a valid legacy edge conferred, who gave it, when, and the share link it came from.
+type ConferredGrant = {grant: CollaboratorGrant; source: string; at: Date; link?: string};
+
+// The grants `edge` confers if its source holds "build", with that source: a link's grant comes
+// from its creator. Grants of gadgets that can't be shared confer nothing.
+function edgeGrants(edge: LegacyPermissionEdge, links: Map<string, ShareLinkRecord>,
+                    shareable: Set<WorkpieceId>): ConferredGrant[] {
+  let fields: {role?: CollaboratorRole; gadgetIds: WorkpieceId[]; mode?: "view"};
+  let source: string;
+  let link: string | undefined;
+  if (edge.type === "user") {
+    fields = {role: edge.role, gadgetIds: edge.gadgetId === undefined ? [] : [edge.gadgetId],
+      mode: edge.mode};
+    source = edge.sharer;
+  } else {
+    let record = links.get(edge.keyId);
+    if (!record) return [];
+    let gadgetIds = record.gadgetIds ?? (record.gadgetId === undefined ? [] : [record.gadgetId]);
+    // A link to several gadgets gave one edge per gadget, each conferring its own.
+    if (edge.gadgetId !== undefined) gadgetIds = gadgetIds.filter(id => id === edge.gadgetId);
+    fields = {role: record.role, gadgetIds, mode: record.mode};
+    source = record.createdBy;
+    link = record.id;
+  }
+  let at = edge.created;
+  if ((fields.role ?? "build") === "build") return [{grant: "workspace", source, at, link}];
+  return fields.gadgetIds.filter(id => shareable.has(id)).map(gadgetId => ({
+    grant: fields.mode === "view" ? {gadgetId, mode: "view"} : {gadgetId}, source, at, link,
+  }));
+}
+
+// Whether `held` gives everything `grant`, for the same target, does: a live grant of a gadget
+// covers a view of it.
+function grantCovers(held: CollaboratorGrant, grant: CollaboratorGrant): boolean {
+  return held === "workspace" || grant === "workspace" || held.mode !== "view" ||
+      grant.mode === "view";
+}
+
+// Every collaborator's access under the legacy graph, frozen into invitations and share link
+// grants (see migrateToLinkPolicies()). The graph's least fixed point: an edge counts only while
+// its source is the owner or holds "build", and once `ownerInvitesOnly` is set only the owner's
+// user edges count.
+function frozenGrants(host: OverseerMigrationHost, ownerProfileId: string): CollaboratorRecord[] {
+  let ownerOnly = host.storage.ownerInvitesOnly.get();
+  let shareable = new Set(Array.from(host.storage.gadgets.list())
+      .filter(record => record.type === "gadget" && !record.pending)
+      .map(record => record.id));
+  let links = new Map<string, ShareLinkRecord>();
+  for (let record of Array.from(host.storage.shareKeys.list())) {
+    if (record.alias === undefined && !record.revoked) links.set(record.id, record);
+  }
+  let records = Array.from(legacyCollaborators(host).list()).map(record => ({
+    profile: record.profile,
+    edges: record.addedBy.filter(edge => !ownerOnly ||
+        (edge.type === "user" && edge.sharer === ownerProfileId))
+        .flatMap(edge => edgeGrants(edge, links, shareable)),
+  }));
+
+  // Who holds "build", grown to a fixed point: each pass may let more edges count.
+  let builders = new Set<string>([ownerProfileId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (let {profile, edges} of records) {
+      if (!builders.has(profile.id) &&
+          edges.some(({grant, source}) => grant === "workspace" && builders.has(source))) {
+        builders.add(profile.id);
+        grew = true;
+      }
+    }
+  }
+
+  let result: CollaboratorRecord[] = [];
+  for (let {profile, edges} of records) {
+    let valid = edges.filter(({source, grant}) => builders.has(source) &&
+        // A builder's grants of single gadgets give nothing more.
+        (grant === "workspace" || !builders.has(profile.id)));
+    let invited = new Map<string, InvitedGrant>();
+    // The owner's grant of a target first, so it is the one kept when another gives no more.
+    for (let {grant, source, at} of valid.filter(({link}) => link === undefined).toSorted((a, b) =>
+        Number(b.source === ownerProfileId) - Number(a.source === ownerProfileId))) {
+      let key = grant === "workspace" ? "workspace" : String(grant.gadgetId);
+      let held = invited.get(key)?.grant;
+      if (!held || !grantCovers(held, grant)) invited.set(key, {grant, by: source, at});
+    }
+    // One grant per share link and target, unless an invitation already gives as much.
+    let linked = new Map<string, LinkGrant>();
+    for (let {grant, at, link} of valid) {
+      if (link === undefined) continue;
+      let target = grant === "workspace" ? "workspace" : String(grant.gadgetId);
+      let byInvite = invited.get("workspace")?.grant ?? invited.get(target)?.grant;
+      if (byInvite && grantCovers(byInvite, grant)) continue;
+      let key = `${link} ${target}`;
+      let held = linked.get(key)?.grant;
+      if (!held || !grantCovers(held, grant)) linked.set(key, {grant, at, shareLink: link});
+    }
+    if (invited.size === 0 && linked.size === 0) continue;
+    result.push({profile, invited: [...invited.values()], link: [...linked.values()]});
+  }
+  return result;
 }

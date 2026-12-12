@@ -99,11 +99,12 @@ export async function openFakeOverseer(
       ensureObserver: async () => {},
       recordGadgetAnalytics: () => {},
       wrapUserDo: (stub: unknown) => stub,
-      // What open() consults for a non-owner's access: the permission-graph lookup and (for
-      // "build") observer verification in one. The sharing manager is reached to redeem a share
-      // key, which these tests never pass, and to re-read access before recording the open.
+      // What open() consults for a non-owner's access: their stored grants, widened by the link
+      // policies, and (for "build") observer verification in one. The sharing manager is reached
+      // to tell whether a link policy admitted them.
       authorizeCollaborator: async () => access,
       getSharingManager: async () => ({ getEffectiveAccess: () => access }),
+      listSharedWorkspace: () => {},
       // What recording a non-owner's open consults before handing them chat state, which these
       // tests never check: it admits no one.
       chatStateReaders: () => ({}),

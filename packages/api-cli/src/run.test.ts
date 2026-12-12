@@ -96,21 +96,21 @@ test("`--` makes the rest positionals, so values that look like flags pass throu
 test("a value option never takes the next flag for its value, so --dry-run and --help are never swallowed", () => {
   const needs = (tokens: string[], message: string) => assert.throws(() => parseInvocation(realTable, tokens),
     (error: Error) => error instanceof UsageError && error.message === message);
-  needs(["open-workspace", "g", "create-share-link", "use", "--note", "--dry-run"],
-    "--note needs a value, and --dry-run reads as an option: write --note=--dry-run if that is the value. " +
-    "Run `cf-os api open-workspace g create-share-link --help` for its options.");
-  needs(["open-workspace", "g", "create-share-link", "use", "--note", "--help"],
-    "--note needs a value, and --help reads as an option: write --note=--help if that is the value. " +
-    "Run `cf-os api open-workspace g create-share-link --help` for its options.");
+  needs(["open-workspace", "g", "create-gadget", "App", "--binding-name", "--dry-run"],
+    "--binding-name needs a value, and --dry-run reads as an option: write --binding-name=--dry-run if that is the value. " +
+    "Run `cf-os api open-workspace g create-gadget --help` for its options.");
+  needs(["open-workspace", "g", "create-gadget", "App", "--binding-name", "--help"],
+    "--binding-name needs a value, and --help reads as an option: write --binding-name=--help if that is the value. " +
+    "Run `cf-os api open-workspace g create-gadget --help` for its options.");
   needs(["list-models", "--kind", "--username", "x"],
     "--kind needs a value, and --username reads as an option: write --kind=--username if that is the value. " +
     "Run `cf-os api list-models --help` for its options.");
   usage(["find-notes", "q", "--arg-url", "-h"], /^--arg-url needs a value, and -h reads as an option: write --arg-url=-h /);
   usage(["--url", "--dry-run", "find-notes", "q"], /^--url needs a value, .* Run `cf-os api --help` for the API options\.$/);
   // Written with `=`, it is the value; a single dash is no flag (`--limit -1`); after `--`, nothing is.
-  const share = parseInvocation(realTable, ["open-workspace", "g", "create-share-link", "use", "--note=--dry-run"]);
-  assert.deepEqual((share.hops[1] as Extract<Hop, { kind: "command" }>).flags, { note: "--dry-run" });
-  assert.equal(share.flags.dryRun, false);
+  const create = parseInvocation(realTable, ["open-workspace", "g", "create-gadget", "App", "--binding-name=--dry-run"]);
+  assert.deepEqual((create.hops[1] as Extract<Hop, { kind: "command" }>).flags, { "binding-name": "--dry-run" });
+  assert.equal(create.flags.dryRun, false);
   assert.deepEqual((parseInvocation(table, ["find-notes", "q", "--limit", "-1"]).hops[0] as Extract<Hop, { kind: "command" }>).flags,
     { limit: "-1" });
 });
@@ -503,22 +503,26 @@ test("search finds the commands for agents' everyday tasks in the API's own word
     ["show my workspaces", /^cf-os api list-workspaces$/, 3],
     ["rename a workspace", /^cf-os api open-workspace <id> set-title </, 1],
     ["rename workspace", /^cf-os api open-workspace <id> set-title </, 1],
-    // Sharing, and redeeming a share link's key.
+    // Sharing, and opening a workspace through its link.
     ["share workspace with another user", / add-collaborator </, 3],
-    ["share a workspace", / create-share-link </, 3],
     ["share a workspace", / add-collaborator </, 5],
     ["invite user to workspace", / add-collaborator </, 1],
     ["give another user access to my workspace", / add-collaborator </, 1],
     ["share with bob by username", / add-collaborator </, 1],
     ["unshare remove user from workspace", / remove-collaborator </, 1],
     ["stop sharing workspace with user", / remove-collaborator </, 3],
+    ["change collaborator access", / change-collaborator-access </, 1],
     ["list who has access to workspace", / list-collaborators$/, 1],
-    ...["redeem share link", "redeem a share link", "open workspace with share key", "join workspace from link",
-      "join a shared workspace", "open a workspace shared with me", "configure observers"]
+    ["turn on link sharing", / set-link-policy </, 1],
+    ["anyone with the link", / set-link-policy </, 1],
+    ["turn off the link", / set-link-policy </, 1],
+    ["share a link to my workspace", / set-link-policy </, 3],
+    ["list link policies", / list-link-policies$/, 1],
+    ...["join workspace from link", "join a shared workspace", "open a workspace shared with me",
+      "open a workspace from its link", "configure observers"]
       .map((task): [string, RegExp, number] => [task, openWorkspace, 1]),
     ["observer verification", openWorkspace, 4],
     ["choose accounts to observe a shared workspace", openWorkspace, 3],
-    ["share key", openWorkspace, 3],
     // An admin's write to a workspace.
     ["write to a workspace", / write-workspace </, 1],
     // Feedback reports: filing one sits among the reporter's commands for theirs.
@@ -538,9 +542,9 @@ test("search finds the commands for agents' everyday tasks in the API's own word
     const rank = rankOf(realTable, task, wanted);
     assert.ok(rank >= 1 && rank <= top, `"${task}" ranks ${wanted} ${rank || "nowhere"}, wanted ${top === 1 ? "first" : `in the first ${top}`}`);
   }
-  // A share link's key says where it is redeemed.
-  assert.match(flat(commandHelp(realTable, "Overseer", "create-share-link", ["open-workspace", "w", "create-share-link"])),
-    /redeems the key by passing it as `shareKey` to `open-workspace` \(on AuthenticatedApi\)/);
+  // A workspace's link says where its policy is set.
+  assert.match(flat(commandHelp(realTable, realTable.root, "open-workspace", ["open-workspace"])),
+    /link policy admits anyone who opens it \(see `set-link-policy` \(on Overseer\)\)/);
 });
 
 test("search finds the commands for gadget-worded tasks, by what the API says of gadgets", () => {
@@ -574,7 +578,7 @@ test("search finds the commands for gadget-worded tasks, by what the API says of
     // Round 3's workspace-worded tasks still find theirs.
     ["list my workspaces", /^cf-os api list-workspaces$/, 1],
     ["rename a workspace", /^cf-os api open-workspace <id> set-title <title>$/, 1],
-    ["share a workspace", / create-share-link </, 3],
+    ["share a workspace", / add-collaborator </, 5],
     ["list schedules", / list-hooks$/, 1],
     ["wait for the agent to finish", / wait-for-agent <chatId>$/, 1],
   ];
@@ -830,8 +834,8 @@ test("an admin's view of a workspace has twenty-two commands, five of which read
   assert.deepEqual(Object.keys(realTable.nodes.AdminWorkspaceView.commands).toSorted(), [
     "describe", "get-chat", "get-chat-state", "get-commit-log", "get-diagnostics", "list-actions",
     "list-auto-approvals", "list-blueprints", "list-changed-paths", "list-chat-attachments", "list-chats",
-    "list-files", "list-files-at-commit", "list-gatekeepers", "list-observer-requirements", "list-observers",
-    "list-pending-changes", "list-share-links", "read-chat-attachment", "read-file", "read-file-at-commit",
+    "list-files", "list-files-at-commit", "list-gatekeepers", "list-link-policies", "list-observer-requirements",
+    "list-observers", "list-pending-changes", "read-chat-attachment", "read-file", "read-file-at-commit",
     "read-pending-file",
   ]);
   const view = (...tokens: string[]) =>
@@ -969,9 +973,9 @@ test("--help on a line with a forgotten positional prints the help reached, afte
 });
 
 test("a forgotten positional's suggested line keeps the options typed before it", () => {
-  assert.throws(() => parseInvocation(realTable, ["open-workspace", "--dry-run", "--share-key", "K123", "list-chats", "get-chat-history", "1"]),
+  assert.throws(() => parseInvocation(realTable, ["open-workspace", "w", "create-gadget", "--dry-run", "--binding-name", "B", "list-bindings", "get-binding", "DATA"]),
     (error: Error) => error instanceof UsageError &&
-      error.message.includes("as in `cf-os api open-workspace --dry-run --share-key K123 <id> list-chats get-chat-history 1`"));
+      error.message.includes("as in `cf-os api open-workspace w create-gadget --dry-run --binding-name B <title> list-bindings get-binding DATA`"));
   assert.match(incompleteChain(realTable, parseInvocation(realTable, ["open-workspace", "--dry-run", "get-metadata", "--timeout", "5"])),
     /as in `cf-os api open-workspace --dry-run <id> get-metadata --timeout 5`;/);
 });

@@ -56,9 +56,9 @@ data. An action whose description is not complete (`ActionDescription.descriptio
 is accepted and flagged to the approver; only git pushes are refused. Its coverage rests on admission: nobody can open the workspace without being verified
 against the producing gatekeeper, and anything that widens what they must be verified against
 restarts every live session. An observation that also carries **`ownerInvitesOnly`** sets that
-flag on the workspace: from then on only direct grants from the owner count, so share links admit
-nobody, people who joined through a link or another collaborator lose access, and only the owner
-can add collaborators; see `sharing.md`, "`ownerInvitesOnly`".)
+flag on the workspace: from then on only the owner's invitations count, so link policies are off
+and admit nobody, people who joined through a link or were invited by another collaborator lose
+access, and only the owner can add collaborators; see `sharing.md`, "`ownerInvitesOnly`".)
 
 The check works as follows:
 
@@ -123,7 +123,7 @@ The check works as follows:
 - **Authorization is keyed on the sharing table, not on live sessions.** Because a Gadget may
   *store* observed data and re-display it later (even to a `use` observer who opens much later),
   every exclusion/enforcement decision keys off whether a user is still *authorized* in the
-  sharing graph (`computeEffectiveAccess`), and for a gadget, whether their access includes a
+  sharing table (`computeEffectiveAccess`), and for a gadget, whether their access includes a
   gadget that reaches it -- never off whether they currently have it open. The one exception is
   §10's read-time check of reported subresources, which asks only collaborators holding a live
   session; the others meet those requirements at their next admission. (Static snapshots are
@@ -225,9 +225,9 @@ exists. What stands in for the owner's knowledge there:
 | Authorization gate shared by `open()` and resumed agent turns | `overseer.ts` `authorizeCollaborator()` |
 | Session restart when verification scope widens | `overseer.ts` (`#restartIfSessionsAffected`, `joinSession`, `scheduleAccessRestart`) |
 | Server `openWorkspace` path | `packages/workshop-backend/src/server.ts` |
-| Access resolution / permission graph | `packages/workshop-backend/src/sharing.ts` (`getEffectiveAccess`, `computeEffectiveAccess`) |
+| Access resolution (invitations, link grants, link policies) | `packages/workshop-backend/src/sharing.ts` (`getEffectiveAccess`, `getAdmissibleAccess`, `computeEffectiveAccess`) |
 | `containsRestrictedData` enforcement | `overseer.ts` (`authorizeObservation` sets `containsRestrictedData`; `authorizeFetch`, `submitAction`) |
-| `ownerInvitesOnly` enforcement | `overseer.ts` (`authorizeObservation` sets `ownerInvitesOnly` and restarts the workspace if anyone lost access); `sharing.ts` (`computeEffectiveAccess` counts only direct owner grants; the `ownerInvitesOnly` hook in `redeemShareKey`, `addCollaborator`, `createShareLink`, `newShareLinkKey`) |
+| `ownerInvitesOnly` enforcement | `overseer.ts` (`authorizeObservation` sets `ownerInvitesOnly`, applies it with `SharingManager.applyOwnerInvitesOnly`, and restarts the workspace if anyone lost access); `sharing.ts` (`computeEffectiveAccess` counts only the owner's invitations, `listLinkPolicies` returns none; the `ownerInvitesOnly` hook in `addCollaborator`, `changeCollaboratorAccess`, `setLinkPolicy`, `recordLinkAdmission`) |
 | Observation recording | `overseer.ts` `authorizeObservation()`; `ApprovalQueueImpl` |
 | Gatekeeper storage record | `overseer-storage.ts` `GatekeeperRecord` (has `creationSpec.vendorId`) |
 | `GatekeeperCreationSpec` | `packages/workshop-shared/src/api.ts` |
@@ -242,14 +242,14 @@ exists. What stands in for the owner's knowledge there:
 ## 3. Concepts & terminology
 
 - **Observer:** a non-owner collaborator (any role) who can see data the Gadget has read.
-- **Sharing table:** the existing `collaborators` / `shareKeys` storage + permission graph
+- **Sharing table:** the `collaborators` (invitations and link grants) and `linkPolicies` storage
   (`sharing.ts`). Records the owner's **intent** that a user have access.
 - **Observer record (new):** overseer storage holding a user's observer ID and the gatekeeper
   accounts they chose. A first admission reserves it with no choices before registering anywhere;
   each admission then publishes the choices it verified, so a published choice — not the record's
   existence — marks someone configured and verified for that connection. This is distinct from
   the sharing table: intent vs. configured-and-verified. Opening requires **both** (reachable in
-  the sharing graph AND passing verification for what is opened).
+  the sharing table AND passing verification for what is opened).
 - **Observer ID:** a **random, opaque** string the overseer generates when it first creates an
   observer record, and stores in that record. It is passed to gatekeepers as the stable handle
   for this observer. We deliberately do **not** use `profile.id` (usually an email), to avoid
@@ -620,9 +620,9 @@ awaits leave the input gate open: `enableHookRecord` re-reads the hook and its c
 `controller.enable()` resolves — refusing, with a best-effort compensating disable, when either
 was deleted meanwhile, since re-putting the captured record would resurrect an enabled hook the
 widening detector can't even see — and `disableHook` likewise re-reads rather than re-putting a
-deleted record back as a zombie.) Role *rises* (`addCollaborator`, share-key redemption) are
+deleted record back as a zombie.) Role *rises* (`addCollaborator`, a link admission) are
 deliberately not triggers
-either — a live session's capability set is fixed at open, so raising someone's graph role does
+either — a live session's capability set is fixed at open, so raising someone's role does
 not widen the session they already hold.
 
 The restart is what makes `addGatekeeper()`'s publication order load-bearing. The DO's input gate
@@ -688,7 +688,7 @@ you're allowed to see the data it uses."
 
 Extend `authorizeObservation()` (in `overseer.ts`) to honor `description.excludeObservers`.
 Because v1 has no per-thread hiding, an excluded-but-named observation can only proceed when the
-named observer cannot reach it at all: either they have *already lost access* in the sharing graph,
+named observer cannot reach it at all: either they have *already lost access* in the sharing table,
 or the connection that produced it is outside their access's forward reach.
 
 For each id in `description.excludeObservers`:
@@ -697,7 +697,7 @@ For each id in `description.excludeObservers`:
    no record, the id is not an active observer → ignore it. Admission reserves the record before
    registering its id with any gatekeeper (Step 3), so a named id resolves until the record is
    torn down.
-2. Check sharing-graph reachability for that `profileId`
+2. Check sharing-table access for that `profileId`
    (`SharingManager.getEffectiveAccess` / `computeEffectiveAccess`).
    - **Still authorized, and the producing gatekeeper is in that access's forward reach → throw**,
      blocking the observation (degrade to per-observation lockdown). Use a clear message, e.g.:
@@ -721,7 +721,7 @@ For each id in `description.excludeObservers`:
      verification for the retained data. Without recorded requirements, an unbound connection
      stays outside admission scope until a rebind makes it reachable again.
      **Known gap: "outside forward reach" does not yet imply "cannot reach".** This classification
-     derives reachability purely from stored graph state, but a binding loopback's props name the
+     derives reachability purely from stored binding state, but a binding loopback's props name the
      gatekeeper id — never the (gadget, binding) edge — and every call re-resolves a session
      without revalidating any edge, so a loopback retained across the unbind (returned by a
      gadget method to a browser client, persisted in the gadget's own facet storage, or parked in
@@ -762,7 +762,7 @@ Persisting the observation record itself is unchanged; we only gate it.
 ### Step 6 — Overseer: remove observers on sharing changes
 
 When sharing changes, configured observers who lose access must be torn down. In the overseer
-methods wrapping `SharingManager` mutations (`removeCollaborator`, `revokeShareLink`, and role
+methods wrapping `SharingManager` mutations (`removeCollaborator`, `changeCollaboratorAccess`, `setLinkPolicy`, and role
 downgrades — see the matching methods on `OverseerClientInterface` and `SharingManager`):
 
 - The **session-severing restart is scheduled first**, in the same synchronous step as the sharing
@@ -782,14 +782,14 @@ downgrades — see the matching methods on `OverseerClientInterface` and `Sharin
 - All these calls are best-effort: log and continue on error. An orphaned observer entry only
   causes superfluous future checks, never a data leak: a registration is what *admits* an open,
   and every open re-runs `addObserver`, so a stale one grants nothing on its own — while
-  `authorizeObservation`'s exclusion gate re-checks the live sharing graph for any id a gatekeeper
+  `authorizeObservation`'s exclusion gate re-checks live sharing access for any id a gatekeeper
   still names. Account choices are only ever published for a party who passed verification of
   them; a reserved record carries none.
 
 > Multi-gatekeeper sequencing/atomicity is an overseer implementation detail, not part of the
 > shared interface. Because `addObserver` is re-run every open and `removeObserver` is idempotent,
 > a failure mid-teardown self-heals: the next open re-verifies, and `authorizeObservation`'s
-> sharing-graph check is always authoritative regardless of stale gatekeeper memory.
+> sharing-table check is always authoritative regardless of stale gatekeeper memory.
 
 ### Step 7 — Gatekeeper interface contract (hand-off note)
 
