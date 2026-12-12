@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { dayAfterKey, dayAt } from './chartScale'
+import { TONE_FILL } from './chartTones'
 
 export type MiniBarsProps = {
   /** What the bars show, for whatever reads them out: "Copies made of Notes, last 30 days". */
@@ -71,7 +72,7 @@ export const MiniBars = ({ 'aria-label': label, values, max, labels, formatValue
               height={barHeight}
               rx={0.5}
               className={cn(
-                'fill-kumo-info transition-opacity duration-150 motion-reduce:transition-none',
+                TONE_FILL.strong, 'transition-opacity duration-150 motion-reduce:transition-none',
                 active === undefined ? partialLast && index === last && 'opacity-45' : active !== index && 'opacity-35',
               )}
             />

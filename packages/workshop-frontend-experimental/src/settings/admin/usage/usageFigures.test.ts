@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, binnedRanges, callsBySource, changeOf, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
+  binned, binnedRanges, callsBySource, changeOf, formatLastActive, formatLastDay, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -159,6 +159,8 @@ describe('isInactive', () => {
   it('is someone with nothing at all in the window', () => {
     expect(isInactive(idlePerson(0))).toBe(true)
     expect(isInactive(idlePerson(1))).toBe(false)
+    // Away, but their gadget reached someone.
+    expect(isInactive({ ...idlePerson(0), peopleReached: 2 })).toBe(false)
   })
 })
 
@@ -207,5 +209,25 @@ describe('sentenceCase', () => {
     expect(sentenceCase('Page or Database')).toBe('Page or database')
     expect(sentenceCase('Pull Request')).toBe('Pull request')
     expect(sentenceCase('SharePoint file')).toBe('SharePoint file')
+  })
+})
+
+describe('formatLastDay', () => {
+  it('says today and yesterday in words, and other days by date, with the year from another year', () => {
+    expect(formatLastDay('2026-12-12', '2026-12-12')).toBe('Today')
+    expect(formatLastDay('2026-12-11', '2026-12-12')).toBe('Yesterday')
+    expect(formatLastDay('2026-12-08', '2026-12-12')).toBe('Dec 8')
+    expect(formatLastDay('2025-12-31', '2026-01-01')).toBe('Yesterday')
+    expect(formatLastDay('2025-11-30', '2026-01-01')).toBe('Nov 30, 2025')
+  })
+})
+
+describe('formatLastActive', () => {
+  it('says a while ago within a day and a half, and the day after that', () => {
+    const now = new Date(2026, 11, 12, 12)
+    const recent = () => '3h ago'
+    expect(formatLastActive(now.getTime() - 3 * 3_600_000, now, recent)).toBe('3h ago')
+    expect(formatLastActive(new Date(2026, 11, 8, 9).getTime(), now, recent)).toBe('Dec 8')
+    expect(formatLastActive(new Date(2025, 10, 30, 9).getTime(), now, recent)).toBe('Nov 30, 2025')
   })
 })

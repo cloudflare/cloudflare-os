@@ -305,8 +305,9 @@ export const binnedRanges = (days: string[], points = 15) => {
   return ranges
 }
 
-/** Whether someone did nothing in the window: no session, no turn, no spend, no gadget opened. */
-export const isInactive = ({ activeDays, turns, spend, gadgetsUsed }: AdminUsagePerson) => activeDays === 0 && turns === 0 && spend === 0 && gadgetsUsed === 0
+/** Whether someone did nothing in the window, nor did anything of theirs: no session, no turn, no spend, no gadget opened, no one reached, no blueprint copied. */
+export const isInactive = ({ activeDays, turns, spend, gadgetsUsed, peopleReached, blueprintCopies }: AdminUsagePerson) =>
+  activeDays === 0 && turns === 0 && spend === 0 && gadgetsUsed === 0 && peopleReached === 0 && blueprintCopies === 0
 
 /**
  * Which of a table's columns show: each as chosen (`choices`, by id), or as it does by default

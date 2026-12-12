@@ -54,13 +54,19 @@ export const Figure = ({ label, value, unit, change, days, children }: FigurePro
 )
 
 /**
- * A view's figures at a glance, on one surface: side by side where it is wide enough, a line
- * between each, and anything that explains them under them.
+ * A view's figures at a glance, on one surface: side by side where it is wide enough (four in two
+ * rows where it is not quite), a line between each where they stack, and anything that explains
+ * them under them.
  */
-export const Summary = ({ label, footer, children }: { label: string; footer?: ReactNode; children: ReactNode }) => (
+export const Summary = ({ label, footer, columns = 3, children }: { label: string; footer?: ReactNode; columns?: 3 | 4; children: ReactNode }) => (
   <SettingsCard>
     <div className="@container">
-      <dl aria-label={label} className="grid divide-y divide-kumo-line @xl:grid-cols-3 @xl:gap-6 @xl:divide-y-0">{children}</dl>
+      <dl
+        aria-label={label}
+        className={cn('grid divide-y divide-kumo-line @xl:gap-6 @xl:divide-y-0', columns === 4 ? '@xl:grid-cols-2 @2xl:grid-cols-4' : '@xl:grid-cols-3')}
+      >
+        {children}
+      </dl>
     </div>
     {footer && <div className="border-t border-kumo-line py-4">{footer}</div>}
   </SettingsCard>
