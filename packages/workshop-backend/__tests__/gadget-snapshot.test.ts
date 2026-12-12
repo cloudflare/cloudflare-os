@@ -22,6 +22,7 @@ import type { OverseerDurableObject } from "../src/overseer.js";
 import { DEFAULT_ADMIN_CONFIG } from "../src/storage-schema/admin-settings-storage.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
 import { serializeAdminConfig } from "../src/admin-config.js";
+import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations.js";
 import { openFakeOverseer } from "./fixtures.js";
 
 declare module "cloudflare:workers" {
@@ -134,7 +135,7 @@ function openViewer(impl: Impl): Promise<Overseer> {
         authorizeGadget: (...args: Parameters<Impl["authorizeGadget"]>) => impl.authorizeGadget(...args),
         createGadgetSnapshot: (id: number) => impl.createGadgetSnapshot(id),
         requireSnapshotSharing: () => impl.requireSnapshotSharing(),
-        deleteGadgetSnapshot: (facetName: string) => impl.deleteGadgetSnapshot(facetName),
+        deleteGadgetSnapshots: (facetNames: string[]) => impl.deleteGadgetSnapshots(facetNames),
         requireGadgetSnapshot: (...args: Parameters<Impl["requireGadgetSnapshot"]>) =>
             impl.requireGadgetSnapshot(...args),
         getSnapshotFacet: (...args: Parameters<Impl["getSnapshotFacet"]>) =>
@@ -156,6 +157,12 @@ function openOwner(impl: Impl): Promise<Overseer> {
 
 function snapshotNames(impl: Impl): string[] {
   return Array.from(impl.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+}
+
+// Recorded snapshot `facetName` of GADGET_ID, as a session holds it.
+function recorded(impl: Impl, facetName: string) {
+  return { facetName, gadgetId: GADGET_ID, commitId: impl.getGadgetHead(GADGET_ID)!,
+           refreshedAt: new Date() };
 }
 
 // Await a facet call's rejection with a single handler: expect(...).rejects forks the underlying
@@ -374,5 +381,107 @@ describe("gadget snapshots", () => {
       });
       expect(await copy.read("note")).toBeNull();
     });
+  });
+
+  // An actor over its storage limit refuses every commit in the Overseer's database, a record's
+  // delete included, while deleting a facet frees its storage without one. Local workerd doesn't
+  // enforce that limit, so a record delete that throws stands in for it.
+  it("free their storage even when their records can't be deleted", async () => {
+    let stub = workspace();
+    let facetNames: string[] = [];
+    await withImpl(stub, async impl => {
+      await seedGadget(impl, GADGET_ID);
+      using gadget = await impl.getGadgetFacet(GADGET_ID);
+      await gadget.write("note", "original");
+      facetNames = [impl.createGadgetSnapshot(GADGET_ID).facetName,
+                    impl.createGadgetSnapshot(GADGET_ID).facetName];
+      for (let facetName of facetNames) {
+        using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+        expect(await copy.read("note")).toBe("original");
+      }
+
+      impl.storage.gadgetSnapshots.delete = () => {
+        throw new Error("Exceeded the maximum database size.");
+      };
+      expect(() => impl.deleteGadgetSnapshots(facetNames))
+          .toThrow("Exceeded the maximum database size.");
+      expect(snapshotNames(impl)).toEqual(facetNames.toSorted());
+      for (let facetName of facetNames) {
+        using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+        expect(await copy.read("note")).toBeNull();
+      }
+    });
+    await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
+        .rejects.toThrow("Injected reset");
+
+    // The next instance deletes the records left behind.
+    await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
+      expect(snapshotNames(impl)).toEqual([]);
+    });
+  });
+
+  // Freeing one copy may not bring the actor under its limit, so the next instance frees them all
+  // before it writes anything, a pending migration's writes included. The storage and facet APIs
+  // are patched on their prototypes, since the instance deletes the snapshots in its constructor.
+  it("are all freed by the next instance before it writes anything", async () => {
+    let stub = workspace();
+    let facetNames: string[] = [];
+    let kv: SyncKvStorage | undefined;
+    let facets: DurableObjectFacets | undefined;
+    await withImpl(stub, async impl => {
+      await seedGadget(impl, GADGET_ID);
+      using gadget = await impl.getGadgetFacet(GADGET_ID);
+      await gadget.write("note", "original");
+      facetNames = [impl.createGadgetSnapshot(GADGET_ID).facetName,
+                    impl.createGadgetSnapshot(GADGET_ID).facetName].toSorted();
+      // Leave the held-staging migration pending, which runs before the snapshots are deleted.
+      impl.storage.version.put(10);
+      await impl.ctx.storage.sync();
+      kv = Object.getPrototypeOf(impl.ctx.storage.kv);
+      facets = Object.getPrototypeOf(impl.ctx.facets);
+    });
+    await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
+        .rejects.toThrow("Injected reset");
+
+    let deletes: string[] = [];
+    let refuseWhileFull = () => {
+      if (facetNames.some(name => !deletes.includes(`facet ${name}`))) {
+        throw new Error("Exceeded the maximum database size.");
+      }
+    };
+    let kvPut = kv!.put;
+    let kvDelete = kv!.delete;
+    let facetDelete = facets!.delete;
+    kv!.put = function(this: SyncKvStorage, key: string, value: unknown) {
+      refuseWhileFull();
+      kvPut.call(this, key, value);
+    };
+    kv!.delete = function(this: SyncKvStorage, key: string) {
+      let facetName = facetNames.find(name => key.endsWith(name));
+      if (facetName !== undefined) deletes.push(`record ${facetName}`);
+      refuseWhileFull();
+      return kvDelete.call(this, key);
+    };
+    facets!.delete = function(this: DurableObjectFacets, name: string) {
+      if (facetNames.includes(name)) deletes.push(`facet ${name}`);
+      facetDelete.call(this, name);
+    };
+    try {
+      await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
+        expect(snapshotNames(impl)).toEqual([]);
+        expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION);
+        for (let facetName of facetNames) {
+          impl.storage.gadgetSnapshots.put({ facetName, gadgetId: GADGET_ID });
+          using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+          expect(await copy.read("note")).toBeNull();
+        }
+      });
+    } finally {
+      kv!.put = kvPut;
+      kv!.delete = kvDelete;
+      facets!.delete = facetDelete;
+    }
+    expect(deletes).toEqual([...facetNames.map(name => `facet ${name}`),
+                             ...facetNames.map(name => `record ${name}`)]);
   });
 });
