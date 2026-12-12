@@ -93,9 +93,25 @@ it('takes no read by the preview itself for work on its connection', async () =>
   await server.emit(read(1, { ...onDoc, from: 'gadget', gadgetId: DOC }))
   expect(opened).toEqual([])
 
-  // A gadget's read is work, and the first.
-  await server.emit(read(2, { ...onDoc, from: 'gadget', gadgetId: 3 }))
+})
+
+it('takes no read by a gadget\'s code or a hook for work, and opens at a change either queues', async () => {
+  const { server, opened } = await mount()
+
+  // As a gadget that reads its connections on a schedule does, with nobody asking.
+  await server.emit(read(1, { ...onDoc, from: 'gadget', gadgetId: 3 }))
+  await server.emit(read(2, { ...onDoc, from: 'hook', gadgetId: 3 }))
+  await server.emit(read(3, { ...onDoc, from: 'gadget', gadgetId: 3, chatId: CHAT }))
+  expect(opened).toEqual([])
+
+  // The agent's first read is still the first.
+  await server.emit(read(4, { ...onDoc, from: 'agent', chatId: CHAT }))
   expect(opened).toHaveLength(1)
+
+  // A change waits on a person, whoever queued it.
+  await server.emit(entry(5, { ...onDoc, from: 'gadget', gadgetId: 3 }))
+  await server.emit(entry(6, { ...onDoc, from: 'hook', gadgetId: 3 }))
+  expect(opened).toHaveLength(3)
 })
 
 it('asks a connection that could not be asked again at its next read', async () => {
