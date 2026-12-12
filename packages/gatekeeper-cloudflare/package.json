@@ -8,6 +8,7 @@
     "deploy": "vp run --no-cache build:configurator && wrangler deploy",
     "compile:metadata": "node scripts/compile-cf-metadata.ts",
     "compile:metadata:check": "node scripts/compile-cf-metadata.ts --check",
+    "generate:openapi": "gatekeeper-openapi-schema https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json --out src/openapi --sha256 016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc --operations openapi-operations.jsonl --overlay overlays/openapi.overlay.json --scopes-extension x-forge-oauth-scopes --scopes-extension x-api-token-group",
     "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
     "clean": "rm -rf dist src/generated"
   },

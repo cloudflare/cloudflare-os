@@ -1,0 +1,655 @@
+{
+  "overlay": "1.0.0",
+  "info": {
+    "title": "Cloudflare Gatekeeper OpenAPI schema overlay",
+    "version": "1.0.0"
+  },
+  "actions": [
+    {
+      "target": "$.paths['/accounts/{account_id}/workers/workers'].post.requestBody.content['application/json'].schema.allOf",
+      "description": "Cloudflare's create-Worker endpoint reuses the full workers_Worker response schema via allOf, which spuriously marks server-defaulted response fields (logpush, observability, previews_base_config, subdomain, tags, tail_consumers) as required on POST.",
+      "remove": true
+    },
+    {
+      "target": "$.paths['/accounts/{account_id}/workers/workers'].post.requestBody.content['application/json'].schema",
+      "description": "Require only Worker name on POST /accounts/{account_id}/workers/workers while preserving optional Worker configuration fields.",
+      "update": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name of the Worker."
+          },
+          "logpush": {
+            "type": "boolean",
+            "description": "Whether Logpush is enabled for the Worker."
+          },
+          "observability": {
+            "$ref": "#/components/schemas/workers_observability"
+          },
+          "previews_base_config": {
+            "$ref": "#/components/schemas/workers_PreviewsBaseConfig"
+          },
+          "subdomain": {
+            "type": "object",
+            "description": "Subdomain settings for the Worker.",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "Whether the *.workers.dev subdomain is enabled for the Worker."
+              },
+              "previews_enabled": {
+                "type": "boolean",
+                "description": "Whether preview URLs are enabled for the Worker."
+              }
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags associated with the Worker."
+          },
+          "tail_consumers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "Name of the consumer Worker."
+                }
+              }
+            },
+            "description": "Other Workers that should consume logs from the Worker."
+          }
+        }
+      }
+    },
+    {
+      "description": "Add a metadata-only secret schema for secret list and PUT responses, which Cloudflare returns as name and type without the write-only secret text or key material (https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/secrets/methods/list/ and .../update/).",
+      "target": "$.components.schemas",
+      "update": {
+        "workers_secret_metadata": {
+          "type": "object",
+          "description": "Secret metadata returned by Cloudflare's secret list and PUT responses without secret values.",
+          "required": [
+            "name",
+            "type"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/components/schemas/workers_binding_name"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "secret_text",
+                "secret_key"
+              ],
+              "description": "The kind of secret binding."
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "Cloudflare's GET /workers/scripts/{script_name}/secrets returns secret metadata (name and type) without write-only secret values.",
+      "target": "$.paths['/accounts/{account_id}/workers/scripts/{script_name}/secrets'].get.responses['200'].content['application/json'].schema.allOf[1].properties.result.items",
+      "update": {
+        "$ref": "#/components/schemas/workers_secret_metadata"
+      }
+    },
+    {
+      "description": "Cloudflare's PUT /workers/scripts/{script_name}/secrets returns secret metadata (name and type) without echoing back the write-only secret value; the PUT request body keeps the full workers_secret schema.",
+      "target": "$.paths['/accounts/{account_id}/workers/scripts/{script_name}/secrets'].put.responses['200'].content['application/json'].schema.allOf[1].properties.result",
+      "update": {
+        "$ref": "#/components/schemas/workers_secret_metadata"
+      }
+    },
+    {
+      "description": "Add read-side binding schemas (omitting write-only secret_text.text and secret_key.key_base64/key_jwk) and a dedicated write-side workers_Version_input schema so Worker version and settings replies never type absent secret values while POST /workers/{worker_id}/versions requests keep them.",
+      "target": "$.components.schemas",
+      "update": {
+        "workers_binding_kind_secret_text_read": {
+          "type": "object",
+          "description": "A secret_text binding as returned by read endpoints (omits the write-only secret text).",
+          "properties": {
+            "name": {
+              "$ref": "#/components/schemas/workers_binding_name"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "secret_text"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "type"
+          ]
+        },
+        "workers_binding_kind_secret_key_read": {
+          "type": "object",
+          "description": "A secret_key binding as returned by read endpoints (omits write-only key_base64 and key_jwk).",
+          "properties": {
+            "algorithm": {
+              "description": "Algorithm-specific key parameters. [Learn more](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#algorithm).",
+              "type": "object"
+            },
+            "format": {
+              "description": "Data format of the key. [Learn more](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#format).",
+              "type": "string",
+              "enum": [
+                "raw",
+                "pkcs8",
+                "spki",
+                "jwk"
+              ]
+            },
+            "name": {
+              "$ref": "#/components/schemas/workers_binding_name"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "secret_key"
+              ]
+            },
+            "usages": {
+              "description": "Allowed operations with the key. [Learn more](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey#keyUsages).",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "encrypt",
+                  "decrypt",
+                  "sign",
+                  "verify",
+                  "deriveKey",
+                  "deriveBits",
+                  "wrapKey",
+                  "unwrapKey"
+                ]
+              }
+            }
+          },
+          "required": [
+            "name",
+            "type",
+            "format",
+            "algorithm",
+            "usages"
+          ]
+        },
+        "workers_binding_read_item": {
+          "description": "A binding attached to a Worker as returned by read endpoints (omits write-only secret values).",
+          "type": "object",
+          "discriminator": {
+            "propertyName": "type",
+            "mapping": {
+              "ai": "#/components/schemas/workers_binding_kind_ai",
+              "ai_search": "#/components/schemas/workers_binding_kind_ai_search",
+              "ai_search_namespace": "#/components/schemas/workers_binding_kind_ai_search_namespace",
+              "analytics_engine": "#/components/schemas/workers_binding_kind_analytics_engine",
+              "artifacts": "#/components/schemas/workers_binding_kind_artifacts",
+              "assets": "#/components/schemas/workers_binding_kind_assets",
+              "browser": "#/components/schemas/workers_binding_kind_browser",
+              "d1": "#/components/schemas/workers_binding_kind_d1",
+              "data_blob": "#/components/schemas/workers_binding_kind_data_blob",
+              "dispatch_namespace": "#/components/schemas/workers_binding_kind_dispatch_namespace",
+              "durable_object_namespace": "#/components/schemas/workers_binding_kind_durable_object_namespace",
+              "flagship": "#/components/schemas/workers_binding_kind_flagship",
+              "hyperdrive": "#/components/schemas/workers_binding_kind_hyperdrive",
+              "images": "#/components/schemas/workers_binding_kind_images",
+              "inherit": "#/components/schemas/workers_binding_kind_inherit",
+              "json": "#/components/schemas/workers_binding_kind_json",
+              "k2": "#/components/schemas/workers_binding_kind_k2",
+              "kv_namespace": "#/components/schemas/workers_binding_kind_kv_namespace",
+              "media": "#/components/schemas/workers_binding_kind_media",
+              "messaging": "#/components/schemas/workers_binding_kind_messaging",
+              "mtls_certificate": "#/components/schemas/workers_binding_kind_mtls_certificate",
+              "pipelines": "#/components/schemas/workers_binding_kind_pipelines",
+              "plain_text": "#/components/schemas/workers_binding_kind_plain_text",
+              "queue": "#/components/schemas/workers_binding_kind_queue",
+              "r2_bucket": "#/components/schemas/workers_binding_kind_r2_bucket",
+              "ratelimit": "#/components/schemas/workers_binding_kind_ratelimit",
+              "secret_key": "#/components/schemas/workers_binding_kind_secret_key_read",
+              "secret_text": "#/components/schemas/workers_binding_kind_secret_text_read",
+              "secrets_store_secret": "#/components/schemas/workers_binding_kind_secrets_store_secret",
+              "send_email": "#/components/schemas/workers_binding_kind_send_email",
+              "service": "#/components/schemas/workers_binding_kind_service",
+              "text_blob": "#/components/schemas/workers_binding_kind_text_blob",
+              "vectorize": "#/components/schemas/workers_binding_kind_vectorize",
+              "version_metadata": "#/components/schemas/workers_binding_kind_version_metadata",
+              "vpc_network": "#/components/schemas/workers_binding_kind_vpc_network",
+              "vpc_service": "#/components/schemas/workers_binding_kind_vpc_service",
+              "wasm_module": "#/components/schemas/workers_binding_kind_wasm_module",
+              "worker_loader": "#/components/schemas/workers_binding_kind_worker_loader",
+              "workflow": "#/components/schemas/workers_binding_kind_workflow"
+            }
+          },
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_ai"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_ai_search"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_ai_search_namespace"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_messaging"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_analytics_engine"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_artifacts"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_assets"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_browser"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_d1"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_data_blob"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_dispatch_namespace"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_durable_object_namespace"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_hyperdrive"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_inherit"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_images"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_json"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_kv_namespace"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_media"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_mtls_certificate"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_plain_text"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_pipelines"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_k2"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_queue"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_ratelimit"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_r2_bucket"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_secret_text_read"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_send_email"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_service"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_text_blob"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_vectorize"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_version_metadata"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_secrets_store_secret"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_flagship"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_secret_key_read"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_workflow"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_wasm_module"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_vpc_service"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_vpc_network"
+            },
+            {
+              "$ref": "#/components/schemas/workers_binding_kind_worker_loader"
+            }
+          ]
+        },
+        "workers_bindings_read": {
+          "description": "List of bindings attached to a Worker as returned by read endpoints (omits write-only secret values).",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/workers_binding_read_item"
+          }
+        },
+        "workers_Version_input": {
+          "type": "object",
+          "properties": {
+            "annotations": {
+              "description": "Metadata about the version.",
+              "type": "object",
+              "properties": {
+                "workers/message": {
+                  "description": "Human-readable message about the version. Truncated to 1000 bytes if longer.",
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "workers/tag": {
+                  "description": "User-provided identifier for the version. Maximum 100 bytes.",
+                  "type": "string",
+                  "maxLength": 100
+                }
+              }
+            },
+            "assets": {
+              "description": "Configuration for assets within a Worker.\n\n[`_headers`](https://developers.cloudflare.com/workers/static-assets/headers/#custom-headers) and\n[`_redirects`](https://developers.cloudflare.com/workers/static-assets/redirects/) files should be\nincluded as modules named `_headers` and `_redirects` with content type `text/plain`.\n",
+              "type": "object",
+              "properties": {
+                "config": {
+                  "description": "Configuration for assets within a Worker.",
+                  "type": "object",
+                  "properties": {
+                    "base_path": {
+                      "description": "The public URL path prefix under which assets are served. A null request value resets it to `/`; responses represent the root as `/`. All versions in a gradual deployment must use the same canonical value. To change it, first deploy the version containing the change at 100%.",
+                      "type": "string",
+                      "default": "/",
+                      "nullable": true
+                    },
+                    "html_handling": {
+                      "description": "Determines the redirects and rewrites of requests for HTML content.",
+                      "type": "string",
+                      "default": "auto-trailing-slash",
+                      "enum": [
+                        "auto-trailing-slash",
+                        "force-trailing-slash",
+                        "drop-trailing-slash",
+                        "none"
+                      ]
+                    },
+                    "not_found_handling": {
+                      "description": "Determines the response when a request does not match a static asset, and there is no Worker script.",
+                      "type": "string",
+                      "default": "none",
+                      "enum": [
+                        "none",
+                        "404-page",
+                        "single-page-application"
+                      ]
+                    },
+                    "run_worker_first": {
+                      "default": false,
+                      "oneOf": [
+                        {
+                          "description": "Contains a list path rules to control routing to either the Worker or assets. Glob (*) and negative (!) rules are supported. Rules must start with either '/' or '!/'. At least one non-negative rule must be provided, and negative rules have higher precedence than non-negative rules.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "description": "Enables routing to always invoke the Worker script ahead of all requests. When true, this is equivalent to `[\"/*\"]` in the string array version of this field.",
+                          "type": "boolean"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "jwt": {
+                  "description": "Token provided upon successful upload of all files from a registered manifest.",
+                  "type": "string",
+                  "x-auditable": false,
+                  "x-forge-sensitive": true,
+                  "x-sensitive": true
+                }
+              }
+            },
+            "bindings": {
+              "description": "Bindings attached to the version, as an array of objects that\neach name themselves. A create or patch request can send\n`bindings` or `env`, and a read returns both. A request that\nsends both fails with error 10021.\n",
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/workers_bindings"
+                }
+              ]
+            },
+            "cache_options": {
+              "$ref": "#/components/schemas/workers_cache_options"
+            },
+            "compatibility_date": {
+              "$ref": "#/components/schemas/workers_compatibility_date"
+            },
+            "compatibility_flags": {
+              "description": "Enables or disables specific Workers runtime features, such as upcoming features or changes outside the `compatibility_date`.\n\nResponses list only the flags this version sets explicitly and exclude behavior that `compatibility_date` enables. Responses omit the field when the list is empty, so a missing field means the version sets zero flags.\n",
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/workers_compatibility_flags"
+                }
+              ]
+            },
+            "containers": {
+              "$ref": "#/components/schemas/workers_containers"
+            },
+            "env": {
+              "description": "Bindings attached to the version, as a map from binding name to\nbinding. Each value holds the same payload as the matching\n`bindings` entry, without `name`. Reads derive `env` from\n`bindings`, so the two fields always list the same bindings and\n`env` carries nothing extra. Reads omit secret values in both\nfields.\n\nA create or patch request can send `env` or `bindings`, and a\nrequest that sends both fails with error 10021. To copy a\nversion, drop `env` from the read before sending it back, and\nuse `inherit` bindings for secrets. In a patch, `env` entries\nmerge one binding at a time: set an entry to `null` to remove\nthat binding, while a `bindings` array replaces the whole set.\n",
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/workers_env"
+                }
+              ]
+            },
+            "exports": {
+              "description": "Declarative exports for the version, including Durable Object\nclasses (with their `storage` backend) and named Worker\nentrypoints. On reads, tombstoned lifecycle entries are\nomitted, so only live exports (`created` and\n`expecting-transfer`) are returned. `exports` and `migrations`\nare mutually exclusive on upload.\n",
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/workers_exports_config_map"
+                }
+              ]
+            },
+            "limits": {
+              "description": "Resource limits enforced at runtime.",
+              "type": "object",
+              "properties": {
+                "cpu_ms": {
+                  "description": "CPU time limit in milliseconds.",
+                  "type": "integer"
+                },
+                "subrequests": {
+                  "description": "Subrequest limit per request.",
+                  "type": "integer"
+                }
+              }
+            },
+            "main_module": {
+              "description": "The name of the main module in the `modules` array (e.g. the name of the module that exports a `fetch` handler).",
+              "type": "string"
+            },
+            "migrations": {
+              "description": "Migrations for Durable Objects associated with the version. Migrations are applied when the version is deployed.",
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/workers_single_step_migrations"
+                },
+                {
+                  "$ref": "#/components/schemas/workers_multiple_step_migrations"
+                }
+              ]
+            },
+            "modules": {
+              "description": "Code, sourcemaps, and other content used at runtime.\n\nSource maps use content type `application/source-map`. Responses include them only when requested with\n`include=modules,sourcemaps`. Workers stores the source map fields used to remap stack traces, so a returned\nsource map is equivalent to the uploaded file but not byte-identical.\n\nThis includes [`_headers`](https://developers.cloudflare.com/workers/static-assets/headers/#custom-headers) and\n[`_redirects`](https://developers.cloudflare.com/workers/static-assets/redirects/) files used to configure\n[Static Assets](https://developers.cloudflare.com/workers/static-assets/). `_headers` and `_redirects` files should be\nincluded as modules named `_headers` and `_redirects` with content type `text/plain`.\n",
+              "type": "array",
+              "items": {
+                "properties": {
+                  "content_base64": {
+                    "description": "The base64-encoded module content.",
+                    "type": "string",
+                    "format": "byte"
+                  },
+                  "content_type": {
+                    "description": "The content type of the module.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "The name of the module.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "content_type",
+                  "content_base64"
+                ],
+                "type": "object"
+              }
+            },
+            "package_dependencies": {
+              "description": "The list of npm packages that were installed and used when this Worker\nversion was built.\n",
+              "type": "array",
+              "items": {
+                "properties": {
+                  "installedVersion": {
+                    "description": "The exact version that was resolved and installed by the package manager.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "The npm package name.",
+                    "type": "string"
+                  },
+                  "packageJsonVersion": {
+                    "description": "The version constraint as written in package.json.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "packageJsonVersion",
+                  "installedVersion"
+                ],
+                "type": "object"
+              }
+            },
+            "placement": {
+              "$ref": "#/components/schemas/workers_placement_info_no_status"
+            },
+            "usage_model": {
+              "description": "Usage model for the version.",
+              "type": "string",
+              "default": "standard",
+              "enum": [
+                "standard",
+                "bundled",
+                "unbound"
+              ],
+              "deprecated": true
+            }
+          },
+          "description": "Request payload for creating a Worker version, keeping write-only binding fields while read responses omit them."
+        }
+      }
+    },
+    {
+      "description": "Use write-side workers_Version_input on POST /accounts/{account_id}/workers/workers/{worker_id}/versions requestBody so callers can still upload write-only secret binding fields.",
+      "target": "$.paths['/accounts/{account_id}/workers/workers/{worker_id}/versions'].post.requestBody.content['application/json'].schema",
+      "update": {
+        "$ref": "#/components/schemas/workers_Version_input"
+      }
+    },
+    {
+      "description": "Use read-side workers_bindings_read on workers_Version.bindings because Cloudflare read replies omit secret values from both bindings and env.",
+      "target": "$.components.schemas.workers_Version.properties.bindings.allOf[0]",
+      "update": {
+        "$ref": "#/components/schemas/workers_bindings_read"
+      }
+    },
+    {
+      "description": "workers_Version is response-only once POST /workers/{worker_id}/versions uses workers_Version_input; clear readOnly on workers_Version properties so Forge does not emit a duplicate WorkersVersionInput2.",
+      "target": "$.components.schemas.workers_Version.properties.*.readOnly",
+      "remove": true
+    },
+    {
+      "description": "Clear nested readOnly on workers_Version.properties.annotations.properties['workers/triggered_by'] because workers_Version is response-only.",
+      "target": "$.components.schemas.workers_Version.properties.annotations.properties['workers/triggered_by'].readOnly",
+      "remove": true
+    },
+    {
+      "description": "Clear readOnly on response-only workers_exports_reconciliation_result so response-only workers_Version does not emit a duplicate WorkersVersionInput2.",
+      "target": "$.components.schemas.workers_exports_reconciliation_result.readOnly",
+      "remove": true
+    },
+    {
+      "description": "Use read-side workers_bindings_read on workers_version-item-full.resources.bindings because GET /workers/scripts/{script_name}/versions/{version_id} omits write-only secret values.",
+      "target": "$.components.schemas['workers_version-item-full'].allOf[1].properties.resources.properties.bindings.allOf[0]",
+      "update": {
+        "$ref": "#/components/schemas/workers_bindings_read"
+      }
+    },
+    {
+      "description": "Use read-side workers_binding_read_item on workers_version-item-full.resources.bindings.items to match workers_bindings_read.",
+      "target": "$.components.schemas['workers_version-item-full'].allOf[1].properties.resources.properties.bindings.items",
+      "update": {
+        "$ref": "#/components/schemas/workers_binding_read_item"
+      }
+    },
+    {
+      "description": "Use read-side workers_binding_read_item on workers_version-item-full.resources.bindings.allOf[1].items to match workers_bindings_read.",
+      "target": "$.components.schemas['workers_version-item-full'].allOf[1].properties.resources.properties.bindings.allOf[1].items",
+      "update": {
+        "$ref": "#/components/schemas/workers_binding_read_item"
+      }
+    },
+    {
+      "description": "Use read-side workers_bindings_read on workers_script-and-version-settings-item.bindings because GET /workers/scripts/{script_name}/settings omits write-only secret values.",
+      "target": "$.components.schemas['workers_script-and-version-settings-item'].properties.bindings.allOf[0]",
+      "update": {
+        "$ref": "#/components/schemas/workers_bindings_read"
+      }
+    },
+    {
+      "description": "Use read-side workers_binding_read_item on workers_script-and-version-settings-item.bindings.allOf[1].items to match workers_bindings_read.",
+      "target": "$.components.schemas['workers_script-and-version-settings-item'].properties.bindings.allOf[1].items",
+      "update": {
+        "$ref": "#/components/schemas/workers_binding_read_item"
+      }
+    }
+  ]
+}
