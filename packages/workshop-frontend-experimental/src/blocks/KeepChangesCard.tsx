@@ -29,7 +29,7 @@ export type KeepChangesApp = {
 
 /** An action keeping carries out: what it does, and where, with a link there where there is one. */
 export type KeepChangesRequest = {
-  /** Which action it is, for `onDenyRequest` to be told of. */
+  /** Which action it is, for `onDenyRequest` to be told of. Left out, its row has no Deny, nor has a row it is counted in. */
   id?: number
   title: string
   resource?: { title: string; url?: string }
@@ -337,7 +337,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                       <li key={index}>
                         {eachDenied ? (
                           <DeniedRow
-                            deny={ids.length > 0 && (
+                            deny={ids.length === count && (
                               // Quiet beside the row, as it is the lesser answer: for this row alone, and at
                               // once. One that stands for several says it denies them all.
                               <Button

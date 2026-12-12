@@ -1,5 +1,5 @@
 import { newMessagePortRpcSession, type RpcStub } from 'capnweb'
-import type { ActionLogEntry, Overseer, UiBundle } from '@gadgets/workshop-shared/api'
+import { GATEKEEPER_ERROR_CODES, getGatekeeperErrorCode, type ActionLogEntry, type Overseer, type UiBundle } from '@gadgets/workshop-shared/api'
 import { ActionUpdates } from '@/chat/ChatSubscriber'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetFrameRoot, HANDSHAKE_MESSAGE, WorkshopGadgetHost, gadgetPage } from './gadgetSandbox'
@@ -66,6 +66,7 @@ export class ConnectionPreview {
   #refresh: ReturnType<typeof setTimeout> | undefined
   #retryDelay = 0
   #retry: ReturnType<typeof setTimeout> | undefined
+  #created: number | undefined
 
   /** `open` connects to the connection's workspace; the preview disposes what it returns. */
   constructor(
@@ -131,10 +132,14 @@ export class ConnectionPreview {
 
   /**
    * Whether an action restarted the connection: saving what it was to create moves it onto what
-   * was created, which ends every session to it without the session saying so.
+   * was created, which ends every session to it without the session saying so. Said once: a new
+   * subscription may be told of the same one again, where this clock is behind the server's.
    */
   #restarts(entry: ActionLogEntry) {
-    return entry.type === 'action' && entry.gatekeeperId === this.gatekeeperId && entry.creation === true && entry.state === 'approved'
+    if (entry.type !== 'action' || entry.gatekeeperId !== this.gatekeeperId || !entry.creation || entry.state !== 'approved') return false
+    if (this.#created === entry.id) return false
+    this.#created = entry.id
+    return true
   }
 
   /** Run `run`'s connection was restarted: it is loaded again, a page that is shown staying until then. */
@@ -176,6 +181,9 @@ export class ConnectionPreview {
       this.#publish({ status: 'ready', page: gadgetPage(bundle).html, load })
     } catch (error) {
       if (run !== this.#run) return
+      // Held back until its workspace restarts, as after a creation in one a collaborator has
+      // open: the page stays, and it is tried again as after a lost connection.
+      if (quietly && getGatekeeperErrorCode(error) === GATEKEEPER_ERROR_CODES.pendingRestart) return this.#lost(run)
       this.#publish({ status: 'failed', message: messageOf(error) })
     } finally {
       clearTimeout(timer)

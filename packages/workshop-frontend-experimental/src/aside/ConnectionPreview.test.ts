@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ActionLogEntry, ActionsSubscriber, UiBundle } from '@gadgets/workshop-shared/api'
+import { GATEKEEPER_ERROR_CODES, createGatekeeperError, type ActionLogEntry, type ActionsSubscriber, type UiBundle } from '@gadgets/workshop-shared/api'
 import { pipelined } from '@/chat/mock/pipelined'
 import { ConnectionPreview, type PreviewGatekeeper, type PreviewOverseer } from './ConnectionPreview'
 import type { GadgetFrameRoot } from './gadgetSandbox'
@@ -185,6 +185,28 @@ describe('ConnectionPreview', () => {
     expect(preview.getSnapshot()).toMatchObject({ status: 'ready' })
     expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
     expect(frame.postMessage).not.toHaveBeenCalled()
+    // Told of it again by the new subscription, as with a clock behind the server's, it stays.
+    const again = preview.getSnapshot()
+    actions().entry(creation(61, 'approved'))
+    expect(preview.getSnapshot()).toBe(again)
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the page while its connection is held back for a restart after the save, and draws it again after', async () => {
+    const { preview, gatekeeper, actions } = setUp()
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    const shown = preview.getSnapshot()
+    vi.useFakeTimers()
+    vi.mocked(gatekeeper.getUiBundle).mockRejectedValueOnce(createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart))
+    actions().entry(creation(61, 'approved'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
+    expect(preview.getSnapshot()).toBe(shown)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(3)
+    expect(preview.getSnapshot()).not.toBe(shown)
+    expect(preview.getSnapshot()).toMatchObject({ status: 'ready' })
   })
 
   it('tells the page it lays nothing over its foot, when the page asks', () => {

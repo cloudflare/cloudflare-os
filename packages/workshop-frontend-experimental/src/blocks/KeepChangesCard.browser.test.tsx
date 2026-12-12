@@ -51,6 +51,12 @@ it('has none where one row is all there is to answer, which the answers are abou
   expect(denies()).toHaveLength(0)
 })
 
+it('has none on a row that stands for an action answered on its own card, as one that failed is', async () => {
+  render({ requests: [{ id: 4, ...EDIT }, { ...EDIT }, EMAIL, { ...EMAIL, id: undefined, title: 'Send email: Budget' }] })
+  await vi.waitFor(() => expect(container.querySelectorAll('li')).toHaveLength(3))
+  expect(denies().map((button) => button.getAttribute('aria-label'))).toEqual(['Deny Send email: Launch notes'])
+})
+
 it('holds the other answers while one row is being denied', async () => {
   render({ requests: [{ id: 4, ...EDIT }, EMAIL], onDenyRequest: () => new Promise<void>(() => {}), onDenyRequests: () => {} })
   await vi.waitFor(() => expect(denies()).toHaveLength(2))

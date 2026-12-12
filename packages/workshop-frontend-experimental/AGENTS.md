@@ -385,7 +385,8 @@ to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's
 still says Waiting, and no later question lists it or denies it. One that could not be applied
 says why on its card while it waits (`ActionItem.failure`), and that it may have gone through
 anyway where nobody can tell, and is answered there on its own (Deny, and Approve to try again
-unless that cannot work): keeping would only fail on it again, and denying it leaves the rest to
+unless that cannot work), so its row in the Keep card has no Deny, nor has a row it is counted
+in: keeping would only fail on it again, and denying it leaves the rest to
 be kept; while one that cannot be tried again waits, Keep is off and says to deny it first
 (`KeepChangesCard`'s `stuck`). The question waits until every action that waits is listed (`#actionsListed`), as one
 from before the loaded messages shows only then.
@@ -2488,8 +2489,9 @@ sandbox (`ConnectionPreview`, `getUiBundle()`), read-only, through a session to 
 (`connectToGadget()`, on the chat's branch only in Fork) that shows the changes waiting on it
 marked, and told to read again (`{ type: 'refresh' }`) as the actions on what it draws change.
 Saving what a connection was to create (`ActionLogEntry.creation`, approved) restarts the
-connection, which ends its sessions without them saying so: the preview is loaded again then, the
-page staying until the new one takes its place. So
+connection, which ends its sessions without them saying so: the preview is loaded again then,
+once for the one approval, the page staying until the new one takes its place, through the wait
+where the connection is held back until its workspace restarts (`pendingRestart`). So
 whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
 opens it at its service, and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
