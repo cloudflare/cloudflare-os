@@ -42,5 +42,10 @@ describe("seedUsageDemo", () => {
     expect(people.people[0].spend).toBeGreaterThan(50);
     expect(people.people.at(-1)!.spend).toBeLessThan(1);
     expect(result.blueprints.length).toBeGreaterThan(8);
+    // Nobody spends noticeably without turns of their own, and spend always has a workspace.
+    for (let person of people.people) {
+      if (person.spend > 0) expect(person.workspaces, person.id).toBeGreaterThan(0);
+      if (person.turns === 0) expect(person.spend, person.id).toBeLessThan(1);
+    }
   });
 });

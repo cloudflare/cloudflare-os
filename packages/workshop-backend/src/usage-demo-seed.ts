@@ -205,8 +205,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
             gadgetsCreated: [{ day: usageDay(day), userId: person.id, count: 1 }] });
         }
       }
-      // A gadget's own model calls, on the days it is used.
-      if (rand() < 0.25) {
+      // A gadget's own model calls, on the days it is used, by those who build gadgets.
+      if (persona.builds >= 0.3 && rand() < 0.25) {
         charge(workspace.id, day, person.id, "claude-haiku-5-5", "gadget", between(3, 60),
             2_500);
       }
