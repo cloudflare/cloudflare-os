@@ -2186,6 +2186,120 @@ describe("additive admission", () => {
         observation({ excludeObservers: [record.observerId] }), { from: "user" }))
         .rejects.toThrow(/not permitted to see/);
   }));
+
+  // A deploy that resets the User DO or the facet with a call in flight fails it with a retryable
+  // error ("This script has been upgraded."); both calls only read, so each is made once more.
+  // Carol has her account chosen already and no prompt to choose again, so only that retry can
+  // admit her.
+  const lostConnection = () =>
+      Object.assign(new Error("This script has been upgraded."), { retryable: true });
+  const chosen = { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } };
+
+  it("asks a fresh User DO stub again for a verifier a lost connection cut off", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    // The first getVerifier() fails whichever stub makes it, and that stub is broken for good, as
+    // a reset leaves it; stubs minted after it work.
+    let mint = world.clientUser;
+    let broken: object | undefined;
+    let resolved: unknown[][] = [];
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          resolved.push(args);
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    // A second stub resolved her chosen account, and she registered with its verifier.
+    expect(resolved).toEqual([[20, "vendor"]]);
+    expect(calls).toEqual([{ method: "addObserver", gatekeeperId: CONN, observerIds: ["obs-c"] }]);
+  }));
+
+  it("keeps the fresh User DO stub for the next pass, its retry unspent", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    fakeFacets(impl);
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    // A reset breaks the first stub to reach her User DO. A read recorded during the lookup that
+    // recovers makes the pass run again, and a second reset breaks the first live stub that pass
+    // reaches; a stub minted after both works.
+    let mint = world.clientUser;
+    let broken = new Set<object>();
+    let resetPending = true;
+    let resolved = 0;
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          if (broken.has(stub)) throw lostConnection();
+          if (resetPending) {
+            resetPending = false;
+            broken.add(stub);
+            throw lostConnection();
+          }
+          if (++resolved === 1) {
+            addRows(impl, WORKSPACE, CONN, ["a"]);
+            resetPending = true;
+          }
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    expect(resolved).toBe(2);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+  }));
+
+  it("asks a fresh facet again for an access check a lost connection cut off", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    addRows(impl, WORKSPACE, CONN, ["a"]);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    // The first facet asked is broken for good, as a reset leaves it; facets minted after it work.
+    let mint = impl.getGatekeeperFacet;
+    let broken: object | undefined;
+    impl.getGatekeeperFacet = async (id: number) => {
+      let facet = await mint(id);
+      let stub = {
+        ...facet,
+        verifyObserverAccess: (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          return facet.verifyObserverAccess(...args);
+        },
+      };
+      return stub;
+    };
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
+
+    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+  }));
 });
 
 describe("unconfirmed access", () => {

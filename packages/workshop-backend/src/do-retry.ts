@@ -108,22 +108,27 @@ export function shouldRetryAfterReset(e: unknown): boolean {
 }
 
 /** Retries `callWithFreshStub` once if it rejects with a DO-reset shape. The caller asserts the
- * call is replay-safe (a reset can't distinguish "never applied" from "applied, response lost")
- * — wrap pure reads only. The thunk must mint its stub inside itself (e.g. via the fresh-stub
+ * call is replay-safe: a reset can't distinguish "never applied" from "applied, response lost",
+ * so making the call again must be harmless even if the first one committed. A pure read
+ * qualifies; so does an idempotent write, such as a registration under a stable ID that re-runs
+ * its checks when repeated. The thunk must mint its stub inside itself (e.g. via the fresh-stub
  * getters) so the second attempt gets a fresh incarnation; a captured stub is permanently broken
  * and retrying it is a silent no-op. Pass the same logger the stub's `wrapDoStubForTelemetry`
  * uses so the recovery is attributed to the component (and context, e.g. gadgetId) whose
- * surfaced warning it absorbs; defaults to the Worker's. */
+ * surfaced warning it absorbs; defaults to the Worker's. `recovered` is the log line a recovery
+ * writes, a User DO's unless the call reaches another object. */
 export async function retryOnDoReset<T>(
     callWithFreshStub: () => Promise<T>,
-    log: ReturnType<typeof createWorkshopLogger> = logger): Promise<T> {
+    log: ReturnType<typeof createWorkshopLogger> = logger,
+    recovered: { message: string, event: string } =
+        { message: "recovered from user DO reset", event: "user_do.reset.recovered" }): Promise<T> {
   try {
     return await callWithFreshStub();
   } catch (e) {
     if (!shouldRetryAfterReset(e)) throw e;  // identity rethrow, flags intact
     await scheduler.wait(Math.random() * RETRY_JITTER_MS);
-    let recovered = await callWithFreshStub();  // a second rejection propagates by identity
-    log.info("recovered from user DO reset", { event: "user_do.reset.recovered" });
-    return recovered;
+    let result = await callWithFreshStub();  // a second rejection propagates by identity
+    log.info(recovered.message, { event: recovered.event });
+    return result;
   }
 }

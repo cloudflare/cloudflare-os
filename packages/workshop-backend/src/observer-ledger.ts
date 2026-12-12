@@ -28,6 +28,7 @@ import {
   observerRequirementSubresource, observerVerifierSource, type GatekeeperCaller,
   type GatekeeperRecord, type ObserverContext, type ObserverRecord, type OverseerStorage,
 } from "./storage-schema/overseer-storage";
+import { retryOnDoReset } from "./do-retry";
 import { accessIncludesLiveGadget, type SharingManager } from "./sharing";
 import type { UserDurableObject } from "./user";
 import type { WorkshopLogger } from "./observability";
@@ -530,15 +531,27 @@ export class ObserverLedger {
   // Asks the connection's verifyObserverAccess() about `subresources` for `observers`, one call at
   // a time, each carrying at most CHECK_OBSERVER_BATCH_SIZE observers and MAX_SUBRESOURCES IDs.
   // Returns the IDs of the observers denied by the first call that denies anyone. Throws if the
-  // gatekeeper fails to answer or answers malformed.
+  // gatekeeper fails to answer or answers malformed. The check only reads, so a call whose
+  // connection was lost (the facet reset by a deploy, say) is made once more, on a fresh facet that
+  // the remaining calls then use.
   async #deniedObservers(connection: GatekeeperRecord, observers: ObserverVerifier[],
                          subresources: string[]): Promise<string[]> {
+    let log = this.host.logger.with({gatekeeperId: connection.id});
     let facet = await this.host.getGatekeeperFacet(connection.id) as VerifyingGatekeeper;
     for (let i = 0; i < subresources.length; i += MAX_SUBRESOURCES) {
       let batch = subresources.slice(i, i + MAX_SUBRESOURCES);
       for (let j = 0; j < observers.length; j += CHECK_OBSERVER_BATCH_SIZE) {
-        let denied = await askGatekeeper(
-            facet, observers.slice(j, j + CHECK_OBSERVER_BATCH_SIZE), batch);
+        let asked = observers.slice(j, j + CHECK_OBSERVER_BATCH_SIZE);
+        let attempts = 0;
+        let denied = await retryOnDoReset(async () => {
+          if (attempts++ > 0) {
+            facet = await this.host.getGatekeeperFacet(connection.id) as VerifyingGatekeeper;
+          }
+          return askGatekeeper(facet, asked, batch);
+        }, log, {
+          message: "recovered from a lost connection to check observer access",
+          event: "gatekeeper.observer.verify_access.recovered",
+        });
         if (denied.length > 0) return denied;
       }
     }

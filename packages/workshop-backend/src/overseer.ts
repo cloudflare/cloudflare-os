@@ -13999,6 +13999,10 @@ class OverseerImpl implements AgentHooks {
     let accountChoices: {[gatekeeperId: number]: number | null} = Object.fromEntries(
         Object.entries(record.accountChoices).map(([id, choice]) => [id, choice.accountId]));
 
+    // The stub to reach the collaborator's User DO through: the caller's, until a reset breaks it
+    // and a lookup retries on a fresh one, which every later call, this pass or the next, uses.
+    let user = clientUser;
+
     // Failures from the previous pass, keyed by gatekeeper id: an already-configured binding whose
     // chosen account was disconnected, or which refused it.
     let passFailures = new Map<number, ObserverBindingFailure>();
@@ -14053,7 +14057,7 @@ class OverseerImpl implements AgentHooks {
         });
         if (ambientNeeds.length > 0) {
           let accountsByVendor = new Map<string, number>();
-          for (let account of await clientUser.listProvidedAccounts()) {
+          for (let account of await user.listProvidedAccounts()) {
             if (account.description.singleton && !accountsByVendor.has(account.vendorId)) {
               accountsByVendor.set(account.vendorId, account.accountId);
             }
@@ -14119,7 +14123,8 @@ class OverseerImpl implements AgentHooks {
         //    *every* failure rather than just the first, so a re-prompt can present them all at
         //    once. `denials` holds the definitive ones: the account gone, or refused access by
         //    addObserver() or verifyObserverAccess(). An addObserver() throw is taken as a refusal,
-        //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
+        //    since gatekeepers don't tell one from an outage, once a lost connection to the facet
+        //    has been retried; the next admission clears the mark.
         //    A connection whose verifier the Workshop mints refuses for good: no account choice
         //    can repair it, so its refusals are kept apart, by gatekeeper id. Each failure keeps
         //    the step it failed at as its `cause`, for `open`.
@@ -14137,13 +14142,20 @@ class OverseerImpl implements AgentHooks {
             throw new Error("An observer account was requested for a non-gatekeeper binding.");
           }
           let vendorId = source === "kernel" ? undefined : source.vendorId;
+          let log = this.logger.with({gatekeeperId: gk.id, vendorId, observerId});
 
-          // getVerifier() throws for an account of another vendor, or if the user's DO fails.
+          // getVerifier() throws for an account of another vendor, or if the user's DO fails. It
+          // only reads, so a call a deploy cut off (the User DO reset with it in flight, "This
+          // script has been upgraded") is made once more; a reset leaves a stub broken, so the
+          // second attempt mints a fresh one, and keeps it for the calls after.
           let cause: VerificationFailureCause = "account_invalid";
           try {
+            let attempts = 0;
             let verifier = source === "kernel"
-                ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
-                : await clientUser.getVerifier(accountId!, source.vendorId);
+                ? await this.observerLedger.verifierFor(gk, user, profileId, null)
+                : await retryOnDoReset(() =>
+                    (attempts++ === 0 ? user : (user = this.users.get(clientUser.id)))
+                        .getVerifier(accountId!, vendorId!), log);
             if (!verifier) {
               cause = "account_gone";
               denials.add(gk.id);
@@ -14155,7 +14167,15 @@ class OverseerImpl implements AgentHooks {
             // would delete it moments later); see #withObserverGatekeeperLock.
             await this.#withObserverGatekeeperLock(observerId, gk.id, async () => {
               try {
-                await (await this.getGatekeeperFacet(gk.id)).addObserver(observerId, verifier);
+                // Replay-safe: addObserver() re-runs its checks for an id it already registered
+                // (see Gatekeeper.addObserver), so a call whose connection was lost is made once
+                // more, on a fresh facet stub, rather than refusing the open over it.
+                await retryOnDoReset(async () =>
+                    (await this.getGatekeeperFacet(gk.id)).addObserver(observerId, verifier),
+                    log, {
+                      message: "recovered from a lost connection to register an observer",
+                      event: "gatekeeper.observer.add.recovered",
+                    });
               } catch (err) {
                 denials.add(gk.id);
                 throw err;
@@ -14235,7 +14255,7 @@ class OverseerImpl implements AgentHooks {
           let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
               `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
           if (failures.size > 0) {
-            lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
+            lines.push(await this.#describeObserverFailures(user, inScope, failures));
           }
           open?.refuse("verify_failed");
           throw new Error(
@@ -14271,7 +14291,7 @@ class OverseerImpl implements AgentHooks {
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" +
-              await this.#describeObserverFailures(clientUser, inScope, failures));
+              await this.#describeObserverFailures(user, inScope, failures));
         }
 
         // All in-scope bindings verified successfully.
@@ -14828,8 +14848,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
             let seed = current.role !== "build" ? null :
                 notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
             let recorded = current.role;
-            await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
-                recorded, seed, this.impl.storage.listingRev.get());
+            // Through a stub of its own: one a reset broke during admission (see ensureObserver,
+            // which retried on a fresh one) would fail this write.
+            await this.impl.users.get(clientUser.id).recordSharedWorkspaceOpen(gadgetId,
+                this.impl.storage.title.get(), ownerProfile, recorded, seed,
+                this.impl.storage.listingRev.get());
             seeded = seed !== null;
             // A role change or removal landing during the record was queued before the listing
             // existed, and their User DO ignored it; queue it again now that the listing does.
