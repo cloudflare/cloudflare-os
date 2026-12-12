@@ -192,7 +192,7 @@ within Analytics Engine's 250 points per invocation.
 | `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections; empty when the id asked for is not a workpiece id |
 | `vendorId` | `blob13` | the connection's vendor |
 | `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a connection created before resource types had stable ids |
-| `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
+| `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `requirements_denied` or `requirements_check_failed` |
 | `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope). One still failing when an open ended in `error` is stale and not written |
 | `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
 | `present` | `double2` | 0 |
@@ -211,7 +211,7 @@ them. The reasons, by the stage they stop an open at:
 | `access` | `no_gadget_access`, `view_only` | a gadget's open, or a "use" collaborator's check of whether they may only view it (`isViewOnly()`, which clients ask before opening), that the opener's access does not include; or a live open of a gadget it includes only as a snapshot |
 | `access` | `snapshots_disabled` | a snapshot's open while the deployment forbids snapshots |
 | `verify` | `not_asked`, `cancelled`, `disconnected` | the open could not ask the collaborator to choose accounts or the client chose not to (including the user leaving), the user declined, or the connection was lost while asking |
-| `verify` | `verify_failed` | connections still failed after the open asked again, or could not ask |
+| `verify` | `verify_failed` | connections still failed after the open asked again, or could not ask, or a connection's legacy observer history could not be imported |
 | any | `error` | anything else, such as a client answering for the wrong connections or what had to be verified changing while it was |
 
 Shared opens a day by how far they got and why they were refused, by grant:

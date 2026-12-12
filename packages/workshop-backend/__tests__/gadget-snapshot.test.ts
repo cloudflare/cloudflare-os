@@ -223,16 +223,11 @@ describe("gadget snapshots", () => {
     await seedGadget(impl, GADGET_ID, { target: 7 });
     await seedGadget(impl, 2, { shared: false });
     await seedGadget(impl, 3, { shared: "live" });
-    let observed: number[] = [];
-    impl.getGatekeeperFacet = (async (id: number) => ({
-      addObserver: async () => { observed.push(id); },
-    })) as unknown as Impl["getGatekeeperFacet"];
     using client = await openViewer(impl);
 
     using snapshot = await client.getGadgetSnapshot(GADGET_ID);
     using copy = await snapshot.connectToGadget();
     expect(await copy.read("note")).toBeNull();
-    expect(observed).toEqual([]);
     expect(impl.storage.observers.get(VIEWER)).toBeUndefined();
 
     expect(await client.isViewOnly(GADGET_ID)).toBe(true);
@@ -259,16 +254,11 @@ describe("gadget snapshots", () => {
       },
     });
     await seedGadget(impl, GADGET_ID, { target: 7, shared: "view" });
-    let observed: number[] = [];
-    impl.getGatekeeperFacet = (async (id: number) => ({
-      addObserver: async () => { observed.push(id); },
-    })) as unknown as Impl["getGatekeeperFacet"];
     using client = await openViewer(impl);
 
     expect(await client.isViewOnly(GADGET_ID)).toBe(true);
     // Exactly the error a missing gadget gets, before verifying anyone.
     await expect(client.getGadget(GADGET_ID)).rejects.toThrow(`No such gadget: ${GADGET_ID}`);
-    expect(observed).toEqual([]);
     expect(impl.storage.observers.get(VIEWER)).toBeUndefined();
     using snapshot = await client.getGadgetSnapshot(GADGET_ID);
     using copy = await snapshot.connectToGadget();

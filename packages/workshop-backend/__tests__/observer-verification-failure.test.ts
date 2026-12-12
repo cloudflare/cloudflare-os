@@ -1,6 +1,6 @@
 // What ensureObserver does with a binding it could not verify: every failure is collected and
-// reported as a denial the user can act on, and no registration another admission may share is
-// torn down.
+// reported as a denial the user can act on, a failed admission publishes nothing and leaves what
+// a concurrent one published, and an admission whose record was deleted or replaced is refused.
 //
 // Runs against a real OverseerDurableObject (the TEST_OVERSEER binding, like
 // git-migration-do.test.ts); the gatekeeper facet and the client's User DO are the only fakes.
@@ -33,7 +33,7 @@ type ObserverConfigureCallback = NonNullable<Parameters<ObserverImpl["ensureObse
 const fakeGatekeeperClass = {} as unknown as GatekeeperRecord["class"];
 
 // The account each choice of `record` names.
-function accountIds(record: ObserverRecord | undefined): { [gatekeeperId: number]: number } {
+function accountIds(record: ObserverRecord | undefined): { [gatekeeperId: number]: number | null } {
   return Object.fromEntries(
       Object.entries(record?.accountChoices ?? {}).map(([id, choice]) => [id, choice.accountId]));
 }
@@ -59,16 +59,27 @@ function seedGatekeepers(impl: ObserverImpl, ids: number[] = [1, 2]): void {
   }
 }
 
-// Facets for every seeded connection, each registering observers through `hooks`.
-function setObserverFacets(impl: ObserverImpl, hooks: {
-  addObserver?(id: number, observerId: string): Promise<void>;
-  removeObserver?(id: number, observerId: string): Promise<void>;
-} = {}): void {
-  const getFacet = async (id: number) => ({
-    addObserver: async (observerId: string) => { await hooks.addObserver?.(id, observerId); },
-    removeObserver: async (observerId: string) => { await hooks.removeObserver?.(id, observerId); },
+// Records a read through connection `gatekeeperId` that reported a subresource, so admission asks
+// the connection whether each collaborator can read it.
+function seedRequirement(impl: ObserverImpl, gatekeeperId: number): void {
+  let id = impl.storage.nextActionId.get();
+  impl.storage.nextActionId.put(id + 1);
+  impl.storage.actions.put({
+    id, gatekeeperId, caller: { from: "user" }, createdAt: new Date(0), state: "approved",
+    type: "observation",
+    description: { title: "Read", description: "A read", subresources: ["thing"] },
   });
-  // These direct-DO tests exercise only the observer methods admission calls, not the full RPC
+}
+
+// Facets for every seeded connection, each allowing every observer it is asked about unless
+// `allows` says otherwise for the connection.
+function setObserverFacets(
+    impl: ObserverImpl, allows: (id: number) => boolean = () => true): void {
+  const getFacet = async (id: number) => ({
+    verifyObserverAccess: async (observers: { id: string }[]) =>
+        ({ allowedObserverIds: allows(id) ? observers.map(observer => observer.id) : [] }),
+  });
+  // These direct-DO tests exercise only the observer method admission calls, not the full RPC
   // facet.
   impl.getGatekeeperFacet = getFacet as unknown as ObserverImpl["getGatekeeperFacet"];
 }
@@ -79,11 +90,15 @@ const configureAll = {
       needs.map(need => ({ gatekeeperId: need.gatekeeperId, accountId: need.gatekeeperId * 10 })),
 } as unknown as ObserverConfigureCallback;
 
-// A client User DO that always has the account and always mints a verifier.
-const fakeClientUser = {
-  getVerifier: async () => ({}),
-  describeConnectedAccount: async () => null,
-} as unknown as ObserverClientUser;
+// A client User DO whose accounts mint a verifier, unless `verifier` answers otherwise for one:
+// null for an account since disconnected.
+function clientUser(verifier: (accountId: number) => Promise<object | null> = async () => ({}))
+    : ObserverClientUser {
+  return {
+    getVerifier: verifier,
+    describeConnectedAccount: async () => null,
+  } as unknown as ObserverClientUser;
+}
 
 describe("a binding that fails verification", () => {
   it("refuses at once when the admin connection denies, with no prompt to repair an account",
@@ -93,16 +108,15 @@ describe("a binding that fails verification", () => {
       let impl = instance["impl"];
       seedOwner(impl);
       seedGatekeepers(impl, [1]);
+      seedRequirement(impl, 1);
       impl.storage.gatekeepers.put({
         id: 2, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
         creationSpec: { type: "admin" },
       });
       impl.storage.observers.put(
-          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
       // Both connections refuse her: the vendor's account, and the admin connection itself.
-      setObserverFacets(impl, {
-        addObserver: async () => { throw new Error("Not permitted."); },
-      });
+      setObserverFacets(impl, () => false);
       let prompts = 0;
       let configure = {
         configure: async (needs: {gatekeeperId: number}[]) => {
@@ -111,11 +125,13 @@ describe("a binding that fails verification", () => {
         },
       } as unknown as ObserverConfigureCallback;
 
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configure))
+      await expect(impl.ensureObserver("alice", clientUser(), "workspace", configure))
           .rejects.toThrow(
               "This workspace could not confirm that you are permitted to observe all of the " +
-              "data it has accessed:\nDeployment admin — Not permitted.\n" +
-              "Connection 1 (an account you have since disconnected) — Not permitted.");
+              "data it has accessed:\n" +
+              "Deployment admin — Only a deployment admin can see what this connection reads.\n" +
+              "Connection 1 (an account you have since disconnected) — Your account can't access " +
+              "some of the data read from this resource.");
       // An account could repair the vendor's refusal, but not the admin connection's.
       expect(prompts).toBe(0);
     });
@@ -128,140 +144,87 @@ describe("a binding that fails verification", () => {
       seedOwner(impl);
       seedGatekeepers(impl);
       // Already-configured coverage for both gatekeepers, as a previous successful open left it.
-      impl.storage.observers.put(
-          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 }, 2: { accountId: 20 } } });
-
-      let removed: number[] = [];
-      setObserverFacets(impl, { removeObserver: async id => { removed.push(id); } });
+      let record = {
+        profileId: "alice", observerId: "obs-1",
+        accountChoices: { 1: { accountId: 10 }, 2: { accountId: 20 } },
+      };
+      impl.storage.observers.put(record);
+      setObserverFacets(impl);
 
       // Gatekeeper 1's verifier never materializes: the client's User DO *rejects* (the
       // deterministic vendor-mismatch throw, or any cross-worker transport failure) rather than
       // returning null.
-      let failingClientUser = {
-        getVerifier: async (accountId: number) => {
-          if (accountId === 10) throw new Error("account is for a different vendor");
-          return {};
-        },
-        describeConnectedAccount: async () => null,
-      } as unknown as ObserverClientUser;
+      let failingClientUser = clientUser(async accountId => {
+        if (accountId === 10) throw new Error("account is for a different vendor");
+        return {};
+      });
 
       // The rejection is caught per binding like any other refusal, so with no repair channel the
       // open is denied with the descriptive message that names what to fix -- rather than the
       // transport error escaping mid-Promise.all.
-      await expect(impl.ensureObserver("alice", failingClientUser, "workspace"))
-          .rejects.toThrow(/could not confirm/);
-
-      // Her registrations are what make gatekeepers name her in `excludeObservers`, so dropping
-      // one would be fail-open.
-      expect(removed).toEqual([]);
-
-      // Neither producer's restricted reads are blocked, though -- both are verifiable, so
-      // admission is the whole enforcement and nobody unverified can be watching.
-      let restricted = { title: "t", description: "d", containsRestrictedData: true };
-      await expect(impl.authorizeObservation(1, restricted, { from: "user" }))
-          .resolves.toBeUndefined();
-      await expect(impl.authorizeObservation(2, restricted, { from: "user" }))
-          .resolves.toBeUndefined();
-    });
-  });
-
-  it("keeps all of a returning observer's registrations, including ones this call added",
-      async () => {
-    let stub = env.TEST_OVERSEER.getByName("observer-verify-keeps-registration");
-    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
-      let impl = instance["impl"];
-      seedOwner(impl);
-      seedGatekeepers(impl);
-      // Alice's previous open covered gatekeeper 1 only; gatekeeper 2 is a binding added since,
-      // which she has never been verified against.
-      impl.storage.observers.put(
-          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
-
-      let removed: number[] = [];
-      setObserverFacets(impl, {
-        // The connection Alice was already admitted for has now revoked her access upstream.
-        addObserver: async id => { if (id === 1) throw new Error("access revoked upstream"); },
-        removeObserver: async id => { removed.push(id); },
-      });
-
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll))
-          .rejects.toThrow(/could not confirm/);
-
-      // Gatekeeper 1's registration predates this call and survives, so it keeps naming her in
-      // `excludeObservers`. Gatekeeper 2's was created by this call -- but her persisted
-      // observerId is shared with any concurrent open, which may have registered (and persisted)
-      // the very same gatekeeper, so it is kept too: de-registering is the fail-open direction,
-      // a spurious registration only blocks fail-closed until a later open re-verifies it.
-      expect(removed).toEqual([]);
+      let admission = impl.ensureObserver("alice", failingClientUser, "workspace");
+      await expect(admission).rejects.toThrow(/could not confirm/);
+      await expect(admission).rejects.toThrow(/Connection 1 .*account is for a different vendor/);
+      expect(impl.storage.observers.get("alice")).toEqual(record);
     });
   });
 
   it.each(["returning", "first-time"])(
-      "a failed open does not roll back registrations a concurrent open published (%s observer)",
+      "a failed admission leaves the choices a concurrent one published (%s observer)",
       async kind => {
     let stub = env.TEST_OVERSEER.getByName(`observer-verify-concurrent-${kind}`);
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = instance["impl"];
       seedOwner(impl);
       seedGatekeepers(impl, [1, 2, 3]);
+      seedRequirement(impl, 3);
       // A returning Alice's record predates connections 2 and 3; a first-time Alice has none. Both
-      // opens must register her with both under one observerId they share.
+      // admissions verify her under one observerId they share.
       if (kind === "returning") {
         impl.storage.observers.put(
             { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
       }
 
-      let removed: number[] = [];
-      let registered = new Set<string>();
-      // Call A parks on connection 3's *verifier* -- deliberately outside the per-(observer,
-      // gatekeeper) serialization of the addObserver RPCs themselves, which would otherwise queue
-      // call B's registration behind a parked one. Connection 3 then admits only call B's
-      // registration (the 1st): call A's attempts (the 2nd, and the 3rd after its repair
-      // re-prompt) are refused.
-      let releaseVerifier!: () => void;
-      let verifierParked = new Promise<void>(resolve => { releaseVerifier = resolve; });
-      let reached!: () => void;
-      let verifierReached = new Promise<void>(resolve => { reached = resolve; });
+      // Call A parks on connection 3's verifier. Connection 3 then allows only the first check it
+      // is asked for, call B's: call A's (after it resumes, and after its repair re-prompt) are
+      // refused.
+      let verifierParked = Promise.withResolvers<void>();
+      let verifierReached = Promise.withResolvers<void>();
       let gk3Verifiers = 0;
-      // A local stand-in for the client's User DO, supplying only the methods admission calls.
-      let parkingClientUser = {
-        getVerifier: async (accountId: number) => {
-          if (accountId === 30 && ++gk3Verifiers === 1) { reached(); await verifierParked; }
-          return {};
-        },
-        describeConnectedAccount: async () => null,
-      } as unknown as ObserverClientUser;
-      let gk3Adds = 0;
-      setObserverFacets(impl, {
-        addObserver: async (id, observerId) => {
-          registered.add(observerId);
-          if (id === 3 && ++gk3Adds > 1) throw new Error("no access");
-        },
-        removeObserver: async id => { removed.push(id); },
+      let parkingClientUser = clientUser(async accountId => {
+        if (accountId === 30 && ++gk3Verifiers === 1) {
+          verifierReached.resolve();
+          await verifierParked.promise;
+        }
+        return {};
       });
+      let gk3Checks = 0;
+      let observerIds = new Set<string>();
+      impl.getGatekeeperFacet = (async (id: number) => ({
+        verifyObserverAccess: async (observers: { id: string }[]) => {
+          for (let observer of observers) observerIds.add(observer.id);
+          let allowed = id !== 3 || ++gk3Checks === 1;
+          return { allowedObserverIds: allowed ? observers.map(observer => observer.id) : [] };
+        },
+      })) as unknown as ObserverImpl["getGatekeeperFacet"];
 
-      // Call A registers her with connection 2, then parks before registering with connection 3.
       let callA = impl.ensureObserver("alice", parkingClientUser, "workspace", configureAll);
       callA.catch(() => {});  // asserted below; not unhandled in the meantime
-      await verifierReached;
+      await verifierReached.promise;
 
-      // Call B -- the same observer opening concurrently -- verifies everything and publishes the
-      // choices asserting all three registrations.
-      await impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll);
+      // Call B -- the same observer opening concurrently -- verifies everything and publishes its
+      // choices.
+      await impl.ensureObserver("alice", clientUser(), "workspace", configureAll);
       expect(accountIds(impl.storage.observers.get("alice"))).toEqual({ 1: 10, 2: 20, 3: 30 });
 
       // Now connection 3 refuses call A terminally.
-      releaseVerifier();
+      verifierParked.resolve();
       await expect(callA).rejects.toThrow(/could not confirm/);
 
-      // Call A also registered her with connection 2 before failing on 3, but must not roll that
-      // back: the registration is keyed by the shared observerId, so removing it would delete the
-      // one call B just made -- while B's published choices assert it exists, breaking every
-      // future exclusion that names her.
-      expect(removed).toEqual([]);
+      // Call A publishes nothing, and takes away none of the accounts call B published.
       let record = impl.storage.observers.get("alice");
       expect(accountIds(record)).toEqual({ 1: 10, 2: 20, 3: 30 });
-      expect(registered).toEqual(new Set([record?.observerId]));
+      expect(observerIds).toEqual(new Set([record?.observerId]));
     });
   });
 
@@ -270,56 +233,45 @@ describe("a binding that fails verification", () => {
     { mode: "replaced", outcome: "verifies" },
     { mode: "deleted", outcome: "fails" },
     { mode: "replaced", outcome: "fails" },
-  ])("de-registers the id of an admission that $outcome after its record was $mode",
+  ])("refuses an admission that $outcome after its record was $mode, leaving the record as it stands",
       async ({ mode, outcome }) => {
     let stub = env.TEST_OVERSEER.getByName(`observer-verify-stale-${mode}-${outcome}`);
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = instance["impl"];
       seedOwner(impl);
       seedGatekeepers(impl);
-      let registrations = new Set<string>();
-      setObserverFacets(impl, {
-        addObserver: async (id, observerId) => {
-          // A failing admission is refused by connection 2 after connection 1 registered her.
-          if (outcome === "fails" && id === 2) throw new Error("no access");
-          registrations.add(`${id}:${observerId}`);
-        },
-        removeObserver: async (id, observerId) => { registrations.delete(`${id}:${observerId}`); },
-      });
+      setObserverFacets(impl);
+      // A failing admission finds the account it chose for connection 2 disconnected.
+      let user = clientUser(async accountId => outcome === "fails" && accountId === 20 ? null : {});
 
       // Alice loses access while her first admission waits on its account prompt: the teardown
-      // deletes her record before the admission registers anything ("replaced": and a later
-      // admission has since reserved a new one).
-      let release!: () => void;
-      let parked = new Promise<void>(resolve => { release = resolve; });
-      let prompted!: () => void;
-      let promptOpen = new Promise<void>(resolve => { prompted = resolve; });
-      let admission = impl.ensureObserver("alice", fakeClientUser, "workspace", {
+      // deletes her record ("replaced": and a later admission has since reserved a new one).
+      let parked = Promise.withResolvers<void>();
+      let promptOpen = Promise.withResolvers<void>();
+      let admission = impl.ensureObserver("alice", user, "workspace", {
         configure: async (needs: {gatekeeperId: number}[]) => {
-          prompted();
-          await parked;
-          return needs.map(need => ({ gatekeeperId: need.gatekeeperId, accountId: 10 }));
+          promptOpen.resolve();
+          await parked.promise;
+          return configureAll.configure(needs);
         },
       } as unknown as ObserverConfigureCallback);
-      await promptOpen;
+      await promptOpen.promise;
       impl.storage.observers.delete("alice");
       let replacement = { profileId: "alice", observerId: "obs-new", accountChoices: { 1: { accountId: 99 } } };
       if (mode === "replaced") impl.storage.observers.put(replacement);
-      release();
+      parked.resolve();
 
       await expect(admission).rejects.toThrow(
           outcome === "fails" ? /could not confirm/ : /access to this workspace changed/);
       expect(impl.storage.observers.get("alice"))
           .toEqual(mode === "replaced" ? replacement : undefined);
-      expect(registrations).toEqual(new Set());
     });
   });
 });
 
-// Admit "alice" to the workspace as an open would, returning the `sharing/v1` points it recorded
-// for what `addObserver` made of it.
-async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
-                            addObserver?: (id: number) => Promise<void>)
+// Admit "alice" to the workspace as an open would, with her accounts answering as `verifier`
+// does, returning the `sharing/v1` points the open recorded.
+async function recordedOpen(name: string, verifier: (accountId: number) => Promise<object | null>)
     : Promise<SharingMetricInput[]> {
   let stub = env.TEST_OVERSEER.getByName(name);
   return await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
@@ -327,14 +279,16 @@ async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
     seedOwner(impl);
     // A workspace that exists: SharingOpen records nothing for one with no owner.
     impl.ownerId = "owner-user";
-    seed(impl);
-    impl.storage.observers.put(
-        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10, 2: 20 } });
-    setObserverFacets(impl, { addObserver });
+    seedGatekeepers(impl);
+    impl.storage.observers.put({
+      profileId: "alice", observerId: "obs-1",
+      accountChoices: { 1: { accountId: 10 }, 2: { accountId: 20 } },
+    });
+    setObserverFacets(impl);
     recorded.length = 0;
     let open = new SharingOpen(impl, "alice-user", "workspace");
     await open.track(() =>
-        impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, open))
+        impl.ensureObserver("alice", clientUser(verifier), "workspace", configureAll, open))
         .catch(() => {});
     return [...recorded];
   });
@@ -344,12 +298,12 @@ async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
 // SharingOpen).
 describe("an open's recorded verification failures", () => {
   it("records a binding that still fails as what refused the open", async () => {
-    let points = await recordedOpen("observer-metrics-refused", impl => seedGatekeepers(impl),
-        async id => { if (id === 1) throw new Error("Not permitted."); });
+    let points = await recordedOpen("observer-metrics-refused",
+        async accountId => accountId === 10 ? null : {});
     expect(points).toMatchObject([
       { eventType: "open", outcome: "refused", stage: "verify", reason: "verify_failed",
         connectionsInScope: 2 },
-      { eventType: "connection.failed", vendorId: "testvendor", cause: "add_observer_threw",
+      { eventType: "connection.failed", vendorId: "testvendor", cause: "account_gone",
         disposition: "refused" },
     ]);
   });
@@ -357,11 +311,11 @@ describe("an open's recorded verification failures", () => {
   it("records a binding that passes once asked again as repaired, in an admitted open",
       async () => {
     let attempts = 0;
-    let points = await recordedOpen("observer-metrics-repaired", impl => seedGatekeepers(impl),
-        async id => { if (id === 1 && attempts++ === 0) throw new Error("Expired."); });
+    let points = await recordedOpen("observer-metrics-repaired",
+        async accountId => accountId === 10 && attempts++ === 0 ? null : {});
     expect(points).toMatchObject([
       { eventType: "open", outcome: "admitted", stage: "verify" },
-      { eventType: "connection.failed", vendorId: "testvendor", cause: "add_observer_threw",
+      { eventType: "connection.failed", vendorId: "testvendor", cause: "account_gone",
         disposition: "repaired" },
     ]);
   });

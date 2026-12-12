@@ -457,8 +457,8 @@ describe("the facet", () => {
     expect(types).not.toMatch(/^export interface AdminApi \{$/m);
   }));
 
-  it("lets a rule approve only the report writes that stay among admins, and keeps no observer " +
-      "state", () => withFacet(async (facet, impl) => {
+  it("lets a rule approve only the report writes that stay among admins", () =>
+      withFacet(async facet => {
     expect((await facet.getAutoApprovableActions()).map((kind: {tag: string}) => kind.tag)
         .toSorted()).toEqual(["feedback-report-assignment", "feedback-report-note", "feedback-report-status"]);
     // None while the deployment takes no feedback reports, which refuses all three before asking.
@@ -470,13 +470,6 @@ describe("the facet", () => {
     } finally {
       vars.FEEDBACK_REPORTS = before;
     }
-    expect(await facet.getHistoricalSubresources()).toEqual([]);
-    // Registration keeps nothing, but refuses an observer who is no deployment admin.
-    let verifier = (userId: string) => impl.ctx.exports.KernelObserverVerifier({props: {userId}});
-    await expect(facet.addObserver("o", verifier(ADMIN))).resolves.toBeUndefined();
-    expect((await rejection(facet.addObserver("c", verifier("carol@example.test")))).message)
-        .toBe("Only a deployment admin can see what this connection reads.");
-    await expect(facet.removeObserver("o")).resolves.toBeUndefined();
   }));
 
   it("allows the observers the Workshop's verifiers name as deployment admins", () =>

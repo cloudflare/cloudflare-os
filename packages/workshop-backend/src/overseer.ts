@@ -62,8 +62,8 @@ import {
   OVERSEER_STORAGE_VERSION, migrateToActionIndexes, migrateToBlueprintUpstreams,
   migrateToBranchIndex, migrateToChatIndexes, migrateToCreationSpecs, migrateToFrozenGadgetGrants,
   migrateToGitStorage,
-  migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
-  migrateToWorkpieceTypes,
+  migrateToHeldStaging, migrateToKernelObserverTracking, migrateToMultiGadget,
+  migrateToRejectedOrphans, migrateToSpawnerBindings, migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -1156,9 +1156,8 @@ class OverseerImpl implements AgentHooks {
   // `new GitCacheImpl(...)`.
   readonly gitCache: WorkspaceGitCache;
 
-  // Kernel-owned observer requirements, from observations reporting subresources (see
-  // observer-ledger.ts). Every connection also keeps the addObserver/excludeObservers protocol
-  // below.
+  // Kernel-owned observer requirements: the subresources observations report, and connections'
+  // imported legacy history (see observer-ledger.ts).
   readonly observerLedger: ObserverLedger;
 
   // Per-chat in-memory state for running agents.
@@ -2801,17 +2800,20 @@ class OverseerImpl implements AgentHooks {
       // Last, through the removal path, once interrupted applies are recorded and the tracking it
       // announces through is installed (see migrateToCreationSpecs).
       migrateToCreationSpecs(this);
+      migrateToKernelObserverTracking(this);
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
       }
-    // Resume outside the critical section, before blocked events are delivered. On failure,
+    // Resume outside the critical section, before blocked events are delivered, and start
+    // importing any legacy observer history (see ObserverLedger.importPendingHistory). On failure,
     // blockConcurrencyWhile already aborted the object; consume its rejection and retry on wake.
     }).then(() => {
       this.#resumeInterruptedAgents();
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.ctx.waitUntil(this.deliverUserUpdates());
       }
+      if (!this.storage.deleting.get()) this.observerLedger.importPendingHistory();
     }, () => {});
   }
 
@@ -8367,14 +8369,6 @@ class OverseerImpl implements AgentHooks {
   async authorizeObservation(gatekeeperId: number, description: ObservationDescription,
                              caller: GatekeeperCaller, executionId?: string,
                              hookId?: number): Promise<void> {
-    // Forward exclusion: the gatekeeper may name observers who must not see this observation. Since
-    // v1 has no per-thread hiding, the only way to let such an observation proceed is if no named
-    // observer could reach it -- either they have lost access in the sharing graph, or this
-    // connection is outside their access's forward reach. See docs/observers.md, Step 5.
-    if (description.excludeObservers && description.excludeObservers.length > 0) {
-      await this.#enforceExcludeObservers(gatekeeperId, description.excludeObservers);
-    }
-
     // Setting ownerInvitesOnly narrows access to direct owner grants (see
     // SharingManager.computeEffectiveAccess), so the first observation to set it snapshots who had
     // access beforehand. The manager may need an RPC on first use; from the flag read below through
@@ -8430,19 +8424,18 @@ class OverseerImpl implements AgentHooks {
         let affected = sharing.computeAffectedByOwnerInvitesOnly(baseline);
         if (affected.length > 0) {
           let refresh = this.refreshAffectedCollaboratorListings(affected);
+          this.tearDownLostObservers(affected);
           // Anyone who joined through a link or through another collaborator just lost access (or
           // was downgraded), so sever live sessions as removeCollaborator does, after the writes
           // above. The observation doesn't wait for cleanup: User DO updates are journaled before
-          // the restart, while observer teardown remains best-effort (see removeCollaborator).
+          // the restart.
           this.scheduleAccessRestart(
               "Gadget restarted to revoke access for people the owner did not add directly.");
-          this.tearDownLostObservers(affected)
-              .then(() => refresh)
-              .catch(err => {
-                this.logger.warn("failed to clean up after ownerInvitesOnly revoked access", {
-                  event: "sharing.owner.invites.only.cleanup.failed", error: err,
-                });
-              });
+          refresh.catch(err => {
+            this.logger.warn("failed to clean up after ownerInvitesOnly revoked access", {
+              event: "sharing.owner.invites.only.cleanup.failed", error: err,
+            });
+          });
         }
       }
     });
@@ -8884,74 +8877,6 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Enforce an observation's `excludeObservers`, named by the gatekeeper `gatekeeperId` produced
-  // it. For each named opaque observerId:
-  //   - Map it back to a profileId via the byObserverId index. An unknown id is not an active
-  //     observer -- admission reserves the record before registering its id, so it was torn
-  //     down -- and is ignored.
-  //   - If that profileId is still authorized in the sharing graph *and* this gatekeeper is in
-  //     their access's forward reach, we cannot guarantee they won't see the observation (v1 has
-  //     no per-thread hiding), so block it. Forward reach is fail-closed: "build" access and a
-  //     connection requiring no account always block; otherwise some gadget their access
-  //     includes, opened or not, must reach this gatekeeper (#gadgetReach).
-  //   - Otherwise, an authorized observer keeps their record but loses their registration on this
-  //     gatekeeper only, and their choice for it is marked denied (#denyBackgroundReads): the
-  //     observation records nothing for them to check, so background reads stay withheld until an
-  //     admission re-verifies the choice. Their next gadget open re-registers them if admission
-  //     still requires it.
-  //   - If that profileId is no longer authorized, we allow the observation for them and delete
-  //     their observer record (best-effort removeObserver on all gatekeepers). They are no longer
-  //     set up to observe; if they regain access they reconfigure from scratch (Step 3).
-  // If no named observer can reach the observation, it is allowed. Every id is classified before
-  // anything is torn down, so a blocked observation leaves no teardown behind it; the removals are
-  // then all issued together and awaited at once.
-  //
-  // Unlike admission (#inScopeGatekeepers), historical producers alone do not block: their recorded
-  // requirements protect data a gadget's state retains, not a route for new observations.
-  async #enforceExcludeObservers(gatekeeperId: number, observerIds: string[]): Promise<void> {
-    let sharing = await this.getSharingManager();
-    let vendorless = !gatekeeperVendorId(this.storage.gatekeepers.get(gatekeeperId));
-    let reachingGadgets: WorkpieceId[] | undefined;
-
-    let unauthorized: ObserverRecord[] = [];
-    let unreached: ObserverRecord[] = [];
-    for (let observerId of observerIds) {
-      let observer = this.storage.observers.byObserverId.get(observerId);
-      if (!observer) continue;  // not an active observer -> ignore
-      let access = sharing.getEffectiveAccess(observer.profileId);
-      if (!access) {
-        unauthorized.push(observer);
-        continue;
-      }
-      reachingGadgets ??= Array.from(this.#gadgetReaches())
-          .filter(([, reach]) => reach.gatekeeperIds.has(gatekeeperId))
-          .map(([gadgetId]) => gadgetId);
-      if (access.role === "build" || vendorless ||
-          reachingGadgets.some(gadgetId => accessIncludesLiveGadget(access, gadgetId))) {
-        throw new Error(
-            "This observation was blocked because it contains data that a current collaborator " +
-            "is not permitted to see.");
-      }
-      unreached.push(observer);
-    }
-
-    // Nobody named can reach the observation. Tear down those who have lost access entirely, since
-    // they are no longer set up to observe at all, and de-register the rest from this gatekeeper
-    // only, denying their choice for it. A fresh open racing one of these removals is ordered
-    // behind it by #withObserverGatekeeperLock, so its registration is never silently undone.
-    let allGatekeeperIds = [...this.storage.gatekeepers.list()].map(gk => gk.id);
-    let removals = unauthorized.map(observer => {
-      this.storage.observers.delete(observer.profileId);
-      return this.#removeObserverFromGatekeepers(observer.observerId, allGatekeeperIds);
-    });
-    for (let observer of unreached) {
-      let choice = observer.accountChoices[gatekeeperId];
-      if (choice && !choice.denied) this.#denyBackgroundReads(observer, gatekeeperId);
-      removals.push(this.#removeObserverFromGatekeepers(observer.observerId, [gatekeeperId]));
-    }
-    await Promise.all(removals);
-  }
-
   // AgentHooks.getWebFetchEnv(): the Workers AI binding for document conversion, and a fetcher
   // that asks this workspace about every request.
   getWebFetchEnv(chatId: number): WebFetchEnv {
@@ -9042,12 +8967,13 @@ class OverseerImpl implements AgentHooks {
   // Record an observation made by the workspace itself on `caller`'s behalf (a fetch), not by a
   // gatekeeper. The `gatekeeperId` is set to the BUILTIN_TOOL_GATEKEEPER_ID sentinel so that
   // downstream code (which expects a gatekeeper to dereference for approve/reject) never touches
-  // it — observations bypass the approve/reject paths anyway.
+  // it — observations bypass the approve/reject paths anyway. It records no observer
+  // requirement, so it reports no `subresources`.
   #recordBuiltinObservation(
       caller: GatekeeperCaller,
       resourceTitle: string,
       resourceUrl: string | undefined,
-      description: ObservationDescription): void {
+      description: Omit<ObservationDescription, "subresources">): void {
     let actionId = this.storage.nextActionId.get();
     this.storage.nextActionId.put(actionId + 1);
 
@@ -13309,8 +13235,8 @@ class OverseerImpl implements AgentHooks {
   // Unlike addGatekeeper(), this publishes without restarting collaborator sessions: a restart now
   // would abort this turn before its tool call is recorded, and until the creation applies there
   // is no real resource to verify anyone against -- the simulated one holds only what was written
-  // through this workspace, which no current collaborator is excluded from
-  // (#enforceExcludeObservers). applyPendingAction restarts once the resource is real.
+  // through this workspace, and its reads record no requirements (see
+  // ObserverLedger.authorizeObservation). applyPendingAction restarts once the resource is real.
   async createExternalResource(
       chatId: number, input: Extract<AiToolCall, {toolName: "createExternalResource"}>["input"])
       : Promise<{gatekeeperId: WorkpieceId}> {
@@ -13777,68 +13703,16 @@ class OverseerImpl implements AgentHooks {
         gk => ({...observerBindingNeed(gk), paths: [...paths.get(gk.id)!.values()]}));
   }
 
-  // Tail of the in-flight addObserver/removeObserver chain per `${observerId}/${gatekeeperId}`
-  // (see #withObserverGatekeeperLock). In-memory only, entries dropped as each chain drains; the
-  // calls it orders are themselves re-run/repaired across DO restarts.
-  #observerGatekeeperLocks = new Map<string, Promise<void>>();
-
-  // Serialize this DO's addObserver/removeObserver RPCs per (observer, gatekeeper) pair. The
-  // overseer is the only caller of either, so ordering our own calls is enough to close the race
-  // between an exclusion teardown's in-flight removeObserver and a fresh open's addObserver on
-  // the same pair: the add either lands first or waits for the removal and re-registers cleanly.
-  async #withObserverGatekeeperLock<T>(
-      observerId: string, gatekeeperId: number, fn: () => Promise<T>): Promise<T> {
-    let key = `${observerId}/${gatekeeperId}`;
-    let prior = this.#observerGatekeeperLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    let tail = new Promise<void>(resolve => { release = resolve; });
-    this.#observerGatekeeperLocks.set(key, tail);
-    tail.then(() => {
-      // Drop the entry once the chain drains; a newer tail means someone queued behind us.
-      if (this.#observerGatekeeperLocks.get(key) === tail) {
-        this.#observerGatekeeperLocks.delete(key);
-      }
-    });
-    await prior;  // never rejects: each holder settles its own tail via the finally below
-    try {
-      return await fn();
-    } finally {
-      release();
-    }
-  }
-
-  // Best-effort `removeObserver(observerId)` across the given gatekeeper ids. Never throws; logs
-  // and continues on error. An orphaned observer entry only ever causes superfluous future checks,
-  // never a data leak: every open re-runs addObserver, and background reads go by the observer
-  // record's account choices, which every caller deletes, or for this connection marks denied
-  // (#enforceExcludeObservers), before removing, so a stale registration grants nothing on its own.
-  async #removeObserverFromGatekeepers(observerId: string, gatekeeperIds: number[]): Promise<void> {
-    await Promise.all(gatekeeperIds.map(async id => {
-      try {
-        await this.#withObserverGatekeeperLock(observerId, id,
-            async () => (await this.getGatekeeperFacet(id)).removeObserver(observerId));
-      } catch (err) {
-        this.logger.warn("failed to remove observer from gatekeeper", {
-          event: "gatekeeper.observer.remove.failed", gatekeeperId: id, observerId, error: err,
-        });
-      }
-    }));
-  }
-
-  // Tear down observer records for collaborators who lost access as a result of a sharing change.
-  // For each affected collaborator who is now fully unauthorized (newAccess === null) and has an
-  // observer record: best-effort removeObserver on all gatekeeper facets, then delete the record.
-  // All calls are best-effort -- an orphaned observer entry only causes superfluous future checks,
-  // never a data leak: the record goes first (see #removeObserverFromGatekeepers). See
+  // Tear down observer records for collaborators who lost access as a result of a sharing change:
+  // each affected collaborator who is now fully unauthorized (newAccess === null). If they regain
+  // access, their next admission reserves a fresh record and verifies them from scratch. See
   // observers-implementation-plan.md §5 Step 6.
-  async tearDownLostObservers(affected: AffectedCollaborator[]): Promise<void> {
-    let gatekeeperIds = [...this.storage.gatekeepers.list()].map(gk => gk.id);
+  tearDownLostObservers(affected: AffectedCollaborator[]): void {
     for (let entry of affected) {
       if (entry.newAccess !== null) continue;  // narrowed but still has access -> keep record
-      let observer = this.storage.observers.get(entry.profile.id);
-      if (!observer) continue;
-      this.storage.observers.delete(observer.profileId);
-      await this.#removeObserverFromGatekeepers(observer.observerId, gatekeeperIds);
+      if (this.storage.observers.get(entry.profile.id)) {
+        this.storage.observers.delete(entry.profile.id);
+      }
     }
   }
 
@@ -13952,22 +13826,15 @@ class OverseerImpl implements AgentHooks {
   // open what it grants: the workspace, or one gadget. May invoke `configureCb` to ask the user to
   // choose connected accounts for gatekeeper bindings they haven't configured yet. Re-verifies
   // already-configured bindings on every open, catching revocation of the user's underlying
-  // resource access promptly: every connection through `addObserver()`, plus its
-  // `verifyObserverAccess()` for the requirements the grant reaches (see observer-ledger.ts).
-  // Returns when fully verified; throws to deny access.
+  // resource access promptly: each connection's `verifyObserverAccess()` for the requirements the
+  // grant reaches (see observer-ledger.ts). Returns when fully verified; throws to deny access.
   //
   // Concurrent admissions by one profile -- other tabs or devices, each possibly parked on its own
   // account prompt -- run independently and share the profile's one observer record: its
-  // observerId is reserved before anything registers it, and each admission publishes only the
-  // choices it verified. A failure denies only that admission and de-registers nothing, since
-  // another admission may share the registration and de-registering is the fail-open direction
-  // (the gatekeeper stops naming the observer in `excludeObservers`). A registration a failed
-  // admission leaves keeps blocking the reads its connection excludes the observer from for as
-  // long as they hold access reaching that connection: #enforceExcludeObservers drops it only once
-  // they don't, and a later successful admission replaces its verifier. Sessions the collaborator
-  // already holds keep what their own admissions verified until they re-open: the lazy-revocation
-  // residual documented in docs/observers.md. The exception is an admission whose record was
-  // deleted or replaced while it ran: it de-registers its id (see the catch).
+  // observerId is reserved first, and each admission publishes only the choices it verified. A
+  // failure denies only that admission. Sessions the collaborator already holds keep what their
+  // own admissions verified until they re-open: the lazy-revocation residual documented in
+  // docs/observers.md.
   //
   // `open`, given for an open, is told how verification goes (see SharingOpen).
   //
@@ -13980,15 +13847,14 @@ class OverseerImpl implements AgentHooks {
       open?: SharingOpen): Promise<void> {
     // 1. Select in-scope gatekeepers and the requirements recorded through them (see
     //    #observerScope). If none require an account, there is nothing to verify and no observer
-    //    record is needed (built-in gatekeepers never name observers in excludeObservers).
+    //    record is needed.
     let scope = this.#observerScope(grant);
     open?.scoped(scope);
     if (scope.gatekeepers.length === 0) return;
 
     // 2. Load the observer record, reserving it on a first admission (nothing awaits between the
     //    read and the write), and build a working copy of its account choices. A reserved record
-    //    has no choices, so no observation checks it (see ObserverLedger), but its id resolves
-    //    for #enforceExcludeObservers before any connection can name it.
+    //    has no choices, so no observation checks it (see ObserverLedger).
     let record = this.storage.observers.get(profileId);
     if (!record) {
       record = {profileId, observerId: crypto.randomUUID(), accountChoices: {}};
@@ -14010,10 +13876,8 @@ class OverseerImpl implements AgentHooks {
     // Passes re-run because the scope changed while one awaited (see step 6).
     let scopePasses = 0;
     // Requirement IDs earlier passes of this call checked, by gatekeeper id, so a pass re-run after
-    // a scope change asks verifyObserverAccess() only about the rest. Registration is never
-    // skipped: addObserver() also enforces history the gatekeeper tracks itself, which can grow
-    // while this call awaits. Cleared after a configuration prompt, so no check made before a wait
-    // on the user admits anyone.
+    // a scope change asks verifyObserverAccess() only about the rest. Cleared after a
+    // configuration prompt, so no check made before a wait on the user admits anyone.
     let checked = new Map<number, Set<string>>();
     // The record's account choices for the connections in `scope`, as this call last looked, but
     // for how far a background check has got: any change to them while it awaited (a background
@@ -14029,293 +13893,284 @@ class OverseerImpl implements AgentHooks {
     };
     let choicesSeen = readChoices(scope);
 
-    try {
-      while (true) {
-        let inScope = scope.gatekeepers;
-
-        // 3. Determine uncovered bindings: in-scope gatekeepers with no account choice yet. Ambient
-        //    bindings use the collaborator's matching provided account automatically; unlike an
-        //    ordinary connection, there is no meaningful account choice when one already exists.
-        //    On a re-prompt, leave a failed ambient binding uncovered so the client can explain the
-        //    failure rather than silently retrying the same account. A connection whose verifier
-        //    the Workshop mints has no account to choose, so it is covered at once, with null.
-        let uncovered = inScope.filter(gk => !(gk.id in accountChoices));
-        for (let gk of uncovered) {
-          if (observerVerifierSource(gk) === "kernel") accountChoices[gk.id] = null;
+    while (true) {
+      // Until a connection's legacy history is imported (see ObserverLedger.importHistory), its
+      // requirements are incomplete: wait for the import, then rescope against what it added. A
+      // failed import refuses this admission.
+      let importing = scope.gatekeepers.filter(gk => gk.observerHistoryPending);
+      if (importing.length > 0) {
+        try {
+          await Promise.all(importing.map(gk => this.observerLedger.importHistory(gk.id)));
+        } catch (err) {
+          open?.refuse("verify_failed");
+          throw err;
         }
-        uncovered = uncovered.filter(gk => !(gk.id in accountChoices));
-        let ambientNeeds = uncovered.flatMap(gk => {
-          let spec = gk.creationSpec;
-          return spec.type === "ambient" && !passFailures.has(gk.id)
-              ? [{gatekeeperId: gk.id, vendorId: spec.vendorId}]
-              : [];
+        scope = this.#observerScope(grant);
+        open?.scoped(scope);
+        continue;
+      }
+      let inScope = scope.gatekeepers;
+
+      // 3. Determine uncovered bindings: in-scope gatekeepers with no account choice yet. Ambient
+      //    bindings use the collaborator's matching provided account automatically; unlike an
+      //    ordinary connection, there is no meaningful account choice when one already exists.
+      //    On a re-prompt, leave a failed ambient binding uncovered so the client can explain the
+      //    failure rather than silently retrying the same account. A connection whose verifier
+      //    the Workshop mints has no account to choose, so it is covered at once, with null.
+      let uncovered = inScope.filter(gk => !(gk.id in accountChoices));
+      for (let gk of uncovered) {
+        if (observerVerifierSource(gk) === "kernel") accountChoices[gk.id] = null;
+      }
+      uncovered = uncovered.filter(gk => !(gk.id in accountChoices));
+      let ambientNeeds = uncovered.flatMap(gk => {
+        let spec = gk.creationSpec;
+        return spec.type === "ambient" && !passFailures.has(gk.id)
+            ? [{gatekeeperId: gk.id, vendorId: spec.vendorId}]
+            : [];
+      });
+      if (ambientNeeds.length > 0) {
+        let accountsByVendor = new Map<string, number>();
+        for (let account of await clientUser.listProvidedAccounts()) {
+          if (account.description.singleton && !accountsByVendor.has(account.vendorId)) {
+            accountsByVendor.set(account.vendorId, account.accountId);
+          }
+        }
+        for (let need of ambientNeeds) {
+          let accountId = accountsByVendor.get(need.vendorId);
+          if (accountId !== undefined) accountChoices[need.gatekeeperId] = accountId;
+        }
+        uncovered = inScope.filter(gk => !(gk.id in accountChoices));
+      }
+
+      // 4. If there are uncovered bindings, ask the client to choose accounts for them.
+      if (uncovered.length > 0) {
+        // Refused naming what it was for, so the client can tell which to offer to ask again.
+        let unconfirmed = (code: AccessConfirmationErrorCode) => createAccessConfirmationError(code, {
+          workspaceId: this.ctx.id.toString(),
+          ...(grant === "workspace" ? {} : {gadgetId: grant.gadgetId}),
         });
-        if (ambientNeeds.length > 0) {
-          let accountsByVendor = new Map<string, number>();
-          for (let account of await clientUser.listProvidedAccounts()) {
-            if (account.description.singleton && !accountsByVendor.has(account.vendorId)) {
-              accountsByVendor.set(account.vendorId, account.accountId);
-            }
-          }
-          for (let need of ambientNeeds) {
-            let accountId = accountsByVendor.get(need.vendorId);
-            if (accountId !== undefined) accountChoices[need.gatekeeperId] = accountId;
-          }
-          uncovered = inScope.filter(gk => !(gk.id in accountChoices));
+        if (!configureCb) {
+          // Non-interactive open (e.g. no UI). We can't configure, so deny.
+          throw unconfirmed(ACCESS_CONFIRMATION_ERROR_CODES.notAsked);
         }
 
-        // 4. If there are uncovered bindings, ask the client to choose accounts for them.
-        if (uncovered.length > 0) {
-          // Refused naming what it was for, so the client can tell which to offer to ask again.
-          let unconfirmed = (code: AccessConfirmationErrorCode) => createAccessConfirmationError(code, {
-            workspaceId: this.ctx.id.toString(),
-            ...(grant === "workspace" ? {} : {gadgetId: grant.gadgetId}),
-          });
-          if (!configureCb) {
-            // Non-interactive open (e.g. no UI). We can't configure, so deny.
-            throw unconfirmed(ACCESS_CONFIRMATION_ERROR_CODES.notAsked);
-          }
-
-          let needs: ObserverBindingNeed[] = uncovered.map(gk => ({
-            ...observerBindingNeed(gk),
-            // Present only for bindings we're re-prompting because they just failed, so the client
-            // can explain what went wrong and aim its re-authenticate affordance at that account.
-            failure: passFailures.get(gk.id),
-          }));
-
-          // A client that cannot or will not answer says why with a code; failing without one, it
-          // could not be asked, as when its connection was lost.
-          let choices = await configureCb.configure(needs).catch((err: unknown): never => {
-            throw unconfirmed(
-                getAccessConfirmationErrorCode(err) ?? ACCESS_CONFIRMATION_ERROR_CODES.disconnected);
-          });
-          // The prompt may wait on the user indefinitely; check everything again after it.
-          checked.clear();
-          let uncoveredIds = new Set(uncovered.map(gk => gk.id));
-          for (let choice of choices) {
-            // Validate the choice.
-            if (!uncoveredIds.has(choice.gatekeeperId) || !Number.isSafeInteger(choice.accountId)) {
-              throw new Error(
-                  "The account choices returned by the client were invalid. Please try again.");
-            }
-
-            accountChoices[choice.gatekeeperId] = choice.accountId;
-          }
-
-          // The client must have supplied a choice for every uncovered binding.
-          let stillUncovered = uncovered.filter(gk => !(gk.id in accountChoices));
-          if (stillUncovered.length > 0) {
-            throw new Error(
-                "You must connect an account for every service this workspace uses in order to open " +
-                "it.");
-          }
-        }
-
-        // 5. Verify all in-scope bindings (covered + newly chosen) with the chosen accounts: hand
-        //    each account's verifier to the connection's addObserver(), then, if its observations
-        //    recorded requirements the grant reaches, ask it to check those with the same verifier.
-        //    It is asked only about requirements no earlier pass checked (see `checked`). Collect
-        //    *every* failure rather than just the first, so a re-prompt can present them all at
-        //    once. `denials` holds the definitive ones: the account gone, or refused access by
-        //    addObserver() or verifyObserverAccess(). An addObserver() throw is taken as a refusal,
-        //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
-        //    A connection whose verifier the Workshop mints refuses for good: no account choice
-        //    can repair it, so its refusals are kept apart, by gatekeeper id. Each failure keeps
-        //    the step it failed at as its `cause`, for `open`.
-        let failures =
-            new Map<number, ObserverBindingFailure & {cause: VerificationFailureCause}>();
-        let denials = new Set<number>();
-        let refused = new Map<number, {reason: string, cause: VerificationFailureCause}>();
-
-        await Promise.all(inScope.map(async gk => {
-          // Removed while this open awaited: step 6 re-runs the pass without it.
-          if (!this.storage.gatekeepers.get(gk.id)) return;
-          let accountId = accountChoices[gk.id];
-          let source = observerVerifierSource(gk);
-          if (!source) {
-            throw new Error("An observer account was requested for a non-gatekeeper binding.");
-          }
-          let vendorId = source === "kernel" ? undefined : source.vendorId;
-
-          // getVerifier() throws for an account of another vendor, or if the user's DO fails.
-          let cause: VerificationFailureCause = "account_invalid";
-          try {
-            let verifier = source === "kernel"
-                ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
-                : await clientUser.getVerifier(accountId!, source.vendorId);
-            if (!verifier) {
-              cause = "account_gone";
-              denials.add(gk.id);
-              throw new Error("This account is no longer connected.");
-            }
-            cause = "add_observer_threw";
-            // Serialized per (observer, gatekeeper) so this registration can't land while an
-            // exclusion teardown's removeObserver for the same pair is still in flight (which
-            // would delete it moments later); see #withObserverGatekeeperLock.
-            await this.#withObserverGatekeeperLock(observerId, gk.id, async () => {
-              try {
-                await (await this.getGatekeeperFacet(gk.id)).addObserver(observerId, verifier);
-              } catch (err) {
-                denials.add(gk.id);
-                throw err;
-              }
-            });
-            let done = checked.get(gk.id) ?? new Set<string>();
-            let unchecked = (scope.requirements.get(gk.id) ?? []).filter(id => !done.has(id));
-            if (unchecked.length > 0) {
-              cause = "requirements_check_failed";
-              if (!await this.observerLedger.allowsAccess(verifier, observerId, gk, unchecked)) {
-                cause = "requirements_denied";
-                denials.add(gk.id);
-                throw new Error(
-                    "Your account can't access some of the data read from this resource.");
-              }
-              for (let id of unchecked) done.add(id);
-              checked.set(gk.id, done);
-            }
-          } catch (err) {
-            // Either a settled denial or an operational failure (expired credentials, upstream
-            // outage). Treat every failure of an account as repairable and let the user try again.
-            let reason = stringifyError(err);
-            if (source === "kernel") refused.set(gk.id, {reason, cause});
-            else failures.set(gk.id, {accountId: accountId!, reason, cause});
-            this.logger.warn("observer verification failed", {
-              event: "gatekeeper.observer.verify.failed",
-              gatekeeperId: gk.id, vendorId, accountId: accountId ?? undefined, observerId,
-              error: err,
-            });
-          }
+        let needs: ObserverBindingNeed[] = uncovered.map(gk => ({
+          ...observerBindingNeed(gk),
+          // Present only for bindings we're re-prompting because they just failed, so the client
+          // can explain what went wrong and aim its re-authenticate affordance at that account.
+          failure: passFailures.get(gk.id),
         }));
 
-        // 6. What this open must verify can change while it awaits: a requirement recorded, a
-        //    connection added, removed, or approved, or a gadget newly reached or no longer
-        //    reached; and so can the choices it verifies (see `choicesSeen`), which drops every
-        //    check made so far. Successes and failures alike may be stale, so re-run the pass
-        //    rather than admit or refuse against them. This check and the publication below share
-        //    one synchronous block, so nothing recorded after it can be missed: an observation
-        //    checks every published account choice.
-        let current = this.#observerScope(grant);
-        let choicesChanged = readChoices(scope) !== choicesSeen;
-        if (choicesChanged) checked.clear();
-        if (!sameObserverScope(scope, current) || choicesChanged) {
-          if (++scopePasses > MAX_VERIFICATION_PASSES) {
+        // A client that cannot or will not answer says why with a code; failing without one, it
+        // could not be asked, as when its connection was lost.
+        let choices = await configureCb.configure(needs).catch((err: unknown): never => {
+          throw unconfirmed(
+              getAccessConfirmationErrorCode(err) ?? ACCESS_CONFIRMATION_ERROR_CODES.disconnected);
+        });
+        // The prompt may wait on the user indefinitely; check everything again after it.
+        checked.clear();
+        let uncoveredIds = new Set(uncovered.map(gk => gk.id));
+        for (let choice of choices) {
+          // Validate the choice.
+          if (!uncoveredIds.has(choice.gatekeeperId) || !Number.isSafeInteger(choice.accountId)) {
             throw new Error(
-                "What this workspace must verify kept changing while you were being verified. " +
-                "Please try again.");
+                "The account choices returned by the client were invalid. Please try again.");
           }
-          scope = current;
-          open?.scoped(scope);
-          choicesSeen = readChoices(scope);
+
+          accountChoices[choice.gatekeeperId] = choice.accountId;
+        }
+
+        // The client must have supplied a choice for every uncovered binding.
+        let stillUncovered = uncovered.filter(gk => !(gk.id in accountChoices));
+        if (stillUncovered.length > 0) {
+          throw new Error(
+              "You must connect an account for every service this workspace uses in order to open " +
+              "it.");
+        }
+      }
+
+      // 5. Verify all in-scope bindings (covered + newly chosen) with the chosen accounts: mint
+      //    each account's verifier, which refuses a disconnected or wrong-vendor account, then, if
+      //    observations recorded requirements through the connection that the grant reaches, ask
+      //    the connection to check those with it.
+      //    It is asked only about requirements no earlier pass checked (see `checked`). Collect
+      //    *every* failure rather than just the first, so a re-prompt can present them all at
+      //    once. `denials` holds the definitive ones: the account gone, or refused access by
+      //    verifyObserverAccess().
+      //    A connection whose verifier the Workshop mints refuses for good: no account choice
+      //    can repair it, so its refusals are kept apart, by gatekeeper id. Each failure keeps
+      //    the step it failed at as its `cause`, for `open`.
+      let failures =
+          new Map<number, ObserverBindingFailure & {cause: VerificationFailureCause}>();
+      let denials = new Set<number>();
+      let refused = new Map<number, {reason: string, cause: VerificationFailureCause}>();
+
+      await Promise.all(inScope.map(async gk => {
+        // Removed while this open awaited: step 6 re-runs the pass without it.
+        if (!this.storage.gatekeepers.get(gk.id)) return;
+        let accountId = accountChoices[gk.id];
+        let source = observerVerifierSource(gk);
+        if (!source) {
+          throw new Error("An observer account was requested for a non-gatekeeper binding.");
+        }
+        let vendorId = source === "kernel" ? undefined : source.vendorId;
+
+        // getVerifier() throws for an account of another vendor, or if the user's DO fails.
+        let cause: VerificationFailureCause = "account_invalid";
+        try {
+          let verifier = source === "kernel"
+              ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
+              : await clientUser.getVerifier(accountId!, source.vendorId);
+          if (!verifier) {
+            cause = "account_gone";
+            denials.add(gk.id);
+            throw new Error("This account is no longer connected.");
+          }
+          let done = checked.get(gk.id) ?? new Set<string>();
+          let unchecked = (scope.requirements.get(gk.id) ?? []).filter(id => !done.has(id));
+          if (unchecked.length > 0) {
+            cause = "requirements_check_failed";
+            if (!await this.observerLedger.allowsAccess(verifier, observerId, gk, unchecked)) {
+              cause = "requirements_denied";
+              denials.add(gk.id);
+              // The admin connection checks who they are: no account of theirs is at fault.
+              throw new Error(source === "kernel"
+                  ? "Only a deployment admin can see what this connection reads."
+                  : "Your account can't access some of the data read from this resource.");
+            }
+            for (let id of unchecked) done.add(id);
+            checked.set(gk.id, done);
+          }
+        } catch (err) {
+          // Either a settled denial or an operational failure (expired credentials, upstream
+          // outage). Treat every failure of an account as repairable and let the user try again.
+          let reason = stringifyError(err);
+          if (source === "kernel") refused.set(gk.id, {reason, cause});
+          else failures.set(gk.id, {accountId: accountId!, reason, cause});
+          this.logger.warn("observer verification failed", {
+            event: "gatekeeper.observer.verify.failed",
+            gatekeeperId: gk.id, vendorId, accountId: accountId ?? undefined, observerId,
+            error: err,
+          });
+        }
+      }));
+
+      // 6. What this open must verify can change while it awaits: a requirement recorded, a
+      //    connection added, removed, or approved, or a gadget newly reached or no longer
+      //    reached; and so can the choices it verifies (see `choicesSeen`), which drops every
+      //    check made so far. Successes and failures alike may be stale, so re-run the pass
+      //    rather than admit or refuse against them. This check and the publication below share
+      //    one synchronous block, so nothing recorded after it can be missed: an observation
+      //    checks every published account choice.
+      let current = this.#observerScope(grant);
+      let choicesChanged = readChoices(scope) !== choicesSeen;
+      if (choicesChanged) checked.clear();
+      if (!sameObserverScope(scope, current) || choicesChanged) {
+        if (++scopePasses > MAX_VERIFICATION_PASSES) {
+          throw new Error(
+              "What this workspace must verify kept changing while you were being verified. " +
+              "Please try again.");
+        }
+        scope = current;
+        open?.scoped(scope);
+        choicesSeen = readChoices(scope);
+        continue;
+      }
+
+      open?.verifiedPass(inScope, new Map([...failures, ...refused]));
+
+      // A definitive denial of a choice admitted to background reads (one with a watermark) also
+      // ends them (see #denyBackgroundReads): later observations of what it was refused record
+      // nothing new to check. The choice is as this pass verified it (step 6), so a concurrent
+      // admission's newer verification stands; a background check's progress, which verified
+      // only what was recorded since, does not.
+      let endBackgroundReads = () => {
+        for (let id of denials) {
+          let current = this.storage.observers.get(profileId);
+          let choice = current?.accountChoices[id];
+          let accountId = refused.has(id) ? null : failures.get(id)?.accountId;
+          if (current?.observerId === observerId && choice && !choice.denied &&
+              choice.verifiedThroughActionId !== undefined && choice.accountId === accountId) {
+            this.#denyBackgroundReads(current, id);
+          }
+        }
+      };
+
+      if (refused.size > 0) {
+        // Terminal at once, naming no account: there is none to choose again.
+        endBackgroundReads();
+        let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
+            `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
+        if (failures.size > 0) {
+          lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
+        }
+        open?.refuse("verify_failed");
+        throw new Error(
+            "This workspace could not confirm that you are permitted to observe all of the data it " +
+            "has accessed:\n" + lines.join("\n"));
+      }
+
+      if (failures.size > 0) {
+        endBackgroundReads();
+        // This pass's own denials undo nothing it checked.
+        choicesSeen = readChoices(scope);
+
+        // Drop the failed choices so the re-prompt asks about exactly these bindings. A failed
+        // binding's unpersisted account choice self-corrects on the next open (re-verification
+        // fails the stale persisted choice and re-prompts).
+        for (let id of failures.keys()) {
+          delete accountChoices[id];
+        }
+
+        // Offer the user a chance to repair (typically re-authenticate the expired account),
+        // unless we have no way to prompt or have already spent the budget.
+        if (configureCb && reprompts < MAX_CONFIG_REPROMPTS) {
+          reprompts++;
+          // The client is told what failed, not at which step (see `failures`).
+          passFailures = new Map([...failures].map(
+              ([id, {accountId, reason}]) => [id, {accountId, reason}]));
           continue;
         }
 
-        open?.verifiedPass(inScope, new Map([...failures, ...refused]));
-
-        // A definitive denial of a choice admitted to background reads (one with a watermark) also
-        // ends them (see #denyBackgroundReads): later observations of what it was refused record
-        // nothing new to check. The choice is as this pass verified it (step 6), so a concurrent
-        // admission's newer verification stands; a background check's progress, which verified
-        // only what was recorded since, does not.
-        let endBackgroundReads = () => {
-          for (let id of denials) {
-            let current = this.storage.observers.get(profileId);
-            let choice = current?.accountChoices[id];
-            let accountId = refused.has(id) ? null : failures.get(id)?.accountId;
-            if (current?.observerId === observerId && choice && !choice.denied &&
-                choice.verifiedThroughActionId !== undefined && choice.accountId === accountId) {
-              this.#denyBackgroundReads(current, id);
-            }
-          }
-        };
-
-        if (refused.size > 0) {
-          // Terminal at once, naming no account: there is none to choose again.
-          endBackgroundReads();
-          let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
-              `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
-          if (failures.size > 0) {
-            lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
-          }
-          open?.refuse("verify_failed");
-          throw new Error(
-              "This workspace could not confirm that you are permitted to observe all of the data it " +
-              "has accessed:\n" + lines.join("\n"));
-        }
-
-        if (failures.size > 0) {
-          endBackgroundReads();
-          // This pass's own denials undo nothing it checked.
-          choicesSeen = readChoices(scope);
-
-          // Drop the failed choices so the re-prompt asks about exactly these bindings. A failed
-          // binding's unpersisted account choice self-corrects on the next open (re-verification
-          // fails the stale persisted choice and re-prompts).
-          for (let id of failures.keys()) {
-            delete accountChoices[id];
-          }
-
-          // Offer the user a chance to repair (typically re-authenticate the expired account),
-          // unless we have no way to prompt or have already spent the budget.
-          if (configureCb && reprompts < MAX_CONFIG_REPROMPTS) {
-            reprompts++;
-            // The client is told what failed, not at which step (see `failures`).
-            passFailures = new Map([...failures].map(
-                ([id, {accountId, reason}]) => [id, {accountId, reason}]));
-            continue;
-          }
-
-          // Terminal. Name each failed connection and account so the user knows what to fix, rather
-          // than reporting an anonymous refusal.
-          open?.refuse("verify_failed");
-          throw new Error(
-              "This workspace could not confirm that you are permitted to observe all of the data it " +
-              "has accessed:\n" +
-              await this.#describeObserverFailures(clientUser, inScope, failures));
-        }
-
-        // All in-scope bindings verified successfully.
-        break;
-      }
-
-      // 7. Publish the choices this admission verified onto the record as it stands now, keeping
-      //    those another admission by this profile published while this one awaited. A workspace
-      //    admission checked every requirement recorded through the latest action (step 6 shares
-      //    this synchronous block), so it stamps that action as each choice's watermark (see
-      //    ObserverAccountChoice.verifiedThroughActionId) under its own admissionId and clears
-      //    `denied`; any other keeps a choice's watermark and `denied` only while its account is
-      //    unchanged, a new account starting with neither. A record deleted or replaced meanwhile
-      //    means the profile lost access (see tearDownLostObservers), so the admission is refused
-      //    rather than reviving the record.
-      let latest = this.storage.observers.get(profileId);
-      if (latest?.observerId !== observerId) {
+        // Terminal. Name each failed connection and account so the user knows what to fix, rather
+        // than reporting an anonymous refusal.
+        open?.refuse("verify_failed");
         throw new Error(
-            "Your access to this workspace changed while you were being verified. " +
-            "Please try again.");
+            "This workspace could not confirm that you are permitted to observe all of the data it " +
+            "has accessed:\n" +
+            await this.#describeObserverFailures(clientUser, inScope, failures));
       }
-      let published = {...latest.accountChoices};
-      let latestAction = this.storage.nextActionId.get() - 1;
-      let admissionId = crypto.randomUUID();
-      for (let gk of scope.gatekeepers) {
-        let accountId = accountChoices[gk.id];
-        let previous = published[gk.id];
-        published[gk.id] = grant === "workspace"
-            ? {accountId, verifiedThroughActionId: latestAction, admissionId}
-            : previous?.accountId === accountId ? previous : {accountId};
-      }
-      this.storage.observers.put({...latest, accountChoices: published});
-    } catch (err) {
-      // An admission whose record was deleted or replaced while it awaited, whether refused in
-      // step 7 or failed before it, de-registers its id as tearDownLostObservers does:
-      // registrations landing after that teardown would otherwise linger under an id nothing
-      // resolves. No admission can still need it -- any other holding it ends here too, and a new
-      // one reserves a fresh id. While the record stands, a failure de-registers nothing (see
-      // above).
-      if (this.storage.observers.get(profileId)?.observerId !== observerId) {
-        await this.#removeObserverFromGatekeepers(
-            observerId, [...this.storage.gatekeepers.list()].map(gk => gk.id));
-      }
-      throw err;
+
+      // All in-scope bindings verified successfully.
+      break;
     }
+
+    // 7. Publish the choices this admission verified onto the record as it stands now, keeping
+    //    those another admission by this profile published while this one awaited. A workspace
+    //    admission checked every requirement recorded through the latest action (step 6 shares
+    //    this synchronous block), so it stamps that action as each choice's watermark (see
+    //    ObserverAccountChoice.verifiedThroughActionId) under its own admissionId and clears
+    //    `denied`; any other keeps a choice's watermark and `denied` only while its account is
+    //    unchanged, a new account starting with neither. A record deleted or replaced meanwhile
+    //    means the profile lost access (see tearDownLostObservers), so the admission is refused
+    //    rather than reviving the record.
+    let latest = this.storage.observers.get(profileId);
+    if (latest?.observerId !== observerId) {
+      throw new Error(
+          "Your access to this workspace changed while you were being verified. " +
+          "Please try again.");
+    }
+    let published = {...latest.accountChoices};
+    let latestAction = this.storage.nextActionId.get() - 1;
+    let admissionId = crypto.randomUUID();
+    for (let gk of scope.gatekeepers) {
+      let accountId = accountChoices[gk.id];
+      let previous = published[gk.id];
+      published[gk.id] = grant === "workspace"
+          ? {accountId, verifiedThroughActionId: latestAction, admissionId}
+          : previous?.accountId === accountId ? previous : {accountId};
+    }
+    this.storage.observers.put({...latest, accountChoices: published});
   }
 
   // Everything a collaborator holding `grant` is verified against (see
@@ -17544,19 +17399,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let affected = (await this.impl.getSharingManager())
         .removeCollaborator(this.#sharingCaller(), profileId, keepUsers, gadgetId, keepView);
     let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
+    this.impl.tearDownLostObservers(affected);
     // Schedule the restart in the same synchronous step as the sharing mutation: the revoked
-    // collaborator's live sessions must not outlive the cleanup below, which crosses gatekeeper
-    // and User-DO round trips that can stall or hang. Only restart if someone actually lost
+    // collaborator's live sessions must not outlive the cleanup below, which crosses User-DO
+    // round trips that can stall or hang. Only restart if someone actually lost
     // access or was downgraded (kept users are already excluded) -- a no-op removal, e.g.
     // severing a share-link edge nobody relied on, shouldn't disconnect everyone.
     if (affected.length > 0) {
       this.impl.scheduleAccessRestart(
           "Gadget restarted to revoke access for a removed collaborator.");
     }
-    // The reset's ~100ms delay gives observer cleanup a head start. A leftover observer is lazily
-    // cleaned at exclusion time or by a later open; journaled User DO updates resume on the alarm.
-    // Acknowledge the durable sharing change before that restart severs the caller's socket.
-    this.impl.ctx.waitUntil(Promise.all([this.impl.tearDownLostObservers(affected), refresh]).catch(error => {
+    // Journaled User DO updates resume on the alarm. Acknowledge the durable sharing change
+    // before that restart severs the caller's socket.
+    this.impl.ctx.waitUntil(refresh.catch(error => {
       this.impl.logger.warn("failed to clean up after collaborator removal", {
         event: "sharing.collaborator.removal.cleanup.failed", error,
       });
@@ -17589,12 +17444,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // Run as soon as a link's revocation, which reported `affected`, has been written.
   #afterShareLinkRevoked(affected: AffectedCollaborator[]): void {
     let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
-    // User DO cleanup is already journaled; restart live sessions before observer teardown.
+    this.impl.tearDownLostObservers(affected);
+    // User DO cleanup is already journaled; restart live sessions without waiting for it.
     if (affected.length > 0) {
       this.impl.scheduleAccessRestart(
           "Gadget restarted to revoke access for a revoked share link.");
     }
-    this.impl.ctx.waitUntil(Promise.all([this.impl.tearDownLostObservers(affected), refresh]).catch(error => {
+    this.impl.ctx.waitUntil(refresh.catch(error => {
       this.impl.logger.warn("failed to clean up after share link revocation", {
         event: "sharing.link.revocation.cleanup.failed", error,
       });
@@ -19717,18 +19573,6 @@ export class AgentSpawnerGatekeeper
   revertAction(action: number):
       Promise<void | {message?: string, canRetry?: boolean, restart?: boolean}> {
     throw new Error("This gatekeeper implements no actions.");
-  }
-
-  async addObserver(_id: string, _user: Fetcher): Promise<void> {
-    // The agent spawner itself is not a restricted-access resource: it reads nothing that
-    // identifies the observer or leaks private data, so any observer is permitted. What it
-    // *reaches* -- the connections its env names -- is modeled in the gadget reach closure
-    // (#gadgetReach), so observers are verified against those targets directly.
-    // No-op (never throws).
-  }
-
-  async removeObserver(_id: string): Promise<void> {
-    // No observer state is tracked (see addObserver). Idempotent no-op.
   }
 }
 

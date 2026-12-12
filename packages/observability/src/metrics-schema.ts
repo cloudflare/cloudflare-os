@@ -239,7 +239,6 @@ export type SharingReason = (typeof SHARING_REASONS)[number];
 export const SHARING_CAUSES = [
   "account_gone",
   "account_invalid",
-  "add_observer_threw",
   "requirements_denied",
   "requirements_check_failed",
 ] as const;

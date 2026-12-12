@@ -1,11 +1,11 @@
-// Kernel-owned observer requirements (observer-ledger.ts), decided per observation. A read that
-// reports ObservationDescription.subresources is checked against every collaborator who can see
+// Kernel-owned observer requirements (observer-ledger.ts), decided per observation. Every read
+// reports ObservationDescription.subresources, checked against every collaborator who can see
 // its context and holds a live session, through the connection's own verifyObserverAccess()
-// handed each observer's verifier -- failing closed on every malformed or failed answer -- and is
-// then recorded as a requirement. A read omitting them is checked by nothing here: the
-// gatekeeper's addObserver() and excludeObservers cover it, as they always have. Admission is
-// additive: every in-scope connection's addObserver(), plus its verifyObserverAccess() for the
-// requirements recorded through it that the collaborator's role reaches.
+// handed each observer's verifier -- failing closed on every malformed or failed answer -- and
+// then recorded as a requirement (`[]` checks and records nothing). Admission checks, through
+// each in-scope connection's verifyObserverAccess(), the requirements recorded through it that
+// the collaborator's role reaches, including a pre-existing connection's imported legacy history
+// (getHistoricalSubresources()), which admission waits for.
 //
 // Runs against a real OverseerDurableObject (the TEST_OVERSEER binding, like
 // observer-verification-failure.test.ts); gatekeeper facets, User DOs, verifiers, and the sharing
@@ -268,7 +268,7 @@ function requirements(impl: ObserverImpl, reach: "build" | number[]): Map<number
 
 // One observer-protocol call a fake facet received.
 type FacetCall = {
-  method: "addObserver" | "removeObserver" | "verifyObserverAccess",
+  method: "verifyObserverAccess" | "getHistoricalSubresources",
   gatekeeperId: number,
   observerIds: string[],
 };
@@ -278,13 +278,13 @@ function callsTo(calls: FacetCall[], method: FacetCall["method"]): number[] {
   return calls.filter(call => call.method === method).map(call => call.gatekeeperId);
 }
 
-// Every connection's facet: addObserver() accepts unless `addObserver` throws, removeObserver()
-// accepts, and verifyObserverAccess() asks each observer's verifier unless `verify` replaces it
-// (null removes it). Every call is logged to `calls`.
+// Every connection's facet: verifyObserverAccess() asks each observer's verifier unless `verify`
+// replaces it (null removes it), and getHistoricalSubresources() exports what `history` returns
+// (nothing by default; null removes the method). Every call is logged to `calls`.
 function fakeFacets(impl: any, opts: {
   calls?: FacetCall[],
-  addObserver?: (gatekeeperId: number) => void | Promise<void>,
   verify?: VerifyObserverAccess | null,
+  history?: ((gatekeeperId: number) => unknown) | null,
 } = {}): void {
   impl.getGatekeeperFacet = async (id: number) => ({
     ...(opts.verify === null ? {} : {
@@ -296,13 +296,12 @@ function fakeFacets(impl: any, opts: {
         return await (opts.verify ?? verifyEachObserver)(observers, ids);
       },
     }),
-    addObserver: async (observerId: string) => {
-      opts.calls?.push({ method: "addObserver", gatekeeperId: id, observerIds: [observerId] });
-      await opts.addObserver?.(id);
-    },
-    removeObserver: async (observerId: string) => {
-      opts.calls?.push({ method: "removeObserver", gatekeeperId: id, observerIds: [observerId] });
-    },
+    ...(opts.history === null ? {} : {
+      getHistoricalSubresources: async () => {
+        opts.calls?.push({ method: "getHistoricalSubresources", gatekeeperId: id, observerIds: [] });
+        return await (opts.history?.(id) ?? []);
+      },
+    }),
   });
 }
 
@@ -341,11 +340,11 @@ const configureAll = {
       needs.map(need => ({ gatekeeperId: need.gatekeeperId, accountId: need.gatekeeperId * 10 })),
 } as any;
 
+// A read reporting `subresources` (none by default).
 function observation(extra: Partial<ObservationDescription> = {}): ObservationDescription {
-  return { title: "Read", description: "A read", ...extra };
+  return { title: "Read", description: "A read", subresources: [], ...extra };
 }
 
-// An observation reporting `subresources`.
 function withSubresources(subresources: string[],
                           extra: Partial<ObservationDescription> = {}): ObservationDescription {
   return observation({ ...extra, subresources });
@@ -578,38 +577,7 @@ describe("hook observations", () => {
     }));
 });
 
-describe("observations with and without subresources", () => {
-  it("checks nothing and records no requirement for a read omitting them, still enforcing " +
-      "excludeObservers", () => withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    addRows(impl, WORKSPACE, CONN, ["a"]);
-    let calls: FacetCall[] = [];
-    fakeFacets(impl, { calls });
-    world.roles.set("carol", "build");
-    impl.storage.observers.put(
-        { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } });
-    // Carol could read none of it: only a read that reports subresources asks.
-    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
-    let before = impl.storage.nextActionId.get();
-
-    await impl.authorizeObservation(CONN, observation(), { from: "user" });
-    expect(calls).toEqual([]);
-    expect(world.checks).toEqual([]);
-    expect(impl.storage.actions.get(before)).toMatchObject({
-      gatekeeperId: CONN, type: "observation", state: "approved",
-    });
-    expect(impl.storage.actions.get(before).description.subresources).toBeUndefined();
-    expect(requirements(impl, "build").get(CONN)).toEqual(["a"]);
-    expect(rows(impl, WORKSPACE)).toEqual(["2:a"]);
-
-    // The gatekeeper's own exclusion still blocks it.
-    await expect(impl.authorizeObservation(CONN,
-        observation({ excludeObservers: ["obs-c"] }), { from: "user" }))
-        .rejects.toThrow(/not permitted to see/);
-    expect(impl.storage.nextActionId.get()).toBe(before + 1);
-  }));
-
+describe("observations reporting some subresources or none", () => {
   it("records only the reads of a connection that report subresources as requirements", () =>
       withWorld(async world => {
     let { impl } = world;
@@ -630,38 +598,6 @@ describe("observations with and without subresources", () => {
     expect(world.checks.map(check => ({ ...check, ids: check.ids.toSorted() }))).toEqual([
       { profileId: "carol", ids: ["also-reported", "reported"] },
     ]);
-  }));
-
-  it("enforces excludeObservers and subresources together on one read", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    world.roles.set("carol", "build");
-    impl.storage.observers.put(
-        { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } });
-    let before = impl.storage.nextActionId.get();
-
-    // Carol can read it, but the gatekeeper names her and she still has access.
-    await expect(impl.authorizeObservation(CONN,
-        withSubresources(["x"], { excludeObservers: ["obs-c"] }), { from: "user" }))
-        .rejects.toThrow(/not permitted to see/);
-    expect(impl.storage.nextActionId.get()).toBe(before);
-
-    // Nobody named can reach it, but Carol is denied the reported subresource.
-    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
-    await expect(impl.authorizeObservation(CONN,
-        withSubresources(["x"], { excludeObservers: ["obs-unknown"] }), { from: "user" }))
-        .rejects.toThrow(/could not be confirmed/);
-    expect(impl.storage.nextActionId.get()).toBe(before);
-    expect(rows(impl, WORKSPACE)).toEqual([]);
-
-    // Both satisfied: authorized and recorded.
-    world.verifiers.delete("carol");
-    await impl.authorizeObservation(CONN,
-        withSubresources(["x"], { excludeObservers: ["obs-unknown"] }), { from: "user" });
-    expect(rows(impl, WORKSPACE)).toEqual(["2:x"]);
-    expect(impl.storage.actions.get(before).description)
-        .toMatchObject({ subresources: ["x"], excludeObservers: ["obs-unknown"] });
   }));
 
   it("audits an explicit [] without checking anyone or adding a requirement", () =>
@@ -730,7 +666,6 @@ describe("observations reporting subresources", () => {
         .rejects.toThrow(/could not be confirmed/);
     expect(rows(impl, WORKSPACE)).toEqual([]);
     expect(impl.storage.nextActionId.get()).toBe(before);
-    expect(callsTo(calls, "addObserver")).toEqual([]);
   }));
 
   it("check configured observers with sessions, but not ones who lost access", () =>
@@ -821,13 +756,16 @@ describe("observations reporting subresources", () => {
       for (let i = 0; i < 3; i++) await Promise.resolve();
       return sharing;
     };
+    // Carol can read nothing, whichever of the two asks her account.
+    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
+    let user = world.clientUser("carol");
     let read: Promise<boolean> | undefined;
     let clientUser = {
-      ...world.clientUser("carol"),
+      ...user,
       getVerifier: () => {
         read ??= impl.authorizeObservation(CONN, withSubresources(["x"]),
             { from: "user" }).then(() => true, () => false);
-        return Promise.resolve(observerVerifier(() => world, "carol", ids => ids));
+        return user.getVerifier();
       },
     };
     let admitted = await impl.ensureObserver("carol", clientUser, "workspace", configureAll)
@@ -970,6 +908,22 @@ describe("background reads", () => {
     expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
   }));
 
+  // Carol's own User DO, whose lookup of the account she chose for CONN + 1 calls `reached` and
+  // then waits for `parked`: an admission checks CONN meanwhile, then waits on CONN + 1.
+  function parkingOn(world: World, reached: () => void, parked: Promise<void>) {
+    let user = world.clientUser("carol");
+    return {
+      ...user,
+      getVerifier: async (accountId: number) => {
+        if (accountId === (CONN + 1) * 10) {
+          reached();
+          await parked;
+        }
+        return await user.getVerifier();
+      },
+    };
+  }
+
   const denied = (world: World) =>
       world.impl.storage.observers.get("carol")?.accountChoices[CONN]?.denied;
 
@@ -1020,12 +974,8 @@ describe("background reads", () => {
     await read(world, ["x"]);
     // The reopen checks CONN, then waits on CONN + 1.
     let parked = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
-    fakeFacets(impl, { addObserver: async id => {
-      if (id !== CONN + 1) return;
-      reached.resolve();
-      await parked.promise;
-    } });
-    let reopen = expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace"))
+    let reopen = expect(impl.ensureObserver(
+        "carol", parkingOn(world, reached.resolve, parked.promise), "workspace"))
         .rejects.toThrow(/could not confirm/);
     await reached.promise;
     // Meanwhile the account loses x, and a background check records the denial.
@@ -1048,12 +998,8 @@ describe("background reads", () => {
     await admitOffline(world);
     await read(world, ["x"]);
     let parked = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
-    fakeFacets(impl, { addObserver: async id => {
-      if (id !== CONN + 1) return;
-      reached.resolve();
-      await parked.promise;
-    } });
-    let reopen = expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace"))
+    let reopen = expect(impl.ensureObserver(
+        "carol", parkingOn(world, reached.resolve, parked.promise), "workspace"))
         .rejects.toThrow(/could not confirm/);
     await reached.promise;
     // Meanwhile the account loses x, a background check denies it, and another admission replaces
@@ -1075,14 +1021,9 @@ describe("background reads", () => {
     seedConnection(impl, CONN + 1);
     await admitOffline(world);
     let parked = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
-    let added = 0;
-    fakeFacets(impl, { addObserver: async id => {
-      if (id !== CONN + 1) return;
-      added++;
-      reached.resolve();
-      await parked.promise;
-    } });
-    let reopen = impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
+    let lookups = 0;
+    let user = parkingOn(world, () => { lookups++; reached.resolve(); }, parked.promise);
+    let reopen = impl.ensureObserver("carol", user, "workspace");
     await reached.promise;
     // Another gadget's admission publishes a choice for a connection this workspace doesn't reach.
     let record = impl.storage.observers.get("carol")!;
@@ -1090,24 +1031,7 @@ describe("background reads", () => {
       [CONN + 50]: { accountId: 5, verifiedThroughActionId: latestAction(world), admissionId: "other" } } });
     parked.resolve();
     await reopen;
-    expect(added).toBe(1);
-  }));
-
-  // A gatekeeper tracking history itself refuses in addObserver(), before any
-  // verifyObserverAccess(): x is recorded already, so only that refusal can end background reads.
-  it("withholds once a reopen's addObserver() refuses", () => withWorld(async world => {
-    let { impl } = world;
-    await admitOffline(world);
-    await read(world, ["x"]);
-    expect(await background(world)).toBe(true);
-
-    fakeFacets(impl, { addObserver: () => { throw new Error("can't read the repository"); } });
-    await expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace"))
-        .rejects.toThrow(/could not confirm/);
-    expect(denied(world)).toBe(true);
-    fakeFacets(impl);
-    await read(world, ["x"]);
-    expect(await background(world)).toBe(false);
+    expect(lookups).toBe(1);
   }));
 
   // The reopen is refused x, checked before the watermark; the background check verifies only y,
@@ -1419,21 +1343,6 @@ describe("background reads", () => {
     world.verifiers.delete("carol");
     expect(await background(world)).toBe(false);
   }));
-
-  it("withholds once an excluded observer's connection is out of their reach", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    await admitOffline(world);
-    seedGadget(impl);
-    world.roles.set("carol", "use");
-    let { observerId } = impl.storage.observers.get("carol");
-    await impl.authorizeObservation(CONN, observation({ excludeObservers: [observerId] }),
-        { from: "user" });
-    expect(denied(world)).toBe(true);
-
-    world.roles.set("carol", "build");
-    expect(await background(world)).toBe(false);
-  }));
 });
 
 describe("admission against recorded requirements", () => {
@@ -1486,7 +1395,7 @@ describe("admission against recorded requirements", () => {
 
     await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
     expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
-    expect(callsTo(calls, "addObserver").toSorted()).toEqual([unrecorded, CONN]);
+    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
     let admitted = impl.storage.observers.get("carol");
     expect(accountIds(admitted)).toEqual({ [unrecorded]: 10, [CONN]: 20 });
 
@@ -1495,12 +1404,11 @@ describe("admission against recorded requirements", () => {
     await expect(impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET + 1 },
         configureAll)).rejects.toThrow(/could not confirm/);
     expect(world.checks.at(-1)).toEqual({ profileId: "carol", ids: ["b"] });
-    expect(callsTo(calls, "addObserver")).toContain(CONN);
+    expect(callsTo(calls, "verifyObserverAccess")).toContain(CONN);
     expect(calls.every(call => call.gatekeeperId === CONN)).toBe(true);
 
-    // ...without touching what admitted A: her record and registrations stand, and A opens again.
+    // ...without touching what admitted A: her record stands, and A opens again.
     expect(impl.storage.observers.get("carol")).toEqual(admitted);
-    expect(callsTo(calls, "removeObserver")).toEqual([]);
     await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
     expect(world.checks.at(-1)).toEqual({ profileId: "carol", ids: ["a"] });
   }));
@@ -1650,33 +1558,8 @@ describe("admission against recorded requirements", () => {
         check.ids.length === 1 && check.ids[0] === "remembered")).toBe(true);
   }));
 
-  it("lets a historical producer's new read through, dropping only that registration and " +
-      "denying that choice", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    seedGadget(impl);
-    addRows(impl, gadget(GADGET), CONN, ["remembered"]);
-    world.roles.set("carol", "use");
-    let calls: FacetCall[] = [];
-    fakeFacets(impl, { calls });
-    await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
-    let record = impl.storage.observers.get("carol");
-
-    // History requires admission, but no binding, hook, or spawner delivers this new read to her.
-    let actionId = impl.storage.nextActionId.get();
-    await impl.authorizeObservation(CONN,
-        observation({ excludeObservers: [record.observerId] }), { from: "user" });
-    expect(impl.storage.actions.get(actionId)).toMatchObject({
-      gatekeeperId: CONN, type: "observation", state: "approved",
-    });
-    expect(callsTo(calls, "removeObserver")).toEqual([CONN]);
-    expect(impl.storage.observers.get("carol")).toEqual({ ...record,
-      accountChoices: { [CONN]: { ...record.accountChoices[CONN], denied: true } } });
-  }));
-
   // Admission shares the observation path's answer validation (see refusingAnswers); a
-  // verifyObserverAccess() denial is covered under "additive admission" below.
+  // verifyObserverAccess() denial is covered under "admission through connections" below.
   it("fails closed when the chosen account's verifier can't be looked up", () =>
       withWorld(async world => {
     let { impl } = world;
@@ -1692,7 +1575,6 @@ describe("admission against recorded requirements", () => {
     let admission = impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
     await expect(admission).rejects.toThrow(/could not confirm/);
     await expect(admission).rejects.toThrow(/Invalid account selection/);
-    expect(callsTo(calls, "addObserver")).toEqual([]);
     expect(callsTo(calls, "verifyObserverAccess")).toEqual([]);
   }));
 
@@ -1751,38 +1633,12 @@ describe("admission against recorded requirements", () => {
 
     await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
 
-    // The second pass registers her with every connection again, but asks only about the new
-    // requirement; the connection with nothing new is not asked again.
+    // The second pass asks only about the new requirement; the connection with nothing new is
+    // not asked again.
     expect(world.checks.map(check => check.ids).toSorted()).toEqual([["a"], ["b"], ["steady"]]);
-    expect(callsTo(calls, "addObserver").toSorted()).toEqual([CONN, CONN, other, other]);
     expect(callsTo(calls, "verifyObserverAccess").toSorted()).toEqual([CONN, CONN, other]);
     expect(accountIds(impl.storage.observers.get("carol")))
         .toEqual({ [CONN]: 20, [other]: 30 });
-  }));
-
-  it("denies a re-run whose addObserver() refuses after an earlier pass's succeeded", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    addRows(impl, WORKSPACE, CONN, ["a"]);
-    let registrations = 0;
-    // What the connection tracks itself grows during her first check.
-    fakeFacets(impl, {
-      addObserver: () => {
-        if (++registrations > 1) throw new Error("can't read the tracked history");
-      },
-    });
-    world.roles.set("carol", "build");
-    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => {
-      // A read reporting a subresource lands too, so the pass re-runs.
-      if (ids.includes("a")) addRows(impl, WORKSPACE, CONN, ["b"]);
-      return [];
-    }));
-
-    let admission = impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
-    await expect(admission).rejects.toThrow(/could not confirm/);
-    await expect(admission).rejects.toThrow(/can't read the tracked history/);
-    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({});
   }));
 
   it("blocks an in-flight observation that a newly admitted collaborator cannot access", () =>
@@ -2022,7 +1878,6 @@ describe("a connection verified with the Workshop's own verifier", () => {
     // Only the vendor's connection asked for an account; the built-in one was told who she is.
     expect(prompts).toEqual([[vendor]]);
     expect(told).toEqual(["carol"]);
-    expect(callsTo(calls, "addObserver").toSorted()).toEqual([CONN, vendor]);
     expect(impl.storage.observers.get("carol").accountChoices)
         .toMatchObject({ [CONN]: { accountId: null }, [vendor]: { accountId: 30 } });
     // The share dialog's listing names it under ADMIN_CONNECTION_ID, asking no account for it.
@@ -2047,11 +1902,11 @@ describe("a connection verified with the Workshop's own verifier", () => {
     }]);
   }));
 
-  it("refuses at once, with no prompt and no account named, when it denies", () =>
+  it("refuses at once, with no prompt and no account named, when it denies, read or not", () =>
       withWorld(async world => {
     let { impl } = world;
+    // It has read nothing yet: admission asks about its one ID all the same.
     seedKernelConnection(impl);
-    addRows(impl, WORKSPACE, CONN, ["global"]);
     let told: string[] = [];
     fakeFacets(impl, { verify: verifyByUserId(new Set(), told) });
     world.roles.set("carol", "build");
@@ -2061,8 +1916,8 @@ describe("a connection verified with the Workshop's own verifier", () => {
         recordingConfigure(prompts));
     await expect(refusal).rejects.toThrow(
         "This workspace could not confirm that you are permitted to observe all of the data it " +
-        "has accessed:\nDeployment admin — Your account can't access some of the data read " +
-        "from this resource.");
+        "has accessed:\nDeployment admin — Only a deployment admin can see what this connection " +
+        "reads.");
     // One pass: a refusal no account can repair is not offered again.
     expect(told).toEqual(["carol"]);
     expect(prompts).toEqual([]);
@@ -2115,26 +1970,8 @@ describe("a connection verified with the Workshop's own verifier", () => {
   }));
 });
 
-describe("additive admission", () => {
-  it("denies an addObserver refusal with no recorded requirements, never asking " +
-      "verifyObserverAccess", () => withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    let calls: FacetCall[] = [];
-    fakeFacets(impl, {
-      calls,
-      addObserver: () => { throw new Error("This account can't read the sheet."); },
-    });
-    world.roles.set("carol", "build");
-
-    await expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll))
-        .rejects.toThrow(/Connection 2 .*can't read the sheet/);
-    expect(callsTo(calls, "addObserver")).toContain(CONN);
-    expect(callsTo(calls, "verifyObserverAccess")).toEqual([]);
-    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({});
-  }));
-
-  it("denies a recorded requirement the account can't read even though addObserver accepted",
+describe("admission through connections", () => {
+  it("denies a recorded requirement the account can't read, keeping a returning observer's record",
       () => withWorld(async world => {
     let { impl } = world;
     seedConnection(impl);
@@ -2149,10 +1986,8 @@ describe("additive admission", () => {
     let admission = impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
     await expect(admission).rejects.toThrow(/could not confirm/);
     await expect(admission).rejects.toThrow(/can't access some of the data/);
-    expect(callsTo(calls, "addObserver")).toEqual([CONN]);
+    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
     expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
-    // A returning observer keeps her registrations and her record.
-    expect(callsTo(calls, "removeObserver")).toEqual([]);
     expect(impl.storage.observers.get("carol"))
         .toEqual({ profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } });
   }));
@@ -2164,7 +1999,7 @@ describe("additive admission", () => {
     seedConnection(impl, unrecorded);
     seedConnection(impl);
     addRows(impl, WORKSPACE, CONN, ["a"]);
-    // A read omitting subresources records nothing to check either.
+    // A read reporting no subresources records nothing to check.
     await impl.authorizeObservation(unrecorded, observation(), { from: "user" });
     let calls: FacetCall[] = [];
     fakeFacets(impl, { calls });
@@ -2172,19 +2007,213 @@ describe("additive admission", () => {
 
     await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
 
-    // Every connection registered her; only the one with requirements checked them.
-    expect(callsTo(calls, "addObserver").toSorted()).toEqual([unrecorded, CONN]);
+    // Both connections needed an account; only the one with requirements checked them.
     expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
     expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
     let record = impl.storage.observers.get("carol");
     expect(accountIds(record)).toEqual({ [unrecorded]: 10, [CONN]: 20 });
-    // Both gates ran for the identity that was then persisted.
+    // The check ran for the identity that was then persisted.
     expect(new Set(calls.flatMap(call => call.observerIds))).toEqual(new Set([record.observerId]));
+  }));
+});
 
-    // The gatekeeper still names observers to exclude, and is still blocked by them.
-    await expect(impl.authorizeObservation(unrecorded,
-        observation({ excludeObservers: [record.observerId] }), { from: "user" }))
-        .rejects.toThrow(/not permitted to see/);
+describe("legacy history import", () => {
+  // A connection that predates kernel observer tracking, its legacy history not yet imported.
+  function seedLegacyConnection(impl: ObserverImpl, id = CONN): void {
+    seedConnection(impl, id);
+    impl.storage.gatekeepers.put({ ...impl.storage.gatekeepers.get(id)!, observerHistoryPending: true });
+  }
+
+  // The observation records that imported connections' legacy history.
+  function importedRecords(impl: ObserverImpl) {
+    return Array.from(impl.storage.actions.list()).flatMap(record =>
+        record.type === "observation" && record.description.title === "Imported earlier reads"
+            ? [record] : []);
+  }
+
+  it("waits for a pre-existing connection's history and checks it at every admission reaching it",
+      () => withWorld(async world => {
+    let { impl } = world;
+    seedLegacyConnection(impl);
+    seedGadget(impl, GADGET, { C: CONN });
+    let calls: FacetCall[] = [];
+    let exported = Promise.withResolvers<string[]>();
+    fakeFacets(impl, { calls, history: () => exported.promise });
+    world.roles.set("carol", "use");
+    world.roles.set("dave", "use");
+    world.verifiers.set("carol", observerVerifier(() => world, "carol",
+        ids => ids.filter(id => id === "old/b")));
+
+    let carol = impl.ensureObserver("carol", world.clientUser("carol"), grantOf("use"), configureAll);
+    await vi.waitFor(() => expect(callsTo(calls, "getHistoricalSubresources")).toEqual([CONN]));
+    // Nobody is verified against part of the history.
+    expect(world.checks).toEqual([]);
+    exported.resolve(["old/a", "old/b", "old/a"]);
+
+    await expect(carol).rejects.toThrow(/could not confirm/);
+    expect(world.checks.map(check => check.ids.toSorted())).toContainEqual(["old/a", "old/b"]);
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({});
+    // Imported once, deduplicated, on the workspace context every grant reaches.
+    expect(importedRecords(impl)).toMatchObject(
+        [{ gatekeeperId: CONN, caller: { from: "user" }, state: "approved" }]);
+    expect(rows(impl, WORKSPACE)).toEqual(["2:old/a", "2:old/b"]);
+    expect(impl.storage.gatekeepers.get(CONN)?.observerHistoryPending).toBeUndefined();
+
+    await impl.ensureObserver("dave", world.clientUser("dave"), grantOf("use"), configureAll);
+    expect(world.checks.filter(check => check.profileId === "dave")
+        .map(check => check.ids.toSorted())).toEqual([["old/a", "old/b"]]);
+    expect(accountIds(impl.storage.observers.get("dave"))).toEqual({ [CONN]: 20 });
+    expect(callsTo(calls, "getHistoricalSubresources")).toEqual([CONN]);
+  }));
+
+  it.each<[string, (() => unknown) | null]>([
+    ["a failed export", () => { throw new Error("legacy store unavailable"); }],
+    ["a gatekeeper with no export", null],
+    ["a non-array", () => ({ ids: ["a"] })],
+    ["a non-string ID", () => ["a", 7]],
+    ["a sparse hole", () => sparseIds(["a"])],
+    ["an empty ID", () => ["a", ""]],
+    ["an ID over 2048 code units", () => ["a", "x".repeat(2049)]],
+    ["an ID that is not well-formed Unicode", () => ["a", "doc:\uD800"]],
+  ])("refuses the admission on %s, committing nothing, and asks again at the next",
+      (_name, broken) => withWorld(async world => {
+    let { impl } = world;
+    seedLegacyConnection(impl);
+    fakeFacets(impl, { history: broken });
+    world.roles.set("carol", "build");
+    let before = impl.storage.nextActionId.get();
+
+    await expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll))
+        .rejects.toThrow(/couldn't load what it read earlier through Connection 2/);
+    expect(impl.storage.nextActionId.get()).toBe(before);
+    expect(impl.storage.gatekeepers.get(CONN)?.observerHistoryPending).toBe(true);
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({});
+    expect(world.checks).toEqual([]);
+
+    fakeFacets(impl, { history: () => ["a"] });
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+    expect(impl.storage.gatekeepers.get(CONN)?.observerHistoryPending).toBeUndefined();
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({ [CONN]: 20 });
+  }));
+
+  it("shares one export among concurrent admissions", () => withWorld(async world => {
+    let { impl } = world;
+    seedLegacyConnection(impl);
+    let calls: FacetCall[] = [];
+    let exported = Promise.withResolvers<string[]>();
+    fakeFacets(impl, { calls, history: () => exported.promise });
+    world.roles.set("carol", "build");
+    world.roles.set("dave", "build");
+
+    let admissions = ["carol", "dave"].map(profileId =>
+        impl.ensureObserver(profileId, world.clientUser(profileId), "workspace", configureAll));
+    await vi.waitFor(() => expect(callsTo(calls, "getHistoricalSubresources")).toEqual([CONN]));
+    exported.resolve(["old"]);
+    await Promise.all(admissions);
+
+    expect(callsTo(calls, "getHistoricalSubresources")).toEqual([CONN]);
+    expect(importedRecords(impl)).toHaveLength(1);
+    expect(world.checks.toSorted((a, b) => a.profileId.localeCompare(b.profileId))).toEqual([
+      { profileId: "carol", ids: ["old"] },
+      { profileId: "dave", ids: ["old"] },
+    ]);
+  }));
+
+  it.each([
+    ["more IDs", Array.from({ length: 10_001 }, (_, i) => `id-${i}`)],
+    ["longer IDs in total", Array.from({ length: 1_001 }, (_, i) => String(i).padStart(500, "x"))],
+  ])("splits an export with %s than one observation may report, enforcing every ID",
+      (_name, ids) => withWorld(async world => {
+    let { impl } = world;
+    seedLegacyConnection(impl);
+    fakeFacets(impl, { history: () => ids });
+    world.roles.set("carol", "build");
+    let last = ids.at(-1);
+    world.verifiers.set("carol", observerVerifier(() => world, "carol",
+        batch => batch.filter(id => id === last)));
+
+    await expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll))
+        .rejects.toThrow(/could not confirm/);
+    let records = importedRecords(impl);
+    expect(records.length).toBeGreaterThan(1);
+    for (let record of records) {
+      let chunk = record.description.subresources ?? [];
+      expect(chunk.length).toBeLessThanOrEqual(10_000);
+      expect(chunk.reduce((total, id) => total + id.length, 0)).toBeLessThanOrEqual(500_000);
+    }
+    expect(records.flatMap(record => record.description.subresources ?? []).toSorted())
+        .toEqual(ids.toSorted());
+    expect(requirements(impl, "build").get(CONN)?.toSorted()).toEqual(ids.toSorted());
+
+    world.verifiers.delete("carol");
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({ [CONN]: 20 });
+  }));
+
+  it("clears the flag on an empty export, and never asks a connection created since", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    let newer = CONN + 1;
+    seedLegacyConnection(impl);
+    seedConnection(impl, newer);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    world.roles.set("carol", "build");
+    let before = impl.storage.nextActionId.get();
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+
+    expect(callsTo(calls, "getHistoricalSubresources")).toEqual([CONN]);
+    expect(impl.storage.gatekeepers.get(CONN)?.observerHistoryPending).toBeUndefined();
+    expect(impl.storage.nextActionId.get()).toBe(before);
+    expect(world.checks).toEqual([]);
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({ [CONN]: 20, [newer]: 30 });
+  }));
+
+  it("writes nothing for a connection removed while its export is in flight", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedLegacyConnection(impl);
+    let calls: FacetCall[] = [];
+    let exported = Promise.withResolvers<string[]>();
+    fakeFacets(impl, { calls, history: () => exported.promise });
+    world.roles.set("carol", "build");
+
+    let admission = impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+    await vi.waitFor(() => expect(callsTo(calls, "getHistoricalSubresources")).toEqual([CONN]));
+    impl.removeGatekeeper(CONN);
+    exported.resolve(["old"]);
+    await admission;
+
+    expect(importedRecords(impl)).toEqual([]);
+    expect(rows(impl, WORKSPACE)).toEqual([]);
+    expect(world.checks).toEqual([]);
+  }));
+
+  it("imports as the workspace wakes, but for a creation still pending, and survives a failure",
+      () => withWorld(async world => {
+    let { impl } = world;
+    let failing = CONN + 1, simulated = CONN + 2;
+    seedLegacyConnection(impl);
+    seedLegacyConnection(impl, failing);
+    seedLegacyConnection(impl, simulated);
+    impl.creationPending = (id: number) => id === simulated;
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls, history: id => {
+      if (id === failing) throw new Error("legacy store unavailable");
+      return ["old"];
+    } });
+
+    impl.observerLedger.importPendingHistory();
+    await vi.waitFor(() =>
+        expect(impl.storage.gatekeepers.get(CONN)?.observerHistoryPending).toBeUndefined());
+
+    expect(callsTo(calls, "getHistoricalSubresources").toSorted()).toEqual([CONN, failing]);
+    expect(rows(impl, WORKSPACE)).toEqual(["2:old"]);
+    expect(impl.storage.gatekeepers.get(failing)?.observerHistoryPending).toBe(true);
+    expect(impl.storage.gatekeepers.get(simulated)?.observerHistoryPending).toBe(true);
   }));
 });
 
@@ -2237,8 +2266,6 @@ describe("pending creation", () => {
         title: real ? "Real" : "Simulated", snippet: "", suggestedBindingName: "N", tsType: "N",
       }),
       verifyObserverAccess: verifyEachObserver,
-      addObserver: async () => {},
-      removeObserver: async () => {},
       applyCreation: async () => {
         real = true;
         return { class: {}, resourceUrl: "https://example.com/real" };
@@ -2457,9 +2484,10 @@ describe("direct context authorization", () => {
         .rejects.toThrow(/has ended/);
     expect(rows(impl, chat(1))).toEqual(["2:read"]);
     expect(impl.storage.nextActionId.get()).toBe(before);
-    // The fence covers only reads reporting subresources; one omitting them is unaffected.
-    await impl.authorizeObservation(CONN, observation(), { from: "agent", chatId: 1 }, "e1");
-    expect(impl.storage.nextActionId.get()).toBe(before + 1);
+    // The fence covers a read reporting no subresources too.
+    await expect(impl.authorizeObservation(CONN, observation(), { from: "agent", chatId: 1 }, "e1"))
+        .rejects.toThrow(/has ended/);
+    expect(impl.storage.nextActionId.get()).toBe(before);
     expect(rows(impl, chat(1))).toEqual(["2:read"]);
   }));
 
