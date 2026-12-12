@@ -280,8 +280,10 @@ that a call stays within the 250 points an invocation may write; it says how man
 its caller writes the rest in a later invocation.
 
 Money is not read from here: the usage store keeps spend, tokens and the headline counts exactly,
-and reads only the per-gadget, per-person and per-connection detail from this family. Analytics Engine keeps three months, so that detail covers at most the last 90
-days.
+and reads back from this family only connection calls by source, resource type and action kind:
+sums, which Analytics Engine estimates well, never counts of distinct people or gadgets, which its
+sampling at write makes fall short. Analytics Engine keeps three months, so those sums cover at
+most the last 90 days.
 
 | Event type | One point for |
 |---|---|
