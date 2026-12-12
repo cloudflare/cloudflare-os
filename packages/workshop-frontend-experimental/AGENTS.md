@@ -380,6 +380,9 @@ end, quiet beside the answers, wherever there is more than one row, so that one 
 refused and the rest kept: it denies what the row stands for ("Deny all" where that is several)
 and keeps nothing (`onDenyRequest`, `ChatSession.rejectActions`, the latest first, so that none
 is denied from under one made on top of it). The cards in the conversation ask nothing still.
+What the question lists is every action keeping applies (`keptActions`), one the agent waited on
+among them once it no longer does, left unanswered while the user wrote on instead, so that Deny
+refuses it too rather than keeping apply it unasked.
 In a narrow card a row says where it goes under what it does. An action kept while what it changes was still
 to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
 still says Waiting, and no later question lists it or denies it. One that could not be applied
@@ -2495,7 +2498,8 @@ where the connection is held back until its workspace restarts (`pendingRestart`
 whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
 opens it at its service (a file made in the chat at the address its saving gave it, which the
-changes made to it before have none of), and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
+changes made to it before have none of: the action that made it says it, and so does the
+workspace's connection, `drawnWith`), and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
 library's picker beside the chat, and, once for each thing a chat changes while it is open, by
 itself as the change is queued, on the terms a new gadget opens on, in Auto as in Review, the
 later of the two where both come together, and one that Auto applied before its connection

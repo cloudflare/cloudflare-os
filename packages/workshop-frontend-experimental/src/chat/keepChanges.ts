@@ -1,3 +1,4 @@
+import type { ActionItem, ChatItem } from './chatItems'
 import type { KeepAsk } from './ChatSession'
 import type { BindingReach } from './useBindingTitles'
 
@@ -52,6 +53,16 @@ export const keepReason = ({ changes }: KeepAsk): string | undefined => {
   if (changes.updates.length || changes.mainline) return 'Look the updates over before you keep them.'
   return undefined
 }
+
+/**
+ * The actions keeping carries out, of the conversation's rows, each once: every one still pending
+ * but a creation, which is saved on its own, and one kept already. One the agent waited on is
+ * among them once it no longer does, left unanswered while the user wrote on instead: keeping
+ * applies it with the rest, so the question lists it and its Deny refuses it.
+ */
+export const keptActions = (rows: readonly ChatItem[]): ActionItem[] => [
+  ...new Map(rows.flatMap((item) => (item.kind === 'action' && item.state === 'pending' && !item.creation && !item.kept ? [[item.actionId, item] as const] : []))).values(),
+]
 
 /**
  * The waiting actions the keep card asks about, which its Deny refuses: all of them, but in Auto those

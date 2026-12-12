@@ -36,7 +36,7 @@ import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
 import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
-import { askedActions, keepChangeLines, keepReason } from './keepChanges'
+import { askedActions, keepChangeLines, keepReason, keptActions } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
 import { useGadgetTitles, type GadgetTitle } from './useGadgetTitles'
 import type { ProposedChanges } from './proposedChanges'
@@ -161,7 +161,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     : []
   // The actions keeping carries out, as the conversation lists them, each once: their rows ask nothing.
   const queued = chat.status === 'ready' && keeping
-    ? [...new Map([...chat.items, ...chat.pinned].flatMap((item) => (item.kind === 'action' && item.waitsForKeep ? [[item.actionId, item] as const] : []))).values()]
+    ? keptActions([...chat.items, ...chat.pinned])
     : []
   // The services they go through, for their logos, read only while there are some.
   const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)

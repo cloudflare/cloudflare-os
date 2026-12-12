@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -234,5 +234,23 @@ describe('keptVersion', () => {
   it('leaves a file fetched through its chat', () => {
     const file = asideItemFor('w', { kind: 'file', fileId: 'f' }, 3)
     expect(keptVersion(file)).toBe(file)
+  })
+})
+
+describe('drawnWith', () => {
+  const SERVICE = { name: 'Google Docs' }
+
+  it('gives what a chat changed its service, and a whole connection with no address its connection’s', () => {
+    const edit = { ...action(2, 7), resource: { title: 'Doc 7' } }
+    const [item] = drawnWith(chatAsideItems('w', 3, ready([edit]), () => true), [{ id: 7, url: 'https://docs.example.com/saved', service: SERVICE }])
+    expect(item).toMatchObject({ connection: { gatekeeperId: 7, url: 'https://docs.example.com/saved', service: SERVICE } })
+  })
+
+  it('keeps the address an action gave, and gives one file of a folder none', () => {
+    const items = chatAsideItems('w', 3, ready([action(1, 7), action(2, 8, 'doc-1')]), () => true)
+    const drawn = drawnWith(items, [{ id: 7, url: 'https://docs.example.com/other' }, { id: 8, url: 'https://drive.example.com/folder' }])
+    expect(drawn.find(({ key }) => key.includes('doc-1'))).toMatchObject({ connection: { item: 'doc-1', url: undefined } })
+    expect(drawn.find(({ key }) => !key.includes('doc-1'))).toMatchObject({ connection: { url: 'https://docs.example.com/7' } })
+    expect(drawnWith(items)).toEqual(items)
   })
 })

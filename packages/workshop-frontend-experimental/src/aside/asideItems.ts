@@ -294,6 +294,21 @@ export const connectionsSeen = (chat: ChatOutline): number => {
   return seen
 }
 
+/**
+ * What a chat's actions change (`chatAsideItems`), each as its workspace's connection is drawn,
+ * once those are read: with its service's logo, and for a whole connection with no address of its
+ * own, the connection's. A file made in the chat has one only once it is saved, which the changes
+ * made to it before never say; one file of a folder is not opened at its folder's.
+ */
+export const drawnWith = (items: AsideItem[], connections: ReadonlyArray<Pick<ListedConnection, 'id' | 'url' | 'service'>> = []): AsideItem[] =>
+  items.map((item) => {
+    if (item.kind !== 'connection') return item
+    const listed = connections.find(({ id }) => id === item.connection.gatekeeperId)
+    if (!listed) return item
+    const url = item.connection.url ?? (item.connection.item === undefined ? listed.url : undefined)
+    return listed.service || url !== item.connection.url ? { ...item, connection: { ...item.connection, url, service: listed.service ?? item.connection.service } } : item
+  })
+
 /** A connection of a workspace to one of its services, as what is needed to describe it. */
 export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: number; title: string }
 

@@ -4,7 +4,7 @@ import { useChatOutline } from '@/chat/useChatSession'
 import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
 import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import { useLibrary } from '@/library/OutputsFeedContext'
-import { actedThrough, chatAsideItems, connectionItems, connectionsSeen, listedBesideChat, workspaceAsideItems, type AsideItem } from './asideItems'
+import { actedThrough, chatAsideItems, connectionItems, connectionsSeen, drawnWith, listedBesideChat, workspaceAsideItems, type AsideItem } from './asideItems'
 import type { BesideRef } from './useAsideNavigation'
 
 export type ChatLibrary = {
@@ -54,11 +54,7 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
     [workspaceId, chatId, snapshot, previews],
   )
   // Each drawn with its service's logo, once the workspace's connections are read.
-  const fromChat = useMemo(() => drawn.map((item) => {
-    if (item.kind !== 'connection') return item
-    const service = connections?.find(({ id }) => id === item.connection.gatekeeperId)?.service
-    return service ? { ...item, connection: { ...item.connection, service } } : item
-  }), [drawn, connections])
+  const fromChat = useMemo(() => drawnWith(drawn, connections), [drawn, connections])
   // Listed with what the workspace made: of the chat's connections, only what a change waits on.
   const items = useMemo(
     () => (workspaceId === undefined ? [] : workspaceAsideItems(workspaceId, chatId, outputs ?? [], listedBesideChat(fromChat))),
