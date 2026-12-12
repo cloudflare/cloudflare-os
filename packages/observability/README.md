@@ -280,8 +280,7 @@ that a call stays within the 250 points an invocation may write; it says how man
 its caller writes the rest in a later invocation.
 
 Money is not read from here: the usage store keeps spend, tokens and the headline counts exactly,
-and reads only the per-gadget, per-person and per-connection detail from this family, weighting by
-`_sample_interval`. Analytics Engine keeps three months, so that detail covers at most the last 90
+and reads only the per-gadget, per-person and per-connection detail from this family. Analytics Engine keeps three months, so that detail covers at most the last 90
 days.
 
 | Event type | One point for |
@@ -316,14 +315,19 @@ days.
 | `inputTokens` | `double5` | a `model` point's input tokens, cache reads and writes included |
 | `outputTokens` | `double6` | a `model` point's output tokens |
 
-People who opened each gadget in the last 30 days, and how many of them were not its owner:
+Opens and people per gadget over a window of days, as the Workshop reads them through the
+Analytics SQL binding, whose dialect differs from the SQL API's above: it weights `count()` and
+`sum()` by the sample interval itself (its column is `sampleInterval`, not `_sample_interval`),
+insists on a `timestamp` bound, names the dataset `events.analyticsEngine."<dataset>"`, takes
+`:name` parameters, and refuses subqueries, JOIN, UNION, `NULL` literals and ORDER BY on an
+aliased column:
 
 ```sql
-SELECT
-  blob11 AS gadget, SUM(_sample_interval * double3) AS opens, COUNT(DISTINCT blob4) AS users,
-  COUNT(DISTINCT IF(blob4 != blob5, blob4, NULL)) AS others
-FROM gadgets_metrics_v1
-WHERE blob1 = 'usage/v1' AND blob2 = 'gadget.open' AND blob8 >= '2026-11-13'
+SELECT blob11 AS gadget, sum(double3) AS opens, count(DISTINCT blob4) AS users
+FROM events.analyticsEngine."gadgets_metrics_v1"
+WHERE blob1 = 'usage/v1' AND blob2 = 'gadget.open' AND blob8 >= :from AND blob8 <= :to
+  AND timestamp >= NOW() - INTERVAL '32' DAY
 GROUP BY gadget
-ORDER BY users DESC
 ```
+
+Counts of distinct values are not weighted, and fall short wherever points were sampled at write.
