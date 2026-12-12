@@ -1,0 +1,217 @@
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { cn } from '@cloudflare/kumo/utils'
+import { dayAfterKey, dayAt, labelledDays, niceTicks } from './chartScale'
+
+/** A series' colour: one accent each, from Kumo's tokens, so it holds in light and dark. */
+export type ChartTone = 'info' | 'brand' | 'neutral'
+
+const STROKE: Record<ChartTone, string> = { info: 'stroke-kumo-info', brand: 'stroke-kumo-brand', neutral: 'stroke-kumo-contrast/70' }
+const FILL: Record<ChartTone, string> = { info: 'fill-kumo-info', brand: 'fill-kumo-brand', neutral: 'fill-kumo-contrast/30' }
+const SWATCH: Record<ChartTone, string> = { info: 'bg-kumo-info', brand: 'bg-kumo-brand', neutral: 'bg-kumo-contrast/30' }
+
+export type DailySeries = {
+  label: string
+  /** One value a day, in the order of the chart's days. */
+  values: number[]
+  tone: ChartTone
+}
+
+export type DailyChartProps = {
+  /** What the chart shows, for whatever reads it out: "Active people by day". */
+  'aria-label': string
+  /** Each day as its axis names it ("Dec 3"), oldest first. */
+  days: string[]
+  /** Each day as its readout names it ("Thu, Dec 3"). */
+  dayNames: string[]
+  /** Lines, of which the first is the main one, or one series of bars. */
+  series: DailySeries[]
+  kind: 'line' | 'bar'
+  /** A value as the readout says it. */
+  formatValue: (value: number) => string
+  /** A value as the axis says it, where that is shorter. */
+  formatTick?: (value: number) => string
+  /** The values are counts, so the axis steps by whole numbers. */
+  integer?: boolean
+  height?: number
+}
+
+// The plot's room: on the left for the axis's values, below for its days.
+const AXIS_WIDTH = 44
+const AXIS_HEIGHT = 24
+const TOP = 8
+// How much room an axis name of a day needs.
+const DAY_LABEL_ROOM = 64
+
+/**
+ * Values a day over a window, as lines or bars on light gridlines, with a legend over two or more
+ * series. Pointing at a day, or moving to one with the arrow keys once it has the focus, shows its
+ * values beside it. Whatever reads it out has a table of every day instead.
+ */
+export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, formatValue, formatTick = formatValue, integer = false, height = 176 }: DailyChartProps) => {
+  const frame = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  const [active, setActive] = useState<number>()
+
+  useLayoutEffect(() => {
+    const element = frame.current
+    if (!element) return
+    setWidth(element.clientWidth)
+    const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  const count = days.length
+  const ticks = niceTicks(Math.max(0, ...series.flatMap(({ values }) => values)), { integer })
+  const top = ticks.at(-1)!
+  const plotWidth = Math.max(0, width - AXIS_WIDTH)
+  const plotHeight = height - AXIS_HEIGHT - TOP
+  const band = count > 0 ? plotWidth / count : 0
+  const xOf = (index: number) => AXIS_WIDTH + band * (index + 0.5)
+  const yOf = (value: number) => TOP + plotHeight - (value / top) * plotHeight
+  const named = labelledDays(count, Math.floor(plotWidth / DAY_LABEL_ROOM))
+
+  const point = (event: PointerEvent<SVGRectElement>) => {
+    const box = event.currentTarget.getBoundingClientRect()
+    setActive(dayAt(event.clientX - box.left, box.width, count))
+  }
+  const key = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') return setActive(undefined)
+    const next = dayAfterKey(event.key, active, count)
+    if (next === undefined) return
+    event.preventDefault()
+    setActive(next)
+  }
+
+  // Bars are as wide as a band less a gap, and no wider than reads as a bar.
+  const barWidth = Math.max(1, Math.min(band - 2, 20))
+  const readoutLeft = active === undefined ? 0 : xOf(active)
+  const readout = active !== undefined && (
+    <>
+      <span className="block font-medium text-kumo-default">{dayNames[active]}</span>
+      {series.map(({ label: name, values, tone }) => (
+        <span key={name} className="flex items-center gap-1.5">
+          {series.length > 1 && <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', SWATCH[tone])} />}
+          <span className="text-kumo-subtle">{name}</span>
+          <span className="ms-auto ps-3 text-kumo-default tabular-nums">{formatValue(values[active] ?? 0)}</span>
+        </span>
+      ))}
+    </>
+  )
+
+  return (
+    <div className="flex flex-col gap-3">
+      {series.length > 1 && (
+        <ul aria-hidden="true" className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-kumo-subtle">
+          {series.map(({ label: name, tone }) => (
+            <li key={name} className="flex items-center gap-1.5">
+              <span className={cn('size-2 rounded-full', SWATCH[tone])} />
+              {name}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div
+        ref={frame}
+        tabIndex={0}
+        role="group"
+        aria-roledescription="chart"
+        aria-label={`${label}. Arrow keys read each day.`}
+        onKeyDown={key}
+        onBlur={() => setActive(undefined)}
+        className="relative rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid focus-visible:[outline-color:-webkit-focus-ring-color]"
+        style={{ height }}
+      >
+        {width > 0 && (
+          <svg aria-hidden="true" width={width} height={height} className="block overflow-visible text-[11px]">
+            {ticks.map((tick) => (
+              <g key={tick}>
+                <line x1={AXIS_WIDTH} x2={width} y1={yOf(tick)} y2={yOf(tick)} className={tick === 0 ? 'stroke-kumo-contrast/20' : 'stroke-kumo-contrast/8'} shapeRendering="crispEdges" />
+                <text x={AXIS_WIDTH - 8} y={yOf(tick)} dy="0.32em" textAnchor="end" className="fill-kumo-subtle tabular-nums">{formatTick(tick)}</text>
+              </g>
+            ))}
+            {named.map((index) => (
+              <text key={index} x={xOf(index)} y={height - 6} textAnchor={index === count - 1 && count > 1 ? 'end' : 'middle'} dx={index === count - 1 && count > 1 ? band / 2 : 0} className="fill-kumo-subtle">
+                {days[index]}
+              </text>
+            ))}
+            {active !== undefined && kind === 'line' && (
+              <line x1={xOf(active)} x2={xOf(active)} y1={TOP} y2={TOP + plotHeight} className="stroke-kumo-contrast/20" shapeRendering="crispEdges" />
+            )}
+            {kind === 'bar' && series[0] && series[0].values.map((value, index) => {
+              const y = yOf(value)
+              const barHeight = TOP + plotHeight - y
+              if (barHeight <= 0) return null
+              // Rounded at the top only: the bar stands on the baseline.
+              const r = Math.min(3, barWidth / 2, barHeight)
+              const x = xOf(index) - barWidth / 2
+              return (
+                <path
+                  key={index}
+                  d={`M${x},${y + barHeight}V${y + r}Q${x},${y} ${x + r},${y}H${x + barWidth - r}Q${x + barWidth},${y} ${x + barWidth},${y + r}V${y + barHeight}Z`}
+                  className={cn(FILL[series[0]!.tone], 'transition-opacity duration-150 motion-reduce:transition-none', active !== undefined && active !== index && 'opacity-40')}
+                />
+              )
+            })}
+            {kind === 'line' && series.map(({ label: name, values, tone }) => (
+              <path
+                key={name}
+                d={values.map((value, index) => `${index === 0 ? 'M' : 'L'}${xOf(index)},${yOf(value)}`).join('')}
+                fill="none"
+                strokeWidth={2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                className={STROKE[tone]}
+              />
+            ))}
+            {kind === 'line' && active !== undefined && series.map(({ label: name, values, tone }) => (
+              <circle key={name} cx={xOf(active)} cy={yOf(values[active] ?? 0)} r={4} strokeWidth={2} className={cn(FILL[tone], 'stroke-kumo-tint')} />
+            ))}
+            {/* What is pointed at: the whole plot, each day a band of it. */}
+            <rect
+              x={AXIS_WIDTH}
+              y={TOP}
+              width={plotWidth}
+              height={plotHeight}
+              fill="transparent"
+              onPointerMove={point}
+              onPointerDown={point}
+              onPointerLeave={() => setActive(undefined)}
+            />
+          </svg>
+        )}
+        {readout && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 z-10 flex min-w-36 flex-col gap-0.5 rounded-lg bg-kumo-base px-2.5 py-1.5 text-xs/4 ring-1 ring-kumo-line"
+            // Beside the day, on whichever side has the room.
+            style={readoutLeft > width / 2 ? { right: width - readoutLeft + 12 } : { left: readoutLeft + 12 }}
+          >
+            {readout}
+          </div>
+        )}
+        {/* The day moved to by key, read out. */}
+        <p aria-live="polite" className="sr-only">
+          {active !== undefined ? `${dayNames[active]}: ${series.map(({ label: name, values }) => `${name} ${formatValue(values[active] ?? 0)}`).join(', ')}` : ''}
+        </p>
+      </div>
+      <table className="sr-only">
+        <caption>{label}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Day</th>
+            {series.map(({ label: name }) => <th key={name} scope="col">{name}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {dayNames.map((day, index) => (
+            <tr key={day}>
+              <th scope="row">{day}</th>
+              {series.map(({ label: name, values }) => <td key={name}>{formatValue(values[index] ?? 0)}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
