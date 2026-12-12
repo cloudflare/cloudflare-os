@@ -250,6 +250,11 @@ export type ChatMessageInfo = {
    */
   text: string;
   /**
+   * Set when the message was addressed to this gadget: its text without what addressed it (a
+   * mention of the app, the gadget's `name:` prefix). Use this as the question.
+   */
+  prompt?: string;
+  /**
    * Message body in Google Chat's formatting syntax (see `ChatSpace.post()`): links as
    * `<https://example.com|label>`, mentions as `<users/{user}>`, and markup such as `*bold*`.
    * Google may leave out some formatting its UI shows. Pass it to `ChatMessage.edit()` to change

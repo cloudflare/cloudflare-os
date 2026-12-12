@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatApi } from "../src/chat-api";
-import { describeConversation } from "../src/chat-names";
+import { chatBotSlug, describeConversation, validateChatBotName } from "../src/chat-names";
 import type { ChatMembership, ChatSpaceInfo } from "../src/chat-types";
 
 const dm = (id = "A"): ChatSpaceInfo => ({ id: `spaces/${id}`, type: "directMessage", supportsThreads: false });
@@ -96,5 +96,25 @@ describe("Group chat names", () => {
     });
     vi.spyOn(api, "profileNames").mockResolvedValue(new Map());
     expect(await describeConversation(api, group(), "users/1")).toEqual(group());
+  });
+});
+
+describe("Chat bot names", () => {
+  it("accepts a name and slugs it", () => {
+    expect(validateChatBotName("Deploy Status")).toBe("Deploy Status");
+    expect(chatBotSlug("Deploy Status")).toBe("deploy-status");
+    expect(validateChatBotName("a".repeat(40))).toBe("a".repeat(40));
+  });
+
+  it("refuses reserved names", () => {
+    for (const name of ["help", "Ask", "approve"]) {
+      expect(() => validateChatBotName(name)).toThrow("\"help\", \"ask\" and \"approve\" are reserved.");
+    }
+  });
+
+  it("refuses malformed names", () => {
+    for (const name of ["a*b", "", "a".repeat(41), "Ping ", " Ping", "-ping"]) {
+      expect(() => validateChatBotName(name)).toThrow("Show in Chat as must be 1 to 40");
+    }
   });
 });

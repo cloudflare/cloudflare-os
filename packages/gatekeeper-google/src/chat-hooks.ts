@@ -34,8 +34,11 @@ export type ChatMessageHookTarget = RpcTarget & ChatMessageHook;
 /** Where a hook delivers, sealed into its delivery stub by the facet's `ctx.restore()`. */
 export type ChatHookParams = { spaceName: string; threadName?: string };
 
+/** A queued message, with the question it was addressed with when something addressed it to the hook. */
+export type ChatHookMessage = ChatMessageRaw & { prompt?: string };
+
 /** What a hook's delivery stub reaches: the connection's facet, narrowed to delivering. */
-export type ChatHookDelivery = HookDelivery<ChatMessageHookTarget, ChatMessageRaw>;
+export type ChatHookDelivery = HookDelivery<ChatMessageHookTarget, ChatHookMessage>;
 
 /** Everything a hook needs once enabled, captured when the facet binds it. */
 export type ChatHookProps = ChatHookParams & {
@@ -83,7 +86,7 @@ const RENEW_RETRY_MS = 15 * MINUTE_MS;
 const TRACKING_RECHECK_MS = 24 * HOUR_MS;
 
 type Registration = Omit<ChatHookProps, "key" | "delivery">;
-type Capabilities = HookCapabilities<ChatMessageHookTarget, ChatMessageRaw>;
+type Capabilities = HookCapabilities<ChatMessageHookTarget, ChatHookMessage>;
 type Subscription = { name: string; expireTime: number; renewAt: number };
 
 const subscriptionKey = (authority: string) => `sub:${authority}`;
@@ -97,7 +100,7 @@ const DISCONNECTED = "This Google account has been disconnected.";
 export class ChatHookDriver extends DurableObject<Env> {
   /** Subscription creations in flight, by account, which concurrent enables and renewals join. */
   #subscribing = new SingleFlight();
-  #hooks = new HookRegistry<ChatMessageHookTarget, ChatMessageRaw, Registration>(this.ctx.storage.kv, () => {
+  #hooks = new HookRegistry<ChatMessageHookTarget, ChatHookMessage, Registration>(this.ctx.storage.kv, () => {
     logger.warn("dropped a Chat message after repeated delivery failures", { event: "chat.hooks.delivery.dropped" });
   });
 
