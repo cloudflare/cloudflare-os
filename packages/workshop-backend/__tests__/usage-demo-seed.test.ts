@@ -47,7 +47,9 @@ function seededReads(now: number) {
           people),
       store.blueprints(90, now), store.connections(90, now),
       store.gadgets({ days: 90, sort: "usersBesidesOwner", direction: "desc", query: "",
-        offset: 0, limit: 200 }, now)]);
+        offset: 0, limit: 200 }, now),
+      store.workspaces({ days: 90, sort: "spend", direction: "desc", query: "", offset: 0,
+        limit: 200 }, now)]);
   });
 }
 
@@ -174,6 +176,22 @@ describe("seedUsageDemo", () => {
     expect(gadgets.gadgets.some(gadget => gadget.title === gadget.workspaceTitle)).toBe(false);
     expect(new Set(gadgets.gadgets.map(gadget => gadget.sharing)))
         .toEqual(new Set(["private", "shared", "link"]));
+  });
+
+  it("gives workspaces members, turns and some left dormant", async () => {
+    const now = Date.UTC(2026, 11, 12, 12);
+    let read = await seeded(now, store => {
+      let page = (filter?: "shared" | "dormant") => store.workspaces({ days: 30, sort: "spend",
+        direction: "desc", query: "", offset: 0, limit: 200, ...filter && { filter } }, now);
+      return { all: page(), shared: page("shared"), dormant: page("dormant") };
+    });
+    expect(read.all.workspaces[0]!.spend.value).toBeGreaterThan(0);
+    expect(read.all.workspaces.some(workspace => workspace.turns > 0)).toBe(true);
+    expect(read.all.workspaces.every(workspace => workspace.created !== undefined)).toBe(true);
+    expect(read.shared.total).toBeGreaterThan(0);
+    expect(read.shared.workspaces.some(workspace => workspace.members > 1)).toBe(true);
+    expect(read.dormant.total).toBeGreaterThan(0);
+    expect(read.dormant.total).toBeLessThan(read.all.total);
   });
 
   it("gives every drill-down something to show", async () => {

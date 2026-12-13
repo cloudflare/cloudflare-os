@@ -473,23 +473,29 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     record(workspaceId, ...[...byKey.values()].map(row => ({ type: "model" as const, ...row })));
   }
   // Who can reach each gadget: the shared tools by a link or their collaborators, a few others
-  // shared with a teammate or two, the rest private.
+  // shared with a teammate or two, the rest private. The workspace's members are as many of the
+  // people after its owner as its most shared gadget has collaborators.
   let tools = new Set(shared.map(tool => tool.workspace));
   people.forEach((person, i) => {
     for (let [w, workspace] of person.workspaces.entries()) {
+      let gadgets = workspace.gadgets.map((gadget, n) => {
+        let tool = n === 0 && tools.has(workspace);
+        let collaborators = tool ? 2 + (i * 3) % 7 : (i + w + n) % 5 === 0 ? 1 + (i + n) % 2 : 0;
+        return {
+          gadgetId: String(n + 1), title: gadget.title, created: usageDay(gadget.created),
+          ...gadget.output && { output: gadget.output },
+          sharing: tool && i % 3 !== 1 ? "link" as const
+            : collaborators > 0 ? "shared" as const : "private" as const,
+          collaborators,
+        };
+      });
+      let members = Array.from({ length: Math.max(0, ...gadgets.map(g => g.collaborators)) },
+          (_, k) => people[(i + 1 + k) % people.length]!.id);
       target.store.record({ workspaceId: workspace.id, type: "about", about: {
-        title: workspace.title, owner: person.id,
-        gadgets: workspace.gadgets.map((gadget, n) => {
-          let tool = n === 0 && tools.has(workspace);
-          let collaborators = tool ? 2 + (i * 3) % 7 : (i + w + n) % 5 === 0 ? 1 + (i + n) % 2 : 0;
-          return {
-            gadgetId: String(n + 1), title: gadget.title, created: usageDay(gadget.created),
-            ...gadget.output && { output: gadget.output },
-            sharing: tool && i % 3 !== 1 ? "link" as const
-              : collaborators > 0 ? "shared" as const : "private" as const,
-            collaborators,
-          };
-        }),
+        title: workspace.title, owner: person.id, created: usageDay(workspace.created),
+        sharing: gadgets.some(gadget => gadget.sharing === "link") ? "link"
+          : members.length > 0 ? "shared" : "private",
+        members, gadgets,
       } });
     }
   });
