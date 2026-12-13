@@ -346,10 +346,12 @@ describe("descriptions", () => {
       + '<p data-block-id="two">Second paragraph</p>'
       + '<p data-block-id="three">Third paragraph</p>'
       + '<ul data-block-id="list"><li>Item A</li><li>Item B</li></ul>'
+      + '<table data-block-id="tbl"><tbody><tr><td>Ada</td><td>Engineer</td></tr></tbody></table>'
       + '<p data-block-id="after"><img alt="Pic">Caption</p>',
     );
-    const p1 = at(doc, "one"), p2 = at(doc, "two"), p3 = at(doc, "three"), list = at(doc, "list"), after = at(doc, "after");
+    const p1 = at(doc, "one"), p2 = at(doc, "two"), p3 = at(doc, "three"), list = at(doc, "list"), tbl = at(doc, "tbl"), after = at(doc, "after");
     const [liA, liB] = Array.from(list.querySelectorAll("li"));
+    const [tdAda, tdEng] = Array.from(tbl.querySelectorAll("td"));
     const r = document.createRange();
     // Shift+Down / triple-click on p1 ends at offset 0 of p2's first text node: stays on block/one.
     r.setStart(p1.firstChild!, 0);
@@ -368,13 +370,18 @@ describe("descriptions", () => {
     r.setStart(liA!.firstChild!, 0);
     r.setEnd(liB!.firstChild!, 0);
     expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item0", label: "“Item A”", context: "Item A" });
-    // Selecting the last list item ending at offset 0 of the following paragraph stays on item1.
+    // Selecting Ada through offset 0 of adjacent Engineer stays on r0c0 with no phantom trailing tab.
+    r.setStart(tdAda!.firstChild!, 0);
+    r.setEnd(tdEng!.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/tbl#r0c0", label: "Table › row 1, column 1", context: "Ada" });
+    // Selecting the last list item ending at offset 0 of the following table stays on item1.
     r.setStart(liB!.firstChild!, 0);
-    r.setEnd(after, 0);
+    r.setEnd(tbl, 0);
     expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item1", label: "“Item B”", context: "Item B" });
     // Ending after an image in the next paragraph includes that paragraph (the image was selected).
+    r.setStart(tdEng!.firstChild!, 0);
     r.setEnd(after.lastChild!, 0);
-    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/list..after" });
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/tbl..after" });
   });
 });
 

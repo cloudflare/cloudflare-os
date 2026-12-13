@@ -371,7 +371,15 @@ export function rangeTarget(editor: Element, range: Range): Target | null {
 /** A caret or selection in the editor as a focus spot (see rangeTarget), with the text selected. */
 export function describeRange(editor: Element, range: Range): FocusSpot | null {
   const target = rangeTarget(editor, range);
-  return target && describeTarget(target, range.collapsed ? undefined : textOf(range.cloneContents()));
+  if (!target) return null;
+  if (range.collapsed) return describeTarget(target);
+  const scopeEnd = target.end ?? target.cell ?? target.item ?? target.block;
+  let selection = range;
+  if (!scopeEnd.contains(range.endContainer)) {
+    selection = range.cloneRange();
+    selection.setEnd(scopeEnd, scopeEnd.childNodes.length);
+  }
+  return describeTarget(target, textOf(selection.cloneContents()));
 }
 
 /** A selected image as a focus spot (see describeTarget). */
