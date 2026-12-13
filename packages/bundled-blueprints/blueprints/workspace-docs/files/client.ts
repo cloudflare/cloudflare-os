@@ -5409,8 +5409,13 @@ canvas.addEventListener("scroll", () => {
   requestAnimationFrame(updateOutlineActive);
   hideTip();
   // The user's own scroll leaves a spot navigated to, and a caret or ticked item it takes out of view.
+  // Browser scroll anchoring (e.g. a collaborator's reflow above the viewport) fires `scroll` without
+  // user input, so keep `navigated` unless the scroll was user-initiated and let the ring reposition.
   if (!navScrolling) {
-    navigated = null;
+    if (userScrolling) {
+      navigated = null;
+      if (!scrollbarDrag && !touching) armUserScrollClear();
+    }
     const block = caretFocus && lastRange ? topBlockOf(lastRange.startContainer) : null;
     const r = block?.getBoundingClientRect(), view = canvas.getBoundingClientRect();
     if (r && (r.bottom < view.top || r.top > view.bottom)) caretFocus = false;
@@ -5420,22 +5425,56 @@ canvas.addEventListener("scroll", () => {
   }
   focusReporter?.schedule(250);
 }, { passive: true });
-canvas.addEventListener("scrollend", () => { navScrolling = false; });
+let userScrolling = false, scrollbarDrag = false, touching = false, userScrollTimer: number | null = null;
+const clearUserScroll = () => {
+  userScrolling = false;
+  scrollbarDrag = false;
+  clearTimeout(userScrollTimer);
+};
+const armUserScrollClear = () => {
+  clearTimeout(userScrollTimer);
+  userScrollTimer = setTimeout(() => { userScrolling = false; }, 400);
+};
+canvas.addEventListener("scrollend", () => {
+  navScrolling = false;
+  if (!touching) clearUserScroll();
+});
 // The user's own scrolling is theirs at once, even mid-way through a navigation's scroll or after
 // one that had nothing to scroll.
-const userScrolls = () => { navScrolling = false; };
-canvas.addEventListener("wheel", userScrolls, { passive: true });
-canvas.addEventListener("touchstart", userScrolls, { passive: true });
+const userScrolls = (held = false) => {
+  navScrolling = false;
+  userScrolling = true;
+  if (held) clearTimeout(userScrollTimer);
+  else if (!scrollbarDrag && !touching) armUserScrollClear();
+};
+canvas.addEventListener("wheel", () => userScrolls(), { passive: true });
+canvas.addEventListener("touchstart", () => { touching = true; userScrolls(true); }, { passive: true });
+canvas.addEventListener("touchmove", () => { touching = true; userScrolls(true); }, { passive: true });
+const endTouch = () => { if (!touching) return; touching = false; armUserScrollClear(); };
+window.addEventListener("touchend", endTouch, { passive: true });
+window.addEventListener("touchcancel", endTouch, { passive: true });
 document.addEventListener("keydown", (e) => { if (/^(Page(Up|Down)|Arrow(Up|Down)|Home|End| )$/.test(e.key)) userScrolls(); });
-// A press on the canvas's scrollbar, beyond its client area.
-canvas.addEventListener("mousedown", (e) => { if (e.target === canvas && e.clientX >= canvas.getBoundingClientRect().left + canvas.clientWidth) userScrolls(); });
+// A press on the canvas's scrollbar (beyond its client area) or middle-click autoscroll.
+canvas.addEventListener("mousedown", (e) => {
+  if (e.target !== canvas) return;
+  const r = canvas.getBoundingClientRect();
+  const onVBar = e.clientX >= r.left + canvas.clientWidth;
+  const onHBar = canvas.scrollWidth > canvas.clientWidth && e.clientY >= r.top + canvas.clientHeight;
+  if (onVBar || onHBar || e.button === 1) {
+    scrollbarDrag = true;
+    userScrolls(true);
+  }
+});
 // A press on the page -- a block drag, an image resize, a margin sweep, a click held down -- until
 // its release (which, outside the frame, never comes: the frame's blur stands in for it).
 // A native drag, which takes the pointer over with a pointercancel, has no presses or releases
 // until it ends; seeing one ends a drag whose dragend never came (see clearNativeDrag). The
 // frame's blur doesn't: a drag can cross to another tab and come back.
 let pressing = false;
-const released = () => { pressing = false; };
+const released = () => {
+  pressing = false;
+  if (scrollbarDrag) { scrollbarDrag = false; armUserScrollClear(); }
+};
 const releasedAll = () => { released(); clearNativeDrag(); };
 for (const type of ["pointerdown", "mousedown"]) canvas.addEventListener(type, () => { pressing = true; clearNativeDrag(); }, true);
 for (const type of ["pointerup", "mouseup"]) window.addEventListener(type, releasedAll, true);
@@ -5518,6 +5557,8 @@ function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
   caretFocus = false;
   pickedItem = null;
   navScrolling = true;
+  touching = false;
+  clearUserScroll();
   clearTimeout(navScrollTimer);
   navScrollTimer = setTimeout(() => { navScrolling = false; }, 1500);
   const node = target.cell ?? target.item ?? target.image ?? target.block;

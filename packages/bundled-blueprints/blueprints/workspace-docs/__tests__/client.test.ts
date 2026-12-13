@@ -551,6 +551,7 @@ describe("more edits", () => {
     expect(trs).toHaveLength(501);
     expect(Array.from(trs[0]!.cells, (c) => c.textContent)).toEqual(["H1", "H2"]);
     expect(Array.from(trs[500]!.cells, (c) => c.textContent)).toEqual(["r499", "v499"]);
+    send([], ["g1b"]);
   });
 
   it("keeps pasted rows in DOM table order across multiple tbody sections", () => {
@@ -586,6 +587,7 @@ describe("more edits", () => {
     expect(Array.from(trs[500]!.cells, (c) => [c.tagName, c.textContent])).toEqual([["TD", "r499"], ["TD", ""], ["TD", ""]]);
     const cols = editor().querySelectorAll<HTMLTableColElement>('[data-block-id="g1e"] col');
     expect(Array.from(cols, (c) => c.style.width)).toEqual(["33.3%", "33.3%", "33.3%"]);
+    send([], ["g1e"]);
   });
 
   it("sizes and inserts a table from the keyboard", () => {
@@ -712,7 +714,7 @@ describe("more edits", () => {
     expect(ragLines[0]!.split("|").length - 2).toBe(2_000);
     expect(ragLines[1]).toBe("|" + " --- |".repeat(2_000));
     expect(ragLines[3]).toBe("| x |");
-    send([{ id: "clean", html: "<p><br></p>", version: 1 }]);
+    send([], ["skew", "rag"]);
   }, 20_000);
 
   // Only the selected text goes: the start of the first cell and the end of the last stay.
@@ -1861,6 +1863,35 @@ describe("focus", () => {
     } finally {
       width.mockRestore();
     }
+  });
+
+  it("keeps the navigated focus and ring across a collaborator reflow and browser scroll anchoring", async () => {
+    await navigateTo("block/fp2");
+    await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+    const ring = document.querySelector<HTMLElement>(".ag-layer .focus-ring")!;
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(true));
+    // The navigation's scroll finishes.
+    canvas().dispatchEvent(new Event("scrollend"));
+    // A collaborator lengthens a block above fp2, and the browser's scroll anchoring adjusts scrollTop.
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{ id: "fp1", html: `<p>${"Longer paragraph above. ".repeat(40)}</p>`, version: 2 }],
+      deletedIds: [], order: ids(),
+    });
+    canvas().dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(ring.classList.contains("show")).toBe(true);
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+    // A real user scroll still leaves the navigated spot.
+    canvas().dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+    canvas().dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(false));
+    // Restore fp1 to its original text for later tests.
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{ id: "fp1", html: "<p>Plain words</p>", version: 3 }],
+      deletedIds: [], order: ids(),
+    });
   });
 
   // Workshop forgets its last report as it navigates: the spot comes back even when unchanged.

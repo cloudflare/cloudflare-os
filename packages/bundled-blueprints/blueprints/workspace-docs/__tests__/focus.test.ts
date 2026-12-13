@@ -535,6 +535,55 @@ describe("descriptions", () => {
     r.setEnd(pAfter.firstChild!, 0);
     expect(describeRange(indentedTable, r)).toEqual({ anchor: "block/t#r0c1", label: "Table › row 1, column 2", context: "B" });
   });
+
+  it("aligns merged cells by visual grid column for labels and whole-table TSV while keeping cellIndex anchors", () => {
+    // 1. colSpan: Total aligns under Q3 (column 3) while keeping anchor #r1c1.
+    const spanned = editorWith(
+      '<table data-block-id="t"><thead><tr><th>Q1</th><th>Q2</th><th>Q3</th></tr></thead>'
+      + '<tbody><tr><td colspan="2">Combined</td><td>Total</td></tr></tbody></table>',
+    );
+    const tbl = at(spanned, "t");
+    const tdTotal = spanned.querySelectorAll("td")[1]!;
+    expect(describeTarget({ block: tbl, cell: tdTotal })).toEqual({
+      anchor: "block/t#r1c1", label: "Table › row 2, column 3", context: "Total",
+    });
+    expect(textOf(tbl)).toBe("Q1\tQ2\tQ3\nCombined\t\tTotal");
+    expect(describeTarget({ block: tbl })).toMatchObject({ anchor: "block/t", context: "Q1\tQ2\tQ3\nCombined\t\tTotal" });
+
+    // 2. Carried rowSpan and combined rowSpan+colSpan align subsequent rows under their visual columns.
+    const rowSpanned = editorWith(
+      '<table data-block-id="r"><thead><tr><th>Group</th><th>Q1</th><th>Q2</th></tr></thead>'
+      + '<tbody><tr><td rowspan="2">North</td><td>10</td><td>20</td></tr><tr><td>30</td><td>40</td></tr>'
+      + '<tr><td rowspan="2" colspan="2">Summary</td><td>50</td></tr><tr><td>60</td></tr></tbody></table>',
+    );
+    const tblR = at(rowSpanned, "r");
+    const cells = rowSpanned.querySelectorAll("td");
+    expect(describeTarget({ block: tblR, cell: cells[3]! })).toEqual({
+      anchor: "block/r#r2c0", label: "Table › row 3, column 2", context: "30",
+    });
+    expect(describeTarget({ block: tblR, cell: cells[6]! })).toEqual({
+      anchor: "block/r#r3c1", label: "Table › row 4, column 3", context: "50",
+    });
+    expect(describeTarget({ block: tblR, cell: cells[7]! })).toEqual({
+      anchor: "block/r#r4c0", label: "Table › row 5, column 3", context: "60",
+    });
+    expect(textOf(tblR)).toBe("Group\tQ1\tQ2\nNorth\t10\t20\n\t30\t40\nSummary\t\t50\n\t\t60");
+
+    // 3. rowSpan stops at its row-group boundary and rowspan="0" carries through the rest of its group.
+    const groups = editorWith(
+      '<table data-block-id="g"><thead><tr><th rowspan="3">H</th><th>Q1</th></tr></thead>'
+      + '<tbody><tr><td rowspan="0">Side</td><td>A</td></tr><tr><td>B</td></tr></tbody></table>',
+    );
+    const tblG = at(groups, "g");
+    const gCells = groups.querySelectorAll("td");
+    expect(describeTarget({ block: tblG, cell: gCells[0]! })).toEqual({
+      anchor: "block/g#r1c0", label: "Table › row 2, column 1", context: "Side",
+    });
+    expect(describeTarget({ block: tblG, cell: gCells[2]! })).toEqual({
+      anchor: "block/g#r2c0", label: "Table › row 3, column 2", context: "B",
+    });
+    expect(textOf(tblG)).toBe("H\tQ1\nSide\tA\n\tB");
+  });
 });
 
 describe("the heading being read", () => {

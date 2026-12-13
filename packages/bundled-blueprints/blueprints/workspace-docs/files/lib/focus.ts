@@ -143,9 +143,46 @@ const TABLE_PART = /^(THEAD|TBODY|TFOOT|TR|TD|TH)$/;
 const isTableFragment = (n: Node) =>
   n.nodeType === Node.DOCUMENT_FRAGMENT_NODE && Array.from((n as DocumentFragment).children).some((c) => TABLE_PART.test(c.tagName));
 const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
+// A cell's HTML span count: `rowspan="0"` spans the rest of its row group; `colspan` caps at HTML's 1000.
+function spanOf(cell: Element, attr: "colspan" | "rowspan"): number {
+  const raw = cell.getAttribute(attr);
+  if (raw == null) return 1;
+  const n = Number.parseInt(raw, 10);
+  if (attr === "rowspan" && n === 0) return Infinity;
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 1000) : 1;
+}
+// Walks one row's cells at their visual grid columns, advancing carried rowSpans for the next row.
+function advanceRow(row: Element, carried: number[], onCell: (cell: Element, col: number) => boolean | void): void {
+  let col = 0;
+  for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
+    if (!isCell(c)) continue;
+    while (carried[col]! > 0) col++;
+    if (onCell(c, col) === true) return;
+    const cs = spanOf(c, "colspan"), rs = spanOf(c, "rowspan");
+    for (let k = 0; k < cs; k++) carried[col + k] = Math.max(carried[col + k] ?? 0, rs);
+    col += cs;
+  }
+  for (let k = 0; k < carried.length; k++) if (carried[k]! > 0) carried[k]!--;
+}
+// The 0-based visual grid column `cell` starts in within its row group, accounting for colSpan and carried rowSpan.
+function cellColumn(cell: HTMLTableCellElement): number {
+  const tr = cell.parentElement, group = tr?.parentElement;
+  if (!tr || !group) return cell.cellIndex;
+  const carried: number[] = [];
+  let found = -1;
+  for (let row = group.firstElementChild; row; row = row.nextElementSibling) {
+    if (row.tagName !== "TR") { carried.length = 0; continue; }
+    advanceRow(row, carried, (c, col) => {
+      if (c !== cell) return;
+      found = col;
+      return true;
+    });
+    if (found >= 0 || row === tr) break;
+  }
+  return found >= 0 ? found : cell.cellIndex;
+}
 // A cell's text on one TSV line: an empty cell's placeholder `<br>` reads as nothing.
 const cellText = (cell: Element) => textOf(cell).replace(CELL_BREAKS, " ");
-
 /**
  * The text `node` shows, as plain lines: a `<br>` and the start/end of a line or block break the
  * line, and the editor's zero-width spaces are dropped. A table reads as TSV, a row a line and its
@@ -163,7 +200,7 @@ export function textOf(node: Node, { skipLists = false }: { skipLists?: boolean 
   };
   const breakLine = () => { if (out && !endsNl) push("\n"); };
   // `inTable`: n's parent is table structure, whose whitespace is indentation.
-  const walk = (n: Node, inTable: boolean) => {
+  const walk = (n: Node, inTable: boolean, carried?: number[]) => {
     if (n.nodeType === Node.TEXT_NODE) {
       const data = (n as Text).data;
       if (data.trim() || !inTable) push(data);
@@ -173,19 +210,20 @@ export function textOf(node: Node, { skipLists = false }: { skipLists?: boolean 
     const el = n as Element, tag = el.tagName ?? "";
     if (skipLists && n !== node && isList(el)) return;
     if (tag === "BR") { push("\n"); return; }
-    const cells = tag === "TR" ? Array.from(el.children).filter(isCell) : [];
-    if (cells.length) {
-      breakLine();
-      for (let i = 0; i < cells.length; i++) {
-        if (i) push("\t");
-        push(cellText(cells[i]!));
-      }
-      push("\n");
+    if (tag === "TR") {
+      let any = false, lastCol = 0;
+      advanceRow(el, carried ?? [], (cell, col) => {
+        if (!any) { breakLine(); any = true; }
+        if (col > lastCol) push("\t".repeat(col - lastCol));
+        push(cellText(cell));
+        lastCol = col;
+      });
+      if (any) push("\n");
       return;
     }
     // Cells selected out of one row, with no row around them.
     if (n !== node && isCell(el)) {
-      push(cellText(el) + (isCell(el.nextElementSibling) ? "\t" : ""));
+      push(cellText(el) + (isCell(el.nextElementSibling) ? "\t".repeat(spanOf(el, "colspan")) : ""));
       return;
     }
     const isLine = LINE.test(tag);
@@ -204,8 +242,18 @@ export function textOf(node: Node, { skipLists = false }: { skipLists?: boolean 
         else body.push(child);
       }
       for (const child of head) walk(child, true);
-      for (const child of body) walk(child, true);
+      let directCarried: number[] = [];
+      for (const child of body) {
+        if ((child as Element).tagName === "TR") walk(child, true, directCarried);
+        else {
+          if ((child as Element).nodeType === Node.ELEMENT_NODE) directCarried = [];
+          walk(child, true);
+        }
+      }
       for (const child of foot) walk(child, true);
+    } else if (tag === "THEAD" || tag === "TBODY" || tag === "TFOOT") {
+      const groupCarried: number[] = [];
+      for (const child of n.childNodes) walk(child, true, groupCarried);
     } else {
       for (const child of n.childNodes) walk(child, childrenInTable);
     }
@@ -268,7 +316,8 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
   }
   if (cell) {
     const row = (cell.parentElement as HTMLTableRowElement).rowIndex, col = cell.cellIndex;
-    return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${col + 1}`), context: selected || textOf(cell) };
+    const gridCol = cellColumn(cell);
+    return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${gridCol + 1}`), context: selected || textOf(cell) };
   }
   if (item) {
     const path = itemPath(block, item) ?? [], text = textOf(item, { skipLists: true });
