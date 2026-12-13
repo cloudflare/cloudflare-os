@@ -3008,8 +3008,7 @@ export type AdminUsageOverview = {
     created: AdminUsageCount;
     /** Gadgets made from a blueprint in the window. */
     instantiations: AdminUsageCount;
-    /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved): copies
-     * a blueprint's author made of it left out. */
+    /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved). */
     saved: number;
   };
   connections: {
@@ -3168,11 +3167,9 @@ export type AdminUsageBlueprint = {
    * information: `saved` does not subtract it, since building it from scratch would have been
    * adapted too. */
   adaptCost?: number;
-  /** `buildCost` times the gadgets made from it in the window by people besides its author (an
-   * author copying their own blueprint saves nothing): an estimate. None without a `buildCost`. */
+  /** `buildCost` times the gadgets made from it in the window, its author's own copies included:
+   * an estimate. None without a `buildCost`. */
   saved?: number;
-  /** Of `instantiations.value`, those its author made, which `saved` leaves out. */
-  authorCopies: number;
   /** The last time a gadget was made from it, as YYYY-MM-DD. */
   lastUsed?: string;
   /** Gadgets made from it on each UTC day of the window, oldest first. */

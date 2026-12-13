@@ -1144,10 +1144,8 @@ export class UsageStore {
     // AdminUsageBlueprint.saved).
     let copies = [[window.from, window.to], [window.previousFrom, window.previousTo]]
         .map(([from, to]) => this.sql.exec<{ made: number | null; saved: number | null }>(
-          `SELECT sum(count) AS made, sum(CASE WHEN user_id IS author_id THEN 0
-             ELSE count * build_cost END) AS saved FROM blueprint_uses
+          `SELECT sum(count) AS made, sum(count * build_cost) AS saved FROM blueprint_uses
            JOIN blueprint_refs ON blueprint_refs.ref = blueprint_uses.ref
-           JOIN user_refs ON user_refs.ref = blueprint_uses.user
            WHERE day BETWEEN ? AND ?`, from, to).one());
     // Blueprints first published in each window; blueprint_refs holds one row per blueprint.
     let published = (from: string, to: string) => this.sql.exec<{ n: number }>(
@@ -1709,16 +1707,13 @@ export class UsageStore {
     for (let [ref, list] of refs) {
       let info = this.sql.exec<{
         title: string; author_id: string | null; author_name: string | null; bundled: number;
-        build_cost: number | null; last_used: string | null; author_ref: number | null;
+        build_cost: number | null; last_used: string | null;
       }>(
         `SELECT title, author_id, author_name, bundled, build_cost,
-           (SELECT max(day) FROM blueprint_uses WHERE ref = ?1) AS last_used,
-           (SELECT ref FROM user_refs WHERE user_id = author_id) AS author_ref
+           (SELECT max(day) FROM blueprint_uses WHERE ref = ?1) AS last_used
          FROM blueprint_refs WHERE ref = ?1`, ref).one();
       let current = list.filter(use => use.day >= window.from);
       let made = current.reduce((sum, use) => sum + use.count, 0);
-      let authorCopies = current.reduce(
-          (sum, use) => use.user === info.author_ref ? sum + use.count : sum, 0);
       let buildCost = info.build_cost ?? undefined;
       let byDay = Array.from({ length: window.days }, () => 0);
       for (let use of current) {
@@ -1738,8 +1733,7 @@ export class UsageStore {
         ...made > 0 && {
           adaptCost: dollars(current.reduce((sum, use) => sum + use.adapt * use.count, 0) / made),
         },
-        ...buildCost !== undefined && { saved: dollars(buildCost * (made - authorCopies)) },
-        authorCopies,
+        ...buildCost !== undefined && { saved: dollars(buildCost * made) },
         ...info.last_used !== null && { lastUsed: info.last_used },
         byDay,
       });

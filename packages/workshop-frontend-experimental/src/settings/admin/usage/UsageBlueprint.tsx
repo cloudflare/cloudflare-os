@@ -33,9 +33,9 @@ const Detail = ({ detail, compare }: { detail: AdminUsageBlueprintDetail; compar
           ['Copies made', formatCount(blueprint.instantiations.value), compare && <ChangeNote count={blueprint.instantiations} days={detail.days} />],
           [<UsageHint key="adopters" hint="People who made a copy">Adopters</UsageHint>, formatCount(blueprint.adopters)],
           [<UsageHint key="build" hint="Spent building it, up to when it was published">Build cost</UsageHint>, blueprint.buildCost === undefined ? <Dash why={noCost(blueprint.bundled)} /> : formatMoney(blueprint.buildCost)],
-          [<UsageHint key="saved" hint="Build cost times copies made by people besides its author, whose own copies save nothing">Saved (est.)</UsageHint>, blueprint.saved === undefined ? <Dash why={noCost(blueprint.bundled)} /> : formatMoney(blueprint.saved)],
+          [<UsageHint key="saved" hint="Build cost times copies made">Saved (est.)</UsageHint>, blueprint.saved === undefined ? <Dash why={noCost(blueprint.bundled)} /> : formatMoney(blueprint.saved)],
         ]}
-        rest={blueprint.authorCopies > 0 ? [[<UsageHint key="own" hint="Copies its author made of it, which save nothing">Of the copies</UsageHint>, `${formatCount(blueprint.authorCopies)} by its author`]] : []}
+        rest={[]}
       />
       <Part title="Copies by day">
         <DailyChart

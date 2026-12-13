@@ -160,9 +160,7 @@ export const fakeUsageBlueprints = (fake: UsageFake, { days = 30 }: AdminUsageQu
       adopters: Math.max(value > 0 ? 1 : 0, Math.round(value * 0.7)),
       buildCost: build,
       adaptCost: adapt,
-      // One copy in five or so is its author's own, which saves nothing.
-      authorCopies: author ? Math.floor(value / 5) : 0,
-      saved: build === undefined ? undefined : round2(build * (value - (author ? Math.floor(value / 5) : 0))),
+      saved: build === undefined ? undefined : round2(build * value),
       lastUsed: lastIndex < 0 ? undefined : dayOf(TODAY - (days - 1 - lastIndex) * DAY_MS),
       byDay,
     }

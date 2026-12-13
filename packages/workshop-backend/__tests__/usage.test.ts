@@ -415,7 +415,7 @@ describe("UsageStore", () => {
       use("w2", "2026-12-10", "cy@example.com");
       report(store, "w2", [row("2026-12-11", "cy@example.com", { cost: 14 })]);
       use("w3", "2026-12-01", "cy@example.com");
-      // Ada copying her own, adapting it for 4 dollars: a copy, and no saving.
+      // Ada copying her own, adapting it for 4 dollars: a copy, which saves as anyone's does.
       use("w5", "2026-12-11", "ada@example.com");
       report(store, "w5", [row("2026-12-12", "ada@example.com", { cost: 4 })]);
       // A blueprint published elsewhere, used once by an agent.
@@ -429,15 +429,14 @@ describe("UsageStore", () => {
     expect(blueprints).toEqual([
       { ref: 1, title: "Expense Tracker", author: { id: "ada@example.com", name: "Ada" },
         bundled: false, instantiations: { value: 3, previous: 1 }, adopters: 3, buildCost: 10,
-        adaptCost: 6.6667, saved: 20, authorCopies: 1,
-        lastUsed: "2026-12-11", byDay: [0, 0, 1, 0, 1, 1, 0] },
+        adaptCost: 6.6667, saved: 30, lastUsed: "2026-12-11", byDay: [0, 0, 1, 0, 1, 1, 0] },
       { ref: 2, title: "Standup Notes", author: { id: "dee@example.com", name: "Dee" },
         bundled: false, instantiations: { value: 1, previous: 0 }, adopters: 1, adaptCost: 0,
-        authorCopies: 0, lastUsed: "2026-12-12", byDay: [0, 0, 0, 0, 0, 0, 1] },
+        lastUsed: "2026-12-12", byDay: [0, 0, 0, 0, 0, 0, 1] },
     ]);
     expect(JSON.stringify(blueprints)).not.toContain("-id");
     expect(overview.blueprints).toEqual({ created: { value: 0, previous: 1 },
-      instantiations: { value: 4, previous: 1 }, saved: 20 });
+      instantiations: { value: 4, previous: 1 }, saved: 30 });
   });
 
   it("leaves out the build cost of a blueprint from a workspace older than the records", async () => {
