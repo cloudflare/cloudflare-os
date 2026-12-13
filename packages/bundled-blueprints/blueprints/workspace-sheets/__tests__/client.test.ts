@@ -1557,16 +1557,13 @@ describe("focus", () => {
       return document.querySelector(".pop.filter-menu:not(.closing)")!;
     };
     [...filterMenu().querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Reset")!.click();
-    await settle();
-    expect(h.host.last()?.context).toBe("keep\nhide\nkeep");
+    await vi.waitFor(() => expect(h.host.last()?.context).toBe("keep\nhide\nkeep"));
     const menu = filterMenu();
     [...menu.querySelectorAll(".filter-option")].find((option) => option.textContent === "hide")!.querySelector("input")!.checked = false;
     [...menu.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Apply")!.click();
-    await settle();
-    expect(h.host.last()?.context).toBe("A2: keep\nA4: keep");
+    await vi.waitFor(() => expect(h.host.last()?.context).toBe("A2: keep\nA4: keep"));
     document.querySelector<HTMLElement>('button.tb[aria-label="Filter"]')!.click();
-    await settle();
-    expect(h.host.last()?.context).toBe("keep\nhide\nkeep");
+    await vi.waitFor(() => expect(h.host.last()?.context).toBe("keep\nhide\nkeep"));
   });
 
   it("reads a whole-column selection through its filled cells only", async () => {
@@ -1643,15 +1640,13 @@ describe("focus", () => {
     const h = await loadClient({ ...sheet("s1"), charts: [chart] }, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("0"), A3: cell("b"), B3: cell("-1") });
     try {
       document.querySelector<HTMLElement>(".chart-card-menu")!.click();
-      await settle();
-      expect(h.host.last()?.context).toBe("Chart (line): A1:B3\nTitle: Revenue\nHorizontal axis: Month\nVertical axis: USD");
+      await vi.waitFor(() => expect(h.host.last()?.context).toBe("Chart (line): A1:B3\nTitle: Revenue\nHorizontal axis: Month\nVertical axis: USD"));
       const type = document.querySelector<HTMLSelectElement>('select[aria-label="Chart type"]')!;
       type.value = "pie";
       type.dispatchEvent(new Event("change", { bubbles: true }));
-      await settle();
+      // No positive value: the pie is blank. Wait through any structure-save ack that reschedules focus.
+      await vi.waitFor(() => expect(h.host.last()).toEqual({ anchor: "s1#chart:chart_1", label: "Sheet1 › Chart: “Revenue”", context: "Chart (pie): A1:B3\nTitle: Revenue\nNo data plotted" }));
       expect(document.querySelector('.chart-card.selected[data-chart-id="chart_1"]')).not.toBeNull();
-      // No positive value: the pie is blank.
-      expect(h.host.last()).toEqual({ anchor: "s1#chart:chart_1", label: "Sheet1 › Chart: “Revenue”", context: "Chart (pie): A1:B3\nTitle: Revenue\nNo data plotted" });
     } finally {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     }
