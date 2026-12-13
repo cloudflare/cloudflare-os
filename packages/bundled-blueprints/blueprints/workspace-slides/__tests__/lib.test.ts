@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { contrastRatio, highlightColorFor, HIGHLIGHT_ACCENT, slideBackdrop } from "../files/lib/highlight.ts";
+import { contrastRatio, highlightColorFor, HIGHLIGHT_ACCENT, pickColorFor, slideBackdrop } from "../files/lib/highlight.ts";
 import { deckLogoBox, isEmptyLogoSlot, isLogoImageData, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "../files/lib/logo.ts";
 import { clampView, isFit, panTo, stepScale, wheelZoomFactor, zoomAt, type ZoomView } from "../files/lib/zoom.ts";
 import type { Block, DeckLogo, Slide } from "../files/lib/protocol.ts";
@@ -38,6 +38,21 @@ describe("title highlight colour", () => {
     expect(slideBackdrop({ color: "#000000" })).toBe("#FFF9EF");
     expect(slideBackdrop(undefined)).toBe("#FFF9EF");
     expect(slideBackdrop({ color: "not a colour", inset: false })).toBe("#F5F1EB");
+  });
+});
+
+describe("focus pick ring colour", () => {
+  it("keeps the default theme accent on white, cream and dark slides", () => {
+    expect(pickColorFor(WHITE)).toBeNull();
+    expect(pickColorFor(undefined)).toBeNull();
+    expect(pickColorFor({ color: "#111827", inset: false })).toBeNull();
+  });
+
+  it("switches to dark ink on the orange cover and bright warm backdrops, and white on dark reds", () => {
+    expect(pickColorFor(COVER)).toBe("#111111");
+    expect(pickColorFor({ color: "#FF8800", inset: false })).toBe("#111111");
+    expect(pickColorFor({ color: "#FFD000", inset: false })).toBe("#111111");
+    expect(pickColorFor({ color: "#C0392B", inset: false })).toBe("#FFFFFF");
   });
 });
 

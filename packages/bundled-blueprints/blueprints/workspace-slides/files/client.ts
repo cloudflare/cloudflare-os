@@ -32,7 +32,7 @@ import type {
   SlideLayout,
   UndoState,
 } from "./lib/protocol.ts";
-import { highlightColorFor } from "./lib/highlight.ts";
+import { highlightColorFor, pickColorFor } from "./lib/highlight.ts";
 import { clampView, isFit, panTo, stepScale, wheelPixels, wheelZoomFactor, zoomAt, type ZoomView } from "./lib/zoom.ts";
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
@@ -1612,6 +1612,8 @@ function renderSlide(slide: Slide, index?: Map<string, HTMLElement>): HTMLDivEle
       color: C.text
     }
   });
+  const pickColor = pickColorFor(slide.background);
+  if (pickColor) frame.style.setProperty("--pick-color", pickColor);
   if (slide.background && slide.background.coverOrange) {
     frame.appendChild(el("div", {
       style: {
@@ -3323,11 +3325,11 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 /* Viewing, the ring is drawn clear of the block (8px off its bullets and edges), and edit mode's ring on the block itself is left alone. */
 .slide-frame > [data-block-id]:not(svg)::after { content: ""; position: absolute; inset: var(--pick-t, -8px) var(--pick-r, -8px) var(--pick-b, -8px) var(--pick-l, -8px); border-radius: 9px; border: 1.5px dashed transparent; pointer-events: none; transition: border-color .18s var(--ease), box-shadow .22s var(--ease); }
 .slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover { cursor: pointer; }
-.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover::after { border-color: color-mix(in srgb, var(--accent) 38%, transparent); }
-.slide-frame > .focus-pick:not(svg)::after { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent); }
+.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover::after { border-color: color-mix(in srgb, var(--pick-color, var(--accent)) 38%, transparent); }
+.slide-frame > .focus-pick:not(svg)::after { border-color: var(--pick-color, var(--accent)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pick-color, var(--accent)) 18%, transparent); }
 .slide-frame > svg .pick-hit { transition: stroke .18s var(--ease), filter .18s var(--ease); }
-.slide-frame.view-pick > svg:not(.focus-pick) .pick-hit:hover { stroke: color-mix(in srgb, var(--accent) 10%, transparent); }
-.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--accent) 22%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 40%, transparent)); }
+.slide-frame.view-pick > svg:not(.focus-pick) .pick-hit:hover { stroke: color-mix(in srgb, var(--pick-color, var(--accent)) 10%, transparent); }
+.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--pick-color, var(--accent)) 22%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--pick-color, var(--accent)) 40%, transparent)); }
 /* Where a link landed: the pick's ring and halo ease in, rather than appearing at once. */
 .slide-frame > .focus-flash:not(svg)::after { animation: focus-flash .32s var(--ease); }
 @keyframes focus-flash { from { border-color: transparent; box-shadow: 0 0 0 4px transparent; } }

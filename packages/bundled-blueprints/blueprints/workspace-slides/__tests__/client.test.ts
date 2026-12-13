@@ -1367,5 +1367,16 @@ describe("focus", () => {
       expect(focused?.anchor).toBe("s2#svg1");
       await broadcast({ s2 });
     });
+
+    it("sets --pick-color on low-contrast orange/red slides and leaves white slides on the default accent", async () => {
+      await navigate("s1");
+      expect(frame().style.getPropertyValue("--pick-color")).toBe("");
+      await broadcast({ s1: { ...s1, background: { color: "#F6821F", inset: false, coverOrange: true } } });
+      expect(frame().style.getPropertyValue("--pick-color")).toBe("#111111");
+      await broadcast({ s1: { ...s1, background: { color: "#C0392B", inset: false } } });
+      expect(frame().style.getPropertyValue("--pick-color")).toBe("#FFFFFF");
+      await broadcast({ s1 });
+      expect(frame().style.getPropertyValue("--pick-color")).toBe("");
+    });
   });
 });
