@@ -179,8 +179,9 @@ function mergeCarried(carried: CarriedSpan[], added: CarriedSpan[]): void {
 
 // Walks one row's cells at their visual grid columns, advancing carried rowSpans for the next row.
 // `unselectedBefore` advances past cells on the original row omitted from a cloned selection fragment.
+type RowSource = ParentNode | ((visit: (cell: Element) => boolean) => void);
 function advanceRow(
-  row: Element,
+  row: RowSource,
   carried: CarriedSpan[],
   onCell: (cell: Element, col: number) => boolean | void,
   unselectedBefore?: Element[] | null,
@@ -206,9 +207,14 @@ function advanceRow(
   if (unselectedBefore) {
     for (const c of unselectedBefore) place(c, false);
   }
-  for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
-    if (!isCell(c)) continue;
-    if (place(c, true)) return;
+  if (typeof row === "function") {
+    let stopped = false;
+    row((c) => (stopped = place(c, true)));
+    if (stopped) return;
+  } else {
+    for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
+      if (isCell(c) && place(c, true)) return;
+    }
   }
   let write = 0;
   for (let i = 0; i < carried.length; i++) {
@@ -433,7 +439,7 @@ export function textOf(
     if (cellBreaks || collapseWhitespace) { if (out) pendingSpace = true; }
     else if (out && !endsNl) push("\n");
   };
-  const walkRow = (el: Element, rowCarried: CarriedSpan[], unselectedBefore: Element[] | null, multiRow: boolean) => {
+  const walkRow = (el: RowSource, rowCarried: CarriedSpan[], unselectedBefore: Element[] | null, multiRow: boolean) => {
     let any = false, lastCol = 0;
     advanceRow(el, rowCarried, (cell, col) => {
       if (!any) {
@@ -466,12 +472,6 @@ export function textOf(
       walkRow(el, carried ?? [], null, multiRow);
       return;
     }
-    // Cells selected out of one row, with no row around them.
-    if (n !== node && isCell(el)) {
-      push(cellText(el, maxLength - out.length + 1, trimLeading && !out));
-      if (!truncated && isCell(el.nextElementSibling)) pushTabs(spanOf(el, "colSpan"));
-      return;
-    }
     const isLine = LINE.test(tag);
     if (isLine) breakLine();
     if (truncated) return;
@@ -495,15 +495,31 @@ export function textOf(
       }
       for (const child of head) { walk(child, true, undefined, tableMulti); if (truncated) return; }
       let directCarried: CarriedSpan[] = [];
-      for (const child of body) {
-        if ((child as Element).tagName === "TR") {
+      for (let i = 0; i < body.length; i++) {
+        const child = body[i]!;
+        const ctag = (child as Element).tagName;
+        if (ctag === "TR" || isCell(child as Element)) {
           let directSkip: Element[] | null = null;
           if (seed && (seed.section === "TR" || !hasSections)) {
             directCarried = seed.carried;
             directSkip = seed.unselectedBefore.length ? seed.unselectedBefore : null;
             seed = null;
           }
-          walkRow(child as Element, directCarried, directSkip, tableMulti);
+          const row: RowSource = ctag === "TR"
+            ? child as Element
+            : (visit) => {
+                for (; i < body.length; i++) {
+                  const cur = body[i]!;
+                  if (cur.nodeType === Node.ELEMENT_NODE) {
+                    if (!isCell(cur as Element)) { i--; break; }
+                    if (visit(cur as Element)) break;
+                  } else if (cur.nodeType === Node.TEXT_NODE) {
+                    const data = stripUnseen ? seen((cur as Text).data) : (cur as Text).data;
+                    if (hasVisibleText(data, true)) { i--; break; }
+                  }
+                }
+              };
+          walkRow(row, directCarried, directSkip, tableMulti);
         } else {
           if (child.nodeType === Node.ELEMENT_NODE) directCarried = [];
           walk(child, true, undefined, tableMulti);

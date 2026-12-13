@@ -649,7 +649,31 @@ describe("descriptions", () => {
       anchor: "block/sel",
       context: "\t\t40\nWest\t50\t60",
     });
-
+    // Same-row selection below a leading rowSpan keeps the leading column offset.
+    sr.setStart(selCells[3]!.firstChild!, 0); // 30
+    sr.setEnd(selCells[4]!.firstChild!, 2);   // 40
+    expect(describeRange(selDoc, sr)).toMatchObject({ anchor: "block/sel", context: "\t30\t40" });
+    // Same-row selection across an interior carried rowSpan preserves the column gap (with or without skipped leading cells).
+    const gapDoc = editorWith(
+      '<table data-block-id="gap"><tbody>'
+      + '<tr><td>10</td><td rowspan="2">Span</td><td>20</td></tr>'
+      + '<tr><td>30</td><!-- note --><td>40</td></tr>'
+      + '</tbody></table>'
+      + '<table data-block-id="gap2"><tbody>'
+      + '<tr><td>A</td><td>B0</td><td rowspan="2">Span</td><td>D0</td></tr>'
+      + '<tr><td>X</td><td>B</td><td>D</td></tr>'
+      + '</tbody></table>',
+    );
+    const gapCells = at(gapDoc, "gap").querySelectorAll("td");
+    gapCells[4]!.before(document.createTextNode("\u200B\u200E"));
+    const gr = document.createRange();
+    gr.setStart(gapCells[3]!.firstChild!, 0); // 30 (col 1)
+    gr.setEnd(gapCells[4]!.firstChild!, 2);   // 40 (col 3, col 2 spanned)
+    expect(describeRange(gapDoc, gr)).toMatchObject({ anchor: "block/gap", context: "30\t\t40" });
+    const gap2Cells = at(gapDoc, "gap2").querySelectorAll("td");
+    gr.setStart(gap2Cells[5]!.firstChild!, 0); // B (col 2; X unselected in col 1)
+    gr.setEnd(gap2Cells[6]!.firstChild!, 1);   // D (col 4; col 3 spanned)
+    expect(describeRange(gapDoc, gr)).toMatchObject({ anchor: "block/gap2", context: "B\t\tD" });
     // 8. Discarded leading spaces and collapsed cell breaks do not exhaust the focus budget.
     const spacedHeading = editorWith(`<h1 data-block-id="hd">${" ".repeat(2200)}Quarterly revenue</h1>`);
     expect(normalizeFocus(describeTarget({ block: at(spacedHeading, "hd") }))).toEqual({
