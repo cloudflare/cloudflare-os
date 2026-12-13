@@ -33,7 +33,8 @@ declare module "cloudflare:workers" {
 // by spend 62 / 86 / 149, by gadgets used 69 / 101 / 173, by people reached 77 / 124 / 221, on one
 // model 136 / 169 / 237, gadgets 204 / 217 / 235, run but not opened 132 / 136 / 155, blueprints
 // 1 / 10 / 32, connections 6 / 19 / 38, one gadget 21 / 25 / 34, one connection 166 / 188 / 229,
-// one blueprint 0 / 4 / 14. Runs vary by a fifth or so with what else the machine is doing.
+// one blueprint 0 / 4 / 14; on 2026-12-13, workspaces 101 / 117 / 176, dormant ones 98 / 111 /
+// 163, one workspace 0 / 0 / 0. Runs vary by a fifth or so with what else the machine is doing.
 //
 // Then writes, each a workspace's 30-second message of two model facts, an open, a gadget open, a
 // connection call and now and then a run: back to back over RPC, 355 a second (apply p50 2 ms,
