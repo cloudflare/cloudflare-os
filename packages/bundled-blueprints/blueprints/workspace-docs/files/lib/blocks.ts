@@ -258,7 +258,8 @@ function blockKind(type: unknown, fallback: BlockKind = "p"): BlockKind {
 function tableHtml(spec: BlockSpec): string {
   const rows: unknown[][] = Array.isArray(spec.rows) ? spec.rows.filter(Array.isArray) : [];
   if (!rows.length) throw new Error('A table needs rows: [["a", "b"], ["c", "d"]].');
-  const cols = Math.min(64, Math.max(...rows.map((r) => r.length), 1));
+  let cols = 1;
+  for (const r of rows) if (r.length > cols) { cols = r.length; if (cols >= 64) { cols = 64; break; } }
   const header = spec.header !== false;
   const cell = (raw: unknown, tag: string) => {
     const value = raw === undefined || raw === null ? "" : raw;

@@ -1192,6 +1192,40 @@ describe("focus", () => {
       await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#h1", label: "Slide 1 › “My title”", context: "My title" }));
     });
 
+    it("picks every block a cross-block text selection covers and reopens all of them from the focus anchor", async () => {
+      await navigate("s1");
+      const r = document.createRange();
+      r.setStart(textIn(onStage("t1")), 0);
+      r.setEnd(textIn(onStage("h1")), 2);
+      const sel = document.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(r);
+      document.dispatchEvent(new Event("selectionchange"));
+      expect(onStage("t1").classList).toContain("focus-pick");
+      expect(onStage("l1").classList).toContain("focus-pick");
+      expect(onStage("h1").classList).toContain("focus-pick");
+      await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#t1,l1,h1", label: "Slide 1 › 3 blocks", context: "oldonetwoMy" }));
+      const link = focused!.anchor;
+      clearText();
+      await navigate("s2");
+      expect(await navigate(link)).toBe(true);
+      expect(onStage("t1").classList).toContain("focus-pick");
+      expect(onStage("l1").classList).toContain("focus-pick");
+      expect(onStage("h1").classList).toContain("focus-pick");
+      expect(focused).toEqual({ anchor: "s1#t1,l1,h1", label: "Slide 1 › 3 blocks", context: "Text: old\nBullet list: one two\nTitle: My title" });
+      // A triple-click ending at offset 0 of the next block must not pull that block into the pick.
+      const boundary = document.createRange();
+      boundary.setStart(textIn(onStage("t1")), 0);
+      boundary.setEnd(textIn(onStage("l1")), 0);
+      sel.removeAllRanges();
+      sel.addRange(boundary);
+      document.dispatchEvent(new Event("selectionchange"));
+      expect(onStage("t1").classList).toContain("focus-pick");
+      expect(onStage("l1").classList).not.toContain("focus-pick");
+      await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “old”", context: "old" }));
+      clearText();
+    });
+
     it("picks every block a link names, without starting to edit", async () => {
       expect(await navigate("s1#h1,t1,gone")).toBe(true);
       expect(document.getElementById("root")!.classList).not.toContain("editing");

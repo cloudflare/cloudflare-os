@@ -2718,31 +2718,52 @@ function fitPickRing(node: HTMLElement, x: number, y: number, w: number | null, 
     else node.style.removeProperty(`--pick-${side}`);
   }
 }
-function pickBlock(id: string | null): void {
-  pickedBlockIds = onSlide(id ? [id] : []);
+function pickBlocks(ids: string[]): void {
+  pickedBlockIds = onSlide(ids);
   paintPick();
   focusReporter.report();
 }
 // A click picks the block under it -- or, after dragging a text selection,
-// the block the selection starts in -- and a click on the slide's background
+// every block the selection covers -- and a click on the slide's background
 // or around it clears the pick.
 function onViewClick(e: MouseEvent): void {
   if (!viewPicking() || !(e.target instanceof Element) || e.target.closest("button, .zoom-ctl")) return;
   const dragged = stageSelection();
-  const node = dragged ? null : stageBlockOf(e.target);
-  pickBlock(dragged ? dragged.blockId : node?.getAttribute("data-block-id") ?? null);
+  const id = dragged ? null : stageBlockOf(e.target)?.getAttribute("data-block-id") ?? null;
+  pickBlocks(dragged ? dragged.blockIds : id ? [id] : []);
 }
-// Text selected on the slide on stage: the text, trimmed, and the block it
-// starts in (null when it starts outside every block).
-function stageSelection(): { text: string; blockId: string | null } | null {
+// True when `range` holds non-whitespace text inside `node`, ignoring zero-width
+// boundary touches (such as a triple-click whose end lands at offset 0 of the next block).
+function rangeCoversNode(range: Range, node: HTMLElement): boolean {
+  const part = document.createRange();
+  part.selectNodeContents(node);
+  if (range.compareBoundaryPoints(range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+  if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+  return !part.collapsed && part.toString().trim().length > 0;
+}
+// Text selected on the slide on stage: the text, trimmed, and every block it
+// covers in slide order (empty when it falls outside every block).
+function stageSelection(): { text: string; blockIds: string[] } | null {
   const sel = document.getSelection();
   const frame = stageRef.el?.querySelector(".slide-frame");
   if (!sel || sel.isCollapsed || !sel.rangeCount || !frame) return null;
   const range = sel.getRangeAt(0);
   const text = frame.contains(range.commonAncestorContainer) ? sel.toString().trim() : "";
   if (!text) return null;
-  const node = stageBlockOf(range.startContainer);
-  return { text, blockId: node?.getAttribute("data-block-id") ?? null };
+  const startBlock = stageBlockOf(range.startContainer), endBlock = stageBlockOf(range.endContainer);
+  if (startBlock && startBlock === endBlock) {
+    const id = startBlock.getAttribute("data-block-id");
+    return { text, blockIds: id ? [id] : [] };
+  }
+  const blockIds: string[] = [];
+  for (const [id, node] of stageBlocks) {
+    if (node.isConnected && frame.contains(node) && rangeCoversNode(range, node)) blockIds.push(id);
+  }
+  if (!blockIds.length) {
+    const fallback = startBlock?.getAttribute("data-block-id");
+    if (fallback) blockIds.push(fallback);
+  }
+  return { text, blockIds };
 }
 
 /* ═════════════════════════ 6. Styles (app chrome) ════════════════════════ */
@@ -5888,7 +5909,7 @@ function onKeyDown(e: KeyboardEvent): void {
     if (selection.size) selectBlock(null);
     else if (editMode && selectTool) toggleSelectTool(false);
     else if (presenting) togglePresent();
-    else if (pickedBlockIds.length) pickBlock(null);
+    else if (pickedBlockIds.length) pickBlocks([]);
   }
 }
 
@@ -6539,17 +6560,17 @@ function currentFocus(): FocusSpot | null | false {
   const slide = currentSlide();
   if (!slide) return null;
   const selected = stageSelection();
-  // Text selected in a block names that block; else the selection (editing) or the pick (viewing).
-  const ids = presenting ? [] : selected?.blockId ? [selected.blockId] : viewPicking() ? pickedBlockIds : [];
+  // Text selected in one or more blocks names those blocks; else the selection (editing) or the pick (viewing).
+  const ids = presenting ? [] : selected?.blockIds.length ? selected.blockIds : viewPicking() ? pickedBlockIds : [];
   const blocks = editMode && selection.size ? selectedBlocks(slide) : slide.blocks.filter((b) => ids.includes(b.id));
   return slideFocus({ slide, index: currentIndex, slideCount: deck.slides.length, blocks, selectedText: selected?.text ?? "" });
 }
-// Viewing, selecting text in a block picks that block (without a redraw,
+// Viewing, selecting text across one or more blocks picks them (without a redraw,
 // which would drop the selection); the report follows once it settles.
 function onSelectionChange(): void {
-  const id = viewPicking() ? stageSelection()?.blockId : null;
-  if (id && (pickedBlockIds.length !== 1 || pickedBlockIds[0] !== id)) {
-    pickedBlockIds = [id];
+  const ids = viewPicking() ? onSlide(stageSelection()?.blockIds ?? []) : [];
+  if (ids.length && (ids.length !== pickedBlockIds.length || ids.some((id, i) => pickedBlockIds[i] !== id))) {
+    pickedBlockIds = ids;
     paintPick();
   }
   focusReporter.schedule();

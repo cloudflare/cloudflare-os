@@ -534,7 +534,8 @@ type Align = "center" | "right" | null;
 const alignOf = (cell: string): Align => /^:-+:$/.test(cell) ? "center" : /^-+:$/.test(cell) ? "right" : null;
 // Cells are inline Markdown, or ready HTML when `raw`.
 function tableHtmlFrom(head: string[] | null, body: string[][], raw = false, aligns: Align[] = []): string {
-  const cols = Math.max(head?.length || 0, ...body.map((r) => r.length), 1);
+  let cols = Math.max(head?.length || 0, 1);
+  for (const r of body) if (r.length > cols) cols = r.length;
   const html = (s: string | undefined) => raw ? String(s ?? "") : inlineMarkdown(s ?? "").replace(/&lt;br\s*\/?&gt;/gi, "<br>");
   const open = (tag: string, i: number) => aligns[i] ? `<${tag} style="text-align: ${aligns[i]};">` : `<${tag}>`;
   const row = (cells: string[], tag: string) => "<tr>" + Array.from({ length: cols }, (_, i) => `${open(tag, i)}${html(cells[i]).trim() ? html(cells[i]) : "<br>"}</${tag}>`).join("") + "</tr>";
