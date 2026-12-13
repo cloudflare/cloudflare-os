@@ -7553,12 +7553,34 @@ export type ChatListOptions = {
   /** Only the runs this agent spawner started, whatever `kind` says. */
   spawnerId?: WorkpieceId;
 
+  /**
+   * Only chats whose title matches this (see chatTitleMatches()), at most CHAT_SEARCH_MAX_LENGTH
+   * characters. Read newest first until `limit` match, so a search that few match reads far back.
+   */
+  search?: string;
+
   /** Only chats with ids below this one: the last id of the page before, for the next. */
   beforeId?: number;
 
   /** At most this many chats, a positive integer; a page with fewer is the last. Absent: all. */
   limit?: number;
 };
+
+/** The longest `search` Overseer.listChats() takes (see ChatListOptions). */
+export const CHAT_SEARCH_MAX_LENGTH = 200;
+
+// Text as a search compares it: without case or accents, so "resume" finds "Résumé".
+const plainForSearch = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/**
+ * Whether a chat's title matches a ChatListOptions `search`, as Overseer.listChats() matches it:
+ * every word of the search is in the title, in any order, ignoring case and accents. A search of
+ * no words matches every title.
+ */
+export function chatTitleMatches(title: string, search: string): boolean {
+  let plain = plainForSearch(title);
+  return plainForSearch(search).split(/\s+/).every(word => plain.includes(word));
+}
 
 /**
  * A chat's code-branch state (see AiChatMetadata.codeBase). A chat behaves like a branch: its
