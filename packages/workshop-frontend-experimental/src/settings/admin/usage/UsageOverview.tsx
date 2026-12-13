@@ -53,7 +53,7 @@ const Line = ({ label, span, change, days, after, to, onDrill, children }: LineP
   <div className="flex items-baseline justify-between gap-4 border-t border-kumo-line py-3 first:border-t-0">
     <dt className="min-w-0 flex-1 text-kumo-subtle">
       {label}
-      {span && <span className="text-sm whitespace-nowrap"> · {span}</span>}
+      {span && <span className="block text-sm">{span}</span>}
     </dt>
     <dd className="flex shrink-0 items-baseline gap-2 text-kumo-default tabular-nums">
       {change && <ChangeNote count={change} days={days} className="text-sm text-kumo-subtle" />}
@@ -142,12 +142,13 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
 )
 
 /** How often someone comes, in plain words, as every view says it. */
-export const TIER_NAMES: Record<AdminUsageTier, string> = { frequent: 'Most days', weekly: 'Weekly', occasional: 'Now and then', inactive: 'Not active' }
+export const TIER_NAMES: Record<AdminUsageTier, string> = { new: 'New', frequent: 'Most days', weekly: 'Weekly', occasional: 'Now and then', inactive: 'Not active' }
 
 const TIERS = [
-  { key: 'frequent', label: 'Most days', hint: `Active on 16 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account` },
-  { key: 'weekly', label: 'Weekly', hint: `Active on 4 to 15 of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account` },
-  { key: 'occasional', label: 'Now and then', hint: `Active on 1 to 3 of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account` },
+  { key: 'new', label: 'New', hint: `Accounts made in their last ${ADMIN_USAGE_TIER_DAYS} days, too new to judge` },
+  { key: 'frequent', label: 'Most days', hint: `Active on 16 or more of their last ${ADMIN_USAGE_TIER_DAYS} days` },
+  { key: 'weekly', label: 'Weekly', hint: `Active on 4 to 15 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
+  { key: 'occasional', label: 'Now and then', hint: `Active on 1 to 3 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
   { key: 'inactive', label: 'Not active', hint: `Not active in their last ${ADMIN_USAGE_TIER_DAYS} days` },
 ] as const satisfies { key: AdminUsageTier; label: string; hint: string }[]
 
@@ -214,7 +215,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
           >
             <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days} to={{ view: 'people', sort: 'lastActive' }} onDrill={onDrill}>{formatCount(people.droppedOff)}</Line>
             <Line label={<UsageHint hint={`Accounts made in this time, of ${formatCount(people.total)} in all`}>New accounts</UsageHint>} change={against(people.created)} days={days}>{formatCount(people.created.value)}</Line>
-            <Line label={<UsageHint hint={`Active on 8 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account`}>Engaged</UsageHint>} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.engaged)} days={days} to={{ view: 'people', sort: 'activeDays' }} onDrill={onDrill}>
+            <Line label={<UsageHint hint={`Active on 8 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts left out`}>Engaged</UsageHint>} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.engaged)} days={days} to={{ view: 'people', sort: 'activeDays' }} onDrill={onDrill}>
               {formatCount(people.engaged.value)}
             </Line>
             {people.monthlyActive > 0 && (

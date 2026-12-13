@@ -260,7 +260,8 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
             : b[sort] - a[sort],
       direction,
     ) || a.ref - b.ref)
-  return { gadgets: matching.slice(offset, offset + limit), total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
+  const bySharing = { private: count(matching, (g) => g.sharing === 'private'), shared: count(matching, (g) => g.sharing === 'shared'), link: count(matching, (g) => g.sharing === 'link') }
+  return { gadgets: matching.slice(offset, offset + limit), total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined, bySharing }
 }
 
 const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
@@ -320,7 +321,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       monthlyActive: active.length,
       reachBuilders: { value: count(active, ({ peopleReached }) => peopleReached > 0), previous: 4 },
       engaged: { value: engaged, previous: Math.round(engaged * 0.85) },
-      tiers: { frequent: tiers('frequent'), weekly: tiers('weekly'), occasional: tiers('occasional'), inactive: tiers('inactive') },
+      tiers: { new: tiers('new'), frequent: tiers('frequent'), weekly: tiers('weekly'), occasional: tiers('occasional'), inactive: tiers('inactive') },
       droppedOff: fake === 'busy' ? 2 : 0,
       created: { value: fake === 'busy' ? Math.round(days / 6) : fake === 'recent' ? 3 : 0, previous: fake === 'busy' ? Math.round(days / 7) : 0 },
     },
