@@ -145,19 +145,61 @@ const TABLE_PART = /^(THEAD|TBODY|TFOOT|TR|TD|TH)$/;
 const isTableFragment = (n: Node) =>
   n.nodeType === Node.DOCUMENT_FRAGMENT_NODE && Array.from((n as DocumentFragment).children).some((c) => TABLE_PART.test(c.tagName));
 const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
-// Elements removed from rendering (`hidden`, `hidden="until-found"`, or inline `display: none`).
-const isHiddenElement = (el: Element): boolean => {
+// CSS `content-visibility: hidden` (and `hidden="until-found"`) skips contents only on elements
+// whose display type supports layout containment (not inline, `display: contents`, or table structure).
+const CV_NO_CONTAIN_DISPLAY = /^(inline|inline list-item|contents|initial|table|inline-table|table-(row|row-group|header-group|footer-group|column|column-group)|ruby(-base|-text|-base-container|-text-container)?)$/;
+const CV_BLOCK_TAG = /^(P|DIV|H[1-6]|BLOCKQUOTE|PRE|UL|OL|LI|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|MAIN|NAV|FIGURE|FIGCAPTION|ADDRESS|DL|DT|DD|DETAILS|SUMMARY|FIELDSET|FORM|TD|TH|CAPTION)$/;
+const cvOverride = new WeakMap<Element, boolean>();
+const hasCvCandidate = (el: Element): boolean =>
+  (el as HTMLElement).style?.getPropertyValue("content-visibility") === "hidden"
+  || el.getAttribute("hidden")?.toLowerCase() === "until-found";
+const supportsContentVisibility = (el: Element): boolean => {
+  const cached = cvOverride.get(el);
+  if (cached !== undefined) return cached;
+  if (el.tagName === "HR") return false;
   const style = (el as HTMLElement).style;
-  const display = style?.display;
+  const raw = (el.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(el).display : "")
+    || style?.display;
+  const display = raw && !/^(unset|revert(-layer)?)$/.test(raw) ? raw : "";
+  if (display) return !CV_NO_CONTAIN_DISPLAY.test(display);
+  if ((style?.cssFloat && style.cssFloat !== "none") || style?.position === "absolute" || style?.position === "fixed") return true;
+  return CV_BLOCK_TAG.test(el.tagName);
+};
+// Elements whose box is removed from layout (`display: none`, or `hidden` without `until-found` or an explicit `display`).
+const isBoxHidden = (el: Element): boolean => {
+  const display = (el as HTMLElement).style?.display;
   if (display === "none") return true;
   const hidden = el.getAttribute("hidden");
-  if (hidden === null) return false;
-  if (hidden.toLowerCase() === "until-found") {
-    const cv = style?.getPropertyValue("content-visibility");
-    return !cv || cv === "hidden";
-  }
-  return !display;
+  return hidden !== null && hidden.toLowerCase() !== "until-found" && !display;
 };
+// Elements whose contents the browser does not render (box-hidden, or `content-visibility: hidden` / `hidden="until-found"` where containment applies).
+const isHiddenElement = (el: Element): boolean => {
+  if (isBoxHidden(el)) return true;
+  const cv = (el as HTMLElement).style?.getPropertyValue("content-visibility");
+  const untilFound = el.getAttribute("hidden")?.toLowerCase() === "until-found";
+  return (cv === "hidden" || (untilFound && !cv)) && supportsContentVisibility(el);
+};
+// Copies live computed-display containment decisions onto cloned `frag` elements before reading it.
+function syncLiveCv(selection: Range, frag: DocumentFragment): void {
+  const candidates = frag.querySelectorAll("[hidden], [style]");
+  if (!candidates.length || !Array.from(candidates).some(hasCvCandidate)) return;
+  const root = selection.commonAncestorContainer;
+  if (root.nodeType !== Node.ELEMENT_NODE) return;
+  const fw = frag.ownerDocument.createTreeWalker(frag, NodeFilter.SHOW_ELEMENT);
+  const lw = (root.ownerDocument ?? frag.ownerDocument).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let startChild: Node | null = selection.startContainer === root
+    ? root.childNodes[selection.startOffset] ?? null
+    : selection.startContainer;
+  while (startChild && startChild.parentNode !== root) startChild = startChild.parentNode;
+  if (startChild) lw.currentNode = startChild;
+  let live: Element | null = startChild?.nodeType === Node.ELEMENT_NODE ? startChild as Element : lw.nextNode() as Element | null;
+  for (let clone = fw.nextNode() as Element | null; clone; clone = fw.nextNode() as Element | null) {
+    while (live && !selection.intersectsNode(live)) live = lw.nextNode() as Element | null;
+    if (!live || live.tagName !== clone.tagName) break;
+    if (hasCvCandidate(clone)) cvOverride.set(clone, supportsContentVisibility(live));
+    live = lw.nextNode() as Element | null;
+  }
+}
 const hasHiddenAncestor = (n: Node | null, stop: Element | null): boolean => {
   for (let el = n?.nodeType === Node.ELEMENT_NODE ? n as Element : n?.parentElement ?? null; el && el !== stop; el = el.parentElement) {
     if (isHiddenElement(el)) return true;
@@ -221,7 +263,7 @@ function advanceRow(
   let col = 0, ci = 0;
   let added: CarriedSpan[] | null = null;
   const place = (c: Element, emit: boolean): boolean => {
-    if (isHiddenElement(c)) return false;
+    if (isBoxHidden(c)) return false;
     while (ci < carried.length && carried[ci]!.start <= col) {
       if (carried[ci]!.end > col) col = carried[ci]!.end;
       ci++;
@@ -312,7 +354,7 @@ function tableStartSeed(editor: Element, selection: Range): TableStartSeed | nul
     if (first?.tagName === "TR") {
       startTr = first;
       for (let c = startTr.firstElementChild; c; c = c.nextElementSibling) {
-        if (isCell(c) && !isHiddenElement(c)) { startCell = c; break; }
+        if (isCell(c) && !isBoxHidden(c)) { startCell = c; break; }
       }
     }
   }
@@ -327,7 +369,7 @@ function tableStartSeed(editor: Element, selection: Range): TableStartSeed | nul
   const unselectedBefore: Element[] = [];
   if (!isHiddenElement(startTr)) {
     for (let c = startTr.firstElementChild; c && c !== startCell; c = c.nextElementSibling) {
-      if (isCell(c) && !isHiddenElement(c)) unselectedBefore.push(c);
+      if (isCell(c) && !isBoxHidden(c)) unselectedBefore.push(c);
     }
   }
   if (!carried.length && !unselectedBefore.length) return null;
@@ -340,14 +382,14 @@ function tableGridCounts(root: Node): { rows: number; cells: number } {
     for (let c = n.firstChild; c && (rows < 2 || cells < 2); c = c.nextSibling) {
       if (c.nodeType !== Node.ELEMENT_NODE) continue;
       const el = c as Element, tag = el.tagName;
-      if (isHiddenElement(el)) continue;
+      if (isBoxHidden(el)) continue;
       if (isCell(el)) {
         cells++;
         if (!bareRow) { bareRow = true; rows++; }
       } else if (tag === "TR") {
         let hasCell = false;
         for (let td = el.firstElementChild; td; td = td.nextElementSibling) {
-          if (isCell(td) && !isHiddenElement(td)) { cells++; hasCell = true; if (cells >= 2) break; }
+          if (isCell(td) && !isBoxHidden(td)) { cells++; hasCell = true; if (cells >= 2) break; }
         }
         if (hasCell) rows++;
       } else if (ROW_GROUP.test(tag)) {
@@ -918,12 +960,20 @@ function resolveRange(editor: Element, range: Range): ResolvedRange | null {
   let end: HTMLElement = rawEnd;
   let excludeStart: Element | undefined;
   let excludeEnd: Element | undefined;
-  // Trim an untouched trailing block, then an untouched leading block (never inverting start past end).
+  // Trim untouched and hidden trailing/leading blocks (never inverting start past end).
   if (end !== start && range.endContainer !== editor && atStartOf(end, range.endContainer, range.endOffset)) {
     excludeEnd = end;
     end = end.previousElementSibling as HTMLElement;
   }
+  while (end !== start && isBoxHidden(end)) {
+    if (!excludeEnd || isBoxHidden(excludeEnd)) excludeEnd = end;
+    end = end.previousElementSibling as HTMLElement;
+  }
   if (start !== end && range.startContainer !== editor && atEndOf(start, range.startContainer, range.startOffset)) {
+    excludeStart = start;
+    start = start.nextElementSibling as HTMLElement;
+  }
+  while (start !== end && isBoxHidden(start)) {
     excludeStart = start;
     start = start.nextElementSibling as HTMLElement;
   }
@@ -1054,6 +1104,7 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
   if (hasHiddenAncestor(selection.commonAncestorContainer, editor)) return describeTarget(resolved.target, "");
   const initialHidden = hasInvisibleAncestor(selection.commonAncestorContainer, editor);
   const frag = selection.cloneContents();
+  syncLiveCv(selection, frag);
   const selected = textOf(frag, {
     maxLength: FOCUS_TEXT_LIMIT,
     trimLeading: true,

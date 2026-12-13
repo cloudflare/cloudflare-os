@@ -783,7 +783,7 @@ describe("descriptions", () => {
     expect(describeRange(hidDoc, wsRange)).toEqual({ anchor: "block/hvis", label: "“First”", context: "First" });
     // Extending past a hidden block into a visible next block preserves the visibly selected text.
     wsRange.setEnd(at(hidDoc, "hnext").firstChild!, 3);
-    expect(describeRange(hidDoc, wsRange)).toMatchObject({ anchor: "block/hhid..hnext", context: "Vis" });
+    expect(describeRange(hidDoc, wsRange)).toMatchObject({ anchor: "block/hnext", context: "Vis" });
     // A selection inside a hidden row (even ending at the start of a visible cell) omits the excerpt rather than falling back to hidden text.
     const htCells = at(hidDoc, "ht").querySelectorAll("td");
     wsRange.setStart(htCells[0]!.firstChild!, 1);
@@ -820,7 +820,7 @@ describe("descriptions", () => {
     const ht2Cells = hidTable.querySelectorAll("td");
     wsRange.setStart(ht2Cells[2]!.firstChild!, 0); // Hidden (in hidden table)
     wsRange.setEnd(ht2Cells[4]!.firstChild!, 1);   // B (in visible table)
-    expect(describeRange(hidTable, wsRange)).toMatchObject({ anchor: "block/ht1..ht2", context: "A\tB" });
+    expect(describeRange(hidTable, wsRange)).toMatchObject({ anchor: "block/ht2", context: "A\tB" });
     // Inline visibility:hidden / collapse excludes unrendered text while respecting visibility:visible descendants.
     const visDoc = editorWith(
       '<p data-block-id="v1">Visible <span style="visibility:hidden">Draft numbers </span>result</p>'
@@ -899,6 +899,59 @@ describe("descriptions", () => {
     wsRange.setStart(vc2.firstElementChild!.firstChild!, 0);
     wsRange.setEnd(vc2.lastChild!, 1); // Comment node endpoint
     expect(describeRange(visSkip, wsRange)).toEqual({ anchor: "block/vc2#item0", label: "“A”", context: "A" });
+    // Hidden blocks are skipped when trimming range endpoints so anchors land on visible blocks, and
+    // content-visibility:hidden / hidden="until-found" only hides elements whose display supports containment.
+    const cvDoc = editorWith(
+      '<p data-block-id="c1">First<span hidden>h</span></p>'
+      + '<p data-block-id="ch" hidden>Hidden</p>'
+      + '<p data-block-id="c2">Visible paragraph</p>'
+      + '<p data-block-id="ch2" hidden>Tail</p>'
+      + '<p data-block-id="cuf">Balance <span hidden="until-found">$42</span> due</p>'
+      + '<div data-block-id="cufb">A <div hidden="until-found">Hidden</div> B</div>'
+      + '<p data-block-id="ccv">Balance <span style="display:inline-block;content-visibility:hidden">Draft</span> due</p>'
+      + '<p data-block-id="ccvi">A <span style="content-visibility:hidden">Shown</span> B</p>'
+      + '<table data-block-id="ct"><tbody><tr><td rowspan="2" style="content-visibility:hidden">Span</td><td>T</td></tr><tr><td>B</td></tr></tbody></table>'
+      + '<p data-block-id="cfl">A<span hidden="until-found" style="float:left">Draft</span>B</p>'
+      + '<table data-block-id="ct2"><tbody><tr><td rowspan="2">Span</td><td>X</td><td>Y</td></tr><tr><td style="content-visibility:hidden">H</td><td>T</td></tr></tbody></table>'
+      + '<p data-block-id="chr1">Before</p><hr data-block-id="chr2" style="content-visibility:hidden">'
+      + '<div data-block-id="cbox" style="content-visibility:hidden;height:40px">Draft</div>'
+      + '<ul data-block-id="cfr"><li hidden="until-found" style="display:flow-root list-item">Draft</li><li>Shown</li></ul>'
+      + '<p data-block-id="cwb">A<span hidden="until-found" style="display:-webkit-inline-box">Draft</span>B</p>',
+    );
+    const c1 = at(cvDoc, "c1"), c2 = at(cvDoc, "c2"), ch2 = at(cvDoc, "ch2");
+    wsRange.setStart(c1.firstChild!, "First".length);
+    wsRange.setEnd(c2.firstChild!, "Visible paragraph".length);
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/c2", label: "“Visible paragraph”", context: "Visible paragraph" });
+    wsRange.setStart(c1.firstChild!, 0);
+    wsRange.setEnd(ch2.firstChild!, 4);
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/c1..c2", label: "“First Visible paragraph”", context: "First\nVisible paragraph" });
+    wsRange.selectNodeContents(at(cvDoc, "cuf"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/cuf", label: "“Balance $42 due”", context: "Balance $42 due" });
+    wsRange.selectNodeContents(at(cvDoc, "cufb"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/cufb", label: "“A B”", context: "A  B" });
+    wsRange.selectNodeContents(at(cvDoc, "ccv"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/ccv", label: "“Balance due”", context: "Balance  due" });
+    wsRange.selectNodeContents(at(cvDoc, "ccvi"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/ccvi", label: "“A Shown B”", context: "A Shown B" });
+    expect(describeTarget({ block: at(cvDoc, "ct") })).toMatchObject({ anchor: "block/ct", context: "\tT\n\tB" });
+    // Floated inline `hidden="until-found"` is blockified and hidden; bare-row content-hidden cells preserve carried rowSpans;
+    // rendered `<hr style="content-visibility:hidden">` stays anchored.
+    wsRange.selectNodeContents(at(cvDoc, "cfl"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/cfl", label: "“AB”", context: "AB" });
+    const ct2Row2 = at(cvDoc, "ct2").querySelectorAll("tr")[1]!;
+    wsRange.setStart(ct2Row2, 0);
+    wsRange.setEnd(ct2Row2.lastElementChild!.firstChild!, 1);
+    expect(describeRange(cvDoc, wsRange)).toMatchObject({ anchor: "block/ct2#r1c1", context: "\t\tT" });
+    wsRange.setStart(at(cvDoc, "chr1").firstChild!, "Before".length);
+    wsRange.setEndAfter(at(cvDoc, "chr2"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/chr2", label: "Divider" });
+    wsRange.setStart(at(cvDoc, "chr1").firstChild!, "Before".length);
+    wsRange.setEndAfter(at(cvDoc, "cbox"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/chr2..cbox", label: "2 blocks" });
+    wsRange.selectNodeContents(at(cvDoc, "cfr"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/cfr", label: "“Shown”", context: "Shown" });
+    wsRange.selectNodeContents(at(cvDoc, "cwb"));
+    expect(describeRange(cvDoc, wsRange)).toEqual({ anchor: "block/cwb", label: "“AB”", context: "AB" });
     expect(kindLabel(at(wsDoc, "em"))).toBe("Paragraph");
     expect(kindLabel(at(wsDoc, "im"))).toBe("Image");
     const indentSel = editorWith('<table data-block-id="is"><tbody><tr><td>A</td>\n<td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table>');

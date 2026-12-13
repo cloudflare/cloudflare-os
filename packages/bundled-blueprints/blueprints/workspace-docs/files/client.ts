@@ -5416,9 +5416,28 @@ canvas.addEventListener("scroll", () => {
       navigated = null;
       if (!scrollbarDrag && !touching) armUserScrollClear();
     }
-    const block = caretFocus && lastRange ? topBlockOf(lastRange.startContainer) : null;
-    const r = block?.getBoundingClientRect(), view = canvas.getBoundingClientRect();
-    if (r && (r.bottom < view.top || r.top > view.bottom)) caretFocus = false;
+    const range = caretFocus ? activeRange() : null;
+    const view = canvas.getBoundingClientRect();
+    if (range) {
+      let hasRect = false, visible = false;
+      if (!range.collapsed && typeof range.getClientRects === "function") {
+        for (const r of range.getClientRects()) {
+          if (r.width <= 0 || r.height <= 0) continue;
+          hasRect = true;
+          if (r.bottom >= view.top && r.top <= view.bottom && r.right >= view.left && r.left <= view.right) { visible = true; break; }
+        }
+      }
+      if (hasRect) {
+        if (!visible) caretFocus = false;
+      } else {
+        const target = rangeTarget(editor, range);
+        if (target) {
+          const top = target.block.getBoundingClientRect().top;
+          const bottom = (target.end ?? target.block).getBoundingClientRect().bottom;
+          if (bottom < view.top || top > view.bottom) caretFocus = false;
+        }
+      }
+    }
     const item = pickedItem?.isConnected ? pickedItem.getBoundingClientRect() : null;
     if (pickedItem && (!item || item.bottom < view.top || item.top > view.bottom)) pickedItem = null;
     queueFocusRing();
@@ -5520,6 +5539,8 @@ let focusReporter: FocusReporter | null = null;
 // scroll its block out of view. A to-do item ticked is, in its place, until they scroll it away
 // (and through a collaborator's rewrite of its list: see replaceBlock).
 let caretFocus = false, pickedItem: HTMLElement | null = null;
+const activeRange = () =>
+  getRange() ?? (lastRange && editor.contains(lastRange.startContainer) && editor.contains(lastRange.endContainer) ? lastRange : null);
 // The spot navigated to, until the user acts elsewhere; while its scroll runs, scrolling isn't theirs.
 let navigated: Anchor | null = null, navScrolling = false, navScrollTimer: number | null = null;
 
@@ -5533,7 +5554,7 @@ function focusSpot(): FocusSpot | null | false {
   if (pickedItem && !editor.contains(pickedItem)) pickedItem = null;
   const item = pickedItem && topBlockOf(pickedItem);
   if (item) return describeTarget(targetAt(item, pickedItem!));
-  const range = caretFocus ? getRange() ?? (lastRange && topBlockOf(lastRange.startContainer) ? lastRange : null) : null;
+  const range = caretFocus ? activeRange() : null;
   if (range) return describeRange(editor, range);
   const atBottom = canvas.scrollHeight > canvas.clientHeight && canvas.scrollTop + canvas.clientHeight >= canvas.scrollHeight - 2;
   return headingInView(editor, bar.getBoundingClientRect().bottom + 40, atBottom);
@@ -5597,7 +5618,7 @@ function ringTarget(): Target | null {
   const item = pickedItem?.isConnected ? topBlockOf(pickedItem) : null;
   if (item) return targetAt(item, pickedItem!);
   if (!caretFocus || document.hasFocus()) return null;
-  const range = getRange() ?? lastRange;
+  const range = activeRange();
   return range && rangeTarget(editor, range);
 }
 function placeFocusRing() {

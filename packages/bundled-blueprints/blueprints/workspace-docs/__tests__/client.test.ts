@@ -1797,6 +1797,44 @@ describe("focus", () => {
     }
   });
 
+  it("keeps a multi-block selection reported while any selection rect stays in view, and clears it once scrolled into a gap or past", async () => {
+    const start = block("fp1"), end = block("fh2");
+    select(start.firstChild!, 0, end.firstChild!, (end.textContent ?? "").length);
+    await vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/fp1..fh2" }));
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      vi.spyOn(start, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -1200, 600, 20)),
+      vi.spyOn(end, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 420, 600, 30)),
+      vi.spyOn(block("fh"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -1250, 600, 30)),
+    ];
+    let clientRects: DOMRect[] = [new DOMRect(0, -1200, 600, 20), new DOMRect(0, 420, 600, 30)];
+    const rangeRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(() => clientRects as unknown as DOMRectList);
+    try {
+      // Start block is offscreen above, but the trailing selection rect is still in view.
+      canvas().dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/fp1..fh2" });
+      // Individual rects straddle the viewport (one above, one below) or only a zero-width caret rect sits in view:
+      // selection is no longer in view.
+      clientRects = [new DOMRect(0, -1200, 600, 20), new DOMRect(0, 100, 0, 20), new DOMRect(1200, 100, 600, 20), new DOMRect(0, 900, 600, 30)];
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Re-select and exercise the empty-clientRects fallback (block..end span).
+      select(start.firstChild!, 0, end.firstChild!, (end.textContent ?? "").length);
+      await vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/fp1..fh2" }));
+      clientRects = [];
+      canvas().dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/fp1..fh2" });
+      rects[2]!.mockReturnValue(new DOMRect(0, -40, 600, 30));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh2", label: "Later" });
+    } finally {
+      rangeRects.mockRestore();
+      for (const rect of rects) rect.mockRestore();
+    }
+  });
+
   it("navigates to a cell, an item, a heading or a run without touching the document", async () => {
     const scroll = vi.mocked(Element.prototype.scrollIntoView);
     const { gadget } = globalThis as unknown as { gadget: GadgetStub };
