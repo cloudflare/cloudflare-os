@@ -2734,15 +2734,19 @@ function onViewClick(e: MouseEvent): void {
   const id = dragged ? null : stageBlockOf(e.target)?.getAttribute("data-block-id") ?? null;
   pickBlocks(dragged ? dragged.blockIds : id ? [id] : []);
 }
-const SVG_TEXT_TAG = /^(?:text|tspan|textpath)$/i;
+const SVG_TEXT_TAG = /^(?:text|tspan|textpath|foreignobject)$/i;
 const SVG_NON_RENDERED_TAG = /^(?:defs|desc|metadata|script|style|symbol|title|clippath|mask|pattern|marker)$/i;
-function isRenderedText(text: Text): boolean {
-  let inSvgText = false;
-  for (let el: Element | null = text.parentElement; el; el = el.parentElement) {
+function isRenderedText(text: Text, root: Node): boolean {
+  let seenSvg = false, inSvgText = false;
+  for (let el: Element | null = text.parentElement; el && el !== root.parentElement; el = el.parentElement) {
     const tag = el.localName;
-    if (tag.toLowerCase() === "svg") return inSvgText;
     if (SVG_NON_RENDERED_TAG.test(tag)) return false;
-    if (SVG_TEXT_TAG.test(tag)) inSvgText = true;
+    if (tag.toLowerCase() === "svg") {
+      if (!seenSvg && !inSvgText) return false;
+      seenSvg = true;
+    } else if (!seenSvg && SVG_TEXT_TAG.test(tag)) {
+      inSvgText = true;
+    }
   }
   return true;
 }
@@ -2758,7 +2762,7 @@ function rangeCoversNode(range: Range, node: HTMLElement): boolean {
   if (node.localName.toLowerCase() !== "svg" && !node.querySelector("svg")) return part.toString().trim().length > 0;
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
   for (let cur = walker.nextNode() as Text | null; cur; cur = walker.nextNode() as Text | null) {
-    if (!isRenderedText(cur)) continue;
+    if (!isRenderedText(cur, node)) continue;
     const tRange = document.createRange();
     tRange.selectNodeContents(cur);
     if (part.compareBoundaryPoints(part.START_TO_START, tRange) > 0) tRange.setStart(part.startContainer, part.startOffset);

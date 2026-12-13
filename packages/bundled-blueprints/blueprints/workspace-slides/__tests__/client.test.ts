@@ -1229,7 +1229,7 @@ describe("focus", () => {
     it("ignores non-rendered SVG metadata while still picking visible SVG text labels in cross-block selections", async () => {
       const graphic = {
         id: "gfx", type: "svg", x: 50, y: 100, w: 120, h: 80,
-        props: { markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Hidden title</title><desc>Hidden desc</desc><defs><text>Hidden def</text></defs><rect width="100" height="100"/></svg>' },
+        props: { markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Hidden title</title><desc>Hidden desc</desc><defs><text>Hidden def</text><svg><text>Nested hidden</text></svg></defs><rect width="100" height="100"/></svg>' },
       };
       const labelled = {
         id: "lbl", type: "svg", x: 50, y: 200, w: 120, h: 80,
