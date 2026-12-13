@@ -2807,12 +2807,12 @@ export const ADMIN_USAGE_TIER_DAYS = 28;
 /**
  * How often a person is active (see AdminUsagePerson.activeDays) over their last
  * ADMIN_USAGE_TIER_DAYS days ending on a day, the same whatever the window's length:
- *   - "new":        their account was created fewer than 28 days before that day (by the
- *                   directory's record of when), so it has no 28 days to judge, however active;
+ *   - "inactive":   active on none of the 28, new or not, never-active accounts included;
+ *   - "new":        active on some, and their account was created fewer than 28 days before that
+ *                   day (by the directory's record of when), so it has no 28 days to judge;
  *   - "frequent":   active on at least 16 of the 28 (most days, 4 a week);
  *   - "weekly":     on at least 4 of the 28 (a day a week), but not frequent;
- *   - "occasional": on at least 1, but not weekly;
- *   - "inactive":   on none.
+ *   - "occasional": on at least 1, but not weekly.
  * An account the directory has no creation date for is judged on its 28 days.
  */
 export const ADMIN_USAGE_TIERS = ["new", "frequent", "weekly", "occasional", "inactive"] as const;
@@ -2925,16 +2925,23 @@ export type AdminUsageOverview = {
     signedInOnly: AdminUsageCount;
     /** People who own a gadget that someone else opened in the window. */
     reachBuilders: AdminUsageCount;
-    /** People active on at least 8 of their last ADMIN_USAGE_TIER_DAYS days (2 a week) ending on
-     * the window's last day, beside the same ending on the previous window's last day, "new"
-     * accounts (see AdminUsageTier) left out. Unlike `active`, it does not grow with the window. */
+    /** People "frequent" or "weekly" (see AdminUsageTier) on the window's last day, so that
+     * `engaged.value` is `tiers.frequent + tiers.weekly`, beside the same judged on the previous
+     * window's last day. Unlike `active`, it does not grow with the window. */
     engaged: AdminUsageCount;
     /** Every account in one tier (see AdminUsageTier), judged on the window's last day: like
-     * `engaged`, the same whatever the window's length. */
+     * `engaged`, the same whatever the window's length. They add up to `total`, and `total` less
+     * `tiers.inactive` is the people active on any of the ADMIN_USAGE_TIER_DAYS days ending today.
+     */
     tiers: Record<AdminUsageTier, number>;
+    /** Of `tiers.inactive`, the accounts never active since usage was recorded. */
+    neverActive: number;
     /** People active in the window before but not in this one. */
     droppedOff: number;
-    /** Accounts created in the window. */
+    /** Accounts created fewer than ADMIN_USAGE_TIER_DAYS days before the window's last day, the
+     * rule the "new" tier uses, beside the same before the previous window's last day; those of
+     * them not yet active are counted in `tiers.inactive`, the rest in `tiers.new`. The same
+     * whatever the window's length. */
     created: AdminUsageCount;
   };
   workspaces: {
@@ -2949,13 +2956,15 @@ export type AdminUsageOverview = {
     /** Gadgets that exist now, deleted ones left out, in the workspaces active since usage was
      * recorded (one not opened since is counted once it is next opened). */
     total: number;
-    /** Gadgets made in the window: made permanent in a workspace, including those made from a
-     * blueprint as a new workspace or added by an agent. A blueprint applied to an existing
-     * gadget makes none, so `blueprints.instantiations` may count more. */
+    /** Gadgets that exist now made in the window (AdminUsageGadget.created): made permanent in a
+     * workspace, including those made from a blueprint as a new workspace or added by an agent,
+     * as getUsageGadgets() lists them with filter "madeInWindow". A blueprint applied to an
+     * existing gadget makes none, so `blueprints.instantiations` may count more. */
     created: AdminUsageCount;
-    /** Gadgets opened in the window, by anyone. */
+    /** Gadgets that exist now opened in the window, by anyone, as filter "used" lists them. */
     used: AdminUsageCount;
-    /** Gadgets opened in the window by someone other than their workspace's owner. */
+    /** Gadgets that exist now opened in the window by someone other than their workspace's
+     * owner, as filter "usedByOthers" lists them. */
     usedByOthers: AdminUsageCount;
     /** People who opened any gadget in the window. */
     users: AdminUsageCount;
@@ -3013,9 +3022,11 @@ export type AdminUsagePeopleSort = typeof ADMIN_USAGE_PEOPLE_SORTS[number];
 
 /** Which people AdminApi.getUsagePeople() lists, and in what order. */
 export type AdminUsagePeopleQuery = AdminUsageQuery & {
-  /** By this ("spend" by default), in `direction`. Whatever the sort and direction, people active
-   * in the window (see AdminUsagePerson.activeDays) come before the rest, and ties are ordered by
-   * id. "lastActive" orders by AdminUsagePerson.lastActive, those with none last either way. */
+  /** By this ("spend" by default, which with `model` or `source` is `spendOn`), in `direction`.
+   * Whatever the sort and direction, people active in the window (see
+   * AdminUsagePerson.activeDays) come before the rest; ties go by active days, then spend, then
+   * the last day active (each most first), then name and id. "lastActive" orders by
+   * AdminUsagePerson.lastActive, those with none last either way. */
   sort?: AdminUsagePeopleSort;
   /** "desc" by default, except for "name", A to Z ("asc") by default. */
   direction?: AdminUsageSortDirection;
@@ -3026,6 +3037,14 @@ export type AdminUsagePeopleQuery = AdminUsageQuery & {
   /** Only people active in the window before but not in this one, as overview.people.droppedOff
    * counts them. */
   droppedOff?: boolean;
+  /** Only people "frequent" or "weekly", as overview.people.engaged counts them. */
+  engaged?: boolean;
+  /** Only people charged spend on this model in the window, as overview.spend.byModel names it
+   * ("other" is no model and lists no one). At most 1000 characters. */
+  model?: string;
+  /** Only people charged spend for this purpose in the window, as overview.spend.byPurpose counts
+   * it. Not with `model`. */
+  source?: AdminUsagePurpose;
   /** Where the page starts, from a previous page's `next`. */
   offset?: number;
   /** At most this many people, a whole number from 1 to ADMIN_LIST_MAX_LIMIT (50 by default). */
@@ -3061,6 +3080,9 @@ export type AdminUsagePerson = {
   spend: number;
   /** The model most of that went on. */
   topModel?: string;
+  /** With a `model` or `source` filter (AdminUsagePeopleQuery), the part of `spend` on it, in US
+   * dollars. */
+  spendOn?: number;
   /** Gadgets they made in the window (see AdminUsageOverview.gadgets.created). */
   gadgetsBuilt: number;
   /** Distinct gadgets they opened in the window. */
@@ -3197,19 +3219,26 @@ export type AdminUsageConnection = {
 
 /** How AdminApi.getUsageGadgets() orders gadgets ("spend" by its workspace's spend). */
 export const ADMIN_USAGE_GADGET_SORTS = [
-  "usersBesidesOwner", "users", "opens", "lastUsed", "created", "spend",
+  "usersBesidesOwner", "users", "opens", "runs", "lastUsed", "created", "spend",
 ] as const;
 
 /** One of ADMIN_USAGE_GADGET_SORTS. */
 export type AdminUsageGadgetSort = typeof ADMIN_USAGE_GADGET_SORTS[number];
 
 /**
- * Which gadgets AdminApi.getUsageGadgets() lists beyond its query:
- *   - "used":          opened in the window;
+ * Which gadgets AdminApi.getUsageGadgets() lists beyond its query, each list as long as the
+ * overview figure named:
+ *   - "used":          opened in the window (overview.gadgets.used);
  *   - "unused":        not opened in the window;
+ *   - "usedByOthers":  opened in the window by someone besides its workspace's owner
+ *                      (overview.gadgets.usedByOthers);
+ *   - "madeInWindow":  made in the window (overview.gadgets.created);
+ *   - "runsNotOpened": run by a hook in the window but opened by no one;
  *   - "ownerInactive": its workspace's owner was not active in the window (or is unknown).
  */
-export const ADMIN_USAGE_GADGET_FILTERS = ["used", "unused", "ownerInactive"] as const;
+export const ADMIN_USAGE_GADGET_FILTERS = [
+  "used", "unused", "usedByOthers", "madeInWindow", "runsNotOpened", "ownerInactive",
+] as const;
 
 /** One of ADMIN_USAGE_GADGET_FILTERS. */
 export type AdminUsageGadgetFilter = typeof ADMIN_USAGE_GADGET_FILTERS[number];
@@ -3239,8 +3268,10 @@ export type AdminUsageGadgetQuery = AdminUsageQuery & {
   filter?: AdminUsageGadgetFilter;
   /** Only those reached this way (see AdminUsageSharing); all by default. */
   sharing?: AdminUsageSharing;
-  /** By this ("usersBesidesOwner" by default), in `direction`; ties by `ref`. By "lastUsed" or
-   * "created", a gadget with no such day comes last either way. */
+  /** By this ("usersBesidesOwner" by default), in `direction`. Ties go by people besides the owner
+   * who opened it, then people who opened it, then the last day opened (each most first, whichever
+   * sorted by), then `ref`. By "lastUsed" or "created", a gadget with no such day comes last
+   * either way. */
   sort?: AdminUsageGadgetSort;
   /** "desc" by default. */
   direction?: AdminUsageSortDirection;
@@ -3347,8 +3378,12 @@ export type AdminUsageConnectionDetail = {
   to: string;
   /** The people whose calls (any source) were most, most first, at most 10. */
   topPeople: { person: NamedUser; calls: number; actions: number }[];
-  /** The gadgets whose own calls were most, most first, at most 10. */
-  topGadgets: AdminUsageNamedGadget[];
+  /** The gadgets whose own calls were most, most first, at most 10, with those calls by source
+   * (its UI or code "gadget", its hooks "automation"), every source listed in
+   * ADMIN_USAGE_CONNECTION_SOURCES order. */
+  topGadgets: (AdminUsageNamedGadget & {
+    bySource: { source: AdminUsageConnectionSource; calls: number }[];
+  })[];
   /** One entry per UTC day of the window, oldest first: calls, and those by source, every source
    * listed in ADMIN_USAGE_CONNECTION_SOURCES order. */
   byDay: { day: string; calls: number;
