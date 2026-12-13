@@ -39,7 +39,7 @@ import {
 } from "./ai-gateway.js";
 import { completeText } from "./ai-invoke.js";
 import { createWorkshopLogger } from "./observability.js";
-import { chargeRow } from "./usage-recorder.js";
+import { accountRequest, modelUse, type ModelRequest } from "./usage-recorder.js";
 import { bridgePdfAttachments } from "./chat-attachment-pdf.js";
 import {
   estimateSharedHeadTokens, hasGpt56PromptCaching, splitSystemPrompt,
@@ -1298,19 +1298,22 @@ export class LanguageModelGatekeeper
     let { initiator, metadata } = this.ctx.props;
     let model = getModel(this.env, config, initiator, { metadata });
     // Each call is added to the deployment's usage as the gadget's, charged to the person the
-    // binding was minted for, in the workspace that holds it: one write a call, since a binding
-    // has no alarm of its own to gather them by, as the workspace has.
+    // binding was minted for, in the workspace that holds it: a message for its estimate and one
+    // for its gateway price, since a binding has no alarm of its own to gather them by, as the
+    // workspace has.
     let workspaceId = metadata?.gadgetId;
-    let onUsage = workspaceId === undefined ? undefined : (usage: Usage) => {
-      let row = chargeRow({ userId: initiator.id, model: config.model, purpose: "gadget", usage },
-          usage.cost.total, false);
-      this.ctx.waitUntil(this.ctx.exports.UsageDurableObject.getByName("")
-          .record({ workspaceId, usage: [row] })
-          .catch((error: unknown) => {
-            bindingLogger.warn("failed to record model binding usage", {
-              event: "usage.record.failed", error,
-            });
-          }));
+    let charge = { userId: initiator.id, model: config.model, purpose: "gadget" } as const;
+    let onUsage = workspaceId === undefined ? undefined : (request: ModelRequest) => {
+      let at = Date.now();
+      this.ctx.waitUntil(accountRequest(this.env, request, use => {
+        this.ctx.waitUntil(this.ctx.exports.UsageDurableObject.getByName("")
+            .record({ workspaceId, type: "events", events: [modelUse(charge, use, at)] })
+            .catch((error: unknown) => {
+              bindingLogger.warn("failed to record model binding usage", {
+                event: "usage.record.failed", error,
+              });
+            }));
+      }));
     };
     return new LanguageModelBindingImpl(model, onUsage);
   }
@@ -1338,7 +1341,7 @@ export class LanguageModelGatekeeper
 
 @validateRpc()
 class LanguageModelBindingImpl extends RpcTarget implements LanguageModelBinding {
-  constructor(private model: ModelHandle, private onUsage?: (usage: Usage) => void) {
+  constructor(private model: ModelHandle, private onUsage?: (request: ModelRequest) => void) {
     super();
   }
 

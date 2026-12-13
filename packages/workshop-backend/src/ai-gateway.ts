@@ -4,8 +4,11 @@ import {
   SUGGESTED_MODELS, modelKind,
 } from "@gadgets/workshop-shared/api";
 import { readAdminConfig } from "./admin-config.js";
+import { createWorkshopLogger } from "./observability.js";
 import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
 import type { UserAiModelRecord } from "./storage-schema/user-storage.js";
+
+const logger = createWorkshopLogger("workshop.ai.gateway");
 
 // The model used for quick tasks like title generation in AI Gateway mode while the user has
 // chosen none, and always on a deployment that applies Cloudflare usage limits.
@@ -401,6 +404,30 @@ function validateLogCost(cost: unknown): number {
     throw new Error("AI Gateway log response contained an invalid cost.");
   }
   return cost;
+}
+
+/**
+ * What AI Gateway priced the request it logged as `logId` at, in dollars, retrying a log not yet
+ * written for about 15 s; undefined when it cannot say (the lookup failed, or the price is 0).
+ * Never throws.
+ */
+export async function aiGatewayPrice(env: Cloudflare.Env, route: AiGatewayLogRoute,
+                                     logId: string): Promise<number | undefined> {
+  try {
+    for (let attempt = 0; ; ++attempt) {
+      try {
+        return await getAiGatewayLogCost(env, route, logId) || undefined;
+      } catch (error) {
+        if (!(error instanceof AiGatewayLogRetryableError) || attempt === 3) throw error;
+        await scheduler.wait(1000 * 2 ** attempt);
+      }
+    }
+  } catch (error) {
+    logger.warn("failed to fetch AI Gateway cost log", {
+      event: "ai.gateway.cost.log.fetch.failed", error,
+    });
+    return undefined;
+  }
 }
 
 /** Retrieve the cost recorded for an AI Gateway log. */

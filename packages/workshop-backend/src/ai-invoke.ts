@@ -1,5 +1,6 @@
 import type { Message, ProviderHeaders, Usage } from "@earendil-works/pi-ai";
 import type { ModelHandle } from "./ai-models.js";
+import type { ModelRequest } from "./usage-recorder.js";
 
 /**
  * An all-zeros pi Usage record, for synthesizing assistant messages that were never actually
@@ -87,8 +88,9 @@ export async function completeText(handle: ModelHandle, args: {
    * cache write.
    */
   cache?: boolean;
-  /** Receives the tokens and estimated cost of a request the model answered. */
-  onUsage?: (usage: Usage) => void;
+  /** Receives the request (see accountRequest()), once it ends, if the model answered it or the
+   * provider reported usage for it. */
+  onUsage?: (request: ModelRequest) => void;
 }): Promise<string> {
   const messages: Message[] = args.messages ??
       [{ role: "user", content: args.prompt ?? "", timestamp: Date.now() }];
@@ -103,13 +105,19 @@ export async function completeText(handle: ModelHandle, args: {
     ...(args.cache ? {} : { cacheRetention: "none" }),
   });
   const message = await stream.result();
-  if (message.stopReason === "error" || message.stopReason === "aborted") {
+  const failed = message.stopReason === "error" || message.stopReason === "aborted";
+  if (!failed || message.usage.totalTokens > 0) {
+    args.onUsage?.({
+      usage: message.usage, aiGatewayLogId: handle.lastResponse?.aiGatewayLogId,
+      aiGatewayLogRoute: handle.aiGatewayLogRoute,
+    });
+  }
+  if (failed) {
     // Surface a cancellation as the abort reason, like a directly-aborted request would.
     args.signal?.throwIfAborted();
     const errorMessage = message.errorMessage ?? "The model request failed.";
     throw new AgentTurnError(errorMessage, httpStatusFromError(errorMessage, handle.lastResponse));
   }
-  args.onUsage?.(message.usage);
   return message.content
       .filter(block => block.type === "text")
       .map(block => block.text)

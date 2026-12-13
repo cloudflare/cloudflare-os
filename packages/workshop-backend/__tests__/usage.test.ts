@@ -8,10 +8,13 @@ import type {
 import type { UserDirectoryDurableObject } from "../src/user-directory.js";
 import type { UsageDurableObject } from "../src/usage.js";
 import {
-  UsageStore, usageWindow, type DirectoryCounts, type DirectoryPerson, type UsageBatch,
-  type UsageRow,
+  UsageStore, usageWindow, type DirectoryCounts, type DirectoryPerson, type UsageEvent,
+  type UsageMessage, type UsageRow, type WorkspaceSnapshot,
 } from "../src/usage-store.js";
-import { USAGE_FLUSH_DELAY_MS, UsageRecorder, type PendingUsage } from "../src/usage-recorder.js";
+import {
+  accountRequest, modelUse, USAGE_FLUSH_DELAY_MS, UsageRecorder, type ModelUse, type PendingUsage,
+  type UsageSink,
+} from "../src/usage-recorder.js";
 // Load the whole backend (the pool's `main`) up front, as user-directory.test.ts does.
 import "./test-worker.js";
 
@@ -39,39 +42,29 @@ function withStore<T>(body: (store: UsageStore) => T): Promise<T> {
 // What a workspace owned by `owner` says it is, holding `gadgets` gadgets "1", "2" and so on,
 // each made on `created`.
 function about(gadgets: number, owner = "ada@example.com", title = "Workspace",
-               created = "2026-12-01"): NonNullable<UsageBatch["about"]> {
+               created = "2026-12-01"): WorkspaceSnapshot {
   return { title, owner, gadgets: Array.from({ length: gadgets }, (_, i) => ({
     gadgetId: String(i + 1), title: `Gadget ${i + 1}`, created })) };
 }
 
-// Leaves `sql`'s tables as schema version 2 had them: a person's "active" days their sessions,
-// no gadget sharing, no per-person spend by purpose or workspace or calls by vendor, no calls by
-// source or runs in the day's totals.
-function asVersion2(sql: SqlStorage): void {
-  sql.exec("ALTER TABLE workspace_refs DROP COLUMN sequence");
-  sql.exec("ALTER TABLE workspace_refs DROP COLUMN applied");
-  sql.exec("DROP INDEX gadget_refs_unlisted");
-  sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
-  sql.exec("DELETE FROM person_days WHERE kind = 'active'");
-  sql.exec("UPDATE person_days SET kind = 'active' WHERE kind = 'sessions'");
-  sql.exec(`UPDATE day_totals SET active = (SELECT count(*) FROM user_daily
-    WHERE user_daily.day = day_totals.day AND active = 1)`);
-  for (let column of ["sharing", "collaborators"]) {
-    sql.exec(`ALTER TABLE gadget_refs DROP COLUMN ${column}`);
-  }
-  for (let column of ["calls_chat", "calls_agent", "calls_automation", "calls_gadget", "runs"]) {
-    sql.exec(`ALTER TABLE day_totals DROP COLUMN ${column}`);
-  }
-  for (let table of ["user_purpose", "user_ws", "user_vendor"]) {
-    for (let period of ["daily", "monthly"]) sql.exec(`DROP TABLE ${table}_${period}`);
-  }
-  sql.exec("UPDATE usage_meta SET value = '2' WHERE key = 'schema'");
+// Records what workspace `workspaceId` reports, as its recorder sends it: `events`, then what it
+// is (`about`), if given.
+function report(store: UsageStore, workspaceId: string, events: UsageEvent[],
+                about?: WorkspaceSnapshot): void {
+  if (events.length > 0) store.record({ workspaceId, type: "events", events });
+  if (about) store.record({ workspaceId, type: "about", about });
 }
 
-function row(day: string, userId: string, fields: Partial<UsageRow> = {}): UsageRow {
+// `items`, facts of type `type`.
+function facts<T extends UsageEvent["type"]>(
+    type: T, items: Omit<Extract<UsageEvent, { type: T }>, "type">[]): UsageEvent[] {
+  return items.map(item => ({ type, ...item }) as UsageEvent);
+}
+
+function row(day: string, userId: string, fields: Partial<UsageRow> = {}): UsageEvent {
   return {
-    day, userId, model: "claude-sonnet-5-5", purpose: "chat", calls: 1, turns: 0, input: 100,
-    output: 10, cacheRead: 0, cacheWrite: 0, cost: 0, confirmedCost: 0, ...fields,
+    type: "model", day, userId, model: "claude-sonnet-5-5", purpose: "chat", calls: 1, turns: 0,
+    input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0, confirmedCost: 0, ...fields,
   };
 }
 
@@ -95,7 +88,8 @@ describe("UsageStore", () => {
       store.recordActive("ada@example.com", "2026-12-10");
       store.recordActive("ada@example.com", "2026-12-10");
       store.recordActive("grace@example.com", "2026-12-11");
-      store.record({ workspaceId: "w1", opened: ["2026-12-04", "2026-12-12"] });
+      report(store, "w1",
+          [{ type: "opened", day: "2026-12-04" }, { type: "opened", day: "2026-12-12" }]);
       return store.overview(7, NOW, {
         users: 3, workspaces: 2,
         workspacesCreated: { value: 1, previous: 1 },
@@ -193,8 +187,9 @@ describe("UsageStore", () => {
       // A day of the window before: counted at once. A day of this window keeps what was kept.
       store.recordActive("bob@example.com", "2026-12-02");
       let after = read();
-      store.record({ workspaceId: "w1", about: about(1, "cy@example.com"),
-        gadgetOpens: [{ day: "2026-12-12", gadgetId: "1", userId: "dee@example.com", other: true }] });
+      report(store, "w1", facts("gadgetOpened",
+          [{ day: "2026-12-12", gadgetId: "1", userId: "dee@example.com", other: true }]),
+          about(1, "cy@example.com"));
       return [before, after, read()];
     });
     expect(first.active).toEqual({ value: 0, previous: 1 });
@@ -222,17 +217,17 @@ describe("UsageStore", () => {
 
   it("rolls usage up on write and reports spend by model, purpose and day", async () => {
     let overview = await withStore(store => {
-      store.record({ workspaceId: "w1", usage: [
+      report(store, "w1", [
         row("2026-12-12", "ada@example.com", { turns: 1, calls: 0, input: 0, output: 0 }),
         row("2026-12-12", "ada@example.com", { cost: 1.5, confirmedCost: 1.5, cacheRead: 900 }),
-      ] });
+      ]);
       // A second batch for the same key adds to it.
-      store.record({ workspaceId: "w1", usage: [
+      report(store, "w1", [
         row("2026-12-12", "ada@example.com", { cost: 0.5 }),
         row("2026-12-11", "grace@example.com", { purpose: "automation", turns: 1, cost: 2 }),
         row("2026-12-01", "ada@example.com", { model: "gpt-5.2", cost: 4 }),
         row("2026-11-20", "ada@example.com", { purpose: "housekeeping", cost: 0.25 }),
-      ] });
+      ]);
       return store.overview(7, NOW, NO_DIRECTORY);
     });
     expect(overview.spend.total).toEqual({ value: 4, previous: 4 });
@@ -268,8 +263,8 @@ describe("UsageStore", () => {
 
   it("lists the most spent-on models and sums the rest as other", async () => {
     let { byModel } = (await withStore(store => {
-      store.record({ workspaceId: "w1", usage: Array.from({ length: 10 }, (_, i) =>
-        row("2026-12-12", "ada@example.com", { model: `model-${i}`, cost: 10 - i })) });
+      report(store, "w1", Array.from({ length: 10 }, (_, i) =>
+        row("2026-12-12", "ada@example.com", { model: `model-${i}`, cost: 10 - i })));
       return store.overview(7, NOW, NO_DIRECTORY);
     })).spend;
     expect(byModel.map(model => model.model)).toEqual(
@@ -283,23 +278,23 @@ describe("UsageStore", () => {
       let made = (days: string[]) => ({ title: "Workspace", owner: "ada@example.com",
         gadgets: days.map((created, i) => ({ gadgetId: String(i + 1), title: `Gadget ${i + 1}`,
           created })) });
-      store.record({ workspaceId: "w1", about: made(["2026-12-12", "2026-12-12", "2026-12-01"]),
-        gadgetsCreated: [
+      report(store, "w1", [...facts("gadgetCreated", [
         { day: "2026-12-12", userId: "ada@example.com", count: 2 },
         { day: "2026-12-01", userId: "ada@example.com", count: 1 },
-      ], gadgetOpens: [
+      ]), ...facts("gadgetOpened", [
         { day: "2026-12-11", gadgetId: "1", userId: "ada@example.com", other: false },
         { day: "2026-12-12", gadgetId: "1", userId: "bob@example.com", other: true },
         { day: "2026-12-01", gadgetId: "2", userId: "ada@example.com", other: false },
-      ] });
+      ])], made(["2026-12-12", "2026-12-12", "2026-12-01"]));
       // A gadget opened twice in a day by the same person counts once.
-      store.record({ workspaceId: "w2", about: about(1), gadgetOpens: [
+      report(store, "w2", facts("gadgetOpened", [
         { day: "2026-12-12", gadgetId: "1", userId: "ada@example.com", other: false },
         { day: "2026-12-12", gadgetId: "1", userId: "ada@example.com", other: false },
-      ] });
+      ]), about(1));
       // A later list replaces the earlier one; the gadgets that exist are those counted made.
-      store.record({ workspaceId: "w2", about: made(["2026-12-12", "2026-12-01"]), gadgetsCreated: [
-        { day: "2026-12-12", userId: "ada@example.com", count: 1 }] });
+      report(store, "w2", facts("gadgetCreated",
+          [{ day: "2026-12-12", userId: "ada@example.com", count: 1 }]),
+          made(["2026-12-12", "2026-12-01"]));
       return store.overview(7, NOW, NO_DIRECTORY);
     });
     expect(overview.gadgets).toEqual({
@@ -326,27 +321,26 @@ describe("UsageStore", () => {
         store.recordActive("ada@example.com", "2026-12-12");
         store.recordActive("bob@example.com", "2026-12-07");
         store.recordActive("dee@example.com", "2026-11-01");
-        store.record({ workspaceId: "w1", about: about(2, "ada@example.com", "Workspace",
-          "2026-12-10"), usage: [
+        report(store, "w1", [
           row("2026-12-12", "bob@example.com", { turns: 2, cost: 3, model: "gpt-5.2" }),
           row("2026-12-11", "bob@example.com", { cost: 1 }),
           row("2026-12-10", "ada@example.com", { turns: 1, cost: 1 }),
           // Before the window: no part of it.
           row("2026-11-01", "ada@example.com", { cost: 100 }),
-        ], gadgetsCreated: ["1", "2"].map(gadgetId =>
-          ({ day: "2026-12-10", userId: "ada@example.com", count: 1, gadgetId })),
-        gadgetOpens: [
-          { day: "2026-12-10", gadgetId: "1", userId: "ada@example.com", other: false },
-          { day: "2026-12-11", gadgetId: "2", userId: "ada@example.com", other: false },
-          { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
-        ] });
-        store.record({ workspaceId: "w2", usage: [
-          row("2026-12-12", "bob@example.com", { turns: 1, cost: 0.5, purpose: "automation" }),
-        ] });
+          ...facts("gadgetCreated", ["1", "2"].map(gadgetId =>
+            ({ day: "2026-12-10", userId: "ada@example.com", count: 1, gadgetId }))),
+          ...facts("gadgetOpened", [
+            { day: "2026-12-10", gadgetId: "1", userId: "ada@example.com", other: false },
+            { day: "2026-12-11", gadgetId: "2", userId: "ada@example.com", other: false },
+            { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
+          ]),
+        ], about(2, "ada@example.com", "Workspace", "2026-12-10"));
+        report(store, "w2",
+            [row("2026-12-12", "bob@example.com", { turns: 1, cost: 0.5, purpose: "automation" })]);
         // A copy of a blueprint Bob published.
-        store.record({ workspaceId: "w3", blueprintUses: [{ blueprintId: "b", title: "B",
+        report(store, "w3", facts("blueprintUsed", [{ blueprintId: "b", title: "B",
           author: { id: "bob@example.com", name: "bob" }, day: "2026-12-12",
-          userId: "cy@example.com", kind: "workspace" }] });
+          userId: "cy@example.com", kind: "workspace" }]));
         return store.people({ days: 7, sort, direction, offset, limit }, NOW, listed,
             id => id === "ada@example.com");
       });
@@ -402,34 +396,32 @@ describe("UsageStore", () => {
       async () => {
     let { blueprints, overview } = await withStore(store => {
       // Making the blueprint cost 10 dollars, all before it was published.
-      store.record({ workspaceId: "source", usage: [
+      report(store, "source", [
         row("2026-12-01", "ada@example.com", { cost: 10 }),
-      ], published: [{ blueprintId: "secret-id", title: "Expense Tracker",
-        author: { id: "ada@example.com", name: "Ada" }, workspaceCreated: "2026-12-01" }] });
+        { type: "published", day: "2026-12-01", blueprintId: "secret-id", title: "Expense Tracker",
+          author: { id: "ada@example.com", name: "Ada" }, workspaceCreated: "2026-12-01" },
+      ]);
       // Later spend there is not part of it.
-      store.record({ workspaceId: "source", usage: [
-        row("2026-12-12", "ada@example.com", { cost: 5 }),
-      ] });
+      report(store, "source", [row("2026-12-12", "ada@example.com", { cost: 5 })]);
       // Two new workspaces from it in the window, adapting for 2 and 14 dollars, and one before.
-      let use = (workspaceId: string, day: string, userId: string) => store.record({
-        workspaceId, blueprintUses: [
-          { blueprintId: "secret-id", title: "Old title", day, userId, kind: "workspace" }],
-      });
+      let use = (workspaceId: string, day: string, userId: string) => report(store, workspaceId, [{
+            type: "blueprintUsed", blueprintId: "secret-id", title: "Old title", day, userId,
+            kind: "workspace" }]);
       use("w1", "2026-12-08", "bob@example.com");
-      store.record({ workspaceId: "w1", usage: [
+      report(store, "w1", [
         row("2026-12-07", "bob@example.com", { cost: 50 }),  // before it was made: not adapting
         row("2026-12-08", "bob@example.com", { cost: 2 }),
-      ] });
+      ]);
       use("w2", "2026-12-10", "cy@example.com");
-      store.record({ workspaceId: "w2", usage: [row("2026-12-11", "cy@example.com", { cost: 14 })] });
+      report(store, "w2", [row("2026-12-11", "cy@example.com", { cost: 14 })]);
       use("w3", "2026-12-01", "cy@example.com");
       // Ada copying her own, adapting it for 4 dollars: a copy, and no saving.
       use("w5", "2026-12-11", "ada@example.com");
-      store.record({ workspaceId: "w5", usage: [row("2026-12-12", "ada@example.com", { cost: 4 })] });
+      report(store, "w5", [row("2026-12-12", "ada@example.com", { cost: 4 })]);
       // A blueprint published elsewhere, used once by an agent.
-      store.record({ workspaceId: "w4", blueprintUses: [{ blueprintId: "other-id",
+      report(store, "w4", facts("blueprintUsed", [{ blueprintId: "other-id",
         title: "Standup Notes", day: "2026-12-12", userId: "bob@example.com", kind: "added",
-        author: { id: "dee@example.com", name: "Dee" } }] });
+        author: { id: "dee@example.com", name: "Dee" } }]));
       return {
         blueprints: store.blueprints(7, NOW), overview: store.overview(7, NOW, NO_DIRECTORY),
       };
@@ -450,12 +442,12 @@ describe("UsageStore", () => {
   it("leaves out the build cost of a blueprint from a workspace older than the records", async () => {
     let [blueprint] = await withStore(store => {
       store.recordActive("ada@example.com", "2026-12-11");
-      store.record({ workspaceId: "old",
-        blueprintUses: [{ blueprintId: "b", title: "B", day: "2026-12-12",
-          userId: "ada@example.com", kind: "applied" }],
-        published: [{ blueprintId: "b", title: "B", author: { id: "ada@example.com", name: "Ada" },
-          workspaceCreated: "2026-11-12" }],
-      });
+      report(store, "old", [
+        { type: "blueprintUsed", blueprintId: "b", title: "B", day: "2026-12-12",
+          userId: "ada@example.com", kind: "applied" },
+        { type: "published", day: "2026-12-12", blueprintId: "b", title: "B",
+          author: { id: "ada@example.com", name: "Ada" }, workspaceCreated: "2026-11-12" },
+      ]);
       return store.blueprints(7, NOW);
     });
     expect(blueprint.buildCost).toBeUndefined();
@@ -469,17 +461,19 @@ describe("UsageStore", () => {
         calls: 1, kind: "action" in fields ? "action" as const : "read" as const,
         ...fields,
       });
-      store.record({ workspaceId: "w1", connectionCalls: [
+      report(store, "w1", facts("connectionCall", [
         call("2026-12-12", "github", { calls: 3 }),
         call("2026-12-12", "github", { action: "Create issue", source: "automation" }),
         call("2026-12-11", "github", { resource: "repository", source: "gadget", calls: 2 }),
         call("2026-12-01", "github", { calls: 4 }),
         call("2026-12-12", "websearch", { resource: "search", userId: "bob@example.com" }),
-      ] });
-      store.record({ workspaceId: "w2", connectionCalls: [
-        call("2026-12-10", "github", { userId: "bob@example.com", source: "agent" }),
-      ], gadgetRuns: [{ day: "2026-12-12", gadgetId: "1", runs: 3 },
-        { day: "2026-12-02", gadgetId: "1", runs: 1 }] });
+      ]));
+      report(store, "w2", [
+        ...facts("connectionCall",
+            [call("2026-12-10", "github", { userId: "bob@example.com", source: "agent" })]),
+        ...facts("gadgetRun", [{ day: "2026-12-12", gadgetId: "1", runs: 3 },
+          { day: "2026-12-02", gadgetId: "1", runs: 1 }]),
+      ]);
       return { connections: store.connections(7, NOW), overview: store.overview(7, NOW, NO_DIRECTORY) };
     });
     // Each day's calls by source, as the deployment's chart stacks them.
@@ -508,15 +502,16 @@ describe("UsageStore", () => {
   it("folds months older than the longest window and the one before it, which reads never reach",
       async () => {
     // The 15th of each of the 12 months to 12 December 2026, for two people.
-    let history: UsageBatch[] = Array.from({ length: 12 }, (_, i) => {
+    let history = Array.from({ length: 12 }, (_, i) => {
       let day = new Date(Date.UTC(2025, 11 + i, 15)).toISOString().slice(0, 10);
-      return { workspaceId: `w${i % 2}`, opened: [day], about: about(1), usage: [
+      return { workspaceId: `w${i % 2}`, day, events: [{ type: "opened", day },
         row(day, "ada@example.com", { turns: 2, cost: 1, model: i < 6 ? "gpt-5.2" : "m" }),
         row(day, "bob@example.com", { cost: 0.5, purpose: "gadget" }),
-      ], gadgetsCreated: [{ day, userId: "ada@example.com", count: 1 }],
-      gadgetOpens: [{ day, gadgetId: "1", userId: "bob@example.com", other: true }],
-      connectionCalls: [{ day, vendor: "github", source: "chat", userId: "ada@example.com",
-        kind: "read", resource: "issue", calls: 2 }] };
+        { type: "gadgetCreated", day, userId: "ada@example.com", count: 1 },
+        { type: "gadgetOpened", day, gadgetId: "1", userId: "bob@example.com", other: true },
+        { type: "connectionCall", day, vendor: "github", source: "chat",
+          userId: "ada@example.com", kind: "read", resource: "issue", calls: 2 },
+      ] satisfies UsageEvent[] };
     });
     let people: DirectoryPerson[] = [
       { id: "ada@example.com", name: "Ada" }, { id: "bob@example.com", name: "Bob" },
@@ -531,12 +526,12 @@ describe("UsageStore", () => {
       connections: store.connections(days, NOW),
     }));
     let { before, after, folded, again } = await withStore(store => {
-      for (let batch of history) {
-        store.recordActive("ada@example.com", batch.usage![0].day);
-        store.record(batch);
+      for (let { workspaceId, day, events } of history) {
+        store.recordActive("ada@example.com", day);
+        report(store, workspaceId, events, about(1));
       }
-      store.record({ workspaceId: "w0", blueprintUses: [{ blueprintId: "b", title: "B",
-        day: "2025-12-15", userId: "bob@example.com", kind: "workspace" }] });
+      report(store, "w0", facts("blueprintUsed", [{ blueprintId: "b", title: "B",
+        day: "2025-12-15", userId: "bob@example.com", kind: "workspace" }]));
       let before = reads(store);
       let folded = 0;
       while (store.fold(NOW)) folded++;
@@ -568,17 +563,19 @@ describe("UsageStore", () => {
       }
       store.recordActive("cy@example.com", "2026-12-01");
       // Ada merges a change and Bob only chats; Bob opens Ada's gadget.
-      store.record({ workspaceId: "w1", about: about(1, "ada@example.com", "Ada's"),
-        built: [{ day: "2026-12-10", userId: "ada@example.com" }],
-        usage: [row("2026-12-11", "bob@example.com", { turns: 3, cost: 6 }),
-          row("2026-12-11", "ada@example.com", { cost: 2, purpose: "agent" })],
-        gadgetOpens: [{ day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true }],
-        connectionCalls: [{ day: "2026-12-11", vendor: "google", source: "automation",
+      report(store, "w1", [
+        { type: "built", day: "2026-12-10", userId: "ada@example.com" },
+        row("2026-12-11", "bob@example.com", { turns: 3, cost: 6 }),
+        row("2026-12-11", "ada@example.com", { cost: 2, purpose: "agent" }),
+        { type: "gadgetOpened", day: "2026-12-11", gadgetId: "1", userId: "bob@example.com",
+          other: true },
+        ...facts("connectionCall", [{ day: "2026-12-11", vendor: "google", source: "automation",
           userId: "ada@example.com", kind: "action", action: "Send email", calls: 2 },
         { day: "2026-12-11", vendor: "google", source: "chat", userId: "bob@example.com",
-          calls: 5 }] });
-      store.record({ workspaceId: "w2", about: about(0, "bob@example.com", "Bob's"),
-        usage: [row("2026-12-12", "bob@example.com", { cost: 1 })] });
+          calls: 5 }]),
+      ], about(1, "ada@example.com", "Ada's"));
+      report(store, "w2", [row("2026-12-12", "bob@example.com", { cost: 1 })],
+          about(0, "bob@example.com", "Bob's"));
       return store.overview(7, NOW, { ...NO_DIRECTORY, users: 4 },
           ["ada", "bob", "cy", "dee"].map(name => ({ id: `${name}@example.com`, name })));
     });
@@ -605,27 +602,28 @@ describe("UsageStore", () => {
     let page = (sort: "usersBesidesOwner" | "opens" | "lastUsed", query = "",
                 filter?: AdminUsageGadgetFilter, direction: "asc" | "desc" = "desc") =>
       withStore(store => {
-        store.record({ workspaceId: "w1", about: { title: "Team", owner: "ada@example.com",
+        report(store, "w1", [
+          ...facts("gadgetOpened", [
+            { day: "2026-12-10", gadgetId: "1", userId: "ada@example.com", other: false },
+            { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
+            { day: "2026-12-11", gadgetId: "2", userId: "ada@example.com", other: false },
+            { day: "2026-12-12", gadgetId: "2", userId: "ada@example.com", other: false },
+            { day: "2026-12-12", gadgetId: "3", userId: "ada@example.com", other: false },
+          ]),
+          { type: "gadgetRun", day: "2026-12-12", gadgetId: "2", runs: 3 },
+          { type: "connectionCall", day: "2026-12-12", vendor: "github", source: "gadget",
+            userId: "ada@example.com", kind: "read", gadgetId: "2", calls: 1 },
+          row("2026-12-12", "ada@example.com", { cost: 4 }),
+        ], { title: "Team", owner: "ada@example.com",
           gadgets: [
             { gadgetId: "1", title: "Standup", output: "document", created: "2026-12-01",
               sharing: "link", collaborators: 3 },
             { gadgetId: "2", title: "Expenses", created: "2026-12-05" },
-          ] },
-        gadgetOpens: [
-          { day: "2026-12-10", gadgetId: "1", userId: "ada@example.com", other: false },
-          { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
-          { day: "2026-12-11", gadgetId: "2", userId: "ada@example.com", other: false },
-          { day: "2026-12-12", gadgetId: "2", userId: "ada@example.com", other: false },
-          { day: "2026-12-12", gadgetId: "3", userId: "ada@example.com", other: false },
-        ],
-        gadgetRuns: [{ day: "2026-12-12", gadgetId: "2", runs: 3 }],
-        connectionCalls: [{ day: "2026-12-12", vendor: "github", source: "gadget",
-          userId: "ada@example.com", kind: "read", gadgetId: "2", calls: 1 }],
-        usage: [row("2026-12-12", "ada@example.com", { cost: 4 })] });
+          ] });
         // Cy's workspace: a gadget no one opened, its owner last here a month ago.
         store.recordActive("cy@example.com", "2026-11-10");
-        store.record({ workspaceId: "w2", about: { title: "Old", owner: "cy@example.com",
-          gadgets: [{ gadgetId: "1", title: "Forgotten", created: "2026-11-01" }] } });
+        report(store, "w2", [], { title: "Old", owner: "cy@example.com",
+          gadgets: [{ gadgetId: "1", title: "Forgotten", created: "2026-11-01" }] });
         return store.gadgets(
             { days: 7, sort, direction, query, offset: 0, limit: 10, filter },
             NOW, new Map([["ada@example.com", "Ada"]]));
@@ -683,15 +681,15 @@ describe("UsageStore", () => {
   it("names each gadget's maker, whose gadgets built add up to the gadgets made", async () => {
     let read = await withStore(store => {
       store.recordActive("ada@example.com", "2026-12-10");
-      store.record({ workspaceId: "w1", about: { title: "Ada's", owner: "ada@example.com",
-        gadgets: [{ gadgetId: "1", title: "Hers", created: "2026-12-12" },
-          { gadgetId: "2", title: "Bob's", created: "2026-12-11" },
-          { gadgetId: "3", title: "Unknown", created: "2026-12-10" }] },
       // Bob builds in Ada's workspace; the third gadget's maker went unrecorded.
-      gadgetsCreated: [
+      report(store, "w1", facts("gadgetCreated", [
         { day: "2026-12-12", userId: "ada@example.com", count: 1, gadgetId: "1" },
         { day: "2026-12-11", userId: "bob@example.com", count: 1, gadgetId: "2" },
-        { day: "2026-12-10", userId: "ada@example.com", count: 1 }] });
+        { day: "2026-12-10", userId: "ada@example.com", count: 1 }]),
+      { title: "Ada's", owner: "ada@example.com",
+        gadgets: [{ gadgetId: "1", title: "Hers", created: "2026-12-12" },
+          { gadgetId: "2", title: "Bob's", created: "2026-12-11" },
+          { gadgetId: "3", title: "Unknown", created: "2026-12-10" }] });
       let people: DirectoryPerson[] = [{ id: "ada@example.com", name: "Ada" },
         { id: "bob@example.com", name: "Bob" }];
       let names = new Map(people.map(person => [person.id, person.name]));
@@ -713,42 +711,26 @@ describe("UsageStore", () => {
         { makersSince: "2026-12-10", gadgetCallsSince: "2026-12-10" });
   });
 
-  it("dates makers and gadgets' own calls from the day a store from before them learnt them",
-      async () => {
-    let page = await runInDurableObject(env.TEST_USAGE.getByName(crypto.randomUUID()),
-        (_instance, state) => {
-      let sql = state.storage.sql;
-      new UsageStore(sql).recordActive("ada@example.com", "2026-12-01");
-      sql.exec("DROP INDEX gadget_refs_unlisted");
-      sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
-      sql.exec("ALTER TABLE workspace_refs DROP COLUMN sequence");
-      sql.exec("ALTER TABLE workspace_refs DROP COLUMN applied");
-      sql.exec("UPDATE usage_meta SET value = '6' WHERE key = 'schema'");
-      return new UsageStore(sql).gadgets({ days: 7, sort: "created", direction: "desc",
-        query: "", offset: 0, limit: 10 }, NOW);
-    });
-    let today = new Date().toISOString().slice(0, 10);
-    expect(page).toMatchObject({ makersSince: today, gadgetCallsSince: today });
-  });
-
   it("lists the gadgets each overview figure counts, by runs too, ties broken by use", async () => {
     let read = await withStore(store => {
       let gadget = (gadgetId: string, title: string, created: string) =>
         ({ gadgetId, title, created });
       let open = (day: string, gadgetId: string, userId = "ada@example.com") =>
         ({ day, gadgetId, userId, other: userId !== "ada@example.com" });
-      store.record({ workspaceId: "w1", about: { title: "Team", owner: "ada@example.com",
+      report(store, "w1", [
+        ...facts("gadgetOpened", [open("2026-12-12", "1"),
+          open("2026-12-12", "1", "bob@example.com"), open("2026-12-11", "2"),
+          open("2026-12-12", "4")]),
+        { type: "gadgetRun", day: "2026-12-12", gadgetId: "3", runs: 3 },
+      ], { title: "Team", owner: "ada@example.com",
         gadgets: [gadget("1", "Made, shared", "2026-12-12"), gadget("2", "Old", "2026-12-01"),
-          gadget("3", "Runs alone", "2026-12-10"), gadget("4", "Older", "2026-11-01")] },
-      gadgetOpens: [open("2026-12-12", "1"), open("2026-12-12", "1", "bob@example.com"),
-        open("2026-12-11", "2"), open("2026-12-12", "4")],
-      gadgetRuns: [{ day: "2026-12-12", gadgetId: "3", runs: 3 }] });
+          gadget("3", "Runs alone", "2026-12-10"), gadget("4", "Older", "2026-11-01")] });
       // Opened by someone else, made in the window, then deleted: counted nowhere.
-      store.record({ workspaceId: "w2", about: { title: "Bob's", owner: "bob@example.com",
-        gadgets: [gadget("1", "Gone", "2026-12-11")] },
-      gadgetOpens: [open("2026-12-12", "1", "ada@example.com")] });
-      store.record({ workspaceId: "w2", about: { title: "Bob's", owner: "bob@example.com",
-        gadgets: [] } });
+      report(store, "w2", facts("gadgetOpened", [open("2026-12-12", "1", "ada@example.com")]),
+          { title: "Bob's", owner: "bob@example.com",
+        gadgets: [gadget("1", "Gone", "2026-12-11")] });
+      report(store, "w2", [], { title: "Bob's", owner: "bob@example.com",
+        gadgets: [] });
       let titles = (filter?: AdminUsageGadgetFilter, sort: AdminUsageGadgetSort = "usersBesidesOwner") =>
         store.gadgets({ days: 7, sort, direction: "desc", query: "", offset: 0, limit: 10, filter },
             NOW).gadgets.map(row => row.title);
@@ -777,12 +759,12 @@ describe("UsageStore", () => {
         store.recordActive("ada@example.com", day);
       }
       store.recordActive("bob@example.com", "2026-12-12");
-      store.record({ workspaceId: "w1", usage: [
+      report(store, "w1", [
         row("2026-12-12", "ada@example.com", { cost: 5 }),
         row("2026-12-12", "bob@example.com", { cost: 1 }),
         row("2026-12-11", "bob@example.com", { cost: 2, model: "gpt-5.2", purpose: "automation" }),
         row("2026-12-11", "cy@example.com", { cost: 3, model: "gpt-5.2" }),
-      ] });
+      ]);
       let people: DirectoryPerson[] = ["ada", "bob", "cy", "dee"]
         .map(name => ({ id: `${name}@example.com`, name }));
       let list = (options: { model?: string; source?: AdminUsagePurpose; engaged?: boolean }) =>
@@ -807,27 +789,28 @@ describe("UsageStore", () => {
         calls: 1, kind: "action" in fields ? "action" as const : "read" as const,
         ...fields,
       });
-      store.record({ workspaceId: "w1", about: { title: "Team", owner: "ada@example.com",
+      report(store, "w1", [
+        ...facts("gadgetOpened", [
+          { day: "2026-12-11", gadgetId: "1", userId: "ada@example.com", other: false },
+          { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
+          { day: "2026-12-12", gadgetId: "1", userId: "ada@example.com", other: false },
+        ]),
+        { type: "gadgetRun", day: "2026-12-12", gadgetId: "1", runs: 2 },
+        ...facts("connectionCall", [
+          call("2026-12-12", "github", { calls: 3 }),
+          call("2026-12-11", "github", { userId: "bob@example.com", action: "Create issue" }),
+          call("2026-12-12", "google"),
+          // Not the gadget's own.
+          call("2026-12-12", "github", { source: "chat", gadgetId: undefined, calls: 5 }),
+        ]),
+      ], { title: "Team", owner: "ada@example.com",
         gadgets: [
           { gadgetId: "1", title: "Standup", created: "2026-12-01", sharing: "link",
             collaborators: 3 },
           { gadgetId: "2", title: "Expenses", created: "2026-12-05", sharing: "shared",
             collaborators: 1 },
           { gadgetId: "3", title: "Notes", created: "2026-12-05" },
-        ] },
-      gadgetOpens: [
-        { day: "2026-12-11", gadgetId: "1", userId: "ada@example.com", other: false },
-        { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
-        { day: "2026-12-12", gadgetId: "1", userId: "ada@example.com", other: false },
-      ],
-      gadgetRuns: [{ day: "2026-12-12", gadgetId: "1", runs: 2 }],
-      connectionCalls: [
-        call("2026-12-12", "github", { calls: 3 }),
-        call("2026-12-11", "github", { userId: "bob@example.com", action: "Create issue" }),
-        call("2026-12-12", "google"),
-        // Not the gadget's own.
-        call("2026-12-12", "github", { source: "chat", gadgetId: undefined, calls: 5 }),
-      ] });
+        ] });
       let names = new Map([["ada@example.com", "Ada"]]);
       let page = (sharing?: "shared") => store.gadgets({ days: 7, sort: "opens",
         direction: "desc", query: "", offset: 0, limit: 10, sharing }, NOW, names);
@@ -882,15 +865,16 @@ describe("UsageStore", () => {
     let read = await withStore(store => {
       let use = (day: string, userId: string, kind: "workspace" | "added" | "applied") =>
         ({ blueprintId: "b", title: "Tracker", day, userId, kind });
-      store.record({ workspaceId: "w1", about: about(0, "bob@example.com", "Bob's"),
-        blueprintUses: [use("2026-12-08", "bob@example.com", "workspace"),
+      report(store, "w1", facts("blueprintUsed", [use("2026-12-08", "bob@example.com", "workspace"),
           use("2026-12-10", "bob@example.com", "applied"),
-          use("2026-12-10", "bob@example.com", "applied")] });
-      store.record({ workspaceId: "w2", blueprintUses: [use("2026-12-11", "cy@example.com", "added"),
-        // Before the window.
-        use("2026-12-01", "cy@example.com", "added")],
-        published: [{ blueprintId: "quiet", title: "Quiet",
-          author: { id: "ada@example.com", name: "Ada" } }] });
+          use("2026-12-10", "bob@example.com", "applied")]), about(0, "bob@example.com", "Bob's"));
+      report(store, "w2", [
+        ...facts("blueprintUsed", [use("2026-12-11", "cy@example.com", "added"),
+          // Before the window.
+          use("2026-12-01", "cy@example.com", "added")]),
+        { type: "published", day: "2026-12-12", blueprintId: "quiet", title: "Quiet",
+          author: { id: "ada@example.com", name: "Ada" } },
+      ]);
       let missing = "";
       try {
         store.blueprint(9, 7, NOW);
@@ -928,11 +912,11 @@ describe("UsageStore", () => {
   it("applies a workspace's batch once, however often and in whatever order it comes",
       async () => {
     let spends = await withStore(store => {
-      let batch: UsageBatch = { workspaceId: "w1", sequence: 1,
-        usage: [row("2026-12-12", "ada@example.com", { cost: 1 })] };
+      let message: UsageMessage = { workspaceId: "w1", sequence: 1, type: "events",
+        events: [row("2026-12-12", "ada@example.com", { cost: 1 })] };
       let spends: number[] = [];
-      let record = (more: Partial<UsageBatch>) => {
-        store.record({ ...batch, ...more });
+      let record = (more: { workspaceId?: string; sequence?: number }) => {
+        store.record({ ...message, ...more });
         spends.push(store.overview(7, NOW, NO_DIRECTORY).spend.total.value);
       };
       for (let sequence of [2, 1, 2, 1, 3, 3, 60, 5, 4, 5, 60, 6]) record({ sequence });
@@ -944,12 +928,26 @@ describe("UsageStore", () => {
     expect(spends).toEqual([1, 2, 2, 2, 3, 3, 4, 5, 6, 6, 6, 7, 8, 9]);
   });
 
+  it("keeps the latest snapshot of a workspace whatever order snapshots come in", async () => {
+    let titles = await withStore(store => {
+      let describe = (sequence: number, title: string) => store.record({ workspaceId: "w1",
+        sequence, type: "about", about: about(1, "ada@example.com", title) });
+      let title = () => store.gadgets({ days: 7, sort: "created", direction: "desc", query: "",
+        offset: 0, limit: 10 }, NOW).gadgets[0].workspaceTitle;
+      describe(3, "Third");
+      describe(2, "Second");
+      let kept = title();
+      describe(4, "Fourth");
+      return [kept, title()];
+    });
+    expect(titles).toEqual(["Third", "Fourth"]);
+  });
+
   it("refuses tables a newer build wrote, leaving them as they are", async () => {
     let { error, schema, spend } = await runInDurableObject(
         env.TEST_USAGE.getByName(crypto.randomUUID()), (_instance, state) => {
       let sql = state.storage.sql;
-      new UsageStore(sql).record({ workspaceId: "w1",
-        usage: [row("2026-12-12", "ada@example.com", { cost: 2 })] });
+      report(new UsageStore(sql), "w1", [row("2026-12-12", "ada@example.com", { cost: 2 })]);
       sql.exec("UPDATE usage_meta SET value = '99' WHERE key = 'schema'");
       sql.exec("CREATE TABLE later (x INTEGER)");
       let refused = "";
@@ -977,122 +975,46 @@ describe("UsageStore", () => {
       let sql = (store as unknown as { sql: SqlStorage }).sql;
       let memo = () => sql.exec("SELECT key FROM window_memo").toArray().length;
       let kept: number[] = [];
-      store.record({ workspaceId: "w1", about: about(1) });
+      report(store, "w1", [], about(1));
       store.overview(7, NOW, NO_DIRECTORY);
       kept.push(memo());
       // The same, or retitled or shared anew: the windows before count none of that.
-      store.record({ workspaceId: "w1", about: about(1) });
-      store.record({ workspaceId: "w1", about: { ...about(1), title: "Renamed" } });
+      report(store, "w1", [], about(1));
+      report(store, "w1", [], { ...about(1), title: "Renamed" });
       kept.push(memo());
       // A gadget more, listed now: its opens count.
-      store.record({ workspaceId: "w1", about: about(2) });
+      report(store, "w1", [], about(2));
       kept.push(memo());
       store.overview(7, NOW, NO_DIRECTORY);
       // Another owner.
-      store.record({ workspaceId: "w1", about: about(2, "bob@example.com") });
+      report(store, "w1", [], about(2, "bob@example.com"));
       kept.push(memo());
       return kept;
     });
     expect(kept).toEqual([1, 1, 0, 0]);
   });
 
-  it("brings tables of the version before up to date, keeping what they hold", async () => {
-    let overview = await withStore(store => {
-      store.recordActive("ada@example.com", "2026-12-12");
-      store.record({ workspaceId: "w1", usage: [row("2026-12-12", "ada@example.com",
-        { turns: 1, cost: 2 })], connectionCalls: [{ day: "2026-12-12", vendor: "github",
-        source: "chat", userId: "ada@example.com", kind: "action", action: "Comment",
-        calls: 3 }] });
-      // As version 1 left them.
-      let sql = (store as unknown as { sql: SqlStorage }).sql;
-      asVersion2(sql);
-      sql.exec("DROP INDEX workspace_refs_by_owner");
-      for (let [table, columns] of [
-        ["day_totals", ["builders", "spend_chat", "spend_agent", "spend_automation",
-          "spend_gadget", "spend_housekeeping"]],
-        ["connection_vendor_daily", ["actions"]], ["workspace_refs", ["title", "owner"]],
-        ["gadget_refs", ["title", "output", "created", "live"]],
-      ] as const) {
-        for (let column of columns) sql.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-      }
-      sql.exec("ALTER TABLE day_totals RENAME COLUMN chatters TO builders");
-      sql.exec("UPDATE person_days SET kind = 'builds' WHERE kind = 'chats'");
-      for (let table of ["gadget_stats_daily", "gadget_stats_monthly", "gadget_services"]) {
-        sql.exec(`DROP TABLE ${table}`);
-      }
-      sql.exec("UPDATE usage_meta SET value = '1' WHERE key = 'schema'");
-      return new UsageStore(sql).overview(7, NOW, NO_DIRECTORY);
-    });
-    expect(overview.people).toMatchObject({ active: { value: 1, previous: 0 },
-      builders: { value: 0, previous: 0 }, chattedOnly: { value: 1, previous: 0 } });
-    expect(overview.byDay.at(-1)).toMatchObject({ chatters: 1, builders: 0, spend: 2 });
-    expect(overview.byDay.at(-1)!.spendBySource[0]).toEqual({ purpose: "chat", cost: 2 });
-    expect(overview.connections.actionsTaken.value).toBe(3);
-  });
-
-  it("counts every day a person did something as active once brought up from version 2",
-      async () => {
-    let { overview, people } = await withStore(store => {
-      store.recordActive("ada@example.com", "2026-12-10");
-      // Bob chats and opens a gadget with no session recorded; Cy's turn is an automation's.
-      store.record({ workspaceId: "w1", about: about(1), usage: [
-        row("2026-12-11", "bob@example.com", { turns: 1, cost: 1 }),
-        row("2026-12-11", "cy@example.com", { turns: 1, purpose: "automation" }),
-      ], gadgetOpens: [
-        { day: "2026-12-12", gadgetId: "1", userId: "bob@example.com", other: true },
-      ], connectionCalls: [{ day: "2026-12-12", vendor: "github", source: "gadget",
-        userId: "bob@example.com", kind: "read", calls: 2 }],
-      gadgetRuns: [{ day: "2026-12-11", gadgetId: "1", runs: 4 }] });
-      let sql = (store as unknown as { sql: SqlStorage }).sql;
-      asVersion2(sql);
-      let migrated = new UsageStore(sql);
-      let listed = ["ada", "bob", "cy"].map(name => ({ id: `${name}@example.com`, name }));
-      return {
-        overview: migrated.overview(7, NOW, NO_DIRECTORY, listed),
-        people: migrated.people(
-          { days: 7, sort: "name", direction: "asc", offset: 0, limit: 10 }, NOW, listed),
-      };
-    });
-    expect(overview.people.active).toEqual({ value: 2, previous: 0 });
-    expect(overview.byDay.slice(-3).map(day => day.active)).toEqual([1, 1, 1]);
-    // Calls by source are counted from the daily rows of calls kept.
-    expect(overview.byDay.at(-1)!.connectionCallsBySource[3]).toEqual({ source: "gadget", calls: 2 });
-    // And runs from the daily rows of gadgets' runs.
-    expect(overview.gadgets.runs).toEqual({ value: 4, previous: 0 });
-    expect(people.people.map(person => [person.id, person.activeDays, person.lastActive]))
-        .toEqual([["ada@example.com", 1, "2026-12-10"], ["bob@example.com", 2, "2026-12-12"],
-          ["cy@example.com", 0, undefined]]);
-    // Gadgets were private until their workspace next says otherwise.
-    let gadgets = await withStore(store => {
-      store.record({ workspaceId: "w1", about: about(1) });
-      let sql = (store as unknown as { sql: SqlStorage }).sql;
-      asVersion2(sql);
-      return new UsageStore(sql).gadgets({ days: 7, sort: "opens", direction: "desc", query: "",
-        offset: 0, limit: 10 }, NOW);
-    });
-    expect(gadgets.gadgets[0]).toMatchObject({ sharing: "private", collaborators: 0 });
-  });
-
   it("reads one person's usage: days, spend by source, model and workspace, and calls by vendor",
       async () => {
     let detail = await withStore(store => {
       store.recordActive("ada@example.com", "2026-12-10");
-      store.record({ workspaceId: "w1", about: about(2, "bob@example.com", "Bob's"), usage: [
+      report(store, "w1", [
         row("2026-12-11", "ada@example.com", { turns: 1, cost: 2 }),
         row("2026-12-12", "ada@example.com", { purpose: "automation", cost: 1, model: "gpt-5.2" }),
         // Before the window, and someone else's.
         row("2026-11-20", "ada@example.com", { cost: 50 }),
         row("2026-12-12", "bob@example.com", { cost: 7 }),
-      ], connectionCalls: [
-        { day: "2026-12-12", vendor: "github", source: "automation", userId: "ada@example.com",
-          kind: "action", action: "Comment", calls: 2 },
-        { day: "2026-12-12", vendor: "github", source: "gadget", userId: "ada@example.com",
-          kind: "read", calls: 3 },
-        { day: "2026-12-11", vendor: "google", source: "chat", userId: "ada@example.com",
-          kind: "read", calls: 1 },
-      ] });
-      store.record({ workspaceId: "w2", about: about(0, "ada@example.com", "Mine"),
-        usage: [row("2026-12-12", "ada@example.com", { cost: 0.5 })] });
+        ...facts("connectionCall", [
+          { day: "2026-12-12", vendor: "github", source: "automation", userId: "ada@example.com",
+            kind: "action", action: "Comment", calls: 2 },
+          { day: "2026-12-12", vendor: "github", source: "gadget", userId: "ada@example.com",
+            kind: "read", calls: 3 },
+          { day: "2026-12-11", vendor: "google", source: "chat", userId: "ada@example.com",
+            kind: "read", calls: 1 },
+        ]),
+      ], about(2, "bob@example.com", "Bob's"));
+      report(store, "w2", [row("2026-12-12", "ada@example.com", { cost: 0.5 })],
+          about(0, "ada@example.com", "Mine"));
       return store.person({ id: "ada@example.com", name: "Ada" }, 7, NOW, true,
           new Map([["bob@example.com", "Bob"]]));
     });
@@ -1147,7 +1069,7 @@ describe("UsageDurableObject", () => {
     let today = new Date().toISOString().slice(0, 10);
     await directory.syncUser({ id: "ada@example.com", name: "Ada" }, 0, { lastLogin: new Date() });
     await usage.recordActive("ada@example.com", today);
-    await usage.record({ workspaceId: "w1", usage: [
+    await usage.record({ workspaceId: "w1", type: "events", events: [
       row(today, "ada@example.com", { turns: 1, cost: 2 }),
     ] });
     let overview = await usage.overview(30);
@@ -1166,7 +1088,8 @@ describe("UsageDurableObject", () => {
     expect(unknown).toContain("No account has that id.");
 
     // An answer is kept for a minute: usage recorded meanwhile shows after that.
-    await usage.record({ workspaceId: "w1", usage: [row(today, "ada@example.com", { cost: 1 })] });
+    await usage.record({ workspaceId: "w1", type: "events",
+      events: [row(today, "ada@example.com", { cost: 1 })] });
     expect((await usage.overview(30)).spend.total.value).toBe(2);
     expect((await usage.overview(31)).spend.total.value).toBe(3);
     let caught: unknown;
@@ -1181,7 +1104,7 @@ describe("UsageDurableObject", () => {
 });
 
 describe("UsageRecorder", () => {
-  function recorder(send: (batch: UsageBatch) => Promise<void>,
+  function recorder(send: UsageSink,
                     about = async () => ({ title: "W", owner: "ada", gadgets: [] as never[] })) {
     let stored: PendingUsage | undefined;
     let pendings = 0;
@@ -1193,60 +1116,73 @@ describe("UsageRecorder", () => {
   }
   let usage = { input: 10, output: 2, cacheRead: 5, cacheWrite: 0, totalTokens: 17,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 } };
-  let charge = (instance: UsageRecorder, cost = 1) =>
-    instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, cost, false);
+  let charge = (instance: UsageRecorder, cost = 1) => instance.record(
+      modelUse({ userId: "ada", model: "m", purpose: "chat" }, { calls: 1, cost }));
+  let events = (message: UsageMessage) => message.type === "events" ? message.events : [];
 
-  it("stores what it gathers coalesced, and sends it as one numbered batch once due", async () => {
-    let sent: UsageBatch[] = [];
-    let { instance, stored, pendings } = recorder(async batch => { sent.push(batch); });
-    instance.turn("ada", "m", "chat");
-    instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, 0.5, true);
-    instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, 0.5, false);
-    instance.opened();
-    instance.opened();
-    instance.gadgetCreated("ada", "1");
-    instance.gadgetCreated("ada", "2");
-    instance.gadgetOpened("1", "bob", true);
-    instance.gadgetOpened("1", "bob", true);
+  it("stores what it gathers coalesced, and sends it as numbered messages once due", async () => {
+    let sent: UsageMessage[] = [];
+    let { instance, stored, pendings } = recorder(async message => { sent.push(message); });
+    let ada = { userId: "ada", model: "m", purpose: "chat" } as const;
+    instance.record(modelUse(ada, { turns: 1 }));
+    // A request AI Gateway prices, at its estimate and then corrected, and one it doesn't log.
+    let add = (use: ModelUse) => instance.record(modelUse(ada, use));
+    let gateway = { WORKERS_AI: { gateway: () => ({ getLog: async () => ({ cost: 0.75 }) }) } };
+    await accountRequest(gateway as unknown as Cloudflare.Env,
+        { usage, aiGatewayLogId: "log", aiGatewayLogRoute: { gateway: "g" } }, add);
+    await accountRequest(env, { usage }, add);
+    instance.record({ type: "opened" });
+    instance.record({ type: "opened" });
+    instance.record({ type: "gadgetCreated", userId: "ada", count: 1, gadgetId: "1" });
+    instance.record({ type: "gadgetCreated", userId: "ada", count: 1, gadgetId: "2" });
+    instance.record({ type: "gadgetOpened", gadgetId: "1", userId: "bob", other: true });
+    instance.record({ type: "gadgetOpened", gadgetId: "1", userId: "bob", other: true });
     for (let kind of ["read", "read", "action"] as const) {
-      instance.connectionCall({ vendor: "github", source: "chat", userId: "ada", kind,
-        resource: "issue" });
+      instance.record({ type: "connectionCall", vendor: "github", source: "chat", userId: "ada",
+        kind, resource: "issue", calls: 1 });
     }
     expect(pendings()).toBe(1);
     let { gathered } = stored()!;
     expect(instance.dueAt()).toBe(gathered!.since + USAGE_FLUSH_DELAY_MS);
-    expect(gathered!.batch.usage).toHaveLength(1);
-    expect(gathered!.batch.usage![0]).toMatchObject(
-        { turns: 1, calls: 2, input: 20, cost: 1, confirmedCost: 0.5 });
+    let models = gathered!.events.filter(event => event.type === "model");
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject(
+        { turns: 1, calls: 2, input: 20, cacheRead: 10, cost: 1.25, confirmedCost: 0.75 });
 
     await instance.flush(true);
     expect(sent).toEqual([]);
     await instance.flush();
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ workspaceId: "w1", sequence: 1, opened: [expect.any(String)],
+    // The facts, then what the workspace is.
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ workspaceId: "w1", sequence: 1, type: "events" });
+    expect(events(sent[0]).map(event => event.type)).toEqual(["model", "opened", "gadgetCreated",
+      "gadgetCreated", "gadgetOpened", "connectionCall", "connectionCall"]);
+    expect(events(sent[0]).slice(2)).toMatchObject([
       // Each gadget made apart, its maker named.
-      gadgetsCreated: [{ userId: "ada", count: 1, gadgetId: "1" },
-        { userId: "ada", count: 1, gadgetId: "2" }], about: { title: "W", owner: "ada" },
-      gadgetOpens: [{ gadgetId: "1", userId: "bob", other: true }],
-      connectionCalls: [{ vendor: "github", kind: "read", calls: 2 },
-        { vendor: "github", kind: "action", calls: 1 }] });
-    expect(stored()).toEqual({ sequence: 1, described: JSON.stringify(sent[0].about) });
+      { userId: "ada", count: 1, gadgetId: "1" }, { userId: "ada", count: 1, gadgetId: "2" },
+      { gadgetId: "1", userId: "bob", other: true },
+      { vendor: "github", kind: "read", calls: 2 }, { vendor: "github", kind: "action", calls: 1 },
+    ]);
+    expect(sent[1]).toMatchObject(
+        { workspaceId: "w1", sequence: 2, type: "about", about: { title: "W", owner: "ada" } });
+    expect(stored()).toEqual({ sequence: 2, described: JSON.stringify({ title: "W", owner: "ada",
+      gadgets: [] }) });
     expect(instance.dueAt()).toBeUndefined();
 
-    // The next batch reports the workspace only once it changes.
+    // What the workspace is goes again only once it changes.
     charge(instance);
     await instance.flush();
-    instance.aboutChanged();
+    instance.record({ type: "aboutChanged" });
     await instance.flush();
-    expect(sent.map(batch => [batch.sequence, batch.about !== undefined])).toEqual(
-        [[1, true], [2, false]]);
+    expect(sent.map(message => [message.sequence, message.type])).toEqual(
+        [[1, "events"], [2, "about"], [3, "events"]]);
   });
 
-  it("sends a batch again, unchanged and with its number, until it is acknowledged", async () => {
+  it("sends a message again, unchanged and with its number, until it is taken", async () => {
     let fail = true;
-    let sent: UsageBatch[] = [];
-    let { instance, stored, pendings } = recorder(async batch => {
-      sent.push(structuredClone(batch));
+    let sent: UsageMessage[] = [];
+    let { instance, stored, pendings } = recorder(async message => {
+      sent.push(structuredClone(message));
       // Gathered while the send is in flight.
       charge(instance);
       if (fail) throw new Error("unreachable");
@@ -1254,8 +1190,9 @@ describe("UsageRecorder", () => {
     charge(instance);
     await instance.flush();
     let { sending, gathered } = stored()!;
-    expect(sending!.batch).toEqual(sent[0]);
-    expect(gathered!.batch.usage![0]).toMatchObject({ calls: 1 });
+    expect(sending!.message).toEqual(sent[0]);
+    expect(events(sent[0])).toMatchObject([{ calls: 1 }]);
+    expect(gathered!.events).toMatchObject([{ calls: 1 }]);
     expect(instance.dueAt()).toBe(sending!.sentAt + USAGE_FLUSH_DELAY_MS);
     expect(pendings()).toBe(2);
     // Not due again yet.
@@ -1263,60 +1200,62 @@ describe("UsageRecorder", () => {
     expect(sent).toHaveLength(1);
     fail = false;
     await instance.flush();
-    // The same batch, then what was gathered meanwhile, and what that send gathered waits.
-    expect(sent.map(batch => batch.sequence)).toEqual([1, 1, 2]);
+    // The same message, then what was gathered meanwhile, and what that send gathered waits.
     expect(sent[1]).toEqual(sent[0]);
-    expect(sent[2]).toMatchObject({ usage: [{ calls: 2 }] });
+    expect(events(sent[2])).toMatchObject([{ calls: 2 }]);
+    expect(sent.map(message => message.sequence)).toEqual([1, 1, 2]);
     expect(stored()!.sending).toBeUndefined();
-    expect(stored()!.gathered!.batch.usage![0]).toMatchObject({ calls: 1 });
+    expect(stored()!.gathered!.events).toMatchObject([{ calls: 1 }]);
   });
 
-  it("sends an unacknowledged batch from its storage after the workspace is evicted", async () => {
-    let sent: UsageBatch[] = [];
+  it("sends an untaken message from its storage after the workspace is evicted", async () => {
+    let sent: UsageMessage[] = [];
     let first = recorder(async () => await new Promise<void>(() => {}));
     charge(first.instance);
     void first.instance.flush();
     await new Promise(resolve => setTimeout(resolve, 0));
     let { sending } = first.stored()!;
-    expect(sending!.batch.sequence).toBe(1);
+    expect(sending!.message.sequence).toBe(1);
     // Evicted mid-send: a new instance over the same storage.
-    let second = recorder(async batch => { sent.push(batch); });
+    let second = recorder(async message => { sent.push(message); });
     second.store(first.stored());
     await second.instance.flush(true);
     expect(sent).toEqual([]);
     await second.instance.flush();
-    expect(sent).toEqual([sending!.batch]);
+    expect(sent[0]).toEqual(sending!.message);
   });
 
-  it("goes on from a record from before batches were numbered", async () => {
-    let sent: UsageBatch[] = [];
-    let { instance, store } = recorder(async batch => { sent.push(batch); });
-    store({ since: 0, batch: { opened: ["2026-12-01"] } });
-    expect(instance.dueAt()).toBe(USAGE_FLUSH_DELAY_MS);
-    await instance.flush(true);
-    expect(sent).toMatchObject([{ sequence: 1, opened: ["2026-12-01"], about: { title: "W" } }]);
+  it("goes on from a record from before messages, losing what it gathered", async () => {
+    let sent: UsageMessage[] = [];
+    let { instance, store } = recorder(async message => { sent.push(message); });
+    store({ sequence: 4, gathered: { since: 0, batch: { opened: ["2026-12-01"] } } });
+    expect(instance.dueAt()).toBeUndefined();
+    charge(instance);
+    await instance.flush();
+    expect(sent.map(message => [message.sequence, message.type])).toEqual(
+        [[5, "events"], [6, "about"]]);
   });
 
-  it("reports a deleted workspace with no gadgets, and keeps it until acknowledged", async () => {
+  it("reports a deleted workspace with no gadgets, after its last facts, and keeps it until taken",
+      async () => {
     let fail = true;
-    let sent: UsageBatch[] = [];
-    let { instance, stored } = recorder(async batch => {
-      sent.push(batch);
-      if (fail) throw new Error("unreachable");
+    let sent: UsageMessage[] = [];
+    let { instance, stored } = recorder(async message => {
+      sent.push(message);
+      if (fail && message.type === "about") throw new Error("unreachable");
     }, async () => ({ title: "W", gadgets: [{ gadgetId: "1", title: "G", created: "2026-12-01" }] }));
-    instance.gadgetCreated("ada", "1");
+    instance.record({ type: "gadgetCreated", userId: "ada", count: 1, gadgetId: "1" });
     await instance.deleted();
-    expect(sent).toMatchObject([{ sequence: 1, gadgetsCreated: [{ count: 1 }],
-      about: { gadgets: [] } }]);
+    expect(sent).toMatchObject([{ sequence: 1, type: "events", events: [{ count: 1 }] },
+      { sequence: 2, type: "about", about: { gadgets: [] } }]);
     expect(instance.reportingDeletion()).toBe(true);
     expect(instance.dueAt()).toBeDefined();
     fail = false;
     await instance.flush();
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toEqual(sent[0]);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toEqual(sent[1]);
     expect(instance.dueAt()).toBeUndefined();
     expect(instance.reportingDeletion()).toBe(false);
     expect(stored()!.deleted).toBe("reported");
   });
 });
-

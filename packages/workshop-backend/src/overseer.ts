@@ -65,7 +65,6 @@ import {
   migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
   migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
-import type { Usage } from "@earendil-works/pi-ai";
 import {
   AiModelGatekeeperProps,
   getModel,
@@ -73,9 +72,7 @@ import {
 } from "./ai-models";
 import { AgentTurnError, completeText } from "./ai-invoke";
 import {
-  AiGatewayLogRetryableError,
   getAiGatewayConfig,
-  getAiGatewayLogCost,
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
@@ -114,7 +111,9 @@ import {
 import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
 import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
-import { UsageRecorder, type UsageCharge } from "./usage-recorder";
+import {
+  accountRequest, modelUse, UsageRecorder, type ModelRequest, type UsageCharge,
+} from "./usage-recorder";
 import { usageSink } from "./usage";
 import { usageDay } from "./usage-store";
 import {
@@ -1173,9 +1172,9 @@ class OverseerImpl implements AgentHooks {
   readonly usage: UsageRecorder;
   // Who each chat's turn is charged to, while it runs; absent for a turn billed to the user's own
   // Cloudflare account, which the deployment's usage leaves out.
-  #turnCharges = new Map<number, Omit<UsageCharge, "model" | "usage">>();
+  #turnCharges = new Map<number, Omit<UsageCharge, "model">>();
   // Who the pings warming each chat's cache are charged to: its last turn's initiator and model.
-  #warmCharges = new Map<number, Omit<UsageCharge, "purpose" | "usage">>();
+  #warmCharges = new Map<number, Omit<UsageCharge, "purpose">>();
 
   #autoApprovalDrainer: AutoApprovalDrainer;
 
@@ -2770,9 +2769,8 @@ class OverseerImpl implements AgentHooks {
         });
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) => {
       let warm = this.#warmCharges.get(chatId);
-      this.#addRequestCost(
-          chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false,
-          warm && {...warm, purpose: "housekeeping", usage: resent.usage});
+      this.#accountRequest(resent, warm && {...warm, purpose: "housekeeping"},
+          {id: chatId, isActivity: false});
     });
 
     // Mirror every gadget-registry change into the outputs indexes. Subscribing here makes
@@ -2794,9 +2792,9 @@ class OverseerImpl implements AgentHooks {
     // The deployment's usage describes the workspace: its title, its gadgets and who can reach
     // them (see the recorder's `about` above).
     let aboutChanged = {
-      add: () => this.usage.aboutChanged(),
-      update: () => this.usage.aboutChanged(),
-      remove: () => this.usage.aboutChanged(),
+      add: () => this.usage.record({type: "aboutChanged"}),
+      update: () => this.usage.record({type: "aboutChanged"}),
+      remove: () => this.usage.record({type: "aboutChanged"}),
     };
     this.storage.gadgets.subscribe(aboutChanged);
     this.storage.collaborators.subscribe(aboutChanged);
@@ -6252,7 +6250,8 @@ class OverseerImpl implements AgentHooks {
           workpiece_id: gadget.id,
           source: "chat",
         });
-        this.usage.gadgetCreated(userMeta.profile.id, String(gadget.id));
+        this.usage.record({type: "gadgetCreated", userId: userMeta.profile.id, count: 1,
+          gadgetId: String(gadget.id)});
       }
     }
 
@@ -6280,7 +6279,7 @@ class OverseerImpl implements AgentHooks {
       this.storage.gadgets.put(record);
     }
     // Changing a gadget's code is building, in the deployment's usage.
-    if (commits.length > 0) this.usage.built(userMeta.profile.id);
+    if (commits.length > 0) this.usage.record({type: "built", userId: userMeta.profile.id});
 
     // Each gadget the chat proposed merging a blueprint release into now follows that
     // blueprint, at that release, which its head's history holds: from just above, or from
@@ -6292,8 +6291,8 @@ class OverseerImpl implements AgentHooks {
       let record = this.storage.gadgets.get(gadgetId);
       if (record?.type !== "gadget" || record.pending) continue;
       if (record.upstream?.blueprintId !== blueprintId) {
-        this.usage.blueprintUsed(blueprintId, title, userMeta.profile.id,
-            promotedGadgets.has(gadgetId) ? "added" : "applied");
+        this.usage.record({type: "blueprintUsed", blueprintId, title, userId: userMeta.profile.id,
+          kind: promotedGadgets.has(gadgetId) ? "added" : "applied"});
       }
       record.upstream = {blueprintId, commitId};
       this.storage.gadgets.put(record);
@@ -9445,7 +9444,7 @@ class OverseerImpl implements AgentHooks {
     let today = usageDay(Date.now());
     if (today === this.#usageOpenedDay) return;
     this.#usageOpenedDay = today;
-    this.usage.opened();
+    this.usage.record({type: "opened"});
   }
 
   // The last UTC day this instance told the deployment's usage it was opened.
@@ -10926,8 +10925,8 @@ class OverseerImpl implements AgentHooks {
       initiator,
       callbackInitiated,
     });
-    this.usage.turn(initiator.id, aiModel.profile.id,
-        this.#turnPurpose(chatId, initiator, callbackInitiated));
+    this.usage.record(modelUse({userId: initiator.id, model: aiModel.profile.id,
+      purpose: this.#turnPurpose(chatId, initiator, callbackInitiated)}, {turns: 1}));
 
     let liveChat = this.#getLiveChat(chatId);
     this.#runAgentTurn(chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat);
@@ -10978,8 +10977,8 @@ class OverseerImpl implements AgentHooks {
     }
     let count = (person: string) => {
       try {
-        this.usage.connectionCall({vendor, source: as.source, userId: person, kind, resource,
-          action, ...gadgetId !== undefined && {gadgetId}});
+        this.usage.record({type: "connectionCall", vendor, source: as.source, userId: person,
+          kind, resource, action, ...gadgetId !== undefined && {gadgetId}, calls: 1});
       } catch (error) {
         this.logger.warn("failed to count a connection call", {
           event: "usage.connection.count.failed", error,
@@ -10995,7 +10994,8 @@ class OverseerImpl implements AgentHooks {
   recordGadgetOpen(gadgetId: WorkpieceId, profileId: string): void {
     if (!this.ownerId) return;
     this.getOwnerProfileId().then(owner => {
-      this.usage.gadgetOpened(String(gadgetId), profileId, profileId !== owner);
+      this.usage.record({type: "gadgetOpened", gadgetId: String(gadgetId), userId: profileId,
+        other: profileId !== owner});
     }).catch((error: unknown) => {
       this.logger.warn("failed to count a gadget open", {event: "usage.gadget.open.failed", error});
     });
@@ -12662,13 +12662,13 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Adds a quick-model request the Workshop made for itself (a title, a binding's name) to the
-  // deployment's usage, charged to `initiator` at its estimated cost. Not to the chat's or the
+  // Accounts for a request the Workshop made for itself (a title, a binding's name) in the
+  // deployment's usage, charged to `initiator` (see #accountRequest). Not in the chat's or the
   // workspace's cost, which leave such requests out.
-  #chargeHousekeeping(initiator: AiChatAuthorInfo, config: AiModelConfig): (usage: Usage) => void {
-    return usage => this.usage.charge(
-        {userId: initiator.id, model: config.model, purpose: "housekeeping", usage},
-        usage.cost.total, false);
+  #chargeHousekeeping(initiator: AiChatAuthorInfo, config: AiModelConfig)
+      : (request: ModelRequest) => void {
+    return request => this.#accountRequest(
+        request, {userId: initiator.id, model: config.model, purpose: "housekeeping"});
   }
 
   // Auto-generate a title for the given
@@ -12872,45 +12872,42 @@ class OverseerImpl implements AgentHooks {
 
     // The step's author is the model it ran on.
     let turn = this.#turnCharges.get(chatId);
-    this.#addRequestCost(chatId, usage?.reported, aiGatewayLogId, aiGatewayLogRoute, true,
-        turn && usage && {...turn, model: author.id, usage: usage.reported});
+    this.#accountRequest({usage: usage?.reported, aiGatewayLogId, aiGatewayLogRoute},
+        turn && usage && {...turn, model: author.id}, {id: chatId, isActivity: true});
   }
 
-  // Adds a model request's cost to the chat's and workspace's totals: the cost AI Gateway logged
-  // for it where it went through one, else the catalog-priced estimate in `usage`. See
-  // #addChatCost for `isActivity` and `charge`; a request priced at nothing still counts there.
-  #addRequestCost(chatId: number, usage: Usage | undefined, aiGatewayLogId: string | undefined,
-                  aiGatewayLogRoute: AiGatewayLogRoute | undefined, isActivity: boolean,
-                  charge?: UsageCharge) {
-    if (aiGatewayLogId && aiGatewayLogRoute) {
-      // Best-effort UI accounting only. The log ID is not persisted, so a DO restart can lose
-      // this update. Do not use this total as a billing source of truth.
-      void this.#getCostFromAiGateway(
-          chatId, aiGatewayLogRoute, aiGatewayLogId, usage?.cost.total, isActivity, charge);
-    } else if (usage?.cost.total) {
-      // No AI Gateway log to consult (direct provider access, or a gateway response that didn't
-      // surface a log id): fall back to the caller's catalog-priced estimate.
-      this.#addChatCost(chatId, usage.cost.total, isActivity, charge);
-    } else if (charge) {
-      this.usage.charge(charge, 0, false);
-    }
+  // See AgentHooks.accountRequest: charged as the turn's requests are.
+  accountRequest(chatId: number, author: AiChatAuthorInfo, request: ModelRequest,
+                 housekeeping = false) {
+    let turn = this.#turnCharges.get(chatId);
+    this.#accountRequest(request,
+        turn && {...turn, model: author.id, ...housekeeping && {purpose: "housekeeping"}},
+        housekeeping ? undefined : {id: chatId, isActivity: true});
+  }
+
+  // Accounts for a model request that ended now (see accountRequest()): in the deployment's usage,
+  // charged as `charge` says, where given, and in chat `chat.id`'s meter and the workspace's
+  // total, where given (see #addChatCost). The chat's meter is UI accounting, not a billing source.
+  #accountRequest(request: ModelRequest, charge?: UsageCharge,
+                  chat?: {id: number, isActivity: boolean}) {
+    let at = Date.now();
+    void accountRequest(this.env, request, use => {
+      if (charge) this.usage.record(modelUse(charge, use, at));
+      if (chat && use.cost) this.#addChatCost(chat.id, use.cost, chat.isActivity);
+    });
   }
 
   getChatModelData(chatId: number, sequence: number): StoredAssistantMessage | undefined {
     return this.storage.chatModelData.get(chatKey(chatId, sequence))?.message;
   }
 
-  // Adds an inference cost (in dollars) to a chat's running total and the workspace-wide total.
-  // A turn's cost also moves lastActive, though it isn't really activity: subscribeToChat's
-  // catch-up lists only chats whose lastActive moved, and AI Gateway's cost lands after the turn.
-  // A cache warm ping's cost doesn't, or a chat left open would rise to the top of every list
-  // every few minutes. Catch-up-only subscribers see a ping's cost with the chat's next activity,
-  // and the owner's workspace list with the workspace's. `charge`, if given, also adds the request
-  // to the deployment's usage (see UsageRecorder), `confirmed` when AI Gateway priced it, even if
-  // the chat is gone.
-  #addChatCost(chatId: number, cost: number, isActivity: boolean, charge?: UsageCharge,
-               confirmed = false) {
-    if (charge) this.usage.charge(charge, cost, confirmed);
+  // Adds an inference cost (in dollars), or a correction to one, to a chat's running total and the
+  // workspace-wide total. A turn's cost also moves lastActive, though it isn't really activity:
+  // subscribeToChat's catch-up lists only chats whose lastActive moved, and AI Gateway's price
+  // lands after the turn. A cache warm ping's cost doesn't, or a chat left open would rise to the
+  // top of every list every few minutes. Catch-up-only subscribers see a ping's cost with the
+  // chat's next activity, and the owner's workspace list with the workspace's.
+  #addChatCost(chatId: number, cost: number, isActivity: boolean) {
     let meta = this.storage.chatMeta.get(chatId);
     if (!meta) {
       // Chat thread deleted?
@@ -12924,45 +12921,6 @@ class OverseerImpl implements AgentHooks {
     this.storage.totalCost.put(this.storage.totalCost.get() + cost);
   }
 
-  // Fetches an AI Gateway log entry and adds the cost to the given chat ID's cost indicator.
-  // If the gateway can't produce a (positive) cost -- fetch failure, or the gateway doesn't
-  // price this model -- falls back to `estimatedCost` (the caller's catalog-priced estimate)
-  // so the indicator degrades to an estimate rather than silently omitting the turn.
-  //
-  // TODO: Get AI gateway to add cost data to response headers -- it's dumb that we need a
-  //   separate request!
-  async #getCostFromAiGateway(chatId: number, route: AiGatewayLogRoute, aiGatewayLogId: string,
-                              estimatedCost: number | undefined, isActivity: boolean,
-                              charge: UsageCharge | undefined) {
-    let cost: number | undefined;
-    try {
-      for (let attempt = 0; attempt < 4; ++attempt) {
-        try {
-          cost = await getAiGatewayLogCost(this.env, route, aiGatewayLogId);
-          break;
-        } catch (err) {
-          if (!(err instanceof AiGatewayLogRetryableError) || attempt === 3) throw err;
-          await scheduler.wait(1000 * 2 ** attempt);
-        }
-      }
-    } catch (err) {
-      // This is an async operation without any caller waiting so there's not much we can do with
-      // this error beyond falling back to the estimate below.
-      // TODO: If we ever use this for billing we'll want to make it more reliable, perhaps by
-      //   storing unfetched log IDs in storage and retrying fetches.
-      this.logger.warn("failed to fetch AI Gateway cost log", {
-        event: "ai.gateway.cost.log.fetch.failed", error: err,
-      });
-    }
-
-    let confirmed = !!cost;
-    cost ||= estimatedCost;
-    if (cost) {
-      this.#addChatCost(chatId, cost, isActivity, charge, confirmed);
-    } else if (charge) {
-      this.usage.charge(charge, 0, false);
-    }
-  }
 
   #codeModeResolvers = new Map<string, (trace: TraceItem) => void>();
   #codeModeOutputSubscribers = new Map<string, (delta: string) => void>();
@@ -15529,9 +15487,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       workpiece_id: gadgetId,
       source: "blueprint",
     });
-    this.impl.usage.gadgetCreated(ownerProfile.id, String(gadgetId));
-    this.impl.usage.blueprintUsed(
-        blueprintId, title, ownerProfile.id, "workspace", metadata.author);
+    this.impl.usage.record({type: "gadgetCreated", userId: ownerProfile.id, count: 1,
+      gadgetId: String(gadgetId)});
+    this.impl.usage.record({type: "blueprintUsed", blueprintId, title, userId: ownerProfile.id,
+      kind: "workspace",
+      ...metadata.author && {author: {id: metadata.author.id, name: metadata.author.name}}});
 
     // The gadget follows the blueprint, from the release it was built from. It also inherits the
     // blueprint's declared format, so it is named and drawn as a Document (or whatever it
@@ -15593,7 +15553,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     let gadgetId = record.gadgetId ?? this.impl.defaultGadgetId;
     let caller: GatekeeperCaller = {from: "hook", ...(gadgetId !== undefined ? {gadgetId} : {})};
     if (gadgetId !== undefined && this.impl.storage.gadgets.get(gadgetId)?.type === "gadget") {
-      this.impl.usage.gadgetRun(String(gadgetId));
+      this.impl.usage.record({type: "gadgetRun", gadgetId: String(gadgetId), runs: 1});
     }
     return {
       callback: makeHookFiringCallback(this.impl, hookId),
@@ -16295,7 +16255,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         workpiece_id: record.id,
         source: "direct",
       });
-      this.impl.usage.gadgetCreated(this.clientProfileId, String(record.id));
+      this.impl.usage.record({type: "gadgetCreated", userId: this.clientProfileId, count: 1,
+        gadgetId: String(record.id)});
     } else {
       // Creating a gadget with a chat open is provisional to that chat, like code edits: record
       // the creation in the chat log as a "changes" message (with no code update) and mark
@@ -19102,7 +19063,10 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
       user_id: this.#clientUser.id.toString(),
       blueprint_id: id,
     });
-    this.impl.usage.published(id, metadata.title, ownerProfile, this.impl.storage.createdAt.get());
+    let workspaceCreated = this.impl.storage.createdAt.get();
+    this.impl.usage.record({type: "published", blueprintId: id, title: metadata.title,
+      author: {id: ownerProfile.id, name: ownerProfile.name},
+      ...workspaceCreated && {workspaceCreated: usageDay(workspaceCreated.getTime())}});
 
     // Derive codeVersionDate from the exported commit.
     let codeVersionDate =

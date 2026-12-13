@@ -86,64 +86,67 @@ export type UsageRow = {
   confirmedCost: number;
 };
 
-/** A gadget made from a blueprint (see BlueprintUseKind). `title` and `author` are what the caller
- * knows of the blueprint, for a blueprint the store has not seen. */
-export type BlueprintUse = {
-  blueprintId: string;
+/**
+ * One fact of a workspace's usage, as UsageRecorder gathers it (merging like facts) and
+ * UsageStore adds it to the rollups: a closed set, each a delta for a UTC `day` (YYYY-MM-DD).
+ *
+ *   - "model": a person's model use (see UsageRow), charged at its estimate when a request ends
+ *     and corrected to AI Gateway's price as a "model" fact of no calls or tokens.
+ *   - "opened": someone opened the workspace.
+ *   - "gadgetCreated": `count` gadgets made permanent by a person, also a build; one naming its
+ *     `gadgetId` (as a snapshot does) makes that person its maker.
+ *   - "built": a person merged a chat's changes to a gadget or automation.
+ *   - "gadgetOpened": a person opened gadget `gadgetId` (the workspace's own WorkpieceId), as
+ *     someone other than the workspace's owner if `other`; once a day each.
+ *   - "connectionCall": `calls` reads made or actions applied (`kind`) for a connection of
+ *     `vendor`, under its resource type and an action kind's label (closed names: never what was
+ *     read or done), by the gadget `gadgetId`'s code, UI or hook if one made them.
+ *   - "gadgetRun": hook firings that woke a gadget.
+ *   - "blueprintUsed": a gadget made from a blueprint, which `title` and `author` name for a
+ *     blueprint the store has not seen.
+ *   - "published": a blueprint first published from the workspace, whose build cost is the
+ *     workspace's spend so far; `workspaceCreated` (YYYY-MM-DD) says whether the store can have
+ *     seen all of it.
+ */
+export type UsageEvent =
+  | ({ type: "model" } & UsageRow)
+  | { type: "opened"; day: string }
+  | { type: "gadgetCreated"; day: string; userId: string; count: number; gadgetId?: string }
+  | { type: "built"; day: string; userId: string }
+  | { type: "gadgetOpened"; day: string; gadgetId: string; userId: string; other: boolean }
+  | { type: "connectionCall"; day: string; vendor: string; source: AdminUsageConnectionSource;
+      userId: string; kind: "read" | "action"; resource?: string; action?: string;
+      gadgetId?: string; calls: number }
+  | { type: "gadgetRun"; day: string; gadgetId: string; runs: number }
+  | { type: "blueprintUsed"; day: string; blueprintId: string; title: string; author?: NamedUser;
+      userId: string; kind: BlueprintUseKind }
+  | { type: "published"; day: string; blueprintId: string; title: string; author: NamedUser;
+      workspaceCreated?: string };
+
+/** What a workspace is now: its title, its owner's canonical id, and the gadgets it holds,
+ * provisional ones left out (`created` YYYY-MM-DD, `output` a BlueprintOutput id). Replaces what
+ * it said before: a gadget it no longer lists was deleted. */
+export type WorkspaceSnapshot = {
   title: string;
-  author?: NamedUser;
-  day: string;
-  userId: string;
-  kind: BlueprintUseKind;
+  owner?: string;
+  gadgets: {
+    gadgetId: string; title: string; output?: string; created: string;
+    /** Who can reach it, and how many people besides the owner can (see AdminUsageSharing). */
+    sharing?: AdminUsageSharing; collaborators?: number;
+  }[];
 };
 
-/** What one workspace reports of its usage at once (see UsageDurableObject.record): all deltas,
- * applied in one transaction. */
-export type UsageBatch = {
-  /** The workspace (Overseer) id every entry belongs to. */
-  workspaceId: string;
-  /** The batch's number among the workspace's, from 1, each greater than the last: a batch
-   * applied already, however it comes again and in whatever order, is ignored (see
-   * UsageStore.record()). */
-  sequence?: number;
-  usage?: UsageRow[];
-  /** Days (YYYY-MM-DD) someone opened the workspace. */
-  opened?: string[];
-  /** Gadgets made permanent, by day and the person who did, each also a build (see `built`): one
-   * naming its `gadgetId` (as `about` does) makes that person its maker. */
-  gadgetsCreated?: { day: string; userId: string; count: number; gadgetId?: string }[];
-  /** Days people built otherwise: merged a chat's changes to a gadget or automation (see
-   * AdminUsageOverview.people.builders). */
-  built?: { day: string; userId: string }[];
-  blueprintUses?: BlueprintUse[];
-  /** Gadgets opened, by day and person, once each: `gadgetId` is the workspace's own (a
-   * WorkpieceId), `other` whether the person is not the workspace's owner. */
-  gadgetOpens?: { day: string; gadgetId: string; userId: string; other: boolean }[];
-  /** Reads made and actions applied for connections (`kind`), by day, vendor, source and person,
-   * under the connection's resource type and an action's kind's label (closed names: never what
-   * was read or done). `gadgetId` names the gadget whose code, UI or hook made the call, if one
-   * did. */
-  connectionCalls?: {
-    day: string; vendor: string; source: AdminUsageConnectionSource; userId: string;
-    kind: "read" | "action"; resource?: string; action?: string; gadgetId?: string; calls: number;
-  }[];
-  /** Hook firings that woke a gadget, by day. */
-  gadgetRuns?: { day: string; gadgetId: string; runs: number }[];
-  /** What the workspace is now: its title, its owner's canonical id, and the gadgets it holds,
-   * provisional ones left out (`created` YYYY-MM-DD, `output` a BlueprintOutput id). Replaces
-   * what it said before: a gadget it no longer lists was deleted. */
-  about?: {
-    title: string; owner?: string;
-    gadgets: {
-      gadgetId: string; title: string; output?: string; created: string;
-      /** Who can reach it, and how many people besides the owner can (see AdminUsageSharing). */
-      sharing?: AdminUsageSharing; collaborators?: number;
-    }[];
-  };
-  /** Blueprints first published from this workspace, whose build cost is its spend so far.
-   * `workspaceCreated` (YYYY-MM-DD) says whether the store can have seen all of that spend. */
-  published?: { blueprintId: string; title: string; author: NamedUser; workspaceCreated?: string }[];
-};
+/**
+ * What one workspace sends at once (see UsageDurableObject.record()), applied in one
+ * transaction: facts of its usage ("events"), or what it now is ("about"), sent when that
+ * changes. `sequence` numbers a workspace's messages from 1, each greater than the last: one
+ * applied already, however it comes again and in whatever order, is ignored, and a snapshot
+ * older than one applied is outdated (see UsageStore.record()). Unnumbered (the demo's, a model
+ * binding's), a message is always applied.
+ */
+export type UsageMessage = { workspaceId: string; sequence?: number } & (
+  | { type: "events"; events: UsageEvent[] }
+  | { type: "about"; about: WorkspaceSnapshot });
 
 /** A blueprint as the store names it, from what a caller reported or what its metadata says. */
 export type BlueprintRefInfo = { title: string; author?: NamedUser; bundled: boolean };
@@ -294,26 +297,6 @@ function anyDaySql(from: string, to: string): string {
     END)`;
 }
 
-// The day numbers in a bitmap.
-function daysOf(first: number, bits: Uint8Array): number[] {
-  let days: number[] = [];
-  for (let i = 0; i < bits.length * 8; i++) if (bits[i >> 3] & (1 << (i & 7))) days.push(first + i);
-  return days;
-}
-
-// The bitmap of the days in any of `rows`, and its last day.
-function unionOf(rows: { first: number; bits: ArrayBuffer }[])
-    : { first: number; last: number; bits: Uint8Array } {
-  let first = Math.min(...rows.map(row => row.first));
-  let end = Math.max(...rows.map(row => row.first + row.bits.byteLength * 8));
-  let bits = new Uint8Array((end - first) / 8);
-  for (let row of rows) {
-    new Uint8Array(row.bits).forEach((byte, i) => bits[(row.first - first) / 8 + i] |= byte);
-  }
-  let days = daysOf(first, bits);
-  return { first, last: days.at(-1) ?? first, bits };
-}
-
 // Picks, in a table keyed by `gadget`, the gadgets getUsageGadgets() does not list: deleted, or
 // not yet described. Few, and indexed (gadget_refs_unlisted).
 const UNLISTED_GADGET =
@@ -382,108 +365,10 @@ const MODEL_COLUMNS = `calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
 
 // The tables' version, kept in usage_meta as `schema`. A store at an earlier one is brought up to
 // date by MIGRATIONS, MIGRATIONS[n - 1] taking version n to n + 1, when it is next opened; a
-// change to a table adds one and creates the table anew in #create() as it now is.
-// A store at a later version, which a newer build wrote, is refused, never written.
-const SCHEMA_VERSION = 8;
-const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
-  // 2: builders are people who built, no longer anyone who started a turn, who are now chatters;
-  // spend by purpose and actions are kept by day; workspaces and gadgets are described.
-  sql => {
-    sql.exec("UPDATE person_days SET kind = 'chats' WHERE kind = 'builds'");
-    sql.exec("ALTER TABLE day_totals RENAME COLUMN builders TO chatters");
-    for (let column of ["builders INTEGER", ...SPEND_COLUMNS.map(name => `${name} REAL`)]) {
-      sql.exec(`ALTER TABLE day_totals ADD COLUMN ${column} NOT NULL DEFAULT 0`);
-    }
-    for (let purpose of ADMIN_USAGE_PURPOSES) {
-      sql.exec(`UPDATE day_totals SET spend_${purpose} = coalesce((SELECT sum(cost)
-        FROM model_daily WHERE model_daily.day = day_totals.day AND purpose = ?), 0)`, purpose);
-    }
-    sql.exec("ALTER TABLE connection_vendor_daily ADD COLUMN actions INTEGER NOT NULL DEFAULT 0");
-    sql.exec(`UPDATE connection_vendor_daily SET actions = coalesce((SELECT sum(calls)
-      FROM connection_daily WHERE connection_daily.day = connection_vendor_daily.day
-        AND connection_daily.vendor = connection_vendor_daily.vendor AND action != ''), 0)`);
-    for (let column of ["title TEXT", "owner INTEGER"]) {
-      sql.exec(`ALTER TABLE workspace_refs ADD COLUMN ${column}`);
-    }
-    for (let column of ["title TEXT", "output TEXT", "created TEXT",
-        "live INTEGER NOT NULL DEFAULT 1"]) {
-      sql.exec(`ALTER TABLE gadget_refs ADD COLUMN ${column}`);
-    }
-  },
-  // 3: a person's "active" days are every day they did something (see #did()), their
-  // sessions alone now "sessions"; gadgets say who can reach them. Spend by purpose and workspace
-  // and calls by vendor, per person, start empty.
-  sql => {
-    sql.exec("UPDATE person_days SET kind = 'sessions' WHERE kind = 'active'");
-    let people = new Map<number, { first: number; bits: ArrayBuffer }[]>();
-    for (let row of sql.exec<{ user: number; first: number; bits: ArrayBuffer }>(
-        `SELECT user, first, bits FROM person_days
-         WHERE kind IN ('sessions', 'chats', 'builds', 'gadgets')`)) {
-      people.set(row.user, [...people.get(row.user) ?? [], row]);
-    }
-    let perDay = new Map<number, number>();
-    for (let [user, rows] of people) {
-      let union = unionOf(rows);
-      sql.exec(`INSERT INTO person_days (user, kind, first, last, bits)
-        VALUES (?, 'active', ?, ?, ?)`, user, union.first, union.last, union.bits.buffer);
-      for (let day of daysOf(union.first, union.bits)) perDay.set(day, (perDay.get(day) ?? 0) + 1);
-    }
-    sql.exec("UPDATE day_totals SET active = 0");
-    for (let [day, active] of perDay) {
-      sql.exec(`INSERT INTO day_totals (day, active, chatters, gadget_users, spend)
-        VALUES (?, ?, 0, 0, 0) ON CONFLICT DO UPDATE SET active = excluded.active`,
-        usageDay(EPOCH_MS + day * DAY_MS), active);
-    }
-    sql.exec("ALTER TABLE gadget_refs ADD COLUMN sharing TEXT");
-    sql.exec("ALTER TABLE gadget_refs ADD COLUMN collaborators INTEGER NOT NULL DEFAULT 0");
-  },
-  // 4: connection calls by source are kept by day; usage is no longer written to Analytics
-  // Engine, so no points wait to be.
-  sql => {
-    for (let column of CALL_COLUMNS) {
-      sql.exec(`ALTER TABLE day_totals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
-    }
-    sql.exec(`INSERT INTO day_totals (day, active, chatters, gadget_users, spend,
-        ${CALL_COLUMNS.join(", ")})
-      SELECT day, 0, 0, 0, 0, ${ADMIN_USAGE_CONNECTION_SOURCES.map(source =>
-        `sum(calls * (source = '${source}'))`).join(", ")} FROM connection_daily GROUP BY day
-      ON CONFLICT DO UPDATE SET ${CALL_COLUMNS.map(column => `${column} = excluded.${column}`)
-        .join(", ")}`);
-    sql.exec("DROP TABLE IF EXISTS queued_points");
-  },
-  // 5: automation runs are kept by day, counted from the daily rows of gadgets' runs (which a
-  // store from before version 2 has yet to make).
-  sql => {
-    sql.exec("ALTER TABLE day_totals ADD COLUMN runs INTEGER NOT NULL DEFAULT 0");
-    if (sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'gadget_stats_daily'").toArray()
-        .length === 0) {
-      return;
-    }
-    sql.exec(`INSERT INTO day_totals (day, active, chatters, gadget_users, spend, runs)
-      SELECT day, 0, 0, 0, 0, sum(runs) FROM gadget_stats_daily GROUP BY day HAVING sum(runs) > 0
-      ON CONFLICT DO UPDATE SET runs = excluded.runs`);
-  },
-  // 6: gadgets made are counted from those that exist (gadget_refs.created), and gadgets opened
-  // among those alone, so what was kept of either goes.
-  sql => {
-    sql.exec("DROP TABLE IF EXISTS gadget_daily");
-    sql.exec("DROP TABLE IF EXISTS window_memo");
-  },
-  // 7: a gadget's maker is kept, from today; and so, from today, are its own calls (gadget_calls,
-  // made anew): a store made from now on keeps both from its start.
-  sql => {
-    sql.exec("ALTER TABLE gadget_refs ADD COLUMN maker INTEGER");
-    for (let key of ["makers_since", "gadget_calls_since"]) {
-      sql.exec("INSERT OR REPLACE INTO usage_meta (key, value) VALUES (?, ?)", key,
-          usageDay(Date.now()));
-    }
-  },
-  // 8: a workspace's batches are numbered, so that one sent again is applied once.
-  sql => {
-    sql.exec("ALTER TABLE workspace_refs ADD COLUMN sequence INTEGER");
-    sql.exec("ALTER TABLE workspace_refs ADD COLUMN applied TEXT");
-  },
-];
+// change to a table adds one and creates the table anew in #create() as it now is. A store at a
+// later version, which a newer build wrote, is refused, never written.
+const SCHEMA_VERSION = 1;
+const MIGRATIONS: ((sql: SqlStorage) => void)[] = [];
 
 /**
  * The usage tables and their queries, over UsageDurableObject's SQL storage. Creating one creates
@@ -532,11 +417,12 @@ export class UsageStore {
     // A workspace's title and owner (a user ref) and a gadget's title, output and day made are
     // what the workspace last said (UsageBatch.about); `live` is 0 for a gadget it no longer has,
     // and `maker` (a user ref) who made it, where recorded (UsageBatch.gadgetsCreated). A
-    // workspace's batches (UsageBatch.sequence) up to `sequence` are applied, and those above it
-    // that `applied` lists (JSON), if any (see #applies()).
+    // workspace's messages (UsageMessage.sequence) up to `sequence` are applied, and those above
+    // it that `applied` lists (JSON), if any (see #applies()); `described` numbers the snapshot
+    // its title and owner are from.
     sql.exec(`CREATE TABLE IF NOT EXISTS workspace_refs (ref INTEGER PRIMARY KEY,
       workspace TEXT NOT NULL UNIQUE, title TEXT, owner INTEGER, sequence INTEGER,
-      applied TEXT) STRICT`);
+      applied TEXT, described INTEGER) STRICT`);
     sql.exec(`CREATE TABLE IF NOT EXISTS gadget_refs (ref INTEGER PRIMARY KEY,
       ws INTEGER NOT NULL, gadget TEXT NOT NULL, title TEXT, output TEXT, created TEXT,
       live INTEGER NOT NULL DEFAULT 1, sharing TEXT, collaborators INTEGER NOT NULL DEFAULT 0,
@@ -809,22 +695,24 @@ export class UsageStore {
       "SELECT ref FROM blueprint_refs WHERE blueprint_id = ?", blueprintId).toArray()[0]?.ref;
   }
 
-  /** The blueprints `batch` names that the store has no ref for. */
-  unknownBlueprints(batch: UsageBatch): string[] {
-    let ids = new Set([...batch.blueprintUses ?? [], ...batch.published ?? []]
-        .map(use => use.blueprintId));
+  /** The blueprints `message` names that the store has no ref for. */
+  unknownBlueprints(message: UsageMessage): string[] {
+    if (message.type !== "events") return [];
+    let ids = new Set(message.events.flatMap(event =>
+      event.type === "blueprintUsed" || event.type === "published" ? [event.blueprintId] : []));
     return [...ids].filter(id => this.blueprintRef(id) === undefined);
   }
 
   /**
-   * Add `batch` to the rollups. `known` names blueprints by what their metadata says (see
-   * unknownBlueprints()), which wins over what the batch says of one the store has not seen.
-   * Synchronous, so that a caller can apply a batch whole or not at all. A numbered batch applied
-   * already is ignored, in the same transaction (see #applies()).
+   * Apply `message` (see UsageMessage). `known` names blueprints by what their metadata says (see
+   * unknownBlueprints()), which wins over what the message says of one the store has not seen.
+   * Synchronous, so that a caller can apply a message whole or not at all. A numbered message
+   * applied already is ignored, in the same transaction (see #applies()), and so is a snapshot
+   * older than the last applied.
    */
-  record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map()): void {
-    let ws = this.#ref("workspace_refs", batch.workspaceId);
-    if (batch.sequence !== undefined && !this.#applies(ws, batch.sequence)) return;
+  record(message: UsageMessage, known: Map<string, BlueprintRefInfo> = new Map()): void {
+    let ws = this.#ref("workspace_refs", message.workspaceId);
+    if (message.sequence !== undefined && !this.#applies(ws, message.sequence)) return;
     this.#setMeta("data_through", String(Date.now()));
     let users = new Map<string, number>();
     let user = (userId: string) => {
@@ -832,124 +720,181 @@ export class UsageStore {
       if (ref === undefined) users.set(userId, ref = this.#user(userId));
       return ref;
     };
-    for (let row of batch.usage ?? []) {
-      let person = user(row.userId);
-      this.#addToUserDay(row.day, person, {
-        turns: row.purpose === "chat" ? row.turns : 0, calls: row.calls, spend: row.cost,
-      });
-      this.#mark("user_workspace_days", { user: person, ws }, row.day);
-      if (row.purpose === "chat" && row.turns > 0 &&
-          this.#did(person, "chats", row.day)) {
-        this.#addToDay(row.day, { chatters: 1 });
-      }
-      if (row.cost !== 0) {
-        this.#addToDay(row.day, { spend: row.cost, [`spend_${row.purpose}`]: row.cost });
+    if (message.type === "about") {
+      this.#describe(ws, message.about, user, message.sequence);
+      return;
+    }
+    for (let event of message.events) this.#apply(ws, event, user, known);
+  }
+
+  // Applies one of workspace `ws`'s facts (see record()).
+  #apply(ws: number, event: UsageEvent, user: (userId: string) => number,
+         known: Map<string, BlueprintRefInfo>): void {
+    switch (event.type) {
+      case "model": {
+        let person = user(event.userId);
+        this.#addToUserDay(event.day, person, {
+          turns: event.purpose === "chat" ? event.turns : 0, calls: event.calls, spend: event.cost,
+        });
+        this.#mark("user_workspace_days", { user: person, ws }, event.day);
+        if (event.purpose === "chat" && event.turns > 0 &&
+            this.#did(person, "chats", event.day)) {
+          this.#addToDay(event.day, { chatters: 1 });
+        }
+        if (event.cost !== 0) {
+          this.#addToDay(event.day, { spend: event.cost, [`spend_${event.purpose}`]: event.cost });
+          this.sql.exec(
+            `INSERT INTO user_purpose_daily (user, day, purpose, spend) VALUES (?, ?, ?, ?)
+             ON CONFLICT DO UPDATE SET spend = spend + excluded.spend`,
+            person, event.day, event.purpose, event.cost);
+          this.sql.exec(
+            `INSERT INTO user_ws_daily (user, day, ws, spend) VALUES (?, ?, ?, ?)
+             ON CONFLICT DO UPDATE SET spend = spend + excluded.spend`,
+            person, event.day, ws, event.cost);
+        }
+        this.#addWorkspaceDay(event.day, ws, 0, event.cost);
+        if (event.cost !== 0) {
+          this.sql.exec("UPDATE blueprint_uses SET adapt = adapt + ? WHERE ws = ? AND day <= ?",
+              event.cost, ws, event.day);
+        }
+        let model = clampText(event.model, MAX_NAME_LENGTH);
         this.sql.exec(
-          `INSERT INTO user_purpose_daily (user, day, purpose, spend) VALUES (?, ?, ?, ?)
-           ON CONFLICT DO UPDATE SET spend = spend + excluded.spend`,
-          person, row.day, row.purpose, row.cost);
+          `INSERT INTO user_model_daily (user, day, model, spend, calls) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT DO UPDATE SET spend = spend + excluded.spend,
+             calls = calls + excluded.calls`,
+          person, event.day, model, event.cost, event.calls);
         this.sql.exec(
-          `INSERT INTO user_ws_daily (user, day, ws, spend) VALUES (?, ?, ?, ?)
-           ON CONFLICT DO UPDATE SET spend = spend + excluded.spend`, person, row.day, ws, row.cost);
+          `INSERT INTO model_daily (day, model, purpose, calls, input_tokens, output_tokens,
+             cache_read_tokens, cache_write_tokens, cost, confirmed_cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
+             input_tokens = input_tokens + excluded.input_tokens,
+             output_tokens = output_tokens + excluded.output_tokens,
+             cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+             cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+             cost = cost + excluded.cost,
+             confirmed_cost = confirmed_cost + excluded.confirmed_cost`,
+          event.day, model, event.purpose, event.calls, event.input, event.output, event.cacheRead,
+          event.cacheWrite, event.cost, event.confirmedCost);
+        this.#track(event.day);
+        break;
       }
-      this.#addWorkspaceDay(row.day, ws, 0, row.cost);
-      if (row.cost !== 0) {
-        this.sql.exec("UPDATE blueprint_uses SET adapt = adapt + ? WHERE ws = ? AND day <= ?",
-            row.cost, ws, row.day);
+      case "opened":
+        this.#addWorkspaceDay(event.day, ws, 1, 0);
+        this.#mark("workspace_days", { ws }, event.day);
+        this.#track(event.day);
+        break;
+      case "gadgetCreated":
+        if (event.gadgetId !== undefined) {
+          this.sql.exec("UPDATE gadget_refs SET maker = ? WHERE ref = ?", user(event.userId),
+              this.#gadget(ws, event.gadgetId));
+        }
+        this.#addToUserDay(event.day, user(event.userId), { gadgets_built: event.count });
+        this.#built(event.day, user(event.userId));
+        this.#track(event.day);
+        break;
+      case "built":
+        this.#built(event.day, user(event.userId));
+        this.#track(event.day);
+        break;
+      case "gadgetOpened": {
+        let person = user(event.userId);
+        let gadget = this.#gadget(ws, event.gadgetId);
+        if (this.#mark("gadget_use_days", { user: person, gadget }, event.day)) {
+          this.#addToUserDay(event.day, person, { gadget_opens: 1 });
+          this.#addGadgetDay(event.day, gadget, { opens: 1 });
+        }
+        this.#mark("gadget_days", { gadget, kind: "used" }, event.day);
+        if (event.other) this.#mark("gadget_days", { gadget, kind: "others" }, event.day);
+        if (this.#did(person, "gadgets", event.day)) {
+          this.#addToDay(event.day, { gadget_users: 1 });
+        }
+        this.#track(event.day);
+        break;
       }
-      let model = clampText(row.model, MAX_NAME_LENGTH);
-      this.sql.exec(
-        `INSERT INTO user_model_daily (user, day, model, spend, calls) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT DO UPDATE SET spend = spend + excluded.spend, calls = calls + excluded.calls`,
-        person, row.day, model, row.cost, row.calls);
-      this.sql.exec(
-        `INSERT INTO model_daily (day, model, purpose, calls, input_tokens, output_tokens,
-           cache_read_tokens, cache_write_tokens, cost, confirmed_cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
-           input_tokens = input_tokens + excluded.input_tokens,
-           output_tokens = output_tokens + excluded.output_tokens,
-           cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-           cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
-           cost = cost + excluded.cost, confirmed_cost = confirmed_cost + excluded.confirmed_cost`,
-        row.day, model, row.purpose, row.calls, row.input, row.output, row.cacheRead,
-        row.cacheWrite, row.cost, row.confirmedCost);
-      this.#track(row.day);
-    }
-    for (let day of batch.opened ?? []) {
-      this.#addWorkspaceDay(day, ws, 1, 0);
-      this.#mark("workspace_days", { ws }, day);
-      this.#track(day);
-    }
-    for (let gadgets of batch.gadgetsCreated ?? []) {
-      if (gadgets.gadgetId !== undefined) {
-        this.sql.exec("UPDATE gadget_refs SET maker = ? WHERE ref = ?", user(gadgets.userId),
-            this.#gadget(ws, gadgets.gadgetId));
-      }
-      this.#addToUserDay(gadgets.day, user(gadgets.userId), { gadgets_built: gadgets.count });
-      this.#built(gadgets.day, user(gadgets.userId));
-      this.#track(gadgets.day);
-    }
-    for (let build of batch.built ?? []) {
-      this.#built(build.day, user(build.userId));
-      this.#track(build.day);
-    }
-    for (let open of batch.gadgetOpens ?? []) {
-      let person = user(open.userId);
-      let gadget = this.#gadget(ws, open.gadgetId);
-      if (this.#mark("gadget_use_days", { user: person, gadget }, open.day)) {
-        this.#addToUserDay(open.day, person, { gadget_opens: 1 });
-        this.#addGadgetDay(open.day, gadget, { opens: 1 });
-      }
-      this.#mark("gadget_days", { gadget, kind: "used" }, open.day);
-      if (open.other) this.#mark("gadget_days", { gadget, kind: "others" }, open.day);
-      if (this.#did(person, "gadgets", open.day)) {
-        this.#addToDay(open.day, { gadget_users: 1 });
-      }
-      this.#track(open.day);
-    }
-    for (let call of batch.connectionCalls ?? []) {
-      let vendor = clampText(call.vendor, MAX_NAME_LENGTH);
-      let actions = call.kind === "action" ? call.calls : 0;
-      this.sql.exec(
-        `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
-        call.day, vendor, call.source, clampText(call.resource ?? "", MAX_NAME_LENGTH),
-        clampText(call.action ?? "", MAX_NAME_LENGTH), call.calls);
-      this.#addToDay(call.day, { [`calls_${call.source}`]: call.calls });
-      this.sql.exec(
-        `INSERT INTO connection_vendor_daily (day, vendor, calls, actions) VALUES (?, ?, ?, ?)
-         ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
-           actions = actions + excluded.actions`,
-        call.day, vendor, call.calls, actions);
-      this.sql.exec(
-        `INSERT INTO user_vendor_daily (user, day, vendor, calls, actions) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
-           actions = actions + excluded.actions`,
-        user(call.userId), call.day, vendor, call.calls, actions);
-      this.#mark("connection_people_days", { vendor, user: user(call.userId) }, call.day);
-      this.#mark("connection_workspace_days", { vendor, ws }, call.day);
-      if (call.gadgetId !== undefined) {
-        let gadget = this.#gadget(ws, call.gadgetId);
+      case "connectionCall": {
+        let vendor = clampText(event.vendor, MAX_NAME_LENGTH);
+        let actions = event.kind === "action" ? event.calls : 0;
         this.sql.exec(
-          `INSERT INTO gadget_services (gadget, vendor, last) VALUES (?, ?, ?)
-           ON CONFLICT DO UPDATE SET last = max(last, excluded.last)`,
-          gadget, vendor, dayNumber(call.day));
+          `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
+           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
+          event.day, vendor, event.source, clampText(event.resource ?? "", MAX_NAME_LENGTH),
+          clampText(event.action ?? "", MAX_NAME_LENGTH), event.calls);
+        this.#addToDay(event.day, { [`calls_${event.source}`]: event.calls });
         this.sql.exec(
-          `INSERT INTO gadget_calls_daily (gadget, day, vendor, source, calls, actions)
-           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
+          `INSERT INTO connection_vendor_daily (day, vendor, calls, actions) VALUES (?, ?, ?, ?)
+           ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
              actions = actions + excluded.actions`,
-          gadget, call.day, vendor, call.source, call.calls, actions);
+          event.day, vendor, event.calls, actions);
+        this.sql.exec(
+          `INSERT INTO user_vendor_daily (user, day, vendor, calls, actions) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
+             actions = actions + excluded.actions`,
+          user(event.userId), event.day, vendor, event.calls, actions);
+        this.#mark("connection_people_days", { vendor, user: user(event.userId) }, event.day);
+        this.#mark("connection_workspace_days", { vendor, ws }, event.day);
+        if (event.gadgetId !== undefined) {
+          let gadget = this.#gadget(ws, event.gadgetId);
+          this.sql.exec(
+            `INSERT INTO gadget_services (gadget, vendor, last) VALUES (?, ?, ?)
+             ON CONFLICT DO UPDATE SET last = max(last, excluded.last)`,
+            gadget, vendor, dayNumber(event.day));
+          this.sql.exec(
+            `INSERT INTO gadget_calls_daily (gadget, day, vendor, source, calls, actions)
+             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
+               actions = actions + excluded.actions`,
+            gadget, event.day, vendor, event.source, event.calls, actions);
+        }
+        this.#track(event.day);
+        break;
       }
-      this.#track(call.day);
+      case "gadgetRun":
+        this.#addGadgetDay(event.day, this.#gadget(ws, event.gadgetId), { runs: event.runs });
+        this.#addToDay(event.day, { runs: event.runs });
+        this.#track(event.day);
+        break;
+      case "blueprintUsed": {
+        let ref = this.#ensureRef(event.blueprintId, known.get(event.blueprintId) ??
+            { title: event.title, author: event.author, bundled: false });
+        this.sql.exec(
+          `INSERT INTO blueprint_uses (ref, day, user, ws, kind, count, adapt)
+           VALUES (?1, ?2, ?3, ?4, ?5, 1, ${this.#workspaceSpend("?4", "?2")})
+           ON CONFLICT DO UPDATE SET count = count + 1`,
+          ref, event.day, user(event.userId), ws, event.kind);
+        this.#track(event.day);
+        break;
+      }
+      case "published": {
+        let ref = this.#ensureRef(event.blueprintId,
+            known.get(event.blueprintId) ??
+              { title: event.title, author: event.author, bundled: false });
+        this.#built(event.day, user(event.author.id));
+        this.#track(event.day);
+        // A workspace created before usage was recorded spent more than the store knows of.
+        let since = this.trackingSince();
+        if (event.workspaceCreated === undefined || since === undefined ||
+            event.workspaceCreated < since) {
+          break;
+        }
+        this.sql.exec(
+          `UPDATE blueprint_refs SET build_cost = ${this.#workspaceSpend("?1", "'0000-00-00'")}
+           WHERE ref = ?2 AND build_cost IS NULL`, ws, ref);
+        break;
+      }
     }
-    for (let run of batch.gadgetRuns ?? []) {
-      this.#addGadgetDay(run.day, this.#gadget(ws, run.gadgetId), { runs: run.runs });
-      this.#addToDay(run.day, { runs: run.runs });
-      this.#track(run.day);
+  }
+
+  // Record what workspace `ws` now is (see WorkspaceSnapshot), unless the snapshot numbered
+  // `sequence` is older than the last applied.
+  #describe(ws: number, about: WorkspaceSnapshot, user: (userId: string) => number,
+            sequence?: number): void {
+    if (sequence !== undefined) {
+      let { described } = this.sql.exec<{ described: number | null }>(
+        "SELECT described FROM workspace_refs WHERE ref = ?", ws).one();
+      if (described !== null && sequence < described) return;
+      this.sql.exec("UPDATE workspace_refs SET described = ? WHERE ref = ?", sequence, ws);
     }
-    if (batch.about) {
-      let { title, owner, gadgets } = batch.about;
+    let { title, owner, gadgets } = about;
       let counted = this.#countedOf(ws);
       this.sql.exec("UPDATE workspace_refs SET title = ?, owner = ? WHERE ref = ?",
           clampText(title, MAX_DIRECTORY_TEXT_LENGTH), owner === undefined ? null : user(owner),
@@ -971,32 +916,6 @@ export class UsageStore {
       // did. That part, its owner and which of its gadgets are listed, reaches into every past
       // day its gadgets were opened, so it is all of the kept figures that go.
       if (this.#countedOf(ws) !== counted) this.sql.exec("DELETE FROM window_memo");
-    }
-    for (let use of batch.blueprintUses ?? []) {
-      let ref = this.#ensureRef(use.blueprintId, known.get(use.blueprintId) ??
-          { title: use.title, author: use.author, bundled: false });
-      this.sql.exec(
-        `INSERT INTO blueprint_uses (ref, day, user, ws, kind, count, adapt)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1, ${this.#workspaceSpend("?4", "?2")})
-         ON CONFLICT DO UPDATE SET count = count + 1`, ref, use.day, user(use.userId), ws, use.kind);
-      this.#track(use.day);
-    }
-    for (let published of batch.published ?? []) {
-      let ref = this.#ensureRef(published.blueprintId,
-          known.get(published.blueprintId) ?? { ...published, bundled: false });
-      let today = usageDay(Date.now());
-      this.#built(today, user(published.author.id));
-      this.#track(today);
-      // A workspace created before usage was recorded spent more than the store knows of.
-      let since = this.trackingSince();
-      if (published.workspaceCreated === undefined || since === undefined ||
-          published.workspaceCreated < since) {
-        continue;
-      }
-      this.sql.exec(
-        `UPDATE blueprint_refs SET build_cost = ${this.#workspaceSpend("?1", "'0000-00-00'")}
-         WHERE ref = ?2 AND build_cost IS NULL`, ws, ref);
-    }
   }
 
   // What of workspace `ws` the windows before count (see #before()): its owner, among those whose

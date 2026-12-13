@@ -13,14 +13,14 @@ import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
 import { seedUsageDemo } from "./usage-demo-seed.js";
 import type { UsageSink } from "./usage-recorder.js";
 import { validateQuery } from "./user-directory.js";
-import { UsageStore, usageWindow, type BlueprintRefInfo, type UsageBatch } from "./usage-store.js";
+import { UsageStore, usageWindow, type BlueprintRefInfo, type UsageMessage } from "./usage-store.js";
 
 const logger = createWorkshopLogger("workshop.usage");
 
-/** Workspaces' usage delivered as it is today (see UsageSink): each batch applied by
+/** Workspaces' usage delivered as it is today (see UsageSink): each message applied by
  * UsageDurableObject.record(), whose answer says it was. */
 export function usageSink(exports: Cloudflare.Exports): UsageSink {
-  return batch => exports.UsageDurableObject.getByName("").record(batch);
+  return message => exports.UsageDurableObject.getByName("").record(message);
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -34,7 +34,7 @@ const FOLDS_PER_ALARM = 12;
 /**
  * The deployment's usage (see AdminApi.getUsageOverview()): the singleton (always `getByName("")`)
  * that keeps usage-store.ts's rollups and answers the admin usage methods. Workspaces send it
- * their usage in batches (UsageRecorder), user DOs each person's active days, and model bindings
+ * their usage in messages (UsageRecorder), user DOs each person's active days, and model bindings
  * each gadget's call.
  *
  * Its own store, not the directory's, though it counts the directory's people and workspaces:
@@ -59,14 +59,14 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * Add one workspace's usage (see UsageBatch). A blueprint seen for the first time is named from
-   * its stored metadata where that can be read, else from what the batch says; one the
+   * Apply one workspace's message (see UsageMessage). A blueprint seen for the first time is named
+   * from its stored metadata where that can be read, else from what the message says; one the
    * deployment ships with has no author. Applied whole, after any metadata reads, or not at all
-   * when it repeats one applied already (UsageBatch.sequence).
+   * when it repeats one applied already (UsageMessage.sequence).
    */
-  async record(batch: UsageBatch): Promise<void> {
+  async record(message: UsageMessage): Promise<void> {
     let known = new Map<string, BlueprintRefInfo>();
-    await Promise.all(this.#store.unknownBlueprints(batch).map(async id => {
+    await Promise.all(this.#store.unknownBlueprints(message).map(async id => {
       let bundled = isBundledBlueprint(id);
       try {
         let record = await this.env.BLUEPRINTS.get<BlueprintKvRecord>(id, "json");
@@ -81,12 +81,14 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
         });
       }
       if (bundled) {
-        let title = [...batch.blueprintUses ?? [], ...batch.published ?? []]
-            .find(use => use.blueprintId === id)?.title ?? id;
+        let named = message.type === "events" ? message.events.find(event =>
+          (event.type === "blueprintUsed" || event.type === "published") &&
+          event.blueprintId === id) : undefined;
+        let title = named && "title" in named ? named.title : id;
         known.set(id, { title, bundled });
       }
     }));
-    this.ctx.storage.transactionSync(() => this.#store.record(batch, known));
+    this.ctx.storage.transactionSync(() => this.#store.record(message, known));
     this.#ensureAlarm();
   }
 

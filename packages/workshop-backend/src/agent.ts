@@ -29,6 +29,7 @@ import {
 } from "./agent-catalog";
 import { formatInstanceInstructions } from "./admin-config";
 import type { AiGatewayLogRoute } from "./ai-gateway";
+import type { ModelRequest } from "./usage-recorder";
 import type { SpawnCallableOptions } from "./agent-spawner-binding";
 import { traceRejectedToolCall, traceTool } from "./agent-tracing";
 import { AgentTurnError, completeText, httpStatusFromError, zeroUsage } from "./ai-invoke";
@@ -449,6 +450,14 @@ export interface AgentHooks {
       },
       usage?: StepUsage, aiGatewayLogId?: string,
       aiGatewayLogRoute?: AiGatewayLogRoute): Promise<boolean>;
+
+  /**
+   * Accounts for a model request of the turn's that no step holds, as commitAgentStep accounts for
+   * a step's: one that failed or was cancelled once the provider reported usage for it, or
+   * (`housekeeping`) a compaction summary, which the chat's cost leaves out.
+   */
+  accountRequest(chatId: number, author: AiChatAuthorInfo, request: ModelRequest,
+      housekeeping?: boolean): void;
 
   /**
    * The history one agent pass replays (see ChatHistory). Read fresh before each pass, since a
@@ -4657,8 +4666,13 @@ async function runAgentPass(
         let message = event.message as AssistantMessage;
         if (message.stopReason === "error" || message.stopReason === "aborted") {
           // Persist nothing from a failed or cancelled model request; retried or rethrown after
-          // the loop returns.
+          // the loop returns. What the provider charged for it still counts.
           turnFailure = message;
+          if (message.usage.totalTokens > 0) {
+            hooks.accountRequest(chatId, author, {usage: message.usage,
+              aiGatewayLogId: handle.lastResponse?.aiGatewayLogId,
+              aiGatewayLogRoute: handle.aiGatewayLogRoute});
+          }
           break;
         }
         // Note: a turn the model completed is persisted even if the user cancelled while its
@@ -4852,6 +4866,7 @@ async function runAgentPass(
           // carries the turn's largest prompt, so it needs the response cap most: without it a
           // model that charges the response to the same window would reject the request outright.
           let summary = (await completeText(handle, {
+            onUsage: request => hooks.accountRequest(chatId, author, request, true),
             systemPrompt: COMPACTION_SYSTEM_PROMPT,
             messages: summaryMessages,
             maxTokens: maxOutputTokens,
