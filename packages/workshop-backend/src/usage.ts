@@ -3,7 +3,7 @@ import type {
   AdminUsageConnectionDetail, AdminUsageGadgetDetail, AdminUsageGadgetFilter,
   AdminUsageGadgetPage, AdminUsageGadgetSort, AdminUsagePersonDetail, AdminUsageSharing,
   AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort, AdminUsageSortDirection,
-  AdminUsageTier,
+  AdminUsagePurpose, AdminUsageTier,
 } from "@gadgets/workshop-shared/api";
 import { DurableObject } from "cloudflare:workers";
 import { isDeploymentAdmin } from "./auth/config.js";
@@ -105,16 +105,16 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   async people(options: {
     days: number; sort: AdminUsagePeopleSort; direction: AdminUsageSortDirection; query: string;
     offset: number; limit: number; tier?: AdminUsageTier; droppedOff?: boolean;
+    engaged?: boolean; model?: string; source?: AdminUsagePurpose;
   }): Promise<AdminUsagePeoplePage> {
-    let { days, sort, direction, query, offset, limit, tier, droppedOff } = options;
+    let { query, ...rest } = options;
     validateQuery(query);
+    if (rest.model !== undefined) validateQuery(rest.model);
     await this.#seedDemoOnce();
-    return await this.#answer(
-        ["people", days, sort, direction, query, offset, limit, tier, droppedOff],
+    return await this.#answer(["people", query, ...Object.entries(rest).flat()],
         async now => {
           let people = await this.#directory.usagePeople(query);
-          return this.#store.people(
-              { days, sort, direction, offset, limit, tier, droppedOff }, now, people,
+          return this.#store.people(rest, now, people,
               id => isDeploymentAdmin(this.env, id));
         });
   }

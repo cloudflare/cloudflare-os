@@ -2000,6 +2000,9 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   async getUsagePeople(options: AdminUsagePeopleQuery = {}): Promise<AdminUsagePeoplePage> {
     // Built field by field, so that nothing else the client sent reaches the store.
     let sort = options.sort ?? "spend";
+    if (options.model !== undefined && options.source !== undefined) {
+      throw new TypeError("People can be filtered by a model or a source, not both.");
+    }
     return await this.#usage.people({
       days: adminUsageDays(options.days), sort,
       direction: options.direction ?? (sort === "name" ? "asc" : "desc"),
@@ -2007,6 +2010,9 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       limit: adminListLimit(options.limit),
       ...options.tier !== undefined && { tier: options.tier },
       ...options.droppedOff !== undefined && { droppedOff: options.droppedOff },
+      ...options.engaged !== undefined && { engaged: options.engaged },
+      ...options.model !== undefined && { model: options.model },
+      ...options.source !== undefined && { source: options.source },
     });
   }
 

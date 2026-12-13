@@ -726,6 +726,8 @@ describe("AdminApiImpl audit log", () => {
     await api.getUsagePeople({ sort: "name" });
     await api.getUsagePeople({ sort: "name", direction: "desc" });
     await api.getUsagePeople({ tier: "new", droppedOff: true });
+    await api.getUsagePeople({ engaged: true, model: "gpt-5.2" });
+    await api.getUsagePeople({ source: "automation" });
     expect(callsTo("usage", "people").map(call => call.args[0])).toStrictEqual([
       { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50 },
       { days: 7, sort: "gadgetsUsed", direction: "desc", query: "ada", offset: 50, limit: 10 },
@@ -733,7 +735,13 @@ describe("AdminApiImpl audit log", () => {
       { days: 30, sort: "name", direction: "desc", query: "", offset: 0, limit: 50 },
       { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50,
         tier: "new", droppedOff: true },
+      { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50,
+        engaged: true, model: "gpt-5.2" },
+      { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50,
+        source: "automation" },
     ]);
+    expect(await rejection(api.getUsagePeople({ model: "gpt-5.2", source: "chat" })))
+        .toBeInstanceOf(TypeError);
     expect(await api.getUsageGadgets()).toStrictEqual(
         { gadgets: [{ ref: 1, services: [{ vendorId: "nobody-binds-this" }] }], total: 1 });
     await api.getUsageGadgets({ days: 7, sort: "opens", direction: "asc", query: "x", offset: 5,

@@ -25,12 +25,13 @@ declare module "cloudflare:workers" {
 //
 // Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12, the quickest of three
 // reads after a first: 266 MB a year in once folded; reads at 7 / 30 / 90 / 365 days, in ms:
-// overview 57 / 81 / 136 / 269 (128 / 179 / 240 / 374 for the first of a day, before the alarm
-// has worked out what it compares with), people by spend 53 / 79 / 152 / 308, by gadgets used
-// 58 / 88 / 173 / 371, by people reached 61 / 113 / 229 / 511, gadgets 147 / 159 / 181 / 231,
-// blueprints 1 / 10 / 34 / 74, connections 6 / 18 / 40 / 105, one gadget 9 / 13 / 21 / 38, one
-// connection 73 / 91 / 121 / 231, one blueprint 0 / 4 / 15 / 42. Runs vary by a fifth or so with
-// what else the machine is doing.
+// overview 65 / 89 / 139 / 240 (128 / 168 / 235 / 299 for the first of a day, before the alarm
+// has worked out what it compares with), people by spend 53 / 78 / 144 / 291, by gadgets used
+// 62 / 90 / 165 / 334, by people reached 65 / 116 / 218 / 461, on one model 98 / 130 / 206 / 376,
+// gadgets 194 / 196 / 219 / 262, run but not opened 118 / 110 / 138 / 190, blueprints
+// 2 / 10 / 34 / 72, connections 7 / 18 / 39 / 98, one gadget 10 / 12 / 21 / 35, one connection
+// 99 / 121 / 160 / 292, one blueprint 0 / 4 / 14 / 35. Runs vary by a fifth or so with what else
+// the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;
@@ -156,8 +157,6 @@ function synthesize(sql: SqlStorage): void {
     FROM load_act GROUP BY day`);
   sql.exec(`UPDATE day_totals SET runs = coalesce((SELECT sum(runs) FROM gadget_stats_daily
     WHERE gadget_stats_daily.day = day_totals.day), 0)`);
-  sql.exec(`INSERT INTO gadget_daily (day, created) SELECT day, sum(builds * (r % 7 = 0))
-    FROM load_act GROUP BY day`);
   // Connections: each vendor's calls by source, resource type and action, and who called them.
   sql.exec(`CREATE TABLE load_calls AS
     SELECT day, d, (SELECT name FROM load_vendors WHERE i = r % 9) AS vendor, u, ws FROM load_act
@@ -186,8 +185,9 @@ function synthesize(sql: SqlStorage): void {
   sql.exec(`INSERT INTO gadget_services (gadget, vendor, last)
     SELECT ws * 2, vendor, ${Math.round((NOW - 364 * DAY_MS - Date.UTC(2020, 0, 1)) / DAY_MS)}
       + max(d) FROM load_calls GROUP BY ws, vendor`);
-  sql.exec(`INSERT INTO gadget_vendor_daily (gadget, day, vendor, calls, actions)
-    SELECT ws * 2, day, vendor, count(*) * 3, count(*) FROM load_calls GROUP BY ws, day, vendor`);
+  sql.exec(`INSERT INTO gadget_calls_daily (gadget, day, vendor, source, calls, actions)
+    SELECT ws * 2, day, vendor, source, count(*) * 3, count(*) FROM load_calls,
+      (SELECT 'gadget' AS source UNION ALL SELECT 'automation') GROUP BY ws, day, vendor, source`);
   // Blueprints: 300, a few dozen of them popular; a use for one active day in 25.
   sql.exec(`INSERT INTO blueprint_refs (ref, blueprint_id, title, author_id, author_name, bundled,
       build_cost)
@@ -218,7 +218,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
       let rows = Object.fromEntries(["user_daily", "user_model_daily", "workspace_daily",
         "connection_daily", "person_days", "workspace_days", "gadget_days", "gadget_use_days",
         "user_workspace_days", "connection_people_days", "connection_workspace_days",
-        "gadget_stats_daily", "gadget_services", "user_vendor_daily", "gadget_vendor_daily",
+        "gadget_stats_daily", "gadget_services", "user_vendor_daily", "gadget_calls_daily",
         "blueprint_uses"].map(table =>
         [table, sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n]));
       return { rows, beforeFold: sql.databaseSize };
@@ -244,7 +244,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
       id: `person-${i + 1}@example.com`, name: `Person ${i + 1}`, created: NOW - (i % 400) * 86_400_000,
     }));
     let counts: DirectoryCounts = {
-      users: USERS, usersCreated: { value: 0, previous: 0 }, workspaces: 3 * USERS,
+      users: USERS, workspaces: 3 * USERS,
       workspacesCreated: { value: 0, previous: 0 },
     };
     // Timed from here across the call into the object (whose own clock stands still while it
@@ -269,6 +269,10 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
             { days, sort: "peopleReached", direction: "desc", offset: 0, limit: 50 }, NOW, people),
         gadgets: store => store.gadgets({ days, sort: "usersBesidesOwner", direction: "desc",
           query: "", offset: 0, limit: 50 }, NOW),
+        gadgetsRunsNotOpened: store => store.gadgets({ days, sort: "runs", direction: "desc",
+          query: "", offset: 0, limit: 50, filter: "runsNotOpened" }, NOW),
+        peopleOnModel: store => store.people({ days, sort: "spend", direction: "desc", offset: 0,
+          limit: 50, model: "claude-sonnet-5-5" }, NOW, people),
         blueprints: store => store.blueprints(days, NOW),
         connections: store => store.connections(days, NOW),
         gadget: store => store.gadget(2, days, NOW),

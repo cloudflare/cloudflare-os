@@ -24,7 +24,7 @@ import {
 //     happened on. Distinct counts over any
 //     window (people active, gadgets used, a person's workspaces) are one pass over these, never
 //     over a window's daily rows, and they are exact however far back the window reaches;
-//   - gadget_daily, day_totals and connection_vendor_daily, a few rows a day, kept for good and
+//   - day_totals and connection_vendor_daily, a few rows a day, kept for good and
 //     kept up to date as usage arrives (a day's active people are counted as each first shows);
 //     workspace_gadgets, one row a workspace;
 //   - blueprint_refs and blueprint_uses, kept whole (blueprint uses are few), each use with what
@@ -141,11 +141,11 @@ export type UsageBatch = {
 /** A blueprint as the store names it, from what a caller reported or what its metadata says. */
 export type BlueprintRefInfo = { title: string; author?: NamedUser; bundled: boolean };
 
-/** What the directory holds that the overview reports beside usage: accounts and workspaces, in
- * all and created in the window and the one before it (see UserDirectoryDurableObject). */
+/** What the directory holds that the overview reports beside usage: accounts in all, and
+ * workspaces in all and created in the window and the one before it (see
+ * UserDirectoryDurableObject). */
 export type DirectoryCounts = {
   users: number;
-  usersCreated: AdminUsageCount;
   workspaces: number;
   workspacesCreated: AdminUsageCount;
 };
@@ -307,19 +307,29 @@ function unionOf(rows: { first: number; bits: ArrayBuffer }[])
   return { first, last: days.at(-1) ?? first, bits };
 }
 
-// A person's tier (see AdminUsageTier) and whether they are engaged, on day number `end`: "new"
-// if their account was created (`created`, a day number) fewer than ADMIN_USAGE_TIER_DAYS days
-// before, else from their active days in the ADMIN_USAGE_TIER_DAYS days ending then.
+// Picks, in a table keyed by `gadget`, the gadgets getUsageGadgets() does not list: deleted, or
+// not yet described. Few, and indexed (gadget_refs_unlisted).
+const UNLISTED_GADGET =
+  "gadget IN (SELECT ref FROM gadget_refs WHERE live = 0 OR title IS NULL)";
+
+// Whether an account created on day number `created` is new on day number `end` (see
+// AdminUsageTier): created fewer than ADMIN_USAGE_TIER_DAYS days before.
+function isNew(created: number | undefined, end: number): boolean {
+  return created !== undefined && created <= end && end - created < ADMIN_USAGE_TIER_DAYS;
+}
+
+// A person's tier (see AdminUsageTier) on day number `end`, from their active days in the
+// ADMIN_USAGE_TIER_DAYS days ending then and the day their account was created (`created`).
 function tierOn(active: { first: number; bits: ArrayBuffer } | undefined, end: number,
-                created?: number): { tier: AdminUsageTier; engaged: boolean } {
-  if (created !== undefined && end - created < ADMIN_USAGE_TIER_DAYS) {
-    return { tier: "new", engaged: false };
-  }
+                created?: number): AdminUsageTier {
   let n = active ? daysIn(active.first, active.bits, end - ADMIN_USAGE_TIER_DAYS + 1, end) : 0;
-  return {
-    tier: n >= 16 ? "frequent" : n >= 4 ? "weekly" : n >= 1 ? "occasional" : "inactive",
-    engaged: n >= 8,
-  };
+  return n === 0 ? "inactive" : isNew(created, end) ? "new" : n >= 16 ? "frequent"
+    : n >= 4 ? "weekly" : "occasional";
+}
+
+// Whether a person in `tier` is engaged (see AdminUsageOverview.people.engaged).
+function isEngaged(tier: AdminUsageTier): boolean {
+  return tier === "frequent" || tier === "weekly";
 }
 
 // The most called of `rows` (name, calls), at most TOP_NAMES.
@@ -351,8 +361,8 @@ const FOLDS: { daily: string; monthly: string; keys: string[]; sums: [string, st
     sums: [["spend", "spend"]] },
   { daily: "user_vendor_daily", monthly: "user_vendor_monthly", keys: ["user", "vendor"],
     sums: [["calls", "calls"], ["actions", "actions"]] },
-  { daily: "gadget_vendor_daily", monthly: "gadget_vendor_monthly", keys: ["gadget", "vendor"],
-    sums: [["calls", "calls"], ["actions", "actions"]] },
+  { daily: "gadget_calls_daily", monthly: "gadget_calls_monthly",
+    keys: ["gadget", "vendor", "source"], sums: [["calls", "calls"], ["actions", "actions"]] },
 ];
 
 // day_totals' column for spend on each purpose, and for connection calls from each source.
@@ -366,7 +376,7 @@ const MODEL_COLUMNS = `calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
 // The tables' version, kept in usage_meta as `schema`. A store at an earlier one is brought up to
 // date by MIGRATIONS, MIGRATIONS[n - 1] taking version n to n + 1, when it is next opened; a
 // change to a table adds one and creates the table anew in #create() as it now is.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   // 2: builders are people who built, no longer anyone who started a turn, who are now chatters;
   // spend by purpose and actions are kept by day; workspaces and gadgets are described.
@@ -444,6 +454,12 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
     sql.exec(`INSERT INTO day_totals (day, active, chatters, gadget_users, spend, runs)
       SELECT day, 0, 0, 0, 0, sum(runs) FROM gadget_stats_daily GROUP BY day HAVING sum(runs) > 0
       ON CONFLICT DO UPDATE SET runs = excluded.runs`);
+  },
+  // 6: gadgets made are counted from those that exist (gadget_refs.created), and gadgets opened
+  // among those alone, so what was kept of either goes.
+  sql => {
+    sql.exec("DROP TABLE IF EXISTS gadget_daily");
+    sql.exec("DROP TABLE IF EXISTS window_memo");
   },
 ];
 
@@ -536,9 +552,10 @@ export class UsageStore {
     // woke it.
     both("gadget_stats", "gadget INTEGER NOT NULL, opens INTEGER NOT NULL, runs INTEGER NOT NULL",
         "$, gadget");
-    // The calls a gadget's own code, UI or hooks made by vendor, `actions` of them actions.
-    both("gadget_vendor", "gadget INTEGER NOT NULL, vendor TEXT NOT NULL, calls INTEGER NOT NULL, " +
-        "actions INTEGER NOT NULL", "gadget, $, vendor");
+    // The calls a gadget's own code or UI ("gadget") or hooks ("automation") made, by vendor and
+    // source, `actions` of them actions.
+    both("gadget_calls", "gadget INTEGER NOT NULL, vendor TEXT NOT NULL, source TEXT NOT NULL, " +
+        "calls INTEGER NOT NULL, actions INTEGER NOT NULL", "gadget, $, vendor, source");
     // The last day (a day number, see dayNumber()) a gadget's own calls reached a vendor.
     table(`gadget_services (gadget INTEGER NOT NULL, vendor TEXT NOT NULL, last INTEGER NOT NULL,
       PRIMARY KEY (gadget, vendor))`);
@@ -558,12 +575,12 @@ export class UsageStore {
     bitmap("gadget_use_days", "user INTEGER NOT NULL, gadget INTEGER NOT NULL");
     index("gadget_use_days_by_gadget ON gadget_use_days (gadget, last)");
     index("workspace_refs_by_owner ON workspace_refs (owner)");
+    index("gadget_refs_unlisted ON gadget_refs (ref) WHERE live = 0 OR title IS NULL");
     bitmap("user_workspace_days", "user INTEGER NOT NULL, ws INTEGER NOT NULL");
     bitmap("connection_people_days", "vendor TEXT NOT NULL, user INTEGER NOT NULL");
     bitmap("connection_workspace_days", "vendor TEXT NOT NULL, ws INTEGER NOT NULL");
 
     // Kept by day for good: a few rows a day.
-    table("gadget_daily (day TEXT PRIMARY KEY, created INTEGER NOT NULL)");
     table(`day_totals (day TEXT PRIMARY KEY, active INTEGER NOT NULL, chatters INTEGER NOT NULL,
       gadget_users INTEGER NOT NULL, spend REAL NOT NULL, builders INTEGER NOT NULL DEFAULT 0,
       ${SPEND_COLUMNS.map(name => `${name} REAL NOT NULL DEFAULT 0`).join(", ")},
@@ -808,10 +825,6 @@ export class UsageStore {
       this.#track(day);
     }
     for (let gadgets of batch.gadgetsCreated ?? []) {
-      this.sql.exec(
-        `INSERT INTO gadget_daily (day, created) VALUES (?, ?)
-         ON CONFLICT DO UPDATE SET created = created + excluded.created`,
-        gadgets.day, gadgets.count);
       this.#addToUserDay(gadgets.day, user(gadgets.userId), { gadgets_built: gadgets.count });
       this.#built(gadgets.day, user(gadgets.userId));
       this.#track(gadgets.day);
@@ -861,10 +874,10 @@ export class UsageStore {
            ON CONFLICT DO UPDATE SET last = max(last, excluded.last)`,
           gadget, vendor, dayNumber(call.day));
         this.sql.exec(
-          `INSERT INTO gadget_vendor_daily (gadget, day, vendor, calls, actions)
-           VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
+          `INSERT INTO gadget_calls_daily (gadget, day, vendor, source, calls, actions)
+           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
              actions = actions + excluded.actions`,
-          gadget, call.day, vendor, call.calls, call.action ? call.calls : 0);
+          gadget, call.day, vendor, call.source, call.calls, call.action ? call.calls : 0);
       }
       this.#track(call.day);
     }
@@ -1057,7 +1070,7 @@ export class UsageStore {
     // Distinct gadgets and workspaces opened over the window, beside the window before.
     let before = this.#before(window);
     let [from, to] = [dayNumber(window.from), dayNumber(window.to)];
-    let opened = this.#countRows("gadget_days", "kind", from, to);
+    let opened = this.#openedListed(from, to);
     let gadgets = (kind: string) => count(opened.get(kind) ?? 0, before.gadgets[kind] ?? 0);
     let workspacesOpened = count(
       this.#countRows("workspace_days", "'active'", from, to).get("active") ?? 0,
@@ -1094,8 +1107,8 @@ export class UsageStore {
         monthlyActive: people.monthlyActive, builders: people.builders,
         chattedOnly: people.chattedOnly, gadgetsOnly: people.gadgetsOnly,
         signedInOnly: people.signedInOnly, reachBuilders: people.reachBuilders,
-        engaged: people.engaged, tiers: people.tiers, droppedOff: people.droppedOff,
-        created: directory.usersCreated,
+        engaged: people.engaged, tiers: people.tiers, neverActive: people.neverActive,
+        droppedOff: people.droppedOff, created: people.created,
       },
       workspaces: {
         total: directory.workspaces,
@@ -1105,9 +1118,8 @@ export class UsageStore {
       gadgets: {
         total: this.sql.exec<{ n: number | null }>(
           "SELECT sum(count) AS n FROM workspace_gadgets").one().n ?? 0,
-        created: this.#both(
-          "SELECT sum(created) AS value FROM gadget_daily WHERE day BETWEEN ?1 AND ?2", window,
-          false),
+        created: this.#both(`SELECT count(*) AS value FROM gadget_refs
+          WHERE live = 1 AND title IS NOT NULL AND created BETWEEN ?1 AND ?2`, window, false),
         used: gadgets("used"),
         usedByOthers: gadgets("others"),
         users: people.gadgetUsers,
@@ -1146,12 +1158,12 @@ export class UsageStore {
     };
   }
 
-  // AdminUsageOverview.people's counts of usage (`total` and `created` are the directory's),
-  // gadgets.users, and the people active in the 7 days ending on each day of the window, from one
-  // pass over the bitmaps of people's days and one over those of the gadgets others opened. Tiers
-  // and `engaged` are judged for each of the directory's `accounts`.
+  // AdminUsageOverview.people's counts of usage (`total` is the directory's), gadgets.users, and
+  // the people active in the 7 days ending on each day of the window, from one pass over the
+  // bitmaps of people's days and one over those of the gadgets others opened. Tiers, `engaged`,
+  // `neverActive` and `created` are judged for each of the directory's `accounts`.
   #peopleStats(window: UsageWindow, accounts: readonly DirectoryPerson[])
-      : Omit<AdminUsageOverview["people"], "total" | "created"> & {
+      : Omit<AdminUsageOverview["people"], "total"> & {
         gadgetUsers: AdminUsageCount; weeklyByDay: number[];
       } {
     let [from, end, previousFrom, previousTo] = [window.from, window.to, window.previousFrom,
@@ -1185,16 +1197,22 @@ export class UsageStore {
     }
     let tiers = Object.fromEntries(ADMIN_USAGE_TIERS.map(tier => [tier, 0])) as
         Record<AdminUsageTier, number>;
-    let engaged = [0, 0];
+    let [engaged, created] = [[0, 0], [0, 0]];
+    let neverActive = 0;
+    let everActive = new Set(this.sql.exec<{ user: number }>(
+      "SELECT user FROM person_days WHERE kind = 'active'").toArray().map(row => row.user));
     let refs = this.#userRefs(accounts.map(account => account.id));
     for (let account of accounts) {
       let ref = refs.get(account.id);
       let days = ref === undefined ? undefined : active.get(ref);
-      let created = account.created === undefined ? undefined : dayOf(account.created);
-      let today = tierOn(days, end, created);
-      tiers[today.tier]++;
-      if (today.engaged) engaged[0]++;
-      if (tierOn(days, previousTo, created).engaged) engaged[1]++;
+      let made = account.created === undefined ? undefined : dayOf(account.created);
+      let tier = tierOn(days, end, made);
+      tiers[tier]++;
+      if (isEngaged(tier)) engaged[0]++;
+      if (isEngaged(tierOn(days, previousTo, made))) engaged[1]++;
+      if (isNew(made, end)) created[0]++;
+      if (isNew(made, previousTo)) created[1]++;
+      if (ref === undefined || !everActive.has(ref)) neverActive++;
     }
     return {
       active: pair("active"),
@@ -1207,7 +1225,9 @@ export class UsageStore {
       reachBuilders: pair("reach"),
       engaged: count(engaged[0], engaged[1]),
       tiers,
+      neverActive,
       droppedOff,
+      created: count(created[0], created[1]),
       gadgetUsers: pair("gadgetUsers"),
       weeklyByDay,
     };
@@ -1260,13 +1280,23 @@ export class UsageStore {
     if (kept) return JSON.parse(kept.value) as Before;
     let value: Before = {
       adoption: this.#adoption(from, to),
-      gadgets: Object.fromEntries(this.#countRows("gadget_days", "kind", from, to)),
+      gadgets: Object.fromEntries(this.#openedListed(from, to)),
       workspaces: this.#countRows("workspace_days", "'active'", from, to).get("active") ?? 0,
     };
     this.sql.exec(`INSERT INTO window_memo (key, through, value) VALUES (?, ?, ?)
       ON CONFLICT DO UPDATE SET through = excluded.through, value = excluded.value`,
       key, to, JSON.stringify(value));
     return value;
+  }
+
+  // The gadgets getUsageGadgets() lists opened from `from` to `to` (day numbers), by kind of
+  // gadget_days: all those opened, less the few it does not list.
+  #openedListed(from: number, to: number): Map<string | number, number> {
+    let opened = this.#countRows("gadget_days", "kind", from, to);
+    for (let [kind, n] of this.#countRows("gadget_days", "kind", from, to, UNLISTED_GADGET)) {
+      opened.set(kind, opened.get(kind)! - n);
+    }
+    return opened;
   }
 
   // The refs standing for those of `userIds` the store has seen: for a long list, from one read of
@@ -1328,14 +1358,16 @@ export class UsageStore {
 
   /**
    * One page of AdminUsagePeoplePage over `directory`, the people the directory lists for the
-   * query: those active in the window first, each part ordered by `sort` (ties by id). Sums the
+   * query, filtered as AdminUsagePeopleQuery says (`model` and `source` not both): those active in
+   * the window first, each part ordered by `sort`, ties as that says. Sums the
    * window by person in one pass over its rows; a page's top models, workspaces and gadgets used
    * are read for its people alone, unless the page is sorted by one of them. `offset` and `limit`
    * are validated by the caller.
    */
   people(options: {
     days: number; sort: AdminUsagePeopleSort; direction: AdminUsageSortDirection; offset: number;
-    limit: number; tier?: AdminUsageTier; droppedOff?: boolean;
+    limit: number; tier?: AdminUsageTier; droppedOff?: boolean; engaged?: boolean;
+    model?: string; source?: AdminUsagePurpose;
   }, now: number, directory: readonly DirectoryPerson[],
          isAdmin: (id: string) => boolean = () => false): AdminUsagePeoplePage {
     let window = usageWindow(options.days, now);
@@ -1350,6 +1382,18 @@ export class UsageStore {
            "SELECT user, turns, spend, gadgets_built FROM user_monthly WHERE 1")}
          GROUP BY user`, ...bindings)) {
       totals.set(row.user, row);
+    }
+    // With a model or source filter, the spend on it by person, those charged nothing left out.
+    let on: Map<number, number> | undefined;
+    if (options.model !== undefined || options.source !== undefined) {
+      let [table, column] = options.model !== undefined ? ["user_model", "model"]
+        : ["user_purpose", "purpose"];
+      on = new Map(this.sql.exec<{ user: number; spend: number }>(
+        `SELECT user, sum(spend) AS spend FROM ${this.#span(
+          `SELECT user, spend FROM ${table}_daily WHERE ${column} = ?4`,
+          `SELECT user, spend FROM ${table}_monthly WHERE ${column} = ?4`)}
+         GROUP BY user HAVING sum(spend) > 0`,
+        ...bindings, options.model ?? options.source!).toArray().map(row => [row.user, row.spend]));
     }
     // Everyone's active days (see #did()), the one bitmap activeDays, lastActive and tier read.
     let activity = new Map<number, { first: number; last: number; bits: ArrayBuffer }>();
@@ -1389,7 +1433,7 @@ export class UsageStore {
     type Counted = keyof typeof counts;
     type Row = DirectoryPerson & Totals & Partial<Record<Counted, number>> & {
       ref?: number; activeDays: number; lastActive?: string; tier: AdminUsageTier;
-      active: boolean; blueprintCopies: number;
+      active: boolean; blueprintCopies: number; spendOn?: number;
     };
     let [previousFrom, previousTo] = [dayNumber(window.previousFrom), dayNumber(window.previousTo)];
     let rows: Row[] = directory.flatMap(person => {
@@ -1397,8 +1441,11 @@ export class UsageStore {
       let days = ref === undefined ? undefined : activity.get(ref);
       let activeDays = days ? daysIn(days.first, days.bits, from, to) : 0;
       let tier = tierOn(days, to, person.created === undefined ? undefined
-        : dayOf(person.created)).tier;
+        : dayOf(person.created));
       if (options.tier !== undefined && tier !== options.tier) return [];
+      if (options.engaged !== undefined && isEngaged(tier) !== options.engaged) return [];
+      let spendOn = on && (ref === undefined ? undefined : on.get(ref));
+      if (on && spendOn === undefined) return [];
       if (options.droppedOff !== undefined && options.droppedOff !==
           (activeDays === 0 && days !== undefined &&
             anyDay(days.first, days.bits, previousFrom, previousTo))) {
@@ -1411,6 +1458,7 @@ export class UsageStore {
         ...days && { lastActive: usageDay(EPOCH_MS + days.last * DAY_MS) },
         tier,
         blueprintCopies: copies.get(person.id) ?? 0,
+        ...spendOn !== undefined && { spendOn },
       }];
     });
     let sort = options.sort;
@@ -1421,15 +1469,17 @@ export class UsageStore {
     let byId = (a: Row, b: Row) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     let most = (field: "activeDays" | "turns" | "spend" | "gadgetsBuilt" | "blueprintCopies" |
         Counted) => (a: Row, b: Row) => (b[field] ?? 0) - (a[field] ?? 0);
+    let latest = (a: Row, b: Row) => (b.lastActive ?? "") < (a.lastActive ?? "") ? -1
+      : (b.lastActive ?? "") > (a.lastActive ?? "") ? 1 : 0;
+    let byName = (a: Row, b: Row) => {
+      let [x, y] = [a.name.toLowerCase(), b.name.toLowerCase()];
+      return x < y ? -1 : x > y ? 1 : 0;
+    };
     let order = {
-      spend: most("spend"),
-      activeDays: (a: Row, b: Row) => most("activeDays")(a, b) || most("spend")(a, b),
-      lastActive: (a: Row, b: Row) => (b.lastActive ?? "") < (a.lastActive ?? "") ? -1
-        : (b.lastActive ?? "") > (a.lastActive ?? "") ? 1 : 0,
-      name: (a: Row, b: Row) => {
-        let [x, y] = [a.name.toLowerCase(), b.name.toLowerCase()];
-        return x < y ? -1 : x > y ? 1 : 0;
-      },
+      spend: on ? (a: Row, b: Row) => (b.spendOn ?? 0) - (a.spendOn ?? 0) : most("spend"),
+      activeDays: most("activeDays"),
+      lastActive: latest,
+      name: byName,
       turns: most("turns"),
       workspaces: most("workspaces"),
       gadgetsBuilt: most("gadgetsBuilt"),
@@ -1441,8 +1491,11 @@ export class UsageStore {
     let sign = options.direction === (sort === "name" ? "asc" : "desc") ? 1 : -1;
     // A person with no day to order by comes last either way.
     let none = (row: Row) => Number(sort === "lastActive" && row.lastActive === undefined);
+    // Ties by active days, spend and the last day active, most first, then by name and id.
+    let ties = (a: Row, b: Row) => most("activeDays")(a, b) || most("spend")(a, b) ||
+      latest(a, b) || byName(a, b) || byId(a, b);
     let page = rows.toSorted((a, b) => Number(b.active) - Number(a.active) ||
-        none(a) - none(b) || sign * order(a, b) || byId(a, b))
+        none(a) - none(b) || sign * order(a, b) || ties(a, b))
         .slice(options.offset, options.offset + options.limit);
 
     let people = page.map((row): AdminUsagePerson => {
@@ -1465,6 +1518,7 @@ export class UsageStore {
         turns: row.turns,
         spend: dollars(row.spend),
         ...topModel !== undefined && { topModel },
+        ...row.spendOn !== undefined && { spendOn: dollars(row.spendOn) },
         gadgetsBuilt: row.gadgetsBuilt,
         gadgetsUsed: of("gadgetsUsed"),
         peopleReached: of("peopleReached"),
@@ -1648,9 +1702,10 @@ export class UsageStore {
          JOIN workspace_refs ON workspace_refs.ref = gadget_refs.ws
          WHERE last >= ? AND ${only("gadget_use_days.gadget", refs)}
          GROUP BY gadget_use_days.gadget`, from).toArray().map(row => [row.gadget, row])),
+      // The last day each was opened, as a day number.
       lastUsed: (refs?: number[]) => new Map(this.sql.exec<{ gadget: number; last: number }>(
         `SELECT gadget, last FROM gadget_days WHERE kind = 'used' AND ${only("gadget", refs)}`)
-          .toArray().map(row => [row.gadget, usageDay(EPOCH_MS + row.last * DAY_MS)])),
+          .toArray().map(row => [row.gadget, row.last])),
       spend: (workspaces?: number[]) => new Map(this.sql.exec<{ ws: number; spend: number }>(
         `SELECT ws, sum(spend) AS spend FROM ${this.#span(
           `SELECT ws, spend FROM workspace_daily WHERE spend != 0 AND ${only("ws", workspaces)}`,
@@ -1663,13 +1718,18 @@ export class UsageStore {
       workspaceTitle: string | null; ws: number; owner?: NamedUser;
       sharing: AdminUsageSharing | null; collaborators: number;
     };
-    // A filter's condition on the gadget (gadget_refs) and its owner (workspace_refs.owner).
+    // A filter's condition on the gadget (gadget_refs) and its owner (workspace_refs.owner), the
+    // window's first day number ?1 and its first and last days ?3 and ?4; "runsNotOpened" is
+    // "unused" here, those that ran picked below.
+    let opened = (kind: string) => `EXISTS (SELECT 1 FROM gadget_days
+      WHERE gadget = gadget_refs.ref AND kind = '${kind}' AND last >= ?1)`;
     let filter = {
       all: "1",
-      used: `EXISTS (SELECT 1 FROM gadget_days WHERE gadget = gadget_refs.ref AND kind = 'used'
-        AND last >= ?1)`,
-      unused: `NOT EXISTS (SELECT 1 FROM gadget_days WHERE gadget = gadget_refs.ref
-        AND kind = 'used' AND last >= ?1)`,
+      used: opened("used"),
+      unused: `NOT ${opened("used")}`,
+      usedByOthers: opened("others"),
+      madeInWindow: "gadget_refs.created BETWEEN ?3 AND ?4",
+      runsNotOpened: `NOT ${opened("used")}`,
       ownerInactive: `NOT EXISTS (SELECT 1 FROM person_days WHERE user = workspace_refs.owner
         AND kind = 'active' AND last >= ?1)`,
     }[options.filter ?? "all"];
@@ -1681,13 +1741,29 @@ export class UsageStore {
          FROM gadget_refs JOIN workspace_refs ON workspace_refs.ref = gadget_refs.ws
          LEFT JOIN user_refs ON user_refs.ref = workspace_refs.owner
          WHERE live = 1 AND gadget_refs.title IS NOT NULL AND ${filter}
-           AND (?2 IS NULL OR gadget_refs.ref = ?2)`, from, options.ref ?? null)) {
+           AND (?2 IS NULL OR gadget_refs.ref = ?2)`, from, options.ref ?? null,
+        ...filter.includes("?3") ? [window.from, window.to] : [])) {
       let owner = row.owner === null ? undefined
         : { id: row.owner, name: names.get(row.owner) ?? row.owner };
       if (query === "" || [row.title, row.workspaceTitle, owner?.id, owner?.name]
           .some(text => text?.toLowerCase().includes(query))) {
         listed.push({ ...row, owner });
       }
+    }
+    // Each count read for every gadget listed, at most once: by ref for a few, else for all.
+    let once = <T>(read: () => T) => {
+      let value: T | undefined;
+      return () => value ??= read();
+    };
+    let few = listed.length <= 500 ? listed : undefined;
+    let [listedRefs, listedWorkspaces] = [few?.map(row => row.ref), few?.map(row => row.ws)];
+    let all = {
+      stats: once(() => counts.stats(listedRefs)), users: once(() => counts.users(listedRefs)),
+      lastUsed: once(() => counts.lastUsed(listedRefs)),
+      spend: once(() => counts.spend(listedWorkspaces)),
+    };
+    if (options.filter === "runsNotOpened") {
+      listed = listed.filter(row => (all.stats().get(row.ref)?.runs ?? 0) > 0);
     }
     // How many are reached each way, before `sharing` picks among them.
     let bySharing = Object.fromEntries(ADMIN_USAGE_SHARING.map(way => [way, 0])) as
@@ -1697,42 +1773,34 @@ export class UsageStore {
       listed = listed.filter(row => (row.sharing ?? "private") === options.sharing);
     }
 
-    // What the sort orders by, for every gadget listed.
-    let key: (row: Listed) => number | string;
-    switch (options.sort) {
-      case "usersBesidesOwner": case "users": {
-        let users = counts.users();
-        let field: "users" | "others" = options.sort === "users" ? "users" : "others";
-        key = row => users.get(row.ref)?.[field] ?? 0;
-        break;
-      }
-      case "opens": {
-        let stats = counts.stats();
-        key = row => stats.get(row.ref)?.opens ?? 0;
-        break;
-      }
-      case "lastUsed": {
-        let lastUsed = counts.lastUsed();
-        key = row => lastUsed.get(row.ref) ?? "";
-        break;
-      }
-      case "created":
-        key = row => row.created ?? "";
-        break;
-      case "spend": {
-        let spend = counts.spend();
-        key = row => spend.get(row.ws) ?? 0;
-        break;
-      }
-    }
-    let keys = new Map(listed.map(row => [row.ref, key(row)]));
+    // What the sort orders by, and the ties (see AdminUsageGadgetQuery.sort), for every gadget
+    // listed.
+    let field = {
+      usersBesidesOwner: (row: Listed) => all.users().get(row.ref)?.others ?? 0,
+      users: (row: Listed) => all.users().get(row.ref)?.users ?? 0,
+      opens: (row: Listed) => all.stats().get(row.ref)?.opens ?? 0,
+      runs: (row: Listed) => all.stats().get(row.ref)?.runs ?? 0,
+      lastUsed: (row: Listed) => all.lastUsed().get(row.ref) ?? "",
+      created: (row: Listed) => row.created ?? "",
+      spend: (row: Listed) => all.spend().get(row.ws) ?? 0,
+    };
+    let sorts = [options.sort, ...(["usersBesidesOwner", "users", "lastUsed"] as const)
+      .filter(sort => sort !== options.sort)];
+    // The ties' keys as numbers by position (a day as its number, none as -1), the sort's as is.
+    let primary = listed.map(row => field[options.sort](row) as number | string);
+    let ties = sorts.slice(1).map(sort => Float64Array.from(listed, row => {
+      let key = field[sort](row);
+      return key === "" ? -1 : Number(key);
+    }));
     let sign = options.direction === "desc" ? 1 : -1;
+    let most = (x: number | string, y: number | string) => x < y ? 1 : x > y ? -1 : 0;
     // A gadget with no day to order by ("") comes last either way.
-    let page = listed.toSorted((a, b) => {
-      let [x, y] = [keys.get(a.ref)!, keys.get(b.ref)!];
-      return Number(x === "") - Number(y === "") || sign * (x < y ? 1 : x > y ? -1 : 0) ||
-        a.ref - b.ref;
-    }).slice(options.offset, options.offset + options.limit);
+    let page = Array.from(listed.keys()).sort((a, b) => {
+      let [x, y] = [primary[a]!, primary[b]!];
+      let order = Number(x === "") - Number(y === "") || sign * most(x, y);
+      for (let i = 0; order === 0 && i < ties.length; i++) order = ties[i]![b]! - ties[i]![a]!;
+      return order || listed[a]!.ref - listed[b]!.ref;
+    }).slice(options.offset, options.offset + options.limit).map(i => listed[i]!);
 
     let refs = page.map(row => row.ref);
     let stats = counts.stats(refs);
@@ -1752,7 +1820,8 @@ export class UsageStore {
       ...row.workspaceTitle !== null && { workspaceTitle: row.workspaceTitle },
       ...row.owner && { owner: row.owner },
       ...row.created !== null && { created: row.created },
-      ...lastUsed.has(row.ref) && { lastUsed: lastUsed.get(row.ref) },
+      ...lastUsed.has(row.ref) &&
+        { lastUsed: usageDay(EPOCH_MS + lastUsed.get(row.ref)! * DAY_MS) },
       opens: stats.get(row.ref)?.opens ?? 0,
       users: users.get(row.ref)?.users ?? 0,
       usersBesidesOwner: users.get(row.ref)?.others ?? 0,
@@ -1855,8 +1924,8 @@ export class UsageStore {
       }),
       connections: this.sql.exec<{ vendor: string; calls: number; actions: number }>(
         `SELECT vendor, sum(calls) AS calls, sum(actions) AS actions FROM ${this.#span(
-          "SELECT vendor, calls, actions FROM gadget_vendor_daily WHERE gadget = ?4",
-          "SELECT vendor, calls, actions FROM gadget_vendor_monthly WHERE gadget = ?4")}
+          "SELECT vendor, calls, actions FROM gadget_calls_daily WHERE gadget = ?4",
+          "SELECT vendor, calls, actions FROM gadget_calls_monthly WHERE gadget = ?4")}
          GROUP BY vendor ORDER BY calls DESC, vendor`, ...bindings).toArray().map(vendor => ({
           vendorId: vendor.vendor, reads: vendor.calls - vendor.actions, actions: vendor.actions,
         })),
@@ -1884,6 +1953,33 @@ export class UsageStore {
          GROUP BY at, source`, ...bindings)) {
       sources.set(`${row.day} ${row.source}`, row.calls);
     }
+    // Each gadget's own calls, by source; the top ones named.
+    let gadgets = new Map<number, { calls: number; sources: Map<string, number> }>();
+    for (let row of this.sql.exec<{ gadget: number; source: string; calls: number }>(
+        `SELECT gadget, source, sum(calls) AS calls FROM ${this.#span(
+          "SELECT gadget, source, calls FROM gadget_calls_daily WHERE vendor = ?4",
+          "SELECT gadget, source, calls FROM gadget_calls_monthly WHERE vendor = ?4")}
+         GROUP BY gadget, source`, ...bindings)) {
+      let gadget = gadgets.get(row.gadget);
+      if (!gadget) gadgets.set(row.gadget, gadget = { calls: 0, sources: new Map() });
+      gadget.calls += row.calls;
+      gadget.sources.set(row.source, row.calls);
+    }
+    let topGadgets = [...gadgets].toSorted(([a, x], [b, y]) => y.calls - x.calls || a - b)
+      .slice(0, 10).flatMap(([ref, { calls, sources }]) => this.sql.exec<{ title: string;
+          workspaceTitle: string | null; owner: string | null }>(
+        `SELECT coalesce(gadget_refs.title, '') AS title, workspace_refs.title AS workspaceTitle,
+           user_id AS owner FROM gadget_refs
+         JOIN workspace_refs ON workspace_refs.ref = gadget_refs.ws
+         LEFT JOIN user_refs ON user_refs.ref = workspace_refs.owner
+         WHERE gadget_refs.ref = ?`, ref).toArray().map(row => ({
+        ref, title: row.title,
+        ...row.workspaceTitle !== null && { workspaceTitle: row.workspaceTitle },
+        ...row.owner !== null && { owner: named(row.owner) },
+        calls,
+        bySource: ADMIN_USAGE_CONNECTION_SOURCES.map(source =>
+          ({ source, calls: sources.get(source) ?? 0 })),
+      })));
     return {
       connection, days, from: window.from, to: window.to,
       topPeople: this.sql.exec<{ user: string; calls: number; actions: number }>(
@@ -1893,23 +1989,7 @@ export class UsageStore {
          JOIN user_refs ON user_refs.ref = called.user
          GROUP BY user_id ORDER BY calls DESC, user_id LIMIT 10`, ...bindings).toArray()
           .map(row => ({ person: named(row.user), calls: row.calls, actions: row.actions })),
-      topGadgets: this.sql.exec<{ ref: number; title: string; workspaceTitle: string | null;
-          owner: string | null; calls: number }>(
-        `SELECT gadget_refs.ref AS ref, coalesce(gadget_refs.title, '') AS title,
-           workspace_refs.title AS workspaceTitle, user_id AS owner, sum(calls) AS calls
-         FROM ${this.#span(
-           "SELECT gadget, calls FROM gadget_vendor_daily WHERE vendor = ?4",
-           "SELECT gadget, calls FROM gadget_vendor_monthly WHERE vendor = ?4")} AS called
-         JOIN gadget_refs ON gadget_refs.ref = called.gadget
-         JOIN workspace_refs ON workspace_refs.ref = gadget_refs.ws
-         LEFT JOIN user_refs ON user_refs.ref = workspace_refs.owner
-         GROUP BY gadget_refs.ref ORDER BY calls DESC, gadget_refs.ref LIMIT 10`, ...bindings)
-          .toArray().map(row => ({
-            ref: row.ref, title: row.title,
-            ...row.workspaceTitle !== null && { workspaceTitle: row.workspaceTitle },
-            ...row.owner !== null && { owner: named(row.owner) },
-            calls: row.calls,
-          })),
+      topGadgets,
       byDay: connection.byDay.map((calls, i) => {
         let day = usageDay(window.fromMs + i * DAY_MS);
         return { day, calls, bySource: ADMIN_USAGE_CONNECTION_SOURCES.map(source =>

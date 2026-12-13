@@ -194,21 +194,18 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
       epochMs(entry.created), epochMs(entry.lastActive), rev);
   }
 
-  /** What UsageDurableObject reports of the directory beside usage: accounts and workspaces, in
-   * all and created in the window `fromMs` to `endMs` and in the one before it, from
-   * `previousFromMs` (epoch ms, each end exclusive). */
+  /** What UsageDurableObject reports of the directory beside usage: accounts in all, and
+   * workspaces in all and created in the window `fromMs` to `endMs` and in the one before it,
+   * from `previousFromMs` (epoch ms, each end exclusive). */
   usageCounts(window: { fromMs: number; endMs: number; previousFromMs: number }): DirectoryCounts {
     const sql = this.ctx.storage.sql;
-    const created = (table: string) => {
-      const at = (from: number, end: number) => sql.exec<{ n: number }>(
-        `SELECT count(*) AS n FROM ${table} WHERE created >= ? AND created < ?`, from, end).one().n;
-      return { value: at(window.fromMs, window.endMs), previous: at(window.previousFromMs, window.fromMs) };
-    };
+    const at = (from: number, end: number) => sql.exec<{ n: number }>(
+      "SELECT count(*) AS n FROM workspaces WHERE created >= ? AND created < ?", from, end).one().n;
     return {
       users: sql.exec<{ n: number }>("SELECT count(*) AS n FROM users").one().n,
-      usersCreated: created("user_activity"),
       workspaces: sql.exec<{ n: number }>("SELECT count(*) AS n FROM workspaces").one().n,
-      workspacesCreated: created("workspaces"),
+      workspacesCreated: { value: at(window.fromMs, window.endMs),
+        previous: at(window.previousFromMs, window.fromMs) },
     };
   }
 
