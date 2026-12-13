@@ -175,7 +175,9 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   // for the gadget that started it.
   const needsCount = attentionCount(attention.filter(({ place }) => place.kind === 'chat'))
   const gadgetsWaiting = gadgetsAskingOf(summaryWaiting, attention).length
-  const counts: Partial<Record<WorkspaceTab, number>> = { chats: needsCount, agents: wanting.length, library: gadgetsWaiting, automations: outsideAsks.length }
+  // Runs the agents' first page holds, and any older one the activity says still waits.
+  const runsWanting = new Set([...wanting.map(({ run }) => run.chatId), ...attention.flatMap(({ place }) => (place.kind === 'run' ? [place.chatId] : []))]).size
+  const counts: Partial<Record<WorkspaceTab, number>> = { chats: needsCount, agents: runsWanting, library: gadgetsWaiting, automations: outsideAsks.length }
   const tabs = WORKSPACE_TABS.map((each) => {
     const value = counts[each.value] ?? 0
     return value > 0 ? { ...each, count: { value, label: 'waiting on you', dot: true } } : each
