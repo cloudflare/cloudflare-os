@@ -3,7 +3,10 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { UserDirectoryDurableObject } from "../src/user-directory.js";
 import type { UsageDurableObject } from "../src/usage.js";
-import { UsageStore, type DirectoryCounts, type DirectoryPerson } from "../src/usage-store.js";
+import { USAGE_FLUSH_DELAY_MS } from "../src/usage-recorder.js";
+import {
+  UsageStore, usageDay, type DirectoryCounts, type DirectoryPerson, type UsageMessage,
+} from "../src/usage-store.js";
 import "./test-worker.js";
 
 declare module "cloudflare:workers" {
@@ -31,6 +34,15 @@ declare module "cloudflare:workers" {
 // model 136 / 169 / 237, gadgets 204 / 217 / 235, run but not opened 132 / 136 / 155, blueprints
 // 1 / 10 / 32, connections 6 / 19 / 38, one gadget 21 / 25 / 34, one connection 166 / 188 / 229,
 // one blueprint 0 / 4 / 14. Runs vary by a fifth or so with what else the machine is doing.
+//
+// Then writes, each a workspace's 30-second message of two model facts, an open, a gadget open, a
+// connection call and now and then a run: back to back over RPC, 355 a second (apply p50 2 ms,
+// p99 12 ms); at 333 a second, one from each of 10,000 workspaces every 30 seconds, it keeps up
+// (30.3 s for 30 s of them), each taken in 71 ms at p50 and 269 at p99 for the queue, while
+// dashboard reads take overview 129 ms, people by spend 102 and gadgets 241 at p50 (30 days).
+// Inside the object the same messages apply at about 920 a second, 956 with 50 in a transaction:
+// the call, not SQL or the transaction, is most of each write, so a consumer that brings many
+// messages a call (a durable log's, say) is what would add headroom.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;
@@ -208,7 +220,7 @@ function synthesize(sql: SqlStorage): void {
 }
 
 describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years", () => {
-  it("stays small and answers within the targets", { timeout: 15 * 60_000 }, async () => {
+  it("stays small and answers within the targets", { timeout: 25 * 60_000 }, async () => {
     let usage = env.TEST_USAGE.getByName("load");
     let at = Date.now();
     let { rows, beforeFold } = await runInDurableObject(usage, (_instance, state) => {
@@ -290,6 +302,81 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years",
       }
     }
 
+    // Write load: a message from each of USERS workspaces every USAGE_FLUSH_DELAY_MS, about 333
+    // a second, applied as UsageDurableObject.record() applies them: first back to back, for what
+    // one object sustains, then at that rate while an admin reads the dashboard every second.
+    let today = usageDay(NOW);
+    let message = (i: number, sequence: number): UsageMessage => {
+      let u = i % USERS + 1;
+      let userId = `person-${u}@example.com`;
+      let gadgetId = String(i % 2 + 1);
+      return {
+        workspaceId: (u + (i % 3) * USERS).toString(16).padStart(64, "0"), sequence,
+        type: "events", events: [
+          { type: "model", day: today, userId, model: MODELS[i % MODELS.length], purpose: "chat",
+            calls: 6, turns: 2, input: 60_000, output: 4_000, cacheRead: 200_000,
+            cacheWrite: 10_000, cost: 0.4, confirmedCost: 0 },
+          { type: "model", day: today, userId, model: "claude-haiku-5-5",
+            purpose: "housekeeping", calls: 1, turns: 0, input: 1_500, output: 20, cacheRead: 0,
+            cacheWrite: 0, cost: 0.002, confirmedCost: 0 },
+          { type: "opened", day: today },
+          { type: "gadgetOpened", day: today, gadgetId, userId, other: false },
+          { type: "connectionCall", day: today, vendor: VENDORS[i % VENDORS.length],
+            source: "chat", userId, kind: "read", resource: "issue", gadgetId, calls: 3 },
+          ...i % 5 === 0 ? [{ type: "gadgetRun" as const, day: today, gadgetId, runs: 2 }] : [],
+        ],
+      };
+    };
+    let percentile = (values: number[], p: number) =>
+      values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
+    let applies: number[] = [];
+    at = Date.now();
+    for (let i = 0; i < USERS; i++) {
+      let start = Date.now();
+      await usage.record(message(i, 1));
+      applies.push(Date.now() - start);
+    }
+    let backToBackMs = Date.now() - at;
+    let dashboard: Record<string, (store: UsageStore) => unknown> = {
+      overview: store => store.overview(30, NOW, counts, people),
+      peopleBySpend: store => store.people(
+          { days: 30, sort: "spend", direction: "desc", offset: 0, limit: 50 }, NOW, people),
+      gadgets: store => store.gadgets({ days: 30, sort: "usersBesidesOwner", direction: "desc",
+        query: "", offset: 0, limit: 50 }, NOW),
+    };
+    let underLoad: Record<string, number[]> = {};
+    let paced: number[] = [];
+    let sending = { done: false };
+    let reader = (async () => {
+      while (!sending.done) {
+        for (let [name, read] of Object.entries(dashboard)) {
+          (underLoad[name] ??= []).push(await time(read));
+        }
+        await scheduler.wait(1000);
+      }
+    })();
+    let sends: Promise<void>[] = [];
+    at = Date.now();
+    for (let i = 0; i < USERS; i++) {
+      let due = at + i * USAGE_FLUSH_DELAY_MS / USERS;
+      if (due > Date.now()) await scheduler.wait(due - Date.now());
+      let start = Date.now();
+      sends.push(usage.record(message(i, 2)).then(() => void paced.push(Date.now() - start)));
+    }
+    await Promise.all(sends);
+    let pacedMs = Date.now() - at;
+    sending.done = true;
+    await reader;
+    let writes = {
+      backToBack: { messages: USERS, ms: backToBackMs,
+        perSecond: Math.round(USERS / backToBackMs * 1000),
+        applyMs: { p50: percentile(applies, 0.5), p99: percentile(applies, 0.99) } },
+      paced: { messages: USERS, targetPerSecond: Math.round(USERS / USAGE_FLUSH_DELAY_MS * 1000),
+        ms: pacedMs, applyMs: { p50: percentile(paced, 0.5), p99: percentile(paced, 0.99) },
+        readMs: Object.fromEntries(Object.entries(underLoad).map(([name, runs]) =>
+          [name, { reads: runs.length, p50: percentile(runs, 0.5), max: Math.max(...runs) }])) },
+    };
+
     // What the directory adds: its people and counts, over 10,000 accounts.
     let directory = env.TEST_USER_DIRECTORY.getByName("load");
     await runInDurableObject(directory, (_instance, state) => {
@@ -312,6 +399,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years",
       rowsBeforeFold: rows, synthesizedMs: synthesized, monthsFolded: folded, foldMs,
       databaseMb: { beforeFold: mb(beforeFold), afterFold: mb(afterFold) }, latencyMs: latency,
       directory: { people: listed.length, peopleMs: directoryPeopleMs, countsMs: directoryCountsMs },
+      writes,
     }, null, 2));
 
     expect(listed).toHaveLength(USERS);
