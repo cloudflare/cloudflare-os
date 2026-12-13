@@ -115,6 +115,7 @@ import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
 import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import { UsageRecorder, type UsageCharge } from "./usage-recorder";
+import { usageSink } from "./usage";
 import { usageDay } from "./usage-store";
 import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
@@ -2748,8 +2749,7 @@ class OverseerImpl implements AgentHooks {
     this.#autoApprovalDrainer = new AutoApprovalDrainer(
         (gatekeeperId, select) => this.#applyStaged(gatekeeperId, select),
         gatekeeperId => this.#stagedRun(gatekeeperId));
-    this.usage = new UsageRecorder(ctx.id.toString(),
-        batch => this.ctx.exports.UsageDurableObject.getByName("").record(batch),
+    this.usage = new UsageRecorder(ctx.id.toString(), usageSink(this.ctx.exports),
         {get: () => this.storage.usagePending.get(), put: pending => this.storage.usagePending.put(pending)},
         () => this.#updateAlarm(),
         async () => {

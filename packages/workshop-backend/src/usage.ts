@@ -11,10 +11,17 @@ import { isBundledBlueprint } from "./bundled-blueprints.js";
 import { createWorkshopLogger } from "./observability.js";
 import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
 import { seedUsageDemo } from "./usage-demo-seed.js";
+import type { UsageSink } from "./usage-recorder.js";
 import { validateQuery } from "./user-directory.js";
 import { UsageStore, usageWindow, type BlueprintRefInfo, type UsageBatch } from "./usage-store.js";
 
 const logger = createWorkshopLogger("workshop.usage");
+
+/** Workspaces' usage delivered as it is today (see UsageSink): each batch applied by
+ * UsageDurableObject.record(), whose answer says it was. */
+export function usageSink(exports: Cloudflare.Exports): UsageSink {
+  return batch => exports.UsageDurableObject.getByName("").record(batch);
+}
 
 const DAY_MS = 24 * 60 * 60_000;
 // How long an answer is served again before it is computed afresh.

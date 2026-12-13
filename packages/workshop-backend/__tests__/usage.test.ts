@@ -49,6 +49,7 @@ function about(gadgets: number, owner = "ada@example.com", title = "Workspace",
 // source or runs in the day's totals.
 function asVersion2(sql: SqlStorage): void {
   sql.exec("ALTER TABLE workspace_refs DROP COLUMN sequence");
+  sql.exec("ALTER TABLE workspace_refs DROP COLUMN applied");
   sql.exec("DROP INDEX gadget_refs_unlisted");
   sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
   sql.exec("DELETE FROM person_days WHERE kind = 'active'");
@@ -721,6 +722,7 @@ describe("UsageStore", () => {
       sql.exec("DROP INDEX gadget_refs_unlisted");
       sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
       sql.exec("ALTER TABLE workspace_refs DROP COLUMN sequence");
+      sql.exec("ALTER TABLE workspace_refs DROP COLUMN applied");
       sql.exec("UPDATE usage_meta SET value = '6' WHERE key = 'schema'");
       return new UsageStore(sql).gadgets({ days: 7, sort: "created", direction: "desc",
         query: "", offset: 0, limit: 10 }, NOW);
@@ -923,20 +925,23 @@ describe("UsageStore", () => {
     expect(read.missing).toContain("No blueprint has that ref.");
   });
 
-  it("applies a workspace's batch once, however often it is sent", async () => {
-    let spend = await withStore(store => {
+  it("applies a workspace's batch once, however often and in whatever order it comes",
+      async () => {
+    let spends = await withStore(store => {
       let batch: UsageBatch = { workspaceId: "w1", sequence: 1,
-        usage: [row("2026-12-12", "ada@example.com", { cost: 2 })] };
-      store.record(batch);
-      store.record(batch);
-      store.record({ ...batch, sequence: 2 });
-      store.record({ ...batch, sequence: 1 });
+        usage: [row("2026-12-12", "ada@example.com", { cost: 1 })] };
+      let spends: number[] = [];
+      let record = (more: Partial<UsageBatch>) => {
+        store.record({ ...batch, ...more });
+        spends.push(store.overview(7, NOW, NO_DIRECTORY).spend.total.value);
+      };
+      for (let sequence of [2, 1, 2, 1, 3, 3, 60, 5, 4, 5, 60, 6]) record({ sequence });
       // Numbered apart for each workspace, and unnumbered (the demo's) always applied.
-      store.record({ ...batch, workspaceId: "w2" });
-      store.record({ ...batch, sequence: undefined });
-      return store.overview(7, NOW, NO_DIRECTORY).spend.total.value;
+      record({ workspaceId: "w2" });
+      record({ sequence: undefined });
+      return spends;
     });
-    expect(spend).toBe(8);
+    expect(spends).toEqual([1, 2, 2, 2, 3, 3, 4, 5, 6, 6, 6, 7, 8, 9]);
   });
 
   it("refuses tables a newer build wrote, leaving them as they are", async () => {

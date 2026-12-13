@@ -108,25 +108,33 @@ function merge(into: GatheredUsage, from: GatheredUsage): void {
 }
 
 /**
+ * Where a workspace's batches go, the one thing the recorder knows of delivery: resolves once the
+ * batch is taken for good, and rejects (or never settles) if it may not have been. Today that is
+ * UsageDurableObject.record() applying it (see usageSink()); a durable log that a consumer applies
+ * from would do as well. A batch may arrive more than once, and the store applies each
+ * (workspace, sequence) once whatever brings it (see UsageStore.record()).
+ */
+export type UsageSink = (batch: UsageBatch) => Promise<void>;
+
+/**
  * Gathers one workspace's usage (model requests, turns, days active, gadgets made, opened and
  * woken, connection calls, blueprints used and published), coalesced as UsageStore rolls it up,
- * and sends it to UsageDurableObject as one UsageBatch, never per request, with what the
+ * and sends it (`send`) as one UsageBatch, never per request, with what the
  * workspace is now (UsageBatch.about) when that changed. What is gathered is stored with the
  * workspace as it is gathered (`storage`), so that eviction loses none of it, and the Overseer's
  * alarm sends it once USAGE_FLUSH_DELAY_MS have passed (see dueAt()).
  *
- * Each batch is made once, numbered (UsageBatch.sequence), and stored as made until
- * UsageDurableObject acknowledges it: until then it is sent again, unchanged, USAGE_FLUSH_DELAY_MS
- * after each failed send, and what is gathered meanwhile waits for the next batch.
- * UsageDurableObject applies a workspace's batch numbered no higher than the last it applied as
- * a repeat, which it ignores, so that a batch whose send was applied but whose answer was lost
- * counts once. A deleted workspace (deleted()) does the same, its last batch reporting no gadgets,
- * and the Overseer keeps its storage until that is acknowledged (see reportingDeletion()): what
- * is gathered after that is lost with it.
+ * Each batch is made once, numbered (UsageBatch.sequence), and stored as made until `send` takes
+ * it: until then it is sent again, unchanged, USAGE_FLUSH_DELAY_MS after each failed send, and what
+ * is gathered meanwhile waits for the next batch, so that the store, which ignores a batch it has
+ * applied, counts a batch whose send was applied but whose answer was lost once. A deleted
+ * workspace (deleted()) does the same, its last batch reporting no gadgets, and the Overseer keeps
+ * its storage until that is taken (see reportingDeletion()): what is gathered after that is lost
+ * with it.
  */
 export class UsageRecorder {
   constructor(private workspaceId: string,
-              private send: (batch: UsageBatch) => Promise<void>,
+              private send: UsageSink,
               private storage: {
                 get(): PendingUsage | undefined;
                 put(pending: PendingUsage | undefined): void;

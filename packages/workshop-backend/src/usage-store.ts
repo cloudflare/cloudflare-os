@@ -102,8 +102,9 @@ export type BlueprintUse = {
 export type UsageBatch = {
   /** The workspace (Overseer) id every entry belongs to. */
   workspaceId: string;
-  /** The batch's number among the workspace's, each greater than the last: one numbered no
-   * greater than the last applied is a send repeated, and ignored. */
+  /** The batch's number among the workspace's, from 1, each greater than the last: a batch
+   * applied already, however it comes again and in whatever order, is ignored (see
+   * UsageStore.record()). */
   sequence?: number;
   usage?: UsageRow[];
   /** Days (YYYY-MM-DD) someone opened the workspace. */
@@ -478,7 +479,10 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
     }
   },
   // 8: a workspace's batches are numbered, so that one sent again is applied once.
-  sql => sql.exec("ALTER TABLE workspace_refs ADD COLUMN sequence INTEGER"),
+  sql => {
+    sql.exec("ALTER TABLE workspace_refs ADD COLUMN sequence INTEGER");
+    sql.exec("ALTER TABLE workspace_refs ADD COLUMN applied TEXT");
+  },
 ];
 
 /**
@@ -528,9 +532,11 @@ export class UsageStore {
     // A workspace's title and owner (a user ref) and a gadget's title, output and day made are
     // what the workspace last said (UsageBatch.about); `live` is 0 for a gadget it no longer has,
     // and `maker` (a user ref) who made it, where recorded (UsageBatch.gadgetsCreated). A
-    // workspace's `sequence` is that of the last batch applied (UsageBatch.sequence).
+    // workspace's batches (UsageBatch.sequence) up to `sequence` are applied, and those above it
+    // that `applied` lists (JSON), if any (see #applies()).
     sql.exec(`CREATE TABLE IF NOT EXISTS workspace_refs (ref INTEGER PRIMARY KEY,
-      workspace TEXT NOT NULL UNIQUE, title TEXT, owner INTEGER, sequence INTEGER) STRICT`);
+      workspace TEXT NOT NULL UNIQUE, title TEXT, owner INTEGER, sequence INTEGER,
+      applied TEXT) STRICT`);
     sql.exec(`CREATE TABLE IF NOT EXISTS gadget_refs (ref INTEGER PRIMARY KEY,
       ws INTEGER NOT NULL, gadget TEXT NOT NULL, title TEXT, output TEXT, created TEXT,
       live INTEGER NOT NULL DEFAULT 1, sharing TEXT, collaborators INTEGER NOT NULL DEFAULT 0,
@@ -813,16 +819,12 @@ export class UsageStore {
   /**
    * Add `batch` to the rollups. `known` names blueprints by what their metadata says (see
    * unknownBlueprints()), which wins over what the batch says of one the store has not seen.
-   * Synchronous, so that a caller can apply a batch whole or not at all.
+   * Synchronous, so that a caller can apply a batch whole or not at all. A numbered batch applied
+   * already is ignored, in the same transaction (see #applies()).
    */
   record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map()): void {
     let ws = this.#ref("workspace_refs", batch.workspaceId);
-    if (batch.sequence !== undefined) {
-      let { sequence } = this.sql.exec<{ sequence: number | null }>(
-        "SELECT sequence FROM workspace_refs WHERE ref = ?", ws).one();
-      if (sequence !== null && batch.sequence <= sequence) return;
-      this.sql.exec("UPDATE workspace_refs SET sequence = ? WHERE ref = ?", batch.sequence, ws);
-    }
+    if (batch.sequence !== undefined && !this.#applies(ws, batch.sequence)) return;
     this.#setMeta("data_through", String(Date.now()));
     let users = new Map<string, number>();
     let user = (userId: string) => {
@@ -1006,6 +1008,24 @@ export class UsageStore {
       "SELECT ref FROM gadget_refs WHERE ws = ? AND live = 1 AND title IS NOT NULL ORDER BY ref",
       ws).toArray().map(row => row.ref);
     return JSON.stringify([owner, listed]);
+  }
+
+  // Whether workspace `ws`'s batch numbered `sequence` is yet to be applied, marking it applied if
+  // so: once per workspace and number, whatever brings batches and in whatever order, and however
+  // often. Kept as a low-water mark, every number up to which is applied, and the numbers above it
+  // applied out of order, which the mark takes in as the numbers below them arrive. In order, as
+  // UsageRecorder sends them one at a time, the list stays empty.
+  #applies(ws: number, sequence: number): boolean {
+    let row = this.sql.exec<{ sequence: number | null; applied: string | null }>(
+      "SELECT sequence, applied FROM workspace_refs WHERE ref = ?", ws).one();
+    let mark = row.sequence ?? 0;
+    let above = new Set<number>(row.applied === null ? [] : JSON.parse(row.applied) as number[]);
+    if (sequence <= mark || above.has(sequence)) return false;
+    above.add(sequence);
+    while (above.delete(mark + 1)) mark++;
+    this.sql.exec("UPDATE workspace_refs SET sequence = ?, applied = ? WHERE ref = ?", mark,
+        above.size ? JSON.stringify([...above]) : null, ws);
+    return true;
   }
 
   #addGadgetDay(day: string, gadget: number, add: { opens?: number; runs?: number }): void {
