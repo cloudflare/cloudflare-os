@@ -113,7 +113,10 @@ describe("seedUsageDemo", () => {
     let { tiers } = overview.people;
     expect(overview.people.chattedOnly.value).toBeGreaterThan(0);
     expect(overview.people.reachBuilders.value).toBeGreaterThan(0);
-    expect(tiers.frequent + tiers.weekly + tiers.occasional + tiers.inactive).toBe(40);
+    expect(tiers.new + tiers.frequent + tiers.weekly + tiers.occasional + tiers.inactive)
+        .toBe(40);
+    // Some joined in the last 28 days.
+    expect(tiers.new).toBeGreaterThan(0);
     expect(tiers.frequent).toBeGreaterThan(0);
     expect(tiers.weekly).toBeGreaterThan(0);
     let { active, builders, chattedOnly, gadgetsOnly, signedInOnly } = overview.people;
@@ -160,5 +163,29 @@ describe("seedUsageDemo", () => {
     expect(gadgets.gadgets.some(gadget => gadget.title === gadget.workspaceTitle)).toBe(false);
     expect(new Set(gadgets.gadgets.map(gadget => gadget.sharing)))
         .toEqual(new Set(["private", "shared", "link"]));
+  });
+
+  it("gives every drill-down something to show", async () => {
+    const now = Date.UTC(2026, 11, 12, 12);
+    let { gadget, connection, blueprint } = await seeded(now, store => {
+      let page = store.gadgets({ days: 30, sort: "usersBesidesOwner", direction: "desc",
+        query: "", offset: 0, limit: 200 }, now);
+      let calling = page.gadgets.find(row => row.services.length > 0)!;
+      return {
+        gadget: store.gadget(calling.ref, 30, now),
+        connection: store.connection(store.connections(30, now)[0].vendorId, 30, now),
+        blueprint: store.blueprint(store.blueprints(30, now)[0].ref, 30, now),
+      };
+    });
+    expect(gadget.connections.length).toBeGreaterThan(0);
+    expect(gadget.byDay.reduce((sum, day) => sum + day.opens, 0)).toBe(gadget.gadget.opens);
+    expect(connection.topPeople.length).toBeGreaterThan(1);
+    expect(connection.topGadgets.length).toBeGreaterThan(0);
+    for (let day of connection.byDay) {
+      expect(day.bySource.reduce((sum, entry) => sum + entry.calls, 0)).toBe(day.calls);
+    }
+    expect(blueprint.adopters.length).toBe(blueprint.blueprint.adopters);
+    expect(blueprint.copies.reduce((sum, copy) => sum + copy.count, 0))
+        .toBe(blueprint.blueprint.instantiations.value);
   });
 });
