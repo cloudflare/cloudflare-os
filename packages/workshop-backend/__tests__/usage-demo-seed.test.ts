@@ -80,6 +80,8 @@ describe("seedUsageDemo", () => {
     expect(overview.spend.total.value).toBeGreaterThan(overview.spend.total.previous);
     expect(overview.spend.byModel.length).toBeGreaterThan(5);
     expect(overview.blueprints.instantiations.value).toBeGreaterThan(0);
+    expect(overview.blueprints.created.value + overview.blueprints.created.previous)
+        .toBeGreaterThan(0);
     // Every blueprint copy but an applied one makes a gadget, besides those people build.
     expect(overview.gadgets.created.value).toBeGreaterThan(
         overview.blueprints.instantiations.value);

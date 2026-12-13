@@ -422,10 +422,11 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     let published = bundled ? first - 60 * DAY_MS : first + between(0, 70) * DAY_MS;
     let blueprintId = BUNDLED_IDS[title] ?? `demo-blueprint-${i}`;
     target.sql.exec(
-      `INSERT INTO blueprint_refs (blueprint_id, title, author_id, author_name, bundled, build_cost)
-       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (blueprint_id) DO NOTHING`,
+      `INSERT INTO blueprint_refs
+         (blueprint_id, title, author_id, author_name, bundled, build_cost, published)
+       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (blueprint_id) DO NOTHING`,
       blueprintId, title, author?.id ?? null, author?.name ?? null, bundled ? 1 : 0,
-      bundled ? null : buildCost);
+      bundled ? null : buildCost, bundled ? null : usageDay(published));
     let authorName: NamedUser | undefined = author && { id: author.id, name: author.name };
     // Publishing it is building.
     if (author && published >= first) {
