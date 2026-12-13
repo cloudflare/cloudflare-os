@@ -553,6 +553,19 @@ describe("more edits", () => {
     expect(Array.from(trs[500]!.cells, (c) => c.textContent)).toEqual(["r499", "v499"]);
   });
 
+  it("keeps pasted rows in DOM table order across multiple tbody sections", () => {
+    send([{ id: "g1c", html: "<table><tbody><tr><td>a</td></tr></tbody><tbody><tr><td>b</td></tr></tbody></table>", version: 1 }]);
+    const block = editor().querySelector('[data-block-id="g1c"]')!;
+    caretIn(block.querySelector("td")!.firstChild!, 0);
+    const html = "<table><tr><td>X</td></tr><tr><td>Y</td></tr><tr><td>Z</td></tr></table>";
+    const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+      clipboardData: { items: [], files: [], getData: (type: string) => (type === "text/html" ? html : "") },
+    });
+    editor().dispatchEvent(event);
+    const trs = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1c"] tr');
+    expect(Array.from(trs, (tr) => Array.from(tr.cells, (c) => c.textContent))).toEqual([["X"], ["Y"], ["Z"]]);
+  });
+
   it("sizes and inserts a table from the keyboard", () => {
     send([{ id: "k9", html: "<p>Here</p>", version: 1 }]);
     caretIn(editor().querySelector('[data-block-id="k9"]')!.firstChild!, 4);
@@ -1711,6 +1724,22 @@ describe("focus", () => {
     await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(false));
     select(block("fp2").firstChild!, 3);
     await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+  });
+
+  it("clears the focus ring when a collaborator deletes the navigated block", async () => {
+    const ring = document.querySelector<HTMLElement>(".ag-layer .focus-ring")!;
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{ id: "fdel", html: "<p>Budget</p>", version: 1 }],
+      deletedIds: [], order: [...ids(), "fdel"],
+    });
+    expect(await navigateTo("block/fdel")).toBe(true);
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(true));
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [], deletedIds: ["fdel"], order: ids().filter((id) => id !== "fdel"),
+    });
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(false));
   });
 
   it("reports the heading being read once the caret's block is scrolled out of view", async () => {

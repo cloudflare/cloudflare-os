@@ -4913,20 +4913,22 @@ function pasteIntoCell(cell: HTMLTableCellElement, html: string, text: string) {
       let cols = colCount(t);
       const need = c0 + maxCols;
       while (cols < need) { insertColumnAt(t, cols); cols++; }
-      // Snapshot rows once and batch new rows in a fragment so DOM mutations don't trigger O(N^2) live `t.rows` scans.
-      const rows: HTMLTableRowElement[] = [];
-      const pushRows = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
-      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") pushRows(c);
-      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") pushRows(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
-      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") pushRows(c);
+      // Batch new rows in a fragment, then snapshot rows once in final table order (thead, tbody/tr, tfoot)
+      // so multi-section tables keep DOM order without O(N^2) live `t.rows` scans.
+      const collectRows = () => {
+        const out: HTMLTableRowElement[] = [];
+        const push = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") out.push(c as HTMLTableRowElement); };
+        for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") push(c);
+        for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") push(c); else if (c.tagName === "TR") out.push(c as HTMLTableRowElement);
+        for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") push(c);
+        return out;
+      };
+      let rows = collectRows();
       if (rows.length < r0 + grid.length) {
         const frag = document.createDocumentFragment();
-        for (let n = r0 + grid.length - rows.length; n > 0; n--) {
-          const tr = newRow(cols);
-          rows.push(tr);
-          frag.appendChild(tr);
-        }
+        for (let n = r0 + grid.length - rows.length; n > 0; n--) frag.appendChild(newRow(cols));
         bodyOf(t).appendChild(frag);
+        rows = collectRows();
       }
       const filled: HTMLTableCellElement[] = [];
       grid.forEach((cells, i) => {
@@ -6586,6 +6588,7 @@ function afterRemoteChange() {
   scheduleTabTitle();
   scheduleOutline();
   focusReporter?.schedule();
+  queueFocusRing();
 }
 // The newest change event applied. After a reconnect the old subscription
 // may still deliver for a while beside the new one: the same event twice, or

@@ -2767,23 +2767,42 @@ function intersectRange(range: Range, node: Node): Range | null {
   if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
   return part.collapsed ? null : part;
 }
-// Rendered text inside an SVG block's selected sub-range, omitting metadata (`<title>`, `<desc>`,
-// `<defs>`) and CSS-hidden labels (`display: none`, `visibility: hidden`).
-function selectedSvgText(part: Range, node: HTMLElement): string {
+const BLOCK_BREAK_TAG = /^(?:div|p|li|h[1-6]|tr|blockquote|pre|text|foreignobject)$/i;
+function textContainerOf(el: Element | null, root: Element): Element {
+  for (let cur = el; cur && cur !== root; cur = cur.parentElement) {
+    if (BLOCK_BREAK_TAG.test(cur.localName)) return cur;
+  }
+  return root;
+}
+// Rendered text inside a block's selected sub-range: preserves block/line breaks in HTML blocks
+// (cards, bullet lists, `<br>`) and omits non-rendered SVG metadata and CSS-hidden labels.
+function selectedBlockText(part: Range, node: HTMLElement): string {
   let out = "";
   let lastContainer: Element | null = null;
-  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-  for (let cur = walker.nextNode() as Text | null; cur; cur = walker.nextNode() as Text | null) {
-    if (!isRenderedText(cur, node)) continue;
-    const tRange = intersectRange(part, cur);
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+    if (cur.nodeType === Node.ELEMENT_NODE) {
+      if ((cur as Element).localName.toLowerCase() === "br" && out && !out.endsWith("\n")) {
+        const br = document.createRange();
+        br.selectNode(cur);
+        if (part.compareBoundaryPoints(part.START_TO_START, br) <= 0 && part.compareBoundaryPoints(part.END_TO_END, br) >= 0) {
+          out += "\n";
+          lastContainer = null;
+        }
+      }
+      continue;
+    }
+    const textNode = cur as Text;
+    if (!isRenderedText(textNode, node)) continue;
+    const tRange = intersectRange(part, textNode);
     if (!tRange) continue;
     const chunk = tRange.toString();
-    const container = cur.parentElement?.closest("text, foreignObject") ?? cur.parentElement;
+    const container = textContainerOf(textNode.parentElement, node);
     if (!chunk.trim()) {
       if (out && container === lastContainer) out += chunk;
       continue;
     }
-    if (out && container !== lastContainer) out += "\n";
+    if (out && container !== lastContainer && !out.endsWith("\n")) out += "\n";
     out += chunk;
     lastContainer = container;
   }
@@ -2802,31 +2821,38 @@ function stageSelection(): { text: string; blockIds: string[] } | null {
   const startBlock = stageBlockOf(range.startContainer), endBlock = stageBlockOf(range.endContainer);
   if (startBlock && startBlock === endBlock) {
     const part = isSvgBlock(startBlock) ? intersectRange(range, startBlock) : null;
-    const text = isSvgBlock(startBlock) ? (part ? selectedSvgText(part, startBlock) : "") : raw;
+    const text = isSvgBlock(startBlock) ? (part ? selectedBlockText(part, startBlock) : "") : raw;
     if (!text) return null;
     const id = startBlock.getAttribute("data-block-id");
     return { text, blockIds: id ? [id] : [] };
   }
   const blockIds: string[] = [];
-  const texts: string[] = [];
-  let touchesSvg = false;
+  const covered: Array<{ node: HTMLElement; part: Range; svgText?: string }> = [];
+  let svgFiltered = false;
   for (const [id, node] of stageBlocks) {
     if (!node.isConnected || !frame.contains(node)) continue;
     const part = intersectRange(range, node);
     if (!part) continue;
-    const svg = isSvgBlock(node);
-    if (svg) touchesSvg = true;
-    const piece = svg ? selectedSvgText(part, node) : part.toString().trim();
-    if (!piece) continue;
-    blockIds.push(id);
-    texts.push(piece);
+    if (isSvgBlock(node)) {
+      const piece = selectedBlockText(part, node);
+      if (part.toString().trim() !== piece) svgFiltered = true;
+      if (!piece) continue;
+      blockIds.push(id);
+      covered.push({ node, part, svgText: piece });
+    } else {
+      if (!part.toString().trim()) continue;
+      blockIds.push(id);
+      covered.push({ node, part });
+    }
   }
   if (!blockIds.length) {
-    if (touchesSvg) return null;
+    if (svgFiltered) return null;
     const fallback = startBlock?.getAttribute("data-block-id");
     if (fallback) blockIds.push(fallback);
   }
-  const text = touchesSvg ? texts.join("\n") : raw;
+  const text = svgFiltered
+    ? covered.map((c) => c.svgText ?? selectedBlockText(c.part, c.node)).filter(Boolean).join("\n")
+    : raw;
   return text ? { text, blockIds } : null;
 }
 

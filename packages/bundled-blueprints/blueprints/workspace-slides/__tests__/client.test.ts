@@ -1289,6 +1289,36 @@ describe("focus", () => {
       }
     });
 
+    it("preserves line breaks in multi-part HTML blocks when a selection also crosses a filtered SVG", async () => {
+      const slide: Slide = {
+        id: "s1",
+        background: s1.background,
+        blocks: [
+          { id: "c1", type: "card", x: 36, y: 20, w: 300, h: 200, props: { eyebrow: "Q3", title: "Revenue", body: "Up 12%" } },
+          {
+            id: "gfx", type: "svg", x: 50, y: 240, w: 120, h: 60,
+            props: { markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><svg><text>DefOnly</text></svg></defs><rect width="100" height="100"/></svg>' },
+          },
+          { id: "end", type: "text", x: 50, y: 320, w: 200, h: 40, props: { text: "Last" } },
+        ],
+      };
+      try {
+        await broadcast({ s1: slide });
+        await navigate("s1");
+        const sel = document.getSelection()!;
+        const r = document.createRange();
+        r.setStart(textIn(onStage("c1")), 0);
+        r.setEnd(textIn(onStage("end")), 4);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        document.dispatchEvent(new Event("selectionchange"));
+        await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#c1,end", label: "Slide 1 › 2 blocks", context: "Q3\nRevenue\nUp 12%\nLast" }));
+      } finally {
+        clearText();
+        await broadcast({ s1 });
+      }
+    });
+
     it("picks every block a link names, without starting to edit", async () => {
       expect(await navigate("s1#h1,t1,gone")).toBe(true);
       expect(document.getElementById("root")!.classList).not.toContain("editing");
