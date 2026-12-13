@@ -145,6 +145,25 @@ const TABLE_PART = /^(THEAD|TBODY|TFOOT|TR|TD|TH)$/;
 const isTableFragment = (n: Node) =>
   n.nodeType === Node.DOCUMENT_FRAGMENT_NODE && Array.from((n as DocumentFragment).children).some((c) => TABLE_PART.test(c.tagName));
 const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
+// Elements the browser does not render (`hidden`, `hidden="until-found"`, or inline `display: none`).
+const isHiddenElement = (el: Element): boolean => {
+  const style = (el as HTMLElement).style;
+  const display = style?.display;
+  if (display === "none") return true;
+  const hidden = el.getAttribute("hidden");
+  if (hidden === null) return false;
+  if (hidden.toLowerCase() === "until-found") {
+    const cv = style?.getPropertyValue("content-visibility");
+    return !cv || cv === "hidden";
+  }
+  return !display;
+};
+const hasHiddenAncestor = (n: Node | null, stop: Element): boolean => {
+  for (let el = n?.nodeType === Node.ELEMENT_NODE ? n as Element : n?.parentElement ?? null; el && el !== stop; el = el.parentElement) {
+    if (isHiddenElement(el)) return true;
+  }
+  return false;
+};
 // A cell's HTML span count from DOM properties: `rowSpan === 0` spans the rest of its row group,
 // `rowSpan` caps at HTML's 65534, and `colSpan` caps at HTML's 1000.
 function spanOf(cell: Element, prop: "colSpan" | "rowSpan"): number {
@@ -189,6 +208,7 @@ function advanceRow(
   let col = 0, ci = 0;
   let added: CarriedSpan[] | null = null;
   const place = (c: Element, emit: boolean): boolean => {
+    if (isHiddenElement(c)) return false;
     while (ci < carried.length && carried[ci]!.start <= col) {
       if (carried[ci]!.end > col) col = carried[ci]!.end;
       ci++;
@@ -232,6 +252,7 @@ function cellColumn(cell: HTMLTableCellElement): number {
   let found = -1;
   for (let row = group.firstElementChild; row; row = row.nextElementSibling) {
     if (row.tagName !== "TR") { carried.length = 0; continue; }
+    if (isHiddenElement(row)) continue;
     advanceRow(row, carried, (c, col) => {
       if (c !== cell) return;
       found = col;
@@ -278,20 +299,23 @@ function tableStartSeed(editor: Element, selection: Range): TableStartSeed | nul
     if (first?.tagName === "TR") {
       startTr = first;
       for (let c = startTr.firstElementChild; c; c = c.nextElementSibling) {
-        if (isCell(c)) { startCell = c; break; }
+        if (isCell(c) && !isHiddenElement(c)) { startCell = c; break; }
       }
     }
   }
   const group = startTr?.parentElement;
-  if (!startTr || !group) return null;
+  if (!startTr || !group || hasHiddenAncestor(group, editor)) return null;
   const carried: CarriedSpan[] = [];
   for (let row = group.firstElementChild; row && row !== startTr; row = row.nextElementSibling) {
     if (row.tagName !== "TR") { carried.length = 0; continue; }
+    if (isHiddenElement(row)) continue;
     advanceRow(row, carried, () => {});
   }
   const unselectedBefore: Element[] = [];
-  for (let c = startTr.firstElementChild; c && c !== startCell; c = c.nextElementSibling) {
-    if (isCell(c)) unselectedBefore.push(c);
+  if (!isHiddenElement(startTr)) {
+    for (let c = startTr.firstElementChild; c && c !== startCell; c = c.nextElementSibling) {
+      if (isCell(c) && !isHiddenElement(c)) unselectedBefore.push(c);
+    }
   }
   if (!carried.length && !unselectedBefore.length) return null;
   return { section: ROW_GROUP.test(group.tagName) ? group.tagName : "TR", carried, unselectedBefore };
@@ -303,13 +327,14 @@ function tableGridCounts(root: Node): { rows: number; cells: number } {
     for (let c = n.firstChild; c && (rows < 2 || cells < 2); c = c.nextSibling) {
       if (c.nodeType !== Node.ELEMENT_NODE) continue;
       const el = c as Element, tag = el.tagName;
+      if (isHiddenElement(el)) continue;
       if (isCell(el)) {
         cells++;
         if (!bareRow) { bareRow = true; rows++; }
       } else if (tag === "TR") {
         let hasCell = false;
         for (let td = el.firstElementChild; td; td = td.nextElementSibling) {
-          if (isCell(td)) { cells++; hasCell = true; if (cells >= 2) break; }
+          if (isCell(td) && !isHiddenElement(td)) { cells++; hasCell = true; if (cells >= 2) break; }
         }
         if (hasCell) rows++;
       } else if (ROW_GROUP.test(tag)) {
@@ -478,6 +503,7 @@ export function textOf(
     }
     if (n.nodeType !== Node.ELEMENT_NODE && n.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
     const el = n as Element, tag = el.tagName ?? "";
+    if (n.nodeType === Node.ELEMENT_NODE && isHiddenElement(el)) return;
     if (skipLists && n !== node && isList(el)) return;
     if (tag === "BR") { push("\n"); return; }
     if (tag === "TR") {
@@ -516,6 +542,7 @@ export function textOf(
         const child = body[i]!;
         const ctag = (child as Element).tagName;
         if (ctag === "TR" || isCell(child as Element)) {
+          if (ctag === "TR" && isHiddenElement(child as Element)) continue;
           let directSkip: Element[] | null = null;
           if (seed && (seed.section === "TR" || !hasSections)) {
             directCarried = seed.carried;
@@ -551,6 +578,7 @@ export function textOf(
       let rowSkip = useSeed?.unselectedBefore.length ? useSeed.unselectedBefore : null;
       for (const child of n.childNodes) {
         if ((child as Element).tagName === "TR") {
+          if (isHiddenElement(child as Element)) continue;
           walkRow(child as Element, groupCarried, rowSkip, multiRow);
           rowSkip = null;
         } else {
@@ -689,7 +717,7 @@ function hasVisibleContent(node: Node, inTable = false, countZwsp = false): bool
   if (node.nodeType === Node.TEXT_NODE) return hasVisibleText(node.nodeValue ?? "", inTable, countZwsp);
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
   const tag = (node as Element).tagName;
-  if (tag === "COLGROUP" || tag === "COL") return false;
+  if (tag === "COLGROUP" || tag === "COL" || isHiddenElement(node as Element)) return false;
   if (tag === "IMG" || tag === "BR" || tag === "HR") return true;
   const childInTable = TABLE_STRUCT.test(tag);
   for (let c = node.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c, childInTable, countZwsp)) return true;
@@ -976,6 +1004,7 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
       else selection.setEndBefore(clip);
     }
   }
+  if (hasHiddenAncestor(selection.commonAncestorContainer, editor)) return describeTarget(resolved.target, "");
   const frag = selection.cloneContents();
   const selected = textOf(frag, {
     maxLength: FOCUS_TEXT_LIMIT,
@@ -983,10 +1012,14 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
     tableSeed: tableStartSeed(editor, selection),
   });
   if (selected) return describeTarget(resolved.target, selected);
-  // Keep a whitespace/break/media/invisible-only non-collapsed selection from falling back to the
-  // entire block, while ignoring empty wrapper shells and table-structure indentation whitespace.
+  // Keep a whitespace/break/media/invisible-only, hidden-target, or visible block/item-separator
+  // non-collapsed selection from falling back to full text, while ignoring empty inline/table boundaries.
   const inTable = isTableFragment(frag);
-  const hasSelection = Array.from(frag.childNodes).some((c) => hasVisibleContent(c, inTable, true));
+  const targetNode = resolved.target.cell ?? resolved.target.item ?? resolved.target.block;
+  const sepEnd = resolved.excludeEnd;
+  const hasSelection = hasHiddenAncestor(targetNode, editor)
+    || (!!sepEnd && (sepEnd.parentNode === editor || sepEnd.tagName === "LI") && !hasHiddenAncestor(sepEnd, editor))
+    || Array.from(frag.childNodes).some((c) => hasVisibleContent(c, inTable, true));
   return describeTarget(resolved.target, hasSelection ? "" : undefined);
 }
 

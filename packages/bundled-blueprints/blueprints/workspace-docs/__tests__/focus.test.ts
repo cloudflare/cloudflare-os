@@ -416,10 +416,9 @@ describe("descriptions", () => {
     // Extending from end of p1 to start of p3 isolates p2 alone.
     r.setEnd(p3.firstChild!, 0);
     expect(describeRange(doc, r)).toEqual({ anchor: "block/two", label: "“Second paragraph”", context: "Second paragraph" });
-    // Degenerate zero-content range from end of p1 to start of p2 does not invert past p1.
+    // Shift+Right at the end of p1 to the start of p2 selects only the paragraph separator: stays on p1 without inverting, and omits the excerpt.
     r.setEnd(p2.firstChild!, 0);
-    expect(describeRange(doc, r)).toEqual({ anchor: "block/one", label: "“First paragraph”", context: "First paragraph" });
-    // Starting at end of p3 into the first list item isolates item0.
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/one", label: "Paragraph" });
     r.setStart(p3.firstChild!, p3.textContent!.length);
     r.setEnd(liA!.firstChild!, 4);
     expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item0", label: "“Item”", context: "Item" });
@@ -476,9 +475,9 @@ describe("descriptions", () => {
     r.setStart(liParent!, liParent!.childNodes.length);
     r.setEnd(liNext!.firstChild!, 2);
     expect(describeRange(nested, r)).toEqual({ anchor: "block/list#item1", label: "“Ne”", context: "Ne" });
-    // Degenerate zero-content range from end of Parent to offset 0 of Next stays on Parent rather than advancing to untouched Next.
+    // Range from end of Parent to offset 0 of Next selects only the list-item separator: stays on Parent and omits the excerpt.
     r.setEnd(liNext!.firstChild!, 0);
-    expect(describeRange(nested, r)).toEqual({ anchor: "block/list#item0", label: "“Parent”", context: "Parent" });
+    expect(describeRange(nested, r)).toEqual({ anchor: "block/list#item0", label: "List item 1" });
     // Selecting text belonging to a parent <li> after a nested child <li> (ending at offset 0 of Next) keeps the list anchor instead of mis-anchoring to Child.
     const withTail = editorWith(
       '<ul data-block-id="l"><li>Parent<ul><li>Child<ul><li>Grandchild</li></ul></li></ul>Tail</li><li>Next</li></ul>',
@@ -754,6 +753,74 @@ describe("descriptions", () => {
     wsRange.setStart(pimg.firstChild!, "Before".length);
     wsRange.setEnd(pimg.lastChild!, 0);
     expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/pimg", label: "Before After › Paragraph" });
+    // Empty non-collapsed inline boundary with no rendered selection still falls back like a caret.
+    const inlineBound = editorWith('<p data-block-id="ib"><b>foo</b>bar</p><ul data-block-id="li"><li>One</li><li>Two</li></ul>');
+    const ibP = at(inlineBound, "ib");
+    wsRange.setStart(ibP.firstElementChild!.firstChild!, 3);
+    wsRange.setEnd(ibP, 1);
+    expect(describeRange(inlineBound, wsRange)).toEqual({ anchor: "block/ib", label: "“foobar”", context: "foobar" });
+    // Shift+Right at the end of a list item to the start of the next selects only the item separator.
+    const [li1, li2] = Array.from(at(inlineBound, "li").querySelectorAll("li"));
+    wsRange.setStart(li1!.firstChild!, 3);
+    wsRange.setEnd(li2!.firstChild!, 0);
+    expect(describeRange(inlineBound, wsRange)).toEqual({ anchor: "block/li#item0", label: "List item 1" });
+    // Hidden descendants (`hidden` attribute or inline `display: none`) are excluded from focus labels and excerpts.
+    const hidDoc = editorWith(
+      '<p data-block-id="h1">Visible <span hidden>Draft numbers </span>result</p>'
+      + '<p data-block-id="h2">A <span style="display: none">secret </span>B <span hidden style="display: inline">shown</span><span hidden="until-found" style="display: block"> until</span><span hidden="until-found" style="display: block; content-visibility: visible"> visible</span></p>'
+      + '<p data-block-id="hvis">First</p><p data-block-id="hhid" hidden>Secret</p><p data-block-id="hnext">Visible</p>'
+      + '<table data-block-id="ht"><tbody><tr hidden><td>Hidden row</td></tr><tr><td rowspan="2">Span</td><td>Top</td><td>End</td></tr><tr><td hidden>H</td><td>X</td><td>Y</td></tr></tbody></table>',
+    );
+    const h1 = at(hidDoc, "h1");
+    wsRange.setStart(h1.firstChild!, 0);
+    wsRange.setEnd(h1.lastChild!, "result".length);
+    expect(describeRange(hidDoc, wsRange)).toEqual({ anchor: "block/h1", label: "“Visible result”", context: "Visible result" });
+    expect(describeTarget({ block: h1 })).toEqual({ anchor: "block/h1", label: "“Visible result”", context: "Visible result" });
+    expect(describeTarget({ block: at(hidDoc, "h2") })).toEqual({ anchor: "block/h2", label: "“A B shown visible”", context: "A B shown visible" });
+    // Range ending at a hidden next block has no rendered separator, so it keeps the caret excerpt.
+    wsRange.setStart(at(hidDoc, "hvis").firstChild!, "First".length);
+    wsRange.setEnd(at(hidDoc, "hhid").firstChild!, 0);
+    expect(describeRange(hidDoc, wsRange)).toEqual({ anchor: "block/hvis", label: "“First”", context: "First" });
+    // Extending past a hidden block into a visible next block preserves the visibly selected text.
+    wsRange.setEnd(at(hidDoc, "hnext").firstChild!, 3);
+    expect(describeRange(hidDoc, wsRange)).toMatchObject({ anchor: "block/hhid..hnext", context: "Vis" });
+    // A selection inside a hidden row (even ending at the start of a visible cell) omits the excerpt rather than falling back to hidden text.
+    const htCells = at(hidDoc, "ht").querySelectorAll("td");
+    wsRange.setStart(htCells[0]!.firstChild!, 1);
+    wsRange.setEnd(htCells[0]!.firstChild!, 5);
+    expect(describeRange(hidDoc, wsRange)).toEqual({ anchor: "block/ht#r0c0", label: "Table › row 1, column 1" });
+    wsRange.setEnd(htCells[1]!.firstChild!, 0);
+    expect(describeRange(hidDoc, wsRange)).toEqual({ anchor: "block/ht#r0c0", label: "Table › row 1, column 1" });
+    // Hidden leading cells do not strip a carried rowSpan's leading tab on same-row selections.
+    wsRange.setStart(htCells[5]!.firstChild!, 0); // X
+    wsRange.setEnd(htCells[6]!.firstChild!, 1);   // Y
+    expect(describeRange(hidDoc, wsRange)).toMatchObject({ anchor: "block/ht", context: "\tX\tY" });
+    expect(describeTarget({ block: at(hidDoc, "ht") })).toMatchObject({ anchor: "block/ht", context: "Span\tTop\tEnd\n\tX\tY" });
+    // Starting inside a hidden row does not seed visible following rows with unselectedBefore from the hidden row.
+    const hidSeed = editorWith(
+      '<table data-block-id="hs"><tbody><tr hidden><td colspan="2">Ignored</td><td>Start</td></tr><tr><td>A</td><td>B</td></tr><tr><td>C</td></tr></tbody></table>',
+    );
+    const hsCells = hidSeed.querySelectorAll("td");
+    wsRange.setStart(hsCells[1]!.firstChild!, 0); // Start (in hidden row)
+    wsRange.setEnd(hsCells[4]!.firstChild!, 1);   // C
+    expect(describeRange(hidSeed, wsRange)).toMatchObject({ anchor: "block/hs", context: "A\tB\nC" });
+    // Starting inside a hidden row group does not seed the next visible row group with carried rowSpans.
+    const hidGroup = editorWith(
+      '<table data-block-id="hg"><tbody style="display: none"><tr><td rowspan="2">Span</td><td>T</td></tr><tr><td>Hidden</td></tr></tbody><tbody><tr><td>A</td><td>B</td></tr></tbody></table>',
+    );
+    const hgCells = hidGroup.querySelectorAll("td");
+    wsRange.setStart(hgCells[2]!.firstChild!, 0); // Hidden (in hidden tbody)
+    wsRange.setEnd(hgCells[4]!.firstChild!, 1);   // B (in visible tbody)
+    expect(describeRange(hidGroup, wsRange)).toMatchObject({ anchor: "block/hg", context: "A\tB" });
+    // Starting inside a hidden table does not seed a following visible table either.
+    const hidTable = editorWith(
+      '<table data-block-id="ht1" hidden><tbody><tr><td rowspan="2">Span</td><td>T</td></tr><tr><td>Hidden</td></tr></tbody></table>'
+      + '<table data-block-id="ht2"><tbody><tr><td>A</td><td>B</td></tr></tbody></table>',
+    );
+    const ht2Cells = hidTable.querySelectorAll("td");
+    wsRange.setStart(ht2Cells[2]!.firstChild!, 0); // Hidden (in hidden table)
+    wsRange.setEnd(ht2Cells[4]!.firstChild!, 1);   // B (in visible table)
+    expect(describeRange(hidTable, wsRange)).toMatchObject({ anchor: "block/ht1..ht2", context: "A\tB" });
     expect(kindLabel(at(wsDoc, "em"))).toBe("Paragraph");
     expect(kindLabel(at(wsDoc, "im"))).toBe("Image");
     const indentSel = editorWith('<table data-block-id="is"><tbody><tr><td>A</td>\n<td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table>');
