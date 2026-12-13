@@ -4,9 +4,9 @@ import { SettingsCard } from '@gadgets/ui'
 import { MiniBars } from '@/components/MiniBars'
 import { binned, binnedRanges, formatCount, formatDay, formatMoney, UNKNOWN, windowDays } from './usageFigures'
 import { Dash, UsageHint } from './UsageHint'
-import { ReadFailed } from './UsageList'
+import { ReadFailed, RowName } from './UsageList'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
-import { noCost } from './UsageBlueprint'
+import { noCost } from './usageWords'
 import { useShowUsage } from './usageShow'
 import { useUsageRead } from './useUsageRead'
 
@@ -113,22 +113,12 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                       {blueprints.map((blueprint, index) => {
                         // Who it is by and when it was last made, on one line that is cut short rather than wrapped, so every row is as tall.
                         const sub = [byline(blueprint), blueprint.lastUsed && `Last made ${formatDay(blueprint.lastUsed)}`].filter(Boolean).join(' · ')
-                        const open = () => show({ kind: 'blueprint', ref: blueprint.ref, title: blueprint.title, row: blueprint })
+                        const open = show && (() => show({ kind: 'blueprint', ref: blueprint.ref, title: blueprint.title, row: blueprint }))
                         return (
                           // The whole row shows the blueprint to a pointer; its title is the button for the keyboard.
-                          <tr key={blueprint.ref} onClick={open} className="cursor-pointer border-t border-kumo-line first:border-t-0">
+                          <tr key={blueprint.ref} onClick={open} className={cn('border-t border-kumo-line first:border-t-0', open && 'cursor-pointer')}>
                             <td className="py-3 pe-3">
-                              <button
-                                type="button"
-                                title={blueprint.title}
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  open()
-                                }}
-                                className="block max-w-full cursor-pointer truncate rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
-                              >
-                                {blueprint.title}
-                              </button>
+                              <RowName onOpen={open} title={blueprint.title} className="block max-w-full truncate">{blueprint.title}</RowName>
                               <span title={sub} className="block truncate text-sm text-kumo-subtle">{sub}</span>
                             </td>
                             <td className="py-3 text-right align-top">

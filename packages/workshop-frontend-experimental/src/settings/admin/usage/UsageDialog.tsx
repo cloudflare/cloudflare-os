@@ -6,6 +6,7 @@ import { SegmentBar } from '@/components/SegmentBar'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { Button, Dialog } from '@gadgets/ui'
 import { formatCount } from './usageFigures'
+import { useShowUsage, type UsageItem } from './usageShow'
 
 type DialogHeaderProps = {
   title: ReactNode
@@ -143,3 +144,8 @@ export const Loading = () => <p role="status" className="appears-late text-sm te
 
 /** What a part says where it has nothing to list. */
 export const Quiet = ({ children }: { children: ReactNode }) => <p className="text-sm text-kumo-subtle">{children}</p>
+
+const showNothing = (_item: UsageItem) => {}
+
+/** Shows what a dialog leads to, in the dialog in turn: a dialog is drawn only under `UsageDialogs`, which shows it. */
+export const useShowNext = () => useShowUsage() ?? showNothing

@@ -12,7 +12,7 @@ import {
 import { Dash, UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
-import { ReadFailed } from './UsageList'
+import { ReadFailed, RowName } from './UsageList'
 import { useShowUsage } from './usageShow'
 import { useServices } from './useServices'
 import { useUsageRead } from './useUsageRead'
@@ -146,23 +146,14 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                     const calls = connection.calls.value
                     const types = connection.topResourceTypes.map(({ name: id, calls: count }) => `${typeName(connection.vendorId, id)} ${formatCompactCount(count)}`)
                     const actions = connection.topActions.map(({ name: action, calls: count }) => `${sentenceCase(action)} ${formatCompactCount(count)}`)
-                    const open = () => show({ kind: 'gatekeeper', vendorId: connection.vendorId, name })
+                    const open = show && (() => show({ kind: 'gatekeeper', vendorId: connection.vendorId, name }))
                     return (
                       // The whole card shows the gatekeeper to a pointer; its name is the button for the keyboard.
-                      <li key={connection.vendorId} onClick={open} className="flex cursor-pointer gap-3 border-t border-kumo-line py-4 first:border-t-0">
+                      <li key={connection.vendorId} onClick={open} className={cn('flex gap-3 border-t border-kumo-line py-4 first:border-t-0', open && 'cursor-pointer')}>
                         <ServiceLogo name={name} src={service?.description.logo?.url} color={service?.description.color} small />
                         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                           <div className="flex items-baseline justify-between gap-4">
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                open()
-                              }}
-                              className="min-w-0 cursor-pointer truncate rounded-sm text-left font-medium text-kumo-default hover:underline focus-visible:outline-offset-2"
-                            >
-                              {name}
-                            </button>
+                            <RowName onOpen={open} className="min-w-0 truncate font-medium">{name}</RowName>
                             <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
                               {compare && <ChangeNote count={connection.calls} days={days} />}
                               <span className="text-kumo-default">{formatCount(calls)}</span>

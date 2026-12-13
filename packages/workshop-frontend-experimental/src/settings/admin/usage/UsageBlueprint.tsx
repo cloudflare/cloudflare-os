@@ -1,13 +1,13 @@
 import type { AdminUsageBlueprintDetail } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
 import { formatCompactCount, formatCount, formatDay, formatLastDay, formatLongDay, formatMoney, utcDay, windowDays, USAGE_SO_FAR } from './usageFigures'
-import { DialogHeader, Figures, Loading, Part, Quiet, Row } from './UsageDialog'
-import { workspaceLine } from './UsageGadget'
+import { DialogHeader, Figures, Loading, Part, Quiet, Row, useShowNext } from './UsageDialog'
+import { noCost, workspaceLine } from './usageWords'
 import { Dash, UsageHint } from './UsageHint'
 import { ChangeNote } from './UsageSummary'
 import { ReadFailed } from './UsageList'
 import { BUILT_TONE } from './usagePalette'
-import { useShowUsage, type UsageItem } from './usageShow'
+import type { UsageItem } from './usageShow'
 import { useUsageRead } from './useUsageRead'
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
@@ -19,12 +19,9 @@ const COPY_KINDS: Record<AdminUsageBlueprintDetail['copies'][number]['kind'], st
   applied: 'Applied to a gadget',
 }
 
-/** Why a blueprint has no build cost, and so no saving, as every view says it. */
-export const noCost = (bundled: boolean) => (bundled ? 'Built-in blueprints have no build cost, so they aren’t counted' : 'Published before usage was recorded, so its build cost isn’t known')
-
 // What the read of it says: its figures, copies by day, who copied it, and each copy, newest first.
 const Detail = ({ detail, compare }: { detail: AdminUsageBlueprintDetail; compare: boolean }) => {
-  const show = useShowUsage()
+  const show = useShowNext()
   const today = utcDay(Date.now())
   const { blueprint, adopters, copies } = detail
   const days = windowDays(detail.from, detail.days)
@@ -110,7 +107,7 @@ export type BlueprintDialogProps = {
  * each copy, how it was used and where. Whoever they were is shown on choosing them.
  */
 export const BlueprintDialog = ({ item, days, compare, onBack, onClose }: BlueprintDialogProps) => {
-  const show = useShowUsage()
+  const show = useShowNext()
   const { value: detail, failed, reload } = useUsageRead(JSON.stringify(['blueprint', item.ref, days]), (admin) => admin.getUsageBlueprint(item.ref, { days }))
   const blueprint = detail?.blueprint ?? item.row
   const author = blueprint?.author

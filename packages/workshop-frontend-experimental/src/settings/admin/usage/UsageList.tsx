@@ -125,6 +125,29 @@ export const ReadFailed = ({ what, onRetry }: { what: string; onRetry: () => voi
   </p>
 )
 
+type RowNameProps = { onOpen?: () => void; title?: string; className?: string; children: ReactNode }
+
+/**
+ * A row's or card's name. Where pressing the row opens what it names (`onOpen`), the name is the
+ * button that opens it for the keyboard; elsewhere it is plain text.
+ */
+export const RowName = ({ onOpen, title, className, children }: RowNameProps) =>
+  onOpen ? (
+    <button
+      type="button"
+      title={title}
+      onClick={(event) => {
+        event.stopPropagation()
+        onOpen()
+      }}
+      className={cn('cursor-pointer rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2', className)}
+    >
+      {children}
+    </button>
+  ) : (
+    <span title={title} className={cn('text-kumo-default', className)}>{children}</span>
+  )
+
 /** Shown in a column only where the list is wide enough for it. */
 export const WIDE = 'hidden @xl:table-cell'
 

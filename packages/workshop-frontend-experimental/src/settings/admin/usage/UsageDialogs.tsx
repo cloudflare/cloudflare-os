@@ -4,7 +4,8 @@ import { BlueprintDialog } from './UsageBlueprint'
 import { GadgetDialog } from './UsageGadget'
 import { GatekeeperDialog } from './UsageGatekeeper'
 import { PersonDialog } from './UsagePerson'
-import { shownAfter, ShowUsageContext, usageItemKey, type UsageItem } from './usageShow'
+import { ShowUsageContext, type UsageItem } from './usageShow'
+import { shownAfter, usageItemKey } from './usageStack'
 
 /**
  * The one dialog Insights shows a person, a gadget, a gatekeeper or a blueprint in, over whichever

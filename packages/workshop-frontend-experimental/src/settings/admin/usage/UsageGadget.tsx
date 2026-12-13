@@ -1,40 +1,14 @@
-import type { AdminUsageGadget, AdminUsageGadgetDetail, AdminUsageSharing, NamedUser } from '@gadgets/workshop-shared/api'
+import type { AdminUsageGadget, AdminUsageGadgetDetail } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
 import { formatCompactCount, formatCount, formatDay, formatDayWithYear, formatLastDay, formatLongDay, formatMoney, noCallsSaid, utcDay, USAGE_SO_FAR } from './usageFigures'
-import { DialogHeader, Figures, Loading, Part, Quiet, VendorRow } from './UsageDialog'
+import { DialogHeader, Figures, Loading, Part, Quiet, VendorRow, useShowNext } from './UsageDialog'
 import { Dash, UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { SOURCE_TONES } from './usagePalette'
-import { useShowUsage, type UsageItem } from './usageShow'
+import type { UsageItem } from './usageShow'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
-
-/** Who can reach a gadget, as Insights says it. */
-export const SHARING_NAMES: Record<AdminUsageSharing, string> = { private: 'Private', shared: 'Shared', link: 'Link' }
-
-/** What each sharing means, for pointing at it. */
-export const SHARING_DETAILS: Record<AdminUsageSharing, string> = {
-  private: 'Only its owner can reach it',
-  shared: 'Collaborators its owner added can reach it',
-  link: 'Anyone with a share link to it can reach it',
-}
-
-/** Where a gadget lives, said as a workspace: "in Platform team workspace". */
-export const workspaceLine = ({ workspaceTitle }: { workspaceTitle?: string }) => (workspaceTitle ? `in ${workspaceTitle}` : undefined)
-
-/**
- * Who made a gadget, where it is someone besides its owner, as a byline says it: "made by Ana". Where
- * the makers are what a list is of (`credit`), said of every gadget, its owner's too, and of one
- * whose maker is not known.
- */
-export const madeBy = ({ maker, owner }: { maker?: NamedUser; owner?: NamedUser }, credit = false) =>
-  maker ? (credit || maker.id !== owner?.id ? `made by ${maker.name}` : undefined) : credit ? 'maker not recorded' : undefined
-
-/** How "People" and "Others using" differ, as every view says it. */
-export const GADGET_PEOPLE_HINTS = {
-  users: 'Everyone who opened it, its owner too',
-  usersBesidesOwner: 'People who opened it besides its owner',
-} as const
+import { GADGET_PEOPLE_HINTS, madeBy, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './usageWords'
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
 
@@ -65,7 +39,7 @@ const GadgetFigures = ({ gadget }: { gadget: AdminUsageGadget }) => {
 // What the read of it says: opens and runs by day, and the gatekeepers its own code, UI or hooks called.
 const Detail = ({ detail }: { detail: AdminUsageGadgetDetail }) => {
   const services = useServices()
-  const show = useShowUsage()
+  const show = useShowNext()
   const called = detail.gadget.services
   return (
     <>
@@ -132,7 +106,7 @@ export type GadgetDialogProps = {
  * chosen from did not have them.
  */
 export const GadgetDialog = ({ item, days, onBack, onClose }: GadgetDialogProps) => {
-  const show = useShowUsage()
+  const show = useShowNext()
   const { value: detail, failed, reload } = useUsageRead(JSON.stringify(['gadget', item.ref, days]), (admin) => admin.getUsageGadget(item.ref, { days }))
   const gadget = detail?.gadget ?? item.row
   const owner = gadget?.owner ?? item.owner

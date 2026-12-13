@@ -2,13 +2,13 @@ import { ADMIN_USAGE_CONNECTION_SOURCES, type AdminUsageConnectionDetail } from 
 import { DailyChart } from '@/components/DailyChart'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, SOURCE_NAMES, USAGE_SO_FAR } from './usageFigures'
-import { DialogHeader, Figures, Loading, Part, Quiet, Row } from './UsageDialog'
-import { workspaceLine } from './UsageGadget'
+import { DialogHeader, Figures, Loading, Part, Quiet, Row, useShowNext } from './UsageDialog'
+import { workspaceLine } from './usageWords'
 import { UsageHint } from './UsageHint'
 import { ChangeNote } from './UsageSummary'
 import { ReadFailed } from './UsageList'
 import { SOURCE_TONES } from './usagePalette'
-import { useShowUsage, type UsageItem } from './usageShow'
+import type { UsageItem } from './usageShow'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -23,7 +23,7 @@ const automated = (bySource: { source: string; calls: number }[], calls: number)
 }
 
 const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compare: boolean }) => {
-  const show = useShowUsage()
+  const show = useShowNext()
   const { connection, topPeople, topGadgets, byDay } = detail
   const mostPerson = Math.max(0, ...topPeople.map(({ calls }) => calls))
   const mostGadget = Math.max(0, ...topGadgets.map(({ calls }) => calls))

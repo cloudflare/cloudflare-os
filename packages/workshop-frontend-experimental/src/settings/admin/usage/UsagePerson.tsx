@@ -6,13 +6,13 @@ import { Button } from '@gadgets/ui'
 import {
   formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMoney, formatShare, modelName, SOURCE_NAMES, utcDay, USAGE_SO_FAR,
 } from './usageFigures'
-import { DialogHeader, Figures, Loading, NameTag, Part, Quiet, Row, VendorRow } from './UsageDialog'
-import { workspaceLine } from './UsageGadget'
+import { DialogHeader, Figures, Loading, NameTag, Part, Quiet, Row, VendorRow, useShowNext } from './UsageDialog'
+import { workspaceLine } from './usageWords'
 import { Dash, UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { TIER_NAMES } from './UsageOverview'
 import { MONEY_TONE, SOURCE_TONES } from './usagePalette'
-import { gadgetItem, useShowUsage, type UsageItem } from './usageShow'
+import { gadgetItem, type UsageItem } from './usageShow'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -27,7 +27,7 @@ const plural = (count: number, one: string, many: string) => `${formatCount(coun
 // for them, and the workspaces they spent in.
 const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
   const services = useServices()
-  const show = useShowUsage()
+  const show = useShowNext()
   const total = detail.person.spend
   const topSource = Math.max(0, ...detail.spendBySource.map(({ cost }) => cost))
   const topModel = Math.max(0, ...detail.spendByModel.map(({ cost }) => cost))
@@ -140,7 +140,7 @@ const PersonFigures = ({ person, days }: { person: AdminUsagePerson; days: numbe
  */
 const PersonDetail = ({ person, days }: { person: NamedUser | AdminUsagePerson; days: number }) => {
   const services = useServices()
-  const show = useShowUsage()
+  const show = useShowNext()
   const [all, setAll] = useState(false)
   const { value: detail, failed: detailFailed, reload: reloadDetail } = useUsageRead(JSON.stringify(['person', person.id, days]), (admin) =>
     admin.getUsagePerson(person.id, { days }))

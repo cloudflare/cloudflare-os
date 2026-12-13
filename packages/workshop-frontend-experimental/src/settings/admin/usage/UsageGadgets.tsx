@@ -6,11 +6,11 @@ import { cn } from '@cloudflare/kumo/utils'
 import { ADMIN_USAGE_SHARING, type AdminUsageGadget, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsageOverview, type AdminUsageSharing } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, noCallsSaid, shownColumns, UNKNOWN, utcDay, type UsageNarrow } from './usageFigures'
-import { GADGET_PEOPLE_HINTS, madeBy, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './UsageGadget'
+import { GADGET_PEOPLE_HINTS, madeBy, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './usageWords'
 import { Dash } from './UsageHint'
 import { UsageFilterMenu } from './UsageFilterMenu'
 import { gadgetItem, useShowUsage } from './usageShow'
-import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, useFirstPageOn, useSearch, WIDE, type Order } from './UsageList'
+import { Briefs, orderFrom, Pager, PINNED, ReadFailed, RowName, ScrollTable, SortHeading, tableWidth, useFirstPageOn, useSearch, WIDE, type Order } from './UsageList'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -121,7 +121,6 @@ export const UsageGadgets = ({ days, from, reloads, totals, sort, narrow, onNarr
   const setSharing = (next: AdminUsageSharing | 'all') => onNarrow({ ...narrow, sharing: next === 'all' ? undefined : next, page: undefined })
   const [choices, setChoices] = useState<ColumnChoices>(readGadgetsColumns)
   const show = useShowUsage()
-  const showGadget = (gadget: AdminUsageGadget) => show(gadgetItem(gadget))
   const smallScreen = useNarrowScreen()
   const services = useServices()
   const offset = ((narrow.page ?? 1) - 1) * USAGE_GADGETS_PAGE_SIZE
@@ -238,20 +237,12 @@ export const UsageGadgets = ({ days, from, reloads, totals, sort, narrow, onNarr
                           const ownerSaid = shown.has('owner') && !(credited && gadget.maker?.id === gadget.owner?.id)
                           const byline = [ownerSaid ? gadget.owner?.name : undefined, madeBy(gadget, credited), workspaceLine(gadget)].filter(Boolean)
                           const briefs = said.map((column) => (column.brief ?? column.value)(gadget, today)).filter(Boolean)
+                          const open = show && (() => show(gadgetItem(gadget)))
                           return (
                             // The whole row shows the gadget to a pointer; its title is the button for the keyboard.
-                            <tr key={gadget.ref} onClick={() => showGadget(gadget)} className="cursor-pointer border-t border-kumo-line first:border-t-0">
+                            <tr key={gadget.ref} onClick={open} className={cn('border-t border-kumo-line first:border-t-0', open && 'cursor-pointer')}>
                               <td className={cn(PINNED, 'py-3 pe-3')}>
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    showGadget(gadget)
-                                  }}
-                                  className="block max-w-full cursor-pointer truncate rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
-                                >
-                                  {gadget.title || 'Untitled'}
-                                </button>
+                                <RowName onOpen={open} className="block max-w-full truncate">{gadget.title || 'Untitled'}</RowName>
                                 {byline.length > 0 && <span title={byline.join(' · ')} className="block truncate text-sm text-kumo-subtle">{byline.join(' · ')}</span>}
                                 <Briefs briefs={briefs} />
                               </td>

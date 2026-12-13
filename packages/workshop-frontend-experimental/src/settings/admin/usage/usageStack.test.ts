@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { shownAfter, usageItemKey, type UsageItem } from './usageShow'
+import { shownAfter, usageItemKey } from './usageStack'
+import type { UsageItem } from './usageShow'
 
 const maya: UsageItem = { kind: 'person', person: { id: 'maya', name: 'Maya Patel' } }
 const scanner: UsageItem = { kind: 'gadget', ref: 7, title: 'Receipt Scanner' }

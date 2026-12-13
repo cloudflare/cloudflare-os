@@ -5,11 +5,11 @@ import { cn } from '@cloudflare/kumo/utils'
 import { ADMIN_USAGE_TIERS, type AdminUsagePeopleSort, type AdminUsagePerson, type AdminUsageTier } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, SOURCE_NAMES, UNKNOWN, utcDay, type UsageNarrow, type UsageSpendOn } from './usageFigures'
-import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, useFirstPageOn, useSearch, WIDE, type Order } from './UsageList'
+import { Briefs, orderFrom, Pager, PINNED, ReadFailed, RowName, ScrollTable, SortHeading, tableWidth, useFirstPageOn, useSearch, WIDE, type Order } from './UsageList'
 import { UsageFilterMenu } from './UsageFilterMenu'
 import { Dash } from './UsageHint'
 import { TIER_NAMES } from './UsageOverview'
-import { useShowUsage, type UsageItem } from './usageShow'
+import { useShowUsage } from './usageShow'
 import { useUsageRead } from './useUsageRead'
 
 /** How many people a page of the list has. */
@@ -116,7 +116,6 @@ export const UsagePeople = ({ days, reloads, active, sort, narrow, onNarrow }: U
   const everyone = () => onNarrow({})
   const show = useShowUsage()
   const [choices, setChoices] = useState<ColumnChoices>(readPeopleColumns)
-  const showPerson = (person: AdminUsagePerson) => show({ kind: 'person', person } satisfies UsageItem)
   const smallScreen = useNarrowScreen()
   const offset = ((narrow.page ?? 1) - 1) * USAGE_PEOPLE_PAGE_SIZE
   const turn = (next: number) => onNarrow({ ...narrow, page: next > 0 ? next / USAGE_PEOPLE_PAGE_SIZE + 1 : undefined })
@@ -235,23 +234,16 @@ export const UsagePeople = ({ days, reloads, active, sort, narrow, onNarrow }: U
                           const briefs = idle
                             ? [lastActiveOf(person, now), 'not active in this time']
                             : said.map((column) => (column.brief ?? column.value)(person, now)).filter(Boolean)
+                          const open = show && (() => show({ kind: 'person', person }))
                           return (
                             // The whole row shows the person to a pointer; its name is the button for the keyboard.
-                            <tr key={person.id} onClick={() => showPerson(person)} className="cursor-pointer border-t border-kumo-line first:border-t-0">
+                            <tr key={person.id} onClick={open} className={cn('border-t border-kumo-line first:border-t-0', open && 'cursor-pointer')}>
                               <td className={cn(PINNED, 'py-3 pe-3')}>
-                                <button
-                                  type="button"
-                                  title={person.id === person.name ? undefined : person.id}
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    showPerson(person)
-                                  }}
-                                  className="flex max-w-full cursor-pointer items-center gap-2 rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
-                                >
+                                <RowName onOpen={open} title={person.id === person.name ? undefined : person.id} className="flex max-w-full items-center gap-2">
                                   <span className="truncate">{person.name}</span>
                                   {/* Quiet, as a tag on a row is elsewhere. */}
                                   {person.isAdmin && <span className="shrink-0 rounded-md bg-kumo-contrast/6 px-1.5 text-xs text-kumo-subtle no-underline">Admin</span>}
-                                </button>
+                                </RowName>
                                 <Briefs briefs={briefs} />
                               </td>
                               {columns.map((column) => (

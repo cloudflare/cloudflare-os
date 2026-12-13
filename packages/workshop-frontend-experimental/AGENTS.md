@@ -1417,9 +1417,10 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   the column ordered by always shows; the columns are chosen in
   `components/ColumnPicker` and kept on this device (`prefs/insightsColumns.ts`, as choices, so a
   new column shows by default). A person, gadget, gatekeeper or blueprint, chosen in a list or in
-  another, opens in the one dialog (`usage/UsageDialogs.tsx`, its items in `usageShow.ts`, plain
-  and tested): what it leads to opens over it, Back returns one step, choosing one already on the
-  way back goes back to it, and Close or Escape shuts them all. Each leads with a few figures large
+  another, opens in the one dialog (`usage/UsageDialogs.tsx`, its items in `usageShow.ts` and its
+  way back in `usageStack.ts`, plain and tested; under no `UsageDialogs`, rows open nothing): what
+  it leads to opens over it, Back returns one step, choosing one already on the way back goes back
+  to it, and Close or Escape shuts them all. Each leads with a few figures large
   (`usage/UsageDialog.tsx`), read on opening (`UsagePerson`, `UsageGadget`, `UsageGatekeeper` and
   `UsageBlueprint`, from `getUsagePerson`, `getUsageGadget`, `getUsageConnection` and
   `getUsageBlueprint`), with the list's row standing in while it loads. Gatekeepers
