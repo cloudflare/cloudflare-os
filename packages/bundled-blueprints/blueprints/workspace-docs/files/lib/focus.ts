@@ -145,7 +145,7 @@ const TABLE_PART = /^(THEAD|TBODY|TFOOT|TR|TD|TH)$/;
 const isTableFragment = (n: Node) =>
   n.nodeType === Node.DOCUMENT_FRAGMENT_NODE && Array.from((n as DocumentFragment).children).some((c) => TABLE_PART.test(c.tagName));
 const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
-// Elements the browser does not render (`hidden`, `hidden="until-found"`, or inline `display: none`).
+// Elements removed from rendering (`hidden`, `hidden="until-found"`, or inline `display: none`).
 const isHiddenElement = (el: Element): boolean => {
   const style = (el as HTMLElement).style;
   const display = style?.display;
@@ -158,9 +158,22 @@ const isHiddenElement = (el: Element): boolean => {
   }
   return !display;
 };
-const hasHiddenAncestor = (n: Node | null, stop: Element): boolean => {
+const hasHiddenAncestor = (n: Node | null, stop: Element | null): boolean => {
   for (let el = n?.nodeType === Node.ELEMENT_NODE ? n as Element : n?.parentElement ?? null; el && el !== stop; el = el.parentElement) {
     if (isHiddenElement(el)) return true;
+  }
+  return false;
+};
+// CSS `visibility` inherits down the tree, and a descendant can reset `visibility: visible`.
+const visibilityOf = (el: Element): boolean | null => {
+  const v = (el as HTMLElement).style?.visibility;
+  return v === "hidden" || v === "collapse" ? true : v === "visible" || v === "initial" ? false : null;
+};
+const visibilityHidden = (el: Element, inherited: boolean): boolean => visibilityOf(el) ?? inherited;
+const hasInvisibleAncestor = (n: Node | null, stop: Element | null): boolean => {
+  for (let el = n?.nodeType === Node.ELEMENT_NODE ? n as Element : n?.parentElement ?? null; el && el !== stop; el = el.parentElement) {
+    const vis = visibilityOf(el);
+    if (vis !== null) return vis;
   }
   return false;
 };
@@ -346,8 +359,8 @@ function tableGridCounts(root: Node): { rows: number; cells: number } {
   return { rows, cells };
 }
 // A cell's text on one TSV line: breaks collapse to spaces while collecting so long <br> runs don't eat budget.
-const cellText = (cell: Element, maxLength = Infinity, trimLeading = false) =>
-  textOf(cell, { maxLength, cellBreaks: true, trimLeading });
+const cellText = (cell: Element, maxLength = Infinity, trimLeading = false, invisible = false) =>
+  textOf(cell, { maxLength, cellBreaks: true, trimLeading, invisible });
 
 /**
  * The text `node` shows, as plain lines: a `<br>` and the start/end of a line or block break the
@@ -364,6 +377,7 @@ export function textOf(
     cellBreaks = false,
     collapseWhitespace = false,
     tableSeed = null,
+    invisible = false,
   }: {
     skipLists?: boolean;
     maxLength?: number;
@@ -371,6 +385,7 @@ export function textOf(
     cellBreaks?: boolean;
     collapseWhitespace?: boolean;
     tableSeed?: TableStartSeed | null;
+    invisible?: boolean;
   } = {},
 ): string {
   // Track the trailing newline separately: calling `endsWith` on `out` flattens V8's ConsString on
@@ -476,7 +491,7 @@ export function textOf(
     if (cellBreaks || collapseWhitespace) { if (out) pendingSpace = true; }
     else if (out && !endsNl) push("\n");
   };
-  const walkRow = (el: RowSource, rowCarried: CarriedSpan[], unselectedBefore: Element[] | null, multiRow: boolean) => {
+  const walkRow = (el: RowSource, rowCarried: CarriedSpan[], unselectedBefore: Element[] | null, multiRow: boolean, rowHidden: boolean) => {
     let any = false, lastCol = 0;
     advanceRow(el, rowCarried, (cell, col) => {
       if (!any) {
@@ -487,16 +502,17 @@ export function textOf(
       if (truncated) return true;
       if (col > lastCol) pushTabs(col - lastCol);
       if (truncated) return true;
-      push(cellText(cell, maxLength - out.length + 1, trimLeading && !out));
+      push(cellText(cell, maxLength - out.length + 1, trimLeading && !out, rowHidden));
       lastCol = col;
       return truncated;
     }, unselectedBefore);
     if (any && !truncated) { if (cellBreaks || collapseWhitespace) breakLine(); else append("\n"); }
   };
   // `inTable`: n's parent is table structure, whose whitespace is indentation.
-  const walk = (n: Node, inTable: boolean, carried?: CarriedSpan[], multiRow = false) => {
+  const walk = (n: Node, inTable: boolean, carried?: CarriedSpan[], multiRow = false, hidden = false) => {
     if (truncated) return;
     if (n.nodeType === Node.TEXT_NODE) {
+      if (hidden) return;
       const data = (n as Text).data;
       if (data.trim() || !inTable) push(data);
       return;
@@ -504,10 +520,11 @@ export function textOf(
     if (n.nodeType !== Node.ELEMENT_NODE && n.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
     const el = n as Element, tag = el.tagName ?? "";
     if (n.nodeType === Node.ELEMENT_NODE && isHiddenElement(el)) return;
+    const nextHidden = n.nodeType === Node.ELEMENT_NODE ? visibilityHidden(el, hidden) : hidden;
     if (skipLists && n !== node && isList(el)) return;
-    if (tag === "BR") { push("\n"); return; }
+    if (tag === "BR") { if (!nextHidden) push("\n"); return; }
     if (tag === "TR") {
-      walkRow(el, carried ?? [], null, multiRow);
+      walkRow(el, carried ?? [], null, multiRow, nextHidden);
       return;
     }
     const isLine = LINE.test(tag);
@@ -528,7 +545,7 @@ export function textOf(
       for (const child of n.childNodes) {
         const ctag = (child as Element).tagName;
         if (ctag === "COLGROUP" || ctag === "COL") continue;
-        if (ctag === "CAPTION") { walk(child, true); if (truncated) return; }
+        if (ctag === "CAPTION") { walk(child, true, undefined, false, nextHidden); if (truncated) return; }
         else if (ctag === "THEAD") { hasSections = true; head.push(child); }
         else if (ctag === "TFOOT") { hasSections = true; foot.push(child); }
         else {
@@ -536,7 +553,7 @@ export function textOf(
           body.push(child);
         }
       }
-      for (const child of head) { walk(child, true, undefined, tableMulti); if (truncated) return; }
+      for (const child of head) { walk(child, true, undefined, tableMulti, nextHidden); if (truncated) return; }
       let directCarried: CarriedSpan[] = [];
       for (let i = 0; i < body.length; i++) {
         const child = body[i]!;
@@ -563,14 +580,14 @@ export function textOf(
                   }
                 }
               };
-          walkRow(row, directCarried, directSkip, tableMulti);
+          walkRow(row, directCarried, directSkip, tableMulti, ctag === "TR" ? visibilityHidden(child as Element, nextHidden) : nextHidden);
         } else {
           if (child.nodeType === Node.ELEMENT_NODE) directCarried = [];
-          walk(child, true, undefined, tableMulti);
+          walk(child, true, undefined, tableMulti, nextHidden);
         }
         if (truncated) return;
       }
-      for (const child of foot) { walk(child, true, undefined, tableMulti); if (truncated) return; }
+      for (const child of foot) { walk(child, true, undefined, tableMulti, nextHidden); if (truncated) return; }
     } else if (ROW_GROUP.test(tag)) {
       const useSeed = seed?.section === tag ? seed : null;
       if (useSeed) seed = null;
@@ -579,19 +596,19 @@ export function textOf(
       for (const child of n.childNodes) {
         if ((child as Element).tagName === "TR") {
           if (isHiddenElement(child as Element)) continue;
-          walkRow(child as Element, groupCarried, rowSkip, multiRow);
+          walkRow(child as Element, groupCarried, rowSkip, multiRow, visibilityHidden(child as Element, nextHidden));
           rowSkip = null;
         } else {
-          walk(child, true, groupCarried, multiRow);
+          walk(child, true, groupCarried, multiRow, nextHidden);
         }
         if (truncated) return;
       }
     } else {
-      for (const child of n.childNodes) { walk(child, childrenInTable); if (truncated) return; }
+      for (const child of n.childNodes) { walk(child, childrenInTable, undefined, false, nextHidden); if (truncated) return; }
     }
     if (isLine && !truncated) breakLine();
   };
-  walk(node, false);
+  walk(node, false, undefined, false, invisible);
   if (truncated) return out;
   if (cellBreaks) {
     if (pendingNonNl && !(trimLeading && !out)) append(" ");
@@ -662,12 +679,18 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
     return spot(
       anchorOf(block, undefined, `#r${row}c${col}`)!,
       joinLabel(heading, `Table › row ${row + 1}, column ${gridCol + 1}`),
-      () => textOf(cell, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true }),
+      () => hasHiddenAncestor(cell, block.parentElement)
+        ? ""
+        : textOf(cell, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true, invisible: hasInvisibleAncestor(cell.parentElement, block.parentElement) }),
     );
   }
   if (item) {
     const path = itemPath(block, item) ?? [];
-    const text = hasSel ? selected : textOf(item, { skipLists: true, maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
+    const text = hasSel
+      ? selected
+      : hasHiddenAncestor(item, block.parentElement)
+        ? ""
+        : textOf(item, { skipLists: true, maxLength: FOCUS_TEXT_LIMIT, trimLeading: true, invisible: hasInvisibleAncestor(item.parentElement, block.parentElement) });
     // A list nested in a to-do list is one too, as the editor shows it.
     const todo = !!item.closest("ul.checklist");
     const mark = todo ? (item.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
@@ -713,52 +736,67 @@ export function targetAt(block: HTMLElement, node: Node): Target {
 
 const hasVisibleText = (text: string, inTable: boolean, countZwsp = false) =>
   inTable ? /[^\s\u200B]/.test(text) : countZwsp ? text.length > 0 : /[^\u200B]/.test(text);
-function hasVisibleContent(node: Node, inTable = false, countZwsp = false): boolean {
-  if (node.nodeType === Node.TEXT_NODE) return hasVisibleText(node.nodeValue ?? "", inTable, countZwsp);
+function hasVisibleContent(node: Node, inTable = false, countZwsp = false, hidden: boolean | "ignore" = false): boolean {
+  if (node.nodeType === Node.TEXT_NODE) return hidden !== true && hasVisibleText(node.nodeValue ?? "", inTable, countZwsp);
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
-  const tag = (node as Element).tagName;
-  if (tag === "COLGROUP" || tag === "COL" || isHiddenElement(node as Element)) return false;
-  if (tag === "IMG" || tag === "BR" || tag === "HR") return true;
+  const el = node as Element, tag = el.tagName;
+  if (tag === "COLGROUP" || tag === "COL" || isHiddenElement(el)) return false;
+  const nextHidden = hidden === "ignore" ? "ignore" : visibilityHidden(el, hidden);
+  if (tag === "IMG" || tag === "BR" || tag === "HR") return nextHidden !== true;
   const childInTable = TABLE_STRUCT.test(tag);
-  for (let c = node.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c, childInTable, countZwsp)) return true;
+  for (let c = el.firstChild; c; c = c.nextSibling) {
+    if (hasVisibleContent(c, childInTable, countZwsp, nextHidden)) return true;
+  }
   return false;
 }
 // True when `(container, offset)` sits at the very start of `el` (nothing visible before it inside `el`).
 function atStartOf(el: Element, container: Node, offset: number): boolean {
-  if (container.nodeType === Node.TEXT_NODE) {
-    const inTable = TABLE_STRUCT.test(container.parentElement?.tagName ?? "");
-    if (hasVisibleText((container.nodeValue ?? "").slice(0, offset), inTable)) return false;
-  } else {
-    const inTable = TABLE_STRUCT.test((container as Element).tagName ?? "");
-    for (let i = 0; i < offset; i++) {
-      const child = container.childNodes[i];
-      if (child && hasVisibleContent(child, inTable)) return false;
+  if (!hasHiddenAncestor(container, el)) {
+    const hidden = hasInvisibleAncestor(container, null);
+    if (container.nodeType === Node.TEXT_NODE) {
+      const inTable = TABLE_STRUCT.test(container.parentElement?.tagName ?? "");
+      if (!hidden && hasVisibleText((container.nodeValue ?? "").slice(0, offset), inTable)) return false;
+    } else {
+      const inTable = TABLE_STRUCT.test((container as Element).tagName ?? "");
+      for (let i = 0; i < offset; i++) {
+        const child = container.childNodes[i];
+        if (child && hasVisibleContent(child, inTable, false, hidden)) return false;
+      }
     }
   }
   for (let cur: Node | null = container; cur && cur !== el; cur = cur.parentNode) {
-    const inTable = TABLE_STRUCT.test((cur.parentNode as Element | null)?.tagName ?? "");
+    const parent = cur.parentNode as Element | null;
+    if (parent && hasHiddenAncestor(parent, el)) continue;
+    const inTable = TABLE_STRUCT.test(parent?.tagName ?? "");
+    const hidden = hasInvisibleAncestor(parent, null);
     for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
-      if (hasVisibleContent(prev, inTable)) return false;
+      if (hasVisibleContent(prev, inTable, false, hidden)) return false;
     }
   }
   return true;
 }
 // True when `(container, offset)` sits at the very end of `el` (nothing visible after it inside `el`).
 function atEndOf(el: Element, container: Node, offset: number): boolean {
-  if (container.nodeType === Node.TEXT_NODE) {
-    const inTable = TABLE_STRUCT.test(container.parentElement?.tagName ?? "");
-    if (hasVisibleText((container.nodeValue ?? "").slice(offset), inTable)) return false;
-  } else {
-    const inTable = TABLE_STRUCT.test((container as Element).tagName ?? "");
-    for (let i = offset; i < container.childNodes.length; i++) {
-      const child = container.childNodes[i];
-      if (child && hasVisibleContent(child, inTable)) return false;
+  if (!hasHiddenAncestor(container, el)) {
+    const hidden = hasInvisibleAncestor(container, null);
+    if (container.nodeType === Node.TEXT_NODE) {
+      const inTable = TABLE_STRUCT.test(container.parentElement?.tagName ?? "");
+      if (!hidden && hasVisibleText((container.nodeValue ?? "").slice(offset), inTable)) return false;
+    } else {
+      const inTable = TABLE_STRUCT.test((container as Element).tagName ?? "");
+      for (let i = offset; i < container.childNodes.length; i++) {
+        const child = container.childNodes[i];
+        if (child && hasVisibleContent(child, inTable, false, hidden)) return false;
+      }
     }
   }
   for (let cur: Node | null = container; cur && cur !== el; cur = cur.parentNode) {
-    const inTable = TABLE_STRUCT.test((cur.parentNode as Element | null)?.tagName ?? "");
+    const parent = cur.parentNode as Element | null;
+    if (parent && hasHiddenAncestor(parent, el)) continue;
+    const inTable = TABLE_STRUCT.test(parent?.tagName ?? "");
+    const hidden = hasInvisibleAncestor(parent, null);
     for (let next = cur.nextSibling; next; next = next.nextSibling) {
-      if (hasVisibleContent(next, inTable)) return false;
+      if (hasVisibleContent(next, inTable, false, hidden)) return false;
     }
   }
   return true;
@@ -773,6 +811,9 @@ function nextElementOutside(root: Element, from: Element): Element | null {
 }
 // True when `range` overlaps `el` with actual content (not solely at an untouched edge of `el`).
 function hasSelectedContent(range: Range, el: Element): boolean {
+  if (hasHiddenAncestor(el, null)) return false;
+  const parentHidden = hasInvisibleAncestor(el.parentElement, null);
+  if (visibilityHidden(el, parentHidden) && !hasVisibleContent(el, false, false, parentHidden)) return false;
   const r = el.ownerDocument.createRange();
   r.selectNodeContents(el);
   if (r.compareBoundaryPoints(Range.END_TO_START, range) >= 0) return false;
@@ -808,7 +849,7 @@ function nextSelectedMatchingOutside(root: Element, range: Range, from: Element,
   for (; cur; cur = w.nextNode() as Element | null) {
     probe.selectNodeContents(cur);
     if (probe.compareBoundaryPoints(Range.END_TO_START, range) >= 0) return null;
-    if (match(cur)) return hasSelectedContent(range, cur) ? cur as HTMLElement : null;
+    if (match(cur) && hasSelectedContent(range, cur)) return cur as HTMLElement;
   }
   return null;
 }
@@ -816,21 +857,24 @@ function nextSelectedMatchingOutside(root: Element, range: Range, from: Element,
 function hasVisibleBefore(root: Element, sc: Node, so: number, target: Element): boolean {
   if (target.contains(sc)) return false;
   for (let cur: Node | null = target; cur && cur !== root; cur = cur.parentNode) {
-    const parent = cur.parentNode;
-    const inTable = TABLE_STRUCT.test((parent as Element | null)?.tagName ?? "");
+    const parent = cur.parentNode as Element | null;
+    if (parent && hasHiddenAncestor(parent, root)) { if (parent.contains(sc)) return false; continue; }
+    const inTable = TABLE_STRUCT.test(parent?.tagName ?? "");
+    const hidden = hasInvisibleAncestor(parent, null);
     if (parent === sc) {
       const stop = so > 0 ? sc.childNodes[so - 1] ?? null : null;
       for (let prev = cur.previousSibling; prev && prev !== stop; prev = prev.previousSibling) {
-        if (hasVisibleContent(prev, inTable)) return true;
+        if (hasVisibleContent(prev, inTable, false, hidden)) return true;
       }
       return false;
     }
     for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
       if (prev === sc) {
-        return sc.nodeType === Node.TEXT_NODE ? hasVisibleText((sc.nodeValue ?? "").slice(so), inTable) : !atEndOf(sc as Element, sc, so);
+        if (sc.nodeType === Node.TEXT_NODE) return !hidden && hasVisibleText((sc.nodeValue ?? "").slice(so), inTable);
+        return sc.nodeType === Node.ELEMENT_NODE && !isHiddenElement(sc as Element) && !atEndOf(sc as Element, sc, so);
       }
-      if (prev.contains(sc)) return !atEndOf(prev as Element, sc, so);
-      if (hasVisibleContent(prev, inTable)) return true;
+      if (prev.contains(sc)) return !isHiddenElement(prev as Element) && !atEndOf(prev as Element, sc, so);
+      if (hasVisibleContent(prev, inTable, false, hidden)) return true;
     }
   }
   return false;
@@ -839,21 +883,24 @@ function hasVisibleBefore(root: Element, sc: Node, so: number, target: Element):
 function hasVisibleAfter(root: Element, ec: Node, eo: number, target: Element): boolean {
   if (target.contains(ec)) return false;
   for (let cur: Node | null = target; cur && cur !== root; cur = cur.parentNode) {
-    const parent = cur.parentNode;
-    const inTable = TABLE_STRUCT.test((parent as Element | null)?.tagName ?? "");
+    const parent = cur.parentNode as Element | null;
+    if (parent && hasHiddenAncestor(parent, root)) { if (parent.contains(ec)) return false; continue; }
+    const inTable = TABLE_STRUCT.test(parent?.tagName ?? "");
+    const hidden = hasInvisibleAncestor(parent, null);
     if (parent === ec) {
       const stop = ec.childNodes[eo] ?? null;
       for (let next = cur.nextSibling; next && next !== stop; next = next.nextSibling) {
-        if (hasVisibleContent(next, inTable)) return true;
+        if (hasVisibleContent(next, inTable, false, hidden)) return true;
       }
       return false;
     }
     for (let next = cur.nextSibling; next; next = next.nextSibling) {
       if (next === ec) {
-        return ec.nodeType === Node.TEXT_NODE ? hasVisibleText((ec.nodeValue ?? "").slice(0, eo), inTable) : !atStartOf(ec as Element, ec, eo);
+        if (ec.nodeType === Node.TEXT_NODE) return !hidden && hasVisibleText((ec.nodeValue ?? "").slice(0, eo), inTable);
+        return ec.nodeType === Node.ELEMENT_NODE && !isHiddenElement(ec as Element) && !atStartOf(ec as Element, ec, eo);
       }
-      if (next.contains(ec)) return !atStartOf(next as Element, ec, eo);
-      if (hasVisibleContent(next, inTable)) return true;
+      if (next.contains(ec)) return !isHiddenElement(next as Element) && !atStartOf(next as Element, ec, eo);
+      if (hasVisibleContent(next, inTable, false, hidden)) return true;
     }
   }
   return false;
@@ -1005,11 +1052,13 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
     }
   }
   if (hasHiddenAncestor(selection.commonAncestorContainer, editor)) return describeTarget(resolved.target, "");
+  const initialHidden = hasInvisibleAncestor(selection.commonAncestorContainer, editor);
   const frag = selection.cloneContents();
   const selected = textOf(frag, {
     maxLength: FOCUS_TEXT_LIMIT,
     trimLeading: true,
     tableSeed: tableStartSeed(editor, selection),
+    invisible: initialHidden,
   });
   if (selected) return describeTarget(resolved.target, selected);
   // Keep a whitespace/break/media/invisible-only, hidden-target, or visible block/item-separator
@@ -1017,9 +1066,10 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
   const inTable = isTableFragment(frag);
   const targetNode = resolved.target.cell ?? resolved.target.item ?? resolved.target.block;
   const sepEnd = resolved.excludeEnd;
-  const hasSelection = hasHiddenAncestor(targetNode, editor)
+  const hasSelection = initialHidden
+    || hasHiddenAncestor(targetNode, editor)
     || (!!sepEnd && (sepEnd.parentNode === editor || sepEnd.tagName === "LI") && !hasHiddenAncestor(sepEnd, editor))
-    || Array.from(frag.childNodes).some((c) => hasVisibleContent(c, inTable, true));
+    || Array.from(frag.childNodes).some((c) => hasVisibleContent(c, inTable, true, "ignore"));
   return describeTarget(resolved.target, hasSelection ? "" : undefined);
 }
 
@@ -1031,16 +1081,20 @@ export function describeImage(editor: Element, image: HTMLElement): FocusSpot | 
 
 // Plain text of a list item and any items nested under it, each on its own line, stopping once
 // `budget` characters are accumulated.
-function itemTreeText(item: Element, budget: number): string {
+function itemTreeText(item: Element, budget: number, stop: Element | null = null): string {
   let out = "";
   const visit = (li: Element, depth = 0) => {
-    const todo = !!li.closest("ul.checklist");
-    const mark = todo ? (li.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
-    const line = mark + textOf(li, { skipLists: true, maxLength: Math.max(1, budget - out.length + 2), trimLeading: true });
-    if (line) {
-      const indent = depth ? "  ".repeat(depth) : "";
-      const text = indent ? indent + line.slice(0, Math.max(0, budget - out.length + 1)).replaceAll("\n", `\n${indent}`) : line;
-      out = out ? `${out}\n${text}` : text;
+    if (!hasHiddenAncestor(li, stop)) {
+      const parentHidden = hasInvisibleAncestor(li.parentElement, stop);
+      const todo = !!li.closest("ul.checklist");
+      const mark = todo ? (li.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
+      const body = textOf(li, { skipLists: true, maxLength: Math.max(1, budget - out.length + 2), trimLeading: true, invisible: parentHidden });
+      const line = body || !visibilityHidden(li, parentHidden) ? mark + body : "";
+      if (line) {
+        const indent = depth ? "  ".repeat(depth) : "";
+        const text = indent ? indent + line.slice(0, Math.max(0, budget - out.length + 1)).replaceAll("\n", `\n${indent}`) : line;
+        out = out ? `${out}\n${text}` : text;
+      }
     }
     if (out.length > budget) return;
     for (const sub of subItemsOf(li)) {
@@ -1058,7 +1112,7 @@ function unitsText(editor: Element, units: Element[]): string {
   for (const u of units) {
     const list = u.parentElement !== editor ? u.parentElement : null;
     const chunk = list && u.tagName === "LI"
-      ? itemTreeText(u, MAX_FOCUS_CONTEXT_LENGTH - out.length)
+      ? itemTreeText(u, MAX_FOCUS_CONTEXT_LENGTH - out.length, editor)
       : textOf(u, { maxLength: Math.max(1, FOCUS_TEXT_LIMIT - out.length), trimLeading: !out });
     if (chunk) {
       if (out) out += list && list === prevList ? "\n" : "\n\n";

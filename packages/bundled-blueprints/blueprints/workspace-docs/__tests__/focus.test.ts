@@ -821,6 +821,84 @@ describe("descriptions", () => {
     wsRange.setStart(ht2Cells[2]!.firstChild!, 0); // Hidden (in hidden table)
     wsRange.setEnd(ht2Cells[4]!.firstChild!, 1);   // B (in visible table)
     expect(describeRange(hidTable, wsRange)).toMatchObject({ anchor: "block/ht1..ht2", context: "A\tB" });
+    // Inline visibility:hidden / collapse excludes unrendered text while respecting visibility:visible descendants.
+    const visDoc = editorWith(
+      '<p data-block-id="v1">Visible <span style="visibility:hidden">Draft numbers </span>result</p>'
+      + '<p data-block-id="v2">Visible <span style="visibility:hidden">Draft <b style="visibility:visible">final</b> numbers </span>result</p>'
+      + '<p data-block-id="v3">Visible <span style="visibility:collapse">Draft <b style="visibility:visible">final</b> </span>result</p>'
+      + '<table data-block-id="vt"><tbody><tr style="visibility:hidden"><td>Secret</td><td style="visibility:visible">Shown</td></tr><tr><td>Row2</td></tr></tbody></table>',
+    );
+    const v1 = at(visDoc, "v1");
+    wsRange.selectNodeContents(v1);
+    expect(describeRange(visDoc, wsRange)).toEqual({ anchor: "block/v1", label: "“Visible result”", context: "Visible result" });
+    expect(describeTarget({ block: v1 })).toEqual({ anchor: "block/v1", label: "“Visible result”", context: "Visible result" });
+    const v2 = at(visDoc, "v2");
+    wsRange.selectNodeContents(v2);
+    expect(describeRange(visDoc, wsRange)).toEqual({ anchor: "block/v2", label: "“Visible finalresult”", context: "Visible finalresult" });
+    // Range whose commonAncestorContainer is inside visibility:hidden still keeps visibility:visible descendants,
+    // and omits excerpt when only hidden text is selected.
+    const v2Span = v2.querySelector("span")!;
+    wsRange.selectNodeContents(v2Span);
+    expect(describeRange(visDoc, wsRange)).toEqual({ anchor: "block/v2", label: "“final”", context: "final" });
+    wsRange.setStart(v2Span.firstChild!, 0);
+    wsRange.setEnd(v2Span.firstChild!, 5);
+    expect(describeRange(visDoc, wsRange)).toEqual({ anchor: "block/v2", label: "Paragraph" });
+    const v3 = at(visDoc, "v3");
+    wsRange.selectNodeContents(v3);
+    expect(describeRange(visDoc, wsRange)).toEqual({ anchor: "block/v3", label: "“Visible finalresult”", context: "Visible finalresult" });
+    // Table row with visibility:hidden preserves column layout while keeping visibility:visible cells.
+    const vt = at(visDoc, "vt");
+    const vtCells = vt.querySelectorAll("td");
+    expect(describeTarget({ block: vt })).toMatchObject({ anchor: "block/vt", context: "\tShown\nRow2" });
+    expect(describeTarget({ block: vt, cell: vtCells[0]! })).toEqual({ anchor: "block/vt#r0c0", label: "Table › row 1, column 1", context: "" });
+    expect(describeTarget({ block: vt, cell: vtCells[1]! })).toEqual({ anchor: "block/vt#r0c1", label: "Table › row 1, column 2", context: "Shown" });
+    // selectNode() on a visibility:hidden wrapper omits excerpt just like selectNodeContents().
+    wsRange.selectNode(v1.querySelector("span")!);
+    expect(describeRange(visDoc, wsRange)).toEqual({ anchor: "block/v1", label: "Paragraph" });
+    // Inherited visibility is respected when trimming untouched selection edges, block line breaks,
+    // display:contents + content-visibility:hidden, and Chrome sibling-list subtasks under a hidden <li>.
+    const visEdge = editorWith(
+      '<table data-block-id="ve"><tbody><tr><td><span style="visibility:hidden"><b style="visibility:visible">A</b>old</span></td><td>B</td></tr></tbody></table>'
+      + '<blockquote data-block-id="vb">before<div style="visibility:hidden"><span style="visibility:visible">middle</span></div>after</blockquote>'
+      + '<p data-block-id="vc">A<span style="display:contents;content-visibility:hidden">B</span>C</p>'
+      + '<ul data-block-id="vl"><li hidden>Parent</li><ul><li>Visible</li></ul></ul>',
+    );
+    const veB = visEdge.querySelector("b")!;
+    const veTd1 = visEdge.querySelectorAll("td")[1]!;
+    wsRange.setStart(veB.firstChild!, 1);
+    wsRange.setEnd(veTd1.firstChild!, 1);
+    expect(describeRange(visEdge, wsRange)).toEqual({ anchor: "block/ve#r0c1", label: "Table › row 1, column 2", context: "B" });
+    expect(describeTarget({ block: at(visEdge, "vb") })).toMatchObject({ anchor: "block/vb", context: "before\nmiddle\nafter" });
+    expect(describeTarget({ block: at(visEdge, "vc") })).toMatchObject({ anchor: "block/vc", context: "ABC" });
+    expect(describeUnits(visEdge, [visEdge.querySelector("li")!])).toMatchObject({ anchor: "block/vl#item0", context: "  Visible" });
+    // Range spanning only a `hidden` span between visible text still falls back to caret excerpt;
+    // inherited visibility also narrows list range anchors when trailing items are invisible.
+    const visNarrow = editorWith(
+      '<p data-block-id="vh">A<span hidden>secret</span>B</p>'
+      + '<ul data-block-id="vn" style="visibility:hidden"><li style="visibility:visible">A</li><li>Secret</li></ul>',
+    );
+    const vh = at(visNarrow, "vh");
+    wsRange.setStart(vh.firstChild!, 1);
+    wsRange.setEnd(vh.lastChild!, 0);
+    expect(describeRange(visNarrow, wsRange)).toEqual({ anchor: "block/vh", label: "“AB”", context: "AB" });
+    const vn = at(visNarrow, "vn");
+    wsRange.setStart(vn.firstElementChild!.firstChild!, 0);
+    wsRange.setEnd(vn, vn.childNodes.length);
+    expect(describeRange(visNarrow, wsRange)).toEqual({ anchor: "block/vn#item0", label: "“A”", context: "A" });
+    // Clipped leading item skips an enclosed invisible middle item to land on the visible item, and
+    // comment-node range endpoints do not throw when checking sibling visibility.
+    const visSkip = editorWith(
+      '<ul data-block-id="vs" style="visibility:hidden"><li style="visibility:visible">A</li><li>Secret</li><li style="visibility:visible">B</li></ul>'
+      + '<ul data-block-id="vc2"><li>A</li><!--x--></ul>',
+    );
+    const vsItems = visSkip.querySelectorAll("[data-block-id='vs'] li");
+    wsRange.setStart(vsItems[0]!.firstChild!, 1);
+    wsRange.setEnd(vsItems[2]!.firstChild!, 1);
+    expect(describeRange(visSkip, wsRange)).toEqual({ anchor: "block/vs#item2", label: "“B”", context: "B" });
+    const vc2 = at(visSkip, "vc2");
+    wsRange.setStart(vc2.firstElementChild!.firstChild!, 0);
+    wsRange.setEnd(vc2.lastChild!, 1); // Comment node endpoint
+    expect(describeRange(visSkip, wsRange)).toEqual({ anchor: "block/vc2#item0", label: "“A”", context: "A" });
     expect(kindLabel(at(wsDoc, "em"))).toBe("Paragraph");
     expect(kindLabel(at(wsDoc, "im"))).toBe("Image");
     const indentSel = editorWith('<table data-block-id="is"><tbody><tr><td>A</td>\n<td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table>');
