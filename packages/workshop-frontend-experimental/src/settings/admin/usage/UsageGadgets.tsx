@@ -232,7 +232,11 @@ export const UsageGadgets = ({ days, from, reloads, totals, sort, narrow, onNarr
                       </thead>
                       <tbody>
                         {page.gadgets.map((gadget) => {
-                          const byline = [shown.has('owner') ? gadget.owner?.name : undefined, madeBy(gadget, filter === 'madeInWindow'), workspaceLine(gadget)].filter(Boolean)
+                          // Of the gadgets made in the window, who made each is said of every one, and its owner
+                          // only where that is someone else.
+                          const credited = filter === 'madeInWindow'
+                          const ownerSaid = shown.has('owner') && !(credited && gadget.maker?.id === gadget.owner?.id)
+                          const byline = [ownerSaid ? gadget.owner?.name : undefined, madeBy(gadget, credited), workspaceLine(gadget)].filter(Boolean)
                           const briefs = said.map((column) => (column.brief ?? column.value)(gadget, today)).filter(Boolean)
                           return (
                             // The whole row shows the gadget to a pointer; its title is the button for the keyboard.
