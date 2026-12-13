@@ -70,10 +70,13 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
           days={days}
         />
         <Figure
-          label={<UsageHint hint="Built-in blueprints have no build cost, so their copies aren’t counted">Copies counted</UsageHint>}
+          label="Copies counted"
           value={countedCopies === undefined ? UNKNOWN : formatCount(countedCopies)}
           days={days}
-        />
+        >
+          {/* Why it is fewer than those made, said where the two are side by side. */}
+          Of those made, copies of blueprints with a build cost
+        </Figure>
         <Figure label="Saved per counted copy" value={countedCopies ? formatMoney(countedSaved / countedCopies) : UNKNOWN} days={days} />
       </Summary>
       {blueprints === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading blueprints…</p>}
@@ -88,7 +91,7 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                     <thead className="border-b border-kumo-line">
                       <tr>
                         <th scope="col" className={HEADING}>Blueprint</th>
-                        <th scope="col" className={cn(HEADING, 'w-16 text-right')}>Made</th>
+                        <th scope="col" className={cn(HEADING, compare ? 'w-28' : 'w-16', 'text-right')}>Made</th>
                         <th scope="col" className={cn(HEADING, WIDER, 'w-22 text-right')}>
                           <UsageHint hint="People who made a copy">Adopters</UsageHint>
                         </th>
@@ -129,8 +132,11 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                               <span title={sub} className="block truncate text-sm text-kumo-subtle">{sub}</span>
                             </td>
                             <td className="py-3 text-right align-top">
-                              <span className="block text-kumo-default tabular-nums">{formatCount(blueprint.instantiations.value)}</span>
-                              {compare && <ChangeNote count={blueprint.instantiations} days={days} className="block text-sm text-kumo-subtle" />}
+                              {/* How it moved before the figure, on its line, as on every row. */}
+                              <span className="inline-flex items-baseline justify-end gap-2 tabular-nums">
+                                {compare && <ChangeNote count={blueprint.instantiations} days={days} />}
+                                <span className="text-kumo-default">{formatCount(blueprint.instantiations.value)}</span>
+                              </span>
                             </td>
                             <td className={cn(WIDER, 'py-3 text-right align-top tabular-nums')}>{formatCount(blueprint.adopters)}</td>
                             <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}><Money value={blueprint.buildCost} why={noCost(blueprint.bundled)} /></td>

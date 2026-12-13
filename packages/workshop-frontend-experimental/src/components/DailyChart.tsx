@@ -85,9 +85,27 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
   const yOf = (value: number) => TOP + plotHeight - (value / top) * plotHeight
   const named = labelledDays(count, Math.floor(plotWidth / DAY_LABEL_ROOM))
 
-  const point = (event: PointerEvent<SVGRectElement>) => {
+  const dayOfPointer = (event: PointerEvent<SVGRectElement>) => {
     const box = event.currentTarget.getBoundingClientRect()
-    setActive(dayAt(event.clientX - box.left, box.width, count))
+    return dayAt(event.clientX - box.left, box.width, count)
+  }
+  // The day a finger came down on, until it is drawn off it: a tap that put the readout away does
+  // not bring it back by trembling.
+  const pressed = useRef<number>(undefined)
+  const point = (event: PointerEvent<SVGRectElement>) => {
+    const day = dayOfPointer(event)
+    if (event.pointerType !== 'mouse') {
+      if (day === pressed.current) return
+      pressed.current = undefined
+    }
+    setActive(day)
+  }
+  // A tap shows a day until the next tap, which on the same day puts it away; a mouse shows the day
+  // it is over.
+  const press = (event: PointerEvent<SVGRectElement>) => {
+    const day = dayOfPointer(event)
+    pressed.current = day
+    setActive(event.pointerType !== 'mouse' && day === active ? undefined : day)
   }
   const key = (event: KeyboardEvent) => {
     if (event.key === 'Escape') return setActive(undefined)
@@ -252,8 +270,11 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
               height={plotHeight}
               fill="transparent"
               onPointerMove={point}
-              onPointerDown={point}
-              onPointerLeave={() => setActive(undefined)}
+              onPointerDown={press}
+              // A finger lifted leaves the day shown, and the readout stays until the next tap.
+              onPointerLeave={(event) => event.pointerType === 'mouse' && setActive(undefined)}
+              // A finger drawn sideways reads day after day; drawn up or down, it scrolls the page.
+              className="touch-pan-y"
             />
           </svg>
         )}

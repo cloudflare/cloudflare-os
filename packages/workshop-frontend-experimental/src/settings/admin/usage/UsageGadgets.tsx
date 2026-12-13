@@ -8,6 +8,7 @@ import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, shownColumns, UNKNOWN, utcDay } from './usageFigures'
 import { GADGET_PEOPLE_HINTS, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './UsageGadget'
 import { Dash } from './UsageHint'
+import { UsageFilterMenu } from './UsageFilterMenu'
 import { gadgetItem, useShowUsage } from './usageShow'
 import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
 import { useServices, vendorFace } from './useServices'
@@ -45,7 +46,7 @@ const COLUMNS: Column[] = [
   { id: 'created', label: 'Made', shown: false, width: 'w-22', sort: 'created', value: (g, today) => (g.created ? formatLastDay(g.created, today) : UNKNOWN), brief: (g, today) => (g.created ? `made ${formatLastDay(g.created, today)}` : ''), title: (g) => g.created && formatDayWithYear(g.created), why: (g) => (g.created ? undefined : 'Made before usage was recorded') },
   { id: 'lastUsed', label: 'Last used', shown: true, width: 'w-24', sort: 'lastUsed', value: (g, today) => (g.lastUsed ? formatLastDay(g.lastUsed, today) : 'Never'), brief: (g, today) => (g.lastUsed ? `used ${formatLastDay(g.lastUsed, today)}` : 'never used'), title: (g) => g.lastUsed && formatDayWithYear(g.lastUsed) },
   { id: 'usersBesidesOwner', label: 'Others using', hint: GADGET_PEOPLE_HINTS.usersBesidesOwner, shown: true, width: 'w-28', figure: true, sort: 'usersBesidesOwner', value: (g) => formatCount(g.usersBesidesOwner) },
-  { id: 'users', label: 'People', hint: GADGET_PEOPLE_HINTS.users, shown: false, width: 'w-20', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
+  { id: 'users', label: 'Everyone using', hint: GADGET_PEOPLE_HINTS.users, shown: false, width: 'w-32', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
   { id: 'opens', label: 'Opens', hint: 'Counted once per person a day', shown: true, width: 'w-20', figure: true, sort: 'opens', value: (g) => formatCount(g.opens), brief: (g) => plural(g.opens, 'open', 'opens') },
   { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: true, width: 'w-18', figure: true, value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
   { id: 'workspaceSpend', label: 'Workspace spend', hint: 'Spend in its workspace, shared by every gadget there', shown: false, width: 'w-36', figure: true, sort: 'spend', value: (g) => formatMoney(g.workspaceSpend), brief: (g) => `${formatMoney(g.workspaceSpend)} in its workspace` },
@@ -106,7 +107,8 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
   const today = utcDay(Date.now())
 
   const shown = shownColumns(COLUMNS, choices)
-  const columns = COLUMNS.filter(({ id, width }) => shown.has(id) && width !== undefined)
+  // The column ordered by shows, chosen or not, so that the order can be seen.
+  const columns = COLUMNS.filter(({ id, width, sort: by }) => (shown.has(id) || by === order.by) && width !== undefined)
   const said = columns.filter(({ id }) => id !== 'usersBesidesOwner' && id !== 'services')
   const choose = (next: ColumnChoices) => {
     setChoices(next)
@@ -126,7 +128,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
           <p>
             {narrowed
               ? page && page.total > 0 && `${plural(page.total, 'gadget', 'gadgets')} ${query ? `matching “${query}”` : 'shown'}`
-              : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used beyond their maker`}
+              : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used by others`}
           </p>
           {reached && <p>{reached}</p>}
         </div>
@@ -134,22 +136,21 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
           noun="gadgets"
           search={{ value: typed, onChange: setTyped }}
           order={narrow ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsageGadgetSort, direction: 'desc' }) } : undefined}
-          filter={{
-            value: [],
-            options: [],
-            onChange: () => {},
-            choices: [
-              { id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as AdminUsageGadgetFilter | 'all') },
-              { id: 'sharing', label: 'Sharing', options: SHARING_FILTERS, value: sharing, default: 'all', onChange: (id) => setSharing(id as AdminUsageSharing | 'all') },
-            ],
-          }}
           action={(
-            <ColumnPicker
-              columns={COLUMNS.map(({ id, label }) => ({ id, label }))}
-              shown={shown}
-              onShownChange={(id, on) => choose({ ...choices, [id]: on })}
-              onReset={isDefault ? undefined : () => choose({})}
-            />
+            <div className="flex gap-2">
+              <UsageFilterMenu
+                choices={[
+                  { id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as AdminUsageGadgetFilter | 'all') },
+                  { id: 'sharing', label: 'Sharing', options: SHARING_FILTERS, value: sharing, default: 'all', onChange: (id) => setSharing(id as AdminUsageSharing | 'all') },
+                ]}
+              />
+              <ColumnPicker
+                columns={COLUMNS.map(({ id, label }) => ({ id, label }))}
+                shown={shown}
+                onShownChange={(id, on) => choose({ ...choices, [id]: on })}
+                onReset={isDefault ? undefined : () => choose({})}
+              />
+            </div>
           )}
         />
       </div>

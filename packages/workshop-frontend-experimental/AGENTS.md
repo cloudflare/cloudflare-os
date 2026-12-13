@@ -1390,18 +1390,21 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   part laid out wider, for its tables): how the deployment is used over the last 7, 30 or 90 days, which every view follows
   (`AdminUsageSettings`, whose tabs, window and Refresh stay up while it loads, held frames
   standing in, and keep what was shown over a refresh that fails; errors are said plainly, never
-  the server's message). Every change is said one way (`formatChange`: a signed percentage, a
-  signed difference from a base under 10, Same or New, what it was before on pointing at it), and
+  the server's message). Every change is drawn one way (`ChangeNote`: an arrow and how far, from
+  `changeArrow`, a difference from a base under 10, Same, or New as a tag; what it was before on
+  pointing at it; beside a figure, never stacked under one in a table), what they are against said
+  once under the controls, as is that days are UTC days; and
   every last-active or last-used day one way too (`formatLastDay`, from UTC days alike). A dash is
   only for what does not apply, and says why (`Dash`); a zero is written as one (`$0.00`). Hints
   open on pointing and on pressing, and are descriptions rather than stops by key (`UsageHint`).
   Overview: what was turned out (built, opened, actions in services, blueprint copies), then people,
   spend and gadgets, each against the window before only where that was recorded all through
   (`comparesWithBefore`), the rows of a fixed span (last 28 days, this month) saying so, and a
-  figure that a list counts leading to it, ordered or narrowed so (`UsageDrill`, a fresh start of
+  figure that a list counts, headlines too, leading to it (a chevron always beside it, the whole row
+  its button, named with label, figure and view), ordered or narrowed so (`UsageDrill`, a fresh start of
   that view each time, not kept in the address: People narrowed to a tier or to those who dropped
   off, Gadgets to one sharing, each said above the list with a way back to all); adoption (what active people did, in parts that add up to them, and how
-  often each account comes over its last 28 days); activity and spend by source by day
+  often each account comes over its last 28 days, the accent fading to the empty track); activity and spend by source by day
   (`components/DailyChart`, SVG from Kumo's tokens, stacked where it has several bar series, the
   days before recording shaded, today hatched or hollow and labelled so far in the same slot as every
   day); and spend by
@@ -1409,7 +1412,9 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   settings say models come through it. People and Gadgets: ordered both ways from a heading,
   searched, narrowed (People by tier or dropping off, Gadgets by use and sharing, whose counts
   by sharing are given before that narrowing) and paged by the server (`usage/UsageList`), scrolling sideways
-  in their card with the first column kept in view rather than squeezing; the columns are chosen in
+  in their card with the first column kept in view rather than squeezing; narrowed in their own menu
+  (`usage/UsageFilterMenu.tsx`) which, as the column menu does, is as tall as the window lets it be;
+  the column ordered by always shows; the columns are chosen in
   `components/ColumnPicker` and kept on this device (`prefs/insightsColumns.ts`, as choices, so a
   new column shows by default). A person, gadget, gatekeeper or blueprint, chosen in a list or in
   another, opens in the one dialog (`usage/UsageDialogs.tsx`, its items in `usageShow.ts`, plain

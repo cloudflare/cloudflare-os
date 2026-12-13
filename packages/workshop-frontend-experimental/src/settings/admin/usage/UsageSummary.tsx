@@ -2,31 +2,33 @@ import type { ReactNode } from 'react'
 import type { AdminUsageCount } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { SettingsCard, Tooltip } from '@gadgets/ui'
-import { changeDetail, changeOf, describeChange, formatChange } from './usageFigures'
+import { ArrowDown02Icon, ArrowUp02Icon } from '@/components/icons'
+import { changeArrow, changeDetail, changeOf, describeChange, formatChange } from './usageFigures'
 
 /**
- * How a count moved, in a few characters (`formatChange`), never broken across lines, with what it
- * was before exactly on pointing at it and the same in words for whatever reads it out.
+ * How a count moved, one way everywhere: an arrow and how far (`changeArrow`), Same, or New as a tag
+ * of its own; never broken across lines, with what it was before exactly on pointing at it, and the
+ * same in words for whatever reads it out. Quiet and neutral, as more spend is not plainly good.
  */
 export const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
   const change = changeOf(count)
+  const arrow = changeArrow(change)
+  const Arrow = arrow?.direction === 'up' ? ArrowUp02Icon : ArrowDown02Icon
   return (
     <Tooltip content={changeDetail(count, days)} delay={300}>
-      <span className={cn('whitespace-nowrap tabular-nums', className)}>
-        <span aria-hidden="true">{formatChange(change)}</span>
+      <span className={cn('inline-flex items-center gap-0.5 text-sm whitespace-nowrap text-kumo-subtle tabular-nums', className)}>
+        <span aria-hidden="true" className="contents">
+          {arrow
+            ? <><Arrow weight="bold" className="size-3 shrink-0" />{arrow.size}</>
+            : change.kind === 'new'
+              ? <span className="rounded-md bg-kumo-contrast/6 px-1.5 text-xs">New</span>
+              : formatChange(change)}
+        </span>
         <span className="sr-only">{describeChange(change, days)}</span>
       </span>
     </Tooltip>
   )
 }
-
-/** How a headline figure moved, with what it is against. */
-export const ChangeLine = ({ count, days }: { count: AdminUsageCount; days: number }) => (
-  <>
-    <ChangeNote count={count} days={days} />{' '}
-    <span aria-hidden="true">vs previous {days} days</span>
-  </>
-)
 
 export type FigureProps = {
   label: ReactNode
@@ -50,8 +52,8 @@ export const Figure = ({ label, value, unit, change, days, children }: FigurePro
       {unit && <> {unit}</>}
     </dd>
     {change && (
-      <dd className="mt-0.5 text-sm text-kumo-subtle">
-        <ChangeLine count={change} days={days} />
+      <dd className="mt-0.5">
+        <ChangeNote count={change} days={days} />
       </dd>
     )}
     {children && <dd className="mt-0.5 text-sm text-kumo-subtle">{children}</dd>}

@@ -4,6 +4,7 @@ import { formatCompactCount, formatCount, formatDay, formatLastDay, formatLongDa
 import { DialogHeader, Figures, Loading, Part, Quiet, Row } from './UsageDialog'
 import { workspaceLine } from './UsageGadget'
 import { Dash, UsageHint } from './UsageHint'
+import { ChangeNote } from './UsageSummary'
 import { ReadFailed } from './UsageList'
 import { BUILT_TONE } from './usagePalette'
 import { useShowUsage, type UsageItem } from './usageShow'
@@ -22,7 +23,7 @@ const COPY_KINDS: Record<AdminUsageBlueprintDetail['copies'][number]['kind'], st
 export const noCost = (bundled: boolean) => (bundled ? 'Built-in blueprints have no build cost, so they aren’t counted' : 'Published before usage was recorded, so its build cost isn’t known')
 
 // What the read of it says: its figures, copies by day, who copied it, and each copy, newest first.
-const Detail = ({ detail }: { detail: AdminUsageBlueprintDetail }) => {
+const Detail = ({ detail, compare }: { detail: AdminUsageBlueprintDetail; compare: boolean }) => {
   const show = useShowUsage()
   const today = utcDay(Date.now())
   const { blueprint, adopters, copies } = detail
@@ -32,7 +33,7 @@ const Detail = ({ detail }: { detail: AdminUsageBlueprintDetail }) => {
     <>
       <Figures
         lead={[
-          ['Copies made', formatCount(blueprint.instantiations.value)],
+          ['Copies made', formatCount(blueprint.instantiations.value), compare && <ChangeNote count={blueprint.instantiations} days={detail.days} />],
           [<UsageHint key="adopters" hint="People who made a copy">Adopters</UsageHint>, formatCount(blueprint.adopters)],
           [<UsageHint key="build" hint="Spent building it, up to when it was published">Build cost</UsageHint>, blueprint.buildCost === undefined ? <Dash why={noCost(blueprint.bundled)} /> : formatMoney(blueprint.buildCost)],
           [<UsageHint key="saved" hint="Build cost times copies made">Saved (est.)</UsageHint>, blueprint.saved === undefined ? <Dash why={noCost(blueprint.bundled)} /> : formatMoney(blueprint.saved)],
@@ -97,6 +98,8 @@ const Detail = ({ detail }: { detail: AdminUsageBlueprintDetail }) => {
 export type BlueprintDialogProps = {
   item: Extract<UsageItem, { kind: 'blueprint' }>
   days: number
+  /** The window before was recorded all through, so a change from it means something. */
+  compare: boolean
   onBack?: () => void
   onClose: () => void
 }
@@ -106,7 +109,7 @@ export type BlueprintDialogProps = {
  * how many people, what it cost to build and what that saved; copies by day; who copied it; and
  * each copy, how it was used and where. Whoever they were is shown on choosing them.
  */
-export const BlueprintDialog = ({ item, days, onBack, onClose }: BlueprintDialogProps) => {
+export const BlueprintDialog = ({ item, days, compare, onBack, onClose }: BlueprintDialogProps) => {
   const show = useShowUsage()
   const { value: detail, failed, reload } = useUsageRead(JSON.stringify(['blueprint', item.ref, days]), (admin) => admin.getUsageBlueprint(item.ref, { days }))
   const blueprint = detail?.blueprint ?? item.row
@@ -128,7 +131,7 @@ export const BlueprintDialog = ({ item, days, onBack, onClose }: BlueprintDialog
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pb-6">
         {failed !== undefined
           ? <ReadFailed what="its copies" onRetry={reload} />
-          : detail === undefined ? <Loading /> : <Detail detail={detail} />}
+          : detail === undefined ? <Loading /> : <Detail detail={detail} compare={compare} />}
       </div>
     </>
   )

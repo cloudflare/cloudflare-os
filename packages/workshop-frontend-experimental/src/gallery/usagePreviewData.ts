@@ -330,6 +330,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       reachBuilders: { value: count(active, ({ peopleReached }) => peopleReached > 0), previous: 4 },
       engaged: { value: engaged, previous: Math.round(engaged * 0.85) },
       tiers: { new: tiers('new'), frequent: tiers('frequent'), weekly: tiers('weekly'), occasional: tiers('occasional'), inactive: tiers('inactive') },
+      neverActive: fake === 'busy' ? 1 : 0,
       droppedOff: fake === 'busy' ? 2 : 0,
       created: { value: fake === 'busy' ? Math.round(days / 6) : fake === 'recent' ? 3 : 0, previous: fake === 'busy' ? Math.round(days / 7) : 0 },
     },
@@ -428,7 +429,11 @@ export const fakeUsageConnection = (fake: UsageFake, vendorId: string, { days = 
     from: byDay[0]!.day,
     to: byDay.at(-1)!.day,
     topPeople: people.map(({ id, name }, place) => ({ person: { id, name }, calls: Math.round(connection.calls.value / (place + 2)), actions: Math.round(connection.actions / (place + 2)) })),
-    topGadgets: gadgets.map(({ ref, title, workspaceTitle, owner }, place) => ({ ref, title, workspaceTitle, owner, calls: Math.round(connection.calls.value / (place + 4)) })),
+    topGadgets: gadgets.map(({ ref, title, workspaceTitle, owner }, place) => {
+      const calls = Math.round(connection.calls.value / (place + 4))
+      const hooked = place % 2 === 0 ? Math.round(calls * 0.6) : 0
+      return { ref, title, workspaceTitle, owner, calls, bySource: ADMIN_USAGE_CONNECTION_SOURCES.map((source) => ({ source, calls: source === 'automation' ? hooked : source === 'gadget' ? calls - hooked : 0 })) }
+    }),
     byDay: byDay.map(({ day, connectionCallsBySource }) => {
       const bySource = connectionCallsBySource.map(({ source, calls }) => ({ source, calls: Math.round(calls * share) }))
       return { day, calls: total(bySource, ({ calls }) => calls), bySource }

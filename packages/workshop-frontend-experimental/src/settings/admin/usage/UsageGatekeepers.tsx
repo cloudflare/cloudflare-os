@@ -164,7 +164,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                               {name}
                             </button>
                             <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
-                              {compare && <ChangeNote count={connection.calls} days={days} className="text-sm text-kumo-subtle" />}
+                              {compare && <ChangeNote count={connection.calls} days={days} />}
                               <span className="text-kumo-default">{formatCount(calls)}</span>
                               <span className="text-sm text-kumo-subtle">{calls === 1 ? 'call' : 'calls'}</span>
                             </span>
@@ -180,7 +180,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                           </p>
                           {(types.length > 0 || actions.length > 0) && (
                             <dl className="grid gap-x-3 gap-y-0.5 text-sm @lg:grid-cols-[auto_1fr]">
-                              {types.length > 0 && <><dt className="text-kumo-subtle">Top reads</dt><dd className="text-kumo-default">{types.join(' · ')}</dd></>}
+                              {types.length > 0 && <><dt className="text-kumo-subtle"><UsageHint hint="Reads and actions together, by what they were of">Most-used resources</UsageHint></dt><dd className="text-kumo-default">{types.join(' · ')}</dd></>}
                               {actions.length > 0 && <><dt className="text-kumo-subtle">Top actions</dt><dd className="text-kumo-default">{actions.join(' · ')}</dd></>}
                             </dl>
                           )}

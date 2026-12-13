@@ -14,51 +14,70 @@ import {
 import { UsageHint } from './UsageHint'
 import { useAdminSettings } from '../useAdminSettings'
 import { ADOPTION_TONES, BUILT_TONE, MONEY_TONE, PEOPLE_TONE, SOURCE_TONES, TIER_TONES } from './usagePalette'
-import { ChangeLine, ChangeNote } from './UsageSummary'
+import { ChangeNote } from './UsageSummary'
 
 // The views a figure can lead to, by name, as their tabs say it.
 const VIEW_NAMES: Record<UsageDrill['view'], string> = { people: 'People', gadgets: 'Gadgets', gatekeepers: 'Gatekeepers', blueprints: 'Blueprints' }
 
-// A figure that leads to the view listing what it counts: the figure is the link, the view's name
-// said to whatever reads it out and on pointing.
-const Drill = ({ to, onDrill, children }: { to: UsageDrill; onDrill: (to: UsageDrill) => void; children: ReactNode }) => (
+type DrillProps = {
+  /** What the figure is, for its name: "Dropped off". */
+  name: string
+  /** The figure as it is shown. */
+  value: string
+  to: UsageDrill
+  onDrill: (to: UsageDrill) => void
+  className?: string
+  children: ReactNode
+}
+
+// A figure that leads to the view listing what it counts: the figure with a chevron always beside
+// it, and the button over the whole of what it is in (which is `relative isolate`, and a `group`),
+// lit under it on pointing, so that anywhere on the row leads there. A hint in its label stays a
+// hint, as it is over the button's reach. Named with the label, the figure and where it leads.
+const Drill = ({ name, value, to, onDrill, className, children }: DrillProps) => (
   <button
     type="button"
+    aria-label={`${name}: ${value}, show in ${VIEW_NAMES[to.view]}`}
     title={`Show in ${VIEW_NAMES[to.view]}`}
     onClick={() => onDrill(to)}
-    className="cursor-pointer rounded-sm tabular-nums decoration-current/40 underline-offset-4 hover:underline focus-visible:outline-offset-2"
+    className={cn(
+      'flex cursor-pointer items-center gap-1 tabular-nums outline-none',
+      'after:absolute after:-inset-x-2 after:inset-y-0 after:-z-10 after:rounded-lg group-hover:after:bg-kumo-contrast/4',
+      'focus-visible:after:outline-2 focus-visible:after:outline-solid focus-visible:after:[outline-color:-webkit-focus-ring-color]',
+      className,
+    )}
   >
     {children}
-    <span className="sr-only">, show in {VIEW_NAMES[to.view]}</span>
+    <ArrowRight01Icon aria-hidden="true" className="size-3.5 shrink-0 text-kumo-subtle" />
   </button>
 )
 
 type LineProps = {
-  label: ReactNode
+  label: string
+  /** More about what it counts, on pointing at its label. */
+  hint?: string
   /** The fixed span it counts over where that is not the window, said after the label: "last 28 days". */
   span?: string
   change?: AdminUsageCount
   days: number
-  /** Anything that qualifies the value, quieter, after it. */
-  after?: string
   /** Where the value leads, as a link. */
   to?: UsageDrill
   onDrill?: (to: UsageDrill) => void
-  children: ReactNode
+  /** The figure, as it is shown. */
+  value: string
 }
 
-// A figure under a tile's headline, its value at the line's end; how it moved before the value, and
-// anything that qualifies it, quieter, after.
-const Line = ({ label, span, change, days, after, to, onDrill, children }: LineProps) => (
-  <div className="flex items-baseline justify-between gap-4 border-t border-kumo-line py-3 first:border-t-0">
+// A figure under a tile's headline, its value at the line's end, how it moved before the value; the
+// whole row a link where it leads somewhere.
+const Line = ({ label, hint, span, change, days, to, onDrill, value }: LineProps) => (
+  <div className={cn('flex items-baseline justify-between gap-4 border-t border-kumo-line py-3 first:border-t-0', to && 'group relative isolate')}>
     <dt className="min-w-0 flex-1 text-kumo-subtle">
-      {label}
+      {hint ? <UsageHint hint={hint}>{label}</UsageHint> : label}
       {span && <span className="block text-sm">{span}</span>}
     </dt>
     <dd className="flex shrink-0 items-baseline gap-2 text-kumo-default tabular-nums">
-      {change && <ChangeNote count={change} days={days} className="text-sm text-kumo-subtle" />}
-      {to && onDrill ? <Drill to={to} onDrill={onDrill}>{children}</Drill> : children}
-      {after && <span className="text-sm text-kumo-subtle">{after}</span>}
+      {change && <ChangeNote count={change} days={days} />}
+      {to && onDrill ? <Drill name={label} value={value} to={to} onDrill={onDrill} className="self-center">{value}</Drill> : value}
     </dd>
   </div>
 )
@@ -75,18 +94,12 @@ type OutputProps = {
 
 // One of what the deployment turned out in the window, at the top of the overview, leading to the view that lists it.
 const Output = ({ label, hint, count, days, compare, to, onDrill }: OutputProps) => (
-  <li className="flex min-w-0 flex-col py-4">
-    <span className="text-sm text-kumo-subtle"><UsageHint hint={hint}>{label}</UsageHint></span>
-    <button
-      type="button"
-      onClick={() => onDrill(to)}
-      className="group mt-1 flex cursor-pointer items-center gap-1.5 self-start rounded-sm text-2xl font-medium text-kumo-default tabular-nums focus-visible:outline-offset-2"
-    >
+  <li className="group relative isolate flex min-w-0 flex-col py-4">
+    <span className="self-start text-sm text-kumo-subtle"><UsageHint hint={hint}>{label}</UsageHint></span>
+    <Drill name={label} value={formatCount(count.value)} to={to} onDrill={onDrill} className="mt-1 self-start text-2xl font-medium text-kumo-default">
       {formatCount(count.value)}
-      <span className="sr-only">, show in {VIEW_NAMES[to.view]}</span>
-      <ArrowRight01Icon aria-hidden="true" className="size-4 text-kumo-subtle opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none" />
-    </button>
-    {compare && <ChangeNote count={count} days={days} className="mt-0.5 text-sm text-kumo-subtle" />}
+    </Drill>
+    {compare && <ChangeNote count={count} days={days} className="mt-0.5 self-start" />}
   </li>
 )
 
@@ -96,7 +109,9 @@ const LineHeading = ({ children }: { children: ReactNode }) => (
 )
 
 type TileProps = {
-  title: ReactNode
+  label: string
+  /** More about what the tile counts, on pointing at its title. */
+  hint?: string
   /** The figure the tile is for, large. */
   value: string
   /** What the figure counts, after it. */
@@ -106,23 +121,23 @@ type TileProps = {
   /** What is said under it otherwise, quieter. */
   note?: ReactNode
   days: number
+  /** Where the figure leads, as a link. */
+  to: UsageDrill
+  onDrill: (to: UsageDrill) => void
   children: ReactNode
 }
 
-// One of the headline figures, on a surface of its own, with what goes with it under it.
-const Tile = ({ title, label, value, unit, change, note, days, children }: TileProps & { label: string }) => (
+// One of the headline figures, on a surface of its own, leading to the view that lists it, with
+// what goes with it under it.
+const Tile = ({ label, hint, value, unit, change, note, days, to, onDrill, children }: TileProps) => (
   <SettingsCard>
-    <section aria-label={label} className="flex flex-col border-b border-kumo-line py-4">
-      <h3 className="text-sm text-kumo-subtle">{title}</h3>
-      <p className="mt-1 text-kumo-subtle">
-        <span className="text-2xl font-medium text-kumo-default tabular-nums">{value}</span>
-        {unit && <> {unit}</>}
+    <section aria-label={label} className="group relative isolate flex flex-col border-b border-kumo-line py-4">
+      <h3 className="self-start text-sm text-kumo-subtle">{hint ? <UsageHint hint={hint}>{label}</UsageHint> : label}</h3>
+      <p className="mt-1 flex items-baseline gap-1.5 text-kumo-subtle">
+        <Drill name={label} value={unit ? `${value} ${unit}` : value} to={to} onDrill={onDrill} className="self-center text-2xl font-medium text-kumo-default">{value}</Drill>
+        {unit && <span aria-hidden="true">{unit}</span>}
       </p>
-      {change && (
-        <p className="mt-0.5 text-sm text-kumo-subtle">
-          <ChangeLine count={change} days={days} />
-        </p>
-      )}
+      {change && <ChangeNote count={change} days={days} className="mt-0.5 self-start" />}
       {note && <p className="mt-0.5 text-sm text-kumo-subtle">{note}</p>}
     </section>
     <dl className="flex flex-col">{children}</dl>
@@ -172,10 +187,13 @@ type KeyProps = {
 
 // A part of a bar's key: its colour, its name and how many, which leads to those it counts where it can.
 const Key = ({ tone, label, hint, value, to, onDrill }: KeyProps) => (
-  <li className="flex items-center gap-1.5">
-    <span aria-hidden="true" className={cn('size-2 rounded-full', TONE_BG[tone])} />
+  <li className={cn('flex items-center gap-1.5', to && 'group relative isolate')}>
+    {/* The empty track's colour, ringed so that its swatch shows. */}
+    <span aria-hidden="true" className={cn('size-2 rounded-full', TONE_BG[tone], tone === 'track' && 'ring-1 ring-kumo-line ring-inset')} />
     <UsageHint hint={hint}>{label}</UsageHint>
-    <span className="text-kumo-default tabular-nums">{to && onDrill ? <Drill to={to} onDrill={onDrill}>{formatCount(value)}</Drill> : formatCount(value)}</span>
+    <span className="text-kumo-default tabular-nums">
+      {to && onDrill ? <Drill name={label} value={formatCount(value)} to={to} onDrill={onDrill}>{formatCount(value)}</Drill> : formatCount(value)}
+    </span>
   </li>
 )
 
@@ -209,64 +227,75 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
         <SettingsCard>
           <ul aria-label="What was made and done" className="grid grid-cols-2 gap-x-6 @2xl:grid-cols-4">
             <Output label="Gadgets built" hint="Gadgets made in this time, from scratch or from a blueprint" count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', sort: 'created' }} onDrill={onDrill} />
-            <Output label="Gadgets opened" hint="Different gadgets anyone opened in this time" count={gadgets.used} days={days} compare={compare} to={{ view: 'gadgets', filter: 'used' }} onDrill={onDrill} />
+            <Output label="Used by others" hint="Gadgets someone besides their maker opened in this time" count={gadgets.usedByOthers} days={days} compare={compare} to={{ view: 'gadgets', sort: 'usersBesidesOwner' }} onDrill={onDrill} />
             <Output label="Actions in services" hint="Things gatekeepers did in connected services, such as mail sent or an issue filed" count={connections.actionsTaken} days={days} compare={compare} to={{ view: 'gatekeepers' }} onDrill={onDrill} />
             <Output label="Blueprint copies" hint="Gadgets made from a blueprint in this time" count={blueprints.instantiations} days={days} compare={compare} to={{ view: 'blueprints' }} onDrill={onDrill} />
           </ul>
         </SettingsCard>
         <div className="grid gap-3 @2xl:grid-cols-3">
           <Tile
-            title="People"
             label="People"
             value={formatCount(people.active.value)}
             unit={`of ${formatCount(people.total)} active${people.total > 0 ? ` (${formatShare(people.active.value, people.total)})` : ''}`}
             change={against(people.active)}
             days={days}
+            to={{ view: 'people', sort: 'lastActive' }}
+            onDrill={onDrill}
           >
-            <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days} to={{ view: 'people', droppedOff: true }} onDrill={onDrill}>{formatCount(people.droppedOff)}</Line>
-            <Line label={<UsageHint hint={`Accounts made in this time, of ${formatCount(people.total)} in all`}>New accounts</UsageHint>} change={against(people.created)} days={days}>{formatCount(people.created.value)}</Line>
-            <Line label={<UsageHint hint={`Active on 8 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts left out`}>Engaged</UsageHint>} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.engaged)} days={days} to={{ view: 'people', sort: 'activeDays' }} onDrill={onDrill}>
-              {formatCount(people.engaged.value)}
-            </Line>
+            <Line label="Dropped off" hint={`Active in the ${days} days before, not in these`} days={days} to={{ view: 'people', droppedOff: true }} onDrill={onDrill} value={formatCount(people.droppedOff)} />
+            <Line label="New accounts" hint={`Accounts made in this time, of ${formatCount(people.total)} in all`} change={against(people.created)} days={days} value={formatCount(people.created.value)} />
+            <Line
+              label="Engaged"
+              hint={`Active most days or weekly: on 4 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts left out`}
+              span={`last ${ADMIN_USAGE_TIER_DAYS} days`}
+              change={against(people.engaged)}
+              days={days}
+              to={{ view: 'people', sort: 'activeDays' }}
+              onDrill={onDrill}
+              value={formatCount(people.engaged.value)}
+            />
             {people.monthlyActive > 0 && (
-              <Line label={<UsageHint hint="People active in the last 7 days, of those active in the last 30">Weekly of monthly</UsageHint>} span="last 30 days" days={days}>
-                {formatShare(people.weeklyActive, people.monthlyActive)}
-              </Line>
+              <Line label="Weekly of monthly" hint="People active in the last 7 days, of those active in the last 30" span="last 30 days" days={days} value={formatShare(people.weeklyActive, people.monthlyActive)} />
             )}
           </Tile>
           <Tile
-            title={<UsageHint hint="What models cost for chats, agents, automations and gadgets: as AI Gateway priced it where it did, and at list prices otherwise">Spend</UsageHint>}
             label="Spend"
+            hint="What models cost for chats, agents, automations and gadgets: as AI Gateway priced it where it did, and at list prices otherwise"
             value={formatMoney(spend.total.value)}
             change={against(spend.total)}
-            note={viaGateway ? `${formatMoney(spend.confirmed)} priced · ${formatMoney(Math.max(0, spend.total.value - spend.confirmed))} estimated` : undefined}
+            note={viaGateway ? `${formatMoney(spend.confirmed)} priced by AI Gateway · ${formatMoney(Math.max(0, spend.total.value - spend.confirmed))} estimated at list price` : undefined}
             days={days}
+            to={{ view: 'people', sort: 'spend' }}
+            onDrill={onDrill}
           >
-            <Line label="Per active person" days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill}>{formatMoney(spend.perActivePerson)}</Line>
+            <Line label="Per active person" days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill} value={formatMoney(spend.perActivePerson)} />
             {leaders > 0 && (
-              <Line label={<UsageHint hint="The share of spend charged to the people who spent most">{`Top ${leaders} ${leaders === 1 ? 'person' : 'people'}`}</UsageHint>} days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill}>
-                {formatShare(spend.topPeopleShare.share, 1)}
-              </Line>
+              <Line
+                label={`Top ${leaders} ${leaders === 1 ? 'person' : 'people'}`}
+                hint="The share of spend charged to the people who spent most"
+                days={days}
+                to={{ view: 'people', sort: 'spend' }}
+                onDrill={onDrill}
+                value={formatShare(spend.topPeopleShare.share, 1)}
+              />
             )}
             {/* The calendar month, apart from the window, so that the two are not read as one. */}
             <LineHeading>This month, {formatMonthName(spend.month.month)}</LineHeading>
-            <Line label="So far" days={days}>{formatMoney(spend.month.toDate)}</Line>
-            <Line label={<UsageHint hint="This month’s spend so far, carried on at its daily rate to the month’s end">Projected</UsageHint>} days={days}>{formatMoney(spend.month.projected)}</Line>
+            <Line label="So far" days={days} value={formatMoney(spend.month.toDate)} />
+            <Line label="Projected" hint="This month’s spend so far, carried on at its daily rate to the month’s end" days={days} value={formatMoney(spend.month.projected)} />
           </Tile>
           <Tile
-            title="Gadgets"
             label="Gadgets"
             value={formatCount(gadgets.used.value)}
             unit={`of ${formatCount(gadgets.total)} opened`}
             change={against(gadgets.used)}
             days={days}
+            to={{ view: 'gadgets', filter: 'used' }}
+            onDrill={onDrill}
           >
-            <Line label={<UsageHint hint="Gadgets someone besides their maker opened">Used beyond their maker</UsageHint>} change={against(gadgets.usedByOthers)} days={days} to={{ view: 'gadgets', sort: 'usersBesidesOwner' }} onDrill={onDrill}>
-              {formatCount(gadgets.usedByOthers.value)}
-            </Line>
-            <Line label={<UsageHint hint="People who opened any gadget">Using gadgets</UsageHint>} change={against(gadgets.users)} days={days} to={{ view: 'people', sort: 'gadgetsUsed' }} onDrill={onDrill}>{formatCount(gadgets.users.value)}</Line>
-            <Line label={<UsageHint hint="People who own a gadget someone else opened">Their makers</UsageHint>} change={against(people.reachBuilders)} days={days} to={{ view: 'people', sort: 'peopleReached' }} onDrill={onDrill}>{formatCount(people.reachBuilders.value)}</Line>
-            <Line label={<UsageHint hint="Times a schedule, event or callback woke a gadget">Automation runs</UsageHint>} change={against(gadgets.runs)} days={days} to={{ view: 'gadgets' }} onDrill={onDrill}>{formatCount(gadgets.runs.value)}</Line>
+            <Line label="People using gadgets" hint="People who opened any gadget, theirs or someone else’s" change={against(gadgets.users)} days={days} to={{ view: 'people', sort: 'gadgetsUsed' }} onDrill={onDrill} value={formatCount(gadgets.users.value)} />
+            <Line label="Makers who reached others" hint="People who own a gadget someone else opened" change={against(people.reachBuilders)} days={days} to={{ view: 'people', sort: 'peopleReached' }} onDrill={onDrill} value={formatCount(people.reachBuilders.value)} />
+            <Line label="Automation runs" hint="Times a schedule, event or callback woke a gadget" change={against(gadgets.runs)} days={days} to={{ view: 'gadgets' }} onDrill={onDrill} value={formatCount(gadgets.runs.value)} />
           </Tile>
         </div>
       </div>

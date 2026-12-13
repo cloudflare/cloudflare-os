@@ -6,6 +6,7 @@ import { ADMIN_USAGE_TIERS, type AdminUsagePeopleSort, type AdminUsagePerson, ty
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, UNKNOWN, utcDay } from './usageFigures'
 import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { UsageFilterMenu } from './UsageFilterMenu'
 import { Dash } from './UsageHint'
 import { TIER_NAMES } from './UsageOverview'
 import { useShowUsage, type UsageItem } from './usageShow'
@@ -43,15 +44,15 @@ const plural = (count: number, one: string, many: string) => `${formatCount(coun
 
 // Every column but the name, which always shows, in the order they are in.
 const COLUMNS: Column[] = [
-  { id: 'lastActive', label: 'Last active', shown: true, width: 'w-24', sort: 'lastActive', value: lastActiveOf, title: (p) => p.lastActive && `${formatDayWithYear(p.lastActive)} (UTC)` },
-  { id: 'tier', label: 'How often', hint: 'How often they are active, over their last 28 days', shown: false, width: 'w-28', value: (p) => TIER_NAMES[p.tier], brief: (p) => TIER_NAMES[p.tier] },
+  { id: 'lastActive', label: 'Last active', hint: 'The last day they were active, in UTC', shown: true, width: 'w-24', sort: 'lastActive', value: lastActiveOf, title: (p) => p.lastActive && `${formatDayWithYear(p.lastActive)} (UTC)` },
+  { id: 'tier', label: 'How often', hint: 'How often they are active, over their last 28 days', shown: true, width: 'w-28', value: (p) => TIER_NAMES[p.tier], brief: (p) => TIER_NAMES[p.tier] },
   { id: 'activeDays', label: 'Active days', shown: true, width: 'w-24', figure: true, sort: 'activeDays', value: (p) => formatCount(p.activeDays), brief: (p) => `${plural(p.activeDays, 'day', 'days')} active` },
   { id: 'spend', label: 'Spend', shown: true, width: 'w-24', figure: true, sort: 'spend', value: (p) => formatMoney(p.spend), brief: (p) => `${formatMoney(p.spend)} spent` },
-  { id: 'peopleReached', label: 'People reached', hint: 'Other people who opened a gadget they own', shown: true, width: 'w-34', figure: true, sort: 'peopleReached', value: (p) => formatCount(p.peopleReached), brief: (p) => `reached ${plural(p.peopleReached, 'person', 'people')}` },
+  { id: 'peopleReached', label: 'Others reached', hint: 'Other people who opened a gadget they own', shown: true, width: 'w-34', figure: true, sort: 'peopleReached', value: (p) => formatCount(p.peopleReached), brief: (p) => `reached ${plural(p.peopleReached, 'person', 'people')}` },
   { id: 'blueprintCopies', label: 'Blueprint copies', hint: 'Gadgets made from blueprints they published', shown: true, width: 'w-36', figure: true, sort: 'blueprintCopies', value: (p) => formatCount(p.blueprintCopies), brief: (p) => plural(p.blueprintCopies, 'blueprint copy', 'blueprint copies') },
   { id: 'workspaces', label: 'Workspaces', shown: false, width: 'w-24', figure: true, sort: 'workspaces', value: (p) => formatCount(p.workspaces), brief: (p) => plural(p.workspaces, 'workspace', 'workspaces') },
   { id: 'turns', label: 'Turns', hint: 'Agent turns they started', shown: false, width: 'w-16', figure: true, sort: 'turns', value: (p) => formatCount(p.turns), brief: (p) => plural(p.turns, 'turn', 'turns') },
-  { id: 'gadgetsBuilt', label: 'Gadgets built', hint: 'Gadgets they made', shown: false, width: 'w-28', figure: true, sort: 'gadgetsBuilt', value: (p) => formatCount(p.gadgetsBuilt), brief: (p) => `${formatCount(p.gadgetsBuilt)} built` },
+  { id: 'gadgetsBuilt', label: 'Gadgets built', hint: 'Gadgets they made', shown: true, width: 'w-28', figure: true, sort: 'gadgetsBuilt', value: (p) => formatCount(p.gadgetsBuilt), brief: (p) => `${formatCount(p.gadgetsBuilt)} built` },
   { id: 'gadgetsUsed', label: 'Gadgets used', hint: 'Different gadgets they opened', shown: false, width: 'w-28', figure: true, sort: 'gadgetsUsed', value: (p) => formatCount(p.gadgetsUsed), brief: (p) => `${formatCount(p.gadgetsUsed)} used` },
   { id: 'topModel', label: 'Top model', hint: 'The model most of their spend went to', shown: false, width: 'w-38', value: (p) => (p.topModel ? modelName(p.topModel) : UNKNOWN), brief: (p) => (p.topModel ? modelName(p.topModel) : ''), why: (p) => (p.topModel ? undefined : 'No model spend in this time') },
 ]
@@ -123,7 +124,8 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
   const now = new Date()
 
   const shown = shownColumns(COLUMNS, choices)
-  const columns = COLUMNS.filter(({ id }) => shown.has(id))
+  // The column ordered by shows, chosen or not, so that the order can be seen.
+  const columns = COLUMNS.filter(({ id, sort: by }) => shown.has(id) || by === order.by)
   // On a narrow list the figure ordered by keeps its column, or else the spend; the others are said under the name.
   const kept = columns.find((column) => column.figure && column.sort === order.by)?.id ?? 'spend'
   const said = columns.filter(({ id }) => id !== kept)
@@ -158,19 +160,16 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
           noun="people"
           search={{ value: typed, onChange: setTyped }}
           order={narrow ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsagePeopleSort, direction: id === 'name' ? 'asc' : 'desc' }) } : undefined}
-          filter={{
-            value: [],
-            options: [],
-            onChange: () => {},
-            choices: [{ id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as PeopleFilter) }],
-          }}
           action={(
-            <ColumnPicker
-              columns={COLUMNS.map(({ id, label }) => ({ id, label }))}
-              shown={shown}
-              onShownChange={(id, on) => choose({ ...choices, [id]: on })}
-              onReset={isDefault ? undefined : () => choose({})}
-            />
+            <div className="flex gap-2">
+              <UsageFilterMenu choices={[{ id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as PeopleFilter) }]} />
+              <ColumnPicker
+                columns={COLUMNS.map(({ id, label }) => ({ id, label }))}
+                shown={shown}
+                onShownChange={(id, on) => choose({ ...choices, [id]: on })}
+                onReset={isDefault ? undefined : () => choose({})}
+              />
+            </div>
           )}
         />
       </div>

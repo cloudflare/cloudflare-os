@@ -8,7 +8,7 @@ import {
 } from './usageFigures'
 import { DialogHeader, Figures, Loading, NameTag, Part, Quiet, Row, VendorRow } from './UsageDialog'
 import { workspaceLine } from './UsageGadget'
-import { Dash } from './UsageHint'
+import { Dash, UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { TIER_NAMES } from './UsageOverview'
 import { MONEY_TONE, SOURCE_TONES } from './usagePalette'
@@ -118,7 +118,7 @@ const PersonFigures = ({ person, days }: { person: AdminUsagePerson; days: numbe
     lead={[
       ['Spend', formatMoney(person.spend)],
       ['Active days', <>{formatCount(person.activeDays)}<span className="text-base font-normal text-kumo-subtle"> of {days}</span></>],
-      ['People reached', formatCount(person.peopleReached)],
+      [<UsageHint key="reached" hint="Other people who opened a gadget they own">Others reached</UsageHint>, formatCount(person.peopleReached)],
       ['Gadgets built', formatCount(person.gadgetsBuilt)],
     ]}
     rest={[

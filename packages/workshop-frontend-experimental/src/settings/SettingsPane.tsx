@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, Settings01Icon } from '@/components/icons'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
 import { cn } from '@cloudflare/kumo/utils'
@@ -25,6 +25,39 @@ import { FIRST_SECTION, isAdminSection, sectionInfo, settingsNavGroups, type Set
 import { UsageSettings } from './UsageSettings'
 import { useOwnAvatar } from './useOwnAvatar'
 import { signOut } from '@/rpc/signOut'
+
+/**
+ * A part's header on a narrow screen: on a bar of the page's own colour across the top, rather than
+ * floating over what scrolls under it, where a part's figures and charts would show between its
+ * bubbles; and a hairline under it once there is something under it.
+ */
+const SolidHeader = ({ children }: { children: ReactNode }) => {
+  const [scrolled, setScrolled] = useState(false)
+  // The page's scrolling, heard from around the header, as the page is the header's sibling. Only
+  // a scroll up or down counts, not a table's sideways.
+  const listen = useCallback((bar: HTMLDivElement | null) => {
+    const page = bar?.closest('header')?.parentElement
+    if (!page) return
+    const scroll = (event: Event) => {
+      const box = event.target
+      if (box instanceof HTMLElement && box.scrollHeight > box.clientHeight + 1) setScrolled(box.scrollTop > 0)
+    }
+    page.addEventListener('scroll', scroll, { capture: true, passive: true })
+    return () => page.removeEventListener('scroll', scroll, { capture: true })
+  }, [])
+  return (
+    <div
+      ref={listen}
+      // Out to the header's edges, past the room it leaves at its start, and as far in again.
+      className={cn(
+        '-m-3 -ms-[calc(0.75rem+var(--header-lead,0px))] flex flex-1 items-center border-b bg-kumo-base p-3 ps-[calc(0.75rem+var(--header-lead,0px))] transition-colors motion-reduce:transition-none',
+        scrolled ? 'border-kumo-line' : 'border-transparent',
+      )}
+    >
+      {children}
+    </div>
+  )
+}
 
 // The parts with tables and charts to lay out, which have the room of a wider page; the rest read as a column of text does.
 const WIDE_SECTIONS = new Set<SettingsSection>(['admin-insights'])
@@ -112,12 +145,14 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, usa
         header={narrow && info
           ? (
               // Gone into from the list, which the way back is to, before what it is.
-              <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
-                <HeaderBubble>
-                  <Button icon={ArrowLeft01Icon} aria-label="Back to Settings" onClick={() => onSectionChange(undefined)} />
-                </HeaderBubble>
-                {name}
-              </nav>
+              <SolidHeader>
+                <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
+                  <HeaderBubble>
+                    <Button icon={ArrowLeft01Icon} aria-label="Back to Settings" onClick={() => onSectionChange(undefined)} />
+                  </HeaderBubble>
+                  {name}
+                </nav>
+              </SolidHeader>
             )
           : name}
       >

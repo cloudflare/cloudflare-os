@@ -95,7 +95,7 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
     overview !== undefined ? each(overview) : failed !== undefined ? <ReadFailed what="insights" onRetry={reload} /> : <Loading />
 
   return (
-    <UsageDialogs days={days}>
+    <UsageDialogs days={days} compare={overview !== undefined && comparesWithBefore(overview.from, overview.days, overview.trackingSince)}>
       <Tabs
         value={view}
         onValueChange={(next) => {
@@ -106,9 +106,9 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
         aria-label="Insights"
         align="start"
         scrolls
-        // In from the edge as far as a group's title is. The tabs fade over that gap at the end, where
-        // on a narrow screen more of them wait to be scrolled to.
-        className="gap-6 [&>:first-child]:px-5 [&>:first-child]:[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)]"
+        // In from the edge as far as a group's title is. On a narrow screen, where they scroll, they
+        // fade at whichever end more of them wait past (`tabs-fade`), and the chosen one is scrolled to.
+        className="tabs-fade gap-6 [&>:first-child]:px-5"
       >
         <div className="flex flex-col gap-2 px-5">
           <div className="flex items-center gap-3">
@@ -171,13 +171,17 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
 }
 
 // Under the controls: when the figures were read, which a failed refresh says it still shows; how
-// far the recorded data reaches, apart from that; and where recording began within the window,
+// far the recorded data reaches, apart from that; that days are UTC days; what every change is
+// against, or that there is nothing to compare with; and where recording began within the window,
 // before which there is nothing to compare with.
 const Note = ({ overview, now, failed }: { overview: AdminUsageOverview; now: number; failed: boolean }) => {
   const since = trackingStartIn(overview.from, overview.trackingSince)
   const parts = [
     failed ? `Couldn’t refresh · showing ${formatClock(overview.updatedAt)}` : updatedNote(formatActivity(new Date(overview.updatedAt), new Date(now))),
     overview.dataThrough !== undefined && `Data through ${formatClock(overview.dataThrough)}`,
+    // Days are counted from midnight UTC, which is not every reader's midnight.
+    'Days in UTC',
+    comparesWithBefore(overview.from, overview.days, overview.trackingSince) && `Changes against the previous ${overview.days} days`,
     since && `Recorded since ${formatDayWithYear(since)}`,
     !comparesWithBefore(overview.from, overview.days, overview.trackingSince) && 'No earlier period to compare',
     // Where recording began before the window, but not long enough before it for a whole earlier one.

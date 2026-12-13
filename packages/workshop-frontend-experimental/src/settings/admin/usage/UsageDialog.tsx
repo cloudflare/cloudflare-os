@@ -41,14 +41,18 @@ export const NameTag = ({ children }: { children: ReactNode }) => (
   <span className="shrink-0 rounded-md bg-kumo-contrast/6 px-1.5 text-xs font-normal text-kumo-subtle">{children}</span>
 )
 
-/** The few figures a dialog leads with, large, then the rest as a quieter list of label and value. */
-export const Figures = ({ lead, rest }: { lead: [ReactNode, ReactNode][]; rest: [ReactNode, ReactNode][] }) => (
+/**
+ * The few figures a dialog leads with, large, each with how it moved under it where that is known
+ * (a `ChangeNote`), then the rest as a quieter list of label and value.
+ */
+export const Figures = ({ lead, rest }: { lead: [ReactNode, ReactNode, ReactNode?][]; rest: [ReactNode, ReactNode][] }) => (
   <div className="flex flex-col gap-4">
     <dl className={cn('grid grid-cols-2 gap-x-6 gap-y-3', lead.length === 4 ? 'sm:grid-cols-4' : 'sm:grid-cols-3')}>
-      {lead.map(([label, value], index) => (
-        <div key={index} className="flex min-w-0 flex-col">
+      {lead.map(([label, value, change], index) => (
+        <div key={index} className="flex min-w-0 flex-col items-start">
           <dt className="text-sm text-kumo-subtle">{label}</dt>
-          <dd className="truncate text-xl font-medium text-kumo-default tabular-nums">{value}</dd>
+          <dd className="max-w-full truncate text-xl font-medium text-kumo-default tabular-nums">{value}</dd>
+          {change && <dd>{change}</dd>}
         </div>
       ))}
     </dl>

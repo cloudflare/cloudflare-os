@@ -162,7 +162,9 @@ export const tableWidth = (widths: string[], first = 12) =>
 /**
  * A table that scrolls sideways within its card where it is wider, at least `minWidth` where the
  * card is wide enough for columns at all (on a narrow one its columns are said under the first),
- * with a fade at the edge more of it is past.
+ * with a fade at the edge more of it is past. It is as big and as round as its card, which it is
+ * directly in, so that what it clips (the first column's cover over the card's padding) keeps the
+ * card's corners.
  */
 export const ScrollTable = ({ minWidth, children }: { minWidth: string; children: ReactNode }) => {
   const [edges, setEdges] = useState({ start: false, end: false })
@@ -184,7 +186,7 @@ export const ScrollTable = ({ minWidth, children }: { minWidth: string; children
       }}
       onScroll={(event) => measure(event.currentTarget)}
       data-scrolled={edges.start || undefined}
-      className="group/scroll -mx-5 overflow-x-auto px-5"
+      className="group/scroll -mx-5 -my-1 overflow-x-auto rounded-[inherit] px-5 py-1"
       style={{ maskImage: `linear-gradient(to right, ${fade})` }}
     >
       <table className="w-full table-fixed border-collapse text-left @xl:min-w-(--table-min)" style={{ '--table-min': minWidth } as CSSProperties}>

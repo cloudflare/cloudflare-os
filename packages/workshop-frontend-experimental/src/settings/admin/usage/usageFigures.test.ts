@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
-  binned, binnedRanges, callsBySource, changeOf, changeDetail, formatLastDay, utcDay, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
+  binned, binnedRanges, callsBySource, changeArrow, changeOf, changeDetail, formatLastDay, utcDay, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
   usageShownFor, usageShownOf,
 } from './usageFigures'
 
@@ -51,6 +51,19 @@ describe('changeOf and formatChange', () => {
     expect(describeChange(changeOf({ value: 112, previous: 100 }), 30)).toBe('up 12% on the previous 30 days')
     expect(describeChange(changeOf({ value: 10, previous: 20 }), 7)).toBe('down 50% on the previous 7 days')
     expect(describeChange(changeOf({ value: 3, previous: 0 }), 7)).toBe('none in the previous 7 days')
+  })
+})
+
+describe('changeArrow', () => {
+  it('draws a rise or fall as an arrow and how far, without its sign', () => {
+    expect(changeArrow(changeOf({ value: 112, previous: 100 }))).toEqual({ direction: 'up', size: '12%' })
+    expect(changeArrow(changeOf({ value: 2, previous: 5 }))).toEqual({ direction: 'down', size: '3' })
+  })
+
+  it('leaves Same, New and nothing either time to words', () => {
+    expect(changeArrow(changeOf({ value: 50, previous: 50 }))).toBeUndefined()
+    expect(changeArrow(changeOf({ value: 3, previous: 0 }))).toBeUndefined()
+    expect(changeArrow(changeOf({ value: 0, previous: 0 }))).toBeUndefined()
   })
 })
 

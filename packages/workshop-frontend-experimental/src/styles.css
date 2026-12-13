@@ -113,3 +113,38 @@
   cursor: grabbing !important;
   user-select: none;
 }
+/* A row of tabs too wide for its line (`Tabs`' `scrolls`, the class on the tabs' root), faded at
+   whichever end more of it is past: the end until it is scrolled to, the start once scrolled from,
+   by how far it is scrolled, which a timeline on its own scrolling follows. A row that fits, which
+   has no such timeline, is not faded at all, nor is it where timelines are not supported. */
+@property --tabs-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --tabs-fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes tabs-fade {
+  from {
+    --tabs-fade-start: 0px;
+    --tabs-fade-end: 32px;
+  }
+  15% {
+    --tabs-fade-start: 32px;
+  }
+  85% {
+    --tabs-fade-end: 32px;
+  }
+  to {
+    --tabs-fade-start: 32px;
+    --tabs-fade-end: 0px;
+  }
+}
+.tabs-fade > :first-child {
+  mask-image: linear-gradient(to right, transparent, #000 var(--tabs-fade-start), #000 calc(100% - var(--tabs-fade-end)), transparent);
+  animation: tabs-fade linear both;
+  animation-timeline: scroll(self inline);
+}

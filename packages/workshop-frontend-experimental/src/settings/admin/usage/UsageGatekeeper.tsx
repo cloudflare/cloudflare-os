@@ -5,6 +5,7 @@ import { formatCompactCount, formatCount, formatDay, formatLongDay, SOURCE_NAMES
 import { DialogHeader, Figures, Loading, Part, Quiet, Row } from './UsageDialog'
 import { workspaceLine } from './UsageGadget'
 import { UsageHint } from './UsageHint'
+import { ChangeNote } from './UsageSummary'
 import { ReadFailed } from './UsageList'
 import { SOURCE_TONES } from './usagePalette'
 import { useShowUsage, type UsageItem } from './usageShow'
@@ -15,7 +16,7 @@ const plural = (count: number, one: string, many: string) => `${formatCount(coun
 
 // What the read of it says: its figures, its calls by day by source, and the people and gadgets
 // whose calls they most were, each shown on choosing them.
-const Detail = ({ detail }: { detail: AdminUsageConnectionDetail }) => {
+const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compare: boolean }) => {
   const show = useShowUsage()
   const { connection, topPeople, topGadgets, byDay } = detail
   const mostPerson = Math.max(0, ...topPeople.map(({ calls }) => calls))
@@ -24,7 +25,7 @@ const Detail = ({ detail }: { detail: AdminUsageConnectionDetail }) => {
     <>
       <Figures
         lead={[
-          [<UsageHint key="calls" hint="Reads and actions a workspace made through it">Calls</UsageHint>, formatCount(connection.calls.value)],
+          [<UsageHint key="calls" hint="Reads and actions a workspace made through it">Calls</UsageHint>, formatCount(connection.calls.value), compare && <ChangeNote count={connection.calls} days={detail.days} />],
           [<UsageHint key="actions" hint="Calls that did something in the service">Actions</UsageHint>, formatCount(connection.actions)],
           ['People', formatCount(connection.people)],
           ['Workspaces', formatCount(connection.workspaces)],
@@ -97,6 +98,8 @@ const Detail = ({ detail }: { detail: AdminUsageConnectionDetail }) => {
 export type GatekeeperDialogProps = {
   item: Extract<UsageItem, { kind: 'gatekeeper' }>
   days: number
+  /** The window before was recorded all through, so a change from it means something. */
+  compare: boolean
   onBack?: () => void
   onClose: () => void
 }
@@ -105,7 +108,7 @@ export type GatekeeperDialogProps = {
  * One gatekeeper's calls in the last `days` days: how many, how many did something, for how many
  * people and workspaces; its calls by day by source; and the people and gadgets that called it most.
  */
-export const GatekeeperDialog = ({ item, days, onBack, onClose }: GatekeeperDialogProps) => {
+export const GatekeeperDialog = ({ item, days, compare, onBack, onClose }: GatekeeperDialogProps) => {
   const services = useServices()
   const { value: detail, failed, reload } = useUsageRead(JSON.stringify(['gatekeeper', item.vendorId, days]), (admin) => admin.getUsageConnection(item.vendorId, { days }))
   const face = vendorFace(services, { vendorId: item.vendorId, name: detail?.connection.name ?? item.name })
@@ -128,7 +131,7 @@ export const GatekeeperDialog = ({ item, days, onBack, onClose }: GatekeeperDial
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pb-6">
         {failed !== undefined
           ? <ReadFailed what="its calls" onRetry={reload} />
-          : detail === undefined ? <Loading /> : <Detail detail={detail} />}
+          : detail === undefined ? <Loading /> : <Detail detail={detail} compare={compare} />}
       </div>
     </>
   )

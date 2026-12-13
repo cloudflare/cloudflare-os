@@ -45,7 +45,7 @@ const GadgetFigures = ({ gadget }: { gadget: AdminUsageGadget }) => {
       ]}
       rest={[
         ['Sharing', <UsageHint key="sharing" hint={SHARING_DETAILS[gadget.sharing]}>{SHARING_NAMES[gadget.sharing]}{gadget.collaborators > 0 && ` · ${plural(gadget.collaborators, 'collaborator', 'collaborators')}`}</UsageHint>],
-        [<UsageHint key="people" hint={GADGET_PEOPLE_HINTS.users}>People</UsageHint>, formatCount(gadget.users)],
+        [<UsageHint key="people" hint={GADGET_PEOPLE_HINTS.users}>Everyone using</UsageHint>, formatCount(gadget.users)],
         ['Made', day(gadget.created, 'Made before usage was recorded')],
         ['Last used', day(gadget.lastUsed, 'Not opened since usage was recorded')],
         [<UsageHint key="spend" hint="Spend in its workspace, shared by every gadget there">Workspace spend</UsageHint>, formatMoney(gadget.workspaceSpend)],

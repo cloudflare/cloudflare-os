@@ -23,8 +23,12 @@ export const PEOPLE_TONE: ChartTone = 'accent'
 /** Building: making or changing a gadget or automation, or publishing a blueprint. */
 export const BUILT_TONE: ChartTone = 'green'
 
-/** People by how often they came, most to least, as one bar: the text's colour, fading, after those too new to judge in the people's own. */
-export const TIER_TONES: Record<AdminUsageTier, ChartTone> = { new: PEOPLE_TONE, frequent: 'strong', weekly: 'neutral', occasional: 'soft', inactive: 'faint' }
+/**
+ * People by how often they came, as one bar: those too new to judge apart, in grey, then the accent
+ * fading from most days to now and then, and those not active the bar's own empty track, so that
+ * the order reads at a glance on either theme.
+ */
+export const TIER_TONES: Record<AdminUsageTier, ChartTone> = { new: 'neutral', frequent: 'accent', weekly: 'accentMid', occasional: 'accentLow', inactive: 'track' }
 
 /**
  * What active people did, as one bar adding up to them: built in building's colour, chatted only

@@ -77,6 +77,17 @@ export const formatChange = (change: Change) => {
   return change.kind === 'counts' ? signed(difference) : signed(difference, '%')
 }
 
+/**
+ * A change that went up or down, as an arrow and how far without its sign (12%, 3), the way a
+ * delta is drawn; none for Same, New or nothing either time, which are said in words.
+ */
+export const changeArrow = (change: Change): { direction: 'up' | 'down'; size: string } | undefined => {
+  if (change.kind === 'none' || change.kind === 'new') return undefined
+  const difference = change.kind === 'counts' ? change.value - change.previous : change.percent
+  if (difference === 0) return undefined
+  return { direction: difference > 0 ? 'up' : 'down', size: `${formatCount(Math.abs(difference))}${change.kind === 'percent' ? '%' : ''}` }
+}
+
 /** What a change was from, exactly, for pointing at it: "Previous 30 days: 1,234 (+57.3%)". */
 export const changeDetail = ({ value, previous }: AdminUsageCount, days: number) => {
   const before = `Previous ${days} ${days === 1 ? 'day' : 'days'}: ${formatCount(previous)}`
