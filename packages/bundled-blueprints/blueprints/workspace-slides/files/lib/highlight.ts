@@ -24,7 +24,7 @@ const SURFACE = "#FFF9EF", PAGE = "#F5F1EB", COVER_TONE = "#FF6018";
 export function slideBackdrop(background: SlideBackground | null | undefined): string {
   if (!background || background.inset !== false) return SURFACE;
   if (background.coverOrange) return COVER_TONE;
-  return parseHex(background.color ?? "") ? String(background.color) : PAGE;
+  return typeof background.color === "string" && parseHex(background.color) ? background.color : PAGE;
 }
 
 /** The colour a title's highlighted words get on this background, for a title drawn in `textColor`. */
@@ -54,7 +54,8 @@ export function contrastRatio(a: string, b: string): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
-function parseHex(color: string): [number, number, number] | null {
+function parseHex(color: unknown): [number, number, number] | null {
+  if (typeof color !== "string") return null;
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
   if (!m) return null;
   const hex = m[1].length === 3 ? [...m[1]].map((c) => c + c).join("") : m[1];

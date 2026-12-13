@@ -34,10 +34,14 @@ describe("title highlight colour", () => {
     expect(highlightColorFor({ color: "#FF5F2E", inset: false }, "#000000")).toBe("#FFFFFF");
   });
 
-  it("reads the backdrop as the inset surface when it is on", () => {
+  it("reads the backdrop as the inset surface when it is on, and falls back on malformed colors", () => {
     expect(slideBackdrop({ color: "#000000" })).toBe("#FFF9EF");
     expect(slideBackdrop(undefined)).toBe("#FFF9EF");
     expect(slideBackdrop({ color: "not a colour", inset: false })).toBe("#F5F1EB");
+    const numericBg = { color: 12345 as unknown as string, inset: false };
+    expect(slideBackdrop(numericBg)).toBe("#F5F1EB");
+    expect(highlightColorFor(numericBg, "#000000")).toBe(HIGHLIGHT_ACCENT);
+    expect(pickColorFor(numericBg)).toBeNull();
   });
 });
 
