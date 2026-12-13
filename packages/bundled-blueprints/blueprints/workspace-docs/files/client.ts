@@ -4948,11 +4948,10 @@ function tableToMarkdown(t: HTMLTableElement) {
   let rowMin = 1;
   for (const w of widths) rowMin += w + 3;
   if ((rows.length + 1) * (rowMin + 1) - 1 + overflow > MAX_DOCUMENT_BYTES) {
-    const out: string[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      out.push("| " + rows[i].join(" | ") + " |");
-      if (i === 0) out.push("|" + " --- |".repeat(rows[0].length || 1));
-    }
+    // GFM caps body cells to the header/delimiter column count, so widen only the header to `cols`.
+    const head = Array.from({ length: cols }, (_, i) => rows[0][i] || "");
+    const out = ["| " + head.join(" | ") + " |", "|" + " --- |".repeat(cols)];
+    for (let i = 1; i < rows.length; i++) out.push("| " + rows[i].join(" | ") + " |");
     return out.join("\n");
   }
   const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";

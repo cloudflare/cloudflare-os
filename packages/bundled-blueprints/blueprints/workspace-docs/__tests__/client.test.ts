@@ -647,9 +647,10 @@ describe("more edits", () => {
     expect(lines[1]).toBe(`| ${"-".repeat(40)} |`);
     expect(lines[2]).toBe(`| ${"x".padEnd(40)} |`);
 
-    // When even 40-char-capped padding would exceed MAX_DOCUMENT_BYTES, fall back to unpadded rows.
-    const h40 = `<th>${"a".repeat(40)}</th>`;
-    const ragged = `<table><tbody><tr>${h40.repeat(2_000)}</tr>${"<tr><td>x</td></tr>".repeat(295)}</tbody></table>`;
+    // When even 40-char-capped padding would exceed MAX_DOCUMENT_BYTES, fall back to unpadded body
+    // rows while still widening the header and delimiter to `cols` so GFM keeps wider body rows.
+    const c40 = `<td>${"a".repeat(40)}</td>`;
+    const ragged = `<table><tbody><tr><th>h</th></tr><tr>${c40.repeat(2_000)}</tr>${"<tr><td>x</td></tr>".repeat(294)}</tbody></table>`;
     send([{ id: "rag", html: ragged, version: 1 }]);
     caretIn(editor().querySelector('[data-block-id="rag"] th')!.firstChild!, 0);
     editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
@@ -657,7 +658,9 @@ describe("more edits", () => {
     (document.activeElement ?? document).dispatchEvent(copy);
     const ragLines = data.get("text/plain")!.split("\n");
     expect(ragLines.length).toBe(297);
-    expect(ragLines[2]).toBe("| x |");
+    expect(ragLines[0]!.split("|").length - 2).toBe(2_000);
+    expect(ragLines[1]).toBe("|" + " --- |".repeat(2_000));
+    expect(ragLines[3]).toBe("| x |");
     send([{ id: "clean", html: "<p><br></p>", version: 1 }]);
   }, 20_000);
 
