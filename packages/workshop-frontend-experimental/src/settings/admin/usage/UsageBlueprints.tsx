@@ -91,7 +91,7 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                     <thead className="border-b border-kumo-line">
                       <tr>
                         <th scope="col" className={HEADING}>Blueprint</th>
-                        <th scope="col" className={cn(HEADING, compare ? 'w-28' : 'w-16', 'text-right')}>Made</th>
+                        <th scope="col" className={cn(HEADING, 'w-16 text-right', compare && '@xl:w-28')}>Made</th>
                         <th scope="col" className={cn(HEADING, WIDER, 'w-22 text-right')}>
                           <UsageHint hint="People who made a copy">Adopters</UsageHint>
                         </th>
@@ -132,9 +132,10 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                               <span title={sub} className="block truncate text-sm text-kumo-subtle">{sub}</span>
                             </td>
                             <td className="py-3 text-right align-top">
-                              {/* How it moved before the figure, on its line, as on every row. */}
+                              {/* How it moved before the figure, on its line, as on every row; where the
+                                  card is narrow, the title has the room instead. */}
                               <span className="inline-flex items-baseline justify-end gap-2 tabular-nums">
-                                {compare && <ChangeNote count={blueprint.instantiations} days={days} />}
+                                {compare && <ChangeNote count={blueprint.instantiations} days={days} className="hidden @xl:inline-flex" />}
                                 <span className="text-kumo-default">{formatCount(blueprint.instantiations.value)}</span>
                               </span>
                             </td>
