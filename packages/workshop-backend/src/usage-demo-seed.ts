@@ -7,7 +7,7 @@ import type {
   AdminUsageConnectionSource, AdminUsagePurpose, NamedUser,
 } from "@gadgets/workshop-shared/api";
 import type { UserDirectoryActivity, WorkspaceDirectoryEntry } from "./user-directory.js";
-import { usageDay, type BlueprintUseKind, type UsageBatch, type UsageRow,
+import { usageDay, type BlueprintUseKind, type UsageEvent, type UsageRow,
   type UsageStore } from "./usage-store.js";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -211,6 +211,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   let gadgetTitle = gadgetTitles();
 
   // Rows by workspace, rolled up by key as the store rolls them up.
+  let record = (workspaceId: string, ...events: UsageEvent[]) =>
+    target.store.record({ workspaceId, type: "events", events });
   let rows = new Map<string, Map<string, UsageRow>>();
   let add = (workspace: string, row: UsageRow) => {
     let byKey = rows.get(workspace);
@@ -288,9 +290,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     for (let workspace of person.workspaces) {
       workspace.gadgets.forEach((gadget, n) => {
         if (gadget.created < first || gadget.created > Math.min(today, person.left)) return;
-        target.store.record({ workspaceId: workspace.id, gadgetsCreated: [{
-          day: usageDay(gadget.created), userId: person.id, count: 1, gadgetId: String(n + 1),
-        }] });
+        record(workspace.id, { type: "gadgetCreated", day: usageDay(gadget.created),
+          userId: person.id, count: 1, gadgetId: String(n + 1) });
       });
     }
   }
@@ -298,8 +299,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   let makeGadget = (workspace: DemoWorkspace, day: number, userId: string, output?: string) => {
     workspace.gadgets.push(
         { title: gadgetTitle(workspace), created: day, ...output && { output } });
-    target.store.record({ workspaceId: workspace.id, gadgetsCreated: [
-      { day: usageDay(day), userId, count: 1, gadgetId: String(workspace.gadgets.length) }] });
+    record(workspace.id, { type: "gadgetCreated", day: usageDay(day), userId, count: 1,
+      gadgetId: String(workspace.gadgets.length) });
   };
 
   // `calls` calls to a connection, of a vendor picked by how much each is used.
@@ -318,18 +319,14 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     // Automations do more than they read: they send the digest, file the issue.
     let writes = actions.length > 0
       ? Math.floor(calls * rand() * (source === "automation" ? 0.6 : 0.3)) : 0;
-    let connectionCalls: NonNullable<UsageBatch["connectionCalls"]> = [{ day: usageDay(day),
-      vendor, source, userId, kind: "read", resource, calls: calls - writes,
-      ...gadgetId !== undefined && { gadgetId } }];
-    if (writes > 0) {
-      connectionCalls.push({ ...connectionCalls[0], kind: "action", calls: writes,
-        action: pick(actions) });
-    }
-    target.store.record({ workspaceId, connectionCalls });
+    let read: UsageEvent = { type: "connectionCall", day: usageDay(day), vendor, source, userId,
+      kind: "read", resource, calls: calls - writes, ...gadgetId !== undefined && { gadgetId } };
+    record(workspaceId, read, ...writes > 0
+      ? [{ ...read, kind: "action" as const, calls: writes, action: pick(actions) }] : []);
   };
 
   let markActive = (workspace: { id: string; lastActive: number }, day: number) => {
-    target.store.record({ workspaceId: workspace.id, opened: [usageDay(day)] });
+    record(workspace.id, { type: "opened", day: usageDay(day) });
     workspace.lastActive = Math.max(workspace.lastActive, day + 15 * 3_600_000);
   };
 
@@ -359,8 +356,7 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
           makeGadget(workspace, day, person.id);
         } else if (workspace.gadgets.length > 0 && rand() < 0.5) {
           // Merging changes to a gadget it has is building too; some days are only chat.
-          target.store.record({ workspaceId: workspace.id,
-            built: [{ day: usageDay(day), userId: person.id }] });
+          record(workspace.id, { type: "built", day: usageDay(day), userId: person.id });
         }
         // Their turns call connections, most of them reads.
         for (let n = between(0, Math.ceil(turns / 2)); n > 0; n--) {
@@ -378,15 +374,15 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       for (let n = between(0, 2); n > 0 && opened.length > 0; n--) {
         let own = opened[between(0, opened.length - 1)];
         let gadget = String(between(1, own.gadgets.length - Number(background(own) !== "1")));
-        target.store.record({ workspaceId: own.id, gadgetOpens: [
-          { day: usageDay(day), gadgetId: gadget, userId: person.id, other: false }] });
+        record(own.id, { type: "gadgetOpened", day: usageDay(day), gadgetId: gadget,
+          userId: person.id, other: false });
         if (rand() < 0.3) call(own.id, day, person.id, "gadget", between(1, 8), gadget);
       }
       if (shared.length > 0 && rand() < 0.45) {
         let tool = shared[Math.floor(rand() ** 2 * shared.length)];
         if (tool.owner !== person.id && tool.workspace.created <= day) {
-          target.store.record({ workspaceId: tool.workspace.id, gadgetOpens: [
-            { day: usageDay(day), gadgetId: "1", userId: person.id, other: true }] });
+          record(tool.workspace.id, { type: "gadgetOpened", day: usageDay(day), gadgetId: "1",
+            userId: person.id, other: true });
           if (rand() < 0.5) call(tool.workspace.id, day, person.id, "gadget", between(1, 5), "1");
           // Now and then a collaborator builds there too.
           if (person.persona.builds >= 0.3 && rand() < 0.04) {
@@ -411,8 +407,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       // A schedule or event wakes a gadget, if it has one, which calls its connections.
       let gadget = workspace.gadgets.length > 0 ? background(workspace) : undefined;
       if (gadget) {
-        target.store.record({ workspaceId: workspace.id,
-          gadgetRuns: [{ day: usageDay(day), gadgetId: gadget, runs: between(1, 6) }] });
+        record(workspace.id,
+            { type: "gadgetRun", day: usageDay(day), gadgetId: gadget, runs: between(1, 6) });
       }
       call(workspace.id, day, person.id, "automation", between(2, 12), gadget);
     }
@@ -432,8 +428,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     let authorName: NamedUser | undefined = author && { id: author.id, name: author.name };
     // Publishing it is building.
     if (author && published >= first) {
-      target.store.record({ workspaceId: author.workspaces[0].id,
-        built: [{ day: usageDay(published), userId: author.id }] });
+      record(author.workspaces[0].id,
+          { type: "built", day: usageDay(published), userId: author.id });
     }
     for (let day = Math.max(first, published); day <= today; day += DAY_MS) {
       let age = (day - published) / DAY_MS;
@@ -458,10 +454,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       markActive(workspace, day);
       target.store.recordActive(adopter.id, usageDay(day));
       adopter.lastLogin = Math.max(adopter.lastLogin, day + 10 * 3_600_000);
-      target.store.record({ workspaceId: workspace.id, blueprintUses: [{
-        blueprintId, title, ...authorName && { author: authorName },
-        day: usageDay(day), userId: adopter.id, kind,
-      }] });
+      record(workspace.id, { type: "blueprintUsed", blueprintId, title,
+        ...authorName && { author: authorName }, day: usageDay(day), userId: adopter.id, kind });
       // Adapting it: a little spend over the next few days, far less than building it.
       for (let after = 0; after < between(0, 3) && day + after * DAY_MS <= today; after++) {
         let at = day + after * DAY_MS;
@@ -474,14 +468,14 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
   });
 
   for (let [workspaceId, byKey] of rows) {
-    target.store.record({ workspaceId, usage: [...byKey.values()] });
+    record(workspaceId, ...[...byKey.values()].map(row => ({ type: "model" as const, ...row })));
   }
   // Who can reach each gadget: the shared tools by a link or their collaborators, a few others
   // shared with a teammate or two, the rest private.
   let tools = new Set(shared.map(tool => tool.workspace));
   people.forEach((person, i) => {
     for (let [w, workspace] of person.workspaces.entries()) {
-      target.store.record({ workspaceId: workspace.id, about: {
+      target.store.record({ workspaceId: workspace.id, type: "about", about: {
         title: workspace.title, owner: person.id,
         gadgets: workspace.gadgets.map((gadget, n) => {
           let tool = n === 0 && tools.has(workspace);
