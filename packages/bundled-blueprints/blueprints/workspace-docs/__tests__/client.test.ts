@@ -633,6 +633,34 @@ describe("more edits", () => {
     expect(data.get("text/plain")!.split("\n")[0]).toBe(String.raw`| a\|b | c\\\|d | e\\\\\|f | C:\dir\ |`);
   });
 
+  it("copies a skewed or wide ragged table without unbounded column padding", () => {
+    const wide = "w".repeat(1_000);
+    send([{ id: "skew", html: `<table><tbody><tr><th>${wide}</th></tr>${"<tr><td>x</td></tr>".repeat(100)}</tbody></table>`, version: 1 }]);
+    caretIn(editor().querySelector('[data-block-id="skew"] th')!.firstChild!, 0);
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    const data = new Map<string, string>();
+    const copy = Object.assign(new Event("copy", { bubbles: true, cancelable: true }), { clipboardData: { setData: (type: string, value: string) => data.set(type, value) } });
+    (document.activeElement ?? document).dispatchEvent(copy);
+    const lines = data.get("text/plain")!.split("\n");
+    expect(lines[0]).toBe(`| ${wide} |`);
+    // Short rows pad to the 40-char column cap rather than the 1,000-char cell.
+    expect(lines[1]).toBe(`| ${"-".repeat(40)} |`);
+    expect(lines[2]).toBe(`| ${"x".padEnd(40)} |`);
+
+    // When even 40-char-capped padding would exceed MAX_DOCUMENT_BYTES, fall back to unpadded rows.
+    const h40 = `<th>${"a".repeat(40)}</th>`;
+    const ragged = `<table><tbody><tr>${h40.repeat(2_000)}</tr>${"<tr><td>x</td></tr>".repeat(295)}</tbody></table>`;
+    send([{ id: "rag", html: ragged, version: 1 }]);
+    caretIn(editor().querySelector('[data-block-id="rag"] th')!.firstChild!, 0);
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    data.clear();
+    (document.activeElement ?? document).dispatchEvent(copy);
+    const ragLines = data.get("text/plain")!.split("\n");
+    expect(ragLines.length).toBe(297);
+    expect(ragLines[2]).toBe("| x |");
+    send([{ id: "clean", html: "<p><br></p>", version: 1 }]);
+  }, 20_000);
+
   // Only the selected text goes: the start of the first cell and the end of the last stay.
   it("deletes a selection across cells without the text around it", () => {
     send([{ id: "x2", html: "<table><tbody><tr><td>First cell</td><td>Middle</td><td>Second cell</td></tr></tbody></table>", version: 1 }]);

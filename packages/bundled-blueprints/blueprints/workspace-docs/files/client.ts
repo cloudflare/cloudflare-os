@@ -32,7 +32,7 @@ import type {
 import { escapeHtml, inlineMarkdown, isCodeEditorHtml, normalizeHref, parseTsv, pipeCells, sanitizePastedHtml as sanitizeHtml, textToHtml, type PasteContext } from "./lib/paste.ts";
 import { MARK_TAGS, VOID_TAGS, mergeBlockHtml } from "./lib/merge.ts";
 import { codeFence } from "./lib/markdown.ts";
-import { MAX_OPERATION_BYTES, blockBytes, textBytes } from "./lib/budget.ts";
+import { MAX_DOCUMENT_BYTES, MAX_OPERATION_BYTES, blockBytes, textBytes } from "./lib/budget.ts";
 import {
   type ElChild,
   type FocusReporter,
@@ -4925,16 +4925,40 @@ function pasteIntoCell(cell: HTMLTableCellElement, html: string, text: string) {
   if (inline) exec("insertHTML", inline);
 }
 
-// Plain text of a table: an aligned Markdown table. A pipe in a cell is escaped,
-// and so is each backslash before it, which Markdown would otherwise pair up. A
-// run is matched from its start only, or one without a pipe is rescanned from each.
+// Plain text of a table: an aligned Markdown table (capped at 40-char column
+// padding), falling back to compact unpadded rows when padding would exceed
+// MAX_DOCUMENT_BYTES. A pipe in a cell is escaped, and so is each backslash
+// before it, which Markdown would otherwise pair up. A run is matched from its
+// start only, or one without a pipe is rescanned from each.
 function tableToMarkdown(t: HTMLTableElement) {
   const rows = Array.from(t.rows, (r) => Array.from(r.cells, (c) => (c.innerText ?? c.textContent).replace(/\u200B/g, "").trim().replace(/\s*\n\s*/g, " ").replace(/(?<!\\)(\\*)\|/g, (_, run: string) => run.repeat(2) + "\\|")));
   if (!rows.length) return "";
-  const n = Math.max(...rows.map((r) => r.length));
-  const widths = Array.from({ length: n }, (_, i) => Math.max(3, ...rows.map((r) => (r[i] || "").length)));
+  let cols = 0;
+  for (const r of rows) if (r.length > cols) cols = r.length;
+  if (!cols) return "";
+  const widths = Array<number>(cols).fill(3);
+  let overflow = 0;
+  for (const r of rows) {
+    for (let i = 0; i < r.length; i++) {
+      const len = r[i].length;
+      if (len > 40) { widths[i] = 40; overflow += len - 40; }
+      else if (len > widths[i]) widths[i] = len;
+    }
+  }
+  let rowMin = 1;
+  for (const w of widths) rowMin += w + 3;
+  if ((rows.length + 1) * (rowMin + 1) - 1 + overflow > MAX_DOCUMENT_BYTES) {
+    const out: string[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      out.push("| " + rows[i].join(" | ") + " |");
+      if (i === 0) out.push("|" + " --- |".repeat(rows[0].length || 1));
+    }
+    return out.join("\n");
+  }
   const line = (r: string[]) => "| " + widths.map((w, i) => (r[i] || "").padEnd(w)).join(" | ") + " |";
-  return [line(rows[0]), "| " + widths.map((w) => "-".repeat(w)).join(" | ") + " |", ...rows.slice(1).map(line)].join("\n");
+  const out = [line(rows[0]), "| " + widths.map((w) => "-".repeat(w)).join(" | ") + " |"];
+  for (let i = 1; i < rows.length; i++) out.push(line(rows[i]));
+  return out.join("\n");
 }
 
 // ── Table chrome ─────────────────────────────────────────────────────────

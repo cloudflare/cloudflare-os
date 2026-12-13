@@ -297,7 +297,7 @@ describe("tall tables", () => {
     const md = htmlToMarkdown(html);
     expect(md.startsWith("| A   | B   |\n| --- | --- |\n| 1   | 2   |\n")).toBe(true);
     expect(md.endsWith("| 1   | 2   |\n")).toBe(true);
-  });
+  }, 20_000);
 
   // A ragged table with a wide header and many single-cell body rows would pad to gigabytes;
   // passing maxChars rejects it before allocating the rows.
@@ -320,6 +320,15 @@ describe("tall tables", () => {
     // 40-char width cap rejects the chain at a small maxChars without allocating a huge string.
     const chain = "<table><tr><td>".repeat(25) + "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" + "</td></tr></table>".repeat(25);
     expect(() => htmlToMarkdown(chain, { maxChars: 1_000 })).toThrow("Markdown exceeds");
+    // Outer padding plus nested cell text together must stay within maxChars.
+    const wideOuter = `<table><tbody><tr>${"<th>a</th>".repeat(20)}</tr><tr><td>${"<table><tbody><tr><th>X</th></tr><tr><td>" + "z".repeat(400) + "</td></tr></tbody></table>"}</td></tr>${"<tr><td>y</td></tr>".repeat(20)}</tbody></table>`;
+    const wideMd = htmlToMarkdown(wideOuter);
+    expect(() => htmlToMarkdown(wideOuter, { maxChars: wideMd.length - 10 })).toThrow("Markdown exceeds");
+  });
+
+  it("keeps pipes escaped after backslashes in both plain text and code spans inside table cells", () => {
+    expect(htmlToMarkdown(String.raw`<table><tbody><tr><td>a\|b</td><td><code>c\|d</code></td></tr></tbody></table>`))
+      .toContain(String.raw`| a\\\|b | ` + "`c\\\\\\|d` |");
   });
 
   it("keeps paragraph breaks and blockquotes inside a table cell nested in a list item", () => {

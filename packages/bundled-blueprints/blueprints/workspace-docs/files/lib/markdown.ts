@@ -268,7 +268,8 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           // A cell's Markdown is cut out of the stream and kept for its row.
           const table = tables.at(-1);
           if (!table || table.cellOuter === null) break;
-          const text = markdown.trim().replace(/\s*\n+\s*/g, "<br>").replace(/(?<!\\)(<br>)+$/, "").replace(/\|/g, "\\|");
+          const text = markdown.trim().replace(/\s*\n+\s*/g, "<br>").replace(/(?<!\\)(<br>)+$/, "")
+            .replace(/(?<!\\)(\\*)\|/g, (_, run: string) => (run.length % 2 ? run + "\\" : run) + "\\|");
           outerLen -= table.cellOuter.length;
           markdown = table.cellOuter;
           table.cellOuter = null;
