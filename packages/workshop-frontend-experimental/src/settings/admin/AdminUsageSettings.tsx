@@ -13,6 +13,7 @@ import { UsageGatekeepers } from './usage/UsageGatekeepers'
 import { UsageGadgets } from './usage/UsageGadgets'
 import { ReadFailed } from './usage/UsageList'
 import { UsageOverview } from './usage/UsageOverview'
+import { UsageDialogs } from './usage/UsageDialogs'
 import { UsagePeople } from './usage/UsagePeople'
 import { useUsageRead } from './usage/useUsageRead'
 
@@ -94,76 +95,78 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
     overview !== undefined ? each(overview) : failed !== undefined ? <ReadFailed what="insights" onRetry={reload} /> : <Loading />
 
   return (
-    <Tabs
-      value={view}
-      onValueChange={(next) => {
-        setLed(undefined)
-        onShownChange(usageShownFor(next, days))
-      }}
-      tabs={VIEWS}
-      aria-label="Insights"
-      align="start"
-      scrolls
-      // In from the edge as far as a group's title is. The tabs fade over that gap at the end, where
-      // on a narrow screen more of them wait to be scrolled to.
-      className="gap-6 [&>:first-child]:px-5 [&>:first-child]:[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)]"
-    >
-      <div className="flex flex-col gap-2 px-5">
-        <div className="flex items-center gap-3">
-          <Select
-            aria-label="Window"
-            value={String(days)}
-            options={WINDOW_OPTIONS}
-            onValueChange={(next) => onShownChange(usageShownFor(view, Number(next) as UsageWindow))}
-          />
-          {/* Its icon alone on a narrow screen. */}
-          <Button icon={RefreshCwIcon} aria-label={narrow ? 'Refresh' : undefined} disabled={busy} onClick={() => setReloads((count) => count + 1)} className="ms-auto">
-            {narrow ? undefined : 'Refresh'}
-          </Button>
-        </div>
-        {overview && <Note overview={overview} now={now} failed={failed !== undefined} />}
-      </div>
-      <Tabs.Panel value="overview" className="flex flex-col gap-12">
-        {panel((read) => (
-          <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
-            <UsageOverview overview={read} onDrill={drill} />
+    <UsageDialogs days={days}>
+      <Tabs
+        value={view}
+        onValueChange={(next) => {
+          setLed(undefined)
+          onShownChange(usageShownFor(next, days))
+        }}
+        tabs={VIEWS}
+        aria-label="Insights"
+        align="start"
+        scrolls
+        // In from the edge as far as a group's title is. The tabs fade over that gap at the end, where
+        // on a narrow screen more of them wait to be scrolled to.
+        className="gap-6 [&>:first-child]:px-5 [&>:first-child]:[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)]"
+      >
+        <div className="flex flex-col gap-2 px-5">
+          <div className="flex items-center gap-3">
+            <Select
+              aria-label="Window"
+              value={String(days)}
+              options={WINDOW_OPTIONS}
+              onValueChange={(next) => onShownChange(usageShownFor(view, Number(next) as UsageWindow))}
+            />
+            {/* Its icon alone on a narrow screen. */}
+            <Button icon={RefreshCwIcon} aria-label={narrow ? 'Refresh' : undefined} disabled={busy} onClick={() => setReloads((count) => count + 1)} className="ms-auto">
+              {narrow ? undefined : 'Refresh'}
+            </Button>
           </div>
-        ))}
-      </Tabs.Panel>
-      <Tabs.Panel value="people" className="flex flex-col gap-12">
-        {panel((read) => (
-          <UsagePeople key={led?.times} days={days} reloads={reloads} active={read.people.active.value} sort={led?.to.view === 'people' ? led.to.sort : undefined} />
-        ))}
-      </Tabs.Panel>
-      <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
-        {panel((read) => (
-          <UsageGadgets key={led?.times} days={days} reloads={reloads} totals={read.gadgets} start={led?.to.view === 'gadgets' ? led.to : undefined} />
-        ))}
-      </Tabs.Panel>
-      <Tabs.Panel value="gatekeepers" className="flex flex-col gap-12">
-        {panel((read) => (
-          <UsageGatekeepers
-            days={read.days}
-            reloads={reloads}
-            byDay={read.byDay}
-            actionsTaken={read.connections.actionsTaken}
-            firstKnown={firstRecordedDay(read.byDay.map(({ day }) => day), read.trackingSince)}
-            compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
-          />
-        ))}
-      </Tabs.Panel>
-      <Tabs.Panel value="blueprints" className="flex flex-col gap-12">
-        {panel((read) => (
-          <UsageBlueprints
-            days={read.days}
-            reloads={reloads}
-            from={read.from}
-            compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
-            totals={read.blueprints}
-          />
-        ))}
-      </Tabs.Panel>
-    </Tabs>
+          {overview && <Note overview={overview} now={now} failed={failed !== undefined} />}
+        </div>
+        <Tabs.Panel value="overview" className="flex flex-col gap-12">
+          {panel((read) => (
+            <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
+              <UsageOverview overview={read} onDrill={drill} />
+            </div>
+          ))}
+        </Tabs.Panel>
+        <Tabs.Panel value="people" className="flex flex-col gap-12">
+          {panel((read) => (
+            <UsagePeople key={led?.times} days={days} reloads={reloads} active={read.people.active.value} start={led?.to.view === 'people' ? led.to : undefined} />
+          ))}
+        </Tabs.Panel>
+        <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
+          {panel((read) => (
+            <UsageGadgets key={led?.times} days={days} reloads={reloads} totals={read.gadgets} start={led?.to.view === 'gadgets' ? led.to : undefined} />
+          ))}
+        </Tabs.Panel>
+        <Tabs.Panel value="gatekeepers" className="flex flex-col gap-12">
+          {panel((read) => (
+            <UsageGatekeepers
+              days={read.days}
+              reloads={reloads}
+              byDay={read.byDay}
+              actionsTaken={read.connections.actionsTaken}
+              firstKnown={firstRecordedDay(read.byDay.map(({ day }) => day), read.trackingSince)}
+              compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
+            />
+          ))}
+        </Tabs.Panel>
+        <Tabs.Panel value="blueprints" className="flex flex-col gap-12">
+          {panel((read) => (
+            <UsageBlueprints
+              days={read.days}
+              reloads={reloads}
+              from={read.from}
+              compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
+              totals={read.blueprints}
+            />
+          ))}
+        </Tabs.Panel>
+      </Tabs>
+    </UsageDialogs>
   )
 }
 

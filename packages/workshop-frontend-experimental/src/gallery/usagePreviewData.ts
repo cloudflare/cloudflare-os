@@ -2,6 +2,7 @@ import {
   ADMIN_USAGE_CONNECTION_SOURCES, ADMIN_USAGE_PURPOSES, type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageDay, type AdminUsageGadget,
   type AdminUsageGadgetPage, type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePeopleQuery, type AdminUsagePerson,
   type AdminUsagePersonDetail, type AdminUsageQuery, type AdminUsageSharing, type AdminUsageTier,
+  type AdminUsageBlueprintDetail, type AdminUsageConnectionDetail, type AdminUsageGadgetDetail,
 } from '@gadgets/workshop-shared/api'
 
 // The last day of every window the previews show, so that they look the same whenever they are opened.
@@ -91,9 +92,11 @@ const NAMES = [
 const MODELS = ['anthropic/claude-sonnet-5-5', 'anthropic/claude-opus-5-5', 'openai/gpt-5.2', 'workers-ai/@cf/meta/llama-4-scout-17b-16e-instruct']
 const idOf = (name: string) => name.toLowerCase().replace(/[^a-z]+/g, '.')
 
-// A tier from active days over 28, as the server judges it.
-const tierOf = (activeDays: number, days: number): AdminUsageTier => {
-  const of28 = Math.round((activeDays / days) * 28)
+// A tier from active days in the last 28, as the server judges it; an account under 28 days old is
+// new whatever it did.
+const tierOf = (activeDays: number, days: number, recent: boolean): AdminUsageTier => {
+  if (recent) return 'new'
+  const of28 = Math.min(28, activeDays * Math.min(1, 28 / days))
   return of28 >= 16 ? 'frequent' : of28 >= 4 ? 'weekly' : activeDays > 0 ? 'occasional' : 'inactive'
 }
 
@@ -114,7 +117,7 @@ const peopleFor = (fake: UsageFake, days: number): AdminUsagePerson[] => {
       isAdmin: index === 0 || index === 4,
       lastActive: dayOf(TODAY - lastBack * DAY_MS),
       activeDays,
-      tier: tierOf(activeDays, days),
+      tier: tierOf(activeDays, days, !idle && index % 11 === 5),
       workspaces: idle ? 0 : Math.max(1, Math.round(activeDays / (2 + random() * 4))),
       turns,
       spend: round2(turns * (0.06 + random() * 0.5)),
@@ -247,7 +250,7 @@ const date = (day?: string) => (day ? Date.parse(day) : 0)
 const direct = (desc: number, direction: 'asc' | 'desc' | undefined) => (direction === 'asc' ? -desc : desc)
 
 /** A page of the fake deployment's gadgets, ordered, searched and paged as the server does. */
-export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesidesOwner', direction = 'desc', query, filter, offset = 0, limit = 50 }: AdminUsageGadgetQuery = {}): AdminUsageGadgetPage => {
+export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesidesOwner', direction = 'desc', query, filter, sharing, offset = 0, limit = 50 }: AdminUsageGadgetQuery = {}): AdminUsageGadgetPage => {
   const needle = query?.toLowerCase()
   const inactive = new Set(peopleFor(fake, days).filter(({ activeDays }) => activeDays === 0).map(({ id }) => id))
   const matching = gadgetsFor(fake, days)
@@ -260,18 +263,23 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
             : b[sort] - a[sort],
       direction,
     ) || a.ref - b.ref)
+  // Counted before the sharing asked for, as the server counts them.
   const bySharing = { private: count(matching, (g) => g.sharing === 'private'), shared: count(matching, (g) => g.sharing === 'shared'), link: count(matching, (g) => g.sharing === 'link') }
-  return { gadgets: matching.slice(offset, offset + limit), total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined, bySharing }
+  const shown = sharing ? matching.filter((g) => g.sharing === sharing) : matching
+  return { gadgets: shown.slice(offset, offset + limit), total: shown.length, next: offset + limit < shown.length ? offset + limit : undefined, bySharing }
 }
 
 const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
 
 /** A page of the fake deployment's people, ordered, searched and paged as the server does: the active first. */
-export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
+export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, tier, droppedOff, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
   const needle = query?.toLowerCase()
   const way = direction ?? (sort === 'name' ? 'asc' : 'desc')
   const matching = peopleFor(fake, days)
     .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
+    .filter((person) => !tier || person.tier === tier)
+    // Those the overview counts as dropped off: the last who did nothing in the window.
+    .filter((person, _, all) => !droppedOff || (fake === 'busy' && all.filter(idle).slice(0, 2).includes(person)))
     .toSorted((a, b) => Number(idle(a)) - Number(idle(b)) || direct(
       sort === 'name' ? a.name.localeCompare(b.name) * -1 : sort === 'lastActive' ? date(b.lastActive) - date(a.lastActive) : b[sort] - a[sort],
       way,
@@ -298,7 +306,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
   const peopleSpend = total(people, (person) => person.spend)
   const top3 = total(people.toSorted((a, b) => b.spend - a.spend).slice(0, 3), (person) => person.spend)
   const tiers = (tier: AdminUsageTier) => count(people, (person) => person.tier === tier)
-  const engaged = count(people, ({ activeDays }) => (activeDays / days) * 28 >= 8)
+  const engaged = count(people, ({ activeDays, tier }) => tier !== 'new' && Math.min(28, activeDays * Math.min(1, 28 / days)) >= 8)
   const buildersNow = count(active, ({ gadgetsBuilt }) => gadgetsBuilt > 0)
   const chatted = count(active, ({ gadgetsBuilt, turns }) => gadgetsBuilt === 0 && turns > 0)
   const gadgetsOnly = count(active, ({ gadgetsBuilt, turns, gadgetsUsed }) => gadgetsBuilt === 0 && turns === 0 && gadgetsUsed > 0)
@@ -386,5 +394,65 @@ export const fakeUsagePerson = (fake: UsageFake, id: string, { days = 30 }: Admi
     spendByModel: person.spend === 0 ? [] : [{ model: MODELS[0]!, cost: share(0.7), calls: Math.round(person.turns * 3) }, { model: MODELS[2]!, cost: share(0.3), calls: person.turns }],
     connections: person.activeDays === 0 ? [] : [{ vendorId: 'github', reads: 40 + person.turns, actions: 6 }, { vendorId: 'google', reads: 22, actions: 3 }, { vendorId: 'websearch', name: 'Web Search', reads: 12, actions: 0 }],
     workspaces: person.workspaces === 0 ? [] : [{ title: 'Platform team', owner: { id: 'grace.hopper', name: 'Grace Hopper' }, cost: share(0.6), gadgets: 3 }, { title: 'Personal', owner: { id: person.id, name: person.name }, cost: share(0.4), gadgets: 1 }],
+  }
+}
+
+/** One of the fake deployment's gadgets over a window, as `AdminApi.getUsageGadget()` gives it. */
+export const fakeUsageGadget = (fake: UsageFake, ref: number, { days = 30 }: AdminUsageQuery = {}): AdminUsageGadgetDetail => {
+  const gadget = gadgetsFor(fake, days).find((each) => each.ref === ref)
+  if (!gadget) throw new Error('No such gadget.')
+  const random = seeded(ref * 131 + 7)
+  const byDay = windowDays(days, 0, recordedBackFor(fake), fake).map(({ day }) => ({ day, opens: random() < 0.4 ? Math.round(random() * (gadget.opens / 6 + 1)) : 0, runs: gadget.runs > 0 ? Math.round(random() * (gadget.runs / days) * 2) : 0 }))
+  return {
+    gadget,
+    days,
+    from: byDay[0]!.day,
+    to: byDay.at(-1)!.day,
+    byDay,
+    // Only its first gatekeeper has calls of its own recorded, as each gadget's calls are counted only from now on.
+    connections: gadget.services.slice(0, 1).map((vendor) => ({ ...vendor, reads: 12 + ref, actions: ref % 3 })),
+  }
+}
+
+/** One of the fake deployment's gatekeepers over a window, as `AdminApi.getUsageConnection()` gives it. */
+export const fakeUsageConnection = (fake: UsageFake, vendorId: string, { days = 30 }: AdminUsageQuery = {}): AdminUsageConnectionDetail => {
+  const connection = fakeUsageConnections(fake, { days }).find((each) => each.vendorId === vendorId)
+  if (!connection) throw new Error('No such gatekeeper.')
+  const people = peopleFor(fake, days).filter(({ activeDays }) => activeDays > 0).slice(0, 5)
+  const gadgets = gadgetsFor(fake, days).filter(({ services }) => services.some((vendor) => vendor.vendorId === vendorId)).slice(0, 5)
+  const byDay = windowDays(days, 0, recordedBackFor(fake), fake)
+  const share = connection.calls.value / Math.max(1, total(byDay, ({ connectionCalls }) => connectionCalls))
+  return {
+    connection,
+    days,
+    from: byDay[0]!.day,
+    to: byDay.at(-1)!.day,
+    topPeople: people.map(({ id, name }, place) => ({ person: { id, name }, calls: Math.round(connection.calls.value / (place + 2)), actions: Math.round(connection.actions / (place + 2)) })),
+    topGadgets: gadgets.map(({ ref, title, workspaceTitle, owner }, place) => ({ ref, title, workspaceTitle, owner, calls: Math.round(connection.calls.value / (place + 4)) })),
+    byDay: byDay.map(({ day, connectionCallsBySource }) => {
+      const bySource = connectionCallsBySource.map(({ source, calls }) => ({ source, calls: Math.round(calls * share) }))
+      return { day, calls: total(bySource, ({ calls }) => calls), bySource }
+    }),
+  }
+}
+
+/** One of the fake deployment's blueprints over a window, as `AdminApi.getUsageBlueprint()` gives it. */
+export const fakeUsageBlueprint = (fake: UsageFake, ref: number, { days = 30 }: AdminUsageQuery = {}): AdminUsageBlueprintDetail => {
+  const blueprint = fakeUsageBlueprints(fake, { days }).find((each) => each.ref === ref)
+  if (!blueprint) throw new Error('No such blueprint.')
+  const people = peopleFor(fake, days).slice(0, Math.max(1, blueprint.adopters))
+  const from = dayOf(TODAY - (days - 1) * DAY_MS)
+  const copies = blueprint.byDay.flatMap((made, index) => (made > 0 ? [{ index, made }] : [])).toReversed().map(({ index, made }, place) => {
+    const person = people[place % people.length]!
+    return { day: dayOf(TODAY - (days - 1 - index) * DAY_MS), person: { id: person.id, name: person.name }, kind: (['workspace', 'added', 'applied'] as const)[place % 3]!, count: made, workspaceTitle: `${blueprint.title}${place > 0 ? ` ${place + 1}` : ''}`, owner: { id: person.id, name: person.name } }
+  })
+  return {
+    blueprint,
+    days,
+    from,
+    to: dayOf(TODAY),
+    adopters: people.map(({ id, name }) => ({ person: { id, name }, copies: count(copies, (copy) => copy.person.id === id), lastCopied: copies.find((copy) => copy.person.id === id)?.day ?? dayOf(TODAY) })).filter(({ copies: made }) => made > 0),
+    copies,
+    byDay: blueprint.byDay,
   }
 }

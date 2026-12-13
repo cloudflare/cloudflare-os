@@ -1,9 +1,13 @@
-import type { AdminUsageGadget, AdminUsageSharing, NamedUser } from '@gadgets/workshop-shared/api'
-import { Dialog } from '@gadgets/ui'
-import { formatCount, formatDayWithYear, formatLastDay, formatMoney, utcDay } from './usageFigures'
-import { DialogHeader, Figures, Part, Quiet, VendorRow } from './UsageDialog'
+import type { AdminUsageGadget, AdminUsageGadgetDetail, AdminUsageSharing } from '@gadgets/workshop-shared/api'
+import { DailyChart } from '@/components/DailyChart'
+import { formatCompactCount, formatCount, formatDay, formatDayWithYear, formatLastDay, formatLongDay, formatMoney, utcDay } from './usageFigures'
+import { DialogHeader, Figures, Loading, Part, Quiet, VendorRow } from './UsageDialog'
 import { Dash, UsageHint } from './UsageHint'
+import { ReadFailed } from './UsageList'
+import { SOURCE_TONES } from './usagePalette'
+import { useShowUsage, type UsageItem } from './usageShow'
 import { useServices, vendorFace } from './useServices'
+import { useUsageRead } from './useUsageRead'
 
 /** Who can reach a gadget, as Insights says it. */
 export const SHARING_NAMES: Record<AdminUsageSharing, string> = { private: 'Private', shared: 'Shared', link: 'Link' }
@@ -16,7 +20,7 @@ export const SHARING_DETAILS: Record<AdminUsageSharing, string> = {
 }
 
 /** Where a gadget lives, said as a workspace: "in Platform team workspace". */
-export const workspaceLine = ({ workspaceTitle }: AdminUsageGadget) => (workspaceTitle ? `in ${workspaceTitle} workspace` : undefined)
+export const workspaceLine = ({ workspaceTitle }: { workspaceTitle?: string }) => (workspaceTitle ? `in ${workspaceTitle} workspace` : undefined)
 
 /** How "People" and "Others using" differ, as every view says it. */
 export const GADGET_PEOPLE_HINTS = {
@@ -24,70 +28,126 @@ export const GADGET_PEOPLE_HINTS = {
   usersBesidesOwner: 'People who opened it besides its owner',
 } as const
 
-export type UsageGadgetProps = {
-  /** What is shown, or none, when it is closed. */
-  gadget?: AdminUsageGadget
+const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
+
+// Its figures over the window: how many besides its owner used it, how often it was opened and ran,
+// large; who can reach it, everyone who used it, when it was made and last used, and its
+// workspace's spend, quieter.
+const GadgetFigures = ({ gadget }: { gadget: AdminUsageGadget }) => {
+  const today = utcDay(Date.now())
+  const day = (value: string | undefined, why: string) => (value ? <span title={formatDayWithYear(value)}>{formatLastDay(value, today)}</span> : <Dash why={why} />)
+  return (
+    <Figures
+      lead={[
+        [<UsageHint key="others" hint={GADGET_PEOPLE_HINTS.usersBesidesOwner}>Others using</UsageHint>, formatCount(gadget.usersBesidesOwner)],
+        [<UsageHint key="opens" hint="Counted once per person a day">Opens</UsageHint>, formatCount(gadget.opens)],
+        [<UsageHint key="runs" hint="Times a schedule, event or callback woke it">Runs</UsageHint>, formatCount(gadget.runs)],
+      ]}
+      rest={[
+        ['Sharing', <UsageHint key="sharing" hint={SHARING_DETAILS[gadget.sharing]}>{SHARING_NAMES[gadget.sharing]}{gadget.collaborators > 0 && ` · ${plural(gadget.collaborators, 'collaborator', 'collaborators')}`}</UsageHint>],
+        [<UsageHint key="people" hint={GADGET_PEOPLE_HINTS.users}>People</UsageHint>, formatCount(gadget.users)],
+        ['Made', day(gadget.created, 'Made before usage was recorded')],
+        ['Last used', day(gadget.lastUsed, 'Not opened since usage was recorded')],
+        [<UsageHint key="spend" hint="Spend in its workspace, shared by every gadget there">Workspace spend</UsageHint>, formatMoney(gadget.workspaceSpend)],
+      ]}
+    />
+  )
+}
+
+// What the read of it says: opens and runs by day, and the gatekeepers its own code, UI or hooks called.
+const Detail = ({ detail }: { detail: AdminUsageGadgetDetail }) => {
+  const services = useServices()
+  const show = useShowUsage()
+  const called = detail.gadget.services
+  return (
+    <>
+      <Part title="Opens and runs by day">
+        <DailyChart
+          aria-label="Its opens and runs by day"
+          kind="line"
+          days={detail.byDay.map(({ day }) => formatDay(day))}
+          dayNames={detail.byDay.map(({ day }) => formatLongDay(day))}
+          series={[
+            { label: 'Opens', values: detail.byDay.map(({ opens }) => opens), tone: SOURCE_TONES.gadget },
+            { label: 'Runs', values: detail.byDay.map(({ runs }) => runs), tone: SOURCE_TONES.automation },
+          ]}
+          formatValue={formatCount}
+          formatTick={formatCompactCount}
+          integer
+          partialLast
+          height={140}
+        />
+      </Part>
+      <Part title="Gatekeepers it called" count={Math.max(detail.connections.length, called.length)}>
+        {detail.connections.length > 0
+          ? (
+              <ul className="flex flex-col">
+                {detail.connections.map((vendor) => (
+                  <VendorRow
+                    key={vendor.vendorId}
+                    face={vendorFace(services, vendor)}
+                    end={`${plural(vendor.reads, 'read', 'reads')} · ${plural(vendor.actions, 'action', 'actions')}`}
+                    onPress={() => show({ kind: 'gatekeeper', vendorId: vendor.vendorId, name: vendor.name })}
+                  />
+                ))}
+              </ul>
+            )
+          : called.length > 0
+            ? (
+                // Which it called is known from before each gadget's own calls were counted.
+                <>
+                  <ul className="flex flex-col">
+                    {called.map((vendor) => (
+                      <VendorRow key={vendor.vendorId} face={vendorFace(services, vendor)} onPress={() => show({ kind: 'gatekeeper', vendorId: vendor.vendorId, name: vendor.name })} />
+                    ))}
+                  </ul>
+                  <Quiet>Its reads and actions are counted from now on.</Quiet>
+                </>
+              )
+            : <Quiet>None recorded yet.</Quiet>}
+      </Part>
+    </>
+  )
+}
+
+export type GadgetDialogProps = {
+  item: Extract<UsageItem, { kind: 'gadget' }>
   days: number
+  onBack?: () => void
   onClose: () => void
-  /** Its owner was chosen, to be shown in turn. */
-  onOwner?: (owner: NamedUser) => void
 }
 
 /**
- * One gadget's use in the last `days` days, over the list it was chosen from: who owns it, who
- * may be shown in turn, and where; how many people besides them used it, how often it was opened
- * and how often it ran on its own, large; who can reach it, everyone who used it, when it was made
- * and last used and its workspace's spend, which every gadget there shares; and the gatekeepers it called.
+ * One gadget's use in the last `days` days: who owns it, who is shown on choosing them, and
+ * where; its figures; its opens and runs by day; and the gatekeepers it called, with their reads
+ * and actions, each shown on choosing it. Its figures come with the read where the list it was
+ * chosen from did not have them.
  */
-export const UsageGadget = ({ gadget, days, onClose, onOwner }: UsageGadgetProps) => {
-  const services = useServices()
-  const today = utcDay(Date.now())
-  const day = (value: string | undefined, why: string) => (value ? <span title={formatDayWithYear(value)}>{formatLastDay(value, today)}</span> : <Dash why={why} />)
-  const owner = gadget?.owner
+export const GadgetDialog = ({ item, days, onBack, onClose }: GadgetDialogProps) => {
+  const show = useShowUsage()
+  const { value: detail, failed, reload } = useUsageRead(JSON.stringify(['gadget', item.ref, days]), (admin) => admin.getUsageGadget(item.ref, { days }))
+  const gadget = detail?.gadget ?? item.row
+  const owner = gadget?.owner ?? item.owner
   return (
-    <Dialog open={gadget !== undefined} onOpenChange={(open) => { if (!open) onClose() }}>
-      {gadget && (
-        <>
-          <DialogHeader
-            title={<span className="truncate">{gadget.title || 'Untitled'}</span>}
-            parts={[
-              `Last ${days} days`,
-              owner
-                ? onOwner
-                  ? <button type="button" onClick={() => onOwner(owner)} className="cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 hover:text-kumo-default">{owner.name}</button>
-                  : owner.name
-                : 'Owner unknown',
-              workspaceLine(gadget),
-            ].filter(Boolean)}
-            onClose={onClose}
-          />
-          <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pb-6">
-            <Figures
-              lead={[
-                [<UsageHint key="others" hint={GADGET_PEOPLE_HINTS.usersBesidesOwner}>Others using</UsageHint>, formatCount(gadget.usersBesidesOwner)],
-                [<UsageHint key="opens" hint="Counted once per person a day">Opens</UsageHint>, formatCount(gadget.opens)],
-                [<UsageHint key="runs" hint="Times a schedule, event or callback woke it">Runs</UsageHint>, formatCount(gadget.runs)],
-              ]}
-              rest={[
-                ['Sharing', <UsageHint key="sharing" hint={SHARING_DETAILS[gadget.sharing]}>{SHARING_NAMES[gadget.sharing]}{gadget.collaborators > 0 && ` · ${formatCount(gadget.collaborators)} ${gadget.collaborators === 1 ? 'collaborator' : 'collaborators'}`}</UsageHint>],
-                [<UsageHint key="people" hint={GADGET_PEOPLE_HINTS.users}>People</UsageHint>, formatCount(gadget.users)],
-                ['Made', day(gadget.created, 'Made before usage was recorded')],
-                ['Last used', day(gadget.lastUsed, 'Not opened since usage was recorded')],
-                [<UsageHint key="spend" hint="Spend in its workspace, shared by every gadget there">Workspace spend</UsageHint>, formatMoney(gadget.workspaceSpend)],
-              ]}
-            />
-            <Part title="Gatekeepers it called" count={gadget.services.length}>
-              {gadget.services.length === 0
-                ? <Quiet>None in this time.</Quiet>
-                : (
-                    <ul className="flex flex-col">
-                      {gadget.services.map((vendor) => <VendorRow key={vendor.vendorId} face={vendorFace(services, vendor)} />)}
-                    </ul>
-                  )}
-            </Part>
-          </div>
-        </>
-      )}
-    </Dialog>
+    <>
+      <DialogHeader
+        title={<span className="truncate">{item.title || 'Untitled'}</span>}
+        parts={[
+          `Last ${days} days`,
+          owner
+            ? <button type="button" onClick={() => show({ kind: 'person', person: owner })} className="cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 hover:text-kumo-default">{owner.name}</button>
+            : 'Owner unknown',
+          workspaceLine(gadget ?? item),
+        ].filter(Boolean)}
+        onBack={onBack}
+        onClose={onClose}
+      />
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pb-6">
+        {gadget && <GadgetFigures gadget={gadget} />}
+        {failed !== undefined
+          ? <ReadFailed what="its activity" onRetry={reload} />
+          : detail === undefined ? <Loading /> : <Detail detail={detail} />}
+      </div>
+    </>
   )
 }

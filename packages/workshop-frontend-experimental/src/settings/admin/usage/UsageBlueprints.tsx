@@ -6,6 +6,8 @@ import { binned, binnedRanges, formatCount, formatDay, formatMoney, UNKNOWN, win
 import { Dash, UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
+import { noCost } from './UsageBlueprint'
+import { useShowUsage } from './usageShow'
 import { useUsageRead } from './useUsageRead'
 
 // Shown in a column only where the list is wide enough for it, and those that matter less only
@@ -13,9 +15,6 @@ import { useUsageRead } from './useUsageRead'
 const WIDE = 'hidden @xl:table-cell'
 const WIDER = 'hidden @3xl:table-cell'
 const HEADING = 'py-3 align-bottom text-sm font-normal text-kumo-subtle'
-
-// Why a blueprint has no build cost, and so no saving.
-const noCost = ({ bundled }: AdminUsageBlueprint) => (bundled ? 'Built-in blueprints have no build cost, so they aren’t counted' : 'Published before usage was recorded, so its build cost isn’t known')
 
 // A sum of money, or a dash that says why there is none.
 const Money = ({ value, why }: { value?: number; why: string }) => (value === undefined ? <Dash why={why} /> : formatMoney(value))
@@ -46,6 +45,7 @@ export type UsageBlueprintsProps = {
  * the columns that do not fit are left out.
  */
 export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageBlueprintsProps) => {
+  const show = useShowUsage()
   const { value: blueprints, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageBlueprints({ days }))
   const ranges = binnedRanges(windowDays(from, days))
   const runs = blueprints?.map(({ byDay }) => binned(byDay)) ?? []
@@ -110,10 +110,22 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                       {blueprints.map((blueprint, index) => {
                         // Who it is by and when it was last made, on one line that is cut short rather than wrapped, so every row is as tall.
                         const sub = [byline(blueprint), blueprint.lastUsed && `Last made ${formatDay(blueprint.lastUsed)}`].filter(Boolean).join(' · ')
+                        const open = () => show({ kind: 'blueprint', ref: blueprint.ref, title: blueprint.title, row: blueprint })
                         return (
-                          <tr key={blueprint.ref} className="border-t border-kumo-line first:border-t-0">
+                          // The whole row shows the blueprint to a pointer; its title is the button for the keyboard.
+                          <tr key={blueprint.ref} onClick={open} className="cursor-pointer border-t border-kumo-line first:border-t-0">
                             <td className="py-3 pe-3">
-                              <span title={blueprint.title} className="block truncate text-kumo-default">{blueprint.title}</span>
+                              <button
+                                type="button"
+                                title={blueprint.title}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  open()
+                                }}
+                                className="block max-w-full cursor-pointer truncate rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
+                              >
+                                {blueprint.title}
+                              </button>
                               <span title={sub} className="block truncate text-sm text-kumo-subtle">{sub}</span>
                             </td>
                             <td className="py-3 text-right align-top">
@@ -121,10 +133,10 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                               {compare && <ChangeNote count={blueprint.instantiations} days={days} className="block text-sm text-kumo-subtle" />}
                             </td>
                             <td className={cn(WIDER, 'py-3 text-right align-top tabular-nums')}>{formatCount(blueprint.adopters)}</td>
-                            <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}><Money value={blueprint.buildCost} why={noCost(blueprint)} /></td>
+                            <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}><Money value={blueprint.buildCost} why={noCost(blueprint.bundled)} /></td>
                             <td className={cn(WIDER, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}><Money value={blueprint.adaptCost} why="Not known yet" /></td>
                             {/* With no build cost, its copies save nothing the estimate counts. */}
-                            <td className="py-3 text-right align-top text-kumo-default tabular-nums"><Money value={blueprint.saved} why={noCost(blueprint)} /></td>
+                            <td className="py-3 text-right align-top text-kumo-default tabular-nums"><Money value={blueprint.saved} why={noCost(blueprint.bundled)} /></td>
                             <td className={cn(WIDE, 'py-3 ps-4 text-right align-middle')}>
                               <MiniBars
                                 aria-label={`Copies made of ${blueprint.title}, last ${days} days`}

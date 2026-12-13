@@ -145,7 +145,7 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
 export const TIER_NAMES: Record<AdminUsageTier, string> = { new: 'New', frequent: 'Most days', weekly: 'Weekly', occasional: 'Now and then', inactive: 'Not active' }
 
 const TIERS = [
-  { key: 'new', label: 'New', hint: `Accounts made in their last ${ADMIN_USAGE_TIER_DAYS} days, too new to judge` },
+  { key: 'new', label: 'New', hint: `Accounts under ${ADMIN_USAGE_TIER_DAYS} days old, too new to judge` },
   { key: 'frequent', label: 'Most days', hint: `Active on 16 or more of their last ${ADMIN_USAGE_TIER_DAYS} days` },
   { key: 'weekly', label: 'Weekly', hint: `Active on 4 to 15 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
   { key: 'occasional', label: 'Now and then', hint: `Active on 1 to 3 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
@@ -160,12 +160,22 @@ const ADOPTION = [
   { key: 'signedInOnly', label: 'Signed in only', hint: 'Began a session, and nothing more' },
 ] as const
 
-// A part of a bar's key: its colour, its name and how many.
-const Key = ({ tone, label, hint, value }: { tone: ChartTone; label: string; hint: string; value: number }) => (
+type KeyProps = {
+  tone: ChartTone
+  label: string
+  hint: string
+  value: number
+  /** Where its count leads, as a link. */
+  to?: UsageDrill
+  onDrill?: (to: UsageDrill) => void
+}
+
+// A part of a bar's key: its colour, its name and how many, which leads to those it counts where it can.
+const Key = ({ tone, label, hint, value, to, onDrill }: KeyProps) => (
   <li className="flex items-center gap-1.5">
     <span aria-hidden="true" className={cn('size-2 rounded-full', TONE_BG[tone])} />
     <UsageHint hint={hint}>{label}</UsageHint>
-    <span className="text-kumo-default tabular-nums">{formatCount(value)}</span>
+    <span className="text-kumo-default tabular-nums">{to && onDrill ? <Drill to={to} onDrill={onDrill}>{formatCount(value)}</Drill> : formatCount(value)}</span>
   </li>
 )
 
@@ -213,7 +223,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
             change={against(people.active)}
             days={days}
           >
-            <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days} to={{ view: 'people', sort: 'lastActive' }} onDrill={onDrill}>{formatCount(people.droppedOff)}</Line>
+            <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days} to={{ view: 'people', droppedOff: true }} onDrill={onDrill}>{formatCount(people.droppedOff)}</Line>
             <Line label={<UsageHint hint={`Accounts made in this time, of ${formatCount(people.total)} in all`}>New accounts</UsageHint>} change={against(people.created)} days={days}>{formatCount(people.created.value)}</Line>
             <Line label={<UsageHint hint={`Active on 8 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts left out`}>Engaged</UsageHint>} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.engaged)} days={days} to={{ view: 'people', sort: 'activeDays' }} onDrill={onDrill}>
               {formatCount(people.engaged.value)}
@@ -274,7 +284,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
               <h4 className="text-sm text-kumo-subtle">How often each of the {formatCount(people.total)} accounts comes, over their last {ADMIN_USAGE_TIER_DAYS} days</h4>
               <SegmentBar segments={TIERS.map(({ key }) => ({ id: key, value: people.tiers[key], tone: TIER_TONES[key] }))} />
               <ul aria-label="How often people came" className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-kumo-subtle">
-                {TIERS.map(({ key, label, hint }) => <Key key={key} tone={TIER_TONES[key]} label={label} hint={hint} value={people.tiers[key]} />)}
+                {TIERS.map(({ key, label, hint }) => <Key key={key} tone={TIER_TONES[key]} label={label} hint={hint} value={people.tiers[key]} to={{ view: 'people', tier: key }} onDrill={onDrill} />)}
               </ul>
             </div>
           </div>

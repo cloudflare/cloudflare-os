@@ -3,12 +3,12 @@ import { ColumnPicker } from '@/components/ColumnPicker'
 import { ServiceStack } from '@/components/ServiceStack'
 import { readGadgetsColumns, writeGadgetsColumns, type ColumnChoices } from '@/prefs/insightsColumns'
 import { cn } from '@cloudflare/kumo/utils'
-import type { AdminUsageGadget, AdminUsageGadgetFilter, AdminUsageGadgetSort, AdminUsageOverview, NamedUser } from '@gadgets/workshop-shared/api'
+import { ADMIN_USAGE_SHARING, type AdminUsageGadget, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsageOverview, type AdminUsageSharing } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, shownColumns, UNKNOWN, utcDay } from './usageFigures'
-import { GADGET_PEOPLE_HINTS, SHARING_DETAILS, SHARING_NAMES, UsageGadget, workspaceLine } from './UsageGadget'
+import { GADGET_PEOPLE_HINTS, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './UsageGadget'
 import { Dash } from './UsageHint'
-import { UsagePerson } from './UsagePerson'
+import { gadgetItem, useShowUsage } from './usageShow'
 import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
@@ -59,13 +59,21 @@ const FILTERS: { id: AdminUsageGadgetFilter | 'all'; label: string }[] = [
   { id: 'ownerInactive', label: 'Owner inactive' },
 ]
 
+const SHARING_FILTERS: { id: AdminUsageSharing | 'all'; label: string }[] = [
+  { id: 'all', label: 'Any' },
+  ...ADMIN_USAGE_SHARING.map((sharing) => ({ id: sharing, label: SHARING_NAMES[sharing] })),
+]
+
+// How many of the listed gadgets each way of reaching them has, in words.
+const SHARING_COUNTS: Record<AdminUsageSharing, string> = { private: 'private', shared: 'shared', link: 'by link' }
+
 const DEFAULT_ORDER: Order<AdminUsageGadgetSort> = { by: 'usersBesidesOwner', direction: 'desc' }
 
 export type UsageGadgetsProps = {
   days: number
   reloads: number
   /** What it is ordered by and narrowed to at first, where a figure on the overview led here. */
-  start?: { sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter }
+  start?: { sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter; sharing?: AdminUsageSharing }
   /** The overview's gadget counts, for the line over the list. */
   totals: AdminUsageOverview['gadgets']
 }
@@ -84,17 +92,17 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
   const { typed, setTyped, query } = useSearch()
   const [order, setOrder] = useState<Order<AdminUsageGadgetSort>>(start?.sort ? { by: start.sort, direction: 'desc' } : DEFAULT_ORDER)
   const [filter, setFilter] = useState<AdminUsageGadgetFilter | 'all'>(start?.filter ?? 'all')
+  const [sharing, setSharing] = useState<AdminUsageSharing | 'all'>(start?.sharing ?? 'all')
   const [choices, setChoices] = useState<ColumnChoices>(readGadgetsColumns)
-  const [chosen, setChosen] = useState<AdminUsageGadget>()
-  // A gadget's owner, chosen from its dialog, which they are shown in place of.
-  const [owner, setOwner] = useState<NamedUser>()
+  const show = useShowUsage()
+  const showGadget = (gadget: AdminUsageGadget) => show(gadgetItem(gadget))
   const narrow = useNarrowScreen()
   const services = useServices()
-  const under = JSON.stringify([query, order, filter, days])
+  const under = JSON.stringify([query, order, filter, sharing, days])
   const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
-    admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, filter: filter === 'all' ? undefined : filter, offset, limit: USAGE_GADGETS_PAGE_SIZE }))
+    admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, filter: filter === 'all' ? undefined : filter, sharing: sharing === 'all' ? undefined : sharing, offset, limit: USAGE_GADGETS_PAGE_SIZE }))
   const today = utcDay(Date.now())
 
   const shown = shownColumns(COLUMNS, choices)
@@ -107,16 +115,21 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
   const isDefault = COLUMNS.every((column) => shown.has(column.id) === column.shown)
   const orders = COLUMNS.filter((column) => column.sort).map((column) => ({ id: column.sort!, label: column.label }))
   const sortBy = (by: AdminUsageGadgetSort) => setOrder((current) => orderFrom(current, by))
-  const narrowed = query !== '' || filter !== 'all'
+  const narrowed = query !== '' || filter !== 'all' || sharing !== 'all'
+  // Before the sharing it is narrowed to, so that each way still says how many it would show.
+  const reached = page && ADMIN_USAGE_SHARING.filter((way) => page.bySharing[way] > 0).map((way) => `${formatCount(page.bySharing[way])} ${SHARING_COUNTS[way]}`).join(' · ')
 
   return (
     <section aria-label="Gadgets" className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 px-5">
-        <p aria-live="polite" className="text-sm text-kumo-subtle tabular-nums">
-          {narrowed
-            ? page && page.total > 0 && `${plural(page.total, 'gadget', 'gadgets')} ${query ? `matching “${query}”` : 'shown'}`
-            : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used beyond their maker`}
-        </p>
+        <div aria-live="polite" className="flex flex-col gap-0.5 text-sm text-kumo-subtle tabular-nums">
+          <p>
+            {narrowed
+              ? page && page.total > 0 && `${plural(page.total, 'gadget', 'gadgets')} ${query ? `matching “${query}”` : 'shown'}`
+              : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used beyond their maker`}
+          </p>
+          {reached && <p>{reached}</p>}
+        </div>
         <ListToolbar
           noun="gadgets"
           search={{ value: typed, onChange: setTyped }}
@@ -125,7 +138,10 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
             value: [],
             options: [],
             onChange: () => {},
-            choices: [{ id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as AdminUsageGadgetFilter | 'all') }],
+            choices: [
+              { id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as AdminUsageGadgetFilter | 'all') },
+              { id: 'sharing', label: 'Sharing', options: SHARING_FILTERS, value: sharing, default: 'all', onChange: (id) => setSharing(id as AdminUsageSharing | 'all') },
+            ],
           }}
           action={(
             <ColumnPicker
@@ -147,7 +163,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
                 ? (
                     <p className="flex flex-wrap items-center gap-3 py-4 text-kumo-subtle">
                       {query ? `No gadget matches “${query}”.` : filter !== 'all' ? 'No gadgets here.' : offset > 0 ? 'No more gadgets.' : 'No gadgets yet.'}
-                      {narrowed && <Button variant="ghost" onClick={() => { setTyped(''); setFilter('all') }}>Show all gadgets</Button>}
+                      {narrowed && <Button variant="ghost" onClick={() => { setTyped(''); setFilter('all'); setSharing('all') }}>Show all gadgets</Button>}
                     </p>
                   )
                 : (
@@ -175,13 +191,13 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
                           const briefs = said.map((column) => (column.brief ?? column.value)(gadget, today)).filter(Boolean)
                           return (
                             // The whole row shows the gadget to a pointer; its title is the button for the keyboard.
-                            <tr key={gadget.ref} onClick={() => setChosen(gadget)} className="cursor-pointer border-t border-kumo-line first:border-t-0">
+                            <tr key={gadget.ref} onClick={() => showGadget(gadget)} className="cursor-pointer border-t border-kumo-line first:border-t-0">
                               <td className={cn(PINNED, 'py-3 pe-3')}>
                                 <button
                                   type="button"
                                   onClick={(event) => {
                                     event.stopPropagation()
-                                    setChosen(gadget)
+                                    showGadget(gadget)
                                   }}
                                   className="block max-w-full cursor-pointer truncate rounded-sm text-left text-kumo-default hover:underline focus-visible:outline-offset-2"
                                 >
@@ -220,16 +236,6 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
           <Pager label="Gadget pages" offset={offset} count={page.gadgets.length} total={page.total} next={page.next} pageSize={USAGE_GADGETS_PAGE_SIZE} busy={busy} onTurn={turn} />
         </>
       )}
-      <UsageGadget
-        gadget={chosen}
-        days={days}
-        onClose={() => setChosen(undefined)}
-        onOwner={(who) => {
-          setChosen(undefined)
-          setOwner(who)
-        }}
-      />
-      <UsagePerson person={owner} days={days} onClose={() => setOwner(undefined)} />
     </section>
   )
 }

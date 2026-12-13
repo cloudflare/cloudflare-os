@@ -1,6 +1,6 @@
 import {
   SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsagePeopleSort,
-  type AdminUsagePerson, type AdminUsagePurpose,
+  type AdminUsagePerson, type AdminUsagePurpose, type AdminUsageSharing, type AdminUsageTier,
 } from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
@@ -255,8 +255,8 @@ export const usageShownOf = (search: Record<string, unknown>): UsageShown => {
  * the figure counts it, where the view can be.
  */
 export type UsageDrill =
-  | { view: 'people'; sort?: AdminUsagePeopleSort }
-  | { view: 'gadgets'; sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter }
+  | { view: 'people'; sort?: AdminUsagePeopleSort; tier?: AdminUsageTier; droppedOff?: boolean }
+  | { view: 'gadgets'; sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter; sharing?: AdminUsageSharing }
   | { view: 'gatekeepers' | 'blueprints' }
 
 /** `usageShownOf`'s other way round: what is shown, as the address keeps it. */

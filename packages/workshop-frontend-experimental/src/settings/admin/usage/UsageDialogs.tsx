@@ -1,0 +1,33 @@
+import { useCallback, useState, type ReactNode } from 'react'
+import { Dialog } from '@gadgets/ui'
+import { BlueprintDialog } from './UsageBlueprint'
+import { GadgetDialog } from './UsageGadget'
+import { GatekeeperDialog } from './UsageGatekeeper'
+import { PersonDialog } from './UsagePerson'
+import { shownAfter, ShowUsageContext, usageItemKey, type UsageItem } from './usageShow'
+
+/**
+ * The one dialog Insights shows a person, a gadget, a gatekeeper or a blueprint in, over whichever
+ * view chose it, for the window `days` long. What a dialog leads to is shown in it in turn, with
+ * Back to what it was chosen from; Close, Escape or a press outside puts every one away at once,
+ * so that dialogs never stack over each other.
+ */
+export const UsageDialogs = ({ days, children }: { days: number; children: ReactNode }) => {
+  const [shown, setShown] = useState<UsageItem[]>([])
+  const show = useCallback((item: UsageItem) => setShown((before) => shownAfter(before, item)), [])
+  const top = shown.at(-1)
+  const close = () => setShown([])
+  const back = shown.length > 1 ? () => setShown((before) => before.slice(0, -1)) : undefined
+  const props = { days, onBack: back, onClose: close }
+  return (
+    <ShowUsageContext value={show}>
+      {children}
+      <Dialog open={top !== undefined} onOpenChange={(open) => { if (!open) close() }} wide>
+        {top?.kind === 'person' && <PersonDialog key={usageItemKey(top)} item={top} {...props} />}
+        {top?.kind === 'gadget' && <GadgetDialog key={usageItemKey(top)} item={top} {...props} />}
+        {top?.kind === 'gatekeeper' && <GatekeeperDialog key={usageItemKey(top)} item={top} {...props} />}
+        {top?.kind === 'blueprint' && <BlueprintDialog key={usageItemKey(top)} item={top} {...props} />}
+      </Dialog>
+    </ShowUsageContext>
+  )
+}

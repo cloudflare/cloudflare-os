@@ -1399,21 +1399,27 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   spend and gadgets, each against the window before only where that was recorded all through
   (`comparesWithBefore`), the rows of a fixed span (last 28 days, this month) saying so, and a
   figure that a list counts leading to it, ordered or narrowed so (`UsageDrill`, a fresh start of
-  that view each time, not kept in the address); adoption (what active people did, in parts that add up to them, and how
+  that view each time, not kept in the address: People narrowed to a tier or to those who dropped
+  off, Gadgets to one sharing, each said above the list with a way back to all); adoption (what active people did, in parts that add up to them, and how
   often each account comes over its last 28 days); activity and spend by source by day
   (`components/DailyChart`, SVG from Kumo's tokens, stacked where it has several bar series, the
   days before recording shaded, today hatched or hollow and labelled so far in the same slot as every
   day); and spend by
   model and by source. What was billed through AI Gateway shows only where the Gateway models
   settings say models come through it. People and Gadgets: ordered both ways from a heading,
-  searched (and Gadgets narrowed) and paged by the server (`usage/UsageList`), scrolling sideways
+  searched, narrowed (People by tier or dropping off, Gadgets by use and sharing, whose counts
+  by sharing are given before that narrowing) and paged by the server (`usage/UsageList`), scrolling sideways
   in their card with the first column kept in view rather than squeezing; the columns are chosen in
   `components/ColumnPicker` and kept on this device (`prefs/insightsColumns.ts`, as choices, so a
-  new column shows by default); a row opens a dialog of its own (`UsagePerson`, from
-  `getUsagePerson` and the lists; `UsageGadget`, whose owner opens theirs), each leading with a few
-  figures large (`usage/UsageDialog.tsx`). Gatekeepers (`view=gatekeepers`): calls and
-  actions to each gatekeeper by source (`components/SegmentBar`), with the services' names, logos
-  and resource types from `listGatekeeperVendors`. Blueprints: what they saved (an estimate, said
+  new column shows by default). A person, gadget, gatekeeper or blueprint, chosen in a list or in
+  another, opens in the one dialog (`usage/UsageDialogs.tsx`, its items in `usageShow.ts`, plain
+  and tested): what it leads to opens over it, Back returns one step, choosing one already on the
+  way back goes back to it, and Close or Escape shuts them all. Each leads with a few figures large
+  (`usage/UsageDialog.tsx`), read on opening (`UsagePerson`, `UsageGadget`, `UsageGatekeeper` and
+  `UsageBlueprint`, from `getUsagePerson`, `getUsageGadget`, `getUsageConnection` and
+  `getUsageBlueprint`), with the list's row standing in while it loads. Gatekeepers
+  (`view=gatekeepers`): calls and actions to each gatekeeper by source (`components/SegmentBar`),
+  with the services' names, logos and resource types from `listGatekeeperVendors`. Blueprints: what they saved (an estimate, said
   so, counting only copies of blueprints with a build cost), then each, most made first, their
   copies by day as tiny bars on one scale (`components/MiniBars`). One colour means one thing
   throughout (`usage/usagePalette.ts` over `components/chartTones.ts`): a source, money, people

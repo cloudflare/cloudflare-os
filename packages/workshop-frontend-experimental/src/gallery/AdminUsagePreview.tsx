@@ -9,7 +9,9 @@ import { AdminUsageSettings } from '@/settings/admin/AdminUsageSettings'
 import { formatAxisMoney, formatMoney, type UsageShown } from '@/settings/admin/usage/usageFigures'
 import { never, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
-import { fakeUsageBlueprints, fakeUsageConnections, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, fakeUsagePerson, type UsageFake } from './usagePreviewData'
+import {
+  fakeUsageBlueprint, fakeUsageBlueprints, fakeUsageConnection, fakeUsageConnections, fakeUsageGadget, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, fakeUsagePerson, type UsageFake,
+} from './usagePreviewData'
 
 const STATES = {
   busy: 'Busy',
@@ -58,6 +60,18 @@ const fakeFor = (state: State) => {
       await previewDelay()
       return fakeUsagePerson(fake, id, query)
     },
+    getUsageGadget: async (ref, query) => {
+      await previewDelay()
+      return fakeUsageGadget(fake, ref, query)
+    },
+    getUsageConnection: async (vendorId, query) => {
+      await previewDelay()
+      return fakeUsageConnection(fake, vendorId, query)
+    },
+    getUsageBlueprint: async (ref, query) => {
+      await previewDelay()
+      return fakeUsageBlueprint(fake, ref, query)
+    },
   })
 }
 
@@ -96,7 +110,7 @@ export const AdminUsagePreview = () => {
   const [shown, setShown] = useState<UsageShown>({})
   return (
     <ApiContext value={SESSION}>
-      <Section title="AdminUsageSettings (an admin’s Insights: a window of 7, 30 or 90 days that every view follows, Refresh, when the figures were read and how far the data reaches; Overview with people, spend and reach against the window before, adoption, activity and spend by source by day, spend by model and by source; People and Gadgets ordered both ways from a heading, searched and paged, each row opening a dialog of its own, with columns chosen and kept on this device; Gatekeepers with calls and actions by source, calls by day stacked by source, and by gatekeeper; automation runs on the Overview; Blueprints with what they saved, then most made first; recorded only since partway into the window; nothing in the window; nothing recorded at all; while it loads; when it couldn’t be read; when a refresh failed over what was shown (press Refresh); and when only People couldn’t)">
+      <Section title="AdminUsageSettings (an admin’s Insights: a window of 7, 30 or 90 days that every view follows, Refresh, when the figures were read and how far the data reaches; Overview with people, spend and reach against the window before, adoption, activity and spend by source by day, spend by model and by source; People (narrowed by how often they come or to those who dropped off) and Gadgets (by use and sharing) ordered both ways from a heading, searched and paged; a person, gadget, gatekeeper or blueprint opening in the one dialog, which what it leads to opens in turn, with Back; with columns chosen and kept on this device; Gatekeepers with calls and actions by source, calls by day stacked by source, and by gatekeeper; automation runs on the Overview; Blueprints with what they saved, then most made first; recorded only since partway into the window; nothing in the window; nothing recorded at all; while it loads; when it couldn’t be read; when a refresh failed over what was shown (press Refresh); and when only People couldn’t)">
         <div className="flex w-full flex-col gap-3">
           <div className="flex flex-wrap gap-1.5">
             {Object.entries(STATES).map(([key, label]) => (

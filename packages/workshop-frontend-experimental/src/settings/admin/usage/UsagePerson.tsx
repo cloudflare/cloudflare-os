@@ -1,17 +1,18 @@
 import { useState } from 'react'
-import type { AdminUsageGadget, AdminUsagePerson, AdminUsagePersonDetail, NamedUser } from '@gadgets/workshop-shared/api'
+import type { AdminUsagePerson, AdminUsagePersonDetail, NamedUser } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
 import { ServiceStack } from '@/components/ServiceStack'
-import { Button, Dialog } from '@gadgets/ui'
+import { Button } from '@gadgets/ui'
 import {
   formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMoney, formatShare, modelName, SOURCE_NAMES, utcDay,
 } from './usageFigures'
-import { DialogHeader, Figures, NameTag, Part, Quiet, Row, VendorRow } from './UsageDialog'
-import { UsageGadget, workspaceLine } from './UsageGadget'
+import { DialogHeader, Figures, Loading, NameTag, Part, Quiet, Row, VendorRow } from './UsageDialog'
+import { workspaceLine } from './UsageGadget'
 import { Dash } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { TIER_NAMES } from './UsageOverview'
 import { MONEY_TONE, SOURCE_TONES } from './usagePalette'
+import { gadgetItem, useShowUsage, type UsageItem } from './usageShow'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -26,6 +27,7 @@ const plural = (count: number, one: string, many: string) => `${formatCount(coun
 // for them, and the workspaces they spent in.
 const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
   const services = useServices()
+  const show = useShowUsage()
   const total = detail.person.spend
   const topSource = Math.max(0, ...detail.spendBySource.map(({ cost }) => cost))
   const topModel = Math.max(0, ...detail.spendByModel.map(({ cost }) => cost))
@@ -75,7 +77,12 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
           : (
               <ul className="flex flex-col">
                 {detail.connections.map((vendor) => (
-                  <VendorRow key={vendor.vendorId} face={vendorFace(services, vendor)} end={`${plural(vendor.reads, 'read', 'reads')} · ${plural(vendor.actions, 'action', 'actions')}`} />
+                  <VendorRow
+                    key={vendor.vendorId}
+                    face={vendorFace(services, vendor)}
+                    end={`${plural(vendor.reads, 'read', 'reads')} · ${plural(vendor.actions, 'action', 'actions')}`}
+                    onPress={() => show({ kind: 'gatekeeper', vendorId: vendor.vendorId, name: vendor.name })}
+                  />
                 ))}
               </ul>
             )}
@@ -131,8 +138,9 @@ const PersonFigures = ({ person, days }: { person: AdminUsagePerson; days: numbe
  * each opening as itself; and their blueprints copied in that time. Their figures come with the
  * read where a list did not have them already.
  */
-const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsagePerson; days: number; onGadget: (gadget: AdminUsageGadget) => void }) => {
+const PersonDetail = ({ person, days }: { person: NamedUser | AdminUsagePerson; days: number }) => {
   const services = useServices()
+  const show = useShowUsage()
   const [all, setAll] = useState(false)
   const { value: detail, failed: detailFailed, reload: reloadDetail } = useUsageRead(JSON.stringify(['person', person.id, days]), (admin) =>
     admin.getUsagePerson(person.id, { days }))
@@ -153,13 +161,13 @@ const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsa
       {detailFailed !== undefined
         ? <ReadFailed what="their activity" onRetry={reloadDetail} />
         : detail === undefined
-          ? <p role="status" className="appears-late text-sm text-kumo-subtle">Loading…</p>
+          ? <Loading />
           : <Detail detail={detail} />}
       <Part title="Their gadgets" count={theirs?.length}>
         {gadgetsFailed !== undefined
           ? <ReadFailed what="their gadgets" onRetry={reloadGadgets} />
           : theirs === undefined
-            ? <p role="status" className="appears-late text-sm text-kumo-subtle">Loading…</p>
+            ? <Loading />
             : theirs.length === 0
               ? <Quiet>None.</Quiet>
               : (
@@ -167,7 +175,7 @@ const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsa
                     <ul className="flex flex-col">
                       {(all ? theirs : theirs.slice(0, GADGETS_SHOWN)).map((gadget) => (
                         <li key={gadget.ref} className="flex items-center gap-3 border-t border-kumo-line first:border-t-0">
-                          <button type="button" onClick={() => onGadget(gadget)} className="flex min-w-0 flex-1 cursor-pointer flex-col rounded-sm py-2 text-left focus-visible:outline-offset-2 [&:hover>span:first-child]:underline">
+                          <button type="button" onClick={() => show(gadgetItem(gadget))} className="flex min-w-0 flex-1 cursor-pointer flex-col rounded-sm py-2 text-left focus-visible:outline-offset-2 [&:hover>span:first-child]:underline">
                             <span className="truncate text-kumo-default">{gadget.title || 'Untitled'}</span>
                             {/* Where it is, as two of theirs may share a title. */}
                             <span className="truncate text-sm text-kumo-subtle tabular-nums">
@@ -191,7 +199,7 @@ const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsa
         {blueprintsFailed !== undefined
           ? <ReadFailed what="their blueprints" onRetry={reloadBlueprints} />
           : published === undefined
-            ? <p role="status" className="appears-late text-sm text-kumo-subtle">Loading…</p>
+            ? <Loading />
             : published.length === 0
               ? <Quiet>None.</Quiet>
               : (
@@ -199,6 +207,7 @@ const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsa
                     {published.map((blueprint) => (
                       <Row
                         key={blueprint.ref}
+                        onPress={() => show({ kind: 'blueprint', ref: blueprint.ref, title: blueprint.title, row: blueprint })}
                         start={blueprint.title}
                         end={[plural(blueprint.instantiations.value, 'copy', 'copies'), blueprint.saved !== undefined && `saved ${formatMoney(blueprint.saved)}`].filter(Boolean).join(' · ')}
                       />
@@ -210,47 +219,39 @@ const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsa
   )
 }
 
-export type UsagePersonProps = {
-  /**
-   * Who is shown, or none, when it is closed: as a list has them, with their figures, or only who
-   * they are, as a gadget's owner is, whose figures come with the read of them.
-   */
-  person?: NamedUser | AdminUsagePerson
+export type PersonDialogProps = {
+  item: Extract<UsageItem, { kind: 'person' }>
   days: number
+  onBack?: () => void
   onClose: () => void
 }
 
-/** One person's use of the deployment in the last `days` days, over the list they were chosen from; a gadget of theirs opens over it. */
-export const UsagePerson = ({ person, days, onClose }: UsagePersonProps) => {
-  const [gadget, setGadget] = useState<AdminUsageGadget>()
+/**
+ * One person's use of the deployment in the last `days` days: who they are, how often they come
+ * and when they last did, then what they did. Whatever of theirs they lead to is shown on choosing it.
+ */
+export const PersonDialog = ({ item: { person }, days, onBack, onClose }: PersonDialogProps) => {
   const today = utcDay(Date.now())
-  const row = person && 'activeDays' in person ? person : undefined
+  const row = 'activeDays' in person ? person : undefined
   return (
     <>
-      <Dialog open={person !== undefined} onOpenChange={(open) => { if (!open) onClose() }} wide>
-        {person && (
+      <DialogHeader
+        title={(
           <>
-            <DialogHeader
-              title={(
-                <>
-                  <span className="truncate">{person.name}</span>
-                  {row?.isAdmin && <NameTag>Admin</NameTag>}
-                </>
-              )}
-              parts={[
-                `Last ${days} days`,
-                person.id !== person.name && person.id,
-                row && (row.lastActive ? `last active ${formatLastDay(row.lastActive, today).replace(/^(Today|Yesterday)$/, (word: string) => word.toLowerCase())}` : 'never active'),
-                row && TIER_NAMES[row.tier],
-              ].filter(Boolean)}
-              onClose={onClose}
-            />
-            <PersonDetail person={person} days={days} onGadget={setGadget} />
+            <span className="truncate">{person.name}</span>
+            {row?.isAdmin && <NameTag>Admin</NameTag>}
           </>
         )}
-      </Dialog>
-      {/* Its owner is the one shown, so choosing them goes back to them. */}
-      <UsageGadget gadget={gadget} days={days} onClose={() => setGadget(undefined)} onOwner={() => setGadget(undefined)} />
+        parts={[
+          `Last ${days} days`,
+          person.id !== person.name && person.id,
+          row && (row.lastActive ? `last active ${formatLastDay(row.lastActive, today).replace(/^(Today|Yesterday)$/, (word: string) => word.toLowerCase())}` : 'never active'),
+          row && TIER_NAMES[row.tier],
+        ].filter(Boolean)}
+        onBack={onBack}
+        onClose={onClose}
+      />
+      <PersonDetail person={person} days={days} />
     </>
   )
 }

@@ -13,6 +13,7 @@ import { Dash, UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
 import { ReadFailed } from './UsageList'
+import { useShowUsage } from './usageShow'
 import { useServices } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -56,6 +57,7 @@ export type UsageGatekeepersProps = {
 export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnown, compare }: UsageGatekeepersProps) => {
   const { value: connections, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageConnections({ days }))
   const services = useServices()
+  const show = useShowUsage()
 
   if (connections === undefined && failed === undefined) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading gatekeepers…</p>
   if (connections === undefined) return <ReadFailed what="gatekeepers" onRetry={reload} />
@@ -144,12 +146,23 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                     const calls = connection.calls.value
                     const types = connection.topResourceTypes.map(({ name: id, calls: count }) => `${typeName(connection.vendorId, id)} ${formatCompactCount(count)}`)
                     const actions = connection.topActions.map(({ name: action, calls: count }) => `${sentenceCase(action)} ${formatCompactCount(count)}`)
+                    const open = () => show({ kind: 'gatekeeper', vendorId: connection.vendorId, name })
                     return (
-                      <li key={connection.vendorId} className="flex gap-3 border-t border-kumo-line py-4 first:border-t-0">
+                      // The whole card shows the gatekeeper to a pointer; its name is the button for the keyboard.
+                      <li key={connection.vendorId} onClick={open} className="flex cursor-pointer gap-3 border-t border-kumo-line py-4 first:border-t-0">
                         <ServiceLogo name={name} src={service?.description.logo?.url} color={service?.description.color} small />
                         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                           <div className="flex items-baseline justify-between gap-4">
-                            <span className="min-w-0 truncate font-medium text-kumo-default">{name}</span>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                open()
+                              }}
+                              className="min-w-0 cursor-pointer truncate rounded-sm text-left font-medium text-kumo-default hover:underline focus-visible:outline-offset-2"
+                            >
+                              {name}
+                            </button>
                             <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
                               {compare && <ChangeNote count={connection.calls} days={days} className="text-sm text-kumo-subtle" />}
                               <span className="text-kumo-default">{formatCount(calls)}</span>
