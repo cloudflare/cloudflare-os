@@ -337,6 +337,15 @@ describe("tall tables", () => {
     expect(htmlToMarkdown("<ul><li><table><tr><td><p>A</p><p>B</p></td></tr></table></li></ul>")).toContain("| A<br>B |");
     expect(htmlToMarkdown("<ul><li><table><tr><td><blockquote><p>A</p></blockquote></td></tr></table></li></ul>")).toContain("| > A |");
   });
+
+  it("converts a large checklist block without quadratic string flattening", () => {
+    const items = 50_000;
+    const html = '<ul class="checklist">' + '<li data-checked="false">Check item text</li>'.repeat(items) + "</ul>";
+    const md = htmlToMarkdown(html);
+    expect(md.startsWith("- [ ] Check item text\n- [ ] Check item text\n")).toBe(true);
+    expect(md.endsWith("- [ ] Check item text\n")).toBe(true);
+    expect(md.split("\n")).toHaveLength(items + 1);
+  });
 });
 
 // The editor's markup for `text`, each letter formatted as `formats` says, as tags or as styles.

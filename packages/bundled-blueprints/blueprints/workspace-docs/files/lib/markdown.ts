@@ -41,6 +41,8 @@ interface OpenTable {
   inHead: boolean;
   /** The enclosing Markdown saved while reading a cell, or null between cells. */
   cellOuter: string | null;
+  /** Whether `cellOuter` ended with a newline when saved. */
+  cellOuterEndsNl: boolean;
   /** Cumulative `tableChars` when this table opened, so ancestors replace rather than add to their descendants. */
   startChars: number;
 }
@@ -101,6 +103,14 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
   const frames: Emphasis[] = [];
   const written: EmphasisMarker[] = [];
   let markdown = "";
+  // Track the trailing newline separately: calling `endsWith` on `markdown` flattens V8's
+  // ConsString on every list item and turns large lists into O(n^2) copies.
+  let endsNl = false;
+  const appendMd = (chunk: string) => {
+    if (!chunk) return;
+    markdown += chunk;
+    endsNl = chunk.charCodeAt(chunk.length - 1) === 10;
+  };
   let outerLen = 0;
   let tableChars = 0;
   const mdPos = () => outerLen + markdown.length;
@@ -160,7 +170,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
     closeTo(0);
     // A closing run of #s would be read as the heading's closing sequence, not its text.
     const spelled = spellEmphasis(inline, changes);
-    markdown += inHeading ? spelled.replace(/ (#+)$/, " \\$1") : spelled;
+    appendMd(inHeading ? spelled.replace(/ (#+)$/, " \\$1") : spelled);
     inline = "";
     changes = [];
     space = false;
@@ -214,20 +224,20 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
           if (inItem()) { itemLine(); break; }
           inHeading = false;
-          markdown += "\n\n";
+          appendMd("\n\n");
           break;
         case "p": case "div":
           if (inItem()) itemLine();
-          else markdown += "\n\n";
+          else appendMd("\n\n");
           break;
         case "blockquote": {
           const offset = blockquotes.pop() ?? mdPos();
           // An indent (the editor's <blockquote style="margin…">) is not a quote.
-          if (offset < 0) { markdown += "\n\n"; break; }
+          if (offset < 0) { appendMd("\n\n"); break; }
           const start = Math.max(0, offset - outerLen);
           const content = markdown.slice(start).trim().replace(/\n{3,}/g, "\n\n");
           const quoted = content ? content.split("\n").map((line) => line ? "> " + line : ">").join("\n") : ">";
-          markdown = markdown.slice(0, start) + quoted + "\n\n";
+          markdown = markdown.slice(0, start) + quoted + "\n\n"; endsNl = true;
           break;
         }
         case "code":
@@ -236,7 +246,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         case "pre": {
           // Each code line ends in \u0001, so the cleanup below keeps its trailing space and blank lines.
           const code = markdown.slice(preStart), fence = codeFence(code);
-          markdown = markdown.slice(0, preStart) + fence + "\n" + (code + "\n").replace(/\n/g, "\u0001\n") + fence + "\n\n";
+          markdown = markdown.slice(0, preStart) + fence + "\n" + (code + "\n").replace(/\n/g, "\u0001\n") + fence + "\n\n"; endsNl = true;
           inPre = false;
           break;
         }
@@ -252,12 +262,12 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           break;
         }
         case "li":
-          if (!markdown.endsWith("\n")) markdown += "\n";
+          if (!endsNl) appendMd("\n");
           if (lists.length) lists.at(-1)!.item = undefined;
           break;
         case "ul": case "ol":
           lists.pop();
-          if (!lists.length) { markdown += "\n\n"; lastList.end = mdPos(); }
+          if (!lists.length) { appendMd("\n\n"); lastList.end = mdPos(); }
           break;
         case "thead": {
           const table = tables.at(-1);
@@ -272,13 +282,14 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
             .replace(/(?<!\\)(\\*)\|/g, (_, run: string) => run + "\\|");
           outerLen -= table.cellOuter.length;
           markdown = table.cellOuter;
+          endsNl = table.cellOuterEndsNl;
           table.cellOuter = null;
           table.rows.at(-1)!.cells.push(text);
           break;
         }
         case "table": {
           const table = tables.pop();
-          if (table && table.cellOuter !== null) { outerLen -= table.cellOuter.length; markdown = table.cellOuter + markdown; }
+          if (table && table.cellOuter !== null) { outerLen -= table.cellOuter.length; if (!markdown) endsNl = table.cellOuterEndsNl; markdown = table.cellOuter + markdown; }
           const rows = table?.rows.filter((r) => r.cells.length) ?? [];
           if (!rows.length) break;
           // GFM has no table without a header row: one without gets an empty
@@ -321,7 +332,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           };
           const lines = [line(cells[0]), "| " + widths.map(delimiter).join(" | ") + " |"];
           for (let i = 1; i < cells.length; i++) lines.push(line(cells[i]));
-          markdown += "\n\n" + lines.join("\n") + "\n\n";
+          appendMd("\n\n" + lines.join("\n") + "\n\n");
           break;
         }
       }
@@ -331,11 +342,11 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
       case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
         if (inItem()) { itemLine(); break; }
         inHeading = true;
-        markdown += "\n\n" + "#".repeat(Number(tag[1])) + " ";
+        appendMd("\n\n" + "#".repeat(Number(tag[1])) + " ");
         break;
       case "p": case "div":
         if (inItem()) itemLine();
-        else markdown += "\n\n";
+        else appendMd("\n\n");
         break;
       // A heading is one line in Markdown, and inline code one span, so a
       // break in either is a space.
@@ -356,19 +367,19 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         }
         break;
       case "pre":
-        markdown += "\n\n";
+        appendMd("\n\n");
         preStart = markdown.length;
         inPre = true;
         break;
       case "blockquote":
-        markdown += "\n\n";
+        appendMd("\n\n");
         blockquotes.push(/margin/.test(readHtmlAttribute(attributes, "style")) ? -1 : mdPos());
         break;
       case "hr":
-        markdown += "\n\n---\n\n";
+        appendMd("\n\n---\n\n");
         break;
       case "table":
-        tables.push({ rows: [], inHead: false, cellOuter: null, startChars: tableChars });
+        tables.push({ rows: [], inHead: false, cellOuter: null, cellOuterEndsNl: false, startChars: tableChars });
         break;
       case "thead": {
         const table = tables.at(-1);
@@ -381,10 +392,12 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
       case "td": case "th": {
         const table = tables.at(-1);
         if (table) {
-          if (table.cellOuter !== null) { outerLen -= table.cellOuter.length; markdown = table.cellOuter + markdown; }
+          if (table.cellOuter !== null) { outerLen -= table.cellOuter.length; if (!markdown) endsNl = table.cellOuterEndsNl; markdown = table.cellOuter + markdown; }
           table.cellOuter = markdown;
+          table.cellOuterEndsNl = endsNl;
           outerLen += markdown.length;
           markdown = "";
+          endsNl = false;
           const align = (/text-align:\s*(center|right)/i.exec(readHtmlAttribute(attributes, "style"))?.[1] ?? readHtmlAttribute(attributes, "align")).toLowerCase();
           if (!table.rows.length) table.rows.push({ cells: [], aligns: [], head: true });
           const row = table.rows.at(-1)!;
@@ -417,7 +430,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
         list.indent = lead + " ".repeat(marker.length);
         // A to-do's "[ ] " is its content, and four spaces past that would be code.
         list.nest = lead + " ".repeat(list.type === "check" ? b.length + 1 : marker.length);
-        markdown += (markdown.endsWith("\n") ? "" : "\n") + lead + marker;
+        appendMd((endsNl ? "" : "\n") + lead + marker);
         list.item = mdPos();
         break;
       }

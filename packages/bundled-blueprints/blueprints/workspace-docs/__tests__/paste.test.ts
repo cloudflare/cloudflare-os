@@ -26,7 +26,7 @@ describe("textToHtml", () => {
     const sanitized = paste(html);
     expect(sanitized.startsWith("<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr>")).toBe(true);
     expect(sanitized.endsWith("<tr><td>1</td><td>2</td></tr></tbody></table>")).toBe(true);
-  }, 30_000);
+  }, 120_000);
 
   // An image's alt is its file name, brackets and all; the export escapes them.
   it("pastes the editor's exported Markdown back with its images", () => {

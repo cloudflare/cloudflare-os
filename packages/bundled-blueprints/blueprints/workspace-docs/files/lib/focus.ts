@@ -190,8 +190,25 @@ export function textOf(node: Node, { skipLists = false }: { skipLists?: boolean 
     }
     const isLine = LINE.test(tag);
     if (isLine) breakLine();
-    const childrenInTable = TABLE_STRUCT.test(tag) || isTableFragment(n);
-    for (const child of n.childNodes) walk(child, childrenInTable);
+    const tableFragment = isTableFragment(n);
+    const childrenInTable = TABLE_STRUCT.test(tag) || tableFragment;
+    if (tag === "TABLE" || tableFragment) {
+      // Visual table order: caption, thead, tbody/tr, tfoot — matching HTMLTableElement.rows.
+      const head: Node[] = [], body: Node[] = [], foot: Node[] = [];
+      for (const child of n.childNodes) {
+        const ctag = (child as Element).tagName;
+        if (ctag === "COLGROUP" || ctag === "COL") continue;
+        if (ctag === "CAPTION") walk(child, true);
+        else if (ctag === "THEAD") head.push(child);
+        else if (ctag === "TFOOT") foot.push(child);
+        else body.push(child);
+      }
+      for (const child of head) walk(child, true);
+      for (const child of body) walk(child, true);
+      for (const child of foot) walk(child, true);
+    } else {
+      for (const child of n.childNodes) walk(child, childrenInTable);
+    }
     if (isLine) breakLine();
   };
   walk(node, false);
@@ -298,84 +315,257 @@ export function targetAt(block: HTMLElement, node: Node): Target {
   return { block };
 }
 
-function hasVisibleContent(node: Node): boolean {
-  if (node.nodeType === Node.TEXT_NODE) return /[^\u200B]/.test(node.nodeValue ?? "");
+const hasVisibleText = (text: string, inTable: boolean) => (inTable ? /[^\s\u200B]/ : /[^\u200B]/).test(text);
+function hasVisibleContent(node: Node, inTable = false): boolean {
+  if (node.nodeType === Node.TEXT_NODE) return hasVisibleText(node.nodeValue ?? "", inTable);
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
-  const el = node as Element;
-  if (el.tagName === "IMG" || el.tagName === "BR") return true;
-  for (let c = el.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c)) return true;
+  const tag = (node as Element).tagName;
+  if (tag === "COLGROUP" || tag === "COL") return false;
+  if (tag === "IMG" || tag === "BR" || tag === "HR") return true;
+  const childInTable = TABLE_STRUCT.test(tag);
+  for (let c = node.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c, childInTable)) return true;
   return false;
 }
 // True when `(container, offset)` sits at the very start of `el` (nothing visible before it inside `el`).
 function atStartOf(el: Element, container: Node, offset: number): boolean {
   if (container.nodeType === Node.TEXT_NODE) {
-    if (/[^\u200B]/.test((container.nodeValue ?? "").slice(0, offset))) return false;
+    const inTable = TABLE_STRUCT.test(container.parentElement?.tagName ?? "");
+    if (hasVisibleText((container.nodeValue ?? "").slice(0, offset), inTable)) return false;
   } else {
+    const inTable = TABLE_STRUCT.test((container as Element).tagName ?? "");
     for (let i = 0; i < offset; i++) {
       const child = container.childNodes[i];
-      if (child && hasVisibleContent(child)) return false;
+      if (child && hasVisibleContent(child, inTable)) return false;
     }
   }
   for (let cur: Node | null = container; cur && cur !== el; cur = cur.parentNode) {
+    const inTable = TABLE_STRUCT.test((cur.parentNode as Element | null)?.tagName ?? "");
     for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
-      if (hasVisibleContent(prev)) return false;
+      if (hasVisibleContent(prev, inTable)) return false;
+    }
+  }
+  return true;
+}
+// True when `(container, offset)` sits at the very end of `el` (nothing visible after it inside `el`).
+function atEndOf(el: Element, container: Node, offset: number): boolean {
+  if (container.nodeType === Node.TEXT_NODE) {
+    const inTable = TABLE_STRUCT.test(container.parentElement?.tagName ?? "");
+    if (hasVisibleText((container.nodeValue ?? "").slice(offset), inTable)) return false;
+  } else {
+    const inTable = TABLE_STRUCT.test((container as Element).tagName ?? "");
+    for (let i = offset; i < container.childNodes.length; i++) {
+      const child = container.childNodes[i];
+      if (child && hasVisibleContent(child, inTable)) return false;
+    }
+  }
+  for (let cur: Node | null = container; cur && cur !== el; cur = cur.parentNode) {
+    const inTable = TABLE_STRUCT.test((cur.parentNode as Element | null)?.tagName ?? "");
+    for (let next = cur.nextSibling; next; next = next.nextSibling) {
+      if (hasVisibleContent(next, inTable)) return false;
     }
   }
   return true;
 }
 const isListItem = (el: Element) => el.tagName === "LI";
-function walkMatching(root: Element, from: Element, dir: "previousNode" | "nextNode", match: (el: Element) => boolean): Element | null {
-  const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-  w.currentNode = from;
-  for (let cur = w[dir]() as Element | null; cur; cur = w[dir]() as Element | null) {
-    if (match(cur)) return cur;
+// First element in `root` strictly after `from`'s subtree (never descending into `from`).
+function nextElementOutside(root: Element, from: Element): Element | null {
+  for (let cur: Element | null = from; cur && cur !== root; cur = cur.parentElement) {
+    if (cur.nextElementSibling) return cur.nextElementSibling;
   }
   return null;
 }
-
-function resolveRange(editor: Element, range: Range): { target: Target; excludeEnd?: Element } | null {
-  const start = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
-  if (!(start instanceof HTMLElement)) return null;
-  const from = targetAt(start, range.startContainer);
-  if (range.collapsed) return { target: from };
-  let end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
-  let excludeEnd: Element | undefined;
-  if (end instanceof HTMLElement && end !== start && range.endContainer !== editor && atStartOf(end, range.endContainer, range.endOffset)) {
-    excludeEnd = end;
-    end = end.previousElementSibling;
+// True when `range` overlaps `el` with actual content (not solely at an untouched edge of `el`).
+function hasSelectedContent(range: Range, el: Element): boolean {
+  const r = el.ownerDocument.createRange();
+  r.selectNodeContents(el);
+  if (r.compareBoundaryPoints(Range.END_TO_START, range) >= 0) return false;
+  if (r.compareBoundaryPoints(Range.START_TO_END, range) <= 0) return false;
+  if (el.contains(range.endContainer) && atStartOf(el, range.endContainer, range.endOffset)) return false;
+  if (el.contains(range.startContainer) && atEndOf(el, range.startContainer, range.startOffset)) return false;
+  return true;
+}
+// Last matching element before `from` in `root` that holds selected content, stopping once past `range.start`.
+function prevSelectedMatching(root: Element, range: Range, from: Element, match: (el: Element) => boolean): HTMLElement | null {
+  const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  w.currentNode = from;
+  const probe = root.ownerDocument.createRange();
+  for (let cur = w.previousNode() as Element | null; cur; cur = w.previousNode() as Element | null) {
+    probe.selectNodeContents(cur);
+    if (probe.compareBoundaryPoints(Range.START_TO_END, range) <= 0) {
+      for (let anc = cur.parentElement; anc && anc !== root; anc = anc.parentElement) {
+        if (match(anc) && hasSelectedContent(range, anc)) return anc as HTMLElement;
+      }
+      return null;
+    }
+    if (match(cur) && hasSelectedContent(range, cur)) return cur as HTMLElement;
   }
-  if (end instanceof HTMLElement && end !== start) {
+  return null;
+}
+// First matching element after `from`'s subtree in `root` that holds selected content, stopping once past `range.end`.
+function nextSelectedMatchingOutside(root: Element, range: Range, from: Element, match: (el: Element) => boolean): HTMLElement | null {
+  let cur = nextElementOutside(root, from);
+  if (!cur) return null;
+  const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  w.currentNode = cur;
+  const probe = root.ownerDocument.createRange();
+  for (; cur; cur = w.nextNode() as Element | null) {
+    probe.selectNodeContents(cur);
+    if (probe.compareBoundaryPoints(Range.END_TO_START, range) >= 0) return null;
+    if (match(cur)) return hasSelectedContent(range, cur) ? cur as HTMLElement : null;
+  }
+  return null;
+}
+// True when any visible node lies strictly between `(sc, so)` and `target` inside `root` (no DOM cloning).
+function hasVisibleBefore(root: Element, sc: Node, so: number, target: Element): boolean {
+  if (target.contains(sc)) return false;
+  for (let cur: Node | null = target; cur && cur !== root; cur = cur.parentNode) {
+    const parent = cur.parentNode;
+    const inTable = TABLE_STRUCT.test((parent as Element | null)?.tagName ?? "");
+    if (parent === sc) {
+      const stop = so > 0 ? sc.childNodes[so - 1] ?? null : null;
+      for (let prev = cur.previousSibling; prev && prev !== stop; prev = prev.previousSibling) {
+        if (hasVisibleContent(prev, inTable)) return true;
+      }
+      return false;
+    }
+    for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
+      if (prev === sc) {
+        return sc.nodeType === Node.TEXT_NODE ? hasVisibleText((sc.nodeValue ?? "").slice(so), inTable) : !atEndOf(sc as Element, sc, so);
+      }
+      if (prev.contains(sc)) return !atEndOf(prev as Element, sc, so);
+      if (hasVisibleContent(prev, inTable)) return true;
+    }
+  }
+  return false;
+}
+// True when any visible node lies strictly between `target` and `(ec, eo)` inside `root` (no DOM cloning).
+function hasVisibleAfter(root: Element, ec: Node, eo: number, target: Element): boolean {
+  if (target.contains(ec)) return false;
+  for (let cur: Node | null = target; cur && cur !== root; cur = cur.parentNode) {
+    const parent = cur.parentNode;
+    const inTable = TABLE_STRUCT.test((parent as Element | null)?.tagName ?? "");
+    if (parent === ec) {
+      const stop = ec.childNodes[eo] ?? null;
+      for (let next = cur.nextSibling; next && next !== stop; next = next.nextSibling) {
+        if (hasVisibleContent(next, inTable)) return true;
+      }
+      return false;
+    }
+    for (let next = cur.nextSibling; next; next = next.nextSibling) {
+      if (next === ec) {
+        return ec.nodeType === Node.TEXT_NODE ? hasVisibleText((ec.nodeValue ?? "").slice(0, eo), inTable) : !atStartOf(ec as Element, ec, eo);
+      }
+      if (next.contains(ec)) return !atStartOf(next as Element, ec, eo);
+      if (hasVisibleContent(next, inTable)) return true;
+    }
+  }
+  return false;
+}
+const childIndex = (el: Element) => Array.prototype.indexOf.call(el.parentNode!.childNodes, el) as number;
+type ResolvedRange = { target: Target; excludeStart?: Element; excludeEnd?: Element };
+
+function resolveRange(editor: Element, range: Range): ResolvedRange | null {
+  const rawStart = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
+  if (!(rawStart instanceof HTMLElement)) return null;
+  let start: HTMLElement = rawStart;
+  if (range.collapsed) return { target: targetAt(start, range.startContainer) };
+  const rawEnd = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
+  if (!(rawEnd instanceof HTMLElement)) return { target: targetAt(start, range.startContainer) };
+  let end: HTMLElement = rawEnd;
+  let excludeStart: Element | undefined;
+  let excludeEnd: Element | undefined;
+  // Trim an untouched trailing block, then an untouched leading block (never inverting start past end).
+  if (end !== start && range.endContainer !== editor && atStartOf(end, range.endContainer, range.endOffset)) {
+    excludeEnd = end;
+    end = end.previousElementSibling as HTMLElement;
+  }
+  if (start !== end && range.startContainer !== editor && atEndOf(start, range.startContainer, range.startOffset)) {
+    excludeStart = start;
+    start = start.nextElementSibling as HTMLElement;
+  }
+  if (start !== end) {
+    if (!excludeStart && range.startContainer !== editor) {
+      const from = targetAt(start, range.startContainer);
+      const unit = from.cell ?? from.item;
+      if (unit && atEndOf(unit, range.startContainer, range.startOffset)) excludeStart = unit;
+    }
     if (!excludeEnd && range.endContainer !== editor) {
       const to = targetAt(end, range.endContainer);
       const unit = to.cell ?? to.item;
       if (unit && atStartOf(unit, range.endContainer, range.endOffset)) excludeEnd = unit;
     }
-    return { target: { block: start, end }, excludeEnd };
+    return { target: { block: start, end }, excludeStart, excludeEnd };
   }
-  if (excludeEnd) {
-    const target = from.item && walkMatching(start, from.item, "nextNode", isListItem) ? { block: start }
-      : from.cell && walkMatching(start, from.cell, "nextNode", isCell) ? { block: start }
-      : from;
-    return { target, excludeEnd };
-  }
-  const to = targetAt(start, range.endContainer);
-  if (from.cell === to.cell && from.item === to.item) return { target: from };
-  if (to.item && !to.item.contains(range.startContainer) && atStartOf(to.item, range.endContainer, range.endOffset)) {
-    const prev = walkMatching(start, to.item, "previousNode", isListItem);
-    return { target: prev && prev === from.item ? from : { block: start }, excludeEnd: to.item };
-  }
-  if (to.cell && !to.cell.contains(range.startContainer) && atStartOf(to.cell, range.endContainer, range.endOffset)) {
-    const prev = walkMatching(start, to.cell, "previousNode", isCell);
-    return { target: prev && prev === from.cell ? from : { block: start }, excludeEnd: to.cell };
-  }
-  return { target: { block: start } };
+  if (excludeStart && excludeEnd) return { target: { block: start }, excludeStart, excludeEnd };
+  const blockStartClipped = Boolean(excludeStart), blockEndClipped = Boolean(excludeEnd);
+  const from = blockStartClipped ? null : targetAt(start, range.startContainer);
+  const to = blockEndClipped ? null : targetAt(start, range.endContainer);
+  const resolveUnit = (kind: "item" | "cell", match: (el: Element) => boolean): ResolvedRange | null => {
+    let first: HTMLElement | null = from?.[kind] ?? null;
+    let last: HTMLElement | null = to?.[kind] ?? null;
+    if (!first && !last) return null;
+    const hasBefore = (el: Element) => blockStartClipped
+      ? !atStartOf(start, el, 0)
+      : excludeStart ? hasVisibleBefore(start, excludeStart.parentNode!, childIndex(excludeStart) + 1, el)
+      : hasVisibleBefore(start, range.startContainer, range.startOffset, el);
+    const hasAfter = (el: Element) => blockEndClipped
+      ? !atEndOf(start, el, el.childNodes.length)
+      : excludeEnd ? hasVisibleAfter(start, excludeEnd.parentNode!, childIndex(excludeEnd), el)
+      : hasVisibleAfter(start, range.endContainer, range.endOffset, el);
+    if (last && last !== first && !last.contains(range.startContainer) && atStartOf(last, range.endContainer, range.endOffset)) {
+      const prevInRange = prevSelectedMatching(start, range, last, match);
+      if (prevInRange) { excludeEnd = last; last = prevInRange; }
+      else if (first) { excludeEnd = last; last = hasVisibleAfter(start, range.endContainer, range.endOffset, first) ? null : first; }
+      else if (hasBefore(last)) { excludeEnd = last; last = null; }
+    }
+    if (first && first !== last && !first.contains(range.endContainer) && atEndOf(first, range.startContainer, range.startOffset)) {
+      const nextInRange = nextSelectedMatchingOutside(start, range, first, match);
+      if (nextInRange) { excludeStart = first; first = nextInRange; }
+      else if (!last && hasAfter(first)) { excludeStart = first; first = null; }
+    }
+    const unit = first && last ? (first === last ? first : null) : (first ?? last);
+    if (!unit) return { target: { block: start }, excludeStart, excludeEnd };
+    // Narrow to `unit` only when nothing outside it (nor a selected nested child item) lies in the trimmed range.
+    const hasSelectedInner = (): boolean => {
+      if (kind !== "item") return false;
+      const w = unit.ownerDocument.createTreeWalker(unit, NodeFilter.SHOW_ELEMENT);
+      let cur: Element | null = null;
+      if (!blockStartClipped && !excludeStart && unit.contains(range.startContainer)) {
+        const sc = range.startContainer, so = range.startOffset;
+        if (sc.nodeType === Node.ELEMENT_NODE) {
+          const at = sc.childNodes[so] ?? null;
+          if (at?.nodeType === Node.ELEMENT_NODE) { cur = at as Element; w.currentNode = cur; }
+          else if (at) { w.currentNode = at; cur = w.nextNode() as Element | null; }
+          else { cur = nextElementOutside(unit, sc as Element); if (cur) w.currentNode = cur; }
+        } else {
+          w.currentNode = sc;
+          cur = w.nextNode() as Element | null;
+        }
+      } else {
+        cur = w.nextNode() as Element | null;
+      }
+      const probe = unit.ownerDocument.createRange();
+      for (; cur; cur = w.nextNode() as Element | null) {
+        if (excludeEnd && !blockEndClipped && (cur === excludeEnd || excludeEnd.contains(cur))) return false;
+        probe.selectNodeContents(cur);
+        if (probe.compareBoundaryPoints(Range.END_TO_START, range) >= 0) return false;
+        if (match(cur) && hasSelectedContent(range, cur)) return true;
+      }
+      return false;
+    };
+    if (hasSelectedInner() || hasBefore(unit) || hasAfter(unit)) {
+      return { target: { block: start }, excludeStart, excludeEnd };
+    }
+    return { target: { block: start, [kind]: unit } as Target, excludeStart, excludeEnd };
+  };
+  return resolveUnit("cell", isCell) ?? resolveUnit("item", isListItem) ?? { target: from ?? to ?? { block: start }, excludeStart, excludeEnd };
 }
 
 /**
  * The spot a caret or selection in the editor is on: the cell, item or block it is in, or the run
  * of blocks it spans. A selection across cells of one table, or items of one list, is the block's.
- * A range ending at the very start of a following block, item, or cell (e.g. Shift+Down or
- * triple-click) excludes that untouched trailing target.
+ * A range starting at the very end of a leading block/item/cell or ending at the very start of a
+ * trailing one (e.g. Shift+Down or triple-click) excludes those untouched edges.
  */
 export function rangeTarget(editor: Element, range: Range): Target | null {
   return resolveRange(editor, range)?.target ?? null;
@@ -387,9 +577,10 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
   if (!resolved) return null;
   if (range.collapsed) return describeTarget(resolved.target);
   let selection = range;
-  if (resolved.excludeEnd) {
+  if (resolved.excludeStart || resolved.excludeEnd) {
     selection = range.cloneRange();
-    selection.setEndBefore(resolved.excludeEnd);
+    if (resolved.excludeStart) selection.setStartAfter(resolved.excludeStart);
+    if (resolved.excludeEnd) selection.setEndBefore(resolved.excludeEnd);
   }
   return describeTarget(resolved.target, textOf(selection.cloneContents()));
 }

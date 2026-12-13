@@ -358,7 +358,9 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
     const grid = rows.map((row, i) => {
       const out: (HTMLElement | null)[] = [];
       const skipCovered = () => { while (covered[out.length]! > 0) out.push(null); };
-      for (const cell of row.cells) {
+      for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
+        if (c.tagName !== "TD" && c.tagName !== "TH") continue;
+        const cell = c as HTMLTableCellElement;
         skipCovered();
         const at = out.length;
         const n = document.createElement(tagOf(i));
@@ -391,7 +393,7 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
       if (header && i === 0) { const thead = document.createElement("thead"); thead.appendChild(tr); table.appendChild(thead); }
       else body.appendChild(tr);
     });
-    if (!body.rows.length) {
+    if (!body.firstElementChild) {
       const tr = document.createElement("tr");
       for (let c = 0; c < columns.length; c++) tr.appendChild(document.createElement("td")).appendChild(document.createElement("br"));
       body.appendChild(tr);

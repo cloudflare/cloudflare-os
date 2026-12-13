@@ -395,6 +395,146 @@ describe("descriptions", () => {
     r.setEnd(after.lastChild!, 0);
     expect(describeRange(doc, r)).toMatchObject({ anchor: "block/tbl..after" });
   });
+
+  it("excludes an untouched leading paragraph, item, or cell when a selection starts at its end", () => {
+    const doc = editorWith(
+      '<p data-block-id="one">First paragraph</p>'
+      + '<p data-block-id="two">Second paragraph</p>'
+      + '<p data-block-id="three">Third paragraph</p>'
+      + '<ul data-block-id="list"><li>Item A</li><li>Item B</li><li>Item C</li></ul>'
+      + '<table data-block-id="tbl"><tbody><tr><td>Ada</td><td>Engineer</td><td>PM</td></tr></tbody></table>'
+      + '<p data-block-id="after">After</p>',
+    );
+    const p1 = at(doc, "one"), p2 = at(doc, "two"), p3 = at(doc, "three"), list = at(doc, "list"), tbl = at(doc, "tbl"), after = at(doc, "after");
+    const [liA, liB, liC] = Array.from(list.querySelectorAll("li"));
+    const [tdAda, , tdPm] = Array.from(tbl.querySelectorAll("td"));
+    const r = document.createRange();
+    // Caret at end of p1 extended down into p2 excludes untouched p1.
+    r.setStart(p1.firstChild!, p1.textContent!.length);
+    r.setEnd(p2.firstChild!, 6);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/two", label: "“Second”", context: "Second" });
+    // Extending from end of p1 to start of p3 isolates p2 alone.
+    r.setEnd(p3.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/two", label: "“Second paragraph”", context: "Second paragraph" });
+    // Degenerate zero-content range from end of p1 to start of p2 does not invert past p1.
+    r.setEnd(p2.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/one", label: "“First paragraph”", context: "First paragraph" });
+    // Starting at end of p3 into the first list item isolates item0.
+    r.setStart(p3.firstChild!, p3.textContent!.length);
+    r.setEnd(liA!.firstChild!, 4);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item0", label: "“Item”", context: "Item" });
+    // Starting at end of p3 through item0 to start of item1 also isolates item0.
+    r.setEnd(liB!.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item0", label: "“Item A”", context: "Item A" });
+    // Starting at end of item0 through item1 to start of item2 isolates item1.
+    r.setStart(liA!.firstChild!, liA!.textContent!.length);
+    r.setEnd(liC!.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item1", label: "“Item B”", context: "Item B" });
+    // Starting at end of Ada through Engineer to start of PM isolates r0c1 with no leading/trailing tab.
+    r.setStart(tdAda!.firstChild!, tdAda!.textContent!.length);
+    r.setEnd(tdPm!.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/tbl#r0c1", label: "Table › row 1, column 2", context: "Engineer" });
+    // Starting at end of Ada into following paragraph excludes Ada's leading tab while keeping Engineer + After.
+    r.setEnd(after.firstChild!, after.textContent!.length);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/tbl..after", context: "Engineer\tPM\nAfter" });
+    // Starting at end of PM into following paragraph excludes the untouched table.
+    r.setStart(tdPm!.firstChild!, tdPm!.textContent!.length);
+    r.setEnd(after.firstChild!, after.textContent!.length);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/after", label: "“After”", context: "After" });
+  });
+
+  it("reads a table's sections in visual row order even when tfoot precedes tbody in source", () => {
+    const doc = editorWith(
+      '<table data-block-id="t"><thead><tr><th>Amount</th></tr></thead><tfoot><tr><td>Total: 30</td></tr></tfoot><tbody><tr><td>10</td></tr><tr><td>20</td></tr></tbody></table>',
+    );
+    const tbl = at(doc, "t");
+    expect(textOf(tbl)).toBe("Amount\n10\n20\nTotal: 30");
+    expect(describeTarget({ block: tbl })).toMatchObject({ anchor: "block/t", context: "Amount\n10\n20\nTotal: 30" });
+    // Cross-section selection fragment preserves visual order too.
+    const r = document.createRange();
+    r.selectNodeContents(tbl);
+    expect(textOf(r.cloneContents())).toBe("Amount\n10\n20\nTotal: 30");
+  });
+
+  it("keeps unit replacement inside the selection, preserves HR/caption selections, and skips colgroup whitespace", () => {
+    // 1. Replacement unit must stay inside the DOM Range (tfoot before tbody ending at tfoot tr).
+    const earlyFoot = editorWith(
+      '<table data-block-id="t"><tfoot><tr><td>F</td></tr></tfoot><tbody><tr><td>B</td></tr></tbody></table>',
+    );
+    const tdF = earlyFoot.querySelector("tfoot td")!;
+    const tfootTr = earlyFoot.querySelector("tfoot tr")!;
+    const r = document.createRange();
+    r.setStart(tdF.firstChild!, 1);
+    r.setEnd(tfootTr, 1);
+    expect(describeRange(earlyFoot, r)).toEqual({ anchor: "block/t#r1c0", label: "Table › row 2, column 1", context: "F" });
+
+    // 2. Forward trim skips excluded parent <li>'s nested descendants and lands on the sibling item.
+    const nested = editorWith(
+      '<ul data-block-id="list"><li>Parent<ul><li>Child 1</li><li>Child 2</li></ul></li><li>Next</li></ul>',
+    );
+    const [liParent, , , liNext] = Array.from(nested.querySelectorAll("li"));
+    r.setStart(liParent!, liParent!.childNodes.length);
+    r.setEnd(liNext!.firstChild!, 2);
+    expect(describeRange(nested, r)).toEqual({ anchor: "block/list#item1", label: "“Ne”", context: "Ne" });
+    // Degenerate zero-content range from end of Parent to offset 0 of Next stays on Parent rather than advancing to untouched Next.
+    r.setEnd(liNext!.firstChild!, 0);
+    expect(describeRange(nested, r)).toEqual({ anchor: "block/list#item0", label: "“Parent”", context: "Parent" });
+    // Selecting text belonging to a parent <li> after a nested child <li> (ending at offset 0 of Next) keeps the list anchor instead of mis-anchoring to Child.
+    const withTail = editorWith(
+      '<ul data-block-id="l"><li>Parent<ul><li>Child<ul><li>Grandchild</li></ul></li></ul>Tail</li><li>Next</li></ul>',
+    );
+    const [, liChild, , liNext2] = Array.from(withTail.querySelectorAll("li"));
+    r.setStart(liChild!, liChild!.childNodes.length);
+    r.setEnd(liNext2!.firstChild!, 0);
+    expect(describeRange(withTail, r)).toEqual({ anchor: "block/l", label: "“Tail”", context: "Tail" });
+    // Extending 1 char into Next selects Tail + N, so the anchor still stays on the list rather than narrowing to Next.
+    r.setEnd(liNext2!.firstChild!, 1);
+    expect(describeRange(withTail, r)).toMatchObject({ anchor: "block/l", context: "Tail\nN" });
+    // Selecting a later nested child plus parent Tail (skipping First) stays on the list rather than narrowing to Parent.
+    const laterChild = editorWith(
+      '<ul data-block-id="l"><li>Parent<ul><li>First</li><li>Second</li></ul>Tail</li></ul><p data-block-id="p">Next</p>',
+    );
+    const innerUl = laterChild.querySelector("li ul")!;
+    const pNext2 = at(laterChild, "p");
+    r.setStart(innerUl, 1);
+    r.setEnd(pNext2.firstChild!, 0);
+    expect(describeRange(laterChild, r)).toMatchObject({ anchor: "block/l", context: "Second\nTail" });
+
+    // 3. Caption-only selection (from end of prior paragraph to offset 0 of first cell) stays anchored to the table.
+    const captioned = editorWith(
+      '<p data-block-id="p">A</p><table data-block-id="t"><caption>Cap</caption><tbody><tr><td>B</td></tr></tbody></table>',
+    );
+    const pA = at(captioned, "p"), tdB = captioned.querySelector("td")!;
+    r.setStart(pA.firstChild!, 1);
+    r.setEnd(tdB.firstChild!, 0);
+    expect(describeRange(captioned, r)).toEqual({ anchor: "block/t", label: "“Cap”", context: "Cap" });
+    // Including B alongside Cap also stays on the table rather than narrowing to r0c0.
+    r.setEnd(tdB.firstChild!, 1);
+    expect(describeRange(captioned, r)).toMatchObject({ anchor: "block/t", context: "Cap\nB" });
+
+    // 4. A selected <hr> at the end of a leading block is visible content, so the leading block is kept.
+    const withHr = editorWith('<blockquote data-block-id="q">A<hr></blockquote><p data-block-id="p">Next</p>');
+    const q = at(withHr, "q"), pNext = at(withHr, "p");
+    r.setStart(q.firstChild!, 1);
+    r.setEnd(pNext.firstChild!, 4);
+    expect(describeRange(withHr, r)).toMatchObject({ anchor: "block/q..p" });
+
+    // 5. Indentation inside <colgroup> does not create a phantom blank TSV row when reordered before tfoot.
+    const withColgroup = editorWith(
+      '<table data-block-id="c"><thead><tr><th>H</th></tr></thead><tfoot><tr><td>F</td></tr></tfoot><colgroup>\n<col></colgroup></table>',
+    );
+    expect(textOf(at(withColgroup, "c"))).toBe("H\nF");
+
+    // 6. Indentation whitespace under table structure (e.g. newline before </tbody>) does not block single-cell narrowing.
+    const indentedTable = editorWith(
+      '<table data-block-id="t"><tbody><tr><td>A</td><td>B</td></tr>\n</tbody></table><p data-block-id="p">Next</p>',
+    );
+    const tdB2 = indentedTable.querySelectorAll("td")[1]!;
+    const pAfter = at(indentedTable, "p");
+    r.setStart(tdB2.firstChild!, 0);
+    r.setEnd(pAfter.firstChild!, 0);
+    expect(describeRange(indentedTable, r)).toEqual({ anchor: "block/t#r0c1", label: "Table › row 1, column 2", context: "B" });
+  });
 });
 
 describe("the heading being read", () => {

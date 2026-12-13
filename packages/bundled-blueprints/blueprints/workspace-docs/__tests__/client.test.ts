@@ -572,6 +572,22 @@ describe("more edits", () => {
     expect(Array.from(trs, (tr) => Array.from(tr.cells, (c) => c.textContent))).toEqual([["a1", "a2"], ["X", "b2"], ["Y", ""]]);
   });
 
+  it("grows columns sideways across a tall table using a single row snapshot and preserves colgroup widths", () => {
+    const rows = Array.from({ length: 500 }, (_, i) => `<tr><td>r${i}</td></tr>`).join("");
+    send([{ id: "g1e", html: `<table><colgroup><col style="width: 100%;"></colgroup><thead><tr><th>H</th></tr></thead><tbody>${rows}</tbody></table>`, version: 1 }]);
+    const firstTh = editor().querySelector<HTMLTableCellElement>('[data-block-id="g1e"] th')!;
+    caretIn(firstTh.firstChild!, 0);
+    editor().dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+      clipboardData: { items: [], files: [], getData: (type: string) => (type === "text/plain" ? "A\tB\tC" : "") },
+    }));
+    const trs = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1e"] tr');
+    expect(trs).toHaveLength(501);
+    expect(Array.from(trs[0]!.cells, (c) => [c.tagName, c.textContent])).toEqual([["TH", "A"], ["TH", "B"], ["TH", "C"]]);
+    expect(Array.from(trs[500]!.cells, (c) => [c.tagName, c.textContent])).toEqual([["TD", "r499"], ["TD", ""], ["TD", ""]]);
+    const cols = editor().querySelectorAll<HTMLTableColElement>('[data-block-id="g1e"] col');
+    expect(Array.from(cols, (c) => c.style.width)).toEqual(["33.3%", "33.3%", "33.3%"]);
+  });
+
   it("sizes and inserts a table from the keyboard", () => {
     send([{ id: "k9", html: "<p>Here</p>", version: 1 }]);
     caretIn(editor().querySelector('[data-block-id="k9"]')!.firstChild!, 4);

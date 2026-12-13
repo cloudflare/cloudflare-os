@@ -4512,9 +4512,17 @@ function cellOf(node: Node | null | undefined) {
   const cell = node ? closestEl(node, "td, th") as HTMLTableCellElement | null : null;
   return cell && cell.closest("table")?.parentElement === editor ? cell : null;
 }
-function colCount(t: HTMLTableElement) {
+function tableRows(t: HTMLTableElement): HTMLTableRowElement[] {
+  const rows: HTMLTableRowElement[] = [];
+  const push = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
+  for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") push(c);
+  for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") push(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
+  for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") push(c);
+  return rows;
+}
+function colCount(t: HTMLTableElement, rows = tableRows(t)) {
   let n = 1;
-  for (let i = 0; i < t.rows.length; i++) if (t.rows[i].cells.length > n) n = t.rows[i].cells.length;
+  for (const tr of rows) if (tr.cells.length > n) n = tr.cells.length;
   return n;
 }
 const hasHeader = (t: HTMLTableElement) => !!t.tHead && t.tHead.rows.length > 0;
@@ -4587,8 +4595,9 @@ function deleteRowAt(t: HTMLTableElement, r: number, col = 0): TableOpResult {
 }
 function insertColumnAt(t: HTMLTableElement, at: number, row = 0): TableOpResult {
   const widths = colWidths(t);
+  const rows = tableRows(t);
   const fresh: HTMLTableCellElement[] = [];
-  for (const tr of t.rows) {
+  for (const tr of rows) {
     const cell = newCell(tr.parentElement!.tagName === "THEAD" ? "th" : "td");
     tr.insertBefore(cell, tr.cells[at] || null);
     fresh.push(cell);
@@ -4597,11 +4606,12 @@ function insertColumnAt(t: HTMLTableElement, at: number, row = 0): TableOpResult
   return { caret: fresh[Math.min(row, fresh.length - 1)], start: true, fresh };
 }
 function deleteColumnAt(t: HTMLTableElement, c: number, row = 0): TableOpResult {
-  if (colCount(t) <= 1) return { replace: emptyParagraph() };
+  const rows = tableRows(t);
+  if (colCount(t, rows) <= 1) return { replace: emptyParagraph() };
   const widths = colWidths(t);
-  for (const tr of t.rows) tr.cells[c]?.remove();
+  for (const tr of rows) tr.cells[c]?.remove();
   if (widths) { widths.splice(c, 1); setColWidths(t, widths); }
-  const tr = t.rows[Math.min(row, t.rows.length - 1)];
+  const tr = rows[Math.min(row, rows.length - 1)];
   return { caret: tr.cells[Math.min(c, tr.cells.length - 1)] };
 }
 function toggleHeader(t: HTMLTableElement) {
@@ -4908,18 +4918,27 @@ function pasteIntoCell(cell: HTMLTableCellElement, html: string, text: string) {
     const table = cell.closest("table");
     const r0 = (cell.parentElement as HTMLTableRowElement).rowIndex, c0 = cell.cellIndex;
     tableOp(table, (t) => {
+      // Snapshot existing rows once in table order (thead, tbody/tr, tfoot) before any DOM
+      // mutation, avoiding O(N^2) live `t.rows` scans during both column and row growth.
+      const rows = tableRows(t);
       let maxCols = 0;
       for (const r of grid) if (r.length > maxCols) maxCols = r.length;
-      let cols = colCount(t);
+      let cols = colCount(t, rows);
       const need = c0 + maxCols;
-      while (cols < need) { insertColumnAt(t, cols); cols++; }
-      // Snapshot existing rows in table order (thead, tbody/tr, tfoot) and append growth after the
-      // last logical row so neither `r0` nor later sections shift, avoiding O(N^2) live `t.rows` scans.
-      const rows: HTMLTableRowElement[] = [];
-      const push = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
-      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") push(c);
-      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") push(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
-      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") push(c);
+      if (cols < need) {
+        const add = need - cols;
+        const widths = colWidths(t);
+        for (const tr of rows) {
+          const tag = tr.parentElement!.tagName === "THEAD" ? "th" : "td";
+          for (let k = 0; k < add; k++) tr.appendChild(newCell(tag));
+        }
+        cols = need;
+        if (widths) {
+          const avg = widths.reduce((a, b) => a + b, 0) / widths.length;
+          for (let k = 0; k < add; k++) widths.push(avg);
+          setColWidths(t, widths);
+        }
+      }
       if (rows.length < r0 + grid.length) {
         const tailParent = rows[rows.length - 1]?.parentElement;
         const targetSection = tailParent && tailParent.tagName !== "THEAD" ? tailParent : bodyOf(t);
