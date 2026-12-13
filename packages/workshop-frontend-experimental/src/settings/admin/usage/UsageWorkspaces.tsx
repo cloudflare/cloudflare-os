@@ -44,7 +44,7 @@ const COLUMNS: Column[] = [
   { id: 'spend', label: 'Spend', hint: WORKSPACE_HINTS.spend, shown: true, width: 'w-40', figure: true, sort: 'spend', value: (w) => formatMoney(w.spend.value), brief: (w) => `${formatMoney(w.spend.value)} spent` },
   { id: 'gadgets', label: 'Gadgets', hint: WORKSPACE_HINTS.gadgets, shown: true, width: 'w-32', figure: true, sort: 'gadgets', value: (w) => formatCount(w.gadgets), brief: (w) => `${plural(w.gadgets, 'gadget', 'gadgets')}${w.gadgetsNew > 0 ? ` (${formatCount(w.gadgetsNew)} new)` : ''}` },
   { id: 'turns', label: 'Turns', hint: WORKSPACE_HINTS.turns, shown: true, width: 'w-20', figure: true, sort: 'turns', value: (w) => formatCount(w.turns), brief: (w) => plural(w.turns, 'turn', 'turns') },
-  { id: 'lastActive', label: 'Last active', shown: true, width: 'w-24', sort: 'lastActive', value: (w, today) => (w.lastActive ? formatLastDay(w.lastActive, today) : 'Never'), brief: (w, today) => (w.lastActive ? `active ${formatLastDay(w.lastActive, today)}` : 'never active'), title: (w) => w.lastActive && formatDayWithYear(w.lastActive) },
+  { id: 'lastActive', label: 'Last active', shown: true, width: 'w-30', sort: 'lastActive', value: (w, today) => (w.lastActive ? formatLastDay(w.lastActive, today) : 'Never'), brief: (w, today) => (w.lastActive ? `active ${formatLastDay(w.lastActive, today)}` : 'never active'), title: (w) => w.lastActive && formatDayWithYear(w.lastActive) },
   { id: 'created', label: 'Created', shown: false, width: 'w-24', sort: 'created', value: (w, today) => (w.created ? formatLastDay(w.created, today) : UNKNOWN), brief: (w, today) => (w.created ? `created ${formatLastDay(w.created, today)}` : ''), title: (w) => w.created && formatDayWithYear(w.created), why: (w) => (w.created ? undefined : 'Created before usage was recorded') },
   { id: 'sharing', label: 'Sharing', hint: WORKSPACE_HINTS.sharing, shown: true, width: 'w-22', value: (w) => SHARING_NAMES[w.sharing], brief: (w) => SHARING_NAMES[w.sharing], title: (w) => SHARING_DETAILS[w.sharing] },
 ]
@@ -111,6 +111,8 @@ export const UsageWorkspaces = ({ days, reloads, compare, sort, narrow, onNarrow
   // On a narrow list the figure ordered by keeps its column, or else the spend; the others are said under the title.
   const kept = columns.find((column) => column.figure && column.sort === order.by)?.id ?? 'spend'
   const said = columns.filter(({ id }) => id !== kept)
+  // A column of words after one of figures, kept apart from the figures it would otherwise run into.
+  const apart = (index: number) => !columns[index]!.figure && columns[index - 1]?.figure === true
   const choose = (next: ColumnChoices) => {
     setChoices(next)
     writeWorkspacesColumns(next)
@@ -171,14 +173,14 @@ export const UsageWorkspaces = ({ days, reloads, compare, sort, narrow, onNarrow
                       <thead className="border-b border-kumo-line">
                         <tr>
                           <SortHeading order={order} by="title" onSort={sortBy} className={cn(PINNED, 'w-auto')}>Workspace</SortHeading>
-                          {columns.map((column) => (
+                          {columns.map((column, index) => (
                             <SortHeading
                               key={column.id}
                               order={order}
                               by={column.sort}
                               onSort={sortBy}
                               hint={column.hint}
-                              className={cn(column.id !== kept && WIDE, column.width, column.figure && 'text-right')}
+                              className={cn(column.id !== kept && WIDE, column.width, column.figure && 'text-right', apart(index) && 'ps-6')}
                             >
                               {column.label}
                             </SortHeading>
@@ -198,7 +200,7 @@ export const UsageWorkspaces = ({ days, reloads, compare, sort, narrow, onNarrow
                                 {byline && <span title={byline} className="block truncate text-sm text-kumo-subtle">{byline}</span>}
                                 <Briefs briefs={briefs} />
                               </td>
-                              {columns.map((column) => (
+                              {columns.map((column, index) => (
                                 <td
                                   key={column.id}
                                   title={column.title?.(workspace)}
@@ -206,6 +208,7 @@ export const UsageWorkspaces = ({ days, reloads, compare, sort, narrow, onNarrow
                                     column.id !== kept && WIDE,
                                     'truncate py-3 tabular-nums',
                                     column.figure && 'text-right',
+                                    apart(index) && 'ps-6',
                                     column.figure ? 'text-kumo-default' : 'text-kumo-subtle',
                                   )}
                                 >
