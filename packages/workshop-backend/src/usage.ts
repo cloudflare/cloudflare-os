@@ -10,7 +10,7 @@ import { isDeploymentAdmin } from "./auth/config.js";
 import { isBundledBlueprint } from "./bundled-blueprints.js";
 import { createWorkshopLogger } from "./observability.js";
 import type { BlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
-import { seedUsageDemo } from "./usage-demo-seed.js";
+import type { UsageDemoTarget } from "./usage-demo-seed.js";
 import type { UsageSink } from "./usage-recorder.js";
 import { validateQuery } from "./user-directory.js";
 import { UsageStore, usageWindow, type BlueprintRefInfo, type UsageMessage } from "./usage-store.js";
@@ -197,23 +197,30 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     return await this.#answer(["connections", days], async now => this.#store.connections(days, now));
   }
 
+  /** Dev only: writes synthetic usage history to `target`. Only the Worker `pnpm dev-server`
+   * runs (dev-worker.ts) has it, so that no deployment bundles the demo. */
+  protected seedDemo?(target: UsageDemoTarget): void;
+
   // Dev only: under `pnpm dev-server` with USAGE_DEMO_SEED set, fill the rollups with synthetic
-  // history once (see usage-demo-seed.ts) before the first usage query, and list its people and
-  // workspaces in the directory. Marked in the store's own tables, so that tables made anew (see
-  // UsageStore) are seeded anew.
+  // history once (see seedDemo) before the first usage query, and list its people and workspaces
+  // in the directory. Marked in the store's own tables, so that tables made anew (see UsageStore)
+  // are seeded anew.
   async #seedDemoOnce(): Promise<void> {
-    if (this.env.WORKSHOP_ENVIRONMENT !== "development" || !this.env.USAGE_DEMO_SEED) return;
+    if (this.env.WORKSHOP_ENVIRONMENT !== "development" || !this.env.USAGE_DEMO_SEED ||
+        !this.seedDemo) {
+      return;
+    }
     let sql = this.ctx.storage.sql;
     if (sql.exec("SELECT 1 FROM usage_meta WHERE key = 'demo_seeded'").toArray().length) return;
     let syncs: (() => Promise<void>)[] = [];
     let directory = this.#directory;
     this.ctx.storage.transactionSync(() => {
-      seedUsageDemo({
+      this.seedDemo!({
         syncUser: (record, rev, activity) =>
           void syncs.push(() => directory.syncUser(record, rev, activity)),
         syncWorkspace: (entry, rev) => void syncs.push(() => directory.syncWorkspace(entry, rev)),
         store: this.#store, sql,
-      }, Date.now());
+      });
       sql.exec("INSERT INTO usage_meta (key, value) VALUES ('demo_seeded', '1')");
     });
     await Promise.all(syncs.map(sync => sync()));
