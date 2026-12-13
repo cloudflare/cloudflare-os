@@ -56,7 +56,7 @@ const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compa
           height={150}
         />
       </Part>
-      <div className="grid gap-6 sm:grid-cols-2">
+      <div className="grid gap-6 *:min-w-0 sm:grid-cols-2">
         <Part title="Top people">
           {topPeople.length === 0
             ? <Quiet>No one in this time.</Quiet>
@@ -86,8 +86,9 @@ const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compa
                       key={gadget.ref}
                       start={gadget.title || 'Untitled'}
                       end={plural(gadget.calls, 'call', 'calls')}
-                      // How much came from its hooks rather than from someone using it, said as well as drawn.
-                      sub={[gadget.owner?.name, workspaceLine(gadget), automated(gadget.bySource, gadget.calls)].filter(Boolean).join(' · ')}
+                      // How much came from its hooks rather than from someone using it, said as well as
+                      // drawn, first, where a long workspace name cannot cut it off.
+                      sub={[automated(gadget.bySource, gadget.calls), gadget.owner?.name, workspaceLine(gadget)].filter(Boolean).join(' · ')}
                       part={gadget.calls}
                       whole={mostGadget}
                       segments={gadget.bySource.map(({ source, calls }) => ({ id: source, value: calls, tone: SOURCE_TONES[source] }))}

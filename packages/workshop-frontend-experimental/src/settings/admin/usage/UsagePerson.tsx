@@ -47,7 +47,7 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
           height={132}
         />
       </Part>
-      <div className="grid gap-6 sm:grid-cols-2">
+      <div className="grid gap-6 *:min-w-0 sm:grid-cols-2">
         <Part title="By source">
           {topSource === 0
             ? <Quiet>No spend in this time.</Quiet>
