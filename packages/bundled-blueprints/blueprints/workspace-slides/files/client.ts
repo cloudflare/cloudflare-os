@@ -2744,17 +2744,12 @@ const isHiddenVis = (v: string | null | undefined) => {
 function isRenderedText(text: Text, root: Node): boolean {
   const parent = text.parentElement;
   if (!parent) return false;
-  const parentVis = getComputedStyle(parent).visibility;
-  if (isHiddenVis(parentVis)) return false;
-  let seenSvg = false, inSvgText = false, attrVis: string | null = null;
+  if (isHiddenVis(getComputedStyle(parent).visibility)) return false;
+  let seenSvg = false, inSvgText = false;
   for (let el: Element | null = parent; el && el !== root.parentElement; el = el.parentElement) {
     const tag = el.localName;
     if (SVG_NON_RENDERED_TAG.test(tag)) return false;
-    if (el.hasAttribute("hidden") || el.getAttribute("display")?.trim().toLowerCase() === "none" || getComputedStyle(el).display === "none") return false;
-    if (attrVis === null) {
-      const v = (el as HTMLElement).style?.visibility?.trim().toLowerCase() || el.getAttribute("visibility")?.trim().toLowerCase() || "";
-      if (v) attrVis = v;
-    }
+    if (getComputedStyle(el).display === "none") return false;
     if (tag.toLowerCase() === "svg") {
       if (!seenSvg && !inSvgText) return false;
       seenSvg = true;
@@ -2762,7 +2757,6 @@ function isRenderedText(text: Text, root: Node): boolean {
       inSvgText = true;
     }
   }
-  if (isHiddenVis(attrVis)) return false;
   return true;
 }
 // The intersection of `range` with `node`'s contents, or null when empty / zero-width.

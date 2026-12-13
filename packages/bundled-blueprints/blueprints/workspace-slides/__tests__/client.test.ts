@@ -1233,10 +1233,10 @@ describe("focus", () => {
           markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
             + '<title>Hidden title</title><desc>Hidden desc</desc>'
             + '<defs><text>Hidden def</text><svg><text>Nested hidden</text></svg></defs>'
-            + '<text display="none">Display none</text>'
             + '<text style="display: none">Style display none</text>'
-            + '<text visibility="hidden">Vis hidden</text>'
-            + '<g visibility="hidden"><text>Inherited vis hidden</text></g>'
+            + '<g style="display: none"><text>Group display none</text></g>'
+            + '<text style="visibility: hidden">Style vis hidden</text>'
+            + '<g style="visibility: hidden"><text>Inherited vis hidden</text></g>'
             + '<rect width="100" height="100"/></svg>',
         },
       };
@@ -1245,8 +1245,9 @@ describe("focus", () => {
         props: {
           markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
             + '<title>Meta</title><defs><svg><text>Def only</text></svg></defs>'
-            + '<text display="none">Skip me</text>'
-            + '<text x="10" y="20">Chart label</text></svg>',
+            + '<text style="display: none">Skip me</text>'
+            + '<text display="none" style="display: inline" x="10" y="20">Chart label</text>'
+            + '<g visibility="hidden" style="visibility: hidden"><text style="visibility: visible" x="10" y="40">Shown</text></g></svg>',
         },
       };
       const slide: Slide = {
@@ -1281,7 +1282,7 @@ describe("focus", () => {
         sel.addRange(r2);
         document.dispatchEvent(new Event("selectionchange"));
         expect(onStage("lbl").classList).toContain("focus-pick");
-        await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#start,lbl,end", label: "Slide 1 › 3 blocks", context: "First\nChart label\nLast" }));
+        await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#start,lbl,end", label: "Slide 1 › 3 blocks", context: "First\nChart label\nShown\nLast" }));
       } finally {
         clearText();
         await broadcast({ s1 });
