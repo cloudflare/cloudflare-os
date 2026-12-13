@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Cancel01Icon } from '@/components/icons'
-import { Banner, Button, Dialog, Select, Switch, Tag, TextField } from '@gadgets/ui'
+import { Banner, Button, ConfirmMenu, Dialog, Select, Switch, Tag, TextField } from '@gadgets/ui'
 import { AgentMark } from './AgentMark'
 import type { AgentModel } from './SetUpAgentDialog'
 
@@ -39,13 +39,19 @@ export type EditAgentDialogProps = {
    * under why if it fails. Resolving `false` says it was not tried (e.g. lost connection).
    */
   onSave: (setup: AgentEditSetup) => Promise<boolean | void>
+  /**
+   * Deletes the agent, once asked again, holding the dialog while it runs and leaving it open under
+   * why if it fails; closes it once done. Resolving `false` says it was not tried. Left out, it
+   * cannot be deleted from here.
+   */
+  onDelete?: () => Promise<boolean | void>
 }
 
 const NO_MODEL = '__none__'
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const EditAgentContent = ({
-  initialName, initialModelId, initialModelName, models, initialEnv, validateEnv, onSave, onDone,
+  initialName, initialModelId, initialModelName, models, initialEnv, validateEnv, onSave, onDelete, onDone,
 }: Omit<EditAgentDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const [name, setName] = useState(initialName)
   const [modelValue, setModelValue] = useState<string>(initialModelId ?? NO_MODEL)
@@ -68,8 +74,24 @@ const EditAgentContent = ({
     ...models.map(({ id, name: label }) => ({ id, label })),
   ]
 
+  // All of what it can be given, on or off at once: those still waiting in a chat stay as they are.
+  const allOn = rows.every((row) => row.pending || row.enabled)
+  const switchAll = () => setRows((current) => current.map((row) => (row.pending ? row : { ...row, enabled: !allOn })))
   const updateRow = (index: number, patch: Partial<AgentEnvRow>) => {
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+  }
+
+  const remove = async () => {
+    if (!onDelete || pending) return
+    setProblem(undefined)
+    setPending(true)
+    try {
+      if (await onDelete() !== false) onDone()
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setPending(false)
+    }
   }
 
   const submit = async () => {
@@ -121,9 +143,14 @@ const EditAgentContent = ({
         </div>
 
         <section className="flex flex-col gap-2">
-          <div className="flex flex-col">
-            <h3 className="text-base/5 font-medium text-kumo-default">Agent access</h3>
-            <p className="text-sm/5 text-kumo-subtle">Connections and gadgets spawned runs can reach, and the names they see them under.</p>
+          <div className="flex items-end gap-3">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <h3 className="text-base/5 font-medium text-kumo-default">Agent access</h3>
+              <p className="text-sm/5 text-kumo-subtle">Connections and gadgets spawned runs can reach, and the names they see them under.</p>
+            </div>
+            {rows.some((row) => !row.pending) && (
+              <Button variant="ghost" className="shrink-0" disabled={pending} onClick={switchAll}>{allOn ? 'Turn all off' : 'Turn all on'}</Button>
+            )}
           </div>
           {rows.length === 0 ? (
             <p className="text-sm/5 text-kumo-subtle">No connections available in this gadget yet.</p>
@@ -163,6 +190,21 @@ const EditAgentContent = ({
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
         <div className="flex items-center justify-end gap-2">
+          {/* At the other end from saving, as deleting a gadget is in its settings. */}
+          {onDelete && (
+            <span className="me-auto">
+              <ConfirmMenu
+                label="Delete agent"
+                title={`Delete “${initialName}”?`}
+                description="Gadgets that start it can’t any more. Its past runs stay."
+                confirmLabel="Delete"
+                side="top"
+                align="start"
+                disabled={pending}
+                onConfirm={() => void remove()}
+              />
+            </span>
+          )}
           <Dialog.Close render={(props) => <Button {...props} disabled={pending}>Cancel</Button>} />
           <Button type="submit" variant="primary" disabled={!ready}>{pending ? 'Saving…' : 'Save changes'}</Button>
         </div>
@@ -189,6 +231,14 @@ export const EditAgentDialog = ({ open, onOpenChange, ...props }: EditAgentDialo
             setPending(false)
           }
         }}
+        onDelete={props.onDelete && (async () => {
+          setPending(true)
+          try {
+            return await props.onDelete!()
+          } finally {
+            setPending(false)
+          }
+        })}
         onDone={() => onOpenChange(false)}
       />
     </Dialog>

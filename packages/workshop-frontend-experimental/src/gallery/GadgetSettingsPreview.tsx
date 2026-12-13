@@ -304,6 +304,7 @@ export const GadgetSettingsPreview = () => {
                 say(`env.${name} now uses ${modelId}`)
               }}
               onEditService={(binding) => say(`edit service ${binding.name}`)}
+              agentConnections={[{ id: 90, title: 'Team calendar', kind: 'service', vendorId: 'google-calendar' }, { id: 91, title: 'Support inbox', kind: 'service', vendorId: 'gmail' }]}
               onUpdateAgent={async (spawnerId, setup) => {
                 await later()
                 setBindings((current) => current.map((binding) => (binding.target === spawnerId

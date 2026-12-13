@@ -26,6 +26,7 @@ function WorkspaceAgent() {
   const router = useRouter()
   const preferences = usePreferences()
   const aside = useAsideNavigation()
+  const toWorkspace = (replace = false) => navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'agents', open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace })
   return (
     <AgentPane
       // Keyed, so each workspace reads its own agents rather than showing the previous one's.
@@ -33,7 +34,9 @@ function WorkspaceAgent() {
       workspaceId={workspaceId}
       agentKey={agentKey}
       // What is shown beside it goes along: read when asked for, so that showing something does not read its runs again.
-      onOpenWorkspace={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'agents', open: carryAside(preferences, router.state.location.search.open, { workspaceId }) } })}
+      onOpenWorkspace={() => void toWorkspace()}
+      // Gone, it is not to be come back to.
+      onDeleted={() => void toWorkspace(true)}
       onOpenRun={({ chatId, title }) =>
         navigate({
           to: '/workspace/$workspaceId/chat/$chatId',

@@ -20,6 +20,18 @@ describe('agentEditRows', () => {
     ])
   })
 
+  it('edited beside a gadget, offers that gadget and what it is bound to first, then the rest of the workspace’s', () => {
+    const spawner = { id: 41, env: [{ name: 'MAIL', target: 20, targetTitle: 'ada@example.com' }] }
+    const bound = (target: number, name: string, more: object = {}) => ({ name, target, kind: 'service' as const, resourceTitle: name.toLowerCase(), ...more }) as never
+    const bindings = [bound(41, 'DRAFTER'), bound(21, 'DOCS'), bound(50, 'DRAFT', { chatId: 3 })]
+    expect(agentEditRows(spawner, [], [GMAIL, DOCS, OTHER], { gadget: { id: 7, title: 'Inbox' }, bindings }).map(({ target, name, enabled }) => [target, name, enabled])).toEqual([
+      [20, 'MAIL', true],
+      [7, 'GADGET', false],
+      [21, 'DOCS', false],
+      [42, 'AGENT', false],
+    ])
+  })
+
   it('offers each thing once, under a name nothing else has, and never GIT', () => {
     const spawner = { id: 41, env: [{ name: 'GADGET', target: 7, targetTitle: 'Inbox' }, { name: 'GMAIL', target: 30, targetTitle: 'Old mailbox' }] }
     const git: WorkspaceConnection = { id: 22, title: 'Repo', kind: 'service', vendorId: 'git' }

@@ -1683,12 +1683,19 @@ An agent is drawn as the mascot (`AgentMark`): thinking while a run works, sad o
 failed, greeting whoever points at its row. An agent is the kernel's: it is an agent spawner, its
 key is the spawner's id, a run is its agent's by its `spawnerId`, and a run with none (from before
 runs recorded their spawner) is no agent's. Nothing is matched by name.
-Its page lists its runs under a tab for each way they stand (`RunFilter`, `runsMatching`,
-`runFilterCounts`: all, needs you, failed, with changes, counting those read), with what needs
-the user first under All, and a row of done runs of one title in a row folded into one that
-opens to them (`foldRuns`), so that an agent with hundreds of runs reads at a glance. Its runs are
+Its page says what it is under its name (the gadgets that start it, and its model), then what
+needs the user (Needs you: runs waiting, and its latest if that failed) and what is at work
+(Working now, saying what each is doing, as the header does), each apart, and then the rest of
+its runs as the workspace's chats are listed (`AgentRuns`): under the stretch of time they started
+in (`groupByTime`), every group open, with a filter to those that failed (`ListToolbar`). An agent
+runs far more often than people chat, so a group shows ten runs and offers fifty more at a time.
+Earlier runs are read as the end of the list comes into sight, once each time it does, so an end
+still in sight (as it is when the filter leaves few) reads no more on its own and Earlier runs is
+the way on; what the filter leaves is of the runs read. Its runs are searched by the server
+(`listChats`'s `search`, by title), once typing rests, as a list of their own read and kept up
+alike (`useAgentRunList`'s `search`), so that a search finds runs not read yet. Its runs are
 its own, read a page at a time (`AgentRunList`, plain and tested, over `listChats({ spawnerId,
-limit, beforeId })`: twenty-five at first and fifty more on Show more), and kept up from
+limit, beforeId })`: twenty-five at first and fifty more each time), and kept up from
 `subscribeToChat()`, subscribed to first, whose metadata brings its runs that start or change and
 says which are deleted. How many runs it has is said only once the last page is read; until then
 it is "at least" those read. Nothing says when it runs or which of a gadget's hooks started a run,
@@ -1717,14 +1724,12 @@ agent is in a line and asks for one: a new chat about the gadget, beside it, wit
 an agent that " begun in its composer, as making anything is a chat. A document, which starts
 none, has nothing there. As a run starts the header
 names its agent and what it is doing for a moment, and says "Needs you" for as long as one
-waits. The clouds are the button of a menu (`DropdownMenu`, by a click, as the header's others
-are), which lists those with something to say, what wants the user first, then those at rest, a
-line each (`AgentCrewRow`). One at work says what it is doing as its conversation does, in
-miniature: its run's chat is held while it works (`LiveRuns`, plain and tested, over
-`ChatSessions`, through `useLiveRuns`), the first three at work only, as each is a connection.
-Choosing an agent goes to its run (the one that waits, works or failed, or its latest) with the
-gadget kept beside it, or to the page of one that has not run. Nothing is answered or stopped in
-the menu: answers stay in the chat. A run is its agent's, not a gadget's, so an agent two
+waits. With one agent the clouds are a button to its page, with the gadget kept beside it; with
+more, a menu of them (`DropdownMenu`), a line each, what wants the user first, each saying how it
+stands or when it last ran (`crewWords`), which goes to the page of the one chosen. What one at work is doing is read
+from its run's chat, held while it works (`LiveRuns`, plain and tested, over `ChatSessions`,
+through `useLiveRuns`), the first three at work only, as each is a connection. Nothing is
+answered or stopped from the header: answers stay in the chat. A run is its agent's, not a gadget's, so an agent two
 gadgets start is in both headers. What a workspace made stays beside an agent's page as beside
 the workspace's own (`?open=`), carried from the workspace's page or a run to its agent's page
 and back (`carryAside`), and a gadget bound to the agent opens beside its page, not in its place.
@@ -1732,7 +1737,8 @@ The gallery has every state, and a morning played through (`AgentCrewPreview`).
 
 A run is never among the sidebar's chats, which are people's. The account leaves runs out of
 its recent chats (the `"recent"` scope, by `ChatTimelineHead.agentRun`, which the workspace
-sets), so that they do not take the places of people's chats there. A run whose head the
+sets), so that they do not take the places of people's chats there, but for one waiting on
+someone, sent marked so that the sidebar counts it (`chatsWaitingOf`) and does not list it. A run whose head the
 account recorded before runs were marked is still among them, and the chat being opened is not
 there to be told by, so what learns that a chat is a run also notes it on the device
 (`prefs/agentRuns.ts`: a run's own page, and `useWorkspaceAgents` for every run it reads), and
@@ -1743,11 +1749,16 @@ it is its workspace's, whichever gadgets are bound to it. Edit, under its name, 
 builds in the workspace (`EditAgent`, in `AgentView`'s `actions`), opens the same dialog
 (`EditAgentDialog`) once the agent is read as it is now, with what it can be given being the
 workspace's (`agentEditRows` in `automations/agentEdit.ts`, plain and tested: what it has, on,
-then the gadgets that start it and the workspace's other connections, off), where a gadget's
-settings offer what that gadget is bound to. Saved in place (`updateAgentSpawner`), after which
+then the gadgets that start it and the workspace's other connections, off). A gadget's settings
+offer the same, that gadget and what it is bound to first, once the workspace's connections are
+read, so that neither says an agent can have less than it can. Saved in place (`updateAgentSpawner`), after which
 what the agents are is read again wherever they are shown (`readSetUp` of `useWorkspaceAgents`:
 the page and a gadget's header beside it read them apart). One known only by its runs
-(`Agent.setUp` false) is gone, or not read yet, and has no Edit.
+(`Agent.setUp` false) is gone, or not read yet, and has no Edit. Turn all on (or off) switches
+everything it can be given at once, but for what still waits in a chat. The dialog deletes it too,
+asked again in place (`ConfirmMenu`): its connection is removed (`remove()` on the workpiece),
+so the gadgets bound to it can no longer start it, while its runs stay; the page then goes back
+to the workspace's agents.
 
 An agent is made with what its runs can use (`AgentSpawnerConfig.env`; `MakeAgent`,
 `SetUpAgentDialog`'s `access`, and `connections/agentAccess.ts`, plain and tested): each of its

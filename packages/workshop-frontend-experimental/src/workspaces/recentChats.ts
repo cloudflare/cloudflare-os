@@ -47,8 +47,9 @@ const NO_RUNS: ReadonlySet<string> = new Set()
  * first, in that order, however long ago they were active, and the bound leaves them out; one the
  * threads do not have, such as one long left, which the account's snapshot leaves out, is drawn
  * from its pin, with its title as it was pinned and nothing of what happened in it. An agent's
- * run is never listed, however it stands: it is its agent's, and found there. The account leaves
- * runs out of the threads (`ChatTimelineHead.agentRun`); one it recorded before it marked them,
+ * run is never listed, however it stands: it is its agent's, and found there. The account sends
+ * a run only while it waits on someone, marked (`ChatTimelineHead.agentRun`), to be counted by
+ * `chatsWaitingOf`, and leaves the rest out; one it recorded before it marked them,
  * and one pinned, is left out by `runs` (by key, as far as they are known: `useAgentRuns`).
  */
 export const recentChatsOf = (
@@ -65,7 +66,7 @@ export const recentChatsOf = (
     const lastActive = thread.latestActivityAt
     const key = recentChatKey(thread.workspaceId, thread.chatId)
     const isPinned = pinPlace.has(key)
-    if (!lastActive || runs.has(key)) continue
+    if (!lastActive || thread.agentRun || runs.has(key)) continue
     seen.add(key)
     const takesPart = thread.participated === true || thread.readThroughSequence >= 0 || thread.notificationsEnabledOverride === true
     if (!isPinned && !thread.waiting && !(takesPart && lastActive.getTime() >= now - RECENT_FOR)) continue

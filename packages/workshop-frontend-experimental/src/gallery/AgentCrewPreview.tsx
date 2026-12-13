@@ -1,29 +1,31 @@
 import { useEffect, useState } from 'react'
-import { Button, DropdownMenu } from '@gadgets/ui'
+import { Button } from '@gadgets/ui'
 import { AgentCrew, type CrewAgent } from '@/blocks/AgentCrew'
-import { AgentCrewRow } from '@/blocks/AgentCrewRow'
 import { AgentInvite } from '@/blocks/AgentInvite'
 import { WRITING } from '@/chat/statusWords'
 import { useReport } from './previewState'
 import { Section } from './Section'
 
-const DRAFTER: CrewAgent = { key: 'drafter', name: 'Drafter', state: 'resting', detail: 'Ran 4 min ago' }
-const REFINE: CrewAgent = { key: 'refine', name: 'Refine', state: 'resting', detail: 'Ran 2 hours ago' }
-const LEARNER: CrewAgent = { key: 'learner', name: 'Learner', state: 'resting', detail: 'Hasn’t run yet' }
+// What each example says of itself beyond what the header draws, kept as the agents page would say it.
+type Example = CrewAgent & { steps?: readonly { key: string; label: string }[] }
 
-const DRAFTING: CrewAgent = {
+const DRAFTER: Example = { key: 'drafter', name: 'Drafter', state: 'resting', detail: 'Ran 4 min ago' }
+const REFINE: Example = { key: 'refine', name: 'Refine', state: 'resting', detail: 'Ran 2 hours ago' }
+const LEARNER: Example = { key: 'learner', name: 'Learner', state: 'resting', detail: 'Hasn’t run yet' }
+
+const DRAFTING: Example = {
   ...DRAFTER,
   state: 'working',
   detail: 'Reply to “Invoice 4471 overdue”',
   words: 'Reading the thread',
   steps: [{ key: 'email', label: 'Read the email' }, { key: 'thread', label: 'Searched Gmail for the thread' }],
 }
-const REFINING: CrewAgent = { ...REFINE, state: 'working', detail: 'Refine “Lunch on Friday?”', words: WRITING, steps: [{ key: 'edit', label: 'Read your edit' }] }
-const WAITING: CrewAgent = { ...LEARNER, state: 'waiting', detail: 'Waiting on you · Learn from this week’s edits' }
-const FAILED: CrewAgent = { ...REFINE, state: 'failed', detail: 'Failed 20 min ago' }
+const REFINING: Example = { ...REFINE, state: 'working', detail: 'Refine “Lunch on Friday?”', words: WRITING, steps: [{ key: 'edit', label: 'Read your edit' }] }
+const WAITING: Example = { ...LEARNER, state: 'waiting', detail: 'Waiting on you · Learn from this week’s edits' }
+const FAILED: Example = { ...REFINE, state: 'failed', detail: 'Failed 20 min ago' }
 
 // A gadget that starts twenty: most at rest, a few at work, one waiting and one failed.
-const MANY: CrewAgent[] = Array.from({ length: 20 }, (_, index): CrewAgent => {
+const MANY: Example[] = Array.from({ length: 20 }, (_, index): Example => {
   const name = `${['Drafter', 'Refine', 'Learner', 'Triage', 'Digest'][index % 5]} ${Math.floor(index / 5) + 1}`
   const at = { key: `many-${index}`, name }
   if (index === 3) return { ...WAITING, ...at }
@@ -32,7 +34,7 @@ const MANY: CrewAgent[] = Array.from({ length: 20 }, (_, index): CrewAgent => {
   return { ...at, state: 'resting', detail: index === 19 ? 'Hasn’t run yet' : `Ran ${index + 2} min ago` }
 })
 
-const STATES: { title: string; agents: CrewAgent[] }[] = [
+const STATES: { title: string; agents: Example[] }[] = [
   { title: 'At rest', agents: [DRAFTER, REFINE, LEARNER] },
   { title: 'One at work', agents: [DRAFTING, REFINE, LEARNER] },
   { title: 'Two at work', agents: [DRAFTING, REFINING, LEARNER] },
@@ -40,14 +42,14 @@ const STATES: { title: string; agents: CrewAgent[] }[] = [
   { title: 'One failed', agents: [DRAFTER, FAILED, LEARNER] },
   { title: 'More at work than there are clouds', agents: [DRAFTING, REFINING, { ...LEARNER, state: 'working', detail: 'Working' }, { ...DRAFTING, key: 'triage', name: 'Triage' }, { ...DRAFTING, key: 'digest', name: 'Digest' }] },
   { title: 'One agent', agents: [DRAFTER] },
-  { title: 'Twenty agents, a few with something to say (the menu scrolls)', agents: MANY },
+  { title: 'Twenty agents, a few with something to say ', agents: MANY },
 ]
 
 // An email arrives and the Drafter answers it; the user edits another and Refine takes that in;
 // the Drafter is done first, then the Learner starts and stops for the user.
 const LASTS = 22_000
-const playedAt = (t: number): CrewAgent[] => {
-  const drafter: CrewAgent = t < 1000 || t >= 11_000 ? { ...DRAFTER, detail: t < 1000 ? DRAFTER.detail : 'Ran just now' } : {
+const playedAt = (t: number): Example[] => {
+  const drafter: Example = t < 1000 || t >= 11_000 ? { ...DRAFTER, detail: t < 1000 ? DRAFTER.detail : 'Ran just now' } : {
     ...DRAFTING,
     words: t < 3000 ? 'Reading the email' : t < 6000 ? 'Searching Gmail' : t < 8000 ? 'Floating ideas' : WRITING,
     steps: [
@@ -55,8 +57,8 @@ const playedAt = (t: number): CrewAgent[] => {
       ...(t >= 6000 ? [{ key: 'thread', label: 'Searched Gmail for the thread' }] : []),
     ],
   }
-  const refine: CrewAgent = t < 5000 || t >= 13_000 ? REFINE : { ...REFINING, words: t < 9000 ? 'Reading your edit' : WRITING, steps: t >= 9000 ? REFINING.steps : [] }
-  const learner: CrewAgent = t < 15_000 ? LEARNER : t < 17_000 ? { ...LEARNER, state: 'working', detail: 'Learn from this week’s edits', words: 'Reading your edits' } : t < 20_000 ? WAITING : { ...LEARNER, detail: 'Ran just now' }
+  const refine: Example = t < 5000 || t >= 13_000 ? REFINE : { ...REFINING, words: t < 9000 ? 'Reading your edit' : WRITING, steps: t >= 9000 ? REFINING.steps : [] }
+  const learner: Example = t < 15_000 ? LEARNER : t < 17_000 ? { ...LEARNER, state: 'working', detail: 'Learn from this week’s edits', words: 'Reading your edits' } : t < 20_000 ? WAITING : { ...LEARNER, detail: 'Ran just now' }
   return [drafter, refine, learner]
 }
 
@@ -75,13 +77,13 @@ export const AgentCrewPreview = () => {
     }, 250)
     return () => clearInterval(timer)
   }, [started])
-  const crew = (agents: readonly CrewAgent[]) => (
-    <AgentCrew agents={agents} onOpenAgent={(key) => say(`opened ${agents.find((agent) => agent.key === key)?.name}`)} />
+  const crew = (agents: readonly Example[]) => (
+    <AgentCrew agents={agents.map(({ key, name, state, words, detail }) => ({ key, name, state, words, detail }))} onOpen={(key) => say(`opened ${agents.find((agent) => agent.key === key)?.name}`)} />
   )
 
   return (
     <>
-      <Section title="AgentCrew, played (an email gadget’s agents through a morning: the Drafter starts and is named for a moment, Refine joins it, each finishes with a smile, and the Learner stops for the user; open the clouds’ menu as it goes)">
+      <Section title="AgentCrew, played (an email gadget’s agents through a morning: the Drafter starts and is named for a moment, Refine joins it, each finishes with a smile, and the Learner stops for the user; click the clouds as it goes)">
         <div className="flex w-full max-w-xl items-center gap-3">
           <Button variant="secondary" onClick={() => setStarted(performance.now())} disabled={started !== undefined}>Play</Button>
           <span className="ms-auto flex h-10 items-center">{crew(playedAt(started === undefined ? 0 : t))}</span>
@@ -95,13 +97,6 @@ export const AgentCrewPreview = () => {
           {crew(agents)}
         </Section>
       ))}
-      <Section title="AgentCrewRow (one agent in the menu: its mark, its name over how it stands, and at work the steps it took, then what it is doing now)">
-        <DropdownMenu label="Every way one stands" caret keepTrigger>
-          {[WAITING, DRAFTING, REFINING, FAILED, DRAFTER, LEARNER].map(({ key, ...agent }, index) => (
-            <AgentCrewRow key={`${key}:${index}`} {...agent} onSelect={() => say(`opened ${agent.name}`)} />
-          ))}
-        </DropdownMenu>
-      </Section>
       <p role="status" className="text-sm text-kumo-subtle">{report}</p>
     </>
   )

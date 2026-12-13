@@ -11,6 +11,8 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { agentEditRows } from './agentEdit'
 import type { AgentGadget } from './agents'
 
+const LIST = new Intl.ListFormat('en', { type: 'conjunction' })
+
 export type EditAgentProps = {
   workspaceId: string
   /** The agent: its spawner's id. */
@@ -19,6 +21,8 @@ export type EditAgentProps = {
   gadgets: readonly AgentGadget[]
   /** It was saved: what shows it reads it again. */
   onSaved: () => void
+  /** It was deleted (its connection removed, `remove()`): what showed it goes elsewhere. */
+  onDeleted?: () => void
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -32,7 +36,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * it is gone, is said under the button. Saved in place (`updateAgentSpawner`), so its runs stay
  * its own.
  */
-export const EditAgent = ({ workspaceId, spawnerId, gadgets, onSaved }: EditAgentProps) => {
+export const EditAgent = ({ workspaceId, spawnerId, gadgets, onSaved, onDeleted }: EditAgentProps) => {
   const { api } = useApi()
   const notice = useConnectionNotice()
   const [open, setOpen] = useState(false)
@@ -103,6 +107,25 @@ export const EditAgent = ({ workspaceId, spawnerId, gadgets, onSaved }: EditAgen
             }
             onSaved()
           }}
+          onDelete={onDeleted && (async () => {
+            if (notice?.blocked()) return false
+            const overseer = api.openWorkspace(workspaceId)
+            const agent = overseer.getGatekeeperById(spawnerId)
+            try {
+              // Chats that read through it keep it, as the kernel asks them to be looked for first: said by name.
+              const using = await agent.listChatsUsing()
+              if (using.length > 0) {
+                const titles = LIST.format(using.slice(0, 3).map(({ title }) => `“${title || 'Untitled chat'}”`))
+                throw new Error(`${using.length === 1 ? 'A chat reads' : `${using.length} chats read`} through it (${titles}${using.length > 3 ? ' and more' : ''}). Delete ${using.length === 1 ? 'it' : 'them'} first.`)
+              }
+              // Its links to gadgets go with it; its runs stay, as conversations of their own.
+              await agent.remove()
+            } finally {
+              agent[Symbol.dispose]()
+              overseer[Symbol.dispose]()
+            }
+            onDeleted()
+          })}
         />
       )}
     </>

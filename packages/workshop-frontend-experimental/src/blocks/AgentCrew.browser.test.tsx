@@ -1,6 +1,6 @@
 /* eslint-disable react/react-in-jsx-scope */
 // A gadget's agents in its header, in Chromium: the clouds come and go, the words are drawn in and
-// tucked away by their real widths, and the menu is a real one, opened by a click.
+// tucked away by their real widths, and a click goes to the agent, or offers them where there are several.
 
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -23,16 +23,16 @@ afterEach(() => {
   container.remove()
 })
 
-const DRAFTER: CrewAgent = { key: 'drafter', name: 'Drafter', state: 'resting', detail: 'Ran 4 min ago' }
-const REFINE: CrewAgent = { key: 'refine', name: 'Refine', state: 'resting', detail: 'Ran 2 hours ago' }
-const LEARNER: CrewAgent = { key: 'learner', name: 'Learner', state: 'resting', detail: 'Hasn’t run yet' }
-const DRAFTING: CrewAgent = { ...DRAFTER, state: 'working', detail: 'Reply to Sam', words: 'Reading the thread', steps: [{ key: 'a', label: 'Read the email' }] }
-const WAITING: CrewAgent = { ...LEARNER, state: 'waiting', detail: 'Waiting on you · Learn from edits' }
-const FAILED: CrewAgent = { ...REFINE, state: 'failed', detail: 'Failed 20 min ago' }
+const DRAFTER: CrewAgent = { key: 'drafter', name: 'Drafter', state: 'resting' }
+const REFINE: CrewAgent = { key: 'refine', name: 'Refine', state: 'resting' }
+const LEARNER: CrewAgent = { key: 'learner', name: 'Learner', state: 'resting' }
+const DRAFTING: CrewAgent = { ...DRAFTER, state: 'working', words: 'Reading the thread' }
+const WAITING: CrewAgent = { ...LEARNER, state: 'waiting' }
+const FAILED: CrewAgent = { ...REFINE, state: 'failed' }
 
-const render = (agents: CrewAgent[], onOpenAgent = vi.fn<(key: string) => void>()) => {
-  root.render(<AgentCrew agents={agents} onOpenAgent={onOpenAgent} />)
-  return onOpenAgent
+const render = (agents: CrewAgent[], onOpen = vi.fn<(key: string) => void>()) => {
+  root.render(<AgentCrew agents={agents} onOpen={onOpen} />)
+  return onOpen
 }
 const trigger = () => container.querySelector<HTMLButtonElement>('button')!
 const clouds = () => trigger().querySelectorAll('svg').length
@@ -41,7 +41,6 @@ const said = () => {
   const words = trigger().querySelector<HTMLElement>('.grid > span')!
   return words.getBoundingClientRect().width > 1 ? words.textContent : ''
 }
-const items = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) => item.innerText.split('\n'))
 
 it('is one cloud at rest while none has anything to say, called by who they are', async () => {
   render([DRAFTER, REFINE, LEARNER])
@@ -92,41 +91,34 @@ it('counts those beyond three clouds, in the header and in what it is called', a
   expect(trigger().getAttribute('aria-label')).toBe('Needs you. Agents: 1 waiting on you, 3 working, and 1 failed')
 })
 
-it('opens a menu of the agents on a click, what wants the user first and those at rest apart, and goes to the one chosen', async () => {
-  const onOpenAgent = render([DRAFTER, DRAFTING, REFINE, FAILED, WAITING].map((agent, index) => ({ ...agent, key: `${agent.key}${index}` })))
-  await vi.waitFor(() => expect(clouds()).toBe(3))
-  // Pointing at the clouds opens nothing.
-  await userEvent.hover(trigger())
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  expect(items()).toEqual([])
-
+it('goes to its one agent on a click', async () => {
+  const onOpen = vi.fn<(key: string) => void>()
+  render([DRAFTER], onOpen)
+  await vi.waitFor(() => expect(clouds()).toBe(1))
   await userEvent.click(trigger())
-  await vi.waitFor(() => expect(items()).toEqual([
-    ['Learner', 'Waiting on you · Learn from edits'],
-    ['Drafter', 'Reply to Sam', 'Read the email', 'Reading the thread'],
-    ['Refine', 'Failed 20 min ago'],
-    ['Drafter', 'Ran 4 min ago'],
-    ['Refine', 'Ran 2 hours ago'],
-  ]))
-  // One rule, between those with something to say and those at rest.
-  const menu = document.querySelector('[role="menu"]')!
-  expect([...menu.querySelectorAll('[role="menuitem"], [role="separator"]')].map((part) => part.getAttribute('role'))).toEqual(['menuitem', 'menuitem', 'menuitem', 'separator', 'menuitem', 'menuitem'])
-  await userEvent.click(document.querySelectorAll<HTMLElement>('[role="menuitem"]')[1])
-  expect(onOpenAgent).toHaveBeenCalledExactlyOnceWith('drafter1')
-  await vi.waitFor(() => expect(items()).toEqual([]))
+  expect(onOpen).toHaveBeenCalledWith('drafter')
+  expect(document.querySelector('[role="menu"]')).toBeNull()
 })
 
-it('is three clouds and a menu that scrolls for a gadget that starts twenty', async () => {
+it('offers several to choose from, what wants the user first, each saying how it stands', async () => {
+  const onOpen = vi.fn<(key: string) => void>()
+  render([{ ...DRAFTER, detail: 'Ran 2h ago' }, { ...REFINE, state: 'failed', detail: 'Failed 5m ago' }, { ...LEARNER, state: 'waiting', detail: 'Waiting on you' }, { key: 'scout', name: 'Scout', state: 'working', words: 'Reading the thread', detail: 'Reply to Sam' }], onOpen)
+  await vi.waitFor(() => expect(clouds()).toBe(3))
+  await userEvent.hover(trigger())
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  await userEvent.click(trigger())
+  await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBe(4))
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)
+  expect(items).toEqual(['LearnerWaiting on you', 'ScoutReading the thread', 'RefineFailed 5m ago', 'DrafterRan 2h ago'])
+  await userEvent.click(page.getByRole('menuitem', { name: /Scout/ }))
+  expect(onOpen).toHaveBeenCalledWith('scout')
+})
+
+it('is three clouds and a count for a gadget that starts twenty, and stays narrow', async () => {
   render(Array.from({ length: 20 }, (_, index): CrewAgent => ({ ...(index % 4 === 0 ? DRAFTING : DRAFTER), key: `agent-${index}`, name: `Agent ${index}` })))
   await vi.waitFor(() => expect(clouds()).toBe(3))
   expect(trigger().textContent).toContain('+2')
   expect(trigger().getAttribute('aria-label')).toBe('Agent 0 · Reading the thread. Agents: 5 working')
   expect(trigger().getBoundingClientRect().width).toBeLessThan(320)
-  await userEvent.click(trigger())
-  await vi.waitFor(() => expect(items()).toHaveLength(20))
-  const list = document.querySelector<HTMLElement>('.dropdown-menu-items')!
-  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight)
-  expect(list.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
-  // No row is wider than the menu: none scrolls sideways.
-  expect(list.scrollWidth).toBe(list.clientWidth)
 })

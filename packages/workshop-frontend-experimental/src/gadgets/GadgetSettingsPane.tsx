@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import { useRouter } from '@tanstack/react-router'
 import { agentKeyOf, attentionWords } from '@/automations/agents'
 import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
@@ -91,6 +92,8 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   // drawn again only as what the gadget is bound to changes.
   const onBind = useHandler((connectionId: number) => settings.bind(connectionId))
   const boundItems = snapshot.status === 'ready' && snapshot.bindings.status === 'ready' ? snapshot.bindings.items : undefined
+  // The workspace's connections, for an agent the gadget starts to be given any of them, read once it starts one.
+  const agentConnections = useWorkspaceConnections(workspaceId, boundItems?.some(({ kind }) => kind === 'agent') ?? false)
   const pending = gadget?.chatId !== undefined
   const addingTo = useMemo(
     () => ({ id: workpieceId, title, bound: boundItems && boundConnections(boundItems, services), pending, onBind }),
@@ -199,6 +202,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
             },
           )
         }}
+        agentConnections={agentConnections}
         onUpdateAgent={async (spawnerId, setup) => {
           if (connection?.blocked()) return false
           await settings.updateAgent(spawnerId, setup)

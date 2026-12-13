@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { AgentRow } from '@/blocks/AgentRow'
 import { AgentRunRow } from '@/blocks/AgentRunRow'
 import { ChatHeader } from '@/blocks/ChatHeader'
-import { Banner, Button, ListGroup, Tabs } from '@gadgets/ui'
+import { Banner, Button, ListGroup, matchesSearch, Tabs } from '@gadgets/ui'
 import { WorkspaceListItem } from '@/blocks/WorkspaceListItem'
 import { WorkspaceRailItem } from '@/blocks/WorkspaceRailItem'
 import { agentsOf, STATUS_WORDS, type Agent, type AgentRun, type AgentSetup } from '@/automations/agents'
@@ -25,11 +25,11 @@ const stateOf = (which: (typeof STATES)[number], setups: readonly AgentSetup[] =
 // failing, waiting on the user or leaving changes; more of its runs are still to be read.
 const BUSY: Agent = (() => {
   const runs = Array.from({ length: 273 }, (_, index): AgentRun => {
-    const lastActive = new Date(EXAMPLE_NOW.getTime() - index * 3 * 60 * 60 * 1000)
-    const status = index === 2 || index === 40 ? 'waiting' : index % 37 === 5 ? 'failed' : index % 23 === 11 ? 'changes' : 'done'
+    const lastActive = new Date(EXAMPLE_NOW.getTime() - index * 25 * 60 * 1000)
+    const status = index === 0 ? 'running' : index === 2 || index === 40 ? 'waiting' : index % 37 === 5 ? 'failed' : index % 23 === 11 ? 'changes' : 'done'
     return { chatId: 10_000 - index, title: index % 9 === 4 ? 'Weekly digest' : 'Digest of new tickets', started: lastActive, lastActive, status }
   })
-  return { key: 'busy', setUp: true, spawnerId: 99, name: 'Ticket digest', model: 'claude-sonnet-5-5', gadgets: [{ id: 99, title: 'Triage', bindingName: 'DIGEST' }], runs, waiting: 2, running: 0, failed: false }
+  return { key: 'busy', setUp: true, spawnerId: 99, name: 'Ticket digest', model: 'claude-sonnet-5-5', gadgets: [{ id: 99, title: 'Triage', bindingName: 'DIGEST' }], runs, waiting: 2, running: 1, failed: false }
 })()
 
 /** A workspace's agents, their runs and what of them waits on the user, in each of their states. */
@@ -39,6 +39,8 @@ export const AgentsPreview = () => {
   const [tab, setTab] = useState<'chats' | 'agents' | 'library'>('agents')
   const agents = agentsOf(EXAMPLE_AGENT_CHATS, EXAMPLE_SIGNALS, EXAMPLE_AGENT_SETUPS)
   const [shown, setShown] = useState(agents[0].key)
+  // What the agent's runs are searched for: here, among those it has, as the server would.
+  const [query, setQuery] = useState('')
   const agent = shown === BUSY.key ? BUSY : agents.find(({ key }) => key === shown)
 
   return (
@@ -87,7 +89,7 @@ export const AgentsPreview = () => {
           </div>
         </div>
       </Section>
-      <Section title="AgentView (an agent’s page: what wants the user, with the way to that run, the gadgets that start it, its model and how often it has run, then its runs by when, with the way to read more; choose an agent)">
+      <Section title="AgentView (an agent’s page beside its gadget: its heading with Edit, what wants the user and what is at work, live, then its runs as chats are listed, ten to a group, searched and filtered to those that failed; choose an agent)">
         <div className="flex w-full flex-col gap-4">
           <div className="flex flex-wrap gap-2">
             {agents.map(({ key, name }) => <Button key={key} variant={shown === key ? 'primary' : 'secondary'} onClick={() => setShown(key)}>{name}</Button>)}
@@ -97,7 +99,10 @@ export const AgentsPreview = () => {
           <div className="w-full rounded-3xl bg-kumo-base">
             <AgentView
               state={agent === BUSY ? { status: 'ready', agent, all: false, more: { reading: false, onMore: () => say('read more runs') } } : agent ? { status: 'ready', agent, all: true } : { status: 'gone' }}
+              search={agent && { value: query, onChange: setQuery, found: { status: 'ready', runs: agent.runs.filter(({ title }) => matchesSearch(title, query)) } }}
               now={EXAMPLE_NOW.getTime()}
+              actions={agent && agent !== BUSY ? <Button variant="secondary" onClick={() => say('edit')}>Edit</Button> : undefined}
+              live={new Map(agent?.runs.filter(({ status }) => status === 'running').map(({ chatId }) => [chatId, 'Reading the thread']) ?? [])}
               onOpenRun={({ title }) => say(`opened the run “${title}”`)}
               runHref={() => '#'}
               onOpenGadget={() => say('opened the gadget')}

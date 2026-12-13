@@ -372,7 +372,6 @@ export const AsidePane = (props: AsidePaneProps) => {
         key={`${gadget.workspaceId}:${gadget.workpieceId}`}
         workspaceId={gadget.workspaceId}
         gadgetId={gadget.workpieceId}
-        onOpenRun={(chatId) => openRun({ workspaceId: gadget.workspaceId, workpieceId: gadget.workpieceId, chatId })}
         // An app, which is what agents are given to: a document starts none. Asked for in a new
         // chat about it, beside it, with the ask begun.
         onAddAgent={isApp(gadget) ? () => void navigate({
