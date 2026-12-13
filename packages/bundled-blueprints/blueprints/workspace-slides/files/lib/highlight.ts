@@ -10,7 +10,7 @@ import type { SlideBackground } from "./protocol.ts";
 
 /** The theme accent highlights use where it reads well (client `C.orange`). */
 export const HIGHLIGHT_ACCENT = "#FF5F2E";
-/** The view-mode focus ring accent (`client.ts` `--accent`). */
+/** The view-mode focus ring accent (fixed across chrome themes; the slide canvas never dark-modes). */
 export const PICK_ACCENT = "#e1632e";
 /** The least contrast a highlight or focus ring keeps with the background behind it. */
 const MIN_HIGHLIGHT_CONTRAST = 3;
@@ -39,7 +39,7 @@ export function highlightColorFor(background: SlideBackground | null | undefined
 
 /**
  * The view-mode focus-ring colour on this slide's backdrop, or null when {@link PICK_ACCENT}
- * already clears 3:1 WCAG contrast (leaving white, cream and dark slides on `var(--accent)`).
+ * already clears 3:1 WCAG contrast (leaving white, cream and dark slides on {@link PICK_ACCENT}).
  */
 export function pickColorFor(background: SlideBackground | null | undefined): string | null {
   const backdrop = slideBackdrop(background);

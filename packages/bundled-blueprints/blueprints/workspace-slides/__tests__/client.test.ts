@@ -1226,14 +1226,28 @@ describe("focus", () => {
       clearText();
     });
 
-    it("ignores non-rendered SVG metadata while still picking visible SVG text labels in cross-block selections", async () => {
+    it("ignores non-rendered SVG metadata and CSS-hidden labels while keeping visible SVG text in anchor and context", async () => {
       const graphic = {
         id: "gfx", type: "svg", x: 50, y: 100, w: 120, h: 80,
-        props: { markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Hidden title</title><desc>Hidden desc</desc><defs><text>Hidden def</text><svg><text>Nested hidden</text></svg></defs><rect width="100" height="100"/></svg>' },
+        props: {
+          markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            + '<title>Hidden title</title><desc>Hidden desc</desc>'
+            + '<defs><text>Hidden def</text><svg><text>Nested hidden</text></svg></defs>'
+            + '<text display="none">Display none</text>'
+            + '<text style="display: none">Style display none</text>'
+            + '<text visibility="hidden">Vis hidden</text>'
+            + '<g visibility="hidden"><text>Inherited vis hidden</text></g>'
+            + '<rect width="100" height="100"/></svg>',
+        },
       };
       const labelled = {
         id: "lbl", type: "svg", x: 50, y: 200, w: 120, h: 80,
-        props: { markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Meta</title><text x="10" y="20">Chart label</text></svg>' },
+        props: {
+          markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            + '<title>Meta</title><defs><svg><text>Def only</text></svg></defs>'
+            + '<text display="none">Skip me</text>'
+            + '<text x="10" y="20">Chart label</text></svg>',
+        },
       };
       const slide: Slide = {
         id: "s1",
@@ -1244,31 +1258,34 @@ describe("focus", () => {
           { id: "end", type: "text", x: 50, y: 300, w: 200, h: 40, props: { text: "Last" } },
         ],
       };
-      await broadcast({ s1: slide });
-      await navigate("s1");
-      const sel = document.getSelection()!;
-      const r1 = document.createRange();
-      r1.setStart(textIn(onStage("start")), 0);
-      r1.setEnd(textIn(onStage("end")), 4);
-      sel.removeAllRanges();
-      sel.addRange(r1);
-      document.dispatchEvent(new Event("selectionchange"));
-      expect(onStage("start").classList).toContain("focus-pick");
-      expect(onStage("gfx").classList).not.toContain("focus-pick");
-      expect(onStage("end").classList).toContain("focus-pick");
-      await vi.waitFor(() => expect(focused?.anchor).toBe("s1#start,end"));
-      // An SVG block with visible <text> between start and end IS picked.
-      await broadcast({ s1: { ...slide, blocks: [slide.blocks[0]!, labelled, slide.blocks[2]!] } });
-      const r2 = document.createRange();
-      r2.setStart(textIn(onStage("start")), 0);
-      r2.setEnd(textIn(onStage("end")), 4);
-      sel.removeAllRanges();
-      sel.addRange(r2);
-      document.dispatchEvent(new Event("selectionchange"));
-      expect(onStage("lbl").classList).toContain("focus-pick");
-      await vi.waitFor(() => expect(focused?.anchor).toBe("s1#start,lbl,end"));
-      clearText();
-      await broadcast({ s1 });
+      try {
+        await broadcast({ s1: slide });
+        await navigate("s1");
+        const sel = document.getSelection()!;
+        const r1 = document.createRange();
+        r1.setStart(textIn(onStage("start")), 0);
+        r1.setEnd(textIn(onStage("end")), 4);
+        sel.removeAllRanges();
+        sel.addRange(r1);
+        document.dispatchEvent(new Event("selectionchange"));
+        expect(onStage("start").classList).toContain("focus-pick");
+        expect(onStage("gfx").classList).not.toContain("focus-pick");
+        expect(onStage("end").classList).toContain("focus-pick");
+        await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#start,end", label: "Slide 1 › 2 blocks", context: "First\nLast" }));
+        // An SVG block with visible <text> between start and end IS picked, with hidden/def text stripped from context.
+        await broadcast({ s1: { ...slide, blocks: [slide.blocks[0]!, labelled, slide.blocks[2]!] } });
+        const r2 = document.createRange();
+        r2.setStart(textIn(onStage("start")), 0);
+        r2.setEnd(textIn(onStage("end")), 4);
+        sel.removeAllRanges();
+        sel.addRange(r2);
+        document.dispatchEvent(new Event("selectionchange"));
+        expect(onStage("lbl").classList).toContain("focus-pick");
+        await vi.waitFor(() => expect(focused).toEqual({ anchor: "s1#start,lbl,end", label: "Slide 1 › 3 blocks", context: "First\nChart label\nLast" }));
+      } finally {
+        clearText();
+        await broadcast({ s1 });
+      }
     });
 
     it("picks every block a link names, without starting to edit", async () => {
@@ -1413,9 +1430,12 @@ describe("focus", () => {
       await broadcast({ s2 });
     });
 
-    it("sets --pick-color on low-contrast orange/red slides and leaves white slides on the default accent", async () => {
+    it("sets --pick-color on low-contrast orange/red slides and pins default focus ring to fixed slide accent", async () => {
       await navigate("s1");
       expect(frame().style.getPropertyValue("--pick-color")).toBe("");
+      const css = [...document.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+      expect(css).toContain("var(--pick-color, #e1632e)");
+      expect(css).not.toContain("var(--pick-color, var(--accent))");
       await broadcast({ s1: { ...s1, background: { color: "#F6821F", inset: false, coverOrange: true } } });
       expect(frame().style.getPropertyValue("--pick-color")).toBe("#111111");
       await broadcast({ s1: { ...s1, background: { color: "#C0392B", inset: false } } });

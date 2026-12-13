@@ -4913,14 +4913,32 @@ function pasteIntoCell(cell: HTMLTableCellElement, html: string, text: string) {
       let cols = colCount(t);
       const need = c0 + maxCols;
       while (cols < need) { insertColumnAt(t, cols); cols++; }
-      while (t.rows.length < r0 + grid.length) bodyOf(t).appendChild(newRow(cols));
+      // Snapshot rows once and batch new rows in a fragment so DOM mutations don't trigger O(N^2) live `t.rows` scans.
+      const rows: HTMLTableRowElement[] = [];
+      const pushRows = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
+      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") pushRows(c);
+      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") pushRows(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
+      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") pushRows(c);
+      if (rows.length < r0 + grid.length) {
+        const frag = document.createDocumentFragment();
+        for (let n = r0 + grid.length - rows.length; n > 0; n--) {
+          const tr = newRow(cols);
+          rows.push(tr);
+          frag.appendChild(tr);
+        }
+        bodyOf(t).appendChild(frag);
+      }
       const filled: HTMLTableCellElement[] = [];
-      grid.forEach((cells, i) => cells.forEach((h, j) => {
-        const target = t.rows[r0 + i].cells[c0 + j];
-        if (!target) return;
-        target.innerHTML = h && h.replace(/<br\s*\/?>/g, "").trim() ? h : "<br>";
-        filled.push(target);
-      }));
+      grid.forEach((cells, i) => {
+        const rowCells = rows[r0 + i] ? Array.from(rows[r0 + i].cells) : null;
+        if (!rowCells) return;
+        cells.forEach((h, j) => {
+          const target = rowCells[c0 + j];
+          if (!target) return;
+          target.innerHTML = h && h.replace(/<br\s*\/?>/g, "").trim() ? h : "<br>";
+          filled.push(target);
+        });
+      });
       return { caret: filled[filled.length - 1], flash: filled };
     });
     return;

@@ -537,6 +537,22 @@ describe("more edits", () => {
     expect(Array.from(table.querySelectorAll("tr"), (tr) => Array.from(tr.cells, (c) => c.textContent))).toEqual([["A", "B"], ["X", "Y"]]);
   });
 
+  it("batches row creation when pasting a large Markdown table into an existing table cell", () => {
+    send([{ id: "g1b", html: "<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>", version: 1 }]);
+    const block = editor().querySelector('[data-block-id="g1b"]')!;
+    caretIn(block.querySelector("td")!.firstChild!, 0);
+    const bodyRows = Array.from({ length: 500 }, (_, i) => `| r${i} | v${i} |`).join("\n");
+    const text = `| H1 | H2 |\n| --- | --- |\n${bodyRows}`;
+    const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+      clipboardData: { items: [], files: [], getData: (type: string) => (type === "text/plain" ? text : "") },
+    });
+    editor().dispatchEvent(event);
+    const trs = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1b"] tr');
+    expect(trs).toHaveLength(501);
+    expect(Array.from(trs[0]!.cells, (c) => c.textContent)).toEqual(["H1", "H2"]);
+    expect(Array.from(trs[500]!.cells, (c) => c.textContent)).toEqual(["r499", "v499"]);
+  });
+
   it("sizes and inserts a table from the keyboard", () => {
     send([{ id: "k9", html: "<p>Here</p>", version: 1 }]);
     caretIn(editor().querySelector('[data-block-id="k9"]')!.firstChild!, 4);

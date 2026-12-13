@@ -32,7 +32,7 @@ import type {
   SlideLayout,
   UndoState,
 } from "./lib/protocol.ts";
-import { highlightColorFor, pickColorFor } from "./lib/highlight.ts";
+import { PICK_ACCENT, highlightColorFor, pickColorFor } from "./lib/highlight.ts";
 import { clampView, isFit, panTo, stepScale, wheelPixels, wheelZoomFactor, zoomAt, type ZoomView } from "./lib/zoom.ts";
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
@@ -2736,11 +2736,25 @@ function onViewClick(e: MouseEvent): void {
 }
 const SVG_TEXT_TAG = /^(?:text|tspan|textpath|foreignobject)$/i;
 const SVG_NON_RENDERED_TAG = /^(?:defs|desc|metadata|script|style|symbol|title|clippath|mask|pattern|marker)$/i;
+const isSvgBlock = (node: Element) => node.localName.toLowerCase() === "svg" || node.querySelector("svg") !== null;
+const isHiddenVis = (v: string | null | undefined) => {
+  const s = v?.trim().toLowerCase();
+  return s === "hidden" || s === "collapse";
+};
 function isRenderedText(text: Text, root: Node): boolean {
-  let seenSvg = false, inSvgText = false;
-  for (let el: Element | null = text.parentElement; el && el !== root.parentElement; el = el.parentElement) {
+  const parent = text.parentElement;
+  if (!parent) return false;
+  const parentVis = getComputedStyle(parent).visibility;
+  if (isHiddenVis(parentVis)) return false;
+  let seenSvg = false, inSvgText = false, attrVis: string | null = null;
+  for (let el: Element | null = parent; el && el !== root.parentElement; el = el.parentElement) {
     const tag = el.localName;
     if (SVG_NON_RENDERED_TAG.test(tag)) return false;
+    if (el.hasAttribute("hidden") || el.getAttribute("display")?.trim().toLowerCase() === "none" || getComputedStyle(el).display === "none") return false;
+    if (attrVis === null) {
+      const v = (el as HTMLElement).style?.visibility?.trim().toLowerCase() || el.getAttribute("visibility")?.trim().toLowerCase() || "";
+      if (v) attrVis = v;
+    }
     if (tag.toLowerCase() === "svg") {
       if (!seenSvg && !inSvgText) return false;
       seenSvg = true;
@@ -2748,28 +2762,38 @@ function isRenderedText(text: Text, root: Node): boolean {
       inSvgText = true;
     }
   }
+  if (isHiddenVis(attrVis)) return false;
   return true;
 }
-// True when `range` holds non-whitespace rendered text inside `node`, ignoring zero-width
-// boundary touches (e.g. triple-click ending at offset 0 of the next block) and non-rendered
-// SVG metadata such as `<title>` or `<desc>`.
-function rangeCoversNode(range: Range, node: HTMLElement): boolean {
+// The intersection of `range` with `node`'s contents, or null when empty / zero-width.
+function intersectRange(range: Range, node: Node): Range | null {
   const part = document.createRange();
   part.selectNodeContents(node);
   if (range.compareBoundaryPoints(range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
   if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
-  if (part.collapsed) return false;
-  if (node.localName.toLowerCase() !== "svg" && !node.querySelector("svg")) return part.toString().trim().length > 0;
+  return part.collapsed ? null : part;
+}
+// Rendered text inside an SVG block's selected sub-range, omitting metadata (`<title>`, `<desc>`,
+// `<defs>`) and CSS-hidden labels (`display: none`, `visibility: hidden`).
+function selectedSvgText(part: Range, node: HTMLElement): string {
+  let out = "";
+  let lastContainer: Element | null = null;
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
   for (let cur = walker.nextNode() as Text | null; cur; cur = walker.nextNode() as Text | null) {
     if (!isRenderedText(cur, node)) continue;
-    const tRange = document.createRange();
-    tRange.selectNodeContents(cur);
-    if (part.compareBoundaryPoints(part.START_TO_START, tRange) > 0) tRange.setStart(part.startContainer, part.startOffset);
-    if (part.compareBoundaryPoints(part.END_TO_END, tRange) < 0) tRange.setEnd(part.endContainer, part.endOffset);
-    if (!tRange.collapsed && tRange.toString().trim().length > 0) return true;
+    const tRange = intersectRange(part, cur);
+    if (!tRange) continue;
+    const chunk = tRange.toString();
+    const container = cur.parentElement?.closest("text, foreignObject") ?? cur.parentElement;
+    if (!chunk.trim()) {
+      if (out && container === lastContainer) out += chunk;
+      continue;
+    }
+    if (out && container !== lastContainer) out += "\n";
+    out += chunk;
+    lastContainer = container;
   }
-  return false;
+  return out.trim();
 }
 // Text selected on the slide on stage: the text, trimmed, and every block it
 // covers in slide order (empty when it falls outside every block).
@@ -2778,22 +2802,38 @@ function stageSelection(): { text: string; blockIds: string[] } | null {
   const frame = stageRef.el?.querySelector(".slide-frame");
   if (!sel || sel.isCollapsed || !sel.rangeCount || !frame) return null;
   const range = sel.getRangeAt(0);
-  const text = frame.contains(range.commonAncestorContainer) ? sel.toString().trim() : "";
-  if (!text) return null;
+  if (!frame.contains(range.commonAncestorContainer)) return null;
+  const raw = sel.toString().trim();
+  if (!raw) return null;
   const startBlock = stageBlockOf(range.startContainer), endBlock = stageBlockOf(range.endContainer);
   if (startBlock && startBlock === endBlock) {
+    const part = isSvgBlock(startBlock) ? intersectRange(range, startBlock) : null;
+    const text = isSvgBlock(startBlock) ? (part ? selectedSvgText(part, startBlock) : "") : raw;
+    if (!text) return null;
     const id = startBlock.getAttribute("data-block-id");
     return { text, blockIds: id ? [id] : [] };
   }
   const blockIds: string[] = [];
+  const texts: string[] = [];
+  let touchesSvg = false;
   for (const [id, node] of stageBlocks) {
-    if (node.isConnected && frame.contains(node) && rangeCoversNode(range, node)) blockIds.push(id);
+    if (!node.isConnected || !frame.contains(node)) continue;
+    const part = intersectRange(range, node);
+    if (!part) continue;
+    const svg = isSvgBlock(node);
+    if (svg) touchesSvg = true;
+    const piece = svg ? selectedSvgText(part, node) : part.toString().trim();
+    if (!piece) continue;
+    blockIds.push(id);
+    texts.push(piece);
   }
   if (!blockIds.length) {
+    if (touchesSvg) return null;
     const fallback = startBlock?.getAttribute("data-block-id");
     if (fallback) blockIds.push(fallback);
   }
-  return { text, blockIds };
+  const text = touchesSvg ? texts.join("\n") : raw;
+  return text ? { text, blockIds } : null;
 }
 
 /* ═════════════════════════ 6. Styles (app chrome) ════════════════════════ */
@@ -3353,11 +3393,11 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 /* Viewing, the ring is drawn clear of the block (8px off its bullets and edges), and edit mode's ring on the block itself is left alone. */
 .slide-frame > [data-block-id]:not(svg)::after { content: ""; position: absolute; inset: var(--pick-t, -8px) var(--pick-r, -8px) var(--pick-b, -8px) var(--pick-l, -8px); border-radius: 9px; border: 1.5px dashed transparent; pointer-events: none; transition: border-color .18s var(--ease), box-shadow .22s var(--ease); }
 .slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover { cursor: pointer; }
-.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover::after { border-color: color-mix(in srgb, var(--pick-color, var(--accent)) 38%, transparent); }
-.slide-frame > .focus-pick:not(svg)::after { border-color: var(--pick-color, var(--accent)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pick-color, var(--accent)) 18%, transparent); }
+.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover::after { border-color: color-mix(in srgb, var(--pick-color, ${PICK_ACCENT}) 38%, transparent); }
+.slide-frame > .focus-pick:not(svg)::after { border-color: var(--pick-color, ${PICK_ACCENT}); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pick-color, ${PICK_ACCENT}) 18%, transparent); }
 .slide-frame > svg .pick-hit { transition: stroke .18s var(--ease), filter .18s var(--ease); }
-.slide-frame.view-pick > svg:not(.focus-pick) .pick-hit:hover { stroke: color-mix(in srgb, var(--pick-color, var(--accent)) 10%, transparent); }
-.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--pick-color, var(--accent)) 22%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--pick-color, var(--accent)) 40%, transparent)); }
+.slide-frame.view-pick > svg:not(.focus-pick) .pick-hit:hover { stroke: color-mix(in srgb, var(--pick-color, ${PICK_ACCENT}) 10%, transparent); }
+.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--pick-color, ${PICK_ACCENT}) 22%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--pick-color, ${PICK_ACCENT}) 40%, transparent)); }
 /* Where a link landed: the pick's ring and halo ease in, rather than appearing at once. */
 .slide-frame > .focus-flash:not(svg)::after { animation: focus-flash .32s var(--ease); }
 @keyframes focus-flash { from { border-color: transparent; box-shadow: 0 0 0 4px transparent; } }
