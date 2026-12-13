@@ -7,7 +7,8 @@ import type {
   AdminUsageConnectionSource, AdminUsagePurpose, NamedUser,
 } from "@gadgets/workshop-shared/api";
 import type { UserDirectoryActivity, WorkspaceDirectoryEntry } from "./user-directory.js";
-import { usageDay, type BlueprintUseKind, type UsageRow, type UsageStore } from "./usage-store.js";
+import { usageDay, type BlueprintUseKind, type UsageBatch, type UsageRow,
+  type UsageStore } from "./usage-store.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 const HISTORY_DAYS = 90;
@@ -317,11 +318,12 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     // Automations do more than they read: they send the digest, file the issue.
     let writes = actions.length > 0
       ? Math.floor(calls * rand() * (source === "automation" ? 0.6 : 0.3)) : 0;
-    let connectionCalls = [{ day: usageDay(day), vendor, source, userId, resource,
-      calls: calls - writes, ...gadgetId !== undefined && { gadgetId } }];
+    let connectionCalls: NonNullable<UsageBatch["connectionCalls"]> = [{ day: usageDay(day),
+      vendor, source, userId, kind: "read", resource, calls: calls - writes,
+      ...gadgetId !== undefined && { gadgetId } }];
     if (writes > 0) {
-      connectionCalls.push({ ...connectionCalls[0], calls: writes, action: pick(actions) } as
-          typeof connectionCalls[0]);
+      connectionCalls.push({ ...connectionCalls[0], kind: "action", calls: writes,
+        action: pick(actions) });
     }
     target.store.record({ workspaceId, connectionCalls });
   };
