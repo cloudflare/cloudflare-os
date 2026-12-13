@@ -104,8 +104,9 @@ export type UsageBatch = {
   usage?: UsageRow[];
   /** Days (YYYY-MM-DD) the workspace was active. */
   opened?: string[];
-  /** Gadgets made permanent, by day and person: each also a build (see `built`). */
-  gadgetsCreated?: { day: string; userId: string; count: number }[];
+  /** Gadgets made permanent, by day and the person who did, each also a build (see `built`): one
+   * naming its `gadgetId` (as `about` does) makes that person its maker. */
+  gadgetsCreated?: { day: string; userId: string; count: number; gadgetId?: string }[];
   /** Days people built otherwise: merged a chat's changes to a gadget or automation (see
    * AdminUsageOverview.people.builders). */
   built?: { day: string; userId: string }[];
@@ -376,7 +377,7 @@ const MODEL_COLUMNS = `calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
 // The tables' version, kept in usage_meta as `schema`. A store at an earlier one is brought up to
 // date by MIGRATIONS, MIGRATIONS[n - 1] taking version n to n + 1, when it is next opened; a
 // change to a table adds one and creates the table anew in #create() as it now is.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   // 2: builders are people who built, no longer anyone who started a turn, who are now chatters;
   // spend by purpose and actions are kept by day; workspaces and gadgets are described.
@@ -461,6 +462,15 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
     sql.exec("DROP TABLE IF EXISTS gadget_daily");
     sql.exec("DROP TABLE IF EXISTS window_memo");
   },
+  // 7: a gadget's maker is kept, from today; and so, from today, are its own calls (gadget_calls,
+  // made anew): a store made from now on keeps both from its start.
+  sql => {
+    sql.exec("ALTER TABLE gadget_refs ADD COLUMN maker INTEGER");
+    for (let key of ["makers_since", "gadget_calls_since"]) {
+      sql.exec("INSERT OR REPLACE INTO usage_meta (key, value) VALUES (?, ?)", key,
+          usageDay(Date.now()));
+    }
+  },
 ];
 
 /**
@@ -505,13 +515,14 @@ export class UsageStore {
     sql.exec(`CREATE TABLE IF NOT EXISTS user_refs (ref INTEGER PRIMARY KEY,
       user_id TEXT NOT NULL UNIQUE) STRICT`);
     // A workspace's title and owner (a user ref) and a gadget's title, output and day made are
-    // what the workspace last said (UsageBatch.about); `live` is 0 for a gadget it no longer has.
+    // what the workspace last said (UsageBatch.about); `live` is 0 for a gadget it no longer has,
+    // and `maker` (a user ref) who made it, where recorded (UsageBatch.gadgetsCreated).
     sql.exec(`CREATE TABLE IF NOT EXISTS workspace_refs (ref INTEGER PRIMARY KEY,
       workspace TEXT NOT NULL UNIQUE, title TEXT, owner INTEGER) STRICT`);
     sql.exec(`CREATE TABLE IF NOT EXISTS gadget_refs (ref INTEGER PRIMARY KEY,
       ws INTEGER NOT NULL, gadget TEXT NOT NULL, title TEXT, output TEXT, created TEXT,
       live INTEGER NOT NULL DEFAULT 1, sharing TEXT, collaborators INTEGER NOT NULL DEFAULT 0,
-      UNIQUE (ws, gadget)) STRICT`);
+      maker INTEGER, UNIQUE (ws, gadget)) STRICT`);
 
     // `active` is 1 when the person started a session that day, `turns` counts chat turns alone,
     // and `gadget_opens` the gadgets they opened; monthly, `active_days` and `gadget_days` count
@@ -632,6 +643,32 @@ export class UsageStore {
   /** The first day anything was recorded, as YYYY-MM-DD, if anything was. */
   trackingSince(): string | undefined {
     return this.#meta("tracking_since");
+  }
+
+  // The gadgets that exist made in `window` (AdminUsageOverview.gadgets.created), by maker (a
+  // user ref, or null where not recorded).
+  #madeBy(window: UsageWindow): Map<number | null, number> {
+    return new Map(this.sql.exec<{ maker: number | null; n: number }>(
+      `SELECT maker, count(*) AS n FROM gadget_refs WHERE live = 1 AND title IS NOT NULL
+         AND created BETWEEN ? AND ? GROUP BY maker`, window.from, window.to)
+        .toArray().map(row => [row.maker, row.n]));
+  }
+
+  // AdminUsageGadgetPage.makersSince and gadgetCallsSince, where known.
+  #gadgetSince(): { makersSince?: string; gadgetCallsSince?: string } {
+    let [makers, calls] = [this.#since("makers_since"), this.#since("gadget_calls_since")];
+    return {
+      ...makers !== undefined && { makersSince: makers },
+      ...calls !== undefined && { gadgetCallsSince: calls },
+    };
+  }
+
+  // The first day `key`'s records were kept: the day a store from before them learnt to keep
+  // them, or, for one that kept them from its start, the first day usage was recorded.
+  #since(key: "makers_since" | "gadget_calls_since"): string | undefined {
+    let since = this.#meta(key);
+    let tracking = this.trackingSince();
+    return since !== undefined && (tracking === undefined || since > tracking) ? since : tracking;
   }
 
   // The month (YYYY-MM) that the daily rows start at: every month before it is folded.
@@ -825,6 +862,10 @@ export class UsageStore {
       this.#track(day);
     }
     for (let gadgets of batch.gadgetsCreated ?? []) {
+      if (gadgets.gadgetId !== undefined) {
+        this.sql.exec("UPDATE gadget_refs SET maker = ? WHERE ref = ?", user(gadgets.userId),
+            this.#gadget(ws, gadgets.gadgetId));
+      }
       this.#addToUserDay(gadgets.day, user(gadgets.userId), { gadgets_built: gadgets.count });
       this.#built(gadgets.day, user(gadgets.userId));
       this.#track(gadgets.day);
@@ -1080,8 +1121,10 @@ export class UsageStore {
     // AdminUsageBlueprint.saved).
     let copies = [[window.from, window.to], [window.previousFrom, window.previousTo]]
         .map(([from, to]) => this.sql.exec<{ made: number | null; saved: number | null }>(
-          `SELECT sum(count) AS made, sum(count * build_cost) AS saved FROM blueprint_uses
+          `SELECT sum(count) AS made, sum(CASE WHEN user_id IS author_id THEN 0
+             ELSE count * build_cost END) AS saved FROM blueprint_uses
            JOIN blueprint_refs ON blueprint_refs.ref = blueprint_uses.ref
+           JOIN user_refs ON user_refs.ref = blueprint_uses.user
            WHERE day BETWEEN ? AND ?`, from, to).one());
     let since = this.trackingSince();
     let dataThrough = this.#meta("data_through");
@@ -1120,6 +1163,8 @@ export class UsageStore {
           "SELECT sum(count) AS n FROM workspace_gadgets").one().n ?? 0,
         created: this.#both(`SELECT count(*) AS value FROM gadget_refs
           WHERE live = 1 AND title IS NOT NULL AND created BETWEEN ?1 AND ?2`, window, false),
+        createdWithoutMaker: [...this.#madeBy(window)].reduce((sum, [maker, n]) =>
+          maker !== null && people.accountRefs.has(maker) ? sum : sum + n, 0),
         used: gadgets("used"),
         usedByOthers: gadgets("others"),
         users: people.gadgetUsers,
@@ -1164,7 +1209,7 @@ export class UsageStore {
   // `neverActive` and `created` are judged for each of the directory's `accounts`.
   #peopleStats(window: UsageWindow, accounts: readonly DirectoryPerson[])
       : Omit<AdminUsageOverview["people"], "total"> & {
-        gadgetUsers: AdminUsageCount; weeklyByDay: number[];
+        gadgetUsers: AdminUsageCount; weeklyByDay: number[]; accountRefs: Set<number>;
       } {
     let [from, end, previousFrom, previousTo] = [window.from, window.to, window.previousFrom,
       window.previousTo].map(dayNumber);
@@ -1230,6 +1275,7 @@ export class UsageStore {
       created: count(created[0], created[1]),
       gadgetUsers: pair("gadgetUsers"),
       weeklyByDay,
+      accountRefs: new Set(refs.values()),
     };
   }
 
@@ -1373,16 +1419,16 @@ export class UsageStore {
     let window = usageWindow(options.days, now);
     let bindings = this.#bindings(window.from, window.to);
     let [from, to] = [dayNumber(window.from), dayNumber(window.to)];
-    type Totals = { turns: number; spend: number; gadgetsBuilt: number };
+    type Totals = { turns: number; spend: number };
     let totals = new Map<number, Totals>();
     for (let row of this.sql.exec<Totals & { user: number }>(
-        `SELECT user, sum(turns) AS turns, sum(spend) AS spend, sum(built) AS gadgetsBuilt
-         FROM ${this.#span(
-           "SELECT user, turns, spend, gadgets_built AS built FROM user_daily WHERE 1",
-           "SELECT user, turns, spend, gadgets_built FROM user_monthly WHERE 1")}
+        `SELECT user, sum(turns) AS turns, sum(spend) AS spend FROM ${this.#span(
+           "SELECT user, turns, spend FROM user_daily WHERE 1",
+           "SELECT user, turns, spend FROM user_monthly WHERE 1")}
          GROUP BY user`, ...bindings)) {
       totals.set(row.user, row);
     }
+    let made = this.#madeBy(window);
     // With a model or source filter, the spend on it by person, those charged nothing left out.
     let on: Map<number, number> | undefined;
     if (options.model !== undefined || options.source !== undefined) {
@@ -1432,7 +1478,8 @@ export class UsageStore {
 
     type Counted = keyof typeof counts;
     type Row = DirectoryPerson & Totals & Partial<Record<Counted, number>> & {
-      ref?: number; activeDays: number; lastActive?: string; tier: AdminUsageTier;
+      ref?: number; gadgetsBuilt: number; activeDays: number; lastActive?: string;
+      tier: AdminUsageTier;
       active: boolean; blueprintCopies: number; spendOn?: number;
     };
     let [previousFrom, previousTo] = [dayNumber(window.previousFrom), dayNumber(window.previousTo)];
@@ -1452,8 +1499,9 @@ export class UsageStore {
         return [];
       }
       return [{
-        ...person, ref, turns: 0, spend: 0, gadgetsBuilt: 0,
+        ...person, ref, turns: 0, spend: 0,
         ...ref !== undefined && totals.get(ref),
+        gadgetsBuilt: ref === undefined ? 0 : made.get(ref) ?? 0,
         activeDays, active: activeDays > 0,
         ...days && { lastActive: usageDay(EPOCH_MS + days.last * DAY_MS) },
         tier,
@@ -1631,13 +1679,16 @@ export class UsageStore {
     for (let [ref, list] of refs) {
       let info = this.sql.exec<{
         title: string; author_id: string | null; author_name: string | null; bundled: number;
-        build_cost: number | null; last_used: string | null;
+        build_cost: number | null; last_used: string | null; author_ref: number | null;
       }>(
         `SELECT title, author_id, author_name, bundled, build_cost,
-           (SELECT max(day) FROM blueprint_uses WHERE ref = ?1) AS last_used
+           (SELECT max(day) FROM blueprint_uses WHERE ref = ?1) AS last_used,
+           (SELECT ref FROM user_refs WHERE user_id = author_id) AS author_ref
          FROM blueprint_refs WHERE ref = ?1`, ref).one();
       let current = list.filter(use => use.day >= window.from);
       let made = current.reduce((sum, use) => sum + use.count, 0);
+      let authorCopies = current.reduce(
+          (sum, use) => use.user === info.author_ref ? sum + use.count : sum, 0);
       let buildCost = info.build_cost ?? undefined;
       let byDay = Array.from({ length: window.days }, () => 0);
       for (let use of current) {
@@ -1657,7 +1708,8 @@ export class UsageStore {
         ...made > 0 && {
           adaptCost: dollars(current.reduce((sum, use) => sum + use.adapt * use.count, 0) / made),
         },
-        ...buildCost !== undefined && { saved: dollars(buildCost * made) },
+        ...buildCost !== undefined && { saved: dollars(buildCost * (made - authorCopies)) },
+        authorCopies,
         ...info.last_used !== null && { lastUsed: info.last_used },
         byDay,
       });
@@ -1715,7 +1767,7 @@ export class UsageStore {
 
     type Listed = {
       ref: number; title: string; output: string | null; created: string | null;
-      workspaceTitle: string | null; ws: number; owner?: NamedUser;
+      workspaceTitle: string | null; ws: number; owner?: NamedUser; maker: string | null;
       sharing: AdminUsageSharing | null; collaborators: number;
     };
     // A filter's condition on the gadget (gadget_refs) and its owner (workspace_refs.owner), the
@@ -1737,9 +1789,11 @@ export class UsageStore {
     let listed: Listed[] = [];
     for (let row of this.sql.exec<Omit<Listed, "owner"> & { owner: string | null }>(
         `SELECT gadget_refs.ref AS ref, gadget_refs.title AS title, output, created,
-           workspace_refs.title AS workspaceTitle, ws, user_id AS owner, sharing, collaborators
+           workspace_refs.title AS workspaceTitle, ws, owners.user_id AS owner,
+           makers.user_id AS maker, sharing, collaborators
          FROM gadget_refs JOIN workspace_refs ON workspace_refs.ref = gadget_refs.ws
-         LEFT JOIN user_refs ON user_refs.ref = workspace_refs.owner
+         LEFT JOIN user_refs AS owners ON owners.ref = workspace_refs.owner
+         LEFT JOIN user_refs AS makers ON makers.ref = gadget_refs.maker
          WHERE live = 1 AND gadget_refs.title IS NOT NULL AND ${filter}
            AND (?2 IS NULL OR gadget_refs.ref = ?2)`, from, options.ref ?? null,
         ...filter.includes("?3") ? [window.from, window.to] : [])) {
@@ -1795,7 +1849,7 @@ export class UsageStore {
     let sign = options.direction === "desc" ? 1 : -1;
     let most = (x: number | string, y: number | string) => x < y ? 1 : x > y ? -1 : 0;
     // A gadget with no day to order by ("") comes last either way.
-    let page = Array.from(listed.keys()).sort((a, b) => {
+    let page = Array.from(listed.keys()).toSorted((a, b) => {
       let [x, y] = [primary[a]!, primary[b]!];
       let order = Number(x === "") - Number(y === "") || sign * most(x, y);
       for (let i = 0; order === 0 && i < ties.length; i++) order = ties[i]![b]! - ties[i]![a]!;
@@ -1819,6 +1873,8 @@ export class UsageStore {
       ...row.output !== null && { output: row.output },
       ...row.workspaceTitle !== null && { workspaceTitle: row.workspaceTitle },
       ...row.owner && { owner: row.owner },
+      ...row.maker !== null &&
+        { maker: { id: row.maker, name: names.get(row.maker) ?? row.maker } },
       ...row.created !== null && { created: row.created },
       ...lastUsed.has(row.ref) &&
         { lastUsed: usageDay(EPOCH_MS + lastUsed.get(row.ref)! * DAY_MS) },
@@ -1832,9 +1888,10 @@ export class UsageStore {
       collaborators: row.collaborators,
     }));
     let next = options.offset + gadgets.length;
+    let since = this.#gadgetSince();
     return next < listed.length && gadgets.length > 0
-      ? { gadgets, total: listed.length, bySharing, next }
-      : { gadgets, total: listed.length, bySharing };
+      ? { gadgets, total: listed.length, bySharing, ...since, next }
+      : { gadgets, total: listed.length, bySharing, ...since };
   }
 
   /** AdminUsageConnection, less the vendor's name, for every vendor called in the window or the
@@ -1916,8 +1973,10 @@ export class UsageStore {
         "SELECT day AS at, opens, runs FROM gadget_stats_daily WHERE gadget = ?4",
         "SELECT month || '-15', opens, runs FROM gadget_stats_monthly WHERE gadget = ?4")}
        GROUP BY at`, ...bindings).toArray().map(day => [day.day, day]));
+    let { gadgetCallsSince } = this.#gadgetSince();
     return {
       gadget, days, from: window.from, to: window.to,
+      ...gadgetCallsSince !== undefined && { gadgetCallsSince },
       byDay: Array.from({ length: days }, (_, i) => {
         let day = usageDay(window.fromMs + i * DAY_MS);
         return { day, opens: stats.get(day)?.opens ?? 0, runs: stats.get(day)?.runs ?? 0 };

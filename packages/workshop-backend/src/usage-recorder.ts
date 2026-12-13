@@ -50,10 +50,12 @@ function merge(into: PendingUsage["batch"], from: PendingUsage["batch"]): void {
     else for (let field of SUMMED) sum[field] += row[field];
   }
   for (let gadgets of from.gadgetsCreated ?? []) {
-    let sum = (into.gadgetsCreated ??= []).find(other =>
-      other.day === gadgets.day && other.userId === gadgets.userId);
+    // One naming its gadget stays apart, its maker to be recorded.
+    let list = into.gadgetsCreated ??= [];
+    let sum = gadgets.gadgetId === undefined ? list.find(other => other.day === gadgets.day &&
+      other.userId === gadgets.userId && other.gadgetId === undefined) : undefined;
     if (sum) sum.count += gadgets.count;
-    else into.gadgetsCreated.push({ ...gadgets });
+    else list.push({ ...gadgets });
   }
   for (let day of from.opened ?? []) {
     if (!(into.opened ??= []).includes(day)) into.opened.push(day);
@@ -156,9 +158,9 @@ export class UsageRecorder {
     this.#add({ connectionCalls: [{ day: usageDay(Date.now()), ...call, calls: 1 }] });
   }
 
-  /** A gadget `userId` made permanent. */
-  gadgetCreated(userId: string): void {
-    this.#add({ gadgetsCreated: [{ day: usageDay(Date.now()), userId, count: 1 }] });
+  /** Gadget `gadgetId`, which `userId` made permanent. */
+  gadgetCreated(userId: string, gadgetId: string): void {
+    this.#add({ gadgetsCreated: [{ day: usageDay(Date.now()), userId, count: 1, gadgetId }] });
   }
 
   /** A gadget `userId` made from a blueprint, which `title` and `author` name. */

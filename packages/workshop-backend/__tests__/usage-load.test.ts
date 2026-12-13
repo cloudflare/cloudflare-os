@@ -25,12 +25,12 @@ declare module "cloudflare:workers" {
 //
 // Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12, the quickest of three
 // reads after a first: 266 MB a year in once folded; reads at 7 / 30 / 90 / 365 days, in ms:
-// overview 65 / 89 / 139 / 240 (128 / 168 / 235 / 299 for the first of a day, before the alarm
-// has worked out what it compares with), people by spend 53 / 78 / 144 / 291, by gadgets used
-// 62 / 90 / 165 / 334, by people reached 65 / 116 / 218 / 461, on one model 98 / 130 / 206 / 376,
-// gadgets 194 / 196 / 219 / 262, run but not opened 118 / 110 / 138 / 190, blueprints
-// 2 / 10 / 34 / 72, connections 7 / 18 / 39 / 98, one gadget 10 / 12 / 21 / 35, one connection
-// 99 / 121 / 160 / 292, one blueprint 0 / 4 / 14 / 35. Runs vary by a fifth or so with what else
+// overview 72 / 97 / 155 / 298 (137 / 182 / 251 / 410 for the first of a day, before the alarm
+// has worked out what it compares with), people by spend 60 / 83 / 145 / 301, by gadgets used
+// 70 / 98 / 173 / 348, by people reached 76 / 120 / 241 / 481, on one model 100 / 137 / 210 / 397,
+// gadgets 204 / 216 / 232 / 286, run but not opened 136 / 117 / 150 / 205, blueprints
+// 0 / 11 / 33 / 78, connections 6 / 20 / 39 / 108, one gadget 8 / 14 / 23 / 35, one connection
+// 103 / 122 / 159 / 316, one blueprint 0 / 4 / 16 / 38. Runs vary by a fifth or so with what else
 // the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);

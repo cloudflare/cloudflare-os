@@ -6239,7 +6239,7 @@ class OverseerImpl implements AgentHooks {
           workpiece_id: gadget.id,
           source: "chat",
         });
-        this.usage.gadgetCreated(userMeta.profile.id);
+        this.usage.gadgetCreated(userMeta.profile.id, String(gadget.id));
       }
     }
 
@@ -15498,7 +15498,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       workpiece_id: gadgetId,
       source: "blueprint",
     });
-    this.impl.usage.gadgetCreated(ownerProfile.id);
+    this.impl.usage.gadgetCreated(ownerProfile.id, String(gadgetId));
     this.impl.usage.blueprintUsed(
         blueprintId, title, ownerProfile.id, "workspace", metadata.author);
 
@@ -16264,7 +16264,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         workpiece_id: record.id,
         source: "direct",
       });
-      this.impl.usage.gadgetCreated(this.clientProfileId);
+      this.impl.usage.gadgetCreated(this.clientProfileId, String(record.id));
     } else {
       // Creating a gadget with a chat open is provisional to that chat, like code edits: record
       // the creation in the chat log as a "changes" message (with no code update) and mark

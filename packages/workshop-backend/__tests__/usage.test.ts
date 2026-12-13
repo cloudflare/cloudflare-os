@@ -36,11 +36,12 @@ function withStore<T>(body: (store: UsageStore) => T): Promise<T> {
       (_instance, state) => body(new UsageStore(state.storage.sql)));
 }
 
-// What a workspace owned by `owner` says it is, holding `gadgets` gadgets "1", "2" and so on.
-function about(gadgets: number, owner = "ada@example.com", title = "Workspace")
-    : NonNullable<UsageBatch["about"]> {
+// What a workspace owned by `owner` says it is, holding `gadgets` gadgets "1", "2" and so on,
+// each made on `created`.
+function about(gadgets: number, owner = "ada@example.com", title = "Workspace",
+               created = "2026-12-01"): NonNullable<UsageBatch["about"]> {
   return { title, owner, gadgets: Array.from({ length: gadgets }, (_, i) => ({
-    gadgetId: String(i + 1), title: `Gadget ${i + 1}`, created: "2026-12-01" })) };
+    gadgetId: String(i + 1), title: `Gadget ${i + 1}`, created })) };
 }
 
 // Leaves `sql`'s tables as schema version 2 had them: a person's "active" days their sessions,
@@ -48,6 +49,7 @@ function about(gadgets: number, owner = "ada@example.com", title = "Workspace")
 // source or runs in the day's totals.
 function asVersion2(sql: SqlStorage): void {
   sql.exec("DROP INDEX gadget_refs_unlisted");
+  sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
   sql.exec("DELETE FROM person_days WHERE kind = 'active'");
   sql.exec("UPDATE person_days SET kind = 'active' WHERE kind = 'sessions'");
   sql.exec(`UPDATE day_totals SET active = (SELECT count(*) FROM user_daily
@@ -299,7 +301,8 @@ describe("UsageStore", () => {
       return store.overview(7, NOW, NO_DIRECTORY);
     });
     expect(overview.gadgets).toEqual({
-      total: 5, created: { value: 3, previous: 2 }, used: { value: 2, previous: 1 },
+      // Their makers not named, so not known.
+      total: 5, created: { value: 3, previous: 2 }, createdWithoutMaker: 3, used: { value: 2, previous: 1 },
       usedByOthers: { value: 1, previous: 0 }, users: { value: 2, previous: 1 },
       runs: { value: 0, previous: 0 },
     });
@@ -321,13 +324,15 @@ describe("UsageStore", () => {
         store.recordActive("ada@example.com", "2026-12-12");
         store.recordActive("bob@example.com", "2026-12-07");
         store.recordActive("dee@example.com", "2026-11-01");
-        store.record({ workspaceId: "w1", about: about(2), usage: [
+        store.record({ workspaceId: "w1", about: about(2, "ada@example.com", "Workspace",
+          "2026-12-10"), usage: [
           row("2026-12-12", "bob@example.com", { turns: 2, cost: 3, model: "gpt-5.2" }),
           row("2026-12-11", "bob@example.com", { cost: 1 }),
           row("2026-12-10", "ada@example.com", { turns: 1, cost: 1 }),
           // Before the window: no part of it.
           row("2026-11-01", "ada@example.com", { cost: 100 }),
-        ], gadgetsCreated: [{ day: "2026-12-10", userId: "ada@example.com", count: 2 }],
+        ], gadgetsCreated: ["1", "2"].map(gadgetId =>
+          ({ day: "2026-12-10", userId: "ada@example.com", count: 1, gadgetId })),
         gadgetOpens: [
           { day: "2026-12-10", gadgetId: "1", userId: "ada@example.com", other: false },
           { day: "2026-12-11", gadgetId: "2", userId: "ada@example.com", other: false },
@@ -416,6 +421,9 @@ describe("UsageStore", () => {
       use("w2", "2026-12-10", "cy@example.com");
       store.record({ workspaceId: "w2", usage: [row("2026-12-11", "cy@example.com", { cost: 14 })] });
       use("w3", "2026-12-01", "cy@example.com");
+      // Ada copying her own, adapting it for 4 dollars: a copy, and no saving.
+      use("w5", "2026-12-11", "ada@example.com");
+      store.record({ workspaceId: "w5", usage: [row("2026-12-12", "ada@example.com", { cost: 4 })] });
       // A blueprint published elsewhere, used once by an agent.
       store.record({ workspaceId: "w4", blueprintUses: [{ blueprintId: "other-id",
         title: "Standup Notes", day: "2026-12-12", userId: "bob@example.com", kind: "added",
@@ -426,14 +434,15 @@ describe("UsageStore", () => {
     });
     expect(blueprints).toEqual([
       { ref: 1, title: "Expense Tracker", author: { id: "ada@example.com", name: "Ada" },
-        bundled: false, instantiations: { value: 2, previous: 1 }, adopters: 2, buildCost: 10,
-        adaptCost: 8, saved: 20, lastUsed: "2026-12-10", byDay: [0, 0, 1, 0, 1, 0, 0] },
+        bundled: false, instantiations: { value: 3, previous: 1 }, adopters: 3, buildCost: 10,
+        adaptCost: 6.6667, saved: 20, authorCopies: 1,
+        lastUsed: "2026-12-11", byDay: [0, 0, 1, 0, 1, 1, 0] },
       { ref: 2, title: "Standup Notes", author: { id: "dee@example.com", name: "Dee" },
         bundled: false, instantiations: { value: 1, previous: 0 }, adopters: 1, adaptCost: 0,
-        lastUsed: "2026-12-12", byDay: [0, 0, 0, 0, 0, 0, 1] },
+        authorCopies: 0, lastUsed: "2026-12-12", byDay: [0, 0, 0, 0, 0, 0, 1] },
     ]);
     expect(JSON.stringify(blueprints)).not.toContain("-id");
-    expect(overview.blueprints).toEqual({ instantiations: { value: 3, previous: 1 }, saved: 20 });
+    expect(overview.blueprints).toEqual({ instantiations: { value: 4, previous: 1 }, saved: 20 });
   });
 
   it("leaves out the build cost of a blueprint from a workspace older than the records", async () => {
@@ -537,7 +546,7 @@ describe("UsageStore", () => {
     expect(after[4].overview.spend.total.value).toBe(12 * 1.5);
     expect(after[4].overview.gadgets.used.value).toBe(2);
     expect(after[4].people.people.find(person => person.id === "ada@example.com")).toMatchObject(
-        { activeDays: 12, turns: 24, spend: 12, workspaces: 2, gadgetsBuilt: 12 });
+        { activeDays: 12, turns: 24, spend: 12, workspaces: 2 });
     expect(after[4].connections[0].calls.value).toBe(24);
   });
 
@@ -664,6 +673,55 @@ describe("UsageStore", () => {
         ids({ droppedOff: true }), ids({ tier: "new", droppedOff: true })];
     });
     expect(pages).toEqual([[2, "Ada", "Cy"], [1, "Dee"], [1, "Bob"], [1, "Cy"], [0]]);
+  });
+
+  it("names each gadget's maker, whose gadgets built add up to the gadgets made", async () => {
+    let read = await withStore(store => {
+      store.recordActive("ada@example.com", "2026-12-10");
+      store.record({ workspaceId: "w1", about: { title: "Ada's", owner: "ada@example.com",
+        gadgets: [{ gadgetId: "1", title: "Hers", created: "2026-12-12" },
+          { gadgetId: "2", title: "Bob's", created: "2026-12-11" },
+          { gadgetId: "3", title: "Unknown", created: "2026-12-10" }] },
+      // Bob builds in Ada's workspace; the third gadget's maker went unrecorded.
+      gadgetsCreated: [
+        { day: "2026-12-12", userId: "ada@example.com", count: 1, gadgetId: "1" },
+        { day: "2026-12-11", userId: "bob@example.com", count: 1, gadgetId: "2" },
+        { day: "2026-12-10", userId: "ada@example.com", count: 1 }] });
+      let people: DirectoryPerson[] = [{ id: "ada@example.com", name: "Ada" },
+        { id: "bob@example.com", name: "Bob" }];
+      let names = new Map(people.map(person => [person.id, person.name]));
+      return {
+        overview: store.overview(7, NOW, NO_DIRECTORY, people),
+        built: store.people({ days: 7, sort: "name", direction: "asc", offset: 0, limit: 10 },
+            NOW, people).people.map(person => person.gadgetsBuilt),
+        page: store.gadgets({ days: 7, sort: "created", direction: "desc", query: "", offset: 0,
+          limit: 10 }, NOW, names),
+      };
+    });
+    expect(read.overview.gadgets).toMatchObject(
+        { created: { value: 3 }, createdWithoutMaker: 1 });
+    expect(read.built).toEqual([1, 1]);
+    expect(read.page.gadgets.map(gadget => [gadget.title, gadget.owner?.name, gadget.maker?.name]))
+        .toEqual([["Hers", "Ada", "Ada"], ["Bob's", "Ada", "Bob"], ["Unknown", "Ada", undefined]]);
+    // A store that kept both from its start: since usage was first recorded.
+    expect(read.page).toMatchObject(
+        { makersSince: "2026-12-10", gadgetCallsSince: "2026-12-10" });
+  });
+
+  it("dates makers and gadgets' own calls from the day a store from before them learnt them",
+      async () => {
+    let page = await runInDurableObject(env.TEST_USAGE.getByName(crypto.randomUUID()),
+        (_instance, state) => {
+      let sql = state.storage.sql;
+      new UsageStore(sql).recordActive("ada@example.com", "2026-12-01");
+      sql.exec("DROP INDEX gadget_refs_unlisted");
+      sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
+      sql.exec("UPDATE usage_meta SET value = '6' WHERE key = 'schema'");
+      return new UsageStore(sql).gadgets({ days: 7, sort: "created", direction: "desc",
+        query: "", offset: 0, limit: 10 }, NOW);
+    });
+    let today = new Date().toISOString().slice(0, 10);
+    expect(page).toMatchObject({ makersSince: today, gadgetCallsSince: today });
   });
 
   it("lists the gadgets each overview figure counts, by runs too, ties broken by use", async () => {
@@ -1062,8 +1120,8 @@ describe("UsageRecorder", () => {
     instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, 0.5, false);
     instance.opened();
     instance.opened();
-    instance.gadgetCreated("ada");
-    instance.gadgetCreated("ada");
+    instance.gadgetCreated("ada", "1");
+    instance.gadgetCreated("ada", "2");
     instance.gadgetOpened("1", "bob", true);
     instance.gadgetOpened("1", "bob", true);
     instance.connectionCall({ vendor: "github", source: "chat", userId: "ada", resource: "issue" });
@@ -1079,7 +1137,9 @@ describe("UsageRecorder", () => {
     await instance.flush();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ workspaceId: "w1", opened: [expect.any(String)],
-      gadgetsCreated: [{ userId: "ada", count: 2 }], about: { title: "W", owner: "ada" },
+      // Each gadget made apart, its maker named.
+      gadgetsCreated: [{ userId: "ada", count: 1, gadgetId: "1" },
+        { userId: "ada", count: 1, gadgetId: "2" }], about: { title: "W", owner: "ada" },
       gadgetOpens: [{ gadgetId: "1", userId: "bob", other: true }],
       connectionCalls: [{ vendor: "github", calls: 2 }] });
     expect(stored()).toBeUndefined();
