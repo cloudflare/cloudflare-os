@@ -1386,30 +1386,38 @@ while they load or could not be read): a change is shown at once and made (`chan
 refusal they are read again, why being said over the part (`useAttempt`). What is written at
 length is saved or discarded by hand (`SettingText`), as Enter is a new line there.
 
-- Insights, first (`admin-insights`, named apart from the personal Usage & billing): how the
-  deployment is used over the last 7, 30 or 90 days, which every view follows
+- Insights, first (`admin-insights`, named apart from the personal Usage & billing, and the one
+  part laid out wider, for its tables): how the deployment is used over the last 7, 30 or 90 days, which every view follows
   (`AdminUsageSettings`, whose tabs, window and Refresh stay up while it loads, held frames
   standing in, and keep what was shown over a refresh that fails; errors are said plainly, never
   the server's message). Every change is said one way (`formatChange`: a signed percentage, a
   signed difference from a base under 10, Same or New, what it was before on pointing at it), and
-  every last-active or last-used day one way too (`formatLastDay`, from UTC days alike). Overview:
-  people, spend and reach, each against the window before only where that was recorded all through
-  (`comparesWithBefore`); adoption (what active people did, in parts that add up to them, and how
+  every last-active or last-used day one way too (`formatLastDay`, from UTC days alike). A dash is
+  only for what does not apply, and says why (`Dash`); a zero is written as one (`$0.00`). Hints
+  open on pointing and on pressing, and are descriptions rather than stops by key (`UsageHint`).
+  Overview: what was turned out (built, opened, actions in services, blueprint copies), then people,
+  spend and gadgets, each against the window before only where that was recorded all through
+  (`comparesWithBefore`), the rows of a fixed span (last 28 days, this month) saying so, and a
+  figure that a list counts leading to it, ordered or narrowed so (`UsageDrill`, a fresh start of
+  that view each time, not kept in the address); adoption (what active people did, in parts that add up to them, and how
   often each account comes over its last 28 days); activity and spend by source by day
   (`components/DailyChart`, SVG from Kumo's tokens, stacked where it has several bar series, the
-  days before recording shaded, today drawn as so far in the same slot as every day); and spend by
+  days before recording shaded, today hatched or hollow and labelled so far in the same slot as every
+  day); and spend by
   model and by source. What was billed through AI Gateway shows only where the Gateway models
   settings say models come through it. People and Gadgets: ordered both ways from a heading,
   searched (and Gadgets narrowed) and paged by the server (`usage/UsageList`), scrolling sideways
   in their card with the first column kept in view rather than squeezing; the columns are chosen in
   `components/ColumnPicker` and kept on this device (`prefs/insightsColumns.ts`, as choices, so a
   new column shows by default); a row opens a dialog of its own (`UsagePerson`, from
-  `getUsagePerson` and the lists; `UsageGadget`). Gatekeepers (`view=gatekeepers`): calls and
+  `getUsagePerson` and the lists; `UsageGadget`, whose owner opens theirs), each leading with a few
+  figures large (`usage/UsageDialog.tsx`). Gatekeepers (`view=gatekeepers`): calls and
   actions to each gatekeeper by source (`components/SegmentBar`), with the services' names, logos
   and resource types from `listGatekeeperVendors`. Blueprints: what they saved (an estimate, said
   so, counting only copies of blueprints with a build cost), then each, most made first, their
   copies by day as tiny bars on one scale (`components/MiniBars`). One colour means one thing
-  throughout (`usage/usagePalette.ts` over `components/chartTones.ts`): a source, money or people;
+  throughout (`usage/usagePalette.ts` over `components/chartTones.ts`): a source, money, people
+  (the accent) or building;
   money follows one rule (`formatMoney`). The view and
   window are in the address beside the part (`?section=admin-insights&view=people&days=7`, read by
   `usageShownOf`, plain and tested), replaced as the audit log's filters are. The overview is read

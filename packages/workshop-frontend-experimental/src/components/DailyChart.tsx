@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { dayAfterKey, dayAt, labelledDays, niceTicks } from './chartScale'
 import { TONE_BG as SWATCH, TONE_FILL as FILL, TONE_STROKE as STROKE, type ChartTone } from './chartTones'
@@ -10,6 +10,8 @@ export type DailySeries = {
   /** One value a day, in the order of the chart's days. */
   values: number[]
   tone: ChartTone
+  /** Drawn dashed and thinner, as a line of context for the others rather than one to follow. */
+  dashed?: boolean
 }
 
 export type DailyChartProps = {
@@ -33,14 +35,16 @@ export type DailyChartProps = {
    * are shaded and say so, rather than drawn as nothing.
    */
   firstKnown?: number
-  /** The last day is today, still under way: drawn fainter, and said to be so far. */
+  /** The last day is today, still under way: hatched or hollow, and said to be so far, under it too. */
   partialLast?: boolean
   height?: number
 }
 
-// The plot's room: on the left for the axis's values, below for its days.
+// The plot's room: on the left for the axis's values, below for its days, and a line more under
+// today's where it is so far.
 const AXIS_WIDTH = 44
 const AXIS_HEIGHT = 24
+const SO_FAR_HEIGHT = 13
 const TOP = 8
 // How much room an axis name of a day needs.
 const DAY_LABEL_ROOM = 64
@@ -54,6 +58,7 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
   const frame = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [active, setActive] = useState<number>()
+  const hatch = useId()
 
   useLayoutEffect(() => {
     const element = frame.current
@@ -73,7 +78,8 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
   const empty = count > firstKnown && totals.slice(firstKnown).every((total) => total === 0)
   const top = ticks.at(-1)!
   const plotWidth = Math.max(0, width - AXIS_WIDTH)
-  const plotHeight = height - AXIS_HEIGHT - TOP
+  const axisHeight = AXIS_HEIGHT + (partialLast ? SO_FAR_HEIGHT : 0)
+  const plotHeight = height - axisHeight - TOP
   const band = count > 0 ? plotWidth / count : 0
   const xOf = (index: number) => AXIS_WIDTH + band * (index + 0.5)
   const yOf = (value: number) => TOP + plotHeight - (value / top) * plotHeight
@@ -122,9 +128,15 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
     <div className="flex flex-col gap-3">
       {series.length > 1 && (
         <ul aria-hidden="true" className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-kumo-subtle">
-          {series.map(({ label: name, tone }) => (
+          {series.map(({ label: name, tone, dashed }) => (
             <li key={name} className="flex items-center gap-1.5">
-              <span className={cn('size-2 rounded-full', SWATCH[tone])} />
+              {dashed
+                ? (
+                    <svg width="12" height="8" className={STROKE[tone]}>
+                      <path d="M1,4H11" strokeWidth={2} strokeDasharray="3 2" />
+                    </svg>
+                  )
+                : <span className={cn('size-2 rounded-full', SWATCH[tone])} />}
               {name}
             </li>
           ))}
@@ -143,6 +155,16 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
       >
         {width > 0 && (
           <svg aria-hidden="true" width={width} height={height} className="block overflow-visible text-[11px] text-kumo-subtle">
+            {/* Today's bar, still under way: in its colours, but hatched, which reads on either theme as fading would not. */}
+            <defs>
+              <pattern id={`${hatch}-lines`} width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="4" height="4" fill="white" fillOpacity="0.3" />
+                <rect width="2" height="4" fill="white" />
+              </pattern>
+              <mask id={`${hatch}-mask`} maskContentUnits="userSpaceOnUse">
+                <rect x={0} y={0} width={width} height={height} fill={`url(#${hatch}-lines)`} />
+              </mask>
+            </defs>
             {ticks.map((tick) => (
               <g key={tick}>
                 <line x1={AXIS_WIDTH} x2={width} y1={yOf(tick)} y2={yOf(tick)} className={tick === 0 ? 'stroke-kumo-contrast/20' : 'stroke-kumo-contrast/8'} shapeRendering="crispEdges" />
@@ -159,10 +181,11 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
             )}
             {named.map((index) => (
               // Under its own bar or point, the last day's too, which has the same slot as every other.
-              <text key={index} x={xOf(index)} y={height - 6} textAnchor="middle" fill="currentColor">
+              <text key={index} x={xOf(index)} y={height - 6 - (partialLast ? SO_FAR_HEIGHT : 0)} textAnchor="middle" fill="currentColor">
                 {days[index]}
               </text>
             ))}
+            {partialLast && count > 0 && <text x={xOf(last)} y={height - 6} textAnchor="middle" fill="currentColor">so far</text>}
             {active !== undefined && kind === 'line' && (
               <line x1={xOf(active)} x2={xOf(active)} y1={TOP} y2={TOP + plotHeight} className="stroke-kumo-contrast/20" shapeRendering="crispEdges" />
             )}
@@ -172,13 +195,14 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
             {kind === 'bar' && days.map((_, index) => {
               if (index < firstKnown || (totals[index] ?? 0) <= 0) return null
               const x = xOf(index) - barWidth / 2
-              // The one pointed at stands out; until one is, today's is fainter, as it is not over.
-              const faded = active === undefined ? partialLast && index === last && 'opacity-45' : active !== index && 'opacity-40'
+              // The one pointed at stands out; today's is hatched, as it is not over.
+              const faded = active !== undefined && active !== index && 'opacity-40'
+              const hatched = partialLast && index === last
               // Each series on the ones before it; the top one rounded at the top, standing on the rest.
               let base = 0
               const parts = series.map(({ values, tone }) => ({ from: base, to: (base += values[index] ?? 0), tone })).filter(({ from, to }) => to > from)
               return (
-                <g key={index} className={cn('transition-opacity duration-150 motion-reduce:transition-none', faded)}>
+                <g key={index} mask={hatched ? `url(#${hatch}-mask)` : undefined} className={cn('transition-opacity duration-150 motion-reduce:transition-none', faded)}>
                   {parts.map(({ from, to, tone }, at) => {
                     const y = yOf(to)
                     const barHeight = yOf(from) - y
@@ -194,20 +218,25 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
                 </g>
               )
             })}
-            {kind === 'line' && !empty && series.map(({ label: name, values, tone }) => {
-              // Today's step is dashed, as it is not over.
+            {kind === 'line' && !empty && series.map(({ label: name, values, tone, dashed }) => {
+              // Today's step is dotted, and its point hollow, as it is not over.
               const whole = partialLast ? values.slice(0, last) : values
+              const stroke = dashed ? 1.5 : 2
               return (
                 <g key={name} className={STROKE[tone]}>
                   <path
                     d={whole.slice(firstKnown).map((value, index) => `${index === 0 ? 'M' : 'L'}${xOf(index + firstKnown)},${yOf(value)}`).join('')}
                     fill="none"
-                    strokeWidth={2}
+                    strokeWidth={stroke}
                     strokeLinejoin="round"
-                    strokeLinecap="round"
+                    strokeLinecap={dashed ? 'butt' : 'round'}
+                    strokeDasharray={dashed ? '4 3' : undefined}
                   />
                   {partialLast && last - 1 >= firstKnown && (
-                    <path d={`M${xOf(last - 1)},${yOf(values[last - 1] ?? 0)}L${xOf(last)},${yOf(values[last] ?? 0)}`} fill="none" strokeWidth={2} strokeLinecap="round" strokeDasharray="2 4" />
+                    <>
+                      <path d={`M${xOf(last - 1)},${yOf(values[last - 1] ?? 0)}L${xOf(last)},${yOf(values[last] ?? 0)}`} fill="none" strokeWidth={stroke} strokeLinecap="round" strokeDasharray="2 4" />
+                      {active !== last && !dashed && <circle cx={xOf(last)} cy={yOf(values[last] ?? 0)} r={3} strokeWidth={1.5} className="fill-kumo-tint" />}
+                    </>
                   )}
                 </g>
               )

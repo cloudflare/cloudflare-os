@@ -5,7 +5,8 @@ import { cn } from '@cloudflare/kumo/utils'
 import type { AdminUsagePeopleSort, AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, UNKNOWN, utcDay } from './usageFigures'
-import { Briefs, DashLegend, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { Dash } from './UsageHint'
 import { TIER_NAMES } from './UsageOverview'
 import { UsagePerson } from './UsagePerson'
 import { useUsageRead } from './useUsageRead'
@@ -33,6 +34,8 @@ type Column = {
   brief?: (person: AdminUsagePerson, now: Date) => string
   /** The exact value, on pointing at the cell. */
   title?: (person: AdminUsagePerson) => string | undefined
+  /** Why it does not apply to someone, where it does not: their cell is a dash that says so. */
+  why?: (person: AdminUsagePerson) => string | undefined
 }
 
 const lastActiveOf = ({ lastActive }: AdminUsagePerson, now: Date) => (lastActive === undefined ? 'Never' : formatLastDay(lastActive, utcDay(now)))
@@ -43,14 +46,14 @@ const COLUMNS: Column[] = [
   { id: 'lastActive', label: 'Last active', shown: true, width: 'w-24', sort: 'lastActive', value: lastActiveOf, title: (p) => p.lastActive && `${formatDayWithYear(p.lastActive)} (UTC)` },
   { id: 'tier', label: 'How often', hint: 'How often they are active, over their last 28 days', shown: false, width: 'w-28', value: (p) => TIER_NAMES[p.tier], brief: (p) => TIER_NAMES[p.tier] },
   { id: 'activeDays', label: 'Active days', shown: true, width: 'w-24', figure: true, sort: 'activeDays', value: (p) => formatCount(p.activeDays), brief: (p) => `${plural(p.activeDays, 'day', 'days')} active` },
+  { id: 'spend', label: 'Spend', shown: true, width: 'w-24', figure: true, sort: 'spend', value: (p) => formatMoney(p.spend), brief: (p) => `${formatMoney(p.spend)} spent` },
   { id: 'peopleReached', label: 'People reached', hint: 'Other people who opened a gadget they own', shown: true, width: 'w-34', figure: true, sort: 'peopleReached', value: (p) => formatCount(p.peopleReached), brief: (p) => `reached ${plural(p.peopleReached, 'person', 'people')}` },
   { id: 'blueprintCopies', label: 'Blueprint copies', hint: 'Gadgets made from blueprints they published', shown: true, width: 'w-36', figure: true, sort: 'blueprintCopies', value: (p) => formatCount(p.blueprintCopies), brief: (p) => plural(p.blueprintCopies, 'blueprint copy', 'blueprint copies') },
   { id: 'workspaces', label: 'Workspaces', shown: false, width: 'w-24', figure: true, sort: 'workspaces', value: (p) => formatCount(p.workspaces), brief: (p) => plural(p.workspaces, 'workspace', 'workspaces') },
   { id: 'turns', label: 'Turns', hint: 'Agent turns they started', shown: false, width: 'w-16', figure: true, sort: 'turns', value: (p) => formatCount(p.turns), brief: (p) => plural(p.turns, 'turn', 'turns') },
   { id: 'gadgetsBuilt', label: 'Gadgets built', hint: 'Gadgets they made', shown: false, width: 'w-28', figure: true, sort: 'gadgetsBuilt', value: (p) => formatCount(p.gadgetsBuilt), brief: (p) => `${formatCount(p.gadgetsBuilt)} built` },
   { id: 'gadgetsUsed', label: 'Gadgets used', hint: 'Different gadgets they opened', shown: false, width: 'w-28', figure: true, sort: 'gadgetsUsed', value: (p) => formatCount(p.gadgetsUsed), brief: (p) => `${formatCount(p.gadgetsUsed)} used` },
-  { id: 'spend', label: 'Spend', shown: true, width: 'w-22', figure: true, sort: 'spend', value: (p) => formatMoney(p.spend) },
-  { id: 'topModel', label: 'Top model', hint: 'The model most of their spend went to', shown: false, width: 'w-38', value: (p) => (p.topModel ? modelName(p.topModel) : UNKNOWN), brief: (p) => (p.topModel ? modelName(p.topModel) : '') },
+  { id: 'topModel', label: 'Top model', hint: 'The model most of their spend went to', shown: false, width: 'w-38', value: (p) => (p.topModel ? modelName(p.topModel) : UNKNOWN), brief: (p) => (p.topModel ? modelName(p.topModel) : ''), why: (p) => (p.topModel ? undefined : 'No model spend in this time') },
 ]
 
 const DEFAULT_ORDER: Order<AdminUsagePeopleSort> = { by: 'peopleReached', direction: 'desc' }
@@ -60,6 +63,8 @@ export type UsagePeopleProps = {
   reloads: number
   /** How many were active in the window, as the overview counts them. */
   active: number
+  /** What it is ordered by at first, most first, where a figure on the overview led here. */
+  sort?: AdminUsagePeopleSort
 }
 
 /**
@@ -73,9 +78,9 @@ export type UsagePeopleProps = {
  * device). On a narrow list only the figure ordered by (or the spend) has a column, and the rest
  * chosen are said under the name. Choosing someone shows what they did.
  */
-export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
+export const UsagePeople = ({ days, reloads, active, sort }: UsagePeopleProps) => {
   const { typed, setTyped, query } = useSearch()
-  const [order, setOrder] = useState(DEFAULT_ORDER)
+  const [order, setOrder] = useState<Order<AdminUsagePeopleSort>>(sort ? { by: sort, direction: sort === 'name' ? 'asc' : 'desc' } : DEFAULT_ORDER)
   const [choices, setChoices] = useState<ColumnChoices>(readPeopleColumns)
   const [chosen, setChosen] = useState<AdminUsagePerson>()
   const narrow = useNarrowScreen()
@@ -192,7 +197,7 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
                                     idle || column.id === 'lastActive' || column.id === 'topModel' ? 'text-kumo-subtle' : 'text-kumo-default',
                                   )}
                                 >
-                                  {column.value(person, now)}
+                                  {column.why?.(person) ? <Dash why={column.why(person)!} /> : column.value(person, now)}
                                 </td>
                               ))}
                             </tr>
@@ -203,7 +208,6 @@ export const UsagePeople = ({ days, reloads, active }: UsagePeopleProps) => {
                   )}
             </SettingsCard>
           </div>
-          {page.people.length > 0 && <DashLegend />}
           <Pager label="People pages" offset={offset} count={page.people.length} total={page.total} next={page.next} pageSize={USAGE_PEOPLE_PAGE_SIZE} busy={busy} onTurn={turn} />
         </>
       )}

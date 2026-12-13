@@ -7,7 +7,7 @@ import {
 
 describe('formatMoney', () => {
   it('keeps cents below ten thousand, whole dollars below a million, and three figures from there', () => {
-    expect(formatMoney(0)).toBe('$0')
+    expect(formatMoney(0)).toBe('$0.00')
     expect(formatMoney(0.004)).toBe('<$0.01')
     expect(formatMoney(0.42)).toBe('$0.42')
     expect(formatMoney(12.3)).toBe('$12.30')

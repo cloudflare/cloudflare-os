@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { ArrowLeft01Icon, Settings01Icon } from '@/components/icons'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
+import { cn } from '@cloudflare/kumo/utils'
 import { Button, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useApi } from '@/rpc/ApiContext'
@@ -24,6 +25,9 @@ import { FIRST_SECTION, isAdminSection, sectionInfo, settingsNavGroups, type Set
 import { UsageSettings } from './UsageSettings'
 import { useOwnAvatar } from './useOwnAvatar'
 import { signOut } from '@/rpc/signOut'
+
+// The parts with tables and charts to lay out, which have the room of a wider page; the rest read as a column of text does.
+const WIDE_SECTIONS = new Set<SettingsSection>(['admin-insights'])
 
 export type SettingsPaneProps = {
   /** The part the address names, or none. */
@@ -120,7 +124,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, usa
         {info
           ? (
               // Another part is another page, cut to.
-              <div key={info.id} className="mx-auto flex w-full max-w-3xl flex-col gap-12 pt-4 pb-12">
+              <div key={info.id} className={cn('mx-auto flex w-full flex-col gap-12 pt-4 pb-12', WIDE_SECTIONS.has(info.id) ? 'max-w-6xl' : 'max-w-3xl')}>
                 {isAdminSection(info.id) && !admin
                   ? <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
                   : parts[info.id]}

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ArrowRight01Icon } from '@/components/icons'
 import { ADMIN_USAGE_TIER_DAYS, type AdminUsageCount, type AdminUsageOverview, type AdminUsageTier } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { SettingsCard, SettingsGroup } from '@gadgets/ui'
@@ -8,33 +9,94 @@ import { SegmentBar } from '@/components/SegmentBar'
 import { formatTokenCount } from '@/components/usageFormat'
 import {
   comparesWithBefore, firstRecordedDay, formatAxisMoney, formatCompactCount, formatCount, formatDay, formatLongDay, formatMoney, formatMonthName, formatShare,
-  modelName, SOURCE_DETAILS, SOURCE_NAMES,
+  modelName, SOURCE_DETAILS, SOURCE_NAMES, type UsageDrill,
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { useAdminSettings } from '../useAdminSettings'
-import { ADOPTION_TONES, MONEY_TONE, PEOPLE_TONE, SOURCE_TONES, TIER_TONES } from './usagePalette'
+import { ADOPTION_TONES, BUILT_TONE, MONEY_TONE, PEOPLE_TONE, SOURCE_TONES, TIER_TONES } from './usagePalette'
 import { ChangeLine, ChangeNote } from './UsageSummary'
+
+// The views a figure can lead to, by name, as their tabs say it.
+const VIEW_NAMES: Record<UsageDrill['view'], string> = { people: 'People', gadgets: 'Gadgets', gatekeepers: 'Gatekeepers', blueprints: 'Blueprints' }
+
+// A figure that leads to the view listing what it counts: the figure is the link, the view's name
+// said to whatever reads it out and on pointing.
+const Drill = ({ to, onDrill, children }: { to: UsageDrill; onDrill: (to: UsageDrill) => void; children: ReactNode }) => (
+  <button
+    type="button"
+    title={`Show in ${VIEW_NAMES[to.view]}`}
+    onClick={() => onDrill(to)}
+    className="cursor-pointer rounded-sm tabular-nums decoration-current/40 underline-offset-4 hover:underline focus-visible:outline-offset-2"
+  >
+    {children}
+    <span className="sr-only">, show in {VIEW_NAMES[to.view]}</span>
+  </button>
+)
+
+type LineProps = {
+  label: ReactNode
+  /** The fixed span it counts over where that is not the window, said after the label: "last 28 days". */
+  span?: string
+  change?: AdminUsageCount
+  days: number
+  /** Anything that qualifies the value, quieter, after it. */
+  after?: string
+  /** Where the value leads, as a link. */
+  to?: UsageDrill
+  onDrill?: (to: UsageDrill) => void
+  children: ReactNode
+}
 
 // A figure under a tile's headline, its value at the line's end; how it moved before the value, and
 // anything that qualifies it, quieter, after.
-const Line = ({ label, change, days, after, children }: { label: ReactNode; change?: AdminUsageCount; days: number; after?: string; children: ReactNode }) => (
+const Line = ({ label, span, change, days, after, to, onDrill, children }: LineProps) => (
   <div className="flex items-baseline justify-between gap-4 border-t border-kumo-line py-3 first:border-t-0">
-    <dt className="min-w-0 flex-1 text-kumo-subtle">{label}</dt>
+    <dt className="min-w-0 flex-1 text-kumo-subtle">
+      {label}
+      {span && <span className="text-sm whitespace-nowrap"> · {span}</span>}
+    </dt>
     <dd className="flex shrink-0 items-baseline gap-2 text-kumo-default tabular-nums">
       {change && <ChangeNote count={change} days={days} className="text-sm text-kumo-subtle" />}
-      {children}
+      {to && onDrill ? <Drill to={to} onDrill={onDrill}>{children}</Drill> : children}
       {after && <span className="text-sm text-kumo-subtle">{after}</span>}
     </dd>
   </div>
 )
 
+type OutputProps = {
+  label: string
+  hint: string
+  count: AdminUsageCount
+  days: number
+  compare: boolean
+  to: UsageDrill
+  onDrill: (to: UsageDrill) => void
+}
+
+// One of what the deployment turned out in the window, at the top of the overview, leading to the view that lists it.
+const Output = ({ label, hint, count, days, compare, to, onDrill }: OutputProps) => (
+  <li className="flex min-w-0 flex-col py-4">
+    <span className="text-sm text-kumo-subtle"><UsageHint hint={hint}>{label}</UsageHint></span>
+    <button
+      type="button"
+      onClick={() => onDrill(to)}
+      className="group mt-1 flex cursor-pointer items-center gap-1.5 self-start rounded-sm text-2xl font-medium text-kumo-default tabular-nums focus-visible:outline-offset-2"
+    >
+      {formatCount(count.value)}
+      <span className="sr-only">, show in {VIEW_NAMES[to.view]}</span>
+      <ArrowRight01Icon aria-hidden="true" className="size-4 text-kumo-subtle opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none" />
+    </button>
+    {compare && <ChangeNote count={count} days={days} className="mt-0.5 text-sm text-kumo-subtle" />}
+  </li>
+)
+
 // A heading inside a tile, over lines that are of something other than the window.
 const LineHeading = ({ children }: { children: ReactNode }) => (
-  <div className="border-t border-kumo-line pt-4 pb-1 text-xs font-medium tracking-wide text-kumo-subtle uppercase">{children}</div>
+  <div className="border-t border-kumo-line pt-4 pb-1 text-sm font-medium text-kumo-subtle">{children}</div>
 )
 
 type TileProps = {
-  title: string
+  title: ReactNode
   /** The figure the tile is for, large. */
   value: string
   /** What the figure counts, after it. */
@@ -48,9 +110,9 @@ type TileProps = {
 }
 
 // One of the headline figures, on a surface of its own, with what goes with it under it.
-const Tile = ({ title, value, unit, change, note, days, children }: TileProps) => (
+const Tile = ({ title, label, value, unit, change, note, days, children }: TileProps & { label: string }) => (
   <SettingsCard>
-    <section aria-label={title} className="flex flex-col border-b border-kumo-line py-4">
+    <section aria-label={label} className="flex flex-col border-b border-kumo-line py-4">
       <h3 className="text-sm text-kumo-subtle">{title}</h3>
       <p className="mt-1 text-kumo-subtle">
         <span className="text-2xl font-medium text-kumo-default tabular-nums">{value}</span>
@@ -83,9 +145,9 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
 export const TIER_NAMES: Record<AdminUsageTier, string> = { frequent: 'Most days', weekly: 'Weekly', occasional: 'Now and then', inactive: 'Not active' }
 
 const TIERS = [
-  { key: 'frequent', label: 'Most days', hint: `Active on ${16} or more of their last ${ADMIN_USAGE_TIER_DAYS} days` },
-  { key: 'weekly', label: 'Weekly', hint: `Active on 4 to 15 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
-  { key: 'occasional', label: 'Now and then', hint: `Active on 1 to 3 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
+  { key: 'frequent', label: 'Most days', hint: `Active on 16 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account` },
+  { key: 'weekly', label: 'Weekly', hint: `Active on 4 to 15 of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account` },
+  { key: 'occasional', label: 'Now and then', hint: `Active on 1 to 3 of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account` },
   { key: 'inactive', label: 'Not active', hint: `Not active in their last ${ADMIN_USAGE_TIER_DAYS} days` },
 ] as const satisfies { key: AdminUsageTier; label: string; hint: string }[]
 
@@ -113,8 +175,8 @@ const Key = ({ tone, label, hint, value }: { tone: ChartTone; label: string; hin
  * spend went, by model and by source. What was billed through AI Gateway is said only where the
  * deployment provides models through it, as the Gateway models settings say.
  */
-export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) => {
-  const { days, from, trackingSince, people, spend, gadgets, byDay } = overview
+export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverview; onDrill: (to: UsageDrill) => void }) => {
+  const { days, from, trackingSince, people, spend, gadgets, blueprints, connections, byDay } = overview
   // Against a window before that was not recorded all through, every change would read as growth.
   const compare = comparesWithBefore(from, days, trackingSince)
   const firstKnown = firstRecordedDay(byDay.map(({ day }) => day), trackingSince)
@@ -131,50 +193,69 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
 
   return (
     <>
-      {/* Side by side where the part is wide enough for all three. */}
-      <div className="@container">
+      {/* What the deployment turned out, before what it cost, each leading to the view that lists it; then the tiles, side by side where the part is wide enough for all three. */}
+      <div className="flex flex-col gap-3 @container">
+        <SettingsCard>
+          <ul aria-label="What was made and done" className="grid grid-cols-2 gap-x-6 @2xl:grid-cols-4">
+            <Output label="Gadgets built" hint="Gadgets made in this time, from scratch or from a blueprint" count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', sort: 'created' }} onDrill={onDrill} />
+            <Output label="Gadgets opened" hint="Different gadgets anyone opened in this time" count={gadgets.used} days={days} compare={compare} to={{ view: 'gadgets', filter: 'used' }} onDrill={onDrill} />
+            <Output label="Actions in services" hint="Things gatekeepers did in connected services, such as mail sent or an issue filed" count={connections.actionsTaken} days={days} compare={compare} to={{ view: 'gatekeepers' }} onDrill={onDrill} />
+            <Output label="Blueprint copies" hint="Gadgets made from a blueprint in this time" count={blueprints.instantiations} days={days} compare={compare} to={{ view: 'blueprints' }} onDrill={onDrill} />
+          </ul>
+        </SettingsCard>
         <div className="grid gap-3 @2xl:grid-cols-3">
-          <Tile title="People" value={formatCount(people.active.value)} unit="active" change={against(people.active)} days={days}>
-            <Line label={<UsageHint hint={`Active on 8 or more of their last ${ADMIN_USAGE_TIER_DAYS} days`}>Engaged</UsageHint>} change={against(people.engaged)} days={days}>{formatCount(people.engaged.value)}</Line>
+          <Tile
+            title="People"
+            label="People"
+            value={formatCount(people.active.value)}
+            unit={`of ${formatCount(people.total)} active${people.total > 0 ? ` (${formatShare(people.active.value, people.total)})` : ''}`}
+            change={against(people.active)}
+            days={days}
+          >
+            <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days} to={{ view: 'people', sort: 'lastActive' }} onDrill={onDrill}>{formatCount(people.droppedOff)}</Line>
+            <Line label={<UsageHint hint={`Accounts made in this time, of ${formatCount(people.total)} in all`}>New accounts</UsageHint>} change={against(people.created)} days={days}>{formatCount(people.created.value)}</Line>
+            <Line label={<UsageHint hint={`Active on 8 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, fewer for a newer account`}>Engaged</UsageHint>} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.engaged)} days={days} to={{ view: 'people', sort: 'activeDays' }} onDrill={onDrill}>
+              {formatCount(people.engaged.value)}
+            </Line>
             {people.monthlyActive > 0 && (
-              <Line label={<UsageHint hint="People active in the last 7 days, of those active in the last 30">Weekly of monthly</UsageHint>} days={days}>
+              <Line label={<UsageHint hint="People active in the last 7 days, of those active in the last 30">Weekly of monthly</UsageHint>} span="last 30 days" days={days}>
                 {formatShare(people.weeklyActive, people.monthlyActive)}
               </Line>
             )}
-            <Line label={<UsageHint hint={`Active in the ${days} days before, not in these`}>Dropped off</UsageHint>} days={days}>{formatCount(people.droppedOff)}</Line>
-            <Line label={<UsageHint hint={`Accounts made in this time, of ${formatCount(people.total)} in all`}>New accounts</UsageHint>} change={against(people.created)} days={days}>{formatCount(people.created.value)}</Line>
           </Tile>
-          <Tile title="Spend" value={formatMoney(spend.total.value)} change={against(spend.total)} days={days}>
-            <Line label="Per active person" days={days}>{formatMoney(spend.perActivePerson)}</Line>
+          <Tile
+            title={<UsageHint hint="What models cost for chats, agents, automations and gadgets: as AI Gateway priced it where it did, and at list prices otherwise">Spend</UsageHint>}
+            label="Spend"
+            value={formatMoney(spend.total.value)}
+            change={against(spend.total)}
+            note={viaGateway ? `${formatMoney(spend.confirmed)} priced · ${formatMoney(Math.max(0, spend.total.value - spend.confirmed))} estimated` : undefined}
+            days={days}
+          >
+            <Line label="Per active person" days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill}>{formatMoney(spend.perActivePerson)}</Line>
             {leaders > 0 && (
-              <Line label={<UsageHint hint="The share of spend charged to the people who spent most">{`Top ${leaders} ${leaders === 1 ? 'person' : 'people'}`}</UsageHint>} days={days}>
+              <Line label={<UsageHint hint="The share of spend charged to the people who spent most">{`Top ${leaders} ${leaders === 1 ? 'person' : 'people'}`}</UsageHint>} days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill}>
                 {formatShare(spend.topPeopleShare.share, 1)}
               </Line>
             )}
-            {viaGateway && spend.confirmed > 0 && (
-              <Line label={<UsageHint hint="Billed through AI Gateway; the rest is estimated from list prices">Billed via AI Gateway</UsageHint>} days={days}>
-                {formatShare(spend.confirmed, spend.total.value)}
-              </Line>
-            )}
             {/* The calendar month, apart from the window, so that the two are not read as one. */}
-            <LineHeading>{formatMonthName(spend.month.month)}</LineHeading>
+            <LineHeading>This month, {formatMonthName(spend.month.month)}</LineHeading>
             <Line label="So far" days={days}>{formatMoney(spend.month.toDate)}</Line>
-            <Line label="Projected" days={days}>{formatMoney(spend.month.projected)}</Line>
+            <Line label={<UsageHint hint="This month’s spend so far, carried on at its daily rate to the month’s end">Projected</UsageHint>} days={days}>{formatMoney(spend.month.projected)}</Line>
           </Tile>
           <Tile
             title="Gadgets"
-            value={formatCount(gadgets.usedByOthers.value)}
-            unit="used beyond their maker"
-            change={against(gadgets.usedByOthers)}
+            label="Gadgets"
+            value={formatCount(gadgets.used.value)}
+            unit={`of ${formatCount(gadgets.total)} opened`}
+            change={against(gadgets.used)}
             days={days}
           >
-            <Line label={<UsageHint hint="Different gadgets anyone opened in this time">Opened</UsageHint>} change={against(gadgets.used)} days={days} after={`of ${formatCount(gadgets.total)} in all`}>
-              {formatCount(gadgets.used.value)}
+            <Line label={<UsageHint hint="Gadgets someone besides their maker opened">Used beyond their maker</UsageHint>} change={against(gadgets.usedByOthers)} days={days} to={{ view: 'gadgets', sort: 'usersBesidesOwner' }} onDrill={onDrill}>
+              {formatCount(gadgets.usedByOthers.value)}
             </Line>
-            <Line label="Built" change={against(gadgets.created)} days={days}>{formatCount(gadgets.created.value)}</Line>
-            <Line label={<UsageHint hint="People who opened any gadget">Using gadgets</UsageHint>} change={against(gadgets.users)} days={days}>{formatCount(gadgets.users.value)}</Line>
-            <Line label={<UsageHint hint="People who own a gadget someone else opened">Their makers</UsageHint>} change={against(people.reachBuilders)} days={days}>{formatCount(people.reachBuilders.value)}</Line>
-            <Line label={<UsageHint hint="Times a schedule, event or callback woke a gadget">Automation runs</UsageHint>} change={against(gadgets.runs)} days={days}>{formatCount(gadgets.runs.value)}</Line>
+            <Line label={<UsageHint hint="People who opened any gadget">Using gadgets</UsageHint>} change={against(gadgets.users)} days={days} to={{ view: 'people', sort: 'gadgetsUsed' }} onDrill={onDrill}>{formatCount(gadgets.users.value)}</Line>
+            <Line label={<UsageHint hint="People who own a gadget someone else opened">Their makers</UsageHint>} change={against(people.reachBuilders)} days={days} to={{ view: 'people', sort: 'peopleReached' }} onDrill={onDrill}>{formatCount(people.reachBuilders.value)}</Line>
+            <Line label={<UsageHint hint="Times a schedule, event or callback woke a gadget">Automation runs</UsageHint>} change={against(gadgets.runs)} days={days} to={{ view: 'gadgets' }} onDrill={onDrill}>{formatCount(gadgets.runs.value)}</Line>
           </Tile>
         </div>
       </div>
@@ -208,8 +289,8 @@ export const UsageOverview = ({ overview }: { overview: AdminUsageOverview }) =>
               dayNames={dayNames}
               series={[
                 { label: 'Active', values: byDay.map(({ active }) => active), tone: PEOPLE_TONE },
-                ...(weekly ? [{ label: 'Weekly active', values: byDay.map(({ weeklyActive }) => weeklyActive), tone: 'soft' as const }] : []),
-                { label: 'Built', values: byDay.map(({ builders }) => builders), tone: 'neutral' },
+                ...(weekly ? [{ label: 'Weekly active', values: byDay.map(({ weeklyActive }) => weeklyActive), tone: 'neutral' as const, dashed: true }] : []),
+                { label: 'Built', values: byDay.map(({ builders }) => builders), tone: BUILT_TONE },
                 { label: 'Using gadgets', values: byDay.map(({ gadgetUsers }) => gadgetUsers), tone: SOURCE_TONES.gadget },
               ]}
               formatValue={formatCount}

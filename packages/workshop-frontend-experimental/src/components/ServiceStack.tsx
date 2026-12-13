@@ -1,10 +1,16 @@
 import { ServiceLogo } from './ServiceLogo'
+import { cn } from '@cloudflare/kumo/utils'
 import { Tooltip } from '@gadgets/ui'
 
 export type ServiceStackProps = {
   services: { name: string; logoUrl?: string; color?: string }[]
   /** What they have in common, ahead of each one's name where it is pointed at: "Needs". */
   label: string
+  /**
+   * Apart rather than overlapping, for a column of a table, where each is read on its own: three in
+   * full, then how many more.
+   */
+  spaced?: boolean
 }
 
 // More than this, and the last place says how many more there are.
@@ -27,17 +33,17 @@ const CUT = `url("data:image/svg+xml,${encodeURIComponent(
  * (`AvatarStack`), each saying which it is when pointed at, with a gap between one and the next
  * through which what is behind shows.
  */
-export const ServiceStack = ({ services, label }: ServiceStackProps) => {
-  const shown = services.length > SHOWN ? services.slice(0, SHOWN - 1) : services
+export const ServiceStack = ({ services, label, spaced = false }: ServiceStackProps) => {
+  const shown = services.length > SHOWN ? services.slice(0, spaced ? SHOWN : SHOWN - 1) : services
   const rest = services.slice(shown.length)
   const tiles = shown.length + (rest.length > 0 ? 1 : 0)
 
   return (
-    <span role="group" aria-label={label} className="flex shrink-0 items-center -space-x-1.5">
+    <span role="group" aria-label={label} className={cn('flex shrink-0 items-center', spaced ? 'gap-1' : '-space-x-1.5')}>
       {shown.map(({ name, logoUrl, color }, place) => (
         <Tooltip key={name} delay={TOOLTIP_DELAY} content={`${label} ${name}`}>
           {/* Cut under the next, unless it is the last. */}
-          <span role="img" aria-label={name} className="flex" style={place < tiles - 1 ? { maskImage: CUT } : undefined}>
+          <span role="img" aria-label={name} className="flex" style={!spaced && place < tiles - 1 ? { maskImage: CUT } : undefined}>
             <ServiceLogo name={name} src={logoUrl} color={color} tiny />
           </span>
         </Tooltip>

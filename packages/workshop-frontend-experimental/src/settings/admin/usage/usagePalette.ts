@@ -4,7 +4,7 @@ import type { ChartTone } from '@/components/chartTones'
 /**
  * What each colour means in Insights, the same on every view: a source of activity (Chats,
  * Agents, Automations, Gadgets, and Housekeeping for spend) is its colour wherever it is drawn,
- * money is teal, and people, which most charts are about, are the text's own colour.
+ * money is teal, people, which most charts are about, are the app's accent, and building is green.
  */
 export const SOURCE_TONES: Record<AdminUsagePurpose, ChartTone> = {
   chat: 'blue',
@@ -18,13 +18,16 @@ export const SOURCE_TONES: Record<AdminUsagePurpose, ChartTone> = {
 export const MONEY_TONE: ChartTone = 'teal'
 
 /** People, the series most charts are about. */
-export const PEOPLE_TONE: ChartTone = 'strong'
+export const PEOPLE_TONE: ChartTone = 'accent'
+
+/** Building: making or changing a gadget or automation, or publishing a blueprint. */
+export const BUILT_TONE: ChartTone = 'green'
 
 /** People by how often they came, most to least, as one bar: the text's colour, fading. */
 export const TIER_TONES: Record<AdminUsageTier, ChartTone> = { frequent: 'strong', weekly: 'neutral', occasional: 'soft', inactive: 'faint' }
 
 /**
- * What active people did, as one bar adding up to them: built in the people's colour, chatted only
+ * What active people did, as one bar adding up to them: built in building's colour, chatted only
  * and used gadgets only in their sources' colours, and only signed in the faintest.
  */
-export const ADOPTION_TONES = { builders: PEOPLE_TONE, chattedOnly: SOURCE_TONES.chat, gadgetsOnly: SOURCE_TONES.gadget, signedInOnly: 'faint' } as const satisfies Record<string, ChartTone>
+export const ADOPTION_TONES = { builders: BUILT_TONE, chattedOnly: SOURCE_TONES.chat, gadgetsOnly: SOURCE_TONES.gadget, signedInOnly: 'faint' } as const satisfies Record<string, ChartTone>

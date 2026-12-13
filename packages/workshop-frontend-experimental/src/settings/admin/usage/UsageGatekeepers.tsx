@@ -7,9 +7,9 @@ import { TONE_BG } from '@/components/chartTones'
 import { SegmentBar } from '@/components/SegmentBar'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import {
-  callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, sentenceCase, SOURCE_DETAILS, SOURCE_NAMES,
+  CALL_SOURCE_DETAILS, callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, sentenceCase, SOURCE_NAMES,
 } from './usageFigures'
-import { UsageHint } from './UsageHint'
+import { Dash, UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
 import { ReadFailed } from './UsageList'
@@ -22,7 +22,7 @@ const Legend = ({ shares }: { shares?: Map<AdminUsageConnectionSource, string> }
     {ADMIN_USAGE_CONNECTION_SOURCES.map((source) => (
       <li key={source} className="flex items-center gap-1.5">
         <span aria-hidden="true" className={cn('size-2 rounded-full', TONE_BG[SOURCE_TONES[source]])} />
-        <UsageHint hint={SOURCE_DETAILS[source]}>{SOURCE_NAMES[source]}</UsageHint>
+        <UsageHint hint={CALL_SOURCE_DETAILS[source]}>{SOURCE_NAMES[source]}</UsageHint>
         {shares && <span className="text-kumo-default tabular-nums">{shares.get(source)}</span>}
       </li>
     ))}
@@ -104,7 +104,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
         <Figure label="Gatekeepers used" value={formatCount(used.length)} days={days} />
         <Figure
           label={<UsageHint hint="Calls made by hooks, schedules and callbacks, with no one at the keyboard">From automations</UsageHint>}
-          value={total > 0 ? formatShare(sources.find(({ source }) => source === 'automation')?.calls ?? 0, total) : '—'}
+          value={total > 0 ? formatShare(sources.find(({ source }) => source === 'automation')?.calls ?? 0, total) : <Dash why="No calls in this time" />}
           days={days}
         />
       </Summary>

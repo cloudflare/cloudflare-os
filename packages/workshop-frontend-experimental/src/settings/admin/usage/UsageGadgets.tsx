@@ -3,11 +3,13 @@ import { ColumnPicker } from '@/components/ColumnPicker'
 import { ServiceStack } from '@/components/ServiceStack'
 import { readGadgetsColumns, writeGadgetsColumns, type ColumnChoices } from '@/prefs/insightsColumns'
 import { cn } from '@cloudflare/kumo/utils'
-import type { AdminUsageGadget, AdminUsageGadgetFilter, AdminUsageGadgetSort, AdminUsageOverview } from '@gadgets/workshop-shared/api'
+import type { AdminUsageGadget, AdminUsageGadgetFilter, AdminUsageGadgetSort, AdminUsageOverview, NamedUser } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
 import { formatCount, formatDayWithYear, formatLastDay, formatMoney, shownColumns, UNKNOWN, utcDay } from './usageFigures'
-import { SHARING_DETAILS, SHARING_NAMES, UsageGadget, workspaceLine } from './UsageGadget'
-import { Briefs, DashLegend, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { GADGET_PEOPLE_HINTS, SHARING_DETAILS, SHARING_NAMES, UsageGadget, workspaceLine } from './UsageGadget'
+import { Dash } from './UsageHint'
+import { UsagePerson } from './UsagePerson'
+import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -30,6 +32,8 @@ type Column = {
   brief?: (gadget: AdminUsageGadget, today: string) => string
   /** The exact value, on pointing at the cell. */
   title?: (gadget: AdminUsageGadget) => string | undefined
+  /** Why it does not apply to a gadget, where it does not: its cell is a dash that says so. */
+  why?: (gadget: AdminUsageGadget) => string | undefined
 }
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
@@ -38,12 +42,12 @@ const plural = (count: number, one: string, many: string) => `${formatCount(coun
 const COLUMNS: Column[] = [
   { id: 'owner', label: 'Owner', shown: true, value: (g) => g.owner?.name ?? '' },
   { id: 'sharing', label: 'Sharing', hint: 'Who can reach it: its owner alone, collaborators, or anyone with its link', shown: true, width: 'w-22', value: (g) => SHARING_NAMES[g.sharing], brief: (g) => SHARING_NAMES[g.sharing], title: (g) => SHARING_DETAILS[g.sharing] },
-  { id: 'created', label: 'Made', shown: false, width: 'w-22', sort: 'created', value: (g, today) => (g.created ? formatLastDay(g.created, today) : UNKNOWN), brief: (g, today) => (g.created ? `made ${formatLastDay(g.created, today)}` : ''), title: (g) => g.created && formatDayWithYear(g.created) },
+  { id: 'created', label: 'Made', shown: false, width: 'w-22', sort: 'created', value: (g, today) => (g.created ? formatLastDay(g.created, today) : UNKNOWN), brief: (g, today) => (g.created ? `made ${formatLastDay(g.created, today)}` : ''), title: (g) => g.created && formatDayWithYear(g.created), why: (g) => (g.created ? undefined : 'Made before usage was recorded') },
   { id: 'lastUsed', label: 'Last used', shown: true, width: 'w-24', sort: 'lastUsed', value: (g, today) => (g.lastUsed ? formatLastDay(g.lastUsed, today) : 'Never'), brief: (g, today) => (g.lastUsed ? `used ${formatLastDay(g.lastUsed, today)}` : 'never used'), title: (g) => g.lastUsed && formatDayWithYear(g.lastUsed) },
-  { id: 'usersBesidesOwner', label: 'Others using', hint: 'People who opened it besides its owner', shown: true, width: 'w-28', figure: true, sort: 'usersBesidesOwner', value: (g) => formatCount(g.usersBesidesOwner) },
-  { id: 'users', label: 'People', hint: 'People who opened it, its owner too', shown: false, width: 'w-20', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
+  { id: 'usersBesidesOwner', label: 'Others using', hint: GADGET_PEOPLE_HINTS.usersBesidesOwner, shown: true, width: 'w-28', figure: true, sort: 'usersBesidesOwner', value: (g) => formatCount(g.usersBesidesOwner) },
+  { id: 'users', label: 'People', hint: GADGET_PEOPLE_HINTS.users, shown: false, width: 'w-20', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
   { id: 'opens', label: 'Opens', hint: 'Counted once per person a day', shown: true, width: 'w-20', figure: true, sort: 'opens', value: (g) => formatCount(g.opens), brief: (g) => plural(g.opens, 'open', 'opens') },
-  { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: false, width: 'w-18', figure: true, value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
+  { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: true, width: 'w-18', figure: true, value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
   { id: 'workspaceSpend', label: 'Workspace spend', hint: 'Spend in its workspace, shared by every gadget there', shown: false, width: 'w-36', figure: true, sort: 'spend', value: (g) => formatMoney(g.workspaceSpend), brief: (g) => `${formatMoney(g.workspaceSpend)} in its workspace` },
   { id: 'services', label: 'Gatekeepers', hint: 'Gatekeepers it called in this time', shown: true, width: 'w-34', value: () => '' },
 ]
@@ -60,6 +64,8 @@ const DEFAULT_ORDER: Order<AdminUsageGadgetSort> = { by: 'usersBesidesOwner', di
 export type UsageGadgetsProps = {
   days: number
   reloads: number
+  /** What it is ordered by and narrowed to at first, where a figure on the overview led here. */
+  start?: { sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter }
   /** The overview's gadget counts, for the line over the list. */
   totals: AdminUsageOverview['gadgets']
 }
@@ -74,12 +80,14 @@ export type UsageGadgetsProps = {
  * where it is wider, the title kept in view; on a narrow list only the people besides the owner
  * have a column, and the rest chosen are said under the title. Choosing a gadget shows it whole.
  */
-export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
+export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps) => {
   const { typed, setTyped, query } = useSearch()
-  const [order, setOrder] = useState(DEFAULT_ORDER)
-  const [filter, setFilter] = useState<AdminUsageGadgetFilter | 'all'>('all')
+  const [order, setOrder] = useState<Order<AdminUsageGadgetSort>>(start?.sort ? { by: start.sort, direction: 'desc' } : DEFAULT_ORDER)
+  const [filter, setFilter] = useState<AdminUsageGadgetFilter | 'all'>(start?.filter ?? 'all')
   const [choices, setChoices] = useState<ColumnChoices>(readGadgetsColumns)
   const [chosen, setChosen] = useState<AdminUsageGadget>()
+  // A gadget's owner, chosen from its dialog, which they are shown in place of.
+  const [owner, setOwner] = useState<NamedUser>()
   const narrow = useNarrowScreen()
   const services = useServices()
   const under = JSON.stringify([query, order, filter, days])
@@ -196,9 +204,9 @@ export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
                                 >
                                   {column.id === 'services'
                                     ? gadget.services.length > 0
-                                      ? <ServiceStack label="Called" services={gadget.services.map((vendor) => vendorFace(services, vendor))} />
-                                      : UNKNOWN
-                                    : column.value(gadget, today)}
+                                      ? <ServiceStack label="Called" services={gadget.services.map((vendor) => vendorFace(services, vendor))} spaced />
+                                      : 'None'
+                                    : column.why?.(gadget) ? <Dash why={column.why(gadget)!} /> : column.value(gadget, today)}
                                 </td>
                               ))}
                             </tr>
@@ -209,11 +217,19 @@ export const UsageGadgets = ({ days, reloads, totals }: UsageGadgetsProps) => {
                   )}
             </SettingsCard>
           </div>
-          {page.gadgets.length > 0 && <DashLegend />}
           <Pager label="Gadget pages" offset={offset} count={page.gadgets.length} total={page.total} next={page.next} pageSize={USAGE_GADGETS_PAGE_SIZE} busy={busy} onTurn={turn} />
         </>
       )}
-      <UsageGadget gadget={chosen} days={days} onClose={() => setChosen(undefined)} />
+      <UsageGadget
+        gadget={chosen}
+        days={days}
+        onClose={() => setChosen(undefined)}
+        onOwner={(who) => {
+          setChosen(undefined)
+          setOwner(who)
+        }}
+      />
+      <UsagePerson person={owner} days={days} onClose={() => setOwner(undefined)} />
     </section>
   )
 }

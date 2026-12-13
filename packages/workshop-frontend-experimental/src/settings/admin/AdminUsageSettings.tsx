@@ -7,7 +7,7 @@ import { useNow } from '@/hooks/useNow'
 import { UsageBlueprints } from './usage/UsageBlueprints'
 import {
   comparesWithBefore, DEFAULT_USAGE_WINDOW, firstRecordedDay, formatClock, formatDayWithYear, trackingStartIn, updatedNote, USAGE_WINDOWS, usageShownFor,
-  type UsageShown, type UsageView, type UsageWindow,
+  type UsageDrill, type UsageShown, type UsageView, type UsageWindow,
 } from './usage/usageFigures'
 import { UsageGatekeepers } from './usage/UsageGatekeepers'
 import { UsageGadgets } from './usage/UsageGadgets'
@@ -66,6 +66,13 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
   const days: UsageWindow = shown.days ?? DEFAULT_USAGE_WINDOW
   // Each Refresh, which every view reads again on.
   const [reloads, setReloads] = useState(0)
+  // Where a figure on the overview led, and how many times one has, so that the view it led to
+  // starts afresh in the order it asked for, each time.
+  const [led, setLed] = useState<{ to: UsageDrill; times: number }>()
+  const drill = (to: UsageDrill) => {
+    setLed((before) => ({ to, times: (before?.times ?? 0) + 1 }))
+    onShownChange(usageShownFor(to.view, days))
+  }
   const { value: overview, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageOverview({ days }))
   const now = useNow()
   const narrow = useNarrowScreen()
@@ -89,7 +96,10 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
   return (
     <Tabs
       value={view}
-      onValueChange={(next) => onShownChange(usageShownFor(next, days))}
+      onValueChange={(next) => {
+        setLed(undefined)
+        onShownChange(usageShownFor(next, days))
+      }}
       tabs={VIEWS}
       aria-label="Insights"
       align="start"
@@ -116,15 +126,19 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
       <Tabs.Panel value="overview" className="flex flex-col gap-12">
         {panel((read) => (
           <div aria-busy={busy || undefined} className={cn('flex flex-col gap-12 transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
-            <UsageOverview overview={read} />
+            <UsageOverview overview={read} onDrill={drill} />
           </div>
         ))}
       </Tabs.Panel>
       <Tabs.Panel value="people" className="flex flex-col gap-12">
-        {panel((read) => <UsagePeople days={days} reloads={reloads} active={read.people.active.value} />)}
+        {panel((read) => (
+          <UsagePeople key={led?.times} days={days} reloads={reloads} active={read.people.active.value} sort={led?.to.view === 'people' ? led.to.sort : undefined} />
+        ))}
       </Tabs.Panel>
       <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
-        {panel((read) => <UsageGadgets days={days} reloads={reloads} totals={read.gadgets} />)}
+        {panel((read) => (
+          <UsageGadgets key={led?.times} days={days} reloads={reloads} totals={read.gadgets} start={led?.to.view === 'gadgets' ? led.to : undefined} />
+        ))}
       </Tabs.Panel>
       <Tabs.Panel value="gatekeepers" className="flex flex-col gap-12">
         {panel((read) => (
@@ -163,6 +177,8 @@ const Note = ({ overview, now, failed }: { overview: AdminUsageOverview; now: nu
     overview.dataThrough !== undefined && `Data through ${formatClock(overview.dataThrough)}`,
     since && `Recorded since ${formatDayWithYear(since)}`,
     !comparesWithBefore(overview.from, overview.days, overview.trackingSince) && 'No earlier period to compare',
+    // Where recording began before the window, but not long enough before it for a whole earlier one.
+    !since && overview.trackingSince && !comparesWithBefore(overview.from, overview.days, overview.trackingSince) && `Recorded since ${formatDayWithYear(overview.trackingSince)}`,
   ].filter((part): part is string => Boolean(part))
   return (
     <p aria-live="polite" className="flex flex-wrap gap-x-1.5 text-sm text-kumo-subtle">

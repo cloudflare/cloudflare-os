@@ -69,13 +69,13 @@ export const SortHeading = <Sort extends string>({ order, by, onSort, hint, clas
     <th
       scope="col"
       aria-sort={current ? (order.direction === 'asc' ? 'ascending' : 'descending') : undefined}
-      className={cn('py-3 text-sm font-normal whitespace-nowrap text-kumo-subtle', className)}
+      className={cn('py-3 text-sm font-normal whitespace-nowrap text-kumo-subtle', current && 'min-w-max', className)}
     >
       {by !== undefined
         ? (
             <span className="inline-flex items-center gap-1">
               {hint ? <Tooltip content={hint} delay={200}>{button(by)}</Tooltip> : button(by)}
-              {current && <Arrow aria-hidden="true" weight="bold" className="size-3 text-kumo-default" />}
+              {current && <Arrow aria-hidden="true" weight="bold" className="size-3 shrink-0 text-kumo-default" />}
             </span>
           )
         : hint ? <UsageHint hint={hint}>{children}</UsageHint> : children}
@@ -142,8 +142,15 @@ export const Briefs = ({ briefs }: { briefs: string[] }) =>
       )
     : null
 
-/** A list's first column, kept in view as the rest scroll sideways under it. */
-export const PINNED = 'sticky start-0 z-[1] bg-kumo-tint'
+/**
+ * A list's first column, kept in view as the rest scroll sideways under it, edged with a line once
+ * they have (`ScrollTable` marks itself so), so that what is under it reads as passing under. It
+ * stops at the card's padding, which it covers too, so that nothing shows in the gap before it.
+ */
+export const PINNED = cn(
+  'sticky start-0 z-[1] bg-kumo-tint before:absolute before:inset-y-0 before:-start-5 before:w-5 before:bg-kumo-tint',
+  'after:absolute after:inset-y-0 after:end-0 after:w-px after:bg-kumo-line after:opacity-0 group-data-scrolled/scroll:after:opacity-100',
+)
 
 /**
  * The width a table needs for its first column and those shown with it, from their widths' classes
@@ -176,7 +183,8 @@ export const ScrollTable = ({ minWidth, children }: { minWidth: string; children
         return () => observer.disconnect()
       }}
       onScroll={(event) => measure(event.currentTarget)}
-      className="-mx-5 overflow-x-auto px-5"
+      data-scrolled={edges.start || undefined}
+      className="group/scroll -mx-5 overflow-x-auto px-5"
       style={{ maskImage: `linear-gradient(to right, ${fade})` }}
     >
       <table className="w-full table-fixed border-collapse text-left @xl:min-w-(--table-min)" style={{ '--table-min': minWidth } as CSSProperties}>
@@ -185,8 +193,3 @@ export const ScrollTable = ({ minWidth, children }: { minWidth: string; children
     </div>
   )
 }
-
-/** Under a list whose cells say both: what a dash means, and what a zero does. */
-export const DashLegend = () => (
-  <p className="px-5 text-sm text-kumo-subtle">— doesn’t apply · 0 none in this time</p>
-)

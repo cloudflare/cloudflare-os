@@ -31,7 +31,7 @@ export const ChangeLine = ({ count, days }: { count: AdminUsageCount; days: numb
 export type FigureProps = {
   label: ReactNode
   /** The figure, large. */
-  value: string
+  value: ReactNode
   /** What it counts, after it, quieter. */
   unit?: string
   /** How it moved from the window before, under it, where that means something. */

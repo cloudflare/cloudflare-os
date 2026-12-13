@@ -1,5 +1,6 @@
 import {
-  SUGGESTED_MODELS, type AdminUsageCount, type AdminUsagePerson, type AdminUsagePurpose,
+  SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsagePeopleSort,
+  type AdminUsagePerson, type AdminUsagePurpose,
 } from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
@@ -19,7 +20,7 @@ export const formatCompactCount = (value: number) => COMPACT.format(value)
  * there ($12,345), and three figures from a million ($1.23M).
  */
 export const formatMoney = (dollars: number) => {
-  if (dollars === 0) return '$0'
+  if (dollars === 0) return '$0.00'
   const sign = dollars < 0 ? '−' : ''
   const size = Math.abs(dollars)
   if (size < 0.01) return `${sign}<$0.01`
@@ -120,6 +121,14 @@ export const SOURCE_DETAILS: Record<AdminUsagePurpose, string> = {
   automation: 'Turns no one started by hand: hooks, schedules, gadget prompts and callbacks',
   gadget: 'Gadgets\u2019 own code',
   housekeeping: 'Titles and keeping chats warm',
+}
+
+/** What each source of a call to a gatekeeper is, for pointing at its name. */
+export const CALL_SOURCE_DETAILS: Record<AdminUsageConnectionSource, string> = {
+  chat: 'Calls an agent made in chats people started',
+  agent: 'Calls agents made that other agents spawned',
+  automation: 'Calls made by hooks, schedules and callbacks, with no one at the keyboard',
+  gadget: 'Calls a gadget\u2019s own code or UI made',
 }
 
 /** A resource type's or action's label in sentence case, as the app writes labels: "Outlook Calendar" is "Outlook calendar". */
@@ -240,6 +249,15 @@ export const usageShownOf = (search: Record<string, unknown>): UsageShown => {
     ...(days && { days: days as UsageShown['days'] }),
   }
 }
+
+/**
+ * Where a figure on the overview leads: the view that lists what it counts, ordered or narrowed as
+ * the figure counts it, where the view can be.
+ */
+export type UsageDrill =
+  | { view: 'people'; sort?: AdminUsagePeopleSort }
+  | { view: 'gadgets'; sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter }
+  | { view: 'gatekeepers' | 'blueprints' }
 
 /** `usageShownOf`'s other way round: what is shown, as the address keeps it. */
 export const usageShownFor = (view: UsageView, days: UsageWindow): UsageShown => ({

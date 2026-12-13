@@ -1,67 +1,35 @@
-import { useState, type ReactNode } from 'react'
-import type { AdminUsageGadget, AdminUsagePerson, AdminUsagePersonDetail } from '@gadgets/workshop-shared/api'
-import { cn } from '@cloudflare/kumo/utils'
-import { TONE_BG, type ChartTone } from '@/components/chartTones'
+import { useState } from 'react'
+import type { AdminUsageGadget, AdminUsagePerson, AdminUsagePersonDetail, NamedUser } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
-import { Cancel01Icon } from '@/components/icons'
-import { ServiceLogo } from '@/components/ServiceLogo'
 import { ServiceStack } from '@/components/ServiceStack'
 import { Button, Dialog } from '@gadgets/ui'
 import {
-  formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMaybeMoney, formatMoney, formatShare, modelName, SOURCE_NAMES, UNKNOWN, utcDay,
+  formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMoney, formatShare, modelName, SOURCE_NAMES, utcDay,
 } from './usageFigures'
-import { UsageGadget } from './UsageGadget'
+import { DialogHeader, Figures, NameTag, Part, Quiet, Row, VendorRow } from './UsageDialog'
+import { UsageGadget, workspaceLine } from './UsageGadget'
+import { Dash } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { TIER_NAMES } from './UsageOverview'
 import { MONEY_TONE, SOURCE_TONES } from './usagePalette'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
-// The most of someone's gadgets read for the panel; more are counted after them.
+// The most of someone's gadgets read for the dialog; more are counted after them.
 const GADGETS_READ = 50
 // Those shown until all are asked for.
 const GADGETS_SHOWN = 5
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
 
-// One of the panel's parts: its heading, with how many where that helps, over what it lists.
-const Part = ({ title, count, children }: { title: string; count?: number; children: ReactNode }) => (
-  <section aria-label={title} className="flex flex-col gap-2">
-    <h3 className="text-sm font-medium text-kumo-default">
-      {title}
-      {count !== undefined && <span className="font-normal text-kumo-subtle tabular-nums"> · {formatCount(count)}</span>}
-    </h3>
-    {children}
-  </section>
-)
-
-// A row of a part, a bar under it as long as its share of the largest, where it has one.
-const Row = ({ start, end, sub, part, whole, tone }: { start: ReactNode; end?: ReactNode; sub?: ReactNode; part?: number; whole?: number; tone?: ChartTone }) => (
-  <li className="border-t border-kumo-line py-2 first:border-t-0">
-    <span className="flex items-baseline justify-between gap-4">
-      <span className="min-w-0 truncate text-kumo-default">{start}</span>
-      {end !== undefined && <span className="shrink-0 text-sm text-kumo-subtle tabular-nums">{end}</span>}
-    </span>
-    {part !== undefined && whole !== undefined && tone && (
-      <span aria-hidden="true" className="mt-1 block h-1 overflow-hidden rounded-full bg-kumo-contrast/6">
-        <span className={cn('block h-full rounded-full', TONE_BG[tone])} style={{ width: `${whole > 0 ? Math.max(part > 0 ? 2 : 0, (part / whole) * 100) : 0}%` }} />
-      </span>
-    )}
-    {sub && <span className="mt-0.5 block truncate text-sm text-kumo-subtle">{sub}</span>}
-  </li>
-)
-
-const Quiet = ({ children }: { children: ReactNode }) => <p className="text-sm text-kumo-subtle">{children}</p>
-
-// What one person's read says: spend and activity by day, spend by source and by model, the
-// gatekeepers called for them, and the workspaces they spent in.
+// What one person's read says: spend by day, spend by source and by model, the gatekeepers called
+// for them, and the workspaces they spent in.
 const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
   const services = useServices()
   const total = detail.person.spend
   const topSource = Math.max(0, ...detail.spendBySource.map(({ cost }) => cost))
   const topModel = Math.max(0, ...detail.spendByModel.map(({ cost }) => cost))
   const topWorkspace = Math.max(0, ...detail.workspaces.map(({ cost }) => cost))
-  const activeDays = detail.byDay.filter(({ active }) => active).length
   return (
     <>
       <Part title="Spend by day">
@@ -70,13 +38,12 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
           kind="bar"
           days={detail.byDay.map(({ day }) => formatDay(day))}
           dayNames={detail.byDay.map(({ day, active }) => `${formatLongDay(day)}${active ? '' : ', not active'}`)}
-          series={[{ label: 'Spend', values: detail.byDay.map(({ spend }) => spend), tone: MONEY_TONE }]}
+          series={[{ label: 'Spend', values: detail.byDay.map(({ spend }) => spend), tone: 'strong' }]}
           formatValue={formatMoney}
           formatTick={formatAxisMoney}
           partialLast
-          height={120}
+          height={132}
         />
-        <Quiet>Active on {plural(activeDays, 'day', 'days')} of {detail.days}.</Quiet>
       </Part>
       <div className="grid gap-6 sm:grid-cols-2">
         <Part title="By source">
@@ -107,16 +74,9 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
           ? <Quiet>None in this time.</Quiet>
           : (
               <ul className="flex flex-col">
-                {detail.connections.map((vendor) => {
-                  const face = vendorFace(services, vendor)
-                  return (
-                    <li key={vendor.vendorId} className="flex items-center gap-3 border-t border-kumo-line py-2 first:border-t-0">
-                      <ServiceLogo name={face.name} src={face.logoUrl} color={face.color} small />
-                      <span className="min-w-0 flex-1 truncate text-kumo-default">{face.name}</span>
-                      <span className="shrink-0 text-sm text-kumo-subtle tabular-nums">{plural(vendor.reads, 'read', 'reads')} · {plural(vendor.actions, 'action', 'actions')}</span>
-                    </li>
-                  )
-                })}
+                {detail.connections.map((vendor) => (
+                  <VendorRow key={vendor.vendorId} face={vendorFace(services, vendor)} end={`${plural(vendor.reads, 'read', 'reads')} · ${plural(vendor.actions, 'action', 'actions')}`} />
+                ))}
               </ul>
             )}
       </Part>
@@ -144,13 +104,34 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
   )
 }
 
+// Their figures over the window: what they spent, on how many days they came, how many people their
+// gadgets reached and how many they built, large; the rest quieter.
+const PersonFigures = ({ person, days }: { person: AdminUsagePerson; days: number }) => (
+  <Figures
+    lead={[
+      ['Spend', formatMoney(person.spend)],
+      ['Active days', <>{formatCount(person.activeDays)}<span className="text-base font-normal text-kumo-subtle"> of {days}</span></>],
+      ['People reached', formatCount(person.peopleReached)],
+      ['Gadgets built', formatCount(person.gadgetsBuilt)],
+    ]}
+    rest={[
+      ['Agent turns', formatCount(person.turns)],
+      ['Gadgets used', formatCount(person.gadgetsUsed)],
+      ['Workspaces', formatCount(person.workspaces)],
+      ['Blueprint copies', formatCount(person.blueprintCopies)],
+      ['Top model', person.topModel ? modelName(person.topModel) : <Dash why="No model spend in this time" />],
+    ]}
+  />
+)
+
 /**
- * What one person did in the last `days` days: their figures; spend and activity by day, spend by
- * source and by model, the gatekeepers called for them and the workspaces they spent in, from the
- * read of one person; then the gadgets they own, most used by others first, five until all are
- * asked for, each opening as itself; and their blueprints copied in that time.
+ * What one person did in the last `days` days: their figures and, from the read of one person,
+ * spend by day, by source and by model, the gatekeepers called for them and the workspaces they
+ * spent in; then the gadgets they own, most used by others first, five until all are asked for,
+ * each opening as itself; and their blueprints copied in that time. Their figures come with the
+ * read where a list did not have them already.
  */
-const PersonDetail = ({ person, days, onGadget }: { person: AdminUsagePerson; days: number; onGadget: (gadget: AdminUsageGadget) => void }) => {
+const PersonDetail = ({ person, days, onGadget }: { person: NamedUser | AdminUsagePerson; days: number; onGadget: (gadget: AdminUsageGadget) => void }) => {
   const services = useServices()
   const [all, setAll] = useState(false)
   const { value: detail, failed: detailFailed, reload: reloadDetail } = useUsageRead(JSON.stringify(['person', person.id, days]), (admin) =>
@@ -164,28 +145,11 @@ const PersonDetail = ({ person, days, onGadget }: { person: AdminUsagePerson; da
     .filter(({ owner }) => owner?.id === person.id)
     .toSorted((a, b) => b.usersBesidesOwner - a.usersBesidesOwner || b.opens - a.opens || a.title.localeCompare(b.title))
   const published = blueprints?.filter(({ author }) => author?.id === person.id)
-
-  const figures: [string, string][] = [
-    ['Spend', formatMoney(person.spend)],
-    ['Agent turns', formatCount(person.turns)],
-    ['Workspaces', formatCount(person.workspaces)],
-    ['Top model', person.topModel ? modelName(person.topModel) : UNKNOWN],
-    ['Built in this time', formatCount(person.gadgetsBuilt)],
-    ['Gadgets used', formatCount(person.gadgetsUsed)],
-    ['People reached', formatCount(person.peopleReached)],
-    ['Blueprint copies', formatCount(person.blueprintCopies)],
-  ]
+  const row = detail?.person ?? ('activeDays' in person ? person : undefined)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pb-6">
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-        {figures.map(([label, value]) => (
-          <div key={label} className="flex min-w-0 flex-col">
-            <dt className="text-sm text-kumo-subtle">{label}</dt>
-            <dd className="truncate text-kumo-default tabular-nums">{value}</dd>
-          </div>
-        ))}
-      </dl>
+      {row && <PersonFigures person={row} days={days} />}
       {detailFailed !== undefined
         ? <ReadFailed what="their activity" onRetry={reloadDetail} />
         : detail === undefined
@@ -205,11 +169,12 @@ const PersonDetail = ({ person, days, onGadget }: { person: AdminUsagePerson; da
                         <li key={gadget.ref} className="flex items-center gap-3 border-t border-kumo-line first:border-t-0">
                           <button type="button" onClick={() => onGadget(gadget)} className="flex min-w-0 flex-1 cursor-pointer flex-col rounded-sm py-2 text-left focus-visible:outline-offset-2 [&:hover>span:first-child]:underline">
                             <span className="truncate text-kumo-default">{gadget.title || 'Untitled'}</span>
-                            <span className="text-sm text-kumo-subtle tabular-nums">
-                              {plural(gadget.usersBesidesOwner, 'other using', 'others using')} · {plural(gadget.opens, 'open', 'opens')}
+                            {/* Where it is, as two of theirs may share a title. */}
+                            <span className="truncate text-sm text-kumo-subtle tabular-nums">
+                              {[workspaceLine(gadget), plural(gadget.usersBesidesOwner, 'other using', 'others using'), plural(gadget.opens, 'open', 'opens')].filter(Boolean).join(' · ')}
                             </span>
                           </button>
-                          {gadget.services.length > 0 && <ServiceStack label="Called" services={gadget.services.map((vendor) => vendorFace(services, vendor))} />}
+                          {gadget.services.length > 0 && <ServiceStack label="Called" services={gadget.services.map((vendor) => vendorFace(services, vendor))} spaced />}
                         </li>
                       ))}
                     </ul>
@@ -232,7 +197,11 @@ const PersonDetail = ({ person, days, onGadget }: { person: AdminUsagePerson; da
               : (
                   <ul className="flex flex-col">
                     {published.map((blueprint) => (
-                      <Row key={blueprint.ref} start={blueprint.title} end={`${plural(blueprint.instantiations.value, 'copy', 'copies')} · saved ${formatMaybeMoney(blueprint.saved)}`} />
+                      <Row
+                        key={blueprint.ref}
+                        start={blueprint.title}
+                        end={[plural(blueprint.instantiations.value, 'copy', 'copies'), blueprint.saved !== undefined && `saved ${formatMoney(blueprint.saved)}`].filter(Boolean).join(' · ')}
+                      />
                     ))}
                   </ul>
                 )}
@@ -242,43 +211,46 @@ const PersonDetail = ({ person, days, onGadget }: { person: AdminUsagePerson; da
 }
 
 export type UsagePersonProps = {
-  /** Who is shown, or none, when it is closed. */
-  person?: AdminUsagePerson
+  /**
+   * Who is shown, or none, when it is closed: as a list has them, with their figures, or only who
+   * they are, as a gadget's owner is, whose figures come with the read of them.
+   */
+  person?: NamedUser | AdminUsagePerson
   days: number
   onClose: () => void
 }
 
-/** One person's use of the deployment in the last `days` days, over the People list; a gadget of theirs opens over it. */
+/** One person's use of the deployment in the last `days` days, over the list they were chosen from; a gadget of theirs opens over it. */
 export const UsagePerson = ({ person, days, onClose }: UsagePersonProps) => {
   const [gadget, setGadget] = useState<AdminUsageGadget>()
   const today = utcDay(Date.now())
+  const row = person && 'activeDays' in person ? person : undefined
   return (
     <>
       <Dialog open={person !== undefined} onOpenChange={(open) => { if (!open) onClose() }} wide>
         {person && (
           <>
-            <header className="flex items-start gap-3 p-6 pb-4">
-              <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
-                <Dialog.Title className="flex min-w-0 items-center gap-2 text-lg font-medium text-kumo-default">
+            <DialogHeader
+              title={(
+                <>
                   <span className="truncate">{person.name}</span>
-                  {person.isAdmin && <span className="shrink-0 rounded-md bg-kumo-contrast/6 px-1.5 text-xs font-normal text-kumo-subtle">Admin</span>}
-                </Dialog.Title>
-                <Dialog.Description className="text-sm text-kumo-subtle">
-                  {[
-                    person.id !== person.name && person.id,
-                    person.lastActive ? `Last active ${formatLastDay(person.lastActive, today).replace(/^(Today|Yesterday)$/, (word: string) => word.toLowerCase())}` : 'Never active',
-                    TIER_NAMES[person.tier],
-                    `${plural(person.activeDays, 'day', 'days')} active in the last ${days}`,
-                  ].filter(Boolean).join(' · ')}
-                </Dialog.Description>
-              </div>
-              <Button variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" onClick={onClose} className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />
-            </header>
+                  {row?.isAdmin && <NameTag>Admin</NameTag>}
+                </>
+              )}
+              parts={[
+                `Last ${days} days`,
+                person.id !== person.name && person.id,
+                row && (row.lastActive ? `last active ${formatLastDay(row.lastActive, today).replace(/^(Today|Yesterday)$/, (word: string) => word.toLowerCase())}` : 'never active'),
+                row && TIER_NAMES[row.tier],
+              ].filter(Boolean)}
+              onClose={onClose}
+            />
             <PersonDetail person={person} days={days} onGadget={setGadget} />
           </>
         )}
       </Dialog>
-      <UsageGadget gadget={gadget} days={days} onClose={() => setGadget(undefined)} />
+      {/* Its owner is the one shown, so choosing them goes back to them. */}
+      <UsageGadget gadget={gadget} days={days} onClose={() => setGadget(undefined)} onOwner={() => setGadget(undefined)} />
     </>
   )
 }

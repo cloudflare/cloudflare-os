@@ -2,8 +2,8 @@ import type { AdminUsageBlueprint, AdminUsageOverview } from '@gadgets/workshop-
 import { cn } from '@cloudflare/kumo/utils'
 import { SettingsCard } from '@gadgets/ui'
 import { MiniBars } from '@/components/MiniBars'
-import { binned, binnedRanges, formatCount, formatDay, formatMaybeMoney, formatMoney, UNKNOWN, windowDays } from './usageFigures'
-import { UsageHint } from './UsageHint'
+import { binned, binnedRanges, formatCount, formatDay, formatMoney, UNKNOWN, windowDays } from './usageFigures'
+import { Dash, UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
 import { ChangeNote, Figure, Summary } from './UsageSummary'
 import { useUsageRead } from './useUsageRead'
@@ -13,6 +13,12 @@ import { useUsageRead } from './useUsageRead'
 const WIDE = 'hidden @xl:table-cell'
 const WIDER = 'hidden @3xl:table-cell'
 const HEADING = 'py-3 align-bottom text-sm font-normal text-kumo-subtle'
+
+// Why a blueprint has no build cost, and so no saving.
+const noCost = ({ bundled }: AdminUsageBlueprint) => (bundled ? 'Built-in blueprints have no build cost, so they aren’t counted' : 'Published before usage was recorded, so its build cost isn’t known')
+
+// A sum of money, or a dash that says why there is none.
+const Money = ({ value, why }: { value?: number; why: string }) => (value === undefined ? <Dash why={why} /> : formatMoney(value))
 
 // Who a blueprint is by, as its row says it.
 const byline = ({ author, bundled }: AdminUsageBlueprint) => (author ? author.name : bundled ? 'Built-in' : UNKNOWN)
@@ -115,12 +121,10 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                               {compare && <ChangeNote count={blueprint.instantiations} days={days} className="block text-sm text-kumo-subtle" />}
                             </td>
                             <td className={cn(WIDER, 'py-3 text-right align-top tabular-nums')}>{formatCount(blueprint.adopters)}</td>
-                            <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.buildCost)}</td>
-                            <td className={cn(WIDER, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}>{formatMaybeMoney(blueprint.adaptCost)}</td>
-                            {/* A built-in blueprint's copies cost nothing to build, so they save nothing the estimate counts. */}
-                            {blueprint.bundled && blueprint.saved === undefined
-                              ? <td className="py-3 text-right align-top text-sm text-kumo-subtle">Not counted</td>
-                              : <td className="py-3 text-right align-top text-kumo-default tabular-nums">{formatMaybeMoney(blueprint.saved)}</td>}
+                            <td className={cn(WIDE, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}><Money value={blueprint.buildCost} why={noCost(blueprint)} /></td>
+                            <td className={cn(WIDER, 'py-3 text-right align-top text-kumo-subtle tabular-nums')}><Money value={blueprint.adaptCost} why="Not known yet" /></td>
+                            {/* With no build cost, its copies save nothing the estimate counts. */}
+                            <td className="py-3 text-right align-top text-kumo-default tabular-nums"><Money value={blueprint.saved} why={noCost(blueprint)} /></td>
                             <td className={cn(WIDE, 'py-3 ps-4 text-right align-middle')}>
                               <MiniBars
                                 aria-label={`Copies made of ${blueprint.title}, last ${days} days`}

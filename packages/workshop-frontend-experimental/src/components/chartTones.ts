@@ -1,13 +1,16 @@
 /**
  * The colours a chart draws its series in: one accent each, from Kumo's tokens where it has one,
  * each a step lighter in the dark theme so that it reads on a dark surface. `strong` is the text's
- * own colour, for the series a chart is mostly about, which should not look switched off.
+ * own colour, and `accent` the app's, for the series a chart is mostly about, which should not look
+ * switched off.
  */
-export type ChartTone = 'strong' | 'blue' | 'teal' | 'purple' | 'orange' | 'pink' | 'neutral' | 'soft' | 'faint'
+export type ChartTone = 'strong' | 'accent' | 'green' | 'blue' | 'teal' | 'purple' | 'orange' | 'pink' | 'neutral' | 'soft' | 'faint'
 
 /** Each tone as a line. */
 export const TONE_STROKE: Record<ChartTone, string> = {
   strong: 'stroke-kumo-contrast/85',
+  accent: 'stroke-kumo-brand dark:stroke-[oklch(68%_0.19_260)]',
+  green: 'stroke-kumo-badge-green dark:stroke-[oklch(72%_0.17_150)]',
   blue: 'stroke-kumo-info dark:stroke-[oklch(70%_0.17_258)]',
   teal: 'stroke-kumo-badge-teal dark:stroke-[oklch(70%_0.11_185)]',
   purple: 'stroke-kumo-badge-purple dark:stroke-[oklch(72%_0.19_303)]',
@@ -21,6 +24,8 @@ export const TONE_STROKE: Record<ChartTone, string> = {
 /** Each tone as a filled shape, such as a bar. */
 export const TONE_FILL: Record<ChartTone, string> = {
   strong: 'fill-kumo-contrast/75',
+  accent: 'fill-kumo-brand dark:fill-[oklch(68%_0.19_260)]',
+  green: 'fill-kumo-badge-green dark:fill-[oklch(72%_0.17_150)]',
   blue: 'fill-kumo-info dark:fill-[oklch(70%_0.17_258)]',
   teal: 'fill-kumo-badge-teal dark:fill-[oklch(70%_0.11_185)]',
   purple: 'fill-kumo-badge-purple dark:fill-[oklch(72%_0.19_303)]',
@@ -34,6 +39,8 @@ export const TONE_FILL: Record<ChartTone, string> = {
 /** Each tone as a background, for a legend's swatch or a segment of a bar. */
 export const TONE_BG: Record<ChartTone, string> = {
   strong: 'bg-kumo-contrast/75',
+  accent: 'bg-kumo-brand dark:bg-[oklch(68%_0.19_260)]',
+  green: 'bg-kumo-badge-green dark:bg-[oklch(72%_0.17_150)]',
   blue: 'bg-kumo-info dark:bg-[oklch(70%_0.17_258)]',
   teal: 'bg-kumo-badge-teal dark:bg-[oklch(70%_0.11_185)]',
   purple: 'bg-kumo-badge-purple dark:bg-[oklch(72%_0.19_303)]',
