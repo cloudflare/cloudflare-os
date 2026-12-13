@@ -1,7 +1,8 @@
 // Dev only: synthetic usage history for trying the admin Usage pages locally. UsageDurableObject
 // runs it once, under `pnpm dev-server` with USAGE_DEMO_SEED set (see #seedDemoOnce() in
-// usage.ts); no deployment sets either. Everything it writes is made up: people at
-// example.com, their workspaces, model spend and blueprints. Real activity lands on top of it.
+// usage.ts), through dev-worker.ts, the entrypoint only the dev server builds. Everything it
+// writes is made up: people at example.com, their workspaces, model spend and blueprints. Real
+// activity lands on top of it.
 
 import type {
   AdminUsageConnectionSource, AdminUsagePurpose, NamedUser,

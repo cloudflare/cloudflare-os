@@ -590,6 +590,9 @@ for (const gk of gatekeepers) {
   const srcPath = join(ROOT, "packages", "workshop-backend", "wrangler.jsonc");
   const config = parse(readFileSync(srcPath, "utf8"));
 
+  // The production Worker plus what only development runs: the usage demo (USAGE_DEMO_SEED below).
+  config.main = config.main.replace(/server\.ts$/, "dev-worker.ts");
+
   config.services = config.services || [];
 
   // For local testing, create an account named "admin" to test admin features. ADMINS in the
@@ -627,7 +630,7 @@ for (const gk of gatekeepers) {
     // whether they are taken at all: on unless `FEEDBACK_REPORTS=off pnpm dev-server`.
     "FEEDBACK_REPORT_RETENTION_MIN_DAYS", "FEEDBACK_REPORTS",
     // Dev only: `USAGE_DEMO_SEED=1 pnpm dev-server` fills the admin Usage pages with synthetic
-    // history (see packages/workshop-backend/src/usage-demo-seed.ts).
+    // history (see packages/workshop-backend/src/usage-demo-seed.ts and dev-worker.ts).
     "USAGE_DEMO_SEED",
   ];
   // OAuth app credentials (GOOGLE_/GITHUB_/CLOUDFLARE_OAUTH_*) are NOT passed to the backend anymore;
