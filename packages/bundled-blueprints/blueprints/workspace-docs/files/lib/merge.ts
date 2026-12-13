@@ -139,6 +139,10 @@ function linearize(root: HElement): Linear {
   const tokens: Token[] = [], pairs = new Set<string>(), rootKids = new Set<string>();
   const note = (path: string[], kid: string) => { if (path.length) pairs.add(path[path.length - 1] + ">" + kid); else rootKids.add(kid); };
   const walk = (el: HElement, marks: string[], path: string[]) => {
+    let lastInline = -1;
+    for (let i = el.children.length - 1; i >= 0; i--) {
+      if (!isStructural(el.children[i]!)) { lastInline = i; break; }
+    }
     el.children.forEach((child, i) => {
       if ("text" in child) {
         for (const word of child.text.match(WORD) ?? []) tokens.push({ kind: "text", key: "t" + marks.join("") + "\0" + spaceKey(word, exactSpaces), units: word.length, marks, html: word, path });
@@ -156,7 +160,7 @@ function linearize(root: HElement): Linear {
         tokens.push({ kind: "open", key: "s" + path.join(">") + "\0" + child.open, units: 1, marks: [], html: child.open, path: inner });
         walk(child, [], inner);
         // Inline content after a nested element (text after a sub-list in an item) goes back to this one.
-        if (el.children.slice(i + 1).some((n) => !isStructural(n))) tokens.push({ kind: "resume", key: "r" + path.join(">"), units: 0, marks: [], html: "", path });
+        if (i < lastInline) tokens.push({ kind: "resume", key: "r" + path.join(">"), units: 0, marks: [], html: "", path });
       }
     });
   };
@@ -284,9 +288,12 @@ interface Out { tok: Token; mine: number }
 export function mergeBlockHtml(base: string, theirs: string, mine: string): BlockMerge {
   const identity = (p: number) => p;
   if (theirs === base || theirs === mine) return { html: mine, mapPosition: identity };
-  const bEl = parseElement(base), tEl = parseElement(theirs), mEl = parseElement(mine);
-  if (!bEl || !tEl || !mEl) return mine === base ? { html: theirs, mapPosition: identity } : { html: mine, mapPosition: identity };
-  const [B, T, M] = [bEl, tEl, mEl].map((el) => ({ tag: rootTag(el), lin: linearize(el) }));
+  const sameLocal = mine === base;
+  const bEl = parseElement(base), tEl = parseElement(theirs), mEl = sameLocal ? bEl : parseElement(mine);
+  if (!bEl || !tEl || !mEl) return sameLocal ? { html: theirs, mapPosition: identity } : { html: mine, mapPosition: identity };
+  const B = { tag: rootTag(bEl), lin: linearize(bEl) };
+  const T = { tag: rootTag(tEl), lin: linearize(tEl) };
+  const M = sameLocal ? B : { tag: rootTag(mEl), lin: linearize(mEl) };
 
   // The block element itself: tag name and each attribute, mine winning where both changed it.
   const pick = <V>(b: V, t: V, m: V) => m !== b ? m : t;
@@ -318,8 +325,9 @@ export function mergeBlockHtml(base: string, theirs: string, mine: string): Bloc
     if (tail) parts.push(tail);
     return parts;
   });
-  const mineHunks = splitSpaces(diff(keys(base_), keys(mineToks)), mineToks);
-  const theirHunks = splitSpaces(diff(keys(base_), keys(theirToks)), theirToks);
+  const baseKeys = keys(base_);
+  const mineHunks = sameLocal ? [] : splitSpaces(diff(baseKeys, keys(mineToks)), mineToks);
+  const theirHunks = splitSpaces(diff(baseKeys, keys(theirToks)), theirToks);
   // Which token of a side each base token is, where that side kept it.
   const keptBy = (hunks: Hunk[]) => {
     const of = new Int32Array(base_.length).fill(-1);

@@ -699,8 +699,18 @@ describe("descriptions", () => {
       anchor: "block/tt#item0", context: "[ ] Tail",
     });
 
-    // 9. Whitespace- or invisible-only selection does not fall back to the whole block, and emoji+image stays Paragraph.
-    const wsDoc = editorWith('<p data-block-id="ws">A  B</p><p data-block-id="inv">A\u200EB</p><p data-block-id="em">🔥<img src="x" alt="pic"></p><p data-block-id="im"><img src="x" alt="pic"></p>');
+    // 9. Whitespace-, break-, or invisible-only selection does not fall back to the whole block, and emoji+image stays Paragraph.
+    const wsDoc = editorWith(
+      '<p data-block-id="ws">A  B</p>'
+      + '<p data-block-id="inv">A\u200EB</p>'
+      + '<p data-block-id="zw">A\u200BB</p>'
+      + '<p data-block-id="br">Before break<br>After break</p>'
+      + '<h1 data-block-id="hbr">Before<br>After</h1>'
+      + '<ul data-block-id="lbr"><li>Before<br>After</li></ul>'
+      + '<table data-block-id="tbr"><tbody><tr><td>Before<br>After</td>\n<td>Next</td></tr><tr><td>Before<img alt="Chart"></td>\n<td>After</td></tr><tr><td>A\u200B</td>\n<td>B</td></tr></tbody></table>'
+      + '<p data-block-id="pimg">Before<img alt="Chart">After</p>'
+      + '<p data-block-id="em">🔥<img src="x" alt="pic"></p><p data-block-id="im"><img src="x" alt="pic"></p>',
+    );
     const wsRange = document.createRange();
     wsRange.setStart(at(wsDoc, "ws").firstChild!, 1);
     wsRange.setEnd(at(wsDoc, "ws").firstChild!, 3);
@@ -708,6 +718,42 @@ describe("descriptions", () => {
     wsRange.setStart(at(wsDoc, "inv").firstChild!, 1);
     wsRange.setEnd(at(wsDoc, "inv").firstChild!, 2);
     expect(normalizeFocus(describeRange(wsDoc, wsRange))).toEqual({ anchor: "block/inv", label: "Paragraph" });
+    wsRange.setStart(at(wsDoc, "zw").firstChild!, 1);
+    wsRange.setEnd(at(wsDoc, "zw").firstChild!, 2);
+    expect(normalizeFocus(describeRange(wsDoc, wsRange))).toEqual({ anchor: "block/zw", label: "Paragraph" });
+    // Selecting only a <br> (e.g. Shift+Right across a soft break) keeps the anchor and omits the excerpt.
+    const brP = at(wsDoc, "br");
+    wsRange.setStart(brP.firstChild!, "Before break".length);
+    wsRange.setEnd(brP.lastChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/br", label: "Paragraph" });
+    const hbr = at(wsDoc, "hbr");
+    wsRange.setStart(hbr.firstChild!, "Before".length);
+    wsRange.setEnd(hbr.lastChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/hbr", label: "Before After" });
+    const lbrLi = at(wsDoc, "lbr").querySelector("li")!;
+    wsRange.setStart(lbrLi.firstChild!, "Before".length);
+    wsRange.setEnd(lbrLi.lastChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/lbr#item0", label: "Before After › List item 1" });
+    const [tbrCell, tbrNext, tbrImgCell, tbrImgNext, tbrZwCell, tbrZwNext] = Array.from(at(wsDoc, "tbr").querySelectorAll("td"));
+    wsRange.setStart(tbrCell!.firstChild!, "Before".length);
+    wsRange.setEnd(tbrCell!.lastChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/tbr#r0c0", label: "Before After › Table › row 1, column 1" });
+    // Degenerate zero-content range across indented table cells ignores markup whitespace and falls back like a caret.
+    wsRange.setStart(tbrCell!.lastChild!, "After".length);
+    wsRange.setEnd(tbrNext!.firstChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/tbr#r0c0", label: "Before After › Table › row 1, column 1", context: "Before\nAfter" });
+    // Selecting only an inline <img> (in a table cell or paragraph) keeps the anchor and omits surrounding text.
+    wsRange.setStart(tbrImgCell!.firstChild!, "Before".length);
+    wsRange.setEnd(tbrImgNext!.firstChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/tbr#r1c0", label: "Before After › Table › row 2, column 1" });
+    // Selecting only a cell-interior \u200B before an untouched cell omits unselected A (distinct from indentation-only).
+    wsRange.setStart(tbrZwCell!.firstChild!, 1);
+    wsRange.setEnd(tbrZwNext!.firstChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/tbr#r2c0", label: "Before After › Table › row 3, column 1" });
+    const pimg = at(wsDoc, "pimg");
+    wsRange.setStart(pimg.firstChild!, "Before".length);
+    wsRange.setEnd(pimg.lastChild!, 0);
+    expect(describeRange(wsDoc, wsRange)).toEqual({ anchor: "block/pimg", label: "Before After › Paragraph" });
     expect(kindLabel(at(wsDoc, "em"))).toBe("Paragraph");
     expect(kindLabel(at(wsDoc, "im"))).toBe("Image");
     const indentSel = editorWith('<table data-block-id="is"><tbody><tr><td>A</td>\n<td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table>');

@@ -314,4 +314,22 @@ describe("mergeBlockHtml: properties", () => {
       for (const w of theirAdded) expect(count(w)).toBeLessThanOrEqual(1);
     }
   });
+
+  it("merges a remote edit into a large untouched list in linear time while preserving caret mapping", () => {
+    const items = Array.from({ length: 5000 }, (_, i) => `<li>item ${i}</li>`);
+    const base = `<ul>${items.join("")}</ul>`;
+    const edited = [...items];
+    edited[10] = "<li>updated item 10</li>";
+    const theirs = `<ul>${edited.join("")}</ul>`;
+    const res = mergeBlockHtml(base, theirs, base);
+    expect(res.html).toBe(theirs);
+    // Caret in item 20 shifts right by "updated ".length (8 units).
+    const before = items.slice(0, 20).reduce((n, li) => n + 1 + li.length - 9, 0);
+    expect(res.mapPosition(before + 5)).toBe(before + 5 + "updated ".length);
+    // Inline text after a nested sub-list still resumes onto its parent <li>.
+    const nestedBase = "<ul><li>head<ul><li>sub</li></ul>tail</li></ul>";
+    const nestedTheirs = "<ul><li>head<ul><li>sub edited</li></ul>tail</li></ul>";
+    const nestedMine = "<ul><li>head<ul><li>sub</li></ul>tail local</li></ul>";
+    expect(merge(nestedBase, nestedTheirs, nestedMine)).toBe("<ul><li>head<ul><li>sub edited</li></ul>tail local</li></ul>");
+  });
 });

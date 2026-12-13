@@ -617,29 +617,37 @@ function runText(from: Element, to: Element): { text: string; count: number } {
  * `target` as a focus spot. `selected` is the text the user selected there, which is then what the
  * context holds and the label quotes; with none, the context is what the spot holds.
  */
-export function describeTarget({ block, end, cell, item, image }: Target, selected = ""): FocusSpot | null {
+export function describeTarget({ block, end, cell, item, image }: Target, selected?: string): FocusSpot | null {
   const anchor = anchorOf(block);
   if (!anchor) return null;
   const heading = isHeading(block) ? "" : headingBefore(block);
+  const hasSel = selected !== undefined;
+  const spot = (a: string, label: string, fallback: () => string): FocusSpot =>
+    hasSel ? (selected ? { anchor: a, label, context: selected } : { anchor: a, label }) : { anchor: a, label, context: fallback() };
   if (end && end !== block) {
     const run = runText(block, end);
-    return { anchor: anchorOf(block, end)!, label: joinLabel(heading, quote(selected) || `${run.count} blocks`), context: selected || run.text };
+    return spot(anchorOf(block, end)!, joinLabel(heading, quote(selected ?? "") || `${run.count} blocks`), () => run.text);
   }
   if (cell) {
     const row = (cell.parentElement as HTMLTableRowElement).rowIndex, col = cell.cellIndex;
     const gridCol = cellColumn(cell);
-    return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${gridCol + 1}`), context: selected || textOf(cell, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true }) };
+    return spot(
+      anchorOf(block, undefined, `#r${row}c${col}`)!,
+      joinLabel(heading, `Table › row ${row + 1}, column ${gridCol + 1}`),
+      () => textOf(cell, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true }),
+    );
   }
   if (item) {
-    const path = itemPath(block, item) ?? [], text = textOf(item, { skipLists: true, maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
+    const path = itemPath(block, item) ?? [];
+    const text = hasSel ? selected : textOf(item, { skipLists: true, maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
     // A list nested in a to-do list is one too, as the editor shows it.
     const todo = !!item.closest("ul.checklist");
     const mark = todo ? (item.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
-    return {
-      anchor: anchorOf(block, undefined, path.length ? `#item${path.join("-")}` : "")!,
-      label: joinLabel(heading, quote(selected || text) || `${todo ? "To-do" : "List item"} ${path.map((n) => n + 1).join(".")}`.trim()),
-      context: selected || mark + text,
-    };
+    return spot(
+      anchorOf(block, undefined, path.length ? `#item${path.join("-")}` : "")!,
+      joinLabel(heading, quote(text) || `${todo ? "To-do" : "List item"} ${path.map((n) => n + 1).join(".")}`.trim()),
+      () => mark + text,
+    );
   }
   // An image is named by its alt text and described by its width, never its data; under the
   // heading before its block, even when that block is a heading itself.
@@ -653,9 +661,9 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
       context: `Image${alt ? `: ${alt}` : ""}${width ? ` (${/^\d+$/.test(width) ? width + "px" : width} wide)` : ""}`,
     };
   }
-  const text = textOf(block, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
-  if (isHeading(block)) return { anchor, label: fitLabel(headingLabel(block)) || "Heading", context: selected || text };
-  return { anchor, label: joinLabel(heading, quote(selected || text) || kindLabel(block)), context: selected || text };
+  const text = hasSel ? selected : textOf(block, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
+  if (isHeading(block)) return spot(anchor, fitLabel(headingLabel(block)) || "Heading", () => text);
+  return spot(anchor, joinLabel(heading, quote(text) || kindLabel(block)), () => text);
 }
 
 /** The top-level block of the editor holding `node`, if any. */
@@ -675,15 +683,16 @@ export function targetAt(block: HTMLElement, node: Node): Target {
   return { block };
 }
 
-const hasVisibleText = (text: string, inTable: boolean) => (inTable ? /[^\s\u200B]/ : /[^\u200B]/).test(text);
-function hasVisibleContent(node: Node, inTable = false): boolean {
-  if (node.nodeType === Node.TEXT_NODE) return hasVisibleText(node.nodeValue ?? "", inTable);
+const hasVisibleText = (text: string, inTable: boolean, countZwsp = false) =>
+  inTable ? /[^\s\u200B]/.test(text) : countZwsp ? text.length > 0 : /[^\u200B]/.test(text);
+function hasVisibleContent(node: Node, inTable = false, countZwsp = false): boolean {
+  if (node.nodeType === Node.TEXT_NODE) return hasVisibleText(node.nodeValue ?? "", inTable, countZwsp);
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
   const tag = (node as Element).tagName;
   if (tag === "COLGROUP" || tag === "COL") return false;
   if (tag === "IMG" || tag === "BR" || tag === "HR") return true;
   const childInTable = TABLE_STRUCT.test(tag);
-  for (let c = node.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c, childInTable)) return true;
+  for (let c = node.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c, childInTable, countZwsp)) return true;
   return false;
 }
 // True when `(container, offset)` sits at the very start of `el` (nothing visible before it inside `el`).
@@ -973,8 +982,12 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
     trimLeading: true,
     tableSeed: tableStartSeed(editor, selection),
   });
-  // Keep a whitespace/invisible-only non-collapsed selection from falling back to the entire block.
-  return describeTarget(resolved.target, selected || (/[^\u200B]/.test(frag.textContent ?? "") ? " " : ""));
+  if (selected) return describeTarget(resolved.target, selected);
+  // Keep a whitespace/break/media/invisible-only non-collapsed selection from falling back to the
+  // entire block, while ignoring empty wrapper shells and table-structure indentation whitespace.
+  const inTable = isTableFragment(frag);
+  const hasSelection = Array.from(frag.childNodes).some((c) => hasVisibleContent(c, inTable, true));
+  return describeTarget(resolved.target, hasSelection ? "" : undefined);
 }
 
 /** A selected image as a focus spot (see describeTarget). */
