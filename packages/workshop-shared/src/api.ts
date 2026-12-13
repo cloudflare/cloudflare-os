@@ -2471,7 +2471,8 @@ export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
  * AdminGrantRecords. The rest change no setting and are not recorded: the reads (getSettings,
  * isBlueprintFeatured, getUpdateStatus, listUsers, listWorkspaces, listAdminAudit,
  * getAdminAuditStats, getUsageOverview, getUsagePeople, getUsageBlueprints, getUsageConnections,
- * getUsageGadgets, getUsagePerson, listContentAccessRequests, getContentAccessRequest, whoami), the gateway
+ * getUsageGadgets, getUsagePerson, getUsageGadget, getUsageConnection, getUsageBlueprint,
+ * listContentAccessRequests, getContentAccessRequest, whoami), the gateway
  * tests, checkForUpdates, and the feedback report methods (listFeedbackReports, getFeedbackReport,
  * addFeedbackReportEntry, setFeedbackReportStatus, claimFeedbackReport, releaseFeedbackReport,
  * setFeedbackReportLinks, setFeedbackReportPriority, readFeedbackReportImage): a report is
@@ -2799,20 +2800,22 @@ export type AdminUsageSortDirection = typeof ADMIN_USAGE_SORT_DIRECTIONS[number]
 
 /**
  * How many days back a person's engagement is judged from a day (see AdminUsageTier): the 28
- * days ending that day, or the days since their account was created if fewer.
+ * days ending that day.
  */
 export const ADMIN_USAGE_TIER_DAYS = 28;
 
 /**
  * How often a person is active (see AdminUsagePerson.activeDays) over their last
- * ADMIN_USAGE_TIER_DAYS days ending on a day, the same whatever the window's length. With fewer
- * days since their account was created, the thresholds scale to those days (rounded up):
+ * ADMIN_USAGE_TIER_DAYS days ending on a day, the same whatever the window's length:
+ *   - "new":        their account was created fewer than 28 days before that day (by the
+ *                   directory's record of when), so it has no 28 days to judge, however active;
  *   - "frequent":   active on at least 16 of the 28 (most days, 4 a week);
  *   - "weekly":     on at least 4 of the 28 (a day a week), but not frequent;
  *   - "occasional": on at least 1, but not weekly;
  *   - "inactive":   on none.
+ * An account the directory has no creation date for is judged on its 28 days.
  */
-export const ADMIN_USAGE_TIERS = ["frequent", "weekly", "occasional", "inactive"] as const;
+export const ADMIN_USAGE_TIERS = ["new", "frequent", "weekly", "occasional", "inactive"] as const;
 
 /** One of ADMIN_USAGE_TIERS. */
 export type AdminUsageTier = typeof ADMIN_USAGE_TIERS[number];
@@ -2922,9 +2925,9 @@ export type AdminUsageOverview = {
     signedInOnly: AdminUsageCount;
     /** People who own a gadget that someone else opened in the window. */
     reachBuilders: AdminUsageCount;
-    /** People active on at least 8 of their last ADMIN_USAGE_TIER_DAYS days (2 a week, scaled as
-     * AdminUsageTier's thresholds are) ending on the window's last day, beside the same ending on
-     * the previous window's last day. Unlike `active`, it does not grow with the window. */
+    /** People active on at least 8 of their last ADMIN_USAGE_TIER_DAYS days (2 a week) ending on
+     * the window's last day, beside the same ending on the previous window's last day, "new"
+     * accounts (see AdminUsageTier) left out. Unlike `active`, it does not grow with the window. */
     engaged: AdminUsageCount;
     /** Every account in one tier (see AdminUsageTier), judged on the window's last day: like
      * `engaged`, the same whatever the window's length. */
@@ -2963,7 +2966,10 @@ export type AdminUsageOverview = {
   spend: {
     /** Model spend in the window, in US dollars. */
     total: AdminUsageCount;
-    /** Of `total.value`, what AI Gateway priced; the rest is estimated. */
+    /** Of `total.value`, the calls AI Gateway priced: those it logged with a cost for the model
+     * and tokens used. The rest, `total.value` less this, is estimated by the Workshop from each
+     * model's list price and the tokens its provider reported, for calls AI Gateway did not
+     * price, did not price yet, or did not carry (a deployment not using it counts 0 here). */
     confirmed: number;
     /** The calendar month (UTC) today is in: its spend so far, and that spend carried on at the
      * month's daily rate so far to the month's end. */
@@ -3015,6 +3021,11 @@ export type AdminUsagePeopleQuery = AdminUsageQuery & {
   direction?: AdminUsageSortDirection;
   /** Only people whose id or name contains this, ignoring case. At most 1000 characters. */
   query?: string;
+  /** Only people in this tier (see AdminUsagePerson.tier), as overview.people.tiers counts them. */
+  tier?: AdminUsageTier;
+  /** Only people active in the window before but not in this one, as overview.people.droppedOff
+   * counts them. */
+  droppedOff?: boolean;
   /** Where the page starts, from a previous page's `next`. */
   offset?: number;
   /** At most this many people, a whole number from 1 to ADMIN_LIST_MAX_LIMIT (50 by default). */
@@ -3092,8 +3103,8 @@ export type AdminUsagePersonDetail = {
 /** A page of AdminApi.getUsagePeople(). */
 export type AdminUsagePeoplePage = {
   people: AdminUsagePerson[];
-  /** Accounts in the directory matching the query, whether or not they were active in the
-   * window (inactive ones are listed with zeros). */
+  /** Accounts in the directory matching the query and filters, whether or not they were active
+   * in the window (inactive ones are listed with zeros). */
   total: number;
   /** The `offset` of the next page, or none on the last. */
   next?: number;
@@ -3226,6 +3237,8 @@ export type AdminUsageVendor = {
 export type AdminUsageGadgetQuery = AdminUsageQuery & {
   /** Only those this says (see ADMIN_USAGE_GADGET_FILTERS); all by default. */
   filter?: AdminUsageGadgetFilter;
+  /** Only those reached this way (see AdminUsageSharing); all by default. */
+  sharing?: AdminUsageSharing;
   /** By this ("usersBesidesOwner" by default), in `direction`; ties by `ref`. By "lastUsed" or
    * "created", a gadget with no such day comes last either way. */
   sort?: AdminUsageGadgetSort;
@@ -3281,10 +3294,90 @@ export type AdminUsageGadget = {
 /** A page of AdminApi.getUsageGadgets(). */
 export type AdminUsageGadgetPage = {
   gadgets: AdminUsageGadget[];
-  /** Gadgets matching the query and filter that exist now. */
+  /** Gadgets matching the query, `filter` and `sharing` that exist now. */
   total: number;
+  /** Of the gadgets matching the query and `filter` (whatever `sharing` asks), how many each way
+   * of reaching them has (see AdminUsageSharing). */
+  bySharing: Record<AdminUsageSharing, number>;
   /** The `offset` of the next page, or none on the last. */
   next?: number;
+};
+
+/**
+ * One gadget's use over a window, from AdminApi.getUsageGadget(): its row, opens and runs by day,
+ * and the calls its own code, UI or hooks made by vendor. Counts only.
+ */
+export type AdminUsageGadgetDetail = {
+  /** Its row, as getUsageGadgets() lists it. */
+  gadget: AdminUsageGadget;
+  /** The window's length in UTC days, and its first and last days as YYYY-MM-DD. */
+  days: number;
+  from: string;
+  to: string;
+  /** One entry per UTC day of the window, oldest first: opens (once per person a day) and hook
+   * firings. */
+  byDay: { day: string; opens: number; runs: number }[];
+  /** The vendors it called in the window, most called first, with how many calls were reads and
+   * how many actions. */
+  connections: (AdminUsageVendor & { reads: number; actions: number })[];
+};
+
+/** A gadget named for a drill-down, as AdminUsageGadget names it, with a count. */
+export type AdminUsageNamedGadget = {
+  /** Stands for the gadget in this deployment's usage records (AdminUsageGadget.ref). */
+  ref: number;
+  title: string;
+  workspaceTitle?: string;
+  owner?: NamedUser;
+  /** The count the drill-down is of. */
+  calls: number;
+};
+
+/**
+ * One vendor's calls over a window, from AdminApi.getUsageConnection(): its row, the people and
+ * gadgets whose calls they most were, and calls by day and source. Counts only, people named as
+ * listUsers() names them.
+ */
+export type AdminUsageConnectionDetail = {
+  /** Its row, as getUsageConnections() lists it. */
+  connection: AdminUsageConnection;
+  /** The window's length in UTC days, and its first and last days as YYYY-MM-DD. */
+  days: number;
+  from: string;
+  to: string;
+  /** The people whose calls (any source) were most, most first, at most 10. */
+  topPeople: { person: NamedUser; calls: number; actions: number }[];
+  /** The gadgets whose own calls were most, most first, at most 10. */
+  topGadgets: AdminUsageNamedGadget[];
+  /** One entry per UTC day of the window, oldest first: calls, and those by source, every source
+   * listed in ADMIN_USAGE_CONNECTION_SOURCES order. */
+  byDay: { day: string; calls: number;
+    bySource: { source: AdminUsageConnectionSource; calls: number }[] }[];
+};
+
+/**
+ * One blueprint's use over a window, from AdminApi.getUsageBlueprint(): its row, who copied it,
+ * and each copy. Named by ref and title, never by id; people and workspaces as listUsers() and
+ * listWorkspaces() name them.
+ */
+export type AdminUsageBlueprintDetail = {
+  /** Its row, as getUsageBlueprints() lists it. */
+  blueprint: AdminUsageBlueprint;
+  /** The window's length in UTC days, and its first and last days as YYYY-MM-DD. */
+  days: number;
+  from: string;
+  to: string;
+  /** The people who made gadgets from it in the window, most first. */
+  adopters: { person: NamedUser; copies: number; lastCopied: string }[];
+  /** Each use of it in the window, newest first, at most 100: the day, who, how (a new
+   * workspace, added by an agent, or applied to a gadget), how many times that day, and the
+   * workspace, by title and owner. */
+  copies: {
+    day: string; person: NamedUser; kind: "workspace" | "added" | "applied"; count: number;
+    workspaceTitle?: string; owner?: NamedUser;
+  }[];
+  /** Gadgets made from it on each UTC day of the window, oldest first. */
+  byDay: number[];
 };
 
 /** How long a grant lasts from when it is given or renewed, in seconds: 72 hours. */
@@ -4370,6 +4463,22 @@ export interface AdminApi {
    * getUsageOverview() rejects, and an id that is no account's. */
   getUsagePerson(id: string, options?: AdminUsageQuery): Promise<AdminUsagePersonDetail>;
 
+  /** One gadget's use over the window (see AdminUsageGadgetDetail), `ref` its
+   * AdminUsageGadget.ref. Not recorded, as getUsageOverview() is not. Rejects what
+   * getUsageOverview() rejects, and a ref that is no gadget's. */
+  getUsageGadget(ref: number, options?: AdminUsageQuery): Promise<AdminUsageGadgetDetail>;
+
+  /** One vendor's calls over the window (see AdminUsageConnectionDetail), `vendorId` as
+   * getUsageConnections() lists it. Not recorded, as getUsageOverview() is not. Rejects what
+   * getUsageOverview() rejects; a vendor never called answers with zeros. */
+  getUsageConnection(vendorId: string, options?: AdminUsageQuery)
+      : Promise<AdminUsageConnectionDetail>;
+
+  /** One blueprint's use over the window (see AdminUsageBlueprintDetail), `ref` its
+   * AdminUsageBlueprint.ref, never its id. Not recorded, as getUsageOverview() is not. Rejects
+   * what getUsageOverview() rejects, and a ref that is no blueprint's. */
+  getUsageBlueprint(ref: number, options?: AdminUsageQuery): Promise<AdminUsageBlueprintDetail>;
+
   /**
    * Set how much of a workspace and of a user's account inspectWorkspace() and inspectUser() may
    * show (see ADMIN_WORKSPACE_ACCESS_LEVELS), DEFAULT_ADMIN_WORKSPACE_ACCESS by default. Throws
@@ -4593,6 +4702,7 @@ export interface AdminBinding extends Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
     "listAdminAudit" | "getAdminAuditStats" | "getUsageOverview" | "getUsagePeople" |
     "getUsageBlueprints" | "getUsageConnections" | "getUsageGadgets" | "getUsagePerson" |
+    "getUsageGadget" | "getUsageConnection" | "getUsageBlueprint" |
     "listContentAccessRequests" | "getContentAccessRequest" | "whoami" | "listFeedbackReports" | "getFeedbackReport" |
     "readFeedbackReportImage"> {
   /**
