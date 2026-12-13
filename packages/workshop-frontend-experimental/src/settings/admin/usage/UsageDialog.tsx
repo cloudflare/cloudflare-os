@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { TONE_BG, type ChartTone } from '@/components/chartTones'
 import { ArrowLeft01Icon, Cancel01Icon } from '@/components/icons'
+import { SegmentBar } from '@/components/SegmentBar'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { Button, Dialog } from '@gadgets/ui'
 import { formatCount } from './usageFigures'
@@ -87,19 +88,22 @@ type RowProps = {
   part?: number
   whole?: number
   tone?: ChartTone
+  /** The bar in parts, each in its own tone, in place of one tone: its calls by source, say. */
+  segments?: { id: string; value: number; tone: ChartTone }[]
   /** What it is, shown in its own dialog on pressing it, where it can be. */
   onPress?: () => void
 }
 
 /** A row of a part, a bar under it as long as its share of the largest, where it has one; the whole row a button where it opens something. */
-export const Row = ({ start, end, sub, part, whole, tone, onPress }: RowProps) => {
+export const Row = ({ start, end, sub, part, whole, tone, segments, onPress }: RowProps) => {
   const content = (
     <>
       <span className="flex items-baseline justify-between gap-4">
         <span className={cn('min-w-0 truncate text-kumo-default', onPress && 'group-hover:underline')}>{start}</span>
         {end !== undefined && <span className="shrink-0 text-sm text-kumo-subtle tabular-nums">{end}</span>}
       </span>
-      {part !== undefined && whole !== undefined && tone && (
+      {part !== undefined && whole !== undefined && segments && <SegmentBar segments={segments} scale={whole > 0 ? part / whole : 0} className="mt-1 h-1" />}
+      {part !== undefined && whole !== undefined && tone && !segments && (
         <span aria-hidden="true" className="mt-1 block h-1 overflow-hidden rounded-full bg-kumo-contrast/6">
           <span className={cn('block h-full rounded-full', TONE_BG[tone])} style={{ width: `${whole > 0 ? Math.max(part > 0 ? 2 : 0, (part / whole) * 100) : 0}%` }} />
         </span>

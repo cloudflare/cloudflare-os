@@ -4,7 +4,7 @@ import { readPeopleColumns, writePeopleColumns, type ColumnChoices } from '@/pre
 import { cn } from '@cloudflare/kumo/utils'
 import { ADMIN_USAGE_TIERS, type AdminUsagePeopleSort, type AdminUsagePerson, type AdminUsageTier } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
-import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, UNKNOWN, utcDay } from './usageFigures'
+import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, SOURCE_NAMES, UNKNOWN, utcDay, type UsageDrill } from './usageFigures'
 import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
 import { UsageFilterMenu } from './UsageFilterMenu'
 import { Dash } from './UsageHint'
@@ -59,17 +59,19 @@ const COLUMNS: Column[] = [
 
 const DEFAULT_ORDER: Order<AdminUsagePeopleSort> = { by: 'peopleReached', direction: 'desc' }
 
-/** Whom the list is narrowed to: everyone, a tier, or those who dropped off. */
-type PeopleFilter = 'all' | AdminUsageTier | 'droppedOff'
+/** Whom the list is narrowed to: everyone, the engaged, a tier, or those who dropped off. */
+type PeopleFilter = 'all' | 'engaged' | AdminUsageTier | 'droppedOff'
 
 const FILTERS: { id: PeopleFilter; label: string }[] = [
   { id: 'all', label: 'Everyone' },
+  { id: 'engaged', label: 'Engaged' },
   ...ADMIN_USAGE_TIERS.map((tier) => ({ id: tier, label: TIER_NAMES[tier] })),
   { id: 'droppedOff', label: 'Dropped off' },
 ]
 
 // What a narrowed list is said to be of, over it.
 const FILTER_NOUNS: Record<Exclude<PeopleFilter, 'all'>, string> = {
+  engaged: 'active most days or weekly',
   new: 'new',
   frequent: 'active most days',
   weekly: 'active weekly',
@@ -84,7 +86,7 @@ export type UsagePeopleProps = {
   /** How many were active in the window, as the overview counts them. */
   active: number
   /** What it is ordered by and narrowed to at first, where a figure on the overview led here. */
-  start?: { sort?: AdminUsagePeopleSort; tier?: AdminUsageTier; droppedOff?: boolean }
+  start?: Omit<Extract<UsageDrill, { view: 'people' }>, 'view'>
 }
 
 /**
@@ -102,12 +104,19 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
   const { typed, setTyped, query } = useSearch()
   const sort = start?.sort
   const [order, setOrder] = useState<Order<AdminUsagePeopleSort>>(sort ? { by: sort, direction: sort === 'name' ? 'asc' : 'desc' } : DEFAULT_ORDER)
-  const [filter, setFilter] = useState<PeopleFilter>(start?.droppedOff ? 'droppedOff' : start?.tier ?? 'all')
+  const [filter, setFilter] = useState<PeopleFilter>(start?.droppedOff ? 'droppedOff' : start?.engaged ? 'engaged' : start?.tier ?? 'all')
+  // Spend on one model or source, which those listed are narrowed to and their spend is of.
+  const [spendOn, setSpendOn] = useState(start?.spendOn)
+  const spentOn = spendOn && ('model' in spendOn ? modelName(spendOn.model) : SOURCE_NAMES[spendOn.source])
+  const everyone = () => {
+    setFilter('all')
+    setSpendOn(undefined)
+  }
   const show = useShowUsage()
   const [choices, setChoices] = useState<ColumnChoices>(readPeopleColumns)
   const showPerson = (person: AdminUsagePerson) => show({ kind: 'person', person } satisfies UsageItem)
   const narrow = useNarrowScreen()
-  const under = JSON.stringify([query, order, filter, days])
+  const under = JSON.stringify([query, order, filter, spendOn, days])
   const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
@@ -116,8 +125,11 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
       sort: order.by,
       direction: order.direction,
       query: query || undefined,
-      tier: filter === 'all' || filter === 'droppedOff' ? undefined : filter,
+      tier: filter === 'all' || filter === 'droppedOff' || filter === 'engaged' ? undefined : filter,
       droppedOff: filter === 'droppedOff' || undefined,
+      engaged: filter === 'engaged' || undefined,
+      // One or the other, as the server takes no more.
+      ...(spendOn && ('model' in spendOn ? { model: spendOn.model } : { source: spendOn.source })),
       offset,
       limit: USAGE_PEOPLE_PAGE_SIZE,
     }))
@@ -126,6 +138,10 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
   const shown = shownColumns(COLUMNS, choices)
   // The column ordered by shows, chosen or not, so that the order can be seen.
   const columns = COLUMNS.filter(({ id, sort: by }) => shown.has(id) || by === order.by)
+    // Narrowed to spend on one model or source, the spend shown is that spend.
+    .map((column): Column => (column.id === 'spend' && spentOn
+      ? { ...column, label: `Spend on ${spentOn}`, width: 'w-48', value: (p) => formatMoney(p.spendOn ?? 0), brief: (p) => `${formatMoney(p.spendOn ?? 0)} on ${spentOn}` }
+      : column))
   // On a narrow list the figure ordered by keeps its column, or else the spend; the others are said under the name.
   const kept = columns.find((column) => column.figure && column.sort === order.by)?.id ?? 'spend'
   const said = columns.filter(({ id }) => id !== kept)
@@ -141,16 +157,19 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
     <section aria-label="People" className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 px-5">
         <p aria-live="polite" className="flex flex-wrap items-baseline gap-x-2 text-sm text-kumo-subtle tabular-nums">
-          {page && (query || filter !== 'all'
+          {page && (query || filter !== 'all' || spentOn
             ? page.total > 0 && (
                 <span>
-                  {[plural(page.total, 'account', 'accounts'), filter !== 'all' && FILTER_NOUNS[filter], query && `matching “${query}”`].filter(Boolean).join(' ')}
+                  {[
+                    [plural(page.total, 'account', 'accounts'), filter !== 'all' && FILTER_NOUNS[filter], query && `matching “${query}”`].filter(Boolean).join(' '),
+                    spentOn && `spend on ${spentOn}`,
+                  ].filter(Boolean).join(' · ')}
                 </span>
               )
             : <span>{`${plural(page.total, 'account', 'accounts')} · ${formatCount(active)} active`}</span>)}
           {/* The narrowing said where it is set, and taken off there too. */}
-          {filter !== 'all' && page && page.total > 0 && (
-            <button type="button" onClick={() => setFilter('all')} className="cursor-pointer rounded-sm text-kumo-default underline decoration-current/40 underline-offset-4">
+          {(filter !== 'all' || spentOn) && page && page.total > 0 && (
+            <button type="button" onClick={everyone} className="cursor-pointer rounded-sm text-kumo-default underline decoration-current/40 underline-offset-4">
               Show everyone
             </button>
           )}
@@ -182,8 +201,8 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
               {page.people.length === 0
                 ? (
                     <p className="flex flex-wrap items-center gap-3 py-4 text-kumo-subtle">
-                      {query ? `No one matches “${query}”.` : filter !== 'all' ? 'No one here.' : offset > 0 ? 'No more people.' : 'No one has an account yet.'}
-                      {(query || filter !== 'all') && <Button variant="ghost" onClick={() => { setTyped(''); setFilter('all') }}>Show everyone</Button>}
+                      {query ? `No one matches “${query}”.` : filter !== 'all' || spentOn ? 'No one here.' : offset > 0 ? 'No more people.' : 'No one has an account yet.'}
+                      {(query || filter !== 'all' || spentOn) && <Button variant="ghost" onClick={() => { setTyped(''); everyone() }}>Show everyone</Button>}
                     </p>
                   )
                 : (

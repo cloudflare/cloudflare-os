@@ -265,8 +265,11 @@ export const usageShownOf = (search: Record<string, unknown>): UsageShown => {
  * Where a figure on the overview leads: the view that lists what it counts, ordered or narrowed as
  * the figure counts it, where the view can be.
  */
+/** Spend narrowed to one model, as the overview names it, or to one source: never both, which the server refuses. */
+export type UsageSpendOn = { model: string } | { source: AdminUsagePurpose }
+
 export type UsageDrill =
-  | { view: 'people'; sort?: AdminUsagePeopleSort; tier?: AdminUsageTier; droppedOff?: boolean }
+  | { view: 'people'; sort?: AdminUsagePeopleSort; tier?: AdminUsageTier; droppedOff?: boolean; engaged?: boolean; spendOn?: UsageSpendOn }
   | { view: 'gadgets'; sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter; sharing?: AdminUsageSharing }
   | { view: 'gatekeepers' | 'blueprints' }
 

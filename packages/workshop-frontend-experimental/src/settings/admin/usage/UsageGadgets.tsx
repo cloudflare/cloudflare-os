@@ -48,15 +48,18 @@ const COLUMNS: Column[] = [
   { id: 'usersBesidesOwner', label: 'Others using', hint: GADGET_PEOPLE_HINTS.usersBesidesOwner, shown: true, width: 'w-28', figure: true, sort: 'usersBesidesOwner', value: (g) => formatCount(g.usersBesidesOwner) },
   { id: 'users', label: 'Everyone using', hint: GADGET_PEOPLE_HINTS.users, shown: false, width: 'w-32', figure: true, sort: 'users', value: (g) => formatCount(g.users), brief: (g) => plural(g.users, 'person', 'people') },
   { id: 'opens', label: 'Opens', hint: 'Counted once per person a day', shown: true, width: 'w-20', figure: true, sort: 'opens', value: (g) => formatCount(g.opens), brief: (g) => plural(g.opens, 'open', 'opens') },
-  { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: true, width: 'w-18', figure: true, value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
+  { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: true, width: 'w-18', figure: true, sort: 'runs', value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
   { id: 'workspaceSpend', label: 'Workspace spend', hint: 'Spend in its workspace, shared by every gadget there', shown: false, width: 'w-36', figure: true, sort: 'spend', value: (g) => formatMoney(g.workspaceSpend), brief: (g) => `${formatMoney(g.workspaceSpend)} in its workspace` },
   { id: 'services', label: 'Gatekeepers', hint: 'Gatekeepers it called in this time', shown: true, width: 'w-34', value: () => '' },
 ]
 
 const FILTERS: { id: AdminUsageGadgetFilter | 'all'; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'used', label: 'Used' },
+  { id: 'used', label: 'Opened' },
   { id: 'unused', label: 'Not opened' },
+  { id: 'usedByOthers', label: 'Used by others' },
+  { id: 'madeInWindow', label: 'Made in this time' },
+  { id: 'runsNotOpened', label: 'Ran but never opened' },
   { id: 'ownerInactive', label: 'Owner inactive' },
 ]
 
@@ -67,6 +70,16 @@ const SHARING_FILTERS: { id: AdminUsageSharing | 'all'; label: string }[] = [
 
 // How many of the listed gadgets each way of reaching them has, in words.
 const SHARING_COUNTS: Record<AdminUsageSharing, string> = { private: 'private', shared: 'shared', link: 'by link' }
+
+// What a narrowed list is said to be of, over it.
+const FILTER_NOUNS: Record<AdminUsageGadgetFilter, string> = {
+  used: 'opened',
+  unused: 'not opened',
+  usedByOthers: 'used by others',
+  madeInWindow: 'made in this time',
+  runsNotOpened: 'that ran but were never opened',
+  ownerInactive: 'whose owner wasn’t active',
+}
 
 const DEFAULT_ORDER: Order<AdminUsageGadgetSort> = { by: 'usersBesidesOwner', direction: 'desc' }
 
@@ -81,7 +94,8 @@ export type UsageGadgetsProps = {
 
 /**
  * Every gadget on the deployment with its use in the last `days` days, a page at a time, ordered,
- * searched and narrowed (used, not opened, or its owner inactive) by the server, those used by
+ * searched and narrowed (opened, not opened, used by others, made in the window, run but never
+ * opened, or its owner inactive; and by sharing) by the server, those used by
  * people besides their owner first: who owns it and in which workspace, who can reach it, when it
  * was made and last used, how many people used it, how often, how often it ran on its own, its
  * workspace's spend, which every gadget there shares, and the gatekeepers it called, whichever of
@@ -125,10 +139,25 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
     <section aria-label="Gadgets" className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 px-5">
         <div aria-live="polite" className="flex flex-col gap-0.5 text-sm text-kumo-subtle tabular-nums">
-          <p>
+          <p className="flex flex-wrap items-baseline gap-x-2">
             {narrowed
-              ? page && page.total > 0 && `${plural(page.total, 'gadget', 'gadgets')} ${query ? `matching “${query}”` : 'shown'}`
+              ? page && page.total > 0 && (
+                  <span>
+                    {[
+                      plural(page.total, 'gadget', 'gadgets'),
+                      filter !== 'all' && FILTER_NOUNS[filter],
+                      sharing !== 'all' && SHARING_COUNTS[sharing],
+                      query && `matching “${query}”`,
+                    ].filter(Boolean).join(' · ')}
+                  </span>
+                )
               : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used by others`}
+            {/* The narrowing said where it is set, and taken off there too. */}
+            {(filter !== 'all' || sharing !== 'all') && page && page.total > 0 && (
+              <button type="button" onClick={() => { setFilter('all'); setSharing('all') }} className="cursor-pointer rounded-sm text-kumo-default underline decoration-current/40 underline-offset-4">
+                Show all
+              </button>
+            )}
           </p>
           {reached && <p>{reached}</p>}
         </div>

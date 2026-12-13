@@ -255,7 +255,13 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
   const inactive = new Set(peopleFor(fake, days).filter(({ activeDays }) => activeDays === 0).map(({ id }) => id))
   const matching = gadgetsFor(fake, days)
     .filter(({ title, workspaceTitle, owner }) => !needle || [title, workspaceTitle, owner?.name, owner?.id].some((text) => text?.toLowerCase().includes(needle)))
-    .filter(({ users, owner }) => !filter || (filter === 'used' ? users > 0 : filter === 'unused' ? users === 0 : !owner || inactive.has(owner.id)))
+    .filter(({ users, usersBesidesOwner, created, runs, owner }) => !filter || (
+      filter === 'used' ? users > 0
+        : filter === 'unused' ? users === 0
+          : filter === 'usedByOthers' ? usersBesidesOwner > 0
+            : filter === 'madeInWindow' ? created !== undefined
+              : filter === 'runsNotOpened' ? runs > 0 && users === 0
+                : !owner || inactive.has(owner.id)))
     .toSorted((a, b) => direct(
       sort === 'lastUsed' ? date(b.lastUsed) - date(a.lastUsed)
         : sort === 'created' ? date(b.created) - date(a.created)
@@ -272,16 +278,21 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
 const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
 
 /** A page of the fake deployment's people, ordered, searched and paged as the server does: the active first. */
-export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, tier, droppedOff, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
+export const fakeUsagePeople = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, tier, droppedOff, engaged, model, source, offset = 0, limit = 50 }: AdminUsagePeopleQuery = {}): AdminUsagePeoplePage => {
+  if (model !== undefined && source !== undefined) throw new Error('Narrow by a model or a source, not both.')
   const needle = query?.toLowerCase()
   const way = direction ?? (sort === 'name' ? 'asc' : 'desc')
   const matching = peopleFor(fake, days)
     .filter((person) => !needle || person.name.toLowerCase().includes(needle) || person.id.toLowerCase().includes(needle))
     .filter((person) => !tier || person.tier === tier)
+    .filter((person) => !engaged || person.tier === 'frequent' || person.tier === 'weekly')
+    // Spend on a model is the part of theirs it was their top one for; on a source, a share of it by source.
+    .map((person) => (model === undefined && source === undefined ? person : { ...person, spendOn: round2(model !== undefined ? (person.topModel === model ? person.spend * 0.7 : 0) : person.spend * (source === 'chat' ? 0.9 : 0.05)) }))
+    .filter((person) => person.spendOn === undefined || person.spendOn > 0)
     // Those the overview counts as dropped off: the last who did nothing in the window.
     .filter((person, _, all) => !droppedOff || (fake === 'busy' && all.filter(idle).slice(0, 2).includes(person)))
     .toSorted((a, b) => Number(idle(a)) - Number(idle(b)) || direct(
-      sort === 'name' ? a.name.localeCompare(b.name) * -1 : sort === 'lastActive' ? date(b.lastActive) - date(a.lastActive) : b[sort] - a[sort],
+      sort === 'name' ? a.name.localeCompare(b.name) * -1 : sort === 'lastActive' ? date(b.lastActive) - date(a.lastActive) : sort === 'spend' ? (b.spendOn ?? b.spend) - (a.spendOn ?? a.spend) : b[sort] - a[sort],
       way,
     ) || a.id.localeCompare(b.id))
   const people = matching.slice(offset, offset + limit)
@@ -306,7 +317,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
   const peopleSpend = total(people, (person) => person.spend)
   const top3 = total(people.toSorted((a, b) => b.spend - a.spend).slice(0, 3), (person) => person.spend)
   const tiers = (tier: AdminUsageTier) => count(people, (person) => person.tier === tier)
-  const engaged = count(people, ({ activeDays, tier }) => tier !== 'new' && Math.min(28, activeDays * Math.min(1, 28 / days)) >= 8)
+  const engaged = count(people, ({ tier }) => tier === 'frequent' || tier === 'weekly')
   const buildersNow = count(active, ({ gadgetsBuilt }) => gadgetsBuilt > 0)
   const chatted = count(active, ({ gadgetsBuilt, turns }) => gadgetsBuilt === 0 && turns > 0)
   const gadgetsOnly = count(active, ({ gadgetsBuilt, turns, gadgetsUsed }) => gadgetsBuilt === 0 && turns === 0 && gadgetsUsed > 0)

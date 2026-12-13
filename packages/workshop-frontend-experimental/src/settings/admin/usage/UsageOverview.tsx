@@ -144,6 +144,9 @@ const Tile = ({ label, hint, value, unit, change, note, days, to, onDrill, child
   </SettingsCard>
 )
 
+// What spend on no model in particular is listed as, by model, which no one can be narrowed to.
+const OTHER_MODEL = 'other'
+
 // A share of the largest, as a bar under a row's name, in the colour of what it is.
 const Meter = ({ part, whole, tone }: { part: number; whole: number; tone: ChartTone }) => (
   <span aria-hidden="true" className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-kumo-contrast/6">
@@ -160,11 +163,11 @@ const CardTitle = ({ children }: { children: ReactNode }) => (
 export const TIER_NAMES: Record<AdminUsageTier, string> = { new: 'New', frequent: 'Most days', weekly: 'Weekly', occasional: 'Now and then', inactive: 'Not active' }
 
 const TIERS = [
-  { key: 'new', label: 'New', hint: `Accounts under ${ADMIN_USAGE_TIER_DAYS} days old, too new to judge` },
+  { key: 'new', label: 'New', hint: `Accounts under ${ADMIN_USAGE_TIER_DAYS} days old that have been active, too new to judge` },
   { key: 'frequent', label: 'Most days', hint: `Active on 16 or more of their last ${ADMIN_USAGE_TIER_DAYS} days` },
   { key: 'weekly', label: 'Weekly', hint: `Active on 4 to 15 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
   { key: 'occasional', label: 'Now and then', hint: `Active on 1 to 3 of their last ${ADMIN_USAGE_TIER_DAYS} days` },
-  { key: 'inactive', label: 'Not active', hint: `Not active in their last ${ADMIN_USAGE_TIER_DAYS} days` },
+  { key: 'inactive', label: 'Not active', hint: `Not active in their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts not yet active and those never active included` },
 ] as const satisfies { key: AdminUsageTier; label: string; hint: string }[]
 
 // What active people did, each in one part, so that the parts add up to them.
@@ -183,10 +186,12 @@ type KeyProps = {
   /** Where its count leads, as a link. */
   to?: UsageDrill
   onDrill?: (to: UsageDrill) => void
+  /** Said after the count, quieter: "2 never active". */
+  note?: string
 }
 
 // A part of a bar's key: its colour, its name and how many, which leads to those it counts where it can.
-const Key = ({ tone, label, hint, value, to, onDrill }: KeyProps) => (
+const Key = ({ tone, label, hint, value, to, onDrill, note }: KeyProps) => (
   <li className={cn('flex items-center gap-1.5', to && 'group relative isolate')}>
     {/* The empty track's colour, ringed so that its swatch shows. */}
     <span aria-hidden="true" className={cn('size-2 rounded-full', TONE_BG[tone], tone === 'track' && 'ring-1 ring-kumo-line ring-inset')} />
@@ -194,6 +199,7 @@ const Key = ({ tone, label, hint, value, to, onDrill }: KeyProps) => (
     <span className="text-kumo-default tabular-nums">
       {to && onDrill ? <Drill name={label} value={formatCount(value)} to={to} onDrill={onDrill}>{formatCount(value)}</Drill> : formatCount(value)}
     </span>
+    {note && <span className="text-kumo-subtle">({note})</span>}
   </li>
 )
 
@@ -226,8 +232,8 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
       <div className="flex flex-col gap-3 @container">
         <SettingsCard>
           <ul aria-label="What was made and done" className="grid grid-cols-2 gap-x-6 @2xl:grid-cols-4">
-            <Output label="Gadgets built" hint="Gadgets made in this time, from scratch or from a blueprint" count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', sort: 'created' }} onDrill={onDrill} />
-            <Output label="Used by others" hint="Gadgets someone besides their maker opened in this time" count={gadgets.usedByOthers} days={days} compare={compare} to={{ view: 'gadgets', sort: 'usersBesidesOwner' }} onDrill={onDrill} />
+            <Output label="Gadgets built" hint="Gadgets made in this time, from scratch or from a blueprint" count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', filter: 'madeInWindow', sort: 'created' }} onDrill={onDrill} />
+            <Output label="Used by others" hint="Gadgets someone besides their maker opened in this time" count={gadgets.usedByOthers} days={days} compare={compare} to={{ view: 'gadgets', filter: 'usedByOthers' }} onDrill={onDrill} />
             <Output label="Actions in services" hint="Things gatekeepers did in connected services, such as mail sent or an issue filed" count={connections.actionsTaken} days={days} compare={compare} to={{ view: 'gatekeepers' }} onDrill={onDrill} />
             <Output label="Blueprint copies" hint="Gadgets made from a blueprint in this time" count={blueprints.instantiations} days={days} compare={compare} to={{ view: 'blueprints' }} onDrill={onDrill} />
           </ul>
@@ -243,14 +249,14 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
             onDrill={onDrill}
           >
             <Line label="Dropped off" hint={`Active in the ${days} days before, not in these`} days={days} to={{ view: 'people', droppedOff: true }} onDrill={onDrill} value={formatCount(people.droppedOff)} />
-            <Line label="New accounts" hint={`Accounts made in this time, of ${formatCount(people.total)} in all`} change={against(people.created)} days={days} value={formatCount(people.created.value)} />
+            <Line label="New accounts" hint={`Accounts under ${ADMIN_USAGE_TIER_DAYS} days old, of ${formatCount(people.total)} in all`} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.created)} days={days} value={formatCount(people.created.value)} />
             <Line
               label="Engaged"
               hint={`Active most days or weekly: on 4 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts left out`}
               span={`last ${ADMIN_USAGE_TIER_DAYS} days`}
               change={against(people.engaged)}
               days={days}
-              to={{ view: 'people', sort: 'activeDays' }}
+              to={{ view: 'people', engaged: true, sort: 'activeDays' }}
               onDrill={onDrill}
               value={formatCount(people.engaged.value)}
             />
@@ -295,7 +301,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
           >
             <Line label="People using gadgets" hint="People who opened any gadget, theirs or someone else’s" change={against(gadgets.users)} days={days} to={{ view: 'people', sort: 'gadgetsUsed' }} onDrill={onDrill} value={formatCount(gadgets.users.value)} />
             <Line label="Makers who reached others" hint="People who own a gadget someone else opened" change={against(people.reachBuilders)} days={days} to={{ view: 'people', sort: 'peopleReached' }} onDrill={onDrill} value={formatCount(people.reachBuilders.value)} />
-            <Line label="Automation runs" hint="Times a schedule, event or callback woke a gadget" change={against(gadgets.runs)} days={days} to={{ view: 'gadgets' }} onDrill={onDrill} value={formatCount(gadgets.runs.value)} />
+            <Line label="Automation runs" hint="Times a schedule, event or callback woke a gadget" change={against(gadgets.runs)} days={days} to={{ view: 'gadgets', sort: 'runs' }} onDrill={onDrill} value={formatCount(gadgets.runs.value)} />
           </Tile>
         </div>
       </div>
@@ -313,7 +319,18 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
               <h4 className="text-sm text-kumo-subtle">How often each of the {formatCount(people.total)} accounts comes, over their last {ADMIN_USAGE_TIER_DAYS} days</h4>
               <SegmentBar segments={TIERS.map(({ key }) => ({ id: key, value: people.tiers[key], tone: TIER_TONES[key] }))} />
               <ul aria-label="How often people came" className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-kumo-subtle">
-                {TIERS.map(({ key, label, hint }) => <Key key={key} tone={TIER_TONES[key]} label={label} hint={hint} value={people.tiers[key]} to={{ view: 'people', tier: key }} onDrill={onDrill} />)}
+                {TIERS.map(({ key, label, hint }) => (
+                  <Key
+                    key={key}
+                    tone={TIER_TONES[key]}
+                    label={label}
+                    hint={hint}
+                    value={people.tiers[key]}
+                    to={{ view: 'people', tier: key }}
+                    onDrill={onDrill}
+                    note={key === 'inactive' && people.neverActive > 0 ? `${formatCount(people.neverActive)} never active` : undefined}
+                  />
+                ))}
               </ul>
             </div>
           </div>
@@ -372,12 +389,15 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
                 : (
                     <ul aria-label="Spend by model" className="flex flex-col">
                       {spend.byModel.map(({ model, cost, calls, inputTokens, outputTokens }) => (
-                        <li key={model} className="border-t border-kumo-line py-3 first:border-t-0">
+                        // Each leads to who spent on it, but the spend on no model in particular.
+                        <li key={model} className={cn('border-t border-kumo-line py-3 first:border-t-0', model !== OTHER_MODEL && 'group relative isolate')}>
                           <div className="flex items-baseline justify-between gap-4">
                             <span title={model} className="min-w-0 truncate text-kumo-default">{modelName(model)}</span>
-                            <span className="shrink-0 text-kumo-default tabular-nums">
+                            <span className="flex shrink-0 items-baseline text-kumo-default tabular-nums">
                               <span className="me-2 text-sm text-kumo-subtle">{formatShare(cost, spend.total.value)}</span>
-                              {formatMoney(cost)}
+                              {model === OTHER_MODEL
+                                ? formatMoney(cost)
+                                : <Drill name={`Spend on ${modelName(model)}`} value={formatMoney(cost)} to={{ view: 'people', spendOn: { model }, sort: 'spend' }} onDrill={onDrill} className="self-center">{formatMoney(cost)}</Drill>}
                             </span>
                           </div>
                           <Meter part={cost} whole={topModel} tone={MONEY_TONE} />
@@ -393,12 +413,12 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
               <CardTitle>By source</CardTitle>
               <ul aria-label="Spend by source" className="flex flex-col">
                 {spend.byPurpose.map(({ purpose, cost }) => (
-                  <li key={purpose} className="border-t border-kumo-line py-3 first:border-t-0">
+                  <li key={purpose} className="group relative isolate border-t border-kumo-line py-3 first:border-t-0">
                     <div className="flex items-baseline justify-between gap-4">
                       <span className="min-w-0 text-kumo-default">{SOURCE_NAMES[purpose]}</span>
-                      <span className="shrink-0 text-kumo-default tabular-nums">
+                      <span className="flex shrink-0 items-baseline text-kumo-default tabular-nums">
                         <span className="me-2 text-sm text-kumo-subtle">{formatShare(cost, spend.total.value)}</span>
-                        {formatMoney(cost)}
+                        <Drill name={`Spend on ${SOURCE_NAMES[purpose]}`} value={formatMoney(cost)} to={{ view: 'people', spendOn: { source: purpose }, sort: 'spend' }} onDrill={onDrill} className="self-center">{formatMoney(cost)}</Drill>
                       </span>
                     </div>
                     <Meter part={cost} whole={topPurpose} tone={SOURCE_TONES[purpose]} />

@@ -1,7 +1,7 @@
 import { ADMIN_USAGE_CONNECTION_SOURCES, type AdminUsageConnectionDetail } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
 import { ServiceLogo } from '@/components/ServiceLogo'
-import { formatCompactCount, formatCount, formatDay, formatLongDay, SOURCE_NAMES } from './usageFigures'
+import { formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, SOURCE_NAMES } from './usageFigures'
 import { DialogHeader, Figures, Loading, Part, Quiet, Row } from './UsageDialog'
 import { workspaceLine } from './UsageGadget'
 import { UsageHint } from './UsageHint'
@@ -16,6 +16,12 @@ const plural = (count: number, one: string, many: string) => `${formatCount(coun
 
 // What the read of it says: its figures, its calls by day by source, and the people and gadgets
 // whose calls they most were, each shown on choosing them.
+// The share of a gadget's calls its hooks made, where they made any: "60% from automations".
+const automated = (bySource: { source: string; calls: number }[], calls: number) => {
+  const hooked = bySource.find(({ source }) => source === 'automation')?.calls ?? 0
+  return hooked > 0 ? `${formatShare(hooked, calls)} from automations` : undefined
+}
+
 const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compare: boolean }) => {
   const show = useShowUsage()
   const { connection, topPeople, topGadgets, byDay } = detail
@@ -80,10 +86,11 @@ const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compa
                       key={gadget.ref}
                       start={gadget.title || 'Untitled'}
                       end={plural(gadget.calls, 'call', 'calls')}
-                      sub={[gadget.owner?.name, workspaceLine(gadget)].filter(Boolean).join(' · ')}
+                      // How much came from its hooks rather than from someone using it, said as well as drawn.
+                      sub={[gadget.owner?.name, workspaceLine(gadget), automated(gadget.bySource, gadget.calls)].filter(Boolean).join(' · ')}
                       part={gadget.calls}
                       whole={mostGadget}
-                      tone={SOURCE_TONES.gadget}
+                      segments={gadget.bySource.map(({ source, calls }) => ({ id: source, value: calls, tone: SOURCE_TONES[source] }))}
                       onPress={() => show({ kind: 'gadget', ref: gadget.ref, title: gadget.title, workspaceTitle: gadget.workspaceTitle, owner: gadget.owner })}
                     />
                   ))}
