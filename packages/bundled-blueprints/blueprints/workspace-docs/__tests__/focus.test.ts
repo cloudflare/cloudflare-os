@@ -346,12 +346,12 @@ describe("descriptions", () => {
       + '<p data-block-id="two">Second paragraph</p>'
       + '<p data-block-id="three">Third paragraph</p>'
       + '<ul data-block-id="list"><li>Item A</li><li>Item B</li></ul>'
-      + '<table data-block-id="tbl"><tbody><tr><td>Ada</td><td>Engineer</td></tr></tbody></table>'
+      + '<table data-block-id="tbl"><tbody><tr><td>Ada</td><td>Engineer</td><td>PM</td></tr><tr><td>Grace</td><td><br></td><td>Lead</td></tr></tbody></table>'
       + '<p data-block-id="after"><img alt="Pic">Caption</p>',
     );
     const p1 = at(doc, "one"), p2 = at(doc, "two"), p3 = at(doc, "three"), list = at(doc, "list"), tbl = at(doc, "tbl"), after = at(doc, "after");
     const [liA, liB] = Array.from(list.querySelectorAll("li"));
-    const [tdAda, tdEng] = Array.from(tbl.querySelectorAll("td"));
+    const [tdAda, tdEng, tdPm, tdGrace, , tdLead] = Array.from(tbl.querySelectorAll("td"));
     const r = document.createRange();
     // Shift+Down / triple-click on p1 ends at offset 0 of p2's first text node: stays on block/one.
     r.setStart(p1.firstChild!, 0);
@@ -374,12 +374,24 @@ describe("descriptions", () => {
     r.setStart(tdAda!.firstChild!, 0);
     r.setEnd(tdEng!.firstChild!, 0);
     expect(describeRange(doc, r)).toEqual({ anchor: "block/tbl#r0c0", label: "Table › row 1, column 1", context: "Ada" });
+    // Selecting Ada + Engineer through offset 0 of PM stays on the table and drops PM's phantom trailing tab.
+    r.setStart(tdAda!.firstChild!, 0);
+    r.setEnd(tdPm!.firstChild!, 0);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/tbl", context: "Ada\tEngineer" });
+    // A genuinely selected blank cell before untouched Lead keeps its tab.
+    r.setStart(tdGrace!.firstChild!, 0);
+    r.setEnd(tdLead!.firstChild!, 0);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/tbl", context: "Grace\t" });
+    // Crossing from a prior block into a table and ending at offset 0 of a later cell also drops the untouched cell's tab.
+    r.setStart(liB!.firstChild!, 0);
+    r.setEnd(tdPm!.firstChild!, 0);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/list..tbl", context: "Item B\nAda\tEngineer" });
     // Selecting the last list item ending at offset 0 of the following table stays on item1.
     r.setStart(liB!.firstChild!, 0);
     r.setEnd(tbl, 0);
     expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item1", label: "“Item B”", context: "Item B" });
     // Ending after an image in the next paragraph includes that paragraph (the image was selected).
-    r.setStart(tdEng!.firstChild!, 0);
+    r.setStart(tdLead!.firstChild!, 0);
     r.setEnd(after.lastChild!, 0);
     expect(describeRange(doc, r)).toMatchObject({ anchor: "block/tbl..after" });
   });

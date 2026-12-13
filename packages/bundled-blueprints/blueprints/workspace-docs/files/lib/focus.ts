@@ -324,7 +324,6 @@ function atStartOf(el: Element, container: Node, offset: number): boolean {
   return true;
 }
 const isListItem = (el: Element) => el.tagName === "LI";
-const isTableCell = (el: Element) => el.tagName === "TD" || el.tagName === "TH";
 function walkMatching(root: Element, from: Element, dir: "previousNode" | "nextNode", match: (el: Element) => boolean): Element | null {
   const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   w.currentNode = from;
@@ -334,6 +333,44 @@ function walkMatching(root: Element, from: Element, dir: "previousNode" | "nextN
   return null;
 }
 
+function resolveRange(editor: Element, range: Range): { target: Target; excludeEnd?: Element } | null {
+  const start = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
+  if (!(start instanceof HTMLElement)) return null;
+  const from = targetAt(start, range.startContainer);
+  if (range.collapsed) return { target: from };
+  let end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
+  let excludeEnd: Element | undefined;
+  if (end instanceof HTMLElement && end !== start && range.endContainer !== editor && atStartOf(end, range.endContainer, range.endOffset)) {
+    excludeEnd = end;
+    end = end.previousElementSibling;
+  }
+  if (end instanceof HTMLElement && end !== start) {
+    if (!excludeEnd && range.endContainer !== editor) {
+      const to = targetAt(end, range.endContainer);
+      const unit = to.cell ?? to.item;
+      if (unit && atStartOf(unit, range.endContainer, range.endOffset)) excludeEnd = unit;
+    }
+    return { target: { block: start, end }, excludeEnd };
+  }
+  if (excludeEnd) {
+    const target = from.item && walkMatching(start, from.item, "nextNode", isListItem) ? { block: start }
+      : from.cell && walkMatching(start, from.cell, "nextNode", isCell) ? { block: start }
+      : from;
+    return { target, excludeEnd };
+  }
+  const to = targetAt(start, range.endContainer);
+  if (from.cell === to.cell && from.item === to.item) return { target: from };
+  if (to.item && !to.item.contains(range.startContainer) && atStartOf(to.item, range.endContainer, range.endOffset)) {
+    const prev = walkMatching(start, to.item, "previousNode", isListItem);
+    return { target: prev && prev === from.item ? from : { block: start }, excludeEnd: to.item };
+  }
+  if (to.cell && !to.cell.contains(range.startContainer) && atStartOf(to.cell, range.endContainer, range.endOffset)) {
+    const prev = walkMatching(start, to.cell, "previousNode", isCell);
+    return { target: prev && prev === from.cell ? from : { block: start }, excludeEnd: to.cell };
+  }
+  return { target: { block: start } };
+}
+
 /**
  * The spot a caret or selection in the editor is on: the cell, item or block it is in, or the run
  * of blocks it spans. A selection across cells of one table, or items of one list, is the block's.
@@ -341,45 +378,20 @@ function walkMatching(root: Element, from: Element, dir: "previousNode" | "nextN
  * triple-click) excludes that untouched trailing target.
  */
 export function rangeTarget(editor: Element, range: Range): Target | null {
-  const start = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
-  if (!(start instanceof HTMLElement)) return null;
-  const from = targetAt(start, range.startContainer);
-  if (range.collapsed) return from;
-  let end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
-  let backedUp = false;
-  if (end instanceof HTMLElement && end !== start && range.endContainer !== editor && atStartOf(end, range.endContainer, range.endOffset)) {
-    end = end.previousElementSibling;
-    backedUp = true;
-  }
-  if (end instanceof HTMLElement && end !== start) return { block: start, end };
-  if (backedUp) {
-    if (from.item) return walkMatching(start, from.item, "nextNode", isListItem) ? { block: start } : from;
-    if (from.cell) return walkMatching(start, from.cell, "nextNode", isTableCell) ? { block: start } : from;
-    return from;
-  }
-  const to = targetAt(start, range.endContainer);
-  if (from.cell === to.cell && from.item === to.item) return from;
-  if (to.item && from.item && atStartOf(to.item, range.endContainer, range.endOffset) && walkMatching(start, to.item, "previousNode", isListItem) === from.item) {
-    return from;
-  }
-  if (to.cell && from.cell && atStartOf(to.cell, range.endContainer, range.endOffset) && walkMatching(start, to.cell, "previousNode", isTableCell) === from.cell) {
-    return from;
-  }
-  return { block: start };
+  return resolveRange(editor, range)?.target ?? null;
 }
 
 /** A caret or selection in the editor as a focus spot (see rangeTarget), with the text selected. */
 export function describeRange(editor: Element, range: Range): FocusSpot | null {
-  const target = rangeTarget(editor, range);
-  if (!target) return null;
-  if (range.collapsed) return describeTarget(target);
-  const scopeEnd = target.end ?? target.cell ?? target.item ?? target.block;
+  const resolved = resolveRange(editor, range);
+  if (!resolved) return null;
+  if (range.collapsed) return describeTarget(resolved.target);
   let selection = range;
-  if (!scopeEnd.contains(range.endContainer)) {
+  if (resolved.excludeEnd) {
     selection = range.cloneRange();
-    selection.setEnd(scopeEnd, scopeEnd.childNodes.length);
+    selection.setEndBefore(resolved.excludeEnd);
   }
-  return describeTarget(target, textOf(selection.cloneContents()));
+  return describeTarget(resolved.target, textOf(selection.cloneContents()));
 }
 
 /** A selected image as a focus spot (see describeTarget). */
