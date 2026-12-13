@@ -557,13 +557,19 @@ describe("more edits", () => {
     send([{ id: "g1c", html: "<table><tbody><tr><td>a</td></tr></tbody><tbody><tr><td>b</td></tr></tbody></table>", version: 1 }]);
     const block = editor().querySelector('[data-block-id="g1c"]')!;
     caretIn(block.querySelector("td")!.firstChild!, 0);
-    const html = "<table><tr><td>X</td></tr><tr><td>Y</td></tr><tr><td>Z</td></tr></table>";
-    const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+    const pasteHtml = (html: string) => editor().dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
       clipboardData: { items: [], files: [], getData: (type: string) => (type === "text/html" ? html : "") },
-    });
-    editor().dispatchEvent(event);
-    const trs = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1c"] tr');
+    }));
+    pasteHtml("<table><tr><td>X</td></tr><tr><td>Y</td></tr><tr><td>Z</td></tr></table>");
+    let trs = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1c"] tr');
     expect(Array.from(trs, (tr) => Array.from(tr.cells, (c) => c.textContent))).toEqual([["X"], ["Y"], ["Z"]]);
+    // Starting growth inside a later <tbody> keeps that row at r0 (preserving its sibling cells) and appends after it.
+    send([{ id: "g1d", html: "<table><tbody><tr><td>a1</td><td>a2</td></tr></tbody><tbody><tr><td>b1</td><td>b2</td></tr></tbody></table>", version: 1 }]);
+    const secondRowFirstCell = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1d"] tr')[1]!.cells[0]!;
+    caretIn(secondRowFirstCell.firstChild!, 0);
+    pasteHtml("<table><tr><td>X</td></tr><tr><td>Y</td></tr></table>");
+    trs = editor().querySelectorAll<HTMLTableRowElement>('[data-block-id="g1d"] tr');
+    expect(Array.from(trs, (tr) => Array.from(tr.cells, (c) => c.textContent))).toEqual([["a1", "a2"], ["X", "b2"], ["Y", ""]]);
   });
 
   it("sizes and inserts a table from the keyboard", () => {

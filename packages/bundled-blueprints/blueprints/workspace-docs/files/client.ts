@@ -4913,22 +4913,23 @@ function pasteIntoCell(cell: HTMLTableCellElement, html: string, text: string) {
       let cols = colCount(t);
       const need = c0 + maxCols;
       while (cols < need) { insertColumnAt(t, cols); cols++; }
-      // Batch new rows in a fragment, then snapshot rows once in final table order (thead, tbody/tr, tfoot)
-      // so multi-section tables keep DOM order without O(N^2) live `t.rows` scans.
-      const collectRows = () => {
-        const out: HTMLTableRowElement[] = [];
-        const push = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") out.push(c as HTMLTableRowElement); };
-        for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") push(c);
-        for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") push(c); else if (c.tagName === "TR") out.push(c as HTMLTableRowElement);
-        for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") push(c);
-        return out;
-      };
-      let rows = collectRows();
+      // Snapshot existing rows in table order (thead, tbody/tr, tfoot) and append growth after the
+      // last logical row so neither `r0` nor later sections shift, avoiding O(N^2) live `t.rows` scans.
+      const rows: HTMLTableRowElement[] = [];
+      const push = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
+      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") push(c);
+      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") push(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
+      for (let c = t.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") push(c);
       if (rows.length < r0 + grid.length) {
+        const tailParent = rows[rows.length - 1]?.parentElement;
+        const targetSection = tailParent && tailParent.tagName !== "THEAD" ? tailParent : bodyOf(t);
         const frag = document.createDocumentFragment();
-        for (let n = r0 + grid.length - rows.length; n > 0; n--) frag.appendChild(newRow(cols));
-        bodyOf(t).appendChild(frag);
-        rows = collectRows();
+        for (let n = r0 + grid.length - rows.length; n > 0; n--) {
+          const tr = newRow(cols);
+          rows.push(tr);
+          frag.appendChild(tr);
+        }
+        targetSection.appendChild(frag);
       }
       const filled: HTMLTableCellElement[] = [];
       grid.forEach((cells, i) => {
