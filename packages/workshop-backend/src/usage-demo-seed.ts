@@ -282,12 +282,23 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
         }
         return { owner: person.id, workspace };
       });
+  // Those a workspace came with, made by its owner when it was made in the seed's history.
+  for (let person of people) {
+    for (let workspace of person.workspaces) {
+      workspace.gadgets.forEach((gadget, n) => {
+        if (gadget.created < first || gadget.created > Math.min(today, person.left)) return;
+        target.store.record({ workspaceId: workspace.id, gadgetsCreated: [{
+          day: usageDay(gadget.created), userId: person.id, count: 1, gadgetId: String(n + 1),
+        }] });
+      });
+    }
+  }
   // Makes a gadget in `workspace` on `day`, made permanent by `userId`.
   let makeGadget = (workspace: DemoWorkspace, day: number, userId: string, output?: string) => {
     workspace.gadgets.push(
         { title: gadgetTitle(workspace), created: day, ...output && { output } });
-    target.store.record({ workspaceId: workspace.id,
-      gadgetsCreated: [{ day: usageDay(day), userId, count: 1 }] });
+    target.store.record({ workspaceId: workspace.id, gadgetsCreated: [
+      { day: usageDay(day), userId, count: 1, gadgetId: String(workspace.gadgets.length) }] });
   };
 
   // `calls` calls to a connection, of a vendor picked by how much each is used.
@@ -375,6 +386,10 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
           target.store.record({ workspaceId: tool.workspace.id, gadgetOpens: [
             { day: usageDay(day), gadgetId: "1", userId: person.id, other: true }] });
           if (rand() < 0.5) call(tool.workspace.id, day, person.id, "gadget", between(1, 5), "1");
+          // Now and then a collaborator builds there too.
+          if (person.persona.builds >= 0.3 && rand() < 0.04) {
+            makeGadget(tool.workspace, day, person.id);
+          }
         }
       }
       // A gadget's own model calls, on the days it is used, by those who build gadgets.

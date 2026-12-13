@@ -147,6 +147,11 @@ describe("seedUsageDemo", () => {
     expect(gadgets.gadgets.some(gadget => gadget.runs > 0 && gadget.services.length > 0))
         .toBe(true);
     expect(people.people.some(person => person.peopleReached > 0)).toBe(true);
+    // People's gadgets built, with those whose maker is not known, are the gadgets made.
+    expect(people.people.reduce((sum, person) => sum + person.gadgetsBuilt, 0) +
+        overview.gadgets.createdWithoutMaker).toBe(overview.gadgets.created.value);
+    expect(gadgets.gadgets.some(gadget => gadget.maker && gadget.maker.id !== gadget.owner?.id))
+        .toBe(true);
     expect(people.people.some(person => person.blueprintCopies > 0)).toBe(true);
     // A person with spend has it broken down by source, model and workspace, and their calls by
     // vendor, each adding up to their row.
