@@ -374,8 +374,9 @@ export const AsidePane = (props: AsidePaneProps) => {
         gadgetId={gadget.workpieceId}
         // An app, which is what agents are given to: a document starts none. Asked for in a new
         // chat about it, beside it, with the ask begun; on a narrow screen, the chat alone, which
-        // the gadget would cover.
-        onAddAgent={isApp(gadget) ? () => void navigate({
+        // the gadget would cover. Not one a chat made and nobody has kept, which is that chat's
+        // alone, so a new chat could not see it.
+        onAddAgent={isApp(gadget) && snapshot.pendingChatId === undefined ? () => void navigate({
           to: '/',
           search: { workspace: gadget.workspaceId, open: inSight.current.narrow ? undefined : formatAsideRef({ kind: 'output', workpieceId: gadget.workpieceId }) },
           state: { gadgetTitle: title, draft: title ? `Give “${title}” an agent that ` : 'Give this gadget an agent that ' },
