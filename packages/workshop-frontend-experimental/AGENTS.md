@@ -1397,8 +1397,8 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   every last-active or last-used day one way too (`formatLastDay`, from UTC days alike). A dash is
   only for what does not apply, and says why (`Dash`); a zero is written as one (`$0.00`). Hints
   open on pointing and on pressing, and are descriptions rather than stops by key (`UsageHint`).
-  Overview: what was turned out (built, opened, actions in services, blueprint copies), then people,
-  spend and gadgets, each against the window before only where that was recorded all through
+  Overview: people, spend and gadgets (new gadgets built, the people using gadgets, those used by
+  others, blueprints created and copied; actions in services are the Gatekeepers tab's), each against the window before only where that was recorded all through
   (`comparesWithBefore`), the rows of a fixed span (last 28 days, this month) saying so, and a
   figure that a list counts, headlines too, leading to it (a chevron always beside it, the whole row
   its button, named with label, figure and view), ordered or narrowed so (`UsageDrill`, a fresh start of

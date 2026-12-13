@@ -381,6 +381,8 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       topPeopleShare: { people: Math.min(3, count(people, (person) => person.spend > 0)), share: peopleSpend > 0 ? top3 / peopleSpend : 0 },
     },
     blueprints: {
+      // A few of the authored ones were first published in the window, none where nothing was copied.
+      created: blueprints.length === 0 ? { value: 0, previous: 0 } : fake === 'busy' ? { value: 3, previous: 2 } : { value: 1, previous: 0 },
       instantiations: { value: total(blueprints, ({ instantiations }) => instantiations.value), previous: total(blueprints, ({ instantiations }) => instantiations.previous) },
       saved: round2(total(blueprints, ({ saved }) => saved ?? 0)),
     },

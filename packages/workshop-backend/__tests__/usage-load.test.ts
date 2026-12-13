@@ -202,11 +202,13 @@ function synthesize(sql: SqlStorage): void {
     SELECT ws * 2, day, vendor, source, count(*) * 3, count(*) FROM load_calls,
       (SELECT 'gadget' AS source UNION ALL SELECT 'automation') GROUP BY ws, day, vendor, source`);
   // Blueprints: 300, a few dozen of them popular; a use for one active day in 25.
+  // Each published on a day of the last 600, apart from the 3 bundled.
   sql.exec(`INSERT INTO blueprint_refs (ref, blueprint_id, title, author_id, author_name, bundled,
-      build_cost)
+      build_cost, published)
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
     SELECT i, 'blueprint-' || i, 'Blueprint ' || i, 'person-' || i || '@example.com',
-      'Person ' || i, i <= 3, CASE WHEN i <= 3 THEN NULL ELSE i % 90 END FROM n`);
+      'Person ' || i, i <= 3, CASE WHEN i <= 3 THEN NULL ELSE i % 90 END,
+      CASE WHEN i <= 3 THEN NULL ELSE date('2026-12-12', '-' || (i * 2) || ' days') END FROM n`);
   sql.exec(`INSERT OR IGNORE INTO blueprint_uses (ref, day, user, ws, kind, count, adapt)
     SELECT 1 + (r * r) % 300, day, u, ws,
       CASE WHEN r % 3 = 0 THEN 'workspace' WHEN r % 3 = 1 THEN 'added' ELSE 'applied' END, 1,

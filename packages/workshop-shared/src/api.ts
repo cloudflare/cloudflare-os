@@ -3001,6 +3001,8 @@ export type AdminUsageOverview = {
     topPeopleShare: { people: number; share: number };
   };
   blueprints: {
+    /** Blueprints first published in the window, bundled blueprints left out. */
+    created: AdminUsageCount;
     /** Gadgets made from a blueprint in the window. */
     instantiations: AdminUsageCount;
     /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved): copies

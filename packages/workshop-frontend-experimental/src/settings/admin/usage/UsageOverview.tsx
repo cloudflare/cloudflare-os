@@ -82,30 +82,6 @@ const Line = ({ label, hint, span, change, days, to, onDrill, value }: LineProps
   </div>
 )
 
-type OutputProps = {
-  label: string
-  hint: string
-  count: AdminUsageCount
-  days: number
-  compare: boolean
-  to: UsageDrill
-  onDrill: (to: UsageDrill) => void
-  /** Said under it, quieter: what it counts that its list does not show. */
-  note?: string
-}
-
-// One of what the deployment turned out in the window, at the top of the overview, leading to the view that lists it.
-const Output = ({ label, hint, count, days, compare, to, onDrill, note }: OutputProps) => (
-  <li className="group relative isolate flex min-w-0 flex-col py-4">
-    <span className="self-start text-sm text-kumo-subtle"><UsageHint hint={hint}>{label}</UsageHint></span>
-    <Drill name={label} value={formatCount(count.value)} to={to} onDrill={onDrill} className="mt-1 self-start text-2xl font-medium text-kumo-default">
-      {formatCount(count.value)}
-    </Drill>
-    {compare && <ChangeNote count={count} days={days} className="mt-0.5 self-start" />}
-    {note && <span className="mt-0.5 text-sm text-kumo-subtle">{note}</span>}
-  </li>
-)
-
 // A heading inside a tile, over lines that are of something other than the window.
 const LineHeading = ({ children }: { children: ReactNode }) => (
   <div className="border-t border-kumo-line pt-4 pb-1 text-sm font-medium text-kumo-subtle">{children}</div>
@@ -214,7 +190,7 @@ const Key = ({ tone, label, hint, value, to, onDrill, note }: KeyProps) => (
  * deployment provides models through it, as the Gateway models settings say.
  */
 export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverview; onDrill: (to: UsageDrill) => void }) => {
-  const { days, from, trackingSince, people, spend, gadgets, blueprints, connections, byDay } = overview
+  const { days, from, trackingSince, people, spend, gadgets, blueprints, byDay } = overview
   // Against a window before that was not recorded all through, every change would read as growth.
   const compare = comparesWithBefore(from, days, trackingSince)
   const firstKnown = firstRecordedDay(byDay.map(({ day }) => day), trackingSince)
@@ -231,21 +207,8 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
 
   return (
     <>
-      {/* What the deployment turned out, before what it cost, each leading to the view that lists it; then the tiles, side by side where the part is wide enough for all three. */}
-      <div className="flex flex-col gap-3 @container">
-        <SettingsCard>
-          <ul aria-label="What was made and done" className="grid grid-cols-2 gap-x-6 @2xl:grid-cols-4">
-            <Output
-              label="Gadgets built"
-              hint="Gadgets made in this time that still exist, from scratch or from a blueprint"
-              // Those People credits to no one, so that its builders' gadgets add up to this.
-              note={gadgets.createdWithoutMaker > 0 ? `${formatCount(gadgets.createdWithoutMaker)} made before makers were recorded` : undefined}
-              count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', filter: 'madeInWindow', sort: 'created' }} onDrill={onDrill} />
-            <Output label="Used by others" hint="Gadgets someone besides their maker opened in this time" count={gadgets.usedByOthers} days={days} compare={compare} to={{ view: 'gadgets', filter: 'usedByOthers' }} onDrill={onDrill} />
-            <Output label="Actions in services" hint="Things gatekeepers did in connected services, such as mail sent or an issue filed" count={connections.actionsTaken} days={days} compare={compare} to={{ view: 'gatekeepers' }} onDrill={onDrill} />
-            <Output label="Blueprint copies" hint="Blueprints used in this time: gadgets made from one, and ones applied to an existing gadget" count={blueprints.instantiations} days={days} compare={compare} to={{ view: 'blueprints' }} onDrill={onDrill} />
-          </ul>
-        </SettingsCard>
+      {/* The tiles, side by side where the part is wide enough for all three. */}
+      <div className="@container">
         <div className="grid gap-3 @2xl:grid-cols-3">
           <Tile
             label="People"
@@ -300,16 +263,20 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
           </Tile>
           <Tile
             label="Gadgets"
-            value={formatCount(gadgets.used.value)}
-            unit={`of ${formatCount(gadgets.total)} opened`}
-            change={against(gadgets.used)}
+            hint="Gadgets made in this time that still exist, from scratch or from a blueprint"
+            value={formatCount(gadgets.created.value)}
+            unit="built"
+            change={against(gadgets.created)}
+            // Those People credits to no one, so that its builders' gadgets add up to this.
+            note={gadgets.createdWithoutMaker > 0 ? `${formatCount(gadgets.createdWithoutMaker)} made before makers were recorded` : undefined}
             days={days}
-            to={{ view: 'gadgets', filter: 'used' }}
+            to={{ view: 'gadgets', filter: 'madeInWindow', sort: 'created' }}
             onDrill={onDrill}
           >
             <Line label="People using gadgets" hint="People who opened any gadget, theirs or someone else’s" change={against(gadgets.users)} days={days} to={{ view: 'people', sort: 'gadgetsUsed' }} onDrill={onDrill} value={formatCount(gadgets.users.value)} />
-            <Line label="Makers who reached others" hint="People who own a gadget someone else opened" change={against(people.reachBuilders)} days={days} to={{ view: 'people', sort: 'peopleReached' }} onDrill={onDrill} value={formatCount(people.reachBuilders.value)} />
-            <Line label="Automation runs" hint="Times a schedule, event or callback woke a gadget" change={against(gadgets.runs)} days={days} to={{ view: 'gadgets', sort: 'runs' }} onDrill={onDrill} value={formatCount(gadgets.runs.value)} />
+            <Line label="Used by others" hint="Gadgets someone besides their maker opened in this time" change={against(gadgets.usedByOthers)} days={days} to={{ view: 'gadgets', filter: 'usedByOthers' }} onDrill={onDrill} value={formatCount(gadgets.usedByOthers.value)} />
+            <Line label="Blueprints created" hint="Blueprints published in this time" change={against(blueprints.created)} days={days} to={{ view: 'blueprints' }} onDrill={onDrill} value={formatCount(blueprints.created.value)} />
+            <Line label="Blueprints copied" hint="Blueprints used in this time: gadgets made from one, and ones applied to an existing gadget" change={against(blueprints.instantiations)} days={days} to={{ view: 'blueprints' }} onDrill={onDrill} value={formatCount(blueprints.instantiations.value)} />
           </Tile>
         </div>
       </div>

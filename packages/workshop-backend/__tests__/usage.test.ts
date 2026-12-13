@@ -436,7 +436,8 @@ describe("UsageStore", () => {
         authorCopies: 0, lastUsed: "2026-12-12", byDay: [0, 0, 0, 0, 0, 0, 1] },
     ]);
     expect(JSON.stringify(blueprints)).not.toContain("-id");
-    expect(overview.blueprints).toEqual({ instantiations: { value: 4, previous: 1 }, saved: 20 });
+    expect(overview.blueprints).toEqual({ created: { value: 0, previous: 1 },
+      instantiations: { value: 4, previous: 1 }, saved: 20 });
   });
 
   it("leaves out the build cost of a blueprint from a workspace older than the records", async () => {
@@ -452,6 +453,29 @@ describe("UsageStore", () => {
     });
     expect(blueprint.buildCost).toBeUndefined();
     expect(blueprint.saved).toBeUndefined();
+  });
+
+  it("counts blueprints first published in the window, leaving bundled ones out", async () => {
+    let created = await withStore(store => {
+      let publish = (workspaceId: string, day: string, blueprintId: string) =>
+        report(store, workspaceId, facts("published", [{ day, blueprintId, title: blueprintId,
+          author: { id: "ada@example.com", name: "Ada" } }]));
+      publish("w1", "2026-12-10", "new");
+      publish("w1", "2026-12-12", "new");  // published again: still counted once
+      publish("w2", "2026-12-03", "older");
+      publish("w3", "2026-12-11", "older");  // first published before the window
+      publish("w4", "2026-11-20", "oldest");  // before both windows
+      // A bundled blueprint, as its metadata names it.
+      store.record({ workspaceId: "w5", type: "events", events: facts("published", [{
+        day: "2026-12-11", blueprintId: "bundled", title: "Bundled",
+        author: { id: "ada@example.com", name: "Ada" } }]) },
+        new Map([["bundled", { title: "Bundled", bundled: true }]]));
+      // A blueprint only used, never published here.
+      report(store, "w6", facts("blueprintUsed", [{ blueprintId: "elsewhere", title: "Elsewhere",
+        day: "2026-12-12", userId: "bob@example.com", kind: "added" }]));
+      return store.overview(7, NOW, NO_DIRECTORY).blueprints.created;
+    });
+    expect(created).toEqual({ value: 1, previous: 1 });
   });
 
   it("counts connection calls by vendor, source, resource type and action kind", async () => {

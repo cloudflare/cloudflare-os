@@ -509,6 +509,7 @@ export class UsageStore {
     table("window_memo (key TEXT PRIMARY KEY, through INTEGER NOT NULL, value TEXT NOT NULL)");
     // `build_cost` is the spend on the workspace it was first published from, up to then; NULL
     // when unknown (bundled, published before usage was recorded, or not published here).
+    // `published` is the day it was first published, NULL if that was never recorded.
     sql.exec(`CREATE TABLE IF NOT EXISTS blueprint_refs (
       ref INTEGER PRIMARY KEY,
       blueprint_id TEXT NOT NULL UNIQUE,
@@ -516,7 +517,8 @@ export class UsageStore {
       author_id TEXT,
       author_name TEXT,
       bundled INTEGER NOT NULL,
-      build_cost REAL
+      build_cost REAL,
+      published TEXT
     ) STRICT`);
     // `adapt` is what the workspace spent from the use's day on, kept up to date as it spends.
     table(`blueprint_uses (ref INTEGER NOT NULL, day TEXT NOT NULL, user INTEGER NOT NULL,
@@ -870,6 +872,8 @@ export class UsageStore {
               { title: event.title, author: event.author, bundled: false });
         this.#built(event.day, user(event.author.id));
         this.#track(event.day);
+        this.sql.exec(`UPDATE blueprint_refs SET published = ?1
+           WHERE ref = ?2 AND (published IS NULL OR published > ?1)`, event.day, ref);
         // A workspace created before usage was recorded spent more than the store knows of.
         let since = this.trackingSince();
         if (event.workspaceCreated === undefined || since === undefined ||
@@ -1100,6 +1104,10 @@ export class UsageStore {
            JOIN blueprint_refs ON blueprint_refs.ref = blueprint_uses.ref
            JOIN user_refs ON user_refs.ref = blueprint_uses.user
            WHERE day BETWEEN ? AND ?`, from, to).one());
+    // Blueprints first published in each window; blueprint_refs holds one row per blueprint.
+    let published = (from: string, to: string) => this.sql.exec<{ n: number }>(
+      `SELECT count(*) AS n FROM blueprint_refs
+       WHERE bundled = 0 AND published BETWEEN ? AND ?`, from, to).one().n;
     let since = this.trackingSince();
     let dataThrough = this.#meta("data_through");
     let total = count(dollars(spendTotal.value), dollars(spendTotal.previous));
@@ -1166,6 +1174,8 @@ export class UsageStore {
         },
       },
       blueprints: {
+        created: count(published(window.from, window.to),
+          published(window.previousFrom, window.previousTo)),
         instantiations: count(copies[0].made ?? 0, copies[1].made ?? 0),
         saved: dollars(copies[0].saved),
       },
