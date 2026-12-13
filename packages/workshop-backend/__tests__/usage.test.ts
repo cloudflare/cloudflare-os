@@ -506,11 +506,11 @@ describe("UsageStore", () => {
 
   it("folds months older than the longest window and the one before it, which reads never reach",
       async () => {
-    // The 15th of each of the 30 months to 12 December 2026, for two people.
-    let history: UsageBatch[] = Array.from({ length: 30 }, (_, i) => {
-      let day = new Date(Date.UTC(2024, 5 + i, 15)).toISOString().slice(0, 10);
+    // The 15th of each of the 12 months to 12 December 2026, for two people.
+    let history: UsageBatch[] = Array.from({ length: 12 }, (_, i) => {
+      let day = new Date(Date.UTC(2025, 11 + i, 15)).toISOString().slice(0, 10);
       return { workspaceId: `w${i % 2}`, opened: [day], about: about(1), usage: [
-        row(day, "ada@example.com", { turns: 2, cost: 1, model: i < 24 ? "gpt-5.2" : "m" }),
+        row(day, "ada@example.com", { turns: 2, cost: 1, model: i < 6 ? "gpt-5.2" : "m" }),
         row(day, "bob@example.com", { cost: 0.5, purpose: "gadget" }),
       ], gadgetsCreated: [{ day, userId: "ada@example.com", count: 1 }],
       gadgetOpens: [{ day, gadgetId: "1", userId: "bob@example.com", other: true }],
@@ -520,7 +520,7 @@ describe("UsageStore", () => {
     let people: DirectoryPerson[] = [
       { id: "ada@example.com", name: "Ada" }, { id: "bob@example.com", name: "Bob" },
     ];
-    let reads = (store: UsageStore) => [7, 30, 90, 180, 365].map(days => ({
+    let reads = (store: UsageStore) => [7, 30, 90].map(days => ({
       overview: store.overview(days, NOW, NO_DIRECTORY),
       people: store.people({ days, sort: "gadgetsUsed", direction: "desc", offset: 0, limit: 10 },
           NOW, people),
@@ -541,16 +541,17 @@ describe("UsageStore", () => {
       while (store.fold(NOW)) folded++;
       return { before, after: reads(store), folded, again: store.fold(NOW) };
     });
-    // June to November 2024 end 730 days or more before 12 December 2026.
+    // December 2025 to May 2026 end 180 days or more before 12 December 2026.
     expect(folded).toBe(6);
     expect(again).toBe(false);
     // Folding changes nothing a window reads, and every window and the one before it are exact.
     expect(after).toEqual(before);
-    expect(after[4].overview.spend.total).toEqual({ value: 12 * 1.5, previous: 12 * 1.5 });
-    expect(after[4].overview.gadgets.used.value).toBe(2);
-    expect(after[4].people.people.find(person => person.id === "ada@example.com")).toMatchObject(
-        { activeDays: 12, turns: 24, spend: 12, workspaces: 2 });
-    expect(after[4].connections[0].calls.value).toBe(24);
+    // September to November in the 90 days, July and August in the 90 before.
+    expect(after[2].overview.spend.total).toEqual({ value: 3 * 1.5, previous: 2 * 1.5 });
+    expect(after[2].overview.gadgets.used.value).toBe(2);
+    expect(after[2].people.people.find(person => person.id === "ada@example.com")).toMatchObject(
+        { activeDays: 3, turns: 6, spend: 3, workspaces: 2 });
+    expect(after[2].connections[0].calls.value).toBe(6);
   });
 
   it("counts builders, reach, stickiness, drop-off and actions", async () => {

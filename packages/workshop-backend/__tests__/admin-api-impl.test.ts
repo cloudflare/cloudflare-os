@@ -711,9 +711,9 @@ describe("AdminApiImpl audit log", () => {
     } } });
     const api = mint();
     await api.getUsageOverview();
-    await api.getUsageOverview({ days: 365 });
+    await api.getUsageOverview({ days: 90 });
     await api.getUsageBlueprints({ days: 7 });
-    expect(callsTo("usage", "overview").map(call => call.args)).toStrictEqual([[30], [365]]);
+    expect(callsTo("usage", "overview").map(call => call.args)).toStrictEqual([[30], [90]]);
     expect(callsTo("usage", "blueprints")[0]!.args).toStrictEqual([7]);
     // A vendor no gatekeeper is bound for keeps no name.
     expect(await api.getUsageConnections({ days: 90 }))
@@ -767,7 +767,7 @@ describe("AdminApiImpl audit log", () => {
       expect(await rejection(api.getUsageBlueprint(ref))).toBeInstanceOf(TypeError);
     }
 
-    for (let days of [0, 366, 2.5]) {
+    for (let days of [0, 91, 2.5]) {
       expect(await rejection(api.getUsageOverview({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageBlueprints({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageConnections({ days }))).toBeInstanceOf(TypeError);

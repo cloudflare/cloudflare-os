@@ -557,11 +557,6 @@ export class UsageStore {
         "actions INTEGER NOT NULL", "user, $, vendor");
     both("model", `model TEXT NOT NULL, purpose TEXT NOT NULL, ${MODEL_COLUMNS}`,
         "$, model, purpose");
-    // For the reads of one model, purpose or vendor over a window (People's filters, one
-    // gatekeeper), which by person or gadget first would read every day kept.
-    index("user_model_daily_on ON user_model_daily (model, day, spend)");
-    index("user_purpose_daily_on ON user_purpose_daily (purpose, day, spend)");
-    index("user_vendor_daily_on ON user_vendor_daily (vendor, day, calls, actions)");
     // `opened` is 1 when the workspace was active that day; monthly, `opened_days` counts them.
     table(`workspace_daily (day TEXT NOT NULL, ws INTEGER NOT NULL, opened INTEGER NOT NULL,
       spend REAL NOT NULL, PRIMARY KEY (day, ws))`);
@@ -584,7 +579,6 @@ export class UsageStore {
     // source, `actions` of them actions.
     both("gadget_calls", "gadget INTEGER NOT NULL, vendor TEXT NOT NULL, source TEXT NOT NULL, " +
         "calls INTEGER NOT NULL, actions INTEGER NOT NULL", "gadget, $, vendor, source");
-    index("gadget_calls_daily_on ON gadget_calls_daily (vendor, day, source, calls)");
     // The last day (a day number, see dayNumber()) a gadget's own calls reached a vendor.
     table(`gadget_services (gadget INTEGER NOT NULL, vendor TEXT NOT NULL, last INTEGER NOT NULL,
       PRIMARY KEY (gadget, vendor))`);

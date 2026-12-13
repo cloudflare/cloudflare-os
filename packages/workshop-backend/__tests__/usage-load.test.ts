@@ -14,28 +14,27 @@ declare module "cloudflare:workers" {
   }
 }
 
-// The usage store at enterprise scale: 10,000 accounts over two years (DAYS, the longest window
-// and the one before it, all kept by day), about half of them active on a weekday and a quarter as
-// many on a weekend, 8 models, 30,000 workspaces with 60,000 gadgets, 300 blueprints and 9
-// connection vendors, written straight into the rollups (by SQL, as the rollups would hold them).
-// Reports the store's size and how long each AdminApi read takes, timed from this isolate across
-// the call. Slow, so it runs only with USAGE_LOAD_TEST set:
+// The usage store at enterprise scale: 10,000 accounts over two years (DAYS), about half of them
+// active on a weekday and a quarter as many on a weekend, 8 models, 30,000 workspaces with 60,000
+// gadgets, 300 blueprints and 9 connection vendors, written straight into the rollups (by SQL, as
+// the rollups would hold them) and folded as the daily alarm folds them. Reports the store's size
+// and how long each AdminApi read takes, timed from this isolate across the call. Slow, so it runs
+// only with USAGE_LOAD_TEST set:
 //
 //   USAGE_LOAD_TEST=1 pnpm exec vitest run __tests__/usage-load.test.ts --silent=false
 //
 // Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12, the quickest of three
-// reads after a first: 1,213 MB two years in, nothing yet folded, about level from then on as
-// months fold; reads at 7 / 30 / 90 / 365 days, in ms: overview 70 / 98 / 156 / 421 (163 / 199 /
-// 280 / 640 for the first of a day, before the alarm has worked out what it compares with), people
-// by spend 52 / 79 / 145 / 468, by gadgets used 64 / 95 / 163 / 515, by people reached
-// 71 / 116 / 227 / 657, on one model 44 / 77 / 157 / 517, gadgets 194 / 200 / 229 / 294, run but
-// not opened 114 / 117 / 141 / 262, blueprints 1 / 9 / 33 / 149, connections 7 / 16 / 38 / 140,
-// one gadget 2 / 5 / 13 / 49, one connection 10 / 33 / 74 / 294, one blueprint 0 / 3 / 13 / 58.
-// Runs vary by a fifth or so with what else the machine is doing.
+// reads after a first: 880 MB before the first fold, 518 MB two years in once folded; reads at
+// 7 / 30 / 90 days, in ms: overview 82 / 109 / 166 (148 / 220 / 288 for the first of a day,
+// before the alarm has worked out what it compares with; 349 at 90 days in another run), people
+// by spend 62 / 86 / 149, by gadgets used 69 / 101 / 173, by people reached 77 / 124 / 221, on one
+// model 136 / 169 / 237, gadgets 204 / 217 / 235, run but not opened 132 / 136 / 155, blueprints
+// 1 / 10 / 32, connections 6 / 19 / 38, one gadget 21 / 25 / 34, one connection 166 / 188 / 229,
+// one blueprint 0 / 4 / 14. Runs vary by a fifth or so with what else the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;
-// Days of usage: the longest window and the one before it, all of which the store keeps by day.
+// Days of usage: two years, of which the store keeps the last DAILY_DAYS by day.
 const DAYS = 730;
 const USERS = 10_000;
 const MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5.2",
@@ -236,8 +235,8 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years",
     });
     let foldMs = Date.now() - at;
     let afterFold = await runInDurableObject(usage, (_instance, state) => {
-      // Pages a fold frees stay in the file, for the next days' rows to reuse: this is the size
-      // two years in, which stays about level from then on.
+      // Pages the fold freed stay in the file, for the next days' rows to reuse: this is the size
+      // two years in, which grows from then on by the folded months and the bitmaps alone.
       return state.storage.sql.databaseSize;
     });
 
@@ -260,7 +259,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years",
     };
     let empty = Math.min(...await Promise.all([0, 1, 2].map(() => time(() => {}))));
     let latency: Record<string, Record<number, number>> = {};
-    for (let days of [7, 30, 90, 365]) {
+    for (let days of [7, 30, 90]) {
       let reads: Record<string, (store: UsageStore) => unknown> = {
         overview: store => store.overview(days, NOW, counts, people),
         peopleBySpend: store => store.people(
@@ -316,7 +315,7 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years",
     }, null, 2));
 
     expect(listed).toHaveLength(USERS);
-    expect(afterFold).toBeLessThan(2e9);
+    expect(afterFold).toBeLessThan(1e9);
     for (let read of Object.values(latency)) expect(read[90]).toBeLessThan(300);
   });
 });
