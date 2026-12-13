@@ -2959,8 +2959,13 @@ export type AdminUsageOverview = {
     /** Gadgets that exist now made in the window (AdminUsageGadget.created): made permanent in a
      * workspace, including those made from a blueprint as a new workspace or added by an agent,
      * as getUsageGadgets() lists them with filter "madeInWindow". A blueprint applied to an
-     * existing gadget makes none, so `blueprints.instantiations` may count more. */
+     * existing gadget makes none, so `blueprints.instantiations` may count more. Its value is
+     * the sum of AdminUsagePerson.gadgetsBuilt over every account, plus `createdWithoutMaker`.
+     */
     created: AdminUsageCount;
+    /** Of `created.value`, gadgets whose maker is not known (AdminUsageGadget.maker): made before
+     * makers were recorded, or by an account that is gone. */
+    createdWithoutMaker: number;
     /** Gadgets that exist now opened in the window, by anyone, as filter "used" lists them. */
     used: AdminUsageCount;
     /** Gadgets that exist now opened in the window by someone other than their workspace's
@@ -2997,7 +3002,8 @@ export type AdminUsageOverview = {
   blueprints: {
     /** Gadgets made from a blueprint in the window. */
     instantiations: AdminUsageCount;
-    /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved). */
+    /** The estimated spend saved by those, in US dollars (see AdminUsageBlueprint.saved): copies
+     * a blueprint's author made of it left out. */
     saved: number;
   };
   connections: {
@@ -3083,7 +3089,8 @@ export type AdminUsagePerson = {
   /** With a `model` or `source` filter (AdminUsagePeopleQuery), the part of `spend` on it, in US
    * dollars. */
   spendOn?: number;
-  /** Gadgets they made in the window (see AdminUsageOverview.gadgets.created). */
+  /** Gadgets they made (AdminUsageGadget.maker) in the window that exist now, as
+   * AdminUsageOverview.gadgets.created counts them; in any workspace, theirs or not. */
   gadgetsBuilt: number;
   /** Distinct gadgets they opened in the window. */
   gadgetsUsed: number;
@@ -3155,9 +3162,11 @@ export type AdminUsageBlueprint = {
    * information: `saved` does not subtract it, since building it from scratch would have been
    * adapted too. */
   adaptCost?: number;
-  /** `buildCost` times the gadgets made from it in the window: an estimate. None without a
-   * `buildCost`. */
+  /** `buildCost` times the gadgets made from it in the window by people besides its author (an
+   * author copying their own blueprint saves nothing): an estimate. None without a `buildCost`. */
   saved?: number;
+  /** Of `instantiations.value`, those its author made, which `saved` leaves out. */
+  authorCopies: number;
   /** The last time a gadget was made from it, as YYYY-MM-DD. */
   lastUsed?: string;
   /** Gadgets made from it on each UTC day of the window, oldest first. */
@@ -3300,6 +3309,10 @@ export type AdminUsageGadget = {
   workspaceTitle?: string;
   /** Its workspace's owner, where known. */
   owner?: NamedUser;
+  /** Who made it: merged the chat that made it permanent, made it directly, or made the
+   * workspace it came with from a blueprint. None for a gadget made before makers were recorded
+   * (AdminUsageGadgetPage.makersSince). */
+  maker?: NamedUser;
   /** The day it was made, as YYYY-MM-DD, if usage was recorded then. */
   created?: string;
   /** The last day anyone opened it, as YYYY-MM-DD, if anyone did since usage was recorded. */
@@ -3330,6 +3343,13 @@ export type AdminUsageGadgetPage = {
   /** Of the gadgets matching the query and `filter` (whatever `sharing` asks), how many each way
    * of reaching them has (see AdminUsageSharing). */
   bySharing: Record<AdminUsageSharing, number>;
+  /** The first day, YYYY-MM-DD, a gadget's maker was recorded (AdminUsageGadget.maker): before
+   * it, none is known. None before usage was recorded. */
+  makersSince?: string;
+  /** The first day, YYYY-MM-DD, the calls a gadget's own code, UI or hooks make were recorded
+   * per gadget (AdminUsageGadget.services, AdminUsageGadgetDetail.connections): a gadget with
+   * none may have made calls before it. None before usage was recorded. */
+  gadgetCallsSince?: string;
   /** The `offset` of the next page, or none on the last. */
   next?: number;
 };
@@ -3351,6 +3371,8 @@ export type AdminUsageGadgetDetail = {
   /** The vendors it called in the window, most called first, with how many calls were reads and
    * how many actions. */
   connections: (AdminUsageVendor & { reads: number; actions: number })[];
+  /** As AdminUsageGadgetPage.gadgetCallsSince: calls before it are not in `connections`. */
+  gadgetCallsSince?: string;
 };
 
 /** A gadget named for a drill-down, as AdminUsageGadget names it, with a count. */
