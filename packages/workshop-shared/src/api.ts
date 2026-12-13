@@ -2766,8 +2766,9 @@ export type AdminAuditStats = {
   contentReads: number;
 };
 
-/** The longest window the usage methods report, in UTC days. */
-export const MAX_ADMIN_USAGE_DAYS = 365;
+/** The longest window the usage methods report, in UTC days: with the window before it, what
+ * the deployment keeps day by day, so that every window's figures are exact. */
+export const MAX_ADMIN_USAGE_DAYS = 90;
 
 /** The window a usage method reports: the last `days` UTC days, today included (30 by default).
  * Each also reports the window of the same length just before it, for comparison. */
