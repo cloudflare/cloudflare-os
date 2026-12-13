@@ -241,6 +241,11 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
     });
   };
 
+  // The gadget a workspace's hooks wake: of three or more, the last, which no one opens (a job
+  // that runs in the background); else the first.
+  let background = (workspace: DemoWorkspace) =>
+    workspace.gadgets.length >= 3 ? String(workspace.gadgets.length) : "1";
+
   let people = NAMES.map((name, i) => {
     let id = `${name.toLowerCase().replace(/[^a-z ]/g, "").replace(/ /g, ".")}@example.com`;
     let persona = i < 3 ? "heavy" : i < 14 ? "builder" : i < 24 ? "casual" : "user";
@@ -260,8 +265,11 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
           }
           return workspace;
         });
-    // A few stopped coming a month or so in.
-    let left = i % 10 === 9 ? first + between(25, 50) * DAY_MS : Infinity;
+    // A few stopped coming a month or so in, and a few more in the last few weeks, so that some
+    // active this month were not this week.
+    let left = i % 10 === 9 ? first + between(25, 50) * DAY_MS
+      : i % 10 === 4 && joined < first + (HISTORY_DAYS - 40) * DAY_MS ? first + between(HISTORY_DAYS - 25, HISTORY_DAYS - 9) * DAY_MS
+      : Infinity;
     return { id, name, persona: PERSONAS[persona], joined, left, workspaces, lastLogin: 0 };
   });
 
@@ -356,7 +364,7 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       let opened = open.filter(own => own.gadgets.length > 0);
       for (let n = between(0, 2); n > 0 && opened.length > 0; n--) {
         let own = opened[between(0, opened.length - 1)];
-        let gadget = String(between(1, own.gadgets.length));
+        let gadget = String(between(1, own.gadgets.length - Number(background(own) !== "1")));
         target.store.record({ workspaceId: own.id, gadgetOpens: [
           { day: usageDay(day), gadgetId: gadget, userId: person.id, other: false }] });
         if (rand() < 0.3) call(own.id, day, person.id, "gadget", between(1, 8), gadget);
@@ -383,8 +391,8 @@ export function seedUsageDemo(target: UsageDemoTarget, now: number): void {
       let turns = between(1, 4);
       charge(workspace.id, day, person.id, pick([["claude-haiku-5-5", 3],
         ["claude-sonnet-5-5", 1]]), "automation", turns * between(2, 6), 6_000, turns);
-      // A schedule or event wakes its first gadget, if it has one, which calls its connections.
-      let gadget = workspace.gadgets.length > 0 ? "1" : undefined;
+      // A schedule or event wakes a gadget, if it has one, which calls its connections.
+      let gadget = workspace.gadgets.length > 0 ? background(workspace) : undefined;
       if (gadget) {
         target.store.record({ workspaceId: workspace.id,
           gadgetRuns: [{ day: usageDay(day), gadgetId: gadget, runs: between(1, 6) }] });

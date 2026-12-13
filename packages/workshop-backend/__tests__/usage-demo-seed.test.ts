@@ -33,7 +33,7 @@ function seeded<T>(now: number, read: (store: UsageStore, directory: {
     }, now);
     let none = { value: 0, previous: 0 };
     return read(store, { people, counts: {
-      users: people.length, usersCreated: none, workspaces, workspacesCreated: none,
+      users: people.length, workspaces, workspacesCreated: none,
     } });
   });
 }
@@ -122,7 +122,11 @@ describe("seedUsageDemo", () => {
     let { active, builders, chattedOnly, gadgetsOnly, signedInOnly } = overview.people;
     expect(builders.value + chattedOnly.value + gadgetsOnly.value + signedInOnly.value)
         .toBe(active.value);
-    expect(overview.people.weeklyActive).toBeLessThanOrEqual(overview.people.monthlyActive);
+    // Some active this month were not this week.
+    expect(overview.people.weeklyActive).toBeLessThan(overview.people.monthlyActive);
+    expect(tiers.new + tiers.frequent + tiers.weekly + tiers.occasional)
+        .toBe(overview.people.total - tiers.inactive);
+    expect(overview.people.engaged.value).toBe(tiers.frequent + tiers.weekly);
     // Last active and days active agree: no one active in the window without a day of it.
     for (let person of people.people) {
       let recent = person.lastActive !== undefined && person.lastActive >= overview.from;
@@ -167,7 +171,7 @@ describe("seedUsageDemo", () => {
 
   it("gives every drill-down something to show", async () => {
     const now = Date.UTC(2026, 11, 12, 12);
-    let { gadget, connection, blueprint } = await seeded(now, store => {
+    let { gadget, connection, blueprint, figures, lists } = await seeded(now, (store, directory) => {
       let page = store.gadgets({ days: 30, sort: "usersBesidesOwner", direction: "desc",
         query: "", offset: 0, limit: 200 }, now);
       let calling = page.gadgets.find(row => row.services.length > 0)!;
@@ -175,6 +179,10 @@ describe("seedUsageDemo", () => {
         gadget: store.gadget(calling.ref, 30, now),
         connection: store.connection(store.connections(30, now)[0].vendorId, 30, now),
         blueprint: store.blueprint(store.blueprints(30, now)[0].ref, 30, now),
+        figures: store.overview(30, now, directory.counts, directory.people),
+        lists: Object.fromEntries((["madeInWindow", "used", "usedByOthers", "runsNotOpened"] as
+            const).map(filter => [filter, store.gadgets({ days: 30, sort: "runs",
+          direction: "desc", query: "", offset: 0, limit: 1, filter }, now).total])),
       };
     });
     expect(gadget.connections.length).toBeGreaterThan(0);
@@ -185,6 +193,10 @@ describe("seedUsageDemo", () => {
       expect(day.bySource.reduce((sum, entry) => sum + entry.calls, 0)).toBe(day.calls);
     }
     expect(blueprint.adopters.length).toBe(blueprint.blueprint.adopters);
+    // Each overview figure's list is as long as it.
+    expect(lists).toMatchObject({ madeInWindow: figures.gadgets.created.value,
+      used: figures.gadgets.used.value, usedByOthers: figures.gadgets.usedByOthers.value });
+    expect(lists.runsNotOpened).toBeGreaterThan(0);
     expect(blueprint.copies.reduce((sum, copy) => sum + copy.count, 0))
         .toBe(blueprint.blueprint.instantiations.value);
   });
