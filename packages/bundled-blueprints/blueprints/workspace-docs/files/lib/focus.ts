@@ -109,27 +109,28 @@ const headingLabel = (heading: Element) => textOf(heading, { maxLength: FOCUS_TE
  * attribute value, never through a selector built from the anchor.
  */
 export function resolveAnchor(editor: Element, { block: id, end: endId, cell, item, image }: Anchor): Target | null {
+  const useCheckVis = editor.isConnected && typeof editor.checkVisibility === "function" && editor.checkVisibility();
   const byId = (wanted: string) => Array.from(editor.children).find((n): n is HTMLElement => idOf(n) === wanted) ?? null;
   const block = byId(id);
-  if (!block) return null;
+  if (!block || !hasScrollableBox(block, useCheckVis)) return null;
   if (endId !== undefined) {
     const end = byId(endId);
-    if (!end) return null;
+    if (!end || !hasScrollableBox(end, useCheckVis)) return null;
     // A run named end first is the same run.
     return block.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_PRECEDING ? { block: end, end: block } : { block, end };
   }
   if (cell && block.tagName === "TABLE") {
     const found = (block as HTMLTableElement).rows[cell[0]]?.cells[cell[1]];
-    if (found) return { block, cell: found };
+    if (found && canTargetSub(found, block, useCheckVis)) return { block, cell: found };
   }
   if (item && isList(block)) {
     let found: HTMLLIElement | undefined = itemsOf(block)[item[0]!];
     for (const n of item.slice(1)) found = found && subItemsOf(found)[n];
-    if (found) return { block, item: found };
+    if (found && canTargetSub(found, block, useCheckVis)) return { block, item: found };
   }
   if (image !== undefined) {
     const found = imagesOf(block)[image];
-    if (found) return { block, image: found };
+    if (found && canTargetSub(found, block, useCheckVis)) return { block, image: found };
   }
   return { block };
 }
@@ -153,26 +154,44 @@ const cvOverride = new WeakMap<Element, boolean>();
 const hasCvCandidate = (el: Element): boolean =>
   (el as HTMLElement).style?.getPropertyValue("content-visibility") === "hidden"
   || el.getAttribute("hidden")?.toLowerCase() === "until-found";
+const computedDisplay = (el: Element): string =>
+  el.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(el).display : "";
 const supportsContentVisibility = (el: Element): boolean => {
   const cached = cvOverride.get(el);
   if (cached !== undefined) return cached;
   if (el.tagName === "HR") return false;
   const style = (el as HTMLElement).style;
-  const raw = (el.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(el).display : "")
-    || style?.display;
+  const raw = computedDisplay(el) || style?.display;
   const display = raw && !/^(unset|revert(-layer)?)$/.test(raw) ? raw : "";
   if (display) return !CV_NO_CONTAIN_DISPLAY.test(display);
   if ((style?.cssFloat && style.cssFloat !== "none") || style?.position === "absolute" || style?.position === "fixed") return true;
   return CV_BLOCK_TAG.test(el.tagName);
 };
-// Elements whose box is removed from layout (`display: none`, or `hidden` without `until-found` or an explicit `display`).
+// Elements whose box is removed from layout (`display: none`, or `hidden` without `until-found` or a visible computed/inline display).
 const isBoxHidden = (el: Element): boolean => {
   const display = (el as HTMLElement).style?.display;
   if (display === "none") return true;
   const hidden = el.getAttribute("hidden");
-  return hidden !== null && hidden.toLowerCase() !== "until-found" && !display;
+  if (hidden === null || hidden.toLowerCase() === "until-found") return false;
+  const live = computedDisplay(el);
+  return live ? live === "none" : !display;
 };
-// Elements whose contents the browser does not render (box-hidden, or `content-visibility: hidden` / `hidden="until-found"` where containment applies).
+// Live scrollable-box check for navigation targets: uses native `checkVisibility()` when available,
+// falling back to computed/inline `display` (rejecting `none` and boxless `contents`) for detached/jsdom trees.
+const hasScrollableBox = (el: Element, useCheckVis: boolean): boolean => {
+  if (useCheckVis) return el.checkVisibility();
+  const live = computedDisplay(el) || (el as HTMLElement).style?.display;
+  return live === "contents" ? false : live ? live !== "none" : !isBoxHidden(el);
+};
+// A cell, item or image can be targeted only when it has a scrollable box and no ancestor up through `block` hides or skips it.
+const canTargetSub = (found: Element, block: Element, useCheckVis: boolean): boolean => {
+  if (useCheckVis) return found.checkVisibility();
+  if (!hasScrollableBox(found, false)) return false;
+  for (let el = found.parentElement; el && el !== block.parentElement; el = el.parentElement) {
+    if (computedDisplay(el) === "none" || isHiddenElement(el)) return false;
+  }
+  return true;
+};
 const isHiddenElement = (el: Element): boolean => {
   if (isBoxHidden(el)) return true;
   const cv = (el as HTMLElement).style?.getPropertyValue("content-visibility");

@@ -5419,12 +5419,19 @@ canvas.addEventListener("scroll", () => {
     const range = caretFocus ? activeRange() : null;
     const view = canvas.getBoundingClientRect();
     if (range) {
+      const overlapsView = (r: DOMRect) =>
+        r.bottom >= view.top && r.top <= view.bottom && r.right >= view.left && r.left <= view.right;
+      const nonEmpty = (el: Element | null | undefined) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 || r.height > 0 ? r : null;
+      };
       let hasRect = false, visible = false;
-      if (!range.collapsed && typeof range.getClientRects === "function") {
+      if (typeof range.getClientRects === "function") {
         for (const r of range.getClientRects()) {
-          if (r.width <= 0 || r.height <= 0) continue;
+          if (r.height <= 0 || (!range.collapsed && r.width <= 0)) continue;
           hasRect = true;
-          if (r.bottom >= view.top && r.top <= view.bottom && r.right >= view.left && r.left <= view.right) { visible = true; break; }
+          if (overlapsView(r)) { visible = true; break; }
         }
       }
       if (hasRect) {
@@ -5432,9 +5439,24 @@ canvas.addEventListener("scroll", () => {
       } else {
         const target = rangeTarget(editor, range);
         if (target) {
-          const top = target.block.getBoundingClientRect().top;
-          const bottom = (target.end ?? target.block).getBoundingClientRect().bottom;
-          if (bottom < view.top || top > view.bottom) caretFocus = false;
+          let caretRect: DOMRect | null = null;
+          if (range.collapsed) {
+            const sc = range.startContainer;
+            const at = sc.nodeType === Node.ELEMENT_NODE
+              ? sc.childNodes[range.startOffset] ?? (range.startOffset > 0 ? sc.childNodes[range.startOffset - 1] : null)
+              : null;
+            if (at?.nodeType === Node.ELEMENT_NODE && target.block.contains(at)) caretRect = nonEmpty(at as Element);
+            for (let el = sc.nodeType === Node.ELEMENT_NODE ? sc as Element : sc.parentElement; !caretRect && el && el !== editor && target.block.contains(el); el = el.parentElement) {
+              caretRect = nonEmpty(el);
+            }
+          }
+          if (caretRect) {
+            if (!overlapsView(caretRect)) caretFocus = false;
+          } else {
+            const startRect = nonEmpty(target.cell ?? target.item ?? target.image) ?? target.block.getBoundingClientRect();
+            const endRect = target.end ? target.end.getBoundingClientRect() : startRect;
+            if (endRect.bottom < view.top || startRect.top > view.bottom || (!target.end && (startRect.right < view.left || startRect.left > view.right))) caretFocus = false;
+          }
         }
       }
     }

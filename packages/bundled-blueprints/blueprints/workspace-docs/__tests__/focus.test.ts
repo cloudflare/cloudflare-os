@@ -103,6 +103,52 @@ describe("anchors", () => {
     l!.firstElementChild!.setAttribute("data-block-id", "inner");
     expect(resolveAnchor(editor, { block: "inner" })).toBeNull();
   });
+
+  it("declines box-hidden blocks and falls back past box-hidden cells, items, and images", () => {
+    const editor = editorWith([
+      '<p data-block-id="vis">Shown</p>',
+      '<p data-block-id="hid" hidden>Hidden</p>',
+      '<p data-block-id="none" style="display:none">None</p>',
+      '<p data-block-id="uf" hidden="until-found">Until found</p>',
+      '<p data-block-id="cv" style="content-visibility:hidden">CV hidden</p>',
+      '<div data-block-id="cvim" style="content-visibility:hidden"><img alt="skipped"></div>',
+      '<table data-block-id="t"><tbody><tr hidden><td>r0</td></tr><tr><td style="display:none">r1c0</td><td>r1c1</td></tr></tbody></table>',
+      '<ul data-block-id="l"><li hidden>h0</li><li>v1<ul style="display:none"><li>hsub</li></ul></li><li style="display:contents">c2</li></ul>',
+      '<p data-block-id="im"><img alt="h" hidden><img alt="v"></p>',
+    ].join(""));
+    const [vis, , , uf, cv, cvim, t, l, im] = Array.from(editor.children) as HTMLElement[];
+    expect(resolveAnchor(editor, { block: "hid" })).toBeNull();
+    expect(resolveAnchor(editor, { block: "none" })).toBeNull();
+    expect(resolveAnchor(editor, { block: "vis", end: "hid" })).toBeNull();
+    expect(resolveAnchor(editor, { block: "none", end: "vis" })).toBeNull();
+    expect(resolveAnchor(editor, { block: "uf" })).toEqual({ block: uf });
+    expect(resolveAnchor(editor, { block: "cv" })).toEqual({ block: cv });
+    // A block with content-visibility:hidden is anchorable, but descendants skipped inside it fall back to the block.
+    expect(resolveAnchor(editor, { block: "cvim", image: 0 })).toEqual({ block: cvim });
+    expect(resolveAnchor(editor, { block: "t", cell: [0, 0] })).toEqual({ block: t });
+    expect(resolveAnchor(editor, { block: "t", cell: [1, 0] })).toEqual({ block: t });
+    expect(resolveAnchor(editor, { block: "t", cell: [1, 1] })).toEqual({ block: t, cell: t!.querySelectorAll("td")[2] });
+    expect(resolveAnchor(editor, { block: "l", item: [0] })).toEqual({ block: l });
+    expect(resolveAnchor(editor, { block: "l", item: [1, 0] })).toEqual({ block: l });
+    expect(resolveAnchor(editor, { block: "l", item: [1] })).toEqual({ block: l, item: l!.children[1] });
+    expect(resolveAnchor(editor, { block: "l", item: [2] })).toEqual({ block: l });
+    expect(resolveAnchor(editor, { block: "im", image: 0 })).toEqual({ block: im });
+    expect(resolveAnchor(editor, { block: "im", image: 1 })).toEqual({ block: im, image: im!.querySelectorAll("img")[1] });
+    expect(resolveAnchor(editor, { block: "vis" })).toEqual({ block: vis });
+    // A connected element whose stylesheet overrides `[hidden]` stays targetable.
+    const style = document.createElement("style");
+    style.textContent = ".shown-override { display: block; }";
+    const shownImg = im!.querySelectorAll("img")[0]!;
+    shownImg.className = "shown-override";
+    document.head.append(style);
+    document.body.append(editor);
+    try {
+      expect(resolveAnchor(editor, { block: "im", image: 0 })).toEqual({ block: im, image: shownImg });
+    } finally {
+      editor.remove();
+      style.remove();
+    }
+  });
 });
 
 describe("descriptions", () => {

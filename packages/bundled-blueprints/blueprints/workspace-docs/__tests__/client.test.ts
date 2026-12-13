@@ -1835,6 +1835,80 @@ describe("focus", () => {
     }
   });
 
+  it("clears a collapsed table-cell caret once the cell scrolls out of view while the table remains visible", async () => {
+    const table = block("ft");
+    const cell = table.querySelector("td")!;
+    select(cell.firstChild!, 1);
+    await vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/ft#r1c0" }));
+    let clientRects: DOMRect[] = [new DOMRect(40, -640, 0, 18)];
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      vi.spyOn(table, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -650, 600, 1600)),
+      vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -640, 200, 28)),
+      vi.spyOn(block("fh"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -700, 600, 30)),
+      vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 950, 600, 30)),
+    ];
+    const rangeRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(() => clientRects as unknown as DOMRectList);
+    try {
+      // Collapsed caret rect (zero width, positive height) is above the viewport even though the table spans the viewport.
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Re-select and exercise the empty-clientRects fallback (checks cell bounds rather than the whole table).
+      select(cell.firstChild!, 1);
+      await vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/ft#r1c0" }));
+      clientRects = [];
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh", label: "Section" });
+      // A boxless list item (display: contents, 0x0 rect) falls back to the caret line / list rather than treating (0,0,0,0) as visible.
+      const list = block("fl"), li = list.children[0] as HTMLElement;
+      const br = document.createElement("br");
+      li.append(br);
+      const liRect = vi.spyOn(li, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 0, 0));
+      const brRect = vi.spyOn(br, "getBoundingClientRect").mockReturnValue(new DOMRect(40, -200, 0, 18));
+      const listRect = vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -220, 600, 60));
+      try {
+        select(li, li.childNodes.length - 1);
+        await vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toMatchObject({ anchor: "block/fl#item0" }));
+        canvas().dispatchEvent(new Event("scroll"));
+        await reported({ anchor: "block/fh", label: "Section" });
+      } finally {
+        liRect.mockRestore(); brRect.mockRestore(); listRect.mockRestore();
+        br.remove();
+      }
+    } finally {
+      rangeRects.mockRestore();
+      for (const rect of rects) rect.mockRestore();
+    }
+  });
+
+  it("declines navigating to a block once a collaborator hides it and clears an active ring", async () => {
+    const ring = document.querySelector(".ag-layer .focus-ring") as HTMLElement;
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{ id: "fhid", html: "<p>Visible first</p>", version: 1 }],
+      deletedIds: [], order: [...ids(), "fhid"],
+    });
+    expect(await navigateTo("block/fhid")).toBe(true);
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(true));
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [{ id: "fhid", html: "<p hidden>Now hidden</p>", version: 2 }],
+      deletedIds: [], order: ids(),
+    });
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(false));
+    scroll.mockClear();
+    const reportsBefore = host.reportFocus.mock.calls.length;
+    expect(await navigateTo("block/fhid")).toBe(false);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(host.reportFocus.mock.calls.length).toBe(reportsBefore);
+    expect(ring.classList.contains("show")).toBe(false);
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [], deletedIds: ["fhid"], order: ids().filter((id) => id !== "fhid"),
+    });
+  });
+
   it("navigates to a cell, an item, a heading or a run without touching the document", async () => {
     const scroll = vi.mocked(Element.prototype.scrollIntoView);
     const { gadget } = globalThis as unknown as { gadget: GadgetStub };
