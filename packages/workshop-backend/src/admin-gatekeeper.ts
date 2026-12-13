@@ -28,7 +28,8 @@ import {
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
   type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageGadgetPage,
   type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePersonDetail, type AdminUsageGadgetDetail, type AdminUsageConnectionDetail, type AdminUsageBlueprintDetail,
-  type AdminUsagePeopleQuery, type AdminUsageQuery,
+  type AdminUsagePeopleQuery, type AdminUsageQuery, type AdminUsageWorkspaceDetail,
+  type AdminUsageWorkspacePage, type AdminUsageWorkspaceQuery,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
   type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
@@ -513,6 +514,12 @@ class AdminReads extends RpcTarget implements AdminBinding {
         args: {Options: options}}, () => this.#api.getUsageGadgets(options));
   }
 
+  getUsageWorkspaces(options?: AdminUsageWorkspaceQuery): Promise<AdminUsageWorkspacePage> {
+    return this.#reads.read({title: "Read workspace usage",
+        intro: "Read a page of this deployment's workspaces, with their titles, owners, members and use.",
+        args: {Options: options}}, () => this.#api.getUsageWorkspaces(options));
+  }
+
   getUsagePerson(id: string, options?: AdminUsageQuery): Promise<AdminUsagePersonDetail> {
     return this.#reads.read({title: "Read one person's usage",
         intro: "Read one person's usage: their activity, spend, connections and workspaces.",
@@ -523,6 +530,13 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read one gadget's usage",
         intro: "Read one gadget's usage: its opens, runs and calls by connection.",
         args: {Gadget: ref, Options: options}}, () => this.#api.getUsageGadget(ref, options));
+  }
+
+  getUsageWorkspace(ref: number, options?: AdminUsageQuery): Promise<AdminUsageWorkspaceDetail> {
+    return this.#reads.read({title: "Read one workspace's usage",
+        intro: "Read one workspace's usage: its spend and turns by day, its members and its gadgets.",
+        args: {Workspace: ref, Options: options}},
+        () => this.#api.getUsageWorkspace(ref, options));
   }
 
   getUsageConnection(vendorId: string, options?: AdminUsageQuery)

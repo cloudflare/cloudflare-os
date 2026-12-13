@@ -6,10 +6,11 @@ const maya: UsageItem = { kind: 'person', person: { id: 'maya', name: 'Maya Pate
 const scanner: UsageItem = { kind: 'gadget', ref: 7, title: 'Receipt Scanner' }
 const google: UsageItem = { kind: 'gatekeeper', vendorId: 'google' }
 const desk: UsageItem = { kind: 'blueprint', ref: 7, title: 'Sales Deal Desk' }
+const finance: UsageItem = { kind: 'workspace', ref: 7, title: 'Finance' }
 
 describe('usageItemKey', () => {
   it('tells kinds apart that share an id', () => {
-    expect(usageItemKey(scanner)).not.toBe(usageItemKey(desk))
+    expect(new Set([scanner, desk, finance].map(usageItemKey)).size).toBe(3)
   })
 
   it('is the same however much was known of an item', () => {

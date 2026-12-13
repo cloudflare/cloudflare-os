@@ -92,7 +92,7 @@ const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compa
                       part={gadget.calls}
                       whole={mostGadget}
                       segments={gadget.bySource.map(({ source, calls }) => ({ id: source, value: calls, tone: SOURCE_TONES[source] }))}
-                      onPress={() => show({ kind: 'gadget', ref: gadget.ref, title: gadget.title, workspaceTitle: gadget.workspaceTitle, owner: gadget.owner })}
+                      onPress={() => show({ kind: 'gadget', ref: gadget.ref, title: gadget.title, workspaceTitle: gadget.workspaceTitle, workspaceRef: gadget.workspaceRef, owner: gadget.owner })}
                     />
                   ))}
                 </ul>

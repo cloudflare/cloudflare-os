@@ -32,3 +32,12 @@ export const GADGET_PEOPLE_HINTS = {
 
 /** Why a blueprint has no build cost, and so no saving, as every view says it. */
 export const noCost = (bundled: boolean) => (bundled ? 'Built-in blueprints have no build cost, so they aren’t counted' : 'Published before usage was recorded, so its build cost isn’t known')
+
+/** What a workspace's figures count, as the list and its dialog say it. */
+export const WORKSPACE_HINTS = {
+  members: 'People with access to it, its owner too: to the whole workspace or to any of its gadgets',
+  spend: 'Model spend in it in this time, for every source',
+  gadgets: 'Gadgets in it now; how many of them were made in this time beside',
+  turns: 'Chat turns started in it in this time',
+  sharing: 'Who can reach it: its owner alone, collaborators, or anyone with a link to it or to one of its gadgets',
+} as const

@@ -272,7 +272,7 @@ export class UsageRecorder {
     let changes = this.#aboutChanges;
     let about = await this.about();
     let pending = this.#pending()!;
-    if (pending.deleted) about = { ...about, gadgets: [] };
+    if (pending.deleted) about = { ...about, gadgets: [], deleted: true };
     let described = JSON.stringify(about) === pending.described;
     // A change while `about` was read, which it may have missed, waits for the next message.
     let since = this.#aboutChanges !== changes ? Date.now() : undefined;

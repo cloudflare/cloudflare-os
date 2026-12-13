@@ -2471,8 +2471,9 @@ export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
  * AdminGrantRecords. The rest change no setting and are not recorded: the reads (getSettings,
  * isBlueprintFeatured, getUpdateStatus, listUsers, listWorkspaces, listAdminAudit,
  * getAdminAuditStats, getUsageOverview, getUsagePeople, getUsageBlueprints, getUsageConnections,
- * getUsageGadgets, getUsagePerson, getUsageGadget, getUsageConnection, getUsageBlueprint,
- * listContentAccessRequests, getContentAccessRequest, whoami), the gateway
+ * getUsageGadgets, getUsageWorkspaces, getUsagePerson, getUsageGadget, getUsageWorkspace,
+ * getUsageConnection, getUsageBlueprint, listContentAccessRequests, getContentAccessRequest,
+ * whoami), the gateway
  * tests, checkForUpdates, and the feedback report methods (listFeedbackReports, getFeedbackReport,
  * addFeedbackReportEntry, setFeedbackReportStatus, claimFeedbackReport, releaseFeedbackReport,
  * setFeedbackReportLinks, setFeedbackReportPriority, readFeedbackReportImage): a report is
@@ -2871,6 +2872,8 @@ export type AdminUsageModelSpend = {
 /** A workspace's spend over a usage window (see AdminUsagePersonDetail.workspaces). Named by
  * title and owner only, as AdminApi.listWorkspaces() names it. */
 export type AdminUsageWorkspaceCost = {
+  /** Stands for the workspace in this deployment's usage records (AdminUsageWorkspace.ref). */
+  ref: number;
   /** The workspace's title, as it last reported it. */
   title: string;
   /** Its owner, where known. */
@@ -3310,6 +3313,8 @@ export type AdminUsageGadget = {
   output?: string;
   /** Its workspace's title, as last reported. */
   workspaceTitle?: string;
+  /** Its workspace, as AdminUsageWorkspace.ref stands for it. */
+  workspaceRef: number;
   /** Its workspace's owner, where known. */
   owner?: NamedUser;
   /** Who made it: merged the chat that made it permanent, made it directly, or made the
@@ -3378,12 +3383,114 @@ export type AdminUsageGadgetDetail = {
   gadgetCallsSince?: string;
 };
 
+/** How AdminApi.getUsageWorkspaces() orders workspaces. */
+export const ADMIN_USAGE_WORKSPACE_SORTS = [
+  "spend", "members", "gadgets", "turns", "lastActive", "created", "title",
+] as const;
+
+/** One of ADMIN_USAGE_WORKSPACE_SORTS. */
+export type AdminUsageWorkspaceSort = typeof ADMIN_USAGE_WORKSPACE_SORTS[number];
+
+/**
+ * Which workspaces AdminApi.getUsageWorkspaces() lists beyond its query:
+ *   - "shared":        more than one member, or a share link that can be redeemed;
+ *   - "dormant":       no chat turns and no model spend in the window;
+ *   - "ownerInactive": its owner was not active in the window (or is unknown).
+ */
+export const ADMIN_USAGE_WORKSPACE_FILTERS = ["shared", "dormant", "ownerInactive"] as const;
+
+/** One of ADMIN_USAGE_WORKSPACE_FILTERS. */
+export type AdminUsageWorkspaceFilter = typeof ADMIN_USAGE_WORKSPACE_FILTERS[number];
+
+/** Which workspaces AdminApi.getUsageWorkspaces() lists, and in what order. */
+export type AdminUsageWorkspaceQuery = AdminUsageQuery & {
+  /** Only those this says (see ADMIN_USAGE_WORKSPACE_FILTERS); all by default. */
+  filter?: AdminUsageWorkspaceFilter;
+  /** By this ("spend" by default), in `direction`. Ties go by spend, then turns, then the last
+   * day active (each most first, whichever sorted by), then `ref`. By "lastActive", "created"
+   * or "title", a workspace with no such day or an empty title comes last either way. */
+  sort?: AdminUsageWorkspaceSort;
+  /** "desc" by default, except for "title", A to Z ("asc") by default. */
+  direction?: AdminUsageSortDirection;
+  /** Only workspaces whose title or owner's name or id contains this, ignoring case. At most
+   * 1000 characters. */
+  query?: string;
+  /** Where the page starts, from a previous page's `next`. */
+  offset?: number;
+  /** At most this many workspaces, a whole number from 1 to ADMIN_LIST_MAX_LIMIT (50 by
+   * default). */
+  limit?: number;
+};
+
+/**
+ * One workspace's use over a window, from AdminApi.getUsageWorkspaces(): its title and owner, as
+ * AdminApi.listWorkspaces() shows them, and counts.
+ */
+export type AdminUsageWorkspace = {
+  /** Stands for the workspace in this deployment's usage records; not its id. */
+  ref: number;
+  /** Its title, as it last reported it ("" for an untitled one). */
+  title: string;
+  /** Its owner, where known. */
+  owner?: NamedUser;
+  /** People with access to it, its owner included: collaborators with access to the whole
+   * workspace or to any of its gadgets. */
+  members: number;
+  /** Who can reach it: "link" with a share link to it or to any of its gadgets that can be
+   * redeemed, else "shared" with collaborators, else "private" (see AdminUsageSharing). */
+  sharing: AdminUsageSharing;
+  /** Model spend in it, in US dollars, in the window and the window before. */
+  spend: AdminUsageCount;
+  /** Gadgets it holds now, provisional ones left out. */
+  gadgets: number;
+  /** Of those, the gadgets made in the window. */
+  gadgetsNew: number;
+  /** Chat turns started in it in the window. */
+  turns: number;
+  /** The last day it was opened, as YYYY-MM-DD, if it was since usage was recorded. */
+  lastActive?: string;
+  /** The day it was created, as YYYY-MM-DD, where it reported that. */
+  created?: string;
+};
+
+/** A page of AdminApi.getUsageWorkspaces(). */
+export type AdminUsageWorkspacePage = {
+  workspaces: AdminUsageWorkspace[];
+  /** Workspaces matching the query and `filter` that exist now. */
+  total: number;
+  /** The `offset` of the next page, or none on the last. */
+  next?: number;
+};
+
+/**
+ * One workspace's use over a window, from AdminApi.getUsageWorkspace(): its row, spend and turns
+ * by day, its members and its gadgets. Names and titles only, beside counts and costs.
+ */
+export type AdminUsageWorkspaceDetail = {
+  /** Its row, as getUsageWorkspaces() lists it. */
+  workspace: AdminUsageWorkspace;
+  /** The window's length in UTC days, and its first and last days as YYYY-MM-DD. */
+  days: number;
+  from: string;
+  to: string;
+  /** One entry per UTC day of the window, oldest first: model spend in US dollars, and chat
+   * turns. */
+  byDay: { day: string; spend: number; turns: number }[];
+  /** The people counted in AdminUsageWorkspace.members, its owner first, then by name. */
+  members: NamedUser[];
+  /** The gadgets it holds now, by title, each `ref` an AdminUsageGadget.ref for
+   * getUsageGadget(). */
+  gadgets: { ref: number; title: string }[];
+};
+
 /** A gadget named for a drill-down, as AdminUsageGadget names it, with a count. */
 export type AdminUsageNamedGadget = {
   /** Stands for the gadget in this deployment's usage records (AdminUsageGadget.ref). */
   ref: number;
   title: string;
   workspaceTitle?: string;
+  /** Its workspace (AdminUsageGadget.workspaceRef). */
+  workspaceRef: number;
   owner?: NamedUser;
   /** The count the drill-down is of. */
   calls: number;
@@ -4517,6 +4624,12 @@ export interface AdminApi {
    * rejects. */
   getUsageGadgets(options?: AdminUsageGadgetQuery): Promise<AdminUsageGadgetPage>;
 
+  /** One page of the workspaces that exist, with their use over the window, ordered as
+   * `options.sort` says. Not recorded, as getUsageGadgets() is not: it shows titles and owners
+   * as listWorkspaces() does, and how many people each is shared with. Rejects what
+   * getUsagePeople() rejects. */
+  getUsageWorkspaces(options?: AdminUsageWorkspaceQuery): Promise<AdminUsageWorkspacePage>;
+
   /** One person's usage over the window (see AdminUsagePersonDetail), `id` a canonical id as
    * listUsers() lists it. Not recorded, as getUsageOverview() is not: counts and costs, and the
    * titles of the workspaces they spent in, as listWorkspaces() shows them. Rejects what
@@ -4527,6 +4640,12 @@ export interface AdminApi {
    * AdminUsageGadget.ref. Not recorded, as getUsageOverview() is not. Rejects what
    * getUsageOverview() rejects, and a ref that is no gadget's. */
   getUsageGadget(ref: number, options?: AdminUsageQuery): Promise<AdminUsageGadgetDetail>;
+
+  /** One workspace's use over the window (see AdminUsageWorkspaceDetail), `ref` its
+   * AdminUsageWorkspace.ref. Not recorded, as getUsageOverview() is not: counts and costs, the
+   * titles of its gadgets, and its members by name. Rejects what getUsageOverview() rejects, and
+   * a ref that is no workspace's. */
+  getUsageWorkspace(ref: number, options?: AdminUsageQuery): Promise<AdminUsageWorkspaceDetail>;
 
   /** One vendor's calls over the window (see AdminUsageConnectionDetail), `vendorId` as
    * getUsageConnections() lists it. Not recorded, as getUsageOverview() is not. Rejects what
@@ -4761,8 +4880,9 @@ export interface AdminApi {
 export interface AdminBinding extends Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
     "listAdminAudit" | "getAdminAuditStats" | "getUsageOverview" | "getUsagePeople" |
-    "getUsageBlueprints" | "getUsageConnections" | "getUsageGadgets" | "getUsagePerson" |
-    "getUsageGadget" | "getUsageConnection" | "getUsageBlueprint" |
+    "getUsageBlueprints" | "getUsageConnections" | "getUsageGadgets" | "getUsageWorkspaces" |
+    "getUsagePerson" | "getUsageGadget" | "getUsageWorkspace" | "getUsageConnection" |
+    "getUsageBlueprint" |
     "listContentAccessRequests" | "getContentAccessRequest" | "whoami" | "listFeedbackReports" | "getFeedbackReport" |
     "readFeedbackReportImage"> {
   /**

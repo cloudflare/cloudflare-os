@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type {
   AdminUsageGadgetFilter, AdminUsageGadgetSort, AdminUsagePeopleSort, AdminUsagePurpose,
-  AdminUsageTier,
+  AdminUsageTier, AdminUsageWorkspaceFilter, AdminUsageWorkspaceSort,
 } from "@gadgets/workshop-shared/api";
 import type { UserDirectoryDurableObject } from "../src/user-directory.js";
 import type { UsageDurableObject } from "../src/usage.js";
@@ -478,6 +478,66 @@ describe("UsageStore", () => {
     expect(created).toEqual({ value: 1, previous: 1 });
   });
 
+  it("lists workspaces with their members, spend, turns and gadgets, filtered and sorted",
+      async () => {
+    let read = await withStore(store => {
+      report(store, "w1", [
+        row("2026-12-10", "ada@example.com", { turns: 3, cost: 4 }),
+        row("2026-12-01", "ada@example.com", { purpose: "automation", cost: 1 }),
+        { type: "opened", day: "2026-12-11" },
+      ], { ...about(2, "ada@example.com", "Budget", "2026-12-10"), created: "2026-12-01",
+        sharing: "shared", members: ["bob@example.com", "cy@example.com", "ada@example.com"] });
+      report(store, "w2", [row("2026-12-02", "bob@example.com", { cost: 2 })],
+        { ...about(1, "bob@example.com", "Archive", "2026-11-01"), created: "2026-11-01" });
+      report(store, "w3", [
+        row("2026-12-12", "cy@example.com", { turns: 1 }),
+        { type: "opened", day: "2026-12-12" },
+      ], { ...about(0, "cy@example.com", "Launch plan"), sharing: "link" });
+      report(store, "w4", [row("2026-12-12", "ada@example.com", { cost: 9 })],
+        { ...about(1, "ada@example.com", "Gone"), deleted: true });
+      let names = new Map([["ada@example.com", "Ada"], ["bob@example.com", "Bob"]]);
+      let titles = (options: { sort?: AdminUsageWorkspaceSort; direction?: "asc" | "desc";
+          filter?: AdminUsageWorkspaceFilter; query?: string } = {}) =>
+        store.workspaces({ days: 7, sort: options.sort ?? "spend",
+          direction: options.direction ?? "desc", query: options.query ?? "", offset: 0,
+          limit: 50, ...options.filter && { filter: options.filter } }, NOW, names)
+          .workspaces.map(workspace => workspace.title);
+      let page = store.workspaces({ days: 7, sort: "spend", direction: "desc", query: "",
+        offset: 0, limit: 1 }, NOW, names);
+      return {
+        page, detail: store.workspace(page.workspaces[0]!.ref, 7, NOW, names),
+        bySpend: titles(), byTitle: titles({ sort: "title", direction: "asc" }),
+        byMembers: titles({ sort: "members" }), byGadgets: titles({ sort: "gadgets" }),
+        byLastActive: titles({ sort: "lastActive", direction: "asc" }),
+        byCreated: titles({ sort: "created" }),
+        shared: titles({ filter: "shared" }), dormant: titles({ filter: "dormant" }),
+        ownerInactive: titles({ filter: "ownerInactive" }), search: titles({ query: "BOB" }),
+      };
+    });
+    expect(read.page).toEqual({ total: 3, next: 1, workspaces: [{
+      ref: 1, title: "Budget", owner: { id: "ada@example.com", name: "Ada" }, members: 3,
+      sharing: "shared", spend: { value: 4, previous: 1 }, gadgets: 2, gadgetsNew: 2, turns: 3,
+      lastActive: "2026-12-11", created: "2026-12-01",
+    }] });
+    expect(read.detail.members).toEqual([{ id: "ada@example.com", name: "Ada" },
+      { id: "bob@example.com", name: "Bob" }, { id: "cy@example.com", name: "cy@example.com" }]);
+    expect(read.detail.gadgets).toEqual([{ ref: 1, title: "Gadget 1" }, { ref: 2, title: "Gadget 2" }]);
+    expect(read.detail.byDay.slice(-3)).toEqual([{ day: "2026-12-10", spend: 4, turns: 3 },
+      { day: "2026-12-11", spend: 0, turns: 0 }, { day: "2026-12-12", spend: 0, turns: 0 }]);
+    // Ties by spend go by turns; the deleted workspace is left out.
+    expect(read.bySpend).toEqual(["Budget", "Launch plan", "Archive"]);
+    expect(read.byTitle).toEqual(["Archive", "Budget", "Launch plan"]);
+    expect(read.byMembers).toEqual(["Budget", "Launch plan", "Archive"]);
+    expect(read.byGadgets).toEqual(["Budget", "Archive", "Launch plan"]);
+    // One never opened comes last either way.
+    expect(read.byLastActive).toEqual(["Budget", "Launch plan", "Archive"]);
+    expect(read.byCreated).toEqual(["Budget", "Archive", "Launch plan"]);
+    expect(read.shared).toEqual(["Budget", "Launch plan"]);
+    expect(read.dormant).toEqual(["Archive"]);
+    expect(read.ownerInactive).toEqual(["Archive"]);
+    expect(read.search).toEqual(["Archive"]);
+  });
+
   it("counts connection calls by vendor, source, resource type and action kind", async () => {
     let { connections, overview } = await withStore(store => {
       let call = (day: string, vendor: string, fields: object = {}) => ({
@@ -657,11 +717,12 @@ describe("UsageStore", () => {
     let { gadgets, total } = await page("usersBesidesOwner");
     expect(total).toBe(3);
     expect(gadgets.slice(0, 2)).toEqual([
-      { ref: 1, title: "Standup", output: "document", workspaceTitle: "Team", owner,
-        created: "2026-12-01", lastUsed: "2026-12-11", opens: 2, users: 2,
+      { ref: 1, title: "Standup", output: "document", workspaceTitle: "Team", workspaceRef: 1,
+        owner, created: "2026-12-01", lastUsed: "2026-12-11", opens: 2, users: 2,
         usersBesidesOwner: 1, runs: 0, workspaceSpend: 4, services: [], sharing: "link",
         collaborators: 3 },
-      { ref: 2, title: "Expenses", workspaceTitle: "Team", owner, created: "2026-12-05",
+      { ref: 2, title: "Expenses", workspaceTitle: "Team", workspaceRef: 1, owner,
+        created: "2026-12-05",
         lastUsed: "2026-12-12", opens: 2, users: 1, usersBesidesOwner: 0, runs: 3,
         workspaceSpend: 4, services: [{ vendorId: "github" }], sharing: "private",
         collaborators: 0 },
@@ -874,7 +935,7 @@ describe("UsageStore", () => {
       { person: { id: "bob@example.com", name: "bob@example.com" }, calls: 1, actions: 1 },
     ]);
     expect(read.connection.topGadgets).toEqual([{ ref: 1, title: "Standup",
-      workspaceTitle: "Team", owner: ada, calls: 4, bySource: sources(0, 4) }]);
+      workspaceTitle: "Team", workspaceRef: 1, owner: ada, calls: 4, bySource: sources(0, 4) }]);
     expect(read.connection.byDay.slice(-2)).toEqual([
       { day: "2026-12-11", calls: 1, bySource: sources(0, 1) },
       { day: "2026-12-12", calls: 8, bySource: sources(5, 3) },
@@ -1063,8 +1124,9 @@ describe("UsageStore", () => {
       { vendorId: "github", reads: 3, actions: 2 }, { vendorId: "google", reads: 1, actions: 0 },
     ]);
     expect(detail.workspaces).toEqual([
-      { title: "Bob's", owner: { id: "bob@example.com", name: "Bob" }, cost: 3, gadgets: 2 },
-      { title: "Mine", owner: { id: "ada@example.com", name: "ada@example.com" }, cost: 0.5,
+      { ref: 1, title: "Bob's", owner: { id: "bob@example.com", name: "Bob" }, cost: 3,
+        gadgets: 2 },
+      { ref: 2, title: "Mine", owner: { id: "ada@example.com", name: "ada@example.com" }, cost: 0.5,
         gadgets: 0 },
     ]);
     // Someone the store has never seen: their row, and zeros.
@@ -1271,7 +1333,7 @@ describe("UsageRecorder", () => {
     instance.record({ type: "gadgetCreated", userId: "ada", count: 1, gadgetId: "1" });
     await instance.deleted();
     expect(sent).toMatchObject([{ sequence: 1, type: "events", events: [{ count: 1 }] },
-      { sequence: 2, type: "about", about: { gadgets: [] } }]);
+      { sequence: 2, type: "about", about: { gadgets: [], deleted: true } }]);
     expect(instance.reportingDeletion()).toBe(true);
     expect(instance.dueAt()).toBeDefined();
     fail = false;

@@ -708,6 +708,8 @@ describe("AdminApiImpl audit log", () => {
         reads: 1, actions: 0 }] }),
       connection: () => ({ connection: { vendorId: "nobody-binds-this" }, topPeople: [] }),
       blueprint: () => ({ blueprint: { ref: 2 } }),
+      workspaces: () => ({ workspaces: [{ ref: 4 }], total: 1 }),
+      workspace: () => ({ workspace: { ref: 4 } }),
     } } });
     const api = mint();
     await api.getUsageOverview();
@@ -751,6 +753,19 @@ describe("AdminApiImpl audit log", () => {
       { days: 7, sort: "opens", direction: "asc", query: "x", offset: 5, limit: 5,
         filter: "unused", sharing: "link" },
     ]);
+    expect(await api.getUsageWorkspaces()).toStrictEqual({ workspaces: [{ ref: 4 }], total: 1 });
+    await api.getUsageWorkspaces({ sort: "title" });
+    await api.getUsageWorkspaces({ days: 7, sort: "members", direction: "asc", query: "x",
+      offset: 5, limit: 5, filter: "dormant", extra: true } as
+        Parameters<AdminApiImpl["getUsageWorkspaces"]>[0]);
+    expect(callsTo("usage", "workspaces").map(call => call.args[0])).toStrictEqual([
+      { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50 },
+      { days: 30, sort: "title", direction: "asc", query: "", offset: 0, limit: 50 },
+      { days: 7, sort: "members", direction: "asc", query: "x", offset: 5, limit: 5,
+        filter: "dormant" },
+    ]);
+    expect(await api.getUsageWorkspace(4, { days: 7 })).toStrictEqual({ workspace: { ref: 4 } });
+    expect(callsTo("usage", "workspace")[0]!.args).toStrictEqual([4, 7]);
     expect(await api.getUsagePerson("ada", { days: 7 })).toStrictEqual({ person: { id: "ada" },
       connections: [{ vendorId: "nobody-binds-this", reads: 1, actions: 0 }] });
     expect(callsTo("usage", "person")[0]!.args).toStrictEqual(["ada", 7]);
@@ -765,6 +780,7 @@ describe("AdminApiImpl audit log", () => {
     for (let ref of [0, -1, 1.5]) {
       expect(await rejection(api.getUsageGadget(ref))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageBlueprint(ref))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsageWorkspace(ref))).toBeInstanceOf(TypeError);
     }
 
     for (let days of [0, 91, 2.5]) {
@@ -773,6 +789,7 @@ describe("AdminApiImpl audit log", () => {
       expect(await rejection(api.getUsageConnections({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsagePeople({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsageGadgets({ days }))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsageWorkspaces({ days }))).toBeInstanceOf(TypeError);
       expect(await rejection(api.getUsagePerson("ada", { days }))).toBeInstanceOf(TypeError);
     }
     for (let offset of [-1, 1.5]) {

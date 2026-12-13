@@ -1,6 +1,6 @@
 import {
-  ADMIN_USAGE_GADGET_FILTERS, ADMIN_USAGE_PURPOSES, ADMIN_USAGE_SHARING, ADMIN_USAGE_TIERS, SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsagePeopleSort,
-  type AdminUsagePerson, type AdminUsagePurpose, type AdminUsageSharing, type AdminUsageTier,
+  ADMIN_USAGE_GADGET_FILTERS, ADMIN_USAGE_PURPOSES, ADMIN_USAGE_SHARING, ADMIN_USAGE_TIERS, ADMIN_USAGE_WORKSPACE_FILTERS, SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsagePeopleSort,
+  type AdminUsagePerson, type AdminUsagePurpose, type AdminUsageSharing, type AdminUsageTier, type AdminUsageWorkspaceFilter, type AdminUsageWorkspaceSort,
 } from '@gadgets/workshop-shared/api'
 
 /** What is shown where a figure is not known. */
@@ -63,45 +63,47 @@ export const changeOf = ({ value, previous }: AdminUsageCount): Change => {
 }
 
 // A difference with its sign, as a change is written: +4, −2.
-const signed = (value: number, unit = '') => (value > 0 ? `+${formatCount(value)}${unit}` : `−${formatCount(-value)}${unit}`)
+const signed = (value: number, unit = '', format: (count: number) => string = formatCount) => (value > 0 ? `+${format(value)}${unit}` : `−${format(-value)}${unit}`)
 
 /**
  * A change in a few characters, one way everywhere: a signed percentage (+12%, −14%), the signed
- * difference from a small base (+3, −2), Same, New, or `UNKNOWN` where there was nothing either time.
+ * difference from a small base (+3, −2, or +$2.40 where `format` is `formatMoney`), Same, New, or
+ * `UNKNOWN` where there was nothing either time.
  */
-export const formatChange = (change: Change) => {
+export const formatChange = (change: Change, format: (count: number) => string = formatCount) => {
   if (change.kind === 'none') return UNKNOWN
   if (change.kind === 'new') return 'New'
   const difference = change.kind === 'counts' ? change.value - change.previous : change.percent
   if (difference === 0) return 'Same'
-  return change.kind === 'counts' ? signed(difference) : signed(difference, '%')
+  return change.kind === 'counts' ? signed(difference, '', format) : signed(difference, '%')
 }
 
 /**
  * A change that went up or down, as an arrow and how far without its sign (12%, 3), the way a
- * delta is drawn; none for Same, New or nothing either time, which are said in words.
+ * delta is drawn, a difference written with `format`; none for Same, New or nothing either time,
+ * which are said in words.
  */
-export const changeArrow = (change: Change): { direction: 'up' | 'down'; size: string } | undefined => {
+export const changeArrow = (change: Change, format: (count: number) => string = formatCount): { direction: 'up' | 'down'; size: string } | undefined => {
   if (change.kind === 'none' || change.kind === 'new') return undefined
   const difference = change.kind === 'counts' ? change.value - change.previous : change.percent
   if (difference === 0) return undefined
-  return { direction: difference > 0 ? 'up' : 'down', size: `${formatCount(Math.abs(difference))}${change.kind === 'percent' ? '%' : ''}` }
+  return { direction: difference > 0 ? 'up' : 'down', size: change.kind === 'percent' ? `${formatCount(Math.abs(difference))}%` : format(Math.abs(difference)) }
 }
 
 /** What a change was from, exactly, for pointing at it: "Previous 30 days: 1,234 (+57.3%)". */
-export const changeDetail = ({ value, previous }: AdminUsageCount, days: number) => {
-  const before = `Previous ${days} ${days === 1 ? 'day' : 'days'}: ${formatCount(previous)}`
+export const changeDetail = ({ value, previous }: AdminUsageCount, days: number, format: (count: number) => string = formatCount) => {
+  const before = `Previous ${days} ${days === 1 ? 'day' : 'days'}: ${format(previous)}`
   if (previous === 0 || value === previous) return before
   const percent = Math.round(((value - previous) / previous) * 1000) / 10
   return `${before} (${signed(percent, '%')})`
 }
 
 /** A change said in words, for whatever reads it out: "up 12% on the previous 30 days". */
-export const describeChange = (change: Change, days: number) => {
+export const describeChange = (change: Change, days: number, format: (count: number) => string = formatCount) => {
   const before = `the previous ${days} ${days === 1 ? 'day' : 'days'}`
   if (change.kind === 'none') return `none in ${before} either`
   if (change.kind === 'new') return `none in ${before}`
-  if (change.kind === 'counts') return change.value === change.previous ? `the same as ${before}` : `${change.value > change.previous ? 'up' : 'down'} ${formatCount(Math.abs(change.value - change.previous))} on ${before}`
+  if (change.kind === 'counts') return change.value === change.previous ? `the same as ${before}` : `${change.value > change.previous ? 'up' : 'down'} ${format(Math.abs(change.value - change.previous))} on ${before}`
   if (change.percent === 0) return `the same as ${before}`
   return `${change.percent > 0 ? 'up' : 'down'} ${formatCount(Math.abs(change.percent))}% on ${before}`
 }
@@ -259,7 +261,7 @@ export type UsageWindow = (typeof USAGE_WINDOWS)[number]
 export const DEFAULT_USAGE_WINDOW: UsageWindow = 30
 
 /** The views of the Usage part, and the one shown first. */
-export const USAGE_VIEWS = ['overview', 'people', 'gadgets', 'gatekeepers', 'blueprints'] as const
+export const USAGE_VIEWS = ['overview', 'people', 'gadgets', 'workspaces', 'gatekeepers', 'blueprints'] as const
 export type UsageView = (typeof USAGE_VIEWS)[number]
 
 /**
@@ -270,8 +272,8 @@ export type UsageView = (typeof USAGE_VIEWS)[number]
 /**
  * What a list is narrowed to and the page it is turned to, which the address keeps beside the view,
  * so that going back undoes each: People's `show` (engaged, a tier, or dropped off) and spend on
- * one `model` or `source`, never both; Gadgets' `show` (one of its filters) and `sharing`; and the
- * `page`, from 2.
+ * one `model` or `source`, never both; Gadgets' `show` (one of its filters) and `sharing`;
+ * Workspaces' `show` (one of its filters); and the `page`, from 2.
  */
 export type UsageNarrow = { show?: string; sharing?: AdminUsageSharing; model?: string; source?: AdminUsagePurpose; page?: number }
 
@@ -280,6 +282,7 @@ export type UsageShown = { view?: Exclude<UsageView, 'overview'>; days?: Exclude
 // What each list can be shown narrowed to, as its `show`.
 const PEOPLE_SHOWN: readonly string[] = ['engaged', ...ADMIN_USAGE_TIERS, 'droppedOff']
 const GADGETS_SHOWN: readonly string[] = ADMIN_USAGE_GADGET_FILTERS
+const WORKSPACES_SHOWN: readonly string[] = ADMIN_USAGE_WORKSPACE_FILTERS
 
 /** What the Usage part shows, from an address's search, ignoring whatever it cannot use. */
 export const usageShownOf = (search: Record<string, unknown>): UsageShown => {
@@ -287,11 +290,12 @@ export const usageShownOf = (search: Record<string, unknown>): UsageShown => {
   const days = USAGE_WINDOWS.find((one) => one !== DEFAULT_USAGE_WINDOW && String(one) === String(search.days))
   const people = view === 'people'
   const gadgets = view === 'gadgets'
-  const show = typeof search.show === 'string' && (people ? PEOPLE_SHOWN : gadgets ? GADGETS_SHOWN : []).includes(search.show) ? search.show : undefined
+  const workspaces = view === 'workspaces'
+  const show = typeof search.show === 'string' && (people ? PEOPLE_SHOWN : gadgets ? GADGETS_SHOWN : workspaces ? WORKSPACES_SHOWN : []).includes(search.show) ? search.show : undefined
   const sharing = gadgets ? ADMIN_USAGE_SHARING.find((one) => one === search.sharing) : undefined
   const model = people && typeof search.model === 'string' && search.model.length > 0 && search.model.length <= 1000 && search.model !== 'other' ? search.model : undefined
   const source = people && model === undefined ? ADMIN_USAGE_PURPOSES.find((one) => one === search.source) : undefined
-  const page = (people || gadgets) && /^\d{1,6}$/.test(String(search.page)) && Number(search.page) >= 2 ? Number(search.page) : undefined
+  const page = (people || gadgets || workspaces) && /^\d{1,6}$/.test(String(search.page)) && Number(search.page) >= 2 ? Number(search.page) : undefined
   return {
     ...(view && { view: view as UsageShown['view'] }),
     ...(days && { days: days as UsageShown['days'] }),
@@ -313,6 +317,7 @@ export type UsageSpendOn = { model: string } | { source: AdminUsagePurpose }
 export type UsageDrill =
   | { view: 'people'; sort?: AdminUsagePeopleSort; tier?: AdminUsageTier; droppedOff?: boolean; engaged?: boolean; spendOn?: UsageSpendOn }
   | { view: 'gadgets'; sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter; sharing?: AdminUsageSharing }
+  | { view: 'workspaces'; sort?: AdminUsageWorkspaceSort; filter?: AdminUsageWorkspaceFilter }
   | { view: 'gatekeepers' | 'blueprints' }
 
 /** `usageShownOf`'s other way round: what is shown, as the address keeps it. */
@@ -332,6 +337,7 @@ export const usageNarrowOf = (to: UsageDrill): UsageNarrow => {
     return { ...(show && { show }), ...(to.spendOn && ('model' in to.spendOn ? { model: to.spendOn.model } : { source: to.spendOn.source })) }
   }
   if (to.view === 'gadgets') return { ...(to.filter && { show: to.filter }), ...(to.sharing && { sharing: to.sharing }) }
+  if (to.view === 'workspaces') return to.filter ? { show: to.filter } : {}
   return {}
 }
 

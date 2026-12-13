@@ -11,6 +11,7 @@ import {
 } from './usage/usageFigures'
 import { UsageGatekeepers } from './usage/UsageGatekeepers'
 import { UsageGadgets } from './usage/UsageGadgets'
+import { UsageWorkspaces } from './usage/UsageWorkspaces'
 import { ReadFailed } from './usage/UsageList'
 import { UsageOverview } from './usage/UsageOverview'
 import { UsageDialogs } from './usage/UsageDialogs'
@@ -28,6 +29,7 @@ const VIEWS: { value: UsageView; label: string }[] = [
   { value: 'overview', label: 'Overview' },
   { value: 'people', label: 'People' },
   { value: 'gadgets', label: 'Gadgets' },
+  { value: 'workspaces', label: 'Workspaces' },
   { value: 'gatekeepers', label: 'Gatekeepers' },
   { value: 'blueprints', label: 'Blueprints' },
 ]
@@ -55,10 +57,10 @@ const Loading = () => (
 
 /**
  * Insights into how the deployment is used, over a window of the last 7, 30 or 90 days that every
- * view follows: an overview of people, spend and reach, the people who used it, its gadgets, the
- * gatekeepers its workspaces called, and the blueprints gadgets were made from and what they saved.
- * The overview is read whichever view shows, as it says when the figures were read and whether
- * usage has been recorded at all; until it has, that is all there is to say. The views and the
+ * view follows: an overview of people, spend and reach, the people who used it, its gadgets, its
+ * workspaces, the gatekeepers they called, and the blueprints gadgets were made from and what they
+ * saved. The overview is read whichever view shows, as it says when the figures were read and
+ * whether usage has been recorded at all; until it has, that is all there is to say. The views and the
  * controls stay put while it is read, and a refresh that fails keeps what was shown. What is
  * shown is its caller's to keep, which is the address.
  */
@@ -144,6 +146,19 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
         <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
           {panel((read) => (
             <UsageGadgets key={led?.times} days={days} from={read.from} reloads={reloads} totals={read.gadgets} sort={led?.to.view === 'gadgets' ? led.to.sort : undefined} narrow={narrow} onNarrow={narrowTo} />
+          ))}
+        </Tabs.Panel>
+        <Tabs.Panel value="workspaces" className="flex flex-col gap-12">
+          {panel((read) => (
+            <UsageWorkspaces
+              key={led?.times}
+              days={days}
+              reloads={reloads}
+              compare={comparesWithBefore(read.from, read.days, read.trackingSince)}
+              sort={led?.to.view === 'workspaces' ? led.to.sort : undefined}
+              narrow={narrow}
+              onNarrow={narrowTo}
+            />
           ))}
         </Tabs.Panel>
         <Tabs.Panel value="gatekeepers" className="flex flex-col gap-12">

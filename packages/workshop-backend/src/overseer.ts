@@ -2752,10 +2752,14 @@ class OverseerImpl implements AgentHooks {
         {get: () => this.storage.usagePending.get(), put: pending => this.storage.usagePending.put(pending)},
         () => this.#updateAlarm(),
         async () => {
-          let reach = this.ownerId ? (await this.getSharingManager()).gadgetReach() : undefined;
+          let sharing = this.ownerId ? await this.getSharingManager() : undefined;
+          let reach = sharing?.gadgetReach();
+          let created = this.storage.createdAt.get();
           return {
             title: this.storage.title.get(),
             ...this.ownerId && {owner: await this.getOwnerProfileId()},
+            ...created && {created: usageDay(created.getTime())},
+            ...sharing?.workspaceReach(),
             gadgets: [...this.storage.gadgets.list()].flatMap(record => {
               if (record.type !== "gadget" || record.pending) return [];
               return [{

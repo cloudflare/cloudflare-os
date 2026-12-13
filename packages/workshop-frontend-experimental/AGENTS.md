@@ -1391,7 +1391,7 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   (`AdminUsageSettings`, whose tabs, window and Refresh stay up while it loads, held frames
   standing in, and keep what was shown over a refresh that fails; errors are said plainly, never
   the server's message). Every change is drawn one way (`ChangeNote`: an arrow and how far, from
-  `changeArrow`, a difference from a base under 10, Same, or New as a tag; what it was before on
+  `changeArrow`, a difference from a base under 10, in dollars for spend, Same, or New as a tag; what it was before on
   pointing at it; beside a figure, never stacked under one in a table), what they are against said
   once under the controls, as is that days are UTC days; and
   every last-active or last-used day one way too (`formatLastDay`, from UTC days alike). A dash is
@@ -1409,21 +1409,22 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   days before recording shaded, today hatched or hollow and labelled so far in the same slot as every
   day); and spend by
   model and by source. What was billed through AI Gateway shows only where the Gateway models
-  settings say models come through it. People and Gadgets: ordered both ways from a heading,
-  searched, narrowed (People by tier or dropping off, Gadgets by use and sharing, whose counts
-  by sharing are given before that narrowing) and paged by the server (`usage/UsageList`), scrolling sideways
+  settings say models come through it. People, Gadgets and Workspaces (`view=workspaces`, most
+  spent in first): ordered both ways from a heading, searched, narrowed (People by tier or
+  dropping off, Gadgets by use and sharing, whose counts by sharing are given before that
+  narrowing, Workspaces to the shared, the dormant or those whose owner was inactive) and paged by the server (`usage/UsageList`), scrolling sideways
   in their card with the first column kept in view rather than squeezing; narrowed in their own menu
   (`usage/UsageFilterMenu.tsx`) which, as the column menu does, is as tall as the window lets it be;
   the column ordered by always shows; the columns are chosen in
   `components/ColumnPicker` and kept on this device (`prefs/insightsColumns.ts`, as choices, so a
-  new column shows by default). A person, gadget, gatekeeper or blueprint, chosen in a list or in
-  another, opens in the one dialog (`usage/UsageDialogs.tsx`, its items in `usageShow.ts` and its
+  new column shows by default). A person, gadget, workspace, gatekeeper or blueprint, chosen in a
+  list or in another (a gadget's workspace too, and a person's), opens in the one dialog (`usage/UsageDialogs.tsx`, its items in `usageShow.ts` and its
   way back in `usageStack.ts`, plain and tested; under no `UsageDialogs`, rows open nothing): what
   it leads to opens over it, Back returns one step, choosing one already on the way back goes back
   to it, and Close or Escape shuts them all. Each leads with a few figures large
-  (`usage/UsageDialog.tsx`), read on opening (`UsagePerson`, `UsageGadget`, `UsageGatekeeper` and
-  `UsageBlueprint`, from `getUsagePerson`, `getUsageGadget`, `getUsageConnection` and
-  `getUsageBlueprint`), with the list's row standing in while it loads. Gatekeepers
+  (`usage/UsageDialog.tsx`), read on opening (`UsagePerson`, `UsageGadget`, `UsageWorkspace`,
+  `UsageGatekeeper` and `UsageBlueprint`, from `getUsagePerson`, `getUsageGadget`,
+  `getUsageWorkspace`, `getUsageConnection` and `getUsageBlueprint`), with the list's row standing in while it loads. Gatekeepers
   (`view=gatekeepers`): calls and actions to each gatekeeper by source (`components/SegmentBar`),
   with the services' names, logos and resource types from `listGatekeeperVendors`. Blueprints: what they saved (an estimate, said
   so, counting only copies of blueprints with a build cost), then each, most made first, their

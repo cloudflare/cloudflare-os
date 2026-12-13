@@ -92,16 +92,16 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
           ? <Quiet>None in this time.</Quiet>
           : (
               <ul className="flex flex-col">
-                {detail.workspaces.map(({ title, owner, cost, gadgets }, place) => (
-                  // Titles need not be unique, nor set, so the rows are keyed by place.
+                {detail.workspaces.map(({ ref, title, owner, cost, gadgets }) => (
                   <Row
-                    key={place}
+                    key={ref}
                     start={title || 'Untitled workspace'}
                     end={formatMoney(cost)}
                     sub={[owner && owner.id !== detail.person.id ? `${owner.name}’s` : undefined, plural(gadgets, 'gadget', 'gadgets')].filter(Boolean).join(' · ')}
                     part={cost}
                     whole={topWorkspace}
                     tone={MONEY_TONE}
+                    onPress={() => show({ kind: 'workspace', ref, title, owner })}
                   />
                 ))}
               </ul>

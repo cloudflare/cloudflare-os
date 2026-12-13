@@ -3,7 +3,8 @@ import type {
   AdminUsageConnectionDetail, AdminUsageGadgetDetail, AdminUsageGadgetFilter,
   AdminUsageGadgetPage, AdminUsageGadgetSort, AdminUsagePersonDetail, AdminUsageSharing,
   AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort, AdminUsageSortDirection,
-  AdminUsagePurpose, AdminUsageTier,
+  AdminUsagePurpose, AdminUsageTier, AdminUsageWorkspaceDetail, AdminUsageWorkspaceFilter,
+  AdminUsageWorkspacePage, AdminUsageWorkspaceSort,
 } from "@gadgets/workshop-shared/api";
 import { DurableObject } from "cloudflare:workers";
 import { isDeploymentAdmin } from "./auth/config.js";
@@ -155,6 +156,26 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
         ["gadgets", days, sort, direction, query, offset, limit, filter, sharing],
         async now => this.#store.gadgets({ days, sort, direction, query, offset, limit, filter,
           sharing }, now, await this.#names()));
+  }
+
+  /** AdminApi.getUsageWorkspaces() for validated options. Rejects a `query` as people() does. */
+  async workspaces(options: {
+    days: number; sort: AdminUsageWorkspaceSort; direction: AdminUsageSortDirection;
+    query: string; offset: number; limit: number; filter?: AdminUsageWorkspaceFilter;
+  }): Promise<AdminUsageWorkspacePage> {
+    validateQuery(options.query);
+    await this.#seedDemoOnce();
+    let { days, sort, direction, query, offset, limit, filter } = options;
+    return await this.#answer(["workspaces", days, sort, direction, query, offset, limit, filter],
+        async now => this.#store.workspaces({ days, sort, direction, query, offset, limit,
+          filter }, now, await this.#names()));
+  }
+
+  /** AdminApi.getUsageWorkspace() for a validated `ref` and `days`. */
+  async workspace(ref: number, days: number): Promise<AdminUsageWorkspaceDetail> {
+    await this.#seedDemoOnce();
+    return await this.#answer(["workspace", ref, days],
+        async now => this.#store.workspace(ref, days, now, await this.#names()));
   }
 
   /** AdminApi.getUsageGadget() for a validated `ref` and `days`, less vendors' names. */

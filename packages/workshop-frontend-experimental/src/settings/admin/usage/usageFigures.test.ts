@@ -60,6 +60,13 @@ describe('changeArrow', () => {
     expect(changeArrow(changeOf({ value: 2, previous: 5 }))).toEqual({ direction: 'down', size: '3' })
   })
 
+  it('writes a difference in money as money, but a percentage as one', () => {
+    expect(changeArrow(changeOf({ value: 9.4, previous: 7.38 }), formatMoney)).toEqual({ direction: 'up', size: '$2.02' })
+    expect(changeArrow(changeOf({ value: 118, previous: 123 }), formatMoney)).toEqual({ direction: 'down', size: '4%' })
+    expect(formatChange(changeOf({ value: 9.4, previous: 7.38 }), formatMoney)).toBe('+$2.02')
+    expect(describeChange(changeOf({ value: 1.3, previous: 2.5 }), 30, formatMoney)).toBe('down $1.20 on the previous 30 days')
+  })
+
   it('leaves Same, New and nothing either time to words', () => {
     expect(changeArrow(changeOf({ value: 50, previous: 50 }))).toBeUndefined()
     expect(changeArrow(changeOf({ value: 3, previous: 0 }))).toBeUndefined()
@@ -117,6 +124,8 @@ describe('usageShownOf', () => {
     expect(usageShownOf({ view: 'people', show: 'weekly', model: 'claude-opus', page: '3' })).toEqual({ view: 'people', show: 'weekly', model: 'claude-opus', page: 3 })
     expect(usageShownOf({ view: 'gadgets', show: 'madeInWindow', sharing: 'link' })).toEqual({ view: 'gadgets', show: 'madeInWindow', sharing: 'link' })
     expect(usageShownOf({ view: 'gadgets', show: 'weekly', model: 'x' })).toEqual({ view: 'gadgets' })
+    expect(usageShownOf({ view: 'workspaces', show: 'dormant', page: '2' })).toEqual({ view: 'workspaces', show: 'dormant', page: 2 })
+    expect(usageShownOf({ view: 'workspaces', show: 'used', sharing: 'link' })).toEqual({ view: 'workspaces' })
     expect(usageShownOf({ view: 'blueprints', show: 'used', page: 2 })).toEqual({ view: 'blueprints' })
   })
 
@@ -131,6 +140,7 @@ describe('usageNarrowOf', () => {
     expect(usageNarrowOf({ view: 'people', droppedOff: true })).toEqual({ show: 'droppedOff' })
     expect(usageNarrowOf({ view: 'people', spendOn: { source: 'agent' }, sort: 'spend' })).toEqual({ source: 'agent' })
     expect(usageNarrowOf({ view: 'gadgets', filter: 'usedByOthers' })).toEqual({ show: 'usedByOthers' })
+    expect(usageNarrowOf({ view: 'workspaces', filter: 'shared', sort: 'members' })).toEqual({ show: 'shared' })
     expect(usageNarrowOf({ view: 'blueprints' })).toEqual({})
   })
 })

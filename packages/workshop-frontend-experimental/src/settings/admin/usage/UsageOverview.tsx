@@ -17,7 +17,7 @@ import { ADOPTION_TONES, BUILT_TONE, MONEY_TONE, PEOPLE_TONE, SOURCE_TONES, TIER
 import { ChangeNote } from './UsageSummary'
 
 // The views a figure can lead to, by name, as their tabs say it.
-const VIEW_NAMES: Record<UsageDrill['view'], string> = { people: 'People', gadgets: 'Gadgets', gatekeepers: 'Gatekeepers', blueprints: 'Blueprints' }
+const VIEW_NAMES: Record<UsageDrill['view'], string> = { people: 'People', gadgets: 'Gadgets', workspaces: 'Workspaces', gatekeepers: 'Gatekeepers', blueprints: 'Blueprints' }
 
 type DrillProps = {
   /** What the figure is, for its name: "Dropped off". */
@@ -97,6 +97,8 @@ type TileProps = {
   unit?: string
   /** How it moved from the window before, under it. */
   change?: AdminUsageCount
+  /** How its change is written, where not as a count: `formatMoney`. */
+  changeFormat?: (count: number) => string
   /** What is said under it otherwise, quieter. */
   note?: ReactNode
   days: number
@@ -108,7 +110,7 @@ type TileProps = {
 
 // One of the headline figures, on a surface of its own, leading to the view that lists it, with
 // what goes with it under it.
-const Tile = ({ label, hint, value, unit, change, note, days, to, onDrill, children }: TileProps) => (
+const Tile = ({ label, hint, value, unit, change, changeFormat, note, days, to, onDrill, children }: TileProps) => (
   <SettingsCard>
     <section aria-label={label} className="group relative isolate flex flex-col border-b border-kumo-line py-4">
       <h3 className="self-start text-sm text-kumo-subtle">{hint ? <UsageHint hint={hint}>{label}</UsageHint> : label}</h3>
@@ -116,7 +118,7 @@ const Tile = ({ label, hint, value, unit, change, note, days, to, onDrill, child
         <Drill name={label} value={unit ? `${value} ${unit}` : value} to={to} onDrill={onDrill} className="self-center text-2xl font-medium text-kumo-default">{value}</Drill>
         {unit && <span aria-hidden="true">{unit}</span>}
       </p>
-      {change && <ChangeNote count={change} days={days} className="mt-0.5 self-start" />}
+      {change && <ChangeNote count={change} days={days} format={changeFormat} className="mt-0.5 self-start" />}
       {note && <p className="mt-0.5 text-sm text-kumo-subtle">{note}</p>}
     </section>
     <dl className="flex flex-col">{children}</dl>
@@ -240,6 +242,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
             hint="What models cost for chats, agents, automations and gadgets: as AI Gateway priced it where it did, and at list prices otherwise"
             value={formatMoney(spend.total.value)}
             change={against(spend.total)}
+            changeFormat={formatMoney}
             note={viaGateway ? `${formatMoney(spend.confirmed)} priced by AI Gateway · ${formatMoney(Math.max(0, spend.total.value - spend.confirmed))} estimated at list price` : undefined}
             days={days}
             to={{ view: 'people', sort: 'spend' }}

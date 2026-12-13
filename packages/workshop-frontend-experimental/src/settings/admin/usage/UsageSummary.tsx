@@ -9,22 +9,23 @@ import { changeArrow, changeDetail, changeOf, describeChange, formatChange } fro
  * How a count moved, one way everywhere: an arrow and how far (`changeArrow`), Same, or New as a tag
  * of its own; never broken across lines, with what it was before exactly on pointing at it, and the
  * same in words for whatever reads it out. Quiet and neutral, as more spend is not plainly good.
+ * A difference is written as a count, or with `format` (`formatMoney`, for spend).
  */
-export const ChangeNote = ({ count, days, className }: { count: AdminUsageCount; days: number; className?: string }) => {
+export const ChangeNote = ({ count, days, format, className }: { count: AdminUsageCount; days: number; format?: (count: number) => string; className?: string }) => {
   const change = changeOf(count)
-  const arrow = changeArrow(change)
+  const arrow = changeArrow(change, format)
   const Arrow = arrow?.direction === 'up' ? ArrowUp02Icon : ArrowDown02Icon
   return (
-    <Tooltip content={changeDetail(count, days)} delay={300}>
+    <Tooltip content={changeDetail(count, days, format)} delay={300}>
       <span className={cn('inline-flex items-center gap-0.5 text-sm whitespace-nowrap text-kumo-subtle tabular-nums', className)}>
         <span aria-hidden="true" className="contents">
           {arrow
             ? <><Arrow weight="bold" className="size-3 shrink-0" />{arrow.size}</>
             : change.kind === 'new'
               ? <span className="rounded-md bg-kumo-contrast/6 px-1.5 text-xs">New</span>
-              : formatChange(change)}
+              : formatChange(change, format)}
         </span>
-        <span className="sr-only">{describeChange(change, days)}</span>
+        <span className="sr-only">{describeChange(change, days, format)}</span>
       </span>
     </Tooltip>
   )

@@ -693,6 +693,17 @@ export class SharingManager {
   }
 
   /**
+   * Who can reach the workspace, for the admin usage views (see AdminUsageWorkspace): the
+   * collaborators with effective access to any of it, by profile id, and whether a live share
+   * link reaches any of it, counted as gadgetReach() counts one.
+   */
+  workspaceReach(): { sharing: AdminUsageSharing; members: string[] } {
+    let members = [...this.computeEffectiveAccess().keys()];
+    let linked = !this.ownerInvitesOnly() && this.listShareLinkRecords().length > 0;
+    return { sharing: linked ? "link" : members.length > 0 ? "shared" : "private", members };
+  }
+
+  /**
    * Active (non-revoked) share links. The Overseer maps each `createdBy` profile.id to a display
    * profile (which may require RPC) to produce `ShareLinkInfo`s; see `getCreatorProfile`.
    */

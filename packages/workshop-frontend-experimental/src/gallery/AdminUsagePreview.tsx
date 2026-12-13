@@ -10,7 +10,7 @@ import { formatAxisMoney, formatMoney, type UsageShown } from '@/settings/admin/
 import { never, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
 import {
-  fakeUsageBlueprint, fakeUsageBlueprints, fakeUsageConnection, fakeUsageConnections, fakeUsageGadget, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, fakeUsagePerson, type UsageFake,
+  fakeUsageBlueprint, fakeUsageBlueprints, fakeUsageConnection, fakeUsageConnections, fakeUsageGadget, fakeUsageGadgets, fakeUsageOverview, fakeUsagePeople, fakeUsagePerson, fakeUsageWorkspace, fakeUsageWorkspaces, type UsageFake,
 } from './usagePreviewData'
 
 const STATES = {
@@ -56,6 +56,10 @@ const fakeFor = (state: State) => {
       await previewDelay()
       return fakeUsageGadgets(fake, query)
     },
+    getUsageWorkspaces: async (query) => {
+      await previewDelay()
+      return fakeUsageWorkspaces(fake, query)
+    },
     getUsagePerson: async (id, query) => {
       await previewDelay()
       return fakeUsagePerson(fake, id, query)
@@ -63,6 +67,10 @@ const fakeFor = (state: State) => {
     getUsageGadget: async (ref, query) => {
       await previewDelay()
       return fakeUsageGadget(fake, ref, query)
+    },
+    getUsageWorkspace: async (ref, query) => {
+      await previewDelay()
+      return fakeUsageWorkspace(fake, ref, query)
     },
     getUsageConnection: async (vendorId, query) => {
       await previewDelay()

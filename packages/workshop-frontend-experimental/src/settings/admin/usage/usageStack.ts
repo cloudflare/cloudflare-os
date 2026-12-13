@@ -5,6 +5,7 @@ export const usageItemKey = (item: UsageItem) => {
   switch (item.kind) {
     case 'person': return `person:${item.person.id}`
     case 'gadget': return `gadget:${item.ref}`
+    case 'workspace': return `workspace:${item.ref}`
     case 'gatekeeper': return `gatekeeper:${item.vendorId}`
     case 'blueprint': return `blueprint:${item.ref}`
   }

@@ -198,6 +198,21 @@ describe("gadgetReach", () => {
   });
 });
 
+describe("workspaceReach", () => {
+  it("lists the collaborators with access to any of it, and a link only while links work", () => {
+    let { storage, mgr, flags } = makeManagerWithFlag();
+    expect(mgr.workspaceReach()).toEqual({ sharing: "private", members: [] });
+    // Bob uses gadget 2; Cy was granted gadget 3 by someone who no longer has access.
+    seedCollaborator(storage, "bob", [gadgetEdge(OWNER, 2)]);
+    seedCollaborator(storage, "cy", [gadgetEdge("gone@example.com", 3)]);
+    expect(mgr.workspaceReach()).toEqual({ sharing: "shared", members: ["bob"] });
+    seedLink(storage, "link-2", OWNER, "use", 2);
+    expect(mgr.workspaceReach()).toEqual({ sharing: "link", members: ["bob"] });
+    flags.ownerInvitesOnly = true;
+    expect(mgr.workspaceReach()).toEqual({ sharing: "shared", members: ["bob"] });
+  });
+});
+
 describe("accessIncludesGadget", () => {
   it("includes every id for build access, else only the listed ones", () => {
     expect(accessIncludesGadget(BUILD, 99)).toBe(true);

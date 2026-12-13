@@ -2,7 +2,8 @@ import {
   ADMIN_USAGE_CONNECTION_SOURCES, ADMIN_USAGE_PURPOSES, type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageDay, type AdminUsageGadget,
   type AdminUsageGadgetPage, type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePeopleQuery, type AdminUsagePerson,
   type AdminUsagePersonDetail, type AdminUsageQuery, type AdminUsageSharing, type AdminUsageTier,
-  type AdminUsageBlueprintDetail, type AdminUsageConnectionDetail, type AdminUsageGadgetDetail,
+  type AdminUsageBlueprintDetail, type AdminUsageConnectionDetail, type AdminUsageGadgetDetail, type AdminUsageWorkspace,
+  type AdminUsageWorkspaceDetail, type AdminUsageWorkspacePage, type AdminUsageWorkspaceQuery,
 } from '@gadgets/workshop-shared/api'
 
 // The last day of every window the previews show, so that they look the same whenever they are opened.
@@ -220,6 +221,22 @@ const GADGETS: { title: string; output?: string; owner: string; workspace: strin
   { title: 'Trip planner', owner: 'Rob Pike', workspace: 'Personal', reach: 0, services: [], sharing: 'private' },
 ]
 
+// The fake deployment's workspaces: the gadgets' own, a personal one for each who keeps gadgets alone, and one with none.
+const WORKSPACES: { title: string; owner: string; members: number; sharing: AdminUsageSharing; spend: number; turns: number; createdBack: number }[] = [
+  { title: 'Platform team', owner: 'Grace Hopper', members: 9, sharing: 'shared', spend: 118, turns: 420, createdBack: 310 },
+  { title: 'Support', owner: 'Margaret Hamilton', members: 6, sharing: 'link', spend: 74, turns: 260, createdBack: 190 },
+  { title: 'People ops', owner: 'Barbara Liskov', members: 4, sharing: 'shared', spend: 31, turns: 96, createdBack: 140 },
+  { title: 'Infra', owner: 'Linus Torvalds', members: 3, sharing: 'link', spend: 22, turns: 70, createdBack: 250 },
+  { title: 'Personal', owner: 'Ken Thompson', members: 1, sharing: 'private', spend: 9.4, turns: 31, createdBack: 80 },
+  { title: 'Marketing', owner: 'Hedy Lamarr', members: 3, sharing: 'shared', spend: 17, turns: 48, createdBack: 60 },
+  { title: 'Personal', owner: 'Donald Knuth', members: 1, sharing: 'private', spend: 0, turns: 0, createdBack: 220 },
+  { title: 'Personal', owner: 'Rob Pike', members: 1, sharing: 'private', spend: 3.2, turns: 12, createdBack: 20 },
+  { title: 'Q3 planning', owner: 'Ada Lovelace', members: 2, sharing: 'shared', spend: 0, turns: 0, createdBack: 400 },
+]
+
+// Which of them a gadget is in: by title, and a personal one by its owner too.
+const workspaceRefOf = (workspace: string, owner: string) => WORKSPACES.findIndex((each) => each.title === workspace && (workspace !== 'Personal' || each.owner === owner))
+
 const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
   if (fake === 'none') return []
   const quiet = fake === 'quiet'
@@ -233,6 +250,7 @@ const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
       title,
       output,
       workspaceTitle: workspace,
+      workspaceRef: workspaceRefOf(workspace, owner),
       owner: { id: idOf(owner), name: owner },
       // Most are made by their workspace's owner; a few by someone working in it, and the oldest by no one known.
       maker: ref % 7 === 3 ? { id: idOf(NAMES[(ref + 2) % NAMES.length]!), name: NAMES[(ref + 2) % NAMES.length]! } : ref % 9 === 8 ? undefined : { id: idOf(owner), name: owner },
@@ -278,6 +296,55 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
   const shown = sharing ? matching.filter((g) => g.sharing === sharing) : matching
   const since = dayOf(TODAY - Math.min(days - 1, 5) * DAY_MS)
   return { gadgets: shown.slice(offset, offset + limit), total: shown.length, next: offset + limit < shown.length ? offset + limit : undefined, bySharing, makersSince: since, gadgetCallsSince: since }
+}
+
+const workspacesFor = (fake: UsageFake, days: number): AdminUsageWorkspace[] => {
+  if (fake === 'none') return []
+  const quiet = fake === 'quiet'
+  const scale = fake === 'recent' ? Math.min(days, 11) / 30 : days / 30
+  const gadgets = gadgetsFor(fake, days)
+  const from = TODAY - (days - 1) * DAY_MS
+  return WORKSPACES.map(({ title, owner, members, sharing, spend, turns, createdBack }, ref) => {
+    const random = seeded(ref * 31 + 7)
+    const held = gadgets.filter(({ workspaceRef }) => workspaceRef === ref)
+    const value = quiet ? 0 : round2(spend * scale)
+    return {
+      ref,
+      title,
+      owner: { id: idOf(owner), name: owner },
+      members,
+      sharing,
+      spend: { value, previous: fake === 'busy' ? round2(value * (0.5 + random() * 0.9)) : 0 },
+      gadgets: held.length,
+      gadgetsNew: count(held, ({ created }) => created !== undefined && Date.parse(created) >= from),
+      turns: quiet ? 0 : Math.round(turns * scale),
+      lastActive: quiet || turns === 0 ? (createdBack > days ? undefined : dayOf(TODAY - createdBack * DAY_MS)) : dayOf(TODAY - Math.floor(random() * 4) * DAY_MS),
+      // The oldest from before usage was recorded, so their day is not known.
+      created: createdBack > 365 ? undefined : dayOf(TODAY - createdBack * DAY_MS),
+    }
+  })
+}
+
+/** A page of the fake deployment's workspaces, ordered, searched and paged as the server does. */
+export const fakeUsageWorkspaces = (fake: UsageFake, { days = 30, sort = 'spend', direction, query, filter, offset = 0, limit = 50 }: AdminUsageWorkspaceQuery = {}): AdminUsageWorkspacePage => {
+  const needle = query?.toLowerCase()
+  const way = direction ?? (sort === 'title' ? 'asc' : 'desc')
+  const inactive = new Set(peopleFor(fake, days).filter(({ activeDays }) => activeDays === 0).map(({ id }) => id))
+  const matching = workspacesFor(fake, days)
+    .filter(({ title, owner }) => !needle || [title, owner?.name, owner?.id].some((text) => text?.toLowerCase().includes(needle)))
+    .filter(({ members, sharing, turns, spend, owner }) => !filter || (
+      filter === 'shared' ? members > 1 || sharing === 'link'
+        : filter === 'dormant' ? turns === 0 && spend.value === 0
+          : !owner || inactive.has(owner.id)))
+    .toSorted((a, b) => direct(
+      sort === 'title' ? a.title.localeCompare(b.title) * -1
+        : sort === 'lastActive' ? date(b.lastActive) - date(a.lastActive)
+          : sort === 'created' ? date(b.created) - date(a.created)
+            : sort === 'spend' ? b.spend.value - a.spend.value
+              : b[sort] - a[sort],
+      way,
+    ) || b.spend.value - a.spend.value || a.ref - b.ref)
+  return { workspaces: matching.slice(offset, offset + limit), total: matching.length, next: offset + limit < matching.length ? offset + limit : undefined }
 }
 
 const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
@@ -413,7 +480,7 @@ export const fakeUsagePerson = (fake: UsageFake, id: string, { days = 30 }: Admi
     spendBySource: ADMIN_USAGE_PURPOSES.map((purpose, index) => ({ purpose, cost: share(PURPOSE_SHARES[index]!) })),
     spendByModel: person.spend === 0 ? [] : [{ model: MODELS[0]!, cost: share(0.7), calls: Math.round(person.turns * 3) }, { model: MODELS[2]!, cost: share(0.3), calls: person.turns }],
     connections: person.activeDays === 0 ? [] : [{ vendorId: 'github', reads: 40 + person.turns, actions: 6 }, { vendorId: 'google', reads: 22, actions: 3 }, { vendorId: 'websearch', name: 'Web Search', reads: 12, actions: 0 }],
-    workspaces: person.workspaces === 0 ? [] : [{ title: 'Platform team', owner: { id: 'grace.hopper', name: 'Grace Hopper' }, cost: share(0.6), gadgets: 3 }, { title: 'Personal', owner: { id: person.id, name: person.name }, cost: share(0.4), gadgets: 1 }],
+    workspaces: person.workspaces === 0 ? [] : [{ ref: 0, title: 'Platform team', owner: { id: 'grace.hopper', name: 'Grace Hopper' }, cost: share(0.6), gadgets: 3 }, { ref: 5, title: 'Marketing', owner: { id: 'hedy.lamarr', name: 'Hedy Lamarr' }, cost: share(0.4), gadgets: 1 }],
   }
 }
 
@@ -449,10 +516,10 @@ export const fakeUsageConnection = (fake: UsageFake, vendorId: string, { days = 
     from: byDay[0]!.day,
     to: byDay.at(-1)!.day,
     topPeople: people.map(({ id, name }, place) => ({ person: { id, name }, calls: Math.round(connection.calls.value / (place + 2)), actions: Math.round(connection.actions / (place + 2)) })),
-    topGadgets: gadgets.map(({ ref, title, workspaceTitle, owner }, place) => {
+    topGadgets: gadgets.map(({ ref, title, workspaceTitle, workspaceRef, owner }, place) => {
       const calls = Math.round(connection.calls.value / (place + 4))
       const hooked = place % 2 === 0 ? Math.round(calls * 0.6) : 0
-      return { ref, title, workspaceTitle, owner, calls, bySource: ADMIN_USAGE_CONNECTION_SOURCES.map((source) => ({ source, calls: source === 'automation' ? hooked : source === 'gadget' ? calls - hooked : 0 })) }
+      return { ref, title, workspaceTitle, workspaceRef, owner, calls, bySource: ADMIN_USAGE_CONNECTION_SOURCES.map((source) => ({ source, calls: source === 'automation' ? hooked : source === 'gadget' ? calls - hooked : 0 })) }
     }),
     byDay: byDay.map(({ day, connectionCallsBySource }) => {
       const bySource = connectionCallsBySource.map(({ source, calls }) => ({ source, calls: Math.round(calls * share) }))
@@ -479,5 +546,27 @@ export const fakeUsageBlueprint = (fake: UsageFake, ref: number, { days = 30 }: 
     adopters: people.map(({ id, name }) => ({ person: { id, name }, copies: count(copies, (copy) => copy.person.id === id), lastCopied: copies.find((copy) => copy.person.id === id)?.day ?? dayOf(TODAY) })).filter(({ copies: made }) => made > 0),
     copies,
     byDay: blueprint.byDay,
+  }
+}
+
+/** One of the fake deployment's workspaces over a window, as `AdminApi.getUsageWorkspace()` gives it. */
+export const fakeUsageWorkspace = (fake: UsageFake, ref: number, { days = 30 }: AdminUsageQuery = {}): AdminUsageWorkspaceDetail => {
+  const workspace = workspacesFor(fake, days).find((each) => each.ref === ref)
+  if (!workspace) throw new Error('No such workspace.')
+  const random = seeded(ref * 211 + days)
+  const byDay = windowDays(days, 0, recordedBackFor(fake), fake).map(({ day, active }) => {
+    const busy = workspace.turns > 0 && active > 0 && random() < 0.75
+    return { day, spend: busy ? round2((workspace.spend.value / days) * (0.4 + random() * 1.2)) : 0, turns: busy ? Math.round((workspace.turns / days) * (0.4 + random() * 1.2)) : 0 }
+  })
+  // Its owner first, then the others by name.
+  const others = NAMES.filter((name) => name !== workspace.owner?.name).slice(ref, ref + workspace.members - 1).toSorted((a, b) => a.localeCompare(b))
+  return {
+    workspace,
+    days,
+    from: byDay[0]!.day,
+    to: byDay.at(-1)!.day,
+    byDay,
+    members: [...(workspace.owner ? [workspace.owner] : []), ...others.map((name) => ({ id: idOf(name), name }))],
+    gadgets: gadgetsFor(fake, days).filter(({ workspaceRef }) => workspaceRef === ref).map(({ ref: gadget, title }) => ({ ref: gadget, title })).toSorted((a, b) => a.title.localeCompare(b.title)),
   }
 }

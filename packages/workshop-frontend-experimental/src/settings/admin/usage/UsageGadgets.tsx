@@ -236,6 +236,7 @@ export const UsageGadgets = ({ days, from, reloads, totals, sort, narrow, onNarr
                           const credited = filter === 'madeInWindow'
                           const ownerSaid = shown.has('owner') && !(credited && gadget.maker?.id === gadget.owner?.id)
                           const byline = [ownerSaid ? gadget.owner?.name : undefined, madeBy(gadget, credited), workspaceLine(gadget)].filter(Boolean)
+                          const openWorkspace = show && gadget.workspaceTitle && (() => show({ kind: 'workspace', ref: gadget.workspaceRef, title: gadget.workspaceTitle, owner: gadget.owner }))
                           const briefs = said.map((column) => (column.brief ?? column.value)(gadget, today)).filter(Boolean)
                           const open = show && (() => show(gadgetItem(gadget)))
                           return (
@@ -243,7 +244,28 @@ export const UsageGadgets = ({ days, from, reloads, totals, sort, narrow, onNarr
                             <tr key={gadget.ref} onClick={open} className={cn('border-t border-kumo-line first:border-t-0', open && 'cursor-pointer')}>
                               <td className={cn(PINNED, 'py-3 pe-3')}>
                                 <RowName onOpen={open} className="block max-w-full truncate">{gadget.title || 'Untitled'}</RowName>
-                                {byline.length > 0 && <span title={byline.join(' · ')} className="block truncate text-sm text-kumo-subtle">{byline.join(' · ')}</span>}
+                                {byline.length > 0 && (
+                                  <span title={byline.join(' · ')} className="block truncate text-sm text-kumo-subtle">
+                                    {/* Its workspace shown on choosing it, where a dialog can show it. */}
+                                    {openWorkspace
+                                      ? (
+                                          <>
+                                            {[...byline.slice(0, -1), 'in '].join(' · ')}
+                                            <button
+                                              type="button"
+                                              onClick={(event) => {
+                                                event.stopPropagation()
+                                                openWorkspace()
+                                              }}
+                                              className="cursor-pointer rounded-sm hover:text-kumo-default hover:underline focus-visible:outline-offset-2"
+                                            >
+                                              {gadget.workspaceTitle}
+                                            </button>
+                                          </>
+                                        )
+                                      : byline.join(' · ')}
+                                  </span>
+                                )}
                                 <Briefs briefs={briefs} />
                               </td>
                               {columns.map((column) => (

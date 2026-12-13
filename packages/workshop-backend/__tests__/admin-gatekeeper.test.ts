@@ -53,9 +53,9 @@ const REFUSED = "The approval queue refused this observation.";
 const ROOT_READS = [
   "getSettings", "listUsers", "listWorkspaces", "inspectWorkspace", "inspectUser",
   "listAdminAudit", "getAdminAuditStats", "getUsageOverview", "getUsagePeople",
-  "getUsageBlueprints", "getUsageConnections", "getUsageGadgets", "getUsagePerson",
-  "getUsageGadget", "getUsageConnection", "getUsageBlueprint",
-  "listContentAccessRequests", "getContentAccessRequest",
+  "getUsageBlueprints", "getUsageConnections", "getUsageGadgets", "getUsageWorkspaces",
+  "getUsagePerson", "getUsageGadget", "getUsageWorkspace", "getUsageConnection",
+  "getUsageBlueprint", "listContentAccessRequests", "getContentAccessRequest",
 ] as const;
 const WORKSPACE_READS = [
   "describe", "listChats", "getChat", "getChatState", "listChatAttachments", "readChatAttachment",
@@ -72,7 +72,8 @@ const USER_READS = [
 const ARGUMENTS: Record<string, unknown[]> = {
   inspectWorkspace: ["workspace-1", "a check"], inspectUser: ["user-1", "a check"],
   getContentAccessRequest: ["request-1"], getUsagePerson: ["user-1"],
-  getUsageGadget: [1], getUsageConnection: ["github"], getUsageBlueprint: [1],
+  getUsageGadget: [1], getUsageWorkspace: [1], getUsageConnection: ["github"],
+  getUsageBlueprint: [1],
   getChat: [4], getChatState: [4], listChatAttachments: [4], readChatAttachment: [4, "a-1"],
   listFiles: [100], readFile: [100, "a.txt"], getCommitLog: ["c".repeat(40)],
   listFilesAtCommit: ["c".repeat(40)], readFileAtCommit: ["c".repeat(40), "a.txt"],
@@ -87,8 +88,9 @@ const TITLES = {
     "Read admin settings", "List users", "List workspaces", "Open an admin view of a workspace",
     "Open an admin view of a user's account", "Read the admin audit log",
     "Read admin audit statistics", "Read usage", "Read people's usage", "Read blueprint usage",
-    "Read connection usage", "Read gadget usage", "Read one person's usage",
-    "Read one gadget's usage", "Read one connection's usage", "Read one blueprint's usage",
+    "Read connection usage", "Read gadget usage", "Read workspace usage",
+    "Read one person's usage", "Read one gadget's usage", "Read one workspace's usage",
+    "Read one connection's usage", "Read one blueprint's usage",
     "List content access requests", "Read a content access request",
   ],
   workspace: [

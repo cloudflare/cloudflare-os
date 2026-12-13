@@ -110,6 +110,8 @@ export const GadgetDialog = ({ item, days, onBack, onClose }: GadgetDialogProps)
   const { value: detail, failed, reload } = useUsageRead(JSON.stringify(['gadget', item.ref, days]), (admin) => admin.getUsageGadget(item.ref, { days }))
   const gadget = detail?.gadget ?? item.row
   const owner = gadget?.owner ?? item.owner
+  const workspaceTitle = gadget?.workspaceTitle ?? item.workspaceTitle
+  const workspaceRef = gadget?.workspaceRef ?? item.workspaceRef
   return (
     <>
       <DialogHeader
@@ -124,7 +126,9 @@ export const GadgetDialog = ({ item, days, onBack, onClose }: GadgetDialogProps)
               {madeBy(gadget)}
             </button>
           ),
-          workspaceLine(gadget ?? item),
+          workspaceTitle && workspaceRef !== undefined
+            ? <>in <button type="button" onClick={() => show({ kind: 'workspace', ref: workspaceRef, title: workspaceTitle, owner })} className="cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 hover:text-kumo-default">{workspaceTitle}</button></>
+            : workspaceLine(gadget ?? item),
         ].filter(Boolean)}
         onBack={onBack}
         onClose={onClose}

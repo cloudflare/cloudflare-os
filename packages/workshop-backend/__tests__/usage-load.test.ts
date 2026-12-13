@@ -103,10 +103,16 @@ function synthesize(sql: SqlStorage): void {
     FROM n`);
   sql.exec(`INSERT INTO user_refs (ref, user_id) SELECT u, 'person-' || u || '@example.com'
     FROM load_people`);
-  // Three workspaces a person, two gadgets each.
-  sql.exec(`INSERT INTO workspace_refs (ref, workspace, title, owner)
+  // Three workspaces a person, two gadgets each; one in five shared with the next two people, one
+  // in fifteen by a link too.
+  sql.exec(`INSERT INTO workspace_refs (ref, workspace, title, owner, created, sharing)
     SELECT u + k * ${USERS}, printf('%064x', u + k * ${USERS}), 'Workspace ' || (u + k * ${USERS}),
-      u FROM load_people, (SELECT 0 AS k UNION ALL SELECT 1 UNION ALL SELECT 2)`);
+      u, date('${start}', '+' || ((u * 7 + k * 101) % ${DAYS}) || ' days'),
+      CASE WHEN u % 15 = 0 THEN 'link' WHEN u % 5 = 0 THEN 'shared' ELSE 'private' END
+    FROM load_people, (SELECT 0 AS k UNION ALL SELECT 1 UNION ALL SELECT 2)`);
+  sql.exec(`INSERT INTO workspace_members (ws, user)
+    SELECT ref, (owner + m) % ${USERS} + 1 FROM workspace_refs, (SELECT 0 AS m UNION ALL SELECT 1)
+    WHERE sharing != 'private'`);
   sql.exec(`INSERT INTO gadget_refs (ref, ws, gadget, title, created)
     SELECT ref * 2 - g, ref, g, 'Gadget ' || (ref * 2 - g), '${start}' FROM workspace_refs,
       (SELECT 0 AS g UNION ALL SELECT 1)`);
@@ -134,8 +140,9 @@ function synthesize(sql: SqlStorage): void {
         `SELECT u AS user, '${kind}' AS kind, d FROM load_act WHERE ${where} ORDER BY u`);
   }
   bitmaps(sql, "workspace_days", ["ws"], "SELECT ws, d FROM load_act ORDER BY ws");
-  sql.exec(`INSERT INTO workspace_daily (day, ws, opened, spend)
-    SELECT day, ws, 1, sum(builds * (r % 500) / 100.0) FROM load_act GROUP BY day, ws`);
+  sql.exec(`INSERT INTO workspace_daily (day, ws, opened, spend, turns)
+    SELECT day, ws, 1, sum(builds * (r % 500) / 100.0), sum(builds * (1 + r % 12))
+    FROM load_act GROUP BY day, ws`);
   sql.exec(`INSERT INTO model_daily (day, model, purpose, calls, input_tokens, output_tokens,
       cache_read_tokens, cache_write_tokens, cost, confirmed_cost)
     SELECT day, model, purpose, CAST(sum(calls) * share AS INTEGER),
@@ -290,7 +297,12 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over two years",
           limit: 50, model: "claude-sonnet-5-5" }, NOW, people),
         blueprints: store => store.blueprints(days, NOW),
         connections: store => store.connections(days, NOW),
+        workspaces: store => store.workspaces({ days, sort: "spend", direction: "desc",
+          query: "", offset: 0, limit: 50 }, NOW),
+        workspacesDormant: store => store.workspaces({ days, sort: "lastActive",
+          direction: "desc", query: "", offset: 0, limit: 50, filter: "dormant" }, NOW),
         gadget: store => store.gadget(2, days, NOW),
+        workspace: store => store.workspace(5, days, NOW),
         connection: store => store.connection("github", days, NOW),
         blueprint: store => store.blueprint(1, days, NOW),
       };
