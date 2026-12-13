@@ -326,9 +326,11 @@ describe("tall tables", () => {
     expect(() => htmlToMarkdown(wideOuter, { maxChars: wideMd.length - 10 })).toThrow("Markdown exceeds");
   });
 
-  it("keeps pipes escaped after backslashes in both plain text and code spans inside table cells", () => {
-    expect(htmlToMarkdown(String.raw`<table><tbody><tr><td>a\|b</td><td><code>c\|d</code></td></tr></tbody></table>`))
-      .toContain(String.raw`| a\\\|b | ` + "`c\\\\\\|d` |");
+  it("preserves backslashes before pipes in both plain text and code spans across round trips", () => {
+    const md = htmlToMarkdown(String.raw`<table><tbody><tr><td>a\|b</td><td><code>c\|d</code></td></tr></tbody></table>`);
+    expect(md).toContain(String.raw`| a\\\|b | ` + "`c\\\\|d` |");
+    const roundTripped = specsFrom({ markdown: md }).map((s) => specHtml(s as never)).join("");
+    expect(roundTripped).toContain(String.raw`<td>a\|b</td><td><code>c\|d</code></td>`);
   });
 
   it("keeps paragraph breaks and blockquotes inside a table cell nested in a list item", () => {

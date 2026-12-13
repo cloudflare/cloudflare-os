@@ -269,7 +269,7 @@ export function htmlToMarkdown(html: string, { abbreviateImages = false, maxChar
           const table = tables.at(-1);
           if (!table || table.cellOuter === null) break;
           const text = markdown.trim().replace(/\s*\n+\s*/g, "<br>").replace(/(?<!\\)(<br>)+$/, "")
-            .replace(/(?<!\\)(\\*)\|/g, (_, run: string) => (run.length % 2 ? run + "\\" : run) + "\\|");
+            .replace(/(?<!\\)(\\*)\|/g, (_, run: string) => run + "\\|");
           outerLen -= table.cellOuter.length;
           markdown = table.cellOuter;
           table.cellOuter = null;
