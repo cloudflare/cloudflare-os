@@ -1,5 +1,5 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
-import { isAgentRun, type AdminUsageConnectionSource, type ChatTimelineHead, type GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
+import { isAgentRun, type ChatTimelineHead, type GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
@@ -35,7 +35,7 @@ import {
   chatListingSpawnerKey, connectionOrAdminVendorId, connectionVendorId, makeOverseerStorage,
   observerVerifierSource,
   STAGING_KEY,
-  type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
+  type ActionRecord, type ActiveAgentRecord, type ApplyError, type ConnectionCallCaller, type AgentSpawnerBindingProps,
   type AutoApproveTagRecord,
   type AiChatAgentContext, type BindingRecord,
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
@@ -1524,8 +1524,12 @@ class OverseerImpl implements AgentHooks {
     if (this.#inAlarmHandler) return;
 
     if (this.storage.deleting.get()) {
-      // Even an empty removal queue must wake to finish an interrupted physical deletion.
-      this.#setAlarm(Math.max(notBefore, this.#userUpdatesRetryAt || Date.now() + 1_000));
+      // Even an empty removal queue must wake to finish an interrupted physical deletion, which
+      // waits for the deployment's usage to acknowledge it.
+      let usageDue = this.#userUpdatesQueued() || !this.usage.reportingDeletion()
+        ? undefined : this.usage.dueAt();
+      this.#setAlarm(Math.max(notBefore,
+          usageDue ?? (this.#userUpdatesRetryAt || Date.now() + 1_000)));
       return;
     }
 
@@ -1608,6 +1612,8 @@ class OverseerImpl implements AgentHooks {
     let failed = false;
     try {
       if (this.storage.deleting.get()) {
+        // The deletion's report to the deployment's usage first, which the storage is kept for.
+        if (this.usage.reportingDeletion()) await this.usage.flush(true);
         await this.deliverUserUpdates();
         return;
       }
@@ -1868,7 +1874,8 @@ class OverseerImpl implements AgentHooks {
     return this.#userUpdateDrain = pass.then(async () => {
       await Promise.allSettled(awaited);
       if (this.storage.deleting.get() && !this.#userSends.size &&
-          ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+          ![...this.storage.pendingUserUpdates.list({limit: 1})].length &&
+          !this.usage.reportingDeletion()) {
         await this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
       }
@@ -2784,12 +2791,18 @@ class OverseerImpl implements AgentHooks {
       update: () => this.markListingDirty("outputs"),
       remove: () => this.markListingDirty("outputs"),
     });
-    // The deployment's usage counts the gadgets a workspace holds.
-    this.storage.gadgets.subscribe({
-      add: () => this.usage.gadgetsChanged(),
-      update: () => this.usage.gadgetsChanged(),
-      remove: () => this.usage.gadgetsChanged(),
-    });
+    // The deployment's usage describes the workspace: its title, its gadgets and who can reach
+    // them (see the recorder's `about` above).
+    let aboutChanged = {
+      add: () => this.usage.aboutChanged(),
+      update: () => this.usage.aboutChanged(),
+      remove: () => this.usage.aboutChanged(),
+    };
+    this.storage.gadgets.subscribe(aboutChanged);
+    this.storage.collaborators.subscribe(aboutChanged);
+    this.storage.shareKeys.subscribe(aboutChanged);
+    this.storage.title.subscribe(aboutChanged);
+    this.storage.ownerInvitesOnly.subscribe(aboutChanged);
 
     // Mirror the title into the deployment directory and collaborators' listings. The title
     // singleton is the one chokepoint every writer passes (renames, agent-chosen titles, blueprint
@@ -7891,6 +7904,9 @@ class OverseerImpl implements AgentHooks {
       this.storage.actions.put(record);
     });
     this.#branchChanged(record);
+    // Applied, so the deployment's usage counts it.
+    this.#countConnectionCall(record.gatekeeperId, record.caller, "action",
+        record.description.actionKind?.label, record.countAs);
     // No await between the decision write and the durable execution claim. This also covers
     // auto-approval, rather than relying on a client's continuation after this promise resolves.
     if (record.caller.from === "agent" && record.description.awaitDecision) {
@@ -8487,7 +8503,7 @@ class OverseerImpl implements AgentHooks {
         }
       }
     });
-    this.#countConnectionCall(gatekeeperId, caller);
+    this.#countConnectionCall(gatekeeperId, caller, "read");
   }
 
   async getChatAttachmentData(chatId: number, id: string): Promise<Uint8Array> {
@@ -9245,6 +9261,7 @@ class OverseerImpl implements AgentHooks {
       state: "pending",
       type: "action",
       description,
+      countAs: this.#connectionCaller(caller),
       // A mainline gadget's action would apply at once as the owner (see #stagedRun), which a
       // "use" collaborator using the gadget is not, so it waits for a user who may apply it.
       ...(caller.from === "gadget" && branchOf(caller) === null &&
@@ -9263,7 +9280,6 @@ class OverseerImpl implements AgentHooks {
     });
     this.#branchChanged(record);
     this.#associateAction(caller, actionId);
-    this.#countConnectionCall(gatekeeperId, caller, description.actionKind?.label);
 
     // A connection's action IDs must increase in submission order (see BranchView). Checked
     // against this activation's submissions only, which is enough for a log.
@@ -9420,15 +9436,19 @@ class OverseerImpl implements AgentHooks {
       this.#directoryActivityAt = Date.now();
       this.syncDirectory(lastActive);
     }
-    // The deployment's usage counts the days a workspace is active.
-    let today = usageDay(Date.now());
-    if (today !== this.#usageOpenedDay) {
-      this.#usageOpenedDay = today;
-      this.usage.opened();
-    }
   }
 
-  // The last UTC day this instance told the deployment's usage it was active.
+  /** Count the workspace opened today in the deployment's usage, by someone allowed to. What
+   * runs in it unopened (hooks, agents called back) counts as its own spend and runs, never as an
+   * open. */
+  recordOpened(): void {
+    let today = usageDay(Date.now());
+    if (today === this.#usageOpenedDay) return;
+    this.#usageOpenedDay = today;
+    this.usage.opened();
+  }
+
+  // The last UTC day this instance told the deployment's usage it was opened.
   #usageOpenedDay?: string;
 
   // --- Outputs index -------------------------------------------------------------------
@@ -9773,6 +9793,8 @@ class OverseerImpl implements AgentHooks {
   async removeFromDirectory(): Promise<void> {
     this.directoryRemoved = true;
     this.storage.directoryRev.put(-1);
+    // Marked before anything is awaited, so that the storage is kept for the report from now on.
+    let reported = this.usage.deleted();
     await this.#directorySync;
     try {
       await this.directories.getByName("").removeWorkspace(this.ctx.id.toString());
@@ -9781,7 +9803,7 @@ class OverseerImpl implements AgentHooks {
         event: "workspace.directory.remove.failed", error: err,
       });
     }
-    await this.usage.deleted();
+    await reported;
   }
 
   // Increment the code version and restart the affected gadgets so they reload. If
@@ -10922,41 +10944,49 @@ class OverseerImpl implements AgentHooks {
       : initiator.type === "gadget" || callbackInitiated ? "automation" : "chat";
   }
 
-  // Count one read or action mediated for a connection in the deployment's usage, under its
+  // Whom the deployment's usage charges for a call `caller` makes through a connection now, and
+  // as what: the person whose turn made it (else the workspace's owner, `userId` absent), and
+  // the turn's purpose, the gadget or automation that made it.
+  #connectionCaller(caller: GatekeeperCaller): ConnectionCallCaller {
+    if (caller.from === "agent") {
+      let turn = this.storage.activeAgents.get(caller.chatId);
+      if (!turn) return {source: "automation"};
+      return {
+        source: this.#turnPurpose(caller.chatId, turn.initiator, turn.callbackInitiated),
+        ...turn.initiator.type === "user" && {userId: turn.initiator.id},
+      };
+    }
+    return {source: caller.from === "hook" ? "automation" : "gadget"};
+  }
+
+  // Count one read made, or action applied, for a connection in the deployment's usage, under its
   // vendor, its resource type and `action` (an action kind's label): never what it read or did.
-  // Charged to the person whose turn made it, else to the workspace's owner. Never throws: a
+  // Charged as #connectionCaller() says, or `as` an action's submission was. Never throws: a
   // count is not worth failing the call for.
-  #countConnectionCall(gatekeeperId: number, caller: GatekeeperCaller, action?: string): void {
+  #countConnectionCall(gatekeeperId: number, caller: GatekeeperCaller, kind: "read" | "action",
+                       action?: string, as = this.#connectionCaller(caller)): void {
     let spec = this.storage.gatekeepers.get(gatekeeperId)?.creationSpec;
     let vendor = spec && "vendorId" in spec ? spec.vendorId.toLowerCase() : undefined;
     if (!vendor) return;
     let resource = spec?.type === "gatekeeper" ? spec.resourceTypeId : undefined;
-    let source: AdminUsageConnectionSource;
-    let userId: string | undefined;
     let gadgetId: string | undefined;
-    if (caller.from === "agent") {
-      let turn = this.storage.activeAgents.get(caller.chatId);
-      source = turn ? this.#turnPurpose(caller.chatId, turn.initiator, turn.callbackInitiated)
-        : "automation";
-      if (turn?.initiator.type === "user") userId = turn.initiator.id;
-    } else {
-      source = caller.from === "hook" ? "automation" : "gadget";
-      let id = caller.from === "user" ? undefined : caller.gadgetId ?? this.defaultGadgetId;
+    if (caller.from === "gadget" || caller.from === "hook") {
+      let id = caller.gadgetId ?? this.defaultGadgetId;
       if (id !== undefined && this.storage.gadgets.get(id)?.type === "gadget") {
         gadgetId = String(id);
       }
     }
     let count = (person: string) => {
       try {
-        this.usage.connectionCall({vendor, source, userId: person, resource, action,
-          ...gadgetId !== undefined && {gadgetId}});
+        this.usage.connectionCall({vendor, source: as.source, userId: person, kind, resource,
+          action, ...gadgetId !== undefined && {gadgetId}});
       } catch (error) {
         this.logger.warn("failed to count a connection call", {
           event: "usage.connection.count.failed", error,
         });
       }
     };
-    if (userId !== undefined) count(userId);
+    if (as.userId !== undefined) count(as.userId);
     else if (this.ownerId) this.getOwnerProfileId().then(count, () => {});
   }
 
@@ -15033,6 +15063,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         user_id: userId,
         source: shareKey ? "share_key" : "direct",
       });
+      this.impl.recordOpened();
 
       if (access.role === "use") {
         // "use" collaborators get a restricted capability exposing only the UIs of their gadgets.

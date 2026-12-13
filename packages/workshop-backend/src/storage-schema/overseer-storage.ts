@@ -21,7 +21,7 @@ import type {
 import { createTypedStorage, collection, singleton, keyString } from "@gadgets/typed-storage";
 import {
   ADMIN_CONNECTION_ID, actionChangeTime, isAgentRun,
-  type ActionState, type AdminAccessGrant, type AgentSpawnerConfig, type AiChatAuthorInfo,
+  type ActionState, type AdminAccessGrant, type AdminUsageConnectionSource, type AgentSpawnerConfig, type AiChatAuthorInfo,
   type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
@@ -549,6 +549,10 @@ export type GatekeeperCaller = {
 export type StoredActionDescription =
     Omit<ActionDescription, "autoApprovable"> & {autoApprovable?: boolean};
 
+/** Whom the deployment's usage charges for a connection call, and as what: the person whose
+ * turn made it, else (absent) the workspace's owner (see OverseerImpl.#connectionCaller). */
+export type ConnectionCallCaller = {source: AdminUsageConnectionSource, userId?: string};
+
 /** Why an action failed to apply (see ActionLogEntry.applyError). */
 export type ApplyError = {message: string, retryable: boolean, outcomeUnknown?: true};
 
@@ -586,6 +590,13 @@ export type ActionRecord = {
   resolvedBy?: AiChatAuthorInfo;  // set when resolved (approved/rejected); absent while pending (or legacy)
   autoApproved?: boolean;         // set when applied automatically rather than by a human
   applyError?: ApplyError;  // see ActionLogEntry.applyError
+
+  /**
+   * Whom the deployment's usage charges for the action, as it stood when submitted: it is counted
+   * when it applies (see OverseerImpl.#recordApproval), by when its turn may have ended. Absent
+   * on records from before it was kept, which are charged as things stand when they apply.
+   */
+  countAs?: ConnectionCallCaller;
 
   /**
    * The reconciliation mark: set on each action a Gatekeeper.applyActions() call names, before

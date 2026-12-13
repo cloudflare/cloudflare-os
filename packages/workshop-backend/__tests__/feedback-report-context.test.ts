@@ -194,7 +194,8 @@ describe("the workspace a feedback report names", () => {
 
   it("leaves the workspace's storage, presence, sessions and alarm as they were",
       () => withWorkspace(async ws => {
-    // What setting the workspace up left to do is done first.
+    // What setting the workspace up left to do is done first, its usage sent among it.
+    await ws.impl.usage.flush();
     await vi.waitFor(async () => expect(await ws.state.storage.getAlarm()).toBeNull(),
         { timeout: 10_000 });
     let before = await memberVisibleState(ws);

@@ -1986,8 +1986,9 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   // --- Usage ---
-  // Aggregates from UsageDurableObject, unrecorded as listUsers() is: counts and costs, no one's
-  // workspaces.
+  // From UsageDurableObject, unrecorded as listUsers() and listWorkspaces() are: counts and
+  // costs, deployment-wide and per person, gadget, connection and blueprint, with the titles and
+  // owners of workspaces and gadgets those two show.
 
   get #usage() {
     return this.ctx.exports.UsageDurableObject.getByName("");

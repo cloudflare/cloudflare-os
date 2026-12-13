@@ -48,6 +48,7 @@ function about(gadgets: number, owner = "ada@example.com", title = "Workspace",
 // no gadget sharing, no per-person spend by purpose or workspace or calls by vendor, no calls by
 // source or runs in the day's totals.
 function asVersion2(sql: SqlStorage): void {
+  sql.exec("ALTER TABLE workspace_refs DROP COLUMN sequence");
   sql.exec("DROP INDEX gadget_refs_unlisted");
   sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
   sql.exec("DELETE FROM person_days WHERE kind = 'active'");
@@ -464,7 +465,8 @@ describe("UsageStore", () => {
     let { connections, overview } = await withStore(store => {
       let call = (day: string, vendor: string, fields: object = {}) => ({
         day, vendor, source: "chat" as const, userId: "ada@example.com", resource: "issue",
-        calls: 1, ...fields,
+        calls: 1, kind: "action" in fields ? "action" as const : "read" as const,
+        ...fields,
       });
       store.record({ workspaceId: "w1", connectionCalls: [
         call("2026-12-12", "github", { calls: 3 }),
@@ -502,17 +504,18 @@ describe("UsageStore", () => {
     ]);
   });
 
-  it("folds months past the daily rows into monthly ones, and reads both as one", async () => {
-    // The 15th of each of the 12 months to 12 December 2026, for two people.
-    let history: UsageBatch[] = Array.from({ length: 12 }, (_, i) => {
-      let day = new Date(Date.UTC(2025, 11 + i, 15)).toISOString().slice(0, 10);
+  it("folds months older than the longest window and the one before it, which reads never reach",
+      async () => {
+    // The 15th of each of the 30 months to 12 December 2026, for two people.
+    let history: UsageBatch[] = Array.from({ length: 30 }, (_, i) => {
+      let day = new Date(Date.UTC(2024, 5 + i, 15)).toISOString().slice(0, 10);
       return { workspaceId: `w${i % 2}`, opened: [day], about: about(1), usage: [
-        row(day, "ada@example.com", { turns: 2, cost: 1, model: i < 6 ? "gpt-5.2" : "m" }),
+        row(day, "ada@example.com", { turns: 2, cost: 1, model: i < 24 ? "gpt-5.2" : "m" }),
         row(day, "bob@example.com", { cost: 0.5, purpose: "gadget" }),
       ], gadgetsCreated: [{ day, userId: "ada@example.com", count: 1 }],
       gadgetOpens: [{ day, gadgetId: "1", userId: "bob@example.com", other: true }],
       connectionCalls: [{ day, vendor: "github", source: "chat", userId: "ada@example.com",
-        resource: "issue", calls: 2 }] };
+        kind: "read", resource: "issue", calls: 2 }] };
     });
     let people: DirectoryPerson[] = [
       { id: "ada@example.com", name: "Ada" }, { id: "bob@example.com", name: "Bob" },
@@ -538,12 +541,12 @@ describe("UsageStore", () => {
       while (store.fold(NOW)) folded++;
       return { before, after: reads(store), folded, again: store.fold(NOW) };
     });
-    // December 2025 to May 2026 end more than 184 days before 12 December 2026.
+    // June to November 2024 end 730 days or more before 12 December 2026.
     expect(folded).toBe(6);
     expect(again).toBe(false);
-    // Folding changes nothing a window reads: each folded month's day falls where its 15th does.
+    // Folding changes nothing a window reads, and every window and the one before it are exact.
     expect(after).toEqual(before);
-    expect(after[4].overview.spend.total.value).toBe(12 * 1.5);
+    expect(after[4].overview.spend.total).toEqual({ value: 12 * 1.5, previous: 12 * 1.5 });
     expect(after[4].overview.gadgets.used.value).toBe(2);
     expect(after[4].people.people.find(person => person.id === "ada@example.com")).toMatchObject(
         { activeDays: 12, turns: 24, spend: 12, workspaces: 2 });
@@ -569,7 +572,7 @@ describe("UsageStore", () => {
           row("2026-12-11", "ada@example.com", { cost: 2, purpose: "agent" })],
         gadgetOpens: [{ day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true }],
         connectionCalls: [{ day: "2026-12-11", vendor: "google", source: "automation",
-          userId: "ada@example.com", action: "Send email", calls: 2 },
+          userId: "ada@example.com", kind: "action", action: "Send email", calls: 2 },
         { day: "2026-12-11", vendor: "google", source: "chat", userId: "bob@example.com",
           calls: 5 }] });
       store.record({ workspaceId: "w2", about: about(0, "bob@example.com", "Bob's"),
@@ -615,7 +618,7 @@ describe("UsageStore", () => {
         ],
         gadgetRuns: [{ day: "2026-12-12", gadgetId: "2", runs: 3 }],
         connectionCalls: [{ day: "2026-12-12", vendor: "github", source: "gadget",
-          userId: "ada@example.com", gadgetId: "2", calls: 1 }],
+          userId: "ada@example.com", kind: "read", gadgetId: "2", calls: 1 }],
         usage: [row("2026-12-12", "ada@example.com", { cost: 4 })] });
         // Cy's workspace: a gadget no one opened, its owner last here a month ago.
         store.recordActive("cy@example.com", "2026-11-10");
@@ -716,6 +719,7 @@ describe("UsageStore", () => {
       new UsageStore(sql).recordActive("ada@example.com", "2026-12-01");
       sql.exec("DROP INDEX gadget_refs_unlisted");
       sql.exec("ALTER TABLE gadget_refs DROP COLUMN maker");
+      sql.exec("ALTER TABLE workspace_refs DROP COLUMN sequence");
       sql.exec("UPDATE usage_meta SET value = '6' WHERE key = 'schema'");
       return new UsageStore(sql).gadgets({ days: 7, sort: "created", direction: "desc",
         query: "", offset: 0, limit: 10 }, NOW);
@@ -797,7 +801,8 @@ describe("UsageStore", () => {
     let read = await withStore(store => {
       let call = (day: string, vendor: string, fields: object = {}) => ({
         day, vendor, source: "gadget" as const, userId: "ada@example.com", gadgetId: "1",
-        calls: 1, ...fields,
+        calls: 1, kind: "action" in fields ? "action" as const : "read" as const,
+        ...fields,
       });
       store.record({ workspaceId: "w1", about: { title: "Team", owner: "ada@example.com",
         gadgets: [
@@ -917,12 +922,81 @@ describe("UsageStore", () => {
     expect(read.missing).toContain("No blueprint has that ref.");
   });
 
+  it("applies a workspace's batch once, however often it is sent", async () => {
+    let spend = await withStore(store => {
+      let batch: UsageBatch = { workspaceId: "w1", sequence: 1,
+        usage: [row("2026-12-12", "ada@example.com", { cost: 2 })] };
+      store.record(batch);
+      store.record(batch);
+      store.record({ ...batch, sequence: 2 });
+      store.record({ ...batch, sequence: 1 });
+      // Numbered apart for each workspace, and unnumbered (the demo's) always applied.
+      store.record({ ...batch, workspaceId: "w2" });
+      store.record({ ...batch, sequence: undefined });
+      return store.overview(7, NOW, NO_DIRECTORY).spend.total.value;
+    });
+    expect(spend).toBe(8);
+  });
+
+  it("refuses tables a newer build wrote, leaving them as they are", async () => {
+    let { error, schema, spend } = await runInDurableObject(
+        env.TEST_USAGE.getByName(crypto.randomUUID()), (_instance, state) => {
+      let sql = state.storage.sql;
+      new UsageStore(sql).record({ workspaceId: "w1",
+        usage: [row("2026-12-12", "ada@example.com", { cost: 2 })] });
+      sql.exec("UPDATE usage_meta SET value = '99' WHERE key = 'schema'");
+      sql.exec("CREATE TABLE later (x INTEGER)");
+      let refused = "";
+      try {
+        refused = String(new UsageStore(sql));
+      } catch (thrown) {
+        refused = String(thrown);
+      }
+      return {
+        error: refused,
+        schema: sql.exec<{ value: string }>(
+          "SELECT value FROM usage_meta WHERE key = 'schema'").one().value,
+        spend: sql.exec<{ spend: number }>("SELECT sum(spend) AS spend FROM user_daily").one()
+          .spend + sql.exec("SELECT * FROM later").toArray().length,
+      };
+    });
+    expect(error).toMatch(/version 99 are newer/);
+    expect(schema).toBe("99");
+    expect(spend).toBe(2);
+  });
+
+  it("keeps what the windows before counted while a workspace says nothing new of itself",
+      async () => {
+    let kept = await withStore(store => {
+      let sql = (store as unknown as { sql: SqlStorage }).sql;
+      let memo = () => sql.exec("SELECT key FROM window_memo").toArray().length;
+      let kept: number[] = [];
+      store.record({ workspaceId: "w1", about: about(1) });
+      store.overview(7, NOW, NO_DIRECTORY);
+      kept.push(memo());
+      // The same, or retitled or shared anew: the windows before count none of that.
+      store.record({ workspaceId: "w1", about: about(1) });
+      store.record({ workspaceId: "w1", about: { ...about(1), title: "Renamed" } });
+      kept.push(memo());
+      // A gadget more, listed now: its opens count.
+      store.record({ workspaceId: "w1", about: about(2) });
+      kept.push(memo());
+      store.overview(7, NOW, NO_DIRECTORY);
+      // Another owner.
+      store.record({ workspaceId: "w1", about: about(2, "bob@example.com") });
+      kept.push(memo());
+      return kept;
+    });
+    expect(kept).toEqual([1, 1, 0, 0]);
+  });
+
   it("brings tables of the version before up to date, keeping what they hold", async () => {
     let overview = await withStore(store => {
       store.recordActive("ada@example.com", "2026-12-12");
       store.record({ workspaceId: "w1", usage: [row("2026-12-12", "ada@example.com",
         { turns: 1, cost: 2 })], connectionCalls: [{ day: "2026-12-12", vendor: "github",
-        source: "chat", userId: "ada@example.com", action: "Comment", calls: 3 }] });
+        source: "chat", userId: "ada@example.com", kind: "action", action: "Comment",
+        calls: 3 }] });
       // As version 1 left them.
       let sql = (store as unknown as { sql: SqlStorage }).sql;
       asVersion2(sql);
@@ -961,7 +1035,7 @@ describe("UsageStore", () => {
       ], gadgetOpens: [
         { day: "2026-12-12", gadgetId: "1", userId: "bob@example.com", other: true },
       ], connectionCalls: [{ day: "2026-12-12", vendor: "github", source: "gadget",
-        userId: "bob@example.com", calls: 2 }],
+        userId: "bob@example.com", kind: "read", calls: 2 }],
       gadgetRuns: [{ day: "2026-12-11", gadgetId: "1", runs: 4 }] });
       let sql = (store as unknown as { sql: SqlStorage }).sql;
       asVersion2(sql);
@@ -1005,11 +1079,11 @@ describe("UsageStore", () => {
         row("2026-12-12", "bob@example.com", { cost: 7 }),
       ], connectionCalls: [
         { day: "2026-12-12", vendor: "github", source: "automation", userId: "ada@example.com",
-          action: "Comment", calls: 2 },
+          kind: "action", action: "Comment", calls: 2 },
         { day: "2026-12-12", vendor: "github", source: "gadget", userId: "ada@example.com",
-          calls: 3 },
+          kind: "read", calls: 3 },
         { day: "2026-12-11", vendor: "google", source: "chat", userId: "ada@example.com",
-          calls: 1 },
+          kind: "read", calls: 1 },
       ] });
       store.record({ workspaceId: "w2", about: about(0, "ada@example.com", "Mine"),
         usage: [row("2026-12-12", "ada@example.com", { cost: 0.5 })] });
@@ -1101,18 +1175,22 @@ describe("UsageDurableObject", () => {
 });
 
 describe("UsageRecorder", () => {
-  function recorder(send: (batch: UsageBatch) => Promise<void>) {
+  function recorder(send: (batch: UsageBatch) => Promise<void>,
+                    about = async () => ({ title: "W", owner: "ada", gadgets: [] as never[] })) {
     let stored: PendingUsage | undefined;
     let pendings = 0;
     let instance = new UsageRecorder("w1", send,
         { get: () => stored && structuredClone(stored), put: pending => { stored = pending; } },
-        () => { pendings++; }, async () => ({ title: "W", owner: "ada", gadgets: [] }));
-    return { instance, stored: () => stored, pendings: () => pendings };
+        () => { pendings++; }, about);
+    return { instance, stored: () => stored, pendings: () => pendings,
+      store: (pending: unknown) => { stored = pending as PendingUsage; } };
   }
   let usage = { input: 10, output: 2, cacheRead: 5, cacheWrite: 0, totalTokens: 17,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 } };
+  let charge = (instance: UsageRecorder, cost = 1) =>
+    instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, cost, false);
 
-  it("stores what it gathers coalesced, and sends it as one batch once due", async () => {
+  it("stores what it gathers coalesced, and sends it as one numbered batch once due", async () => {
     let sent: UsageBatch[] = [];
     let { instance, stored, pendings } = recorder(async batch => { sent.push(batch); });
     instance.turn("ada", "m", "chat");
@@ -1124,52 +1202,115 @@ describe("UsageRecorder", () => {
     instance.gadgetCreated("ada", "2");
     instance.gadgetOpened("1", "bob", true);
     instance.gadgetOpened("1", "bob", true);
-    instance.connectionCall({ vendor: "github", source: "chat", userId: "ada", resource: "issue" });
-    instance.connectionCall({ vendor: "github", source: "chat", userId: "ada", resource: "issue" });
+    for (let kind of ["read", "read", "action"] as const) {
+      instance.connectionCall({ vendor: "github", source: "chat", userId: "ada", kind,
+        resource: "issue" });
+    }
     expect(pendings()).toBe(1);
-    expect(instance.dueAt()).toBe(stored()!.since + USAGE_FLUSH_DELAY_MS);
-    expect(stored()!.batch.usage).toHaveLength(1);
-    expect(stored()!.batch.usage![0]).toMatchObject(
+    let { gathered } = stored()!;
+    expect(instance.dueAt()).toBe(gathered!.since + USAGE_FLUSH_DELAY_MS);
+    expect(gathered!.batch.usage).toHaveLength(1);
+    expect(gathered!.batch.usage![0]).toMatchObject(
         { turns: 1, calls: 2, input: 20, cost: 1, confirmedCost: 0.5 });
 
     await instance.flush(true);
     expect(sent).toEqual([]);
     await instance.flush();
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ workspaceId: "w1", opened: [expect.any(String)],
+    expect(sent[0]).toMatchObject({ workspaceId: "w1", sequence: 1, opened: [expect.any(String)],
       // Each gadget made apart, its maker named.
       gadgetsCreated: [{ userId: "ada", count: 1, gadgetId: "1" },
         { userId: "ada", count: 1, gadgetId: "2" }], about: { title: "W", owner: "ada" },
       gadgetOpens: [{ gadgetId: "1", userId: "bob", other: true }],
-      connectionCalls: [{ vendor: "github", calls: 2 }] });
-    expect(stored()).toBeUndefined();
+      connectionCalls: [{ vendor: "github", kind: "read", calls: 2 },
+        { vendor: "github", kind: "action", calls: 1 }] });
+    expect(stored()).toEqual({ sequence: 1, described: JSON.stringify(sent[0].about) });
     expect(instance.dueAt()).toBeUndefined();
+
+    // The next batch reports the workspace only once it changes.
+    charge(instance);
+    await instance.flush();
+    instance.aboutChanged();
+    await instance.flush();
+    expect(sent.map(batch => [batch.sequence, batch.about !== undefined])).toEqual(
+        [[1, true], [2, false]]);
   });
 
-  it("keeps a batch whose send failed, with what was gathered meanwhile", async () => {
+  it("sends a batch again, unchanged and with its number, until it is acknowledged", async () => {
+    let fail = true;
+    let sent: UsageBatch[] = [];
+    let { instance, stored, pendings } = recorder(async batch => {
+      sent.push(structuredClone(batch));
+      // Gathered while the send is in flight.
+      charge(instance);
+      if (fail) throw new Error("unreachable");
+    });
+    charge(instance);
+    await instance.flush();
+    let { sending, gathered } = stored()!;
+    expect(sending!.batch).toEqual(sent[0]);
+    expect(gathered!.batch.usage![0]).toMatchObject({ calls: 1 });
+    expect(instance.dueAt()).toBe(sending!.sentAt + USAGE_FLUSH_DELAY_MS);
+    expect(pendings()).toBe(2);
+    // Not due again yet.
+    await instance.flush(true);
+    expect(sent).toHaveLength(1);
+    fail = false;
+    await instance.flush();
+    // The same batch, then what was gathered meanwhile, and what that send gathered waits.
+    expect(sent.map(batch => batch.sequence)).toEqual([1, 1, 2]);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[2]).toMatchObject({ usage: [{ calls: 2 }] });
+    expect(stored()!.sending).toBeUndefined();
+    expect(stored()!.gathered!.batch.usage![0]).toMatchObject({ calls: 1 });
+  });
+
+  it("sends an unacknowledged batch from its storage after the workspace is evicted", async () => {
+    let sent: UsageBatch[] = [];
+    let first = recorder(async () => await new Promise<void>(() => {}));
+    charge(first.instance);
+    void first.instance.flush();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    let { sending } = first.stored()!;
+    expect(sending!.batch.sequence).toBe(1);
+    // Evicted mid-send: a new instance over the same storage.
+    let second = recorder(async batch => { sent.push(batch); });
+    second.store(first.stored());
+    await second.instance.flush(true);
+    expect(sent).toEqual([]);
+    await second.instance.flush();
+    expect(sent).toEqual([sending!.batch]);
+  });
+
+  it("goes on from a record from before batches were numbered", async () => {
+    let sent: UsageBatch[] = [];
+    let { instance, store } = recorder(async batch => { sent.push(batch); });
+    store({ since: 0, batch: { opened: ["2026-12-01"] } });
+    expect(instance.dueAt()).toBe(USAGE_FLUSH_DELAY_MS);
+    await instance.flush(true);
+    expect(sent).toMatchObject([{ sequence: 1, opened: ["2026-12-01"], about: { title: "W" } }]);
+  });
+
+  it("reports a deleted workspace with no gadgets, and keeps it until acknowledged", async () => {
     let fail = true;
     let sent: UsageBatch[] = [];
     let { instance, stored } = recorder(async batch => {
-      // Gathered while the send is in flight.
-      instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, 1, false);
-      if (fail) throw new Error("unreachable");
       sent.push(batch);
-    });
-    instance.charge({ userId: "ada", model: "m", purpose: "chat", usage }, 1, false);
-    await instance.flush();
-    expect(stored()!.batch.usage![0]).toMatchObject({ calls: 2, cost: 2 });
+      if (fail) throw new Error("unreachable");
+    }, async () => ({ title: "W", gadgets: [{ gadgetId: "1", title: "G", created: "2026-12-01" }] }));
+    instance.gadgetCreated("ada", "1");
+    await instance.deleted();
+    expect(sent).toMatchObject([{ sequence: 1, gadgetsCreated: [{ count: 1 }],
+      about: { gadgets: [] } }]);
+    expect(instance.reportingDeletion()).toBe(true);
+    expect(instance.dueAt()).toBeDefined();
     fail = false;
     await instance.flush();
-    expect(sent[0].usage![0]).toMatchObject({ calls: 2, cost: 2 });
-    // What the successful send gathered meanwhile waits for the next.
-    expect(stored()!.batch.usage![0]).toMatchObject({ calls: 1 });
-  });
-
-  it("sends what is left, and no gadgets, when the workspace is deleted", async () => {
-    let sent: UsageBatch[] = [];
-    let { instance } = recorder(async batch => { sent.push(batch); });
-    instance.gadgetCreated("ada");
-    await instance.deleted();
-    expect(sent).toMatchObject([{ gadgetsCreated: [{ count: 1 }], about: { gadgets: [] } }]);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(instance.dueAt()).toBeUndefined();
+    expect(instance.reportingDeletion()).toBe(false);
+    expect(stored()!.deleted).toBe("reported");
   });
 });
+

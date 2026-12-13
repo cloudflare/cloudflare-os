@@ -1,5 +1,6 @@
 import {
-  ADMIN_USAGE_CONNECTION_SOURCES, ADMIN_USAGE_PURPOSES, MAX_DIRECTORY_TEXT_LENGTH,
+  ADMIN_USAGE_CONNECTION_SOURCES, ADMIN_USAGE_PURPOSES, MAX_ADMIN_USAGE_DAYS,
+  MAX_DIRECTORY_TEXT_LENGTH,
   type AdminUsageConnection, type AdminUsageNamedCount, type AdminUsageBlueprint, type AdminUsageCount,
   type AdminUsageModelSpend, type AdminUsageOverview, type AdminUsagePeoplePage,
   type AdminUsagePeopleSort, type AdminUsagePerson, type AdminUsagePurpose, type NamedUser,
@@ -34,9 +35,9 @@ import {
 // gadget_refs), which keeps the rows that name them small.
 //
 // The daily rows of a month that ended more than DAILY_DAYS ago are folded into monthly rows of
-// the same shape (see fold()), so that the store grows by months, not days. A window that reaches past the daily rows counts each folded month whose 15th
-// it covers, whole; every window up to 90 days, and the one before it, is exact. Measured at
-// 10,000 accounts over a year: see __tests__/usage-load.test.ts.
+// the same shape (see fold()), so that the store grows by months, not days. No window and the
+// one before it reach a folded month, so every one is exact. Measured at 10,000 accounts over two
+// years: see __tests__/usage-load.test.ts.
 //
 // People are known by canonical id, workspaces by Overseer id and gadgets by workspace and
 // WorkpieceId. A blueprint is known by a surrogate integer `ref`, which stands for its id: the id
@@ -44,9 +45,9 @@ import {
 
 const DAY_MS = 24 * 60 * 60_000;
 
-/** How many days back daily rows are kept at least: a 90-day window and the one before it, and a
- * few to spare. A month is folded once all of it is older than this. */
-export const DAILY_DAYS = 184;
+/** How many days back daily rows are kept at least: the longest window and the one before it.
+ * A month is folded once all of it is older than this. */
+export const DAILY_DAYS = 2 * MAX_ADMIN_USAGE_DAYS;
 
 // Models in AdminUsageOverview.spend.byModel before the rest are summed as "other".
 const TOP_MODELS = 8;
@@ -101,8 +102,11 @@ export type BlueprintUse = {
 export type UsageBatch = {
   /** The workspace (Overseer) id every entry belongs to. */
   workspaceId: string;
+  /** The batch's number among the workspace's, each greater than the last: one numbered no
+   * greater than the last applied is a send repeated, and ignored. */
+  sequence?: number;
   usage?: UsageRow[];
-  /** Days (YYYY-MM-DD) the workspace was active. */
+  /** Days (YYYY-MM-DD) someone opened the workspace. */
   opened?: string[];
   /** Gadgets made permanent, by day and the person who did, each also a build (see `built`): one
    * naming its `gadgetId` (as `about` does) makes that person its maker. */
@@ -114,12 +118,13 @@ export type UsageBatch = {
   /** Gadgets opened, by day and person, once each: `gadgetId` is the workspace's own (a
    * WorkpieceId), `other` whether the person is not the workspace's owner. */
   gadgetOpens?: { day: string; gadgetId: string; userId: string; other: boolean }[];
-  /** Reads and actions mediated for connections, by day, vendor, source and person, under the
-   * connection's resource type and the action's kind (closed names: never what was read or done). */
-  /** `gadgetId` names the gadget whose code, UI or hook made the call, if one did. */
+  /** Reads made and actions applied for connections (`kind`), by day, vendor, source and person,
+   * under the connection's resource type and an action's kind's label (closed names: never what
+   * was read or done). `gadgetId` names the gadget whose code, UI or hook made the call, if one
+   * did. */
   connectionCalls?: {
     day: string; vendor: string; source: AdminUsageConnectionSource; userId: string;
-    resource?: string; action?: string; gadgetId?: string; calls: number;
+    kind: "read" | "action"; resource?: string; action?: string; gadgetId?: string; calls: number;
   }[];
   /** Hook firings that woke a gadget, by day. */
   gadgetRuns?: { day: string; gadgetId: string; runs: number }[];
@@ -377,7 +382,8 @@ const MODEL_COLUMNS = `calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL,
 // The tables' version, kept in usage_meta as `schema`. A store at an earlier one is brought up to
 // date by MIGRATIONS, MIGRATIONS[n - 1] taking version n to n + 1, when it is next opened; a
 // change to a table adds one and creates the table anew in #create() as it now is.
-const SCHEMA_VERSION = 7;
+// A store at a later version, which a newer build wrote, is refused, never written.
+const SCHEMA_VERSION = 8;
 const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   // 2: builders are people who built, no longer anyone who started a turn, who are now chatters;
   // spend by purpose and actions are kept by day; workspaces and gadgets are described.
@@ -471,6 +477,8 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
           usageDay(Date.now()));
     }
   },
+  // 8: a workspace's batches are numbered, so that one sent again is applied once.
+  sql => sql.exec("ALTER TABLE workspace_refs ADD COLUMN sequence INTEGER"),
 ];
 
 /**
@@ -488,6 +496,9 @@ export class UsageStore {
       // New, or from before the tables had a version, which only a development build wrote.
       for (let name of tables) sql.exec(`DROP TABLE "${name}"`);
       this.#create();
+    } else if (Number(schema) > SCHEMA_VERSION) {
+      throw new Error(`Usage tables at version ${schema} are newer than this build's ` +
+          `${SCHEMA_VERSION}, so they are left alone.`);
     } else {
       for (let version = Number(schema); version < SCHEMA_VERSION; version++) {
         MIGRATIONS[version - 1](sql);
@@ -516,9 +527,10 @@ export class UsageStore {
       user_id TEXT NOT NULL UNIQUE) STRICT`);
     // A workspace's title and owner (a user ref) and a gadget's title, output and day made are
     // what the workspace last said (UsageBatch.about); `live` is 0 for a gadget it no longer has,
-    // and `maker` (a user ref) who made it, where recorded (UsageBatch.gadgetsCreated).
+    // and `maker` (a user ref) who made it, where recorded (UsageBatch.gadgetsCreated). A
+    // workspace's `sequence` is that of the last batch applied (UsageBatch.sequence).
     sql.exec(`CREATE TABLE IF NOT EXISTS workspace_refs (ref INTEGER PRIMARY KEY,
-      workspace TEXT NOT NULL UNIQUE, title TEXT, owner INTEGER) STRICT`);
+      workspace TEXT NOT NULL UNIQUE, title TEXT, owner INTEGER, sequence INTEGER) STRICT`);
     sql.exec(`CREATE TABLE IF NOT EXISTS gadget_refs (ref INTEGER PRIMARY KEY,
       ws INTEGER NOT NULL, gadget TEXT NOT NULL, title TEXT, output TEXT, created TEXT,
       live INTEGER NOT NULL DEFAULT 1, sharing TEXT, collaborators INTEGER NOT NULL DEFAULT 0,
@@ -545,6 +557,11 @@ export class UsageStore {
         "actions INTEGER NOT NULL", "user, $, vendor");
     both("model", `model TEXT NOT NULL, purpose TEXT NOT NULL, ${MODEL_COLUMNS}`,
         "$, model, purpose");
+    // For the reads of one model, purpose or vendor over a window (People's filters, one
+    // gatekeeper), which by person or gadget first would read every day kept.
+    index("user_model_daily_on ON user_model_daily (model, day, spend)");
+    index("user_purpose_daily_on ON user_purpose_daily (purpose, day, spend)");
+    index("user_vendor_daily_on ON user_vendor_daily (vendor, day, calls, actions)");
     // `opened` is 1 when the workspace was active that day; monthly, `opened_days` counts them.
     table(`workspace_daily (day TEXT NOT NULL, ws INTEGER NOT NULL, opened INTEGER NOT NULL,
       spend REAL NOT NULL, PRIMARY KEY (day, ws))`);
@@ -567,6 +584,7 @@ export class UsageStore {
     // source, `actions` of them actions.
     both("gadget_calls", "gadget INTEGER NOT NULL, vendor TEXT NOT NULL, source TEXT NOT NULL, " +
         "calls INTEGER NOT NULL, actions INTEGER NOT NULL", "gadget, $, vendor, source");
+    index("gadget_calls_daily_on ON gadget_calls_daily (vendor, day, source, calls)");
     // The last day (a day number, see dayNumber()) a gadget's own calls reached a vendor.
     table(`gadget_services (gadget INTEGER NOT NULL, vendor TEXT NOT NULL, last INTEGER NOT NULL,
       PRIMARY KEY (gadget, vendor))`);
@@ -804,8 +822,14 @@ export class UsageStore {
    * Synchronous, so that a caller can apply a batch whole or not at all.
    */
   record(batch: UsageBatch, known: Map<string, BlueprintRefInfo> = new Map()): void {
-    this.#setMeta("data_through", String(Date.now()));
     let ws = this.#ref("workspace_refs", batch.workspaceId);
+    if (batch.sequence !== undefined) {
+      let { sequence } = this.sql.exec<{ sequence: number | null }>(
+        "SELECT sequence FROM workspace_refs WHERE ref = ?", ws).one();
+      if (sequence !== null && batch.sequence <= sequence) return;
+      this.sql.exec("UPDATE workspace_refs SET sequence = ? WHERE ref = ?", batch.sequence, ws);
+    }
+    this.#setMeta("data_through", String(Date.now()));
     let users = new Map<string, number>();
     let user = (userId: string) => {
       let ref = users.get(userId);
@@ -890,6 +914,7 @@ export class UsageStore {
     }
     for (let call of batch.connectionCalls ?? []) {
       let vendor = clampText(call.vendor, MAX_NAME_LENGTH);
+      let actions = call.kind === "action" ? call.calls : 0;
       this.sql.exec(
         `INSERT INTO connection_daily (day, vendor, source, resource, action, calls)
          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls`,
@@ -900,12 +925,12 @@ export class UsageStore {
         `INSERT INTO connection_vendor_daily (day, vendor, calls, actions) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
            actions = actions + excluded.actions`,
-        call.day, vendor, call.calls, call.action ? call.calls : 0);
+        call.day, vendor, call.calls, actions);
       this.sql.exec(
         `INSERT INTO user_vendor_daily (user, day, vendor, calls, actions) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
            actions = actions + excluded.actions`,
-        user(call.userId), call.day, vendor, call.calls, call.action ? call.calls : 0);
+        user(call.userId), call.day, vendor, call.calls, actions);
       this.#mark("connection_people_days", { vendor, user: user(call.userId) }, call.day);
       this.#mark("connection_workspace_days", { vendor, ws }, call.day);
       if (call.gadgetId !== undefined) {
@@ -918,7 +943,7 @@ export class UsageStore {
           `INSERT INTO gadget_calls_daily (gadget, day, vendor, source, calls, actions)
            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls,
              actions = actions + excluded.actions`,
-          gadget, call.day, vendor, call.source, call.calls, call.action ? call.calls : 0);
+          gadget, call.day, vendor, call.source, call.calls, actions);
       }
       this.#track(call.day);
     }
@@ -929,12 +954,11 @@ export class UsageStore {
     }
     if (batch.about) {
       let { title, owner, gadgets } = batch.about;
+      let counted = this.#countedOf(ws);
       this.sql.exec("UPDATE workspace_refs SET title = ?, owner = ? WHERE ref = ?",
           clampText(title, MAX_DIRECTORY_TEXT_LENGTH), owner === undefined ? null : user(owner),
           ws);
       this.sql.exec("UPDATE gadget_refs SET live = 0 WHERE ws = ?", ws);
-      // An owner, who may have changed, counts among those whose gadgets reached others.
-      this.sql.exec("DELETE FROM window_memo");
       for (let gadget of gadgets) {
         this.sql.exec(
           `UPDATE gadget_refs SET title = ?, output = ?, created = ?, live = 1, sharing = ?,
@@ -947,6 +971,10 @@ export class UsageStore {
       this.sql.exec(
         `INSERT INTO workspace_gadgets (ws, count) VALUES (?, ?)
          ON CONFLICT DO UPDATE SET count = excluded.count`, ws, gadgets.length);
+      // What the windows before counted (#before()) stands unless this workspace's part in it
+      // did. That part, its owner and which of its gadgets are listed, reaches into every past
+      // day its gadgets were opened, so it is all of the kept figures that go.
+      if (this.#countedOf(ws) !== counted) this.sql.exec("DELETE FROM window_memo");
     }
     for (let use of batch.blueprintUses ?? []) {
       let ref = this.#ensureRef(use.blueprintId, known.get(use.blueprintId) ??
@@ -973,6 +1001,17 @@ export class UsageStore {
         `UPDATE blueprint_refs SET build_cost = ${this.#workspaceSpend("?1", "'0000-00-00'")}
          WHERE ref = ?2 AND build_cost IS NULL`, ws, ref);
     }
+  }
+
+  // What of workspace `ws` the windows before count (see #before()): its owner, among those whose
+  // gadgets reached others, and its gadgets that are listed, whose opens count.
+  #countedOf(ws: number): string {
+    let { owner } = this.sql.exec<{ owner: number | null }>(
+      "SELECT owner FROM workspace_refs WHERE ref = ?", ws).one();
+    let listed = this.sql.exec<{ ref: number }>(
+      "SELECT ref FROM gadget_refs WHERE ws = ? AND live = 1 AND title IS NOT NULL ORDER BY ref",
+      ws).toArray().map(row => row.ref);
+    return JSON.stringify([owner, listed]);
   }
 
   #addGadgetDay(day: string, gadget: number, add: { opens?: number; runs?: number }): void {
@@ -1044,10 +1083,12 @@ export class UsageStore {
   }
 
   // The rows a window counts of a daily table and its monthly table, as one subquery: `daily` and
-  // `monthly` select the same columns, each ending in a WHERE clause. Takes #bindings().
+  // `monthly` select the same columns, each ending in a WHERE clause. Takes #bindings(). A folded
+  // month counts only when the window plainly holds all of it, which no window and the one
+  // before it reach (see DAILY_DAYS), so that none counts part of a month as if it were whole.
   #span(daily: string, monthly: string): string {
     return `(${daily} AND day BETWEEN ?1 AND ?2
-      UNION ALL ${monthly} AND month < ?3 AND month || '-15' BETWEEN ?1 AND ?2)`;
+      UNION ALL ${monthly} AND month < ?3 AND month || '-01' >= ?1 AND month || '-31' <= ?2)`;
   }
 
   // The bindings #span() takes for the days `from` to `to`.
@@ -1316,7 +1357,7 @@ export class UsageStore {
 
   // What the window before `window` counted of people (#adoption()), gadgets opened (by kind) and
   // workspaces opened: past days only, which the store keeps (window_memo) until usage arrives for
-  // one of them (see #track()) or a workspace describes itself anew, so that only the first
+  // one of them (see #track()) or a workspace's part in them changes, so that only the first
   // overview of a day for each length reads them.
   #before(window: UsageWindow): Before {
     let [from, to] = [dayNumber(window.previousFrom), dayNumber(window.previousTo)];

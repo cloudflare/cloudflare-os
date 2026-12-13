@@ -350,7 +350,7 @@ describe("durable agent calls", () => {
     expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
     expect(messages(impl).map(msg => msg.type)).toEqual(["agentCallback", "error"]);
     await impl.deliverDirtyChats();
-    expect(await impl.ctx.storage.getAlarm()).toBeNull();
+    expect(await impl.ctx.storage.getAlarm()).toBe(impl.usage.dueAt() ?? null);
   }));
 
   it("the alarm handler holds the DO across the drain between two chained turns",
@@ -406,7 +406,7 @@ describe("durable agent calls", () => {
     await handler;
     expect(messages(impl).map(msg => msg.type === "agentCallback" ? msg.methodName : msg.type))
         .toEqual(["first", "error", "second", "error"]);
-    expect(await impl.ctx.storage.getAlarm()).toBeNull();
+    expect(await impl.ctx.storage.getAlarm()).toBe(impl.usage.dueAt() ?? null);
   }));
 
   it("a retry that fails again re-arms a fresh keep-alive period rather than re-firing at once",
@@ -473,6 +473,8 @@ describe("durable agent calls", () => {
     releases[1]();
     await waitFor(() => impl.storage.chatMeta.get(CHAT_ID).activeAgent === undefined &&
         messages(impl).filter(msg => msg.type === "error").length === 2);
+    // The turns' usage, sent, is no work of theirs.
+    await impl.usage.flush();
     await impl.deliverDirtyChats();
     expect(await impl.ctx.storage.getAlarm()).toBeNull();
 

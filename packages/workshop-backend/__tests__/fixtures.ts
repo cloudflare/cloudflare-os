@@ -98,6 +98,8 @@ export async function openFakeOverseer(
       joinOutputsFanout: () => () => {},
       ensureObserver: async () => {},
       recordGadgetAnalytics: () => {},
+      recordOpened: () => {},
+      recordGadgetOpen: () => {},
       wrapUserDo: (stub: unknown) => stub,
       // What open() consults for a non-owner's access: the permission-graph lookup and (for
       // "build") observer verification in one. The sharing manager is reached to redeem a share

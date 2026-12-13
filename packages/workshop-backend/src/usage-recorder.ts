@@ -22,9 +22,25 @@ export type UsageCharge = {
   usage: Usage;
 };
 
-/** What a workspace has gathered and not yet sent: a UsageBatch less its workspace, and when the
- * first of it was gathered (or a send of it last failed), in epoch ms. */
-export type PendingUsage = { since: number; batch: Omit<UsageBatch, "workspaceId"> };
+/** What a workspace gathers into a batch: a UsageBatch less its workspace, number and `about`. */
+export type GatheredUsage = Omit<UsageBatch, "workspaceId" | "sequence" | "about">;
+
+/**
+ * A workspace's usage not yet acknowledged, kept for good once there is any (see UsageRecorder):
+ * the number of the last batch it made; what it has gathered since, from `since` (epoch ms); the
+ * batch it made last, until UsageDurableObject acknowledges it, last sent at `sentAt` (and
+ * whether it is the one that reports the workspace deleted); what
+ * `about` it reported that UsageDurableObject acknowledged; and, once the workspace is deleted,
+ * whether a batch saying so is acknowledged yet.
+ * A record from before batches were numbered is `{since, batch}`, still gathering.
+ */
+export type PendingUsage = {
+  sequence: number;
+  gathered?: { since: number; batch: GatheredUsage };
+  sending?: { sentAt: number; batch: UsageBatch; deletion?: true };
+  described?: string;
+  deleted?: "reporting" | "reported";
+};
 
 /** The usage row one model request adds: one call, its tokens, and `cost` dollars, all of them
  * confirmed when AI Gateway priced it. */
@@ -42,7 +58,7 @@ const SUMMED = ["calls", "turns", "input", "output", "cacheRead", "cacheWrite", 
   "confirmedCost"] as const;
 
 // `from` added into `into`, coalesced by the keys UsageStore rolls up by.
-function merge(into: PendingUsage["batch"], from: PendingUsage["batch"]): void {
+function merge(into: GatheredUsage, from: GatheredUsage): void {
   for (let row of from.usage ?? []) {
     let sum = (into.usage ??= []).find(other => other.day === row.day &&
         other.userId === row.userId && other.model === row.model && other.purpose === row.purpose);
@@ -69,7 +85,8 @@ function merge(into: PendingUsage["batch"], from: PendingUsage["batch"]): void {
   for (let call of from.connectionCalls ?? []) {
     let sum = (into.connectionCalls ??= []).find(other => other.day === call.day &&
         other.vendor === call.vendor && other.source === call.source &&
-        other.userId === call.userId && other.resource === call.resource &&
+        other.userId === call.userId && other.kind === call.kind &&
+        other.resource === call.resource &&
         other.action === call.action && other.gadgetId === call.gadgetId);
     if (sum) sum.calls += call.calls;
     else into.connectionCalls.push({ ...call });
@@ -91,14 +108,21 @@ function merge(into: PendingUsage["batch"], from: PendingUsage["batch"]): void {
 }
 
 /**
- * Gathers one workspace's usage (model requests, turns, days active, gadgets made, changed, opened
- * and woken, connection calls, blueprints used and published), coalesced as UsageStore rolls it
- * up, and sends it to UsageDurableObject as one UsageBatch with what the workspace is now
- * (UsageBatch.about), never per request. What is gathered is stored with the workspace as it is
- * gathered (`storage`), so that eviction loses none of it: the Overseer's alarm sends it once
- * USAGE_FLUSH_DELAY_MS have passed (see dueAt()), and keeps it for the next try when a send fails.
- * Lost all the same: what a workspace gathered when a send at its deletion (deleted()) fails.
- * Counted twice: a batch whose send was applied but whose answer was lost.
+ * Gathers one workspace's usage (model requests, turns, days active, gadgets made, opened and
+ * woken, connection calls, blueprints used and published), coalesced as UsageStore rolls it up,
+ * and sends it to UsageDurableObject as one UsageBatch, never per request, with what the
+ * workspace is now (UsageBatch.about) when that changed. What is gathered is stored with the
+ * workspace as it is gathered (`storage`), so that eviction loses none of it, and the Overseer's
+ * alarm sends it once USAGE_FLUSH_DELAY_MS have passed (see dueAt()).
+ *
+ * Each batch is made once, numbered (UsageBatch.sequence), and stored as made until
+ * UsageDurableObject acknowledges it: until then it is sent again, unchanged, USAGE_FLUSH_DELAY_MS
+ * after each failed send, and what is gathered meanwhile waits for the next batch.
+ * UsageDurableObject applies a workspace's batch numbered no higher than the last it applied as
+ * a repeat, which it ignores, so that a batch whose send was applied but whose answer was lost
+ * counts once. A deleted workspace (deleted()) does the same, its last batch reporting no gadgets,
+ * and the Overseer keeps its storage until that is acknowledged (see reportingDeletion()): what
+ * is gathered after that is lost with it.
  */
 export class UsageRecorder {
   constructor(private workspaceId: string,
@@ -107,7 +131,7 @@ export class UsageRecorder {
                 get(): PendingUsage | undefined;
                 put(pending: PendingUsage | undefined): void;
               },
-              // Called when usage is first gathered, so that the alarm is set for dueAt().
+              // Called when dueAt() changes, so that the alarm is set for it.
               private onPending: () => void,
               // What the workspace is now, which every batch reports.
               private about: () => Promise<NonNullable<UsageBatch["about"]>>) {}
@@ -125,7 +149,7 @@ export class UsageRecorder {
     }] });
   }
 
-  /** The workspace was active today (UTC). */
+  /** Someone opened the workspace today (UTC). */
   opened(): void {
     this.#add({ opened: [usageDay(Date.now())] });
   }
@@ -136,10 +160,16 @@ export class UsageRecorder {
     this.#add({ gadgetOpens: [{ day: usageDay(Date.now()), gadgetId, userId, other }] });
   }
 
-  /** The workspace's gadgets changed: the next batch reports them. */
-  gadgetsChanged(): void {
+  /** What a batch reports of the workspace (its title, owner, gadgets, or who can reach them) may
+   * have changed: the next batch reports it if it did. */
+  aboutChanged(): void {
+    this.#aboutChanges++;
     this.#add({});
   }
+
+  // Calls to aboutChanged() in this instance, so that a change made while `about` is read is not
+  // taken for read.
+  #aboutChanges = 0;
 
   /** `userId` merged changes that touched a gadget or automation today. */
   built(userId: string): void {
@@ -151,10 +181,11 @@ export class UsageRecorder {
     this.#add({ gadgetRuns: [{ day: usageDay(Date.now()), gadgetId, runs: 1 }] });
   }
 
-  /** A read or action mediated for a connection of `vendor`, charged to `userId`, made by gadget
-   * `gadgetId`'s code, UI or hook if one made it. */
+  /** A read made, or an action applied, for a connection of `vendor`, charged to `userId`, made
+   * by gadget `gadgetId`'s code, UI or hook if one made it. */
   connectionCall(call: { vendor: string; source: AdminUsageConnectionSource; userId: string;
-                         resource?: string; action?: string; gadgetId?: string }): void {
+                         kind: "read" | "action"; resource?: string; action?: string;
+                         gadgetId?: string }): void {
     this.#add({ connectionCalls: [{ day: usageDay(Date.now()), ...call, calls: 1 }] });
   }
 
@@ -181,54 +212,128 @@ export class UsageRecorder {
     }] });
   }
 
-  /** When what is gathered is due to be sent, in epoch ms; undefined when nothing is. */
+  /** When what is unacknowledged is due to be sent, in epoch ms; undefined when nothing is. */
   dueAt(): number | undefined {
-    let pending = this.storage.get();
-    return pending && pending.since + USAGE_FLUSH_DELAY_MS;
+    let { sending, gathered } = this.#pending() ?? {};
+    if (sending) return sending.sentAt + USAGE_FLUSH_DELAY_MS;
+    return gathered && gathered.since + USAGE_FLUSH_DELAY_MS;
   }
 
-  #add(batch: PendingUsage["batch"]): void {
-    let pending = this.storage.get();
-    if (pending) {
-      merge(pending.batch, batch);
+  // What is stored, as numbered batches keep it.
+  #pending(): PendingUsage | undefined {
+    let stored = this.storage.get() as PendingUsage | { since: number; batch: GatheredUsage } |
+        undefined;
+    return stored && "batch" in stored
+      ? { sequence: 0, gathered: { since: stored.since, batch: stored.batch } } : stored;
+  }
+
+  #add(batch: GatheredUsage): void {
+    let pending = this.#pending() ?? { sequence: 0 };
+    if (pending.gathered) {
+      merge(pending.gathered.batch, batch);
       this.storage.put(pending);
     } else {
-      this.storage.put({ since: Date.now(), batch });
-      this.onPending();
+      this.storage.put({ ...pending, gathered: { since: Date.now(), batch } });
+      if (!pending.sending) this.onPending();
     }
   }
 
-  /** Send what is gathered, now or (`onlyDue`) if it is due. A failure is logged, and what failed
-   * is kept, to be sent with what is gathered meanwhile USAGE_FLUSH_DELAY_MS on. Never throws. */
+  // The current flush(), which another waits for rather than sending the same batch beside it.
+  #flushing?: Promise<void>;
+
+  /** Send what is unacknowledged, now or (`onlyDue`) if it is due: the batch made last, then, once
+   * that is acknowledged, one of what is gathered, if that is due too or not `onlyDue`. A failure
+   * is logged, and the batch kept, to be sent again USAGE_FLUSH_DELAY_MS on. Never throws. */
   async flush(onlyDue = false): Promise<void> {
-    let pending = this.storage.get();
-    if (!pending || (onlyDue && pending.since + USAGE_FLUSH_DELAY_MS > Date.now())) return;
-    this.storage.put(undefined);
+    while (this.#flushing) await this.#flushing;
+    let due = this.dueAt();
+    if (due === undefined || (onlyDue && due > Date.now())) return;
+    this.#flushing = this.#flush(!onlyDue).finally(() => this.#flushing = undefined);
+    await this.#flushing;
+  }
+
+  async #flush(now: boolean): Promise<void> {
     try {
-      let about = await this.about();
-      await this.send({ workspaceId: this.workspaceId, ...pending.batch, about });
+      for (;;) {
+        let pending = this.#pending();
+        if (!pending) return;
+        if (!pending.sending) {
+          let { gathered } = pending;
+          if (!gathered || !(now || pending.deleted === "reporting" ||
+              gathered.since + USAGE_FLUSH_DELAY_MS <= Date.now())) {
+            return;
+          }
+          now = false;
+          pending = await this.#make();
+          if (!pending.sending) continue;
+        }
+        let { batch, deletion } = pending.sending!;
+        await this.send(batch);
+        // Acknowledged.
+        pending = this.#pending()!;
+        delete pending.sending;
+        if (batch.about) pending.described = JSON.stringify(batch.about);
+        if (deletion) pending.deleted = "reported";
+        this.storage.put(pending);
+        this.onPending();
+      }
     } catch (error) {
       logger.warn("failed to record workspace usage", { event: "usage.record.failed", error });
-      let meanwhile = this.storage.get();
-      if (meanwhile) merge(pending.batch, meanwhile.batch);
-      this.storage.put({ since: Date.now(), batch: pending.batch });
-      if (!meanwhile) this.onPending();
+      let pending = this.#pending();
+      if (pending?.sending) {
+        pending.sending.sentAt = Date.now();
+        this.storage.put(pending);
+        this.onPending();
+      }
     }
   }
 
-  /** Send what is gathered as the workspace is deleted, which leaves it no gadgets, and leaves
-   * the workspace's storage as the deletion left it. A failure is logged, losing it, and never
-   * throws. */
-  async deleted(): Promise<void> {
-    let pending = this.storage.get();
-    try {
-      let about = await this.about();
-      await this.send({ workspaceId: this.workspaceId, ...pending?.batch,
-        about: { ...about, gadgets: [] } });
-    } catch (error) {
-      logger.warn("failed to record a deleted workspace's usage", {
-        event: "usage.record.failed", error,
-      });
+  // Make what is gathered the next batch, with what the workspace is now if that is not what
+  // UsageDurableObject last acknowledged.
+  async #make(): Promise<PendingUsage> {
+    let changes = this.#aboutChanges;
+    let about = await this.about();
+    let pending = this.#pending()!;
+    if (pending.deleted) about = { ...about, gadgets: [] };
+    let described = JSON.stringify(about);
+    let { sequence, gathered } = pending;
+    let changed = this.#aboutChanges !== changes;
+    if (described === pending.described && !Object.keys(gathered!.batch).length) {
+      // Nothing to send.
+      let { gathered: _, ...rest } = pending;
+      this.storage.put(changed ? { ...rest, gathered: { since: Date.now(), batch: {} } } : rest);
+      if (changed) this.onPending();
+      return this.#pending()!;
     }
+    let batch: UsageBatch = {
+      workspaceId: this.workspaceId, sequence: sequence + 1, ...gathered!.batch,
+      ...described !== pending.described && { about },
+    };
+    let made: PendingUsage = { ...pending, sequence: sequence + 1, sending: { sentAt: Date.now(),
+      batch, ...pending.deleted === "reporting" && { deletion: true as const } } };
+    delete made.gathered;
+    // A change while `about` was read, which it may have missed, waits for the next batch.
+    if (changed) made.gathered = { since: Date.now(), batch: {} };
+    this.storage.put(made);
+    return made;
+  }
+
+  /** Report the workspace deleted, which leaves it no gadgets, as the next batch, and send it. The
+   * workspace's storage is to be kept while reportingDeletion(), which this makes true before it
+   * returns its promise, the alarm sending it again meanwhile. Never throws. */
+  async deleted(): Promise<void> {
+    this.#add({});
+    let pending = this.#pending()!;
+    pending.deleted ??= "reporting";
+    // Said in the batch whatever it said before, since it must be acknowledged.
+    delete pending.described;
+    this.storage.put(pending);
+    await this.flush();
+  }
+
+  /** Whether the workspace was deleted (deleted()) and UsageDurableObject has yet to acknowledge a
+   * batch saying so. */
+  reportingDeletion(): boolean {
+    return this.#pending()?.deleted === "reporting";
   }
 }

@@ -54,7 +54,8 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Add one workspace's usage (see UsageBatch). A blueprint seen for the first time is named from
    * its stored metadata where that can be read, else from what the batch says; one the
-   * deployment ships with has no author. Applied whole, after any metadata reads.
+   * deployment ships with has no author. Applied whole, after any metadata reads, or not at all
+   * when it repeats one applied already (UsageBatch.sequence).
    */
   async record(batch: UsageBatch): Promise<void> {
     let known = new Map<string, BlueprintRefInfo>();
