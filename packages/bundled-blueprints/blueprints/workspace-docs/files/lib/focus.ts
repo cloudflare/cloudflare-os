@@ -298,19 +298,74 @@ export function targetAt(block: HTMLElement, node: Node): Target {
   return { block };
 }
 
+function hasVisibleContent(node: Node): boolean {
+  if (node.nodeType === Node.TEXT_NODE) return /[^\u200B]/.test(node.nodeValue ?? "");
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  if (el.tagName === "IMG" || el.tagName === "BR") return true;
+  for (let c = el.firstChild; c; c = c.nextSibling) if (hasVisibleContent(c)) return true;
+  return false;
+}
+// True when `(container, offset)` sits at the very start of `el` (nothing visible before it inside `el`).
+function atStartOf(el: Element, container: Node, offset: number): boolean {
+  if (container.nodeType === Node.TEXT_NODE) {
+    if (/[^\u200B]/.test((container.nodeValue ?? "").slice(0, offset))) return false;
+  } else {
+    for (let i = 0; i < offset; i++) {
+      const child = container.childNodes[i];
+      if (child && hasVisibleContent(child)) return false;
+    }
+  }
+  for (let cur: Node | null = container; cur && cur !== el; cur = cur.parentNode) {
+    for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
+      if (hasVisibleContent(prev)) return false;
+    }
+  }
+  return true;
+}
+const isListItem = (el: Element) => el.tagName === "LI";
+const isTableCell = (el: Element) => el.tagName === "TD" || el.tagName === "TH";
+function walkMatching(root: Element, from: Element, dir: "previousNode" | "nextNode", match: (el: Element) => boolean): Element | null {
+  const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  w.currentNode = from;
+  for (let cur = w[dir]() as Element | null; cur; cur = w[dir]() as Element | null) {
+    if (match(cur)) return cur;
+  }
+  return null;
+}
+
 /**
  * The spot a caret or selection in the editor is on: the cell, item or block it is in, or the run
  * of blocks it spans. A selection across cells of one table, or items of one list, is the block's.
+ * A range ending at the very start of a following block, item, or cell (e.g. Shift+Down or
+ * triple-click) excludes that untouched trailing target.
  */
 export function rangeTarget(editor: Element, range: Range): Target | null {
   const start = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
   if (!(start instanceof HTMLElement)) return null;
   const from = targetAt(start, range.startContainer);
   if (range.collapsed) return from;
-  const end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
+  let end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
+  let backedUp = false;
+  if (end instanceof HTMLElement && end !== start && range.endContainer !== editor && atStartOf(end, range.endContainer, range.endOffset)) {
+    end = end.previousElementSibling;
+    backedUp = true;
+  }
   if (end instanceof HTMLElement && end !== start) return { block: start, end };
+  if (backedUp) {
+    if (from.item) return walkMatching(start, from.item, "nextNode", isListItem) ? { block: start } : from;
+    if (from.cell) return walkMatching(start, from.cell, "nextNode", isTableCell) ? { block: start } : from;
+    return from;
+  }
   const to = targetAt(start, range.endContainer);
-  return from.cell === to.cell && from.item === to.item ? from : { block: start };
+  if (from.cell === to.cell && from.item === to.item) return from;
+  if (to.item && from.item && atStartOf(to.item, range.endContainer, range.endOffset) && walkMatching(start, to.item, "previousNode", isListItem) === from.item) {
+    return from;
+  }
+  if (to.cell && from.cell && atStartOf(to.cell, range.endContainer, range.endOffset) && walkMatching(start, to.cell, "previousNode", isTableCell) === from.cell) {
+    return from;
+  }
+  return { block: start };
 }
 
 /** A caret or selection in the editor as a focus spot (see rangeTarget), with the text selected. */

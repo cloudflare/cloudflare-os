@@ -339,6 +339,43 @@ describe("descriptions", () => {
     const sparseNorm = normalizeFocus(describeTarget({ block: sparse }))!;
     expect(sparseNorm.context).toBe(`Header${"\n".repeat(1993)}…`);
   });
+
+  it("excludes an untouched next paragraph, item, or cell when a selection ends at its start", () => {
+    const doc = editorWith(
+      '<p data-block-id="one">First paragraph</p>'
+      + '<p data-block-id="two">Second paragraph</p>'
+      + '<p data-block-id="three">Third paragraph</p>'
+      + '<ul data-block-id="list"><li>Item A</li><li>Item B</li></ul>'
+      + '<p data-block-id="after"><img alt="Pic">Caption</p>',
+    );
+    const p1 = at(doc, "one"), p2 = at(doc, "two"), p3 = at(doc, "three"), list = at(doc, "list"), after = at(doc, "after");
+    const [liA, liB] = Array.from(list.querySelectorAll("li"));
+    const r = document.createRange();
+    // Shift+Down / triple-click on p1 ends at offset 0 of p2's first text node: stays on block/one.
+    r.setStart(p1.firstChild!, 0);
+    r.setEnd(p2.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/one", label: "“First paragraph”", context: "First paragraph" });
+    // Ending at element offset 0 of p2 also excludes p2.
+    r.setEnd(p2, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/one", label: "“First paragraph”", context: "First paragraph" });
+    // Extending 1 character into p2 includes p2.
+    r.setEnd(p2.firstChild!, 1);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/one..two" });
+    // Selecting p1 + p2 ending at start of p3 yields block/one..two (excluding p3).
+    r.setEnd(p3.firstChild!, 0);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/one..two" });
+    // Selecting the first list item ending at offset 0 of the second stays on item0.
+    r.setStart(liA!.firstChild!, 0);
+    r.setEnd(liB!.firstChild!, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item0", label: "“Item A”", context: "Item A" });
+    // Selecting the last list item ending at offset 0 of the following paragraph stays on item1.
+    r.setStart(liB!.firstChild!, 0);
+    r.setEnd(after, 0);
+    expect(describeRange(doc, r)).toEqual({ anchor: "block/list#item1", label: "“Item B”", context: "Item B" });
+    // Ending after an image in the next paragraph includes that paragraph (the image was selected).
+    r.setEnd(after.lastChild!, 0);
+    expect(describeRange(doc, r)).toMatchObject({ anchor: "block/list..after" });
+  });
 });
 
 describe("the heading being read", () => {
