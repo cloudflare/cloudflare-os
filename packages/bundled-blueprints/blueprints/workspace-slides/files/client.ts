@@ -2734,14 +2734,38 @@ function onViewClick(e: MouseEvent): void {
   const id = dragged ? null : stageBlockOf(e.target)?.getAttribute("data-block-id") ?? null;
   pickBlocks(dragged ? dragged.blockIds : id ? [id] : []);
 }
-// True when `range` holds non-whitespace text inside `node`, ignoring zero-width
-// boundary touches (such as a triple-click whose end lands at offset 0 of the next block).
+const SVG_TEXT_TAG = /^(?:text|tspan|textpath)$/i;
+const SVG_NON_RENDERED_TAG = /^(?:defs|desc|metadata|script|style|symbol|title|clippath|mask|pattern|marker)$/i;
+function isRenderedText(text: Text): boolean {
+  let inSvgText = false;
+  for (let el: Element | null = text.parentElement; el; el = el.parentElement) {
+    const tag = el.localName;
+    if (tag.toLowerCase() === "svg") return inSvgText;
+    if (SVG_NON_RENDERED_TAG.test(tag)) return false;
+    if (SVG_TEXT_TAG.test(tag)) inSvgText = true;
+  }
+  return true;
+}
+// True when `range` holds non-whitespace rendered text inside `node`, ignoring zero-width
+// boundary touches (e.g. triple-click ending at offset 0 of the next block) and non-rendered
+// SVG metadata such as `<title>` or `<desc>`.
 function rangeCoversNode(range: Range, node: HTMLElement): boolean {
   const part = document.createRange();
   part.selectNodeContents(node);
   if (range.compareBoundaryPoints(range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
   if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
-  return !part.collapsed && part.toString().trim().length > 0;
+  if (part.collapsed) return false;
+  if (node.localName.toLowerCase() !== "svg" && !node.querySelector("svg")) return part.toString().trim().length > 0;
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  for (let cur = walker.nextNode() as Text | null; cur; cur = walker.nextNode() as Text | null) {
+    if (!isRenderedText(cur)) continue;
+    const tRange = document.createRange();
+    tRange.selectNodeContents(cur);
+    if (part.compareBoundaryPoints(part.START_TO_START, tRange) > 0) tRange.setStart(part.startContainer, part.startOffset);
+    if (part.compareBoundaryPoints(part.END_TO_END, tRange) < 0) tRange.setEnd(part.endContainer, part.endOffset);
+    if (!tRange.collapsed && tRange.toString().trim().length > 0) return true;
+  }
+  return false;
 }
 // Text selected on the slide on stage: the text, trimmed, and every block it
 // covers in slide order (empty when it falls outside every block).

@@ -4512,7 +4512,11 @@ function cellOf(node: Node | null | undefined) {
   const cell = node ? closestEl(node, "td, th") as HTMLTableCellElement | null : null;
   return cell && cell.closest("table")?.parentElement === editor ? cell : null;
 }
-const colCount = (t: HTMLTableElement) => Math.max(1, ...Array.from(t.rows, (r) => r.cells.length));
+function colCount(t: HTMLTableElement) {
+  let n = 1;
+  for (let i = 0; i < t.rows.length; i++) if (t.rows[i].cells.length > n) n = t.rows[i].cells.length;
+  return n;
+}
 const hasHeader = (t: HTMLTableElement) => !!t.tHead && t.tHead.rows.length > 0;
 const bodyOf = (t: HTMLTableElement) => t.tBodies[0] || t.appendChild(document.createElement("tbody"));
 const newCell = (tag: "td" | "th" = "td") => el(tag, {}, [document.createElement("br")]);
@@ -4904,9 +4908,12 @@ function pasteIntoCell(cell: HTMLTableCellElement, html: string, text: string) {
     const table = cell.closest("table");
     const r0 = (cell.parentElement as HTMLTableRowElement).rowIndex, c0 = cell.cellIndex;
     tableOp(table, (t) => {
-      const need = c0 + Math.max(...grid.map((r) => r.length));
-      while (colCount(t) < need) insertColumnAt(t, colCount(t));
-      while (t.rows.length < r0 + grid.length) bodyOf(t).appendChild(newRow(colCount(t)));
+      let maxCols = 0;
+      for (const r of grid) if (r.length > maxCols) maxCols = r.length;
+      let cols = colCount(t);
+      const need = c0 + maxCols;
+      while (cols < need) { insertColumnAt(t, cols); cols++; }
+      while (t.rows.length < r0 + grid.length) bodyOf(t).appendChild(newRow(cols));
       const filled: HTMLTableCellElement[] = [];
       grid.forEach((cells, i) => cells.forEach((h, j) => {
         const target = t.rows[r0 + i].cells[c0 + j];

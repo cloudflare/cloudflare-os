@@ -341,7 +341,13 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
   // flattened, short rows padded, and a header row kept only if it was one.
   // Centred and right-aligned cells keep their alignment.
   function cleanTable(src: HTMLTableElement, ctx: InlineFormat) {
-    const rows = Array.from(src.rows || []);
+    // Collect rows in HTMLTableElement.rows order (thead, tbody/tr, tfoot) without triggering
+    // live HTMLCollection construction (and jsdom's internal spread on >125k rows).
+    const rows: HTMLTableRowElement[] = [];
+    const pushRows = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
+    for (let c = src.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") pushRows(c);
+    for (let c = src.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") pushRows(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
+    for (let c = src.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") pushRows(c);
     if (!rows.length) return null;
     const first = rows[0];
     const header = first.parentElement?.tagName === "THEAD" || first.cells.length > 0 && Array.from(first.cells).every((c) => c.tagName === "TH");
@@ -371,7 +377,9 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
     });
     // A column no cell starts in only carries a span (Excel's colspan="100"
     // title above a narrow table): it is dropped.
-    const columns = Array.from({ length: Math.max(...grid.map((r) => r.length)) }, (_, k) => k).filter((k) => grid.some((r) => r[k]));
+    let maxCols = 0;
+    for (const r of grid) if (r.length > maxCols) maxCols = r.length;
+    const columns = Array.from({ length: maxCols }, (_, k) => k).filter((k) => grid.some((r) => r[k]));
     if (!columns.length) return null;
     const table = document.createElement("table");
     const body = document.createElement("tbody");
