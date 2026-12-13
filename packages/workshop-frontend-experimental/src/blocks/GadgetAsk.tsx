@@ -41,8 +41,10 @@ export type GadgetAskGroup = {
 }
 
 export type GadgetAskProps = {
-  /** The gadget's name, as it asks. */
-  gadgetTitle: string
+  /** Who asks, by name: the gadget, or the one agent of it asking all of it. */
+  asker: string
+  /** The gadget the agent asking works for, where it is an agent. */
+  workingFor?: string
   groups: GadgetAskGroup[]
   /**
    * The workspace has read sensitive data: each request is shown in full, to be read before it is
@@ -171,7 +173,7 @@ const Group = ({ group, restricted, transition, onAllow, onAllowOnce, onDeny }: 
  * Rows close as they are decided, and the dock goes once nothing waits, leaving what was allowed
  * for good said for a moment, with the way to take it back.
  */
-export const GadgetAsk = ({ gadgetTitle, groups, restricted = false, folded, onFoldedChange, notice, problem, onDismissProblem, onAllow, onAllowOnce, onDeny }: GadgetAskProps) => {
+export const GadgetAsk = ({ asker, workingFor, groups, restricted = false, folded, onFoldedChange, notice, problem, onDismissProblem, onAllow, onAllowOnce, onDeny }: GadgetAskProps) => {
   const reduced = useReducedMotion() ?? false
   const transition = reduced ? { duration: 0 } : { duration: 0.24, ease: EASE }
   const id = useId()
@@ -197,9 +199,9 @@ export const GadgetAsk = ({ gadgetTitle, groups, restricted = false, folded, onF
               <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-kumo-warning" />
               <span className="min-w-0 flex-1 py-1">
                 <h2 id={`${id}-title`} className="truncate text-base/5 font-medium text-kumo-default">
-                  {gadgetTitle} is asking{count > 1 ? ` · ${count}` : ''}
+                  {asker} is asking{count > 1 ? ` · ${count}` : ''}
                 </h2>
-                {!folded && <span className="block text-sm text-kumo-subtle">It asks before it changes anything outside this workspace.</span>}
+                {!folded && <span className="block truncate text-sm text-kumo-subtle">{workingFor ? `Agent for ${workingFor}` : 'It asks before it changes anything outside this workspace.'}</span>}
               </span>
               <Button
                 variant="ghost"
@@ -212,7 +214,7 @@ export const GadgetAsk = ({ gadgetTitle, groups, restricted = false, folded, onF
               />
             </header>
           ) : (
-            <h2 id={`${id}-title`} className="sr-only">{gadgetTitle}</h2>
+            <h2 id={`${id}-title`} className="sr-only">{asker}</h2>
           )}
 
           <AnimatePresence initial={false}>

@@ -113,3 +113,13 @@ export const askDetail = ({ asks }: AskGroup, agents: ReadonlyMap<number, string
   const line = parts.filter(Boolean).join(' · ')
   return line.charAt(0).toUpperCase() + line.slice(1)
 }
+
+/**
+ * The agent asking all of what a gadget asks (`agents`, as `agentsOf` reads them), by name, where
+ * one named agent asks it all: the ask is then put as that agent's rather than the gadget's.
+ */
+export const askerOf = (asks: readonly Ask[], agents: ReadonlyMap<number, string | undefined>) => {
+  const names = new Set(asks.map(({ chatId }) => (chatId === undefined ? undefined : agents.get(chatId))))
+  const [name] = names
+  return names.size === 1 ? name : undefined
+}

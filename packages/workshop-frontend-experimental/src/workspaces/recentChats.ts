@@ -104,9 +104,16 @@ export const recentChatsOf = (
   return [...pinnedFirst, ...rest]
 }
 
-/** How many of the viewer's tracked chats (`threads`) wait on someone, by workspace id. */
-export const chatsWaitingOf = (threads: Iterable<UnreadThread>): ReadonlyMap<string, number> => {
-  const counts = new Map<string, number>()
-  for (const { workspaceId, waiting } of threads) if (waiting) counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1)
+/**
+ * How many of the viewer's tracked chats (`threads`) wait on someone, by workspace id: those people
+ * had, and agents' runs (`UnreadThread.agentRun`), apart.
+ */
+export const chatsWaitingOf = (threads: Iterable<UnreadThread>): ReadonlyMap<string, { chats: number; runs: number }> => {
+  const counts = new Map<string, { chats: number; runs: number }>()
+  for (const { workspaceId, waiting, agentRun } of threads) {
+    if (!waiting) continue
+    const was = counts.get(workspaceId) ?? { chats: 0, runs: 0 }
+    counts.set(workspaceId, agentRun ? { ...was, runs: was.runs + 1 } : { ...was, chats: was.chats + 1 })
+  }
   return counts
 }

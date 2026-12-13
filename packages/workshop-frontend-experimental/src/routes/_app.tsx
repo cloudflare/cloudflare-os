@@ -372,7 +372,7 @@ const AppFrame = () => {
       workspaceLabel: workspaceLabel(title),
       workspaceLook: looks[id],
       subtitle: formatActivity(lastActive),
-      attention: waitingWords(waitingCountsOf(summaries.workspaces.get(id), recentChats.waiting.get(id) ?? 0)),
+      attention: waitingWords(waitingCountsOf(summaries.workspaces.get(id), recentChats.waiting.get(id))),
       unread: unread?.totals.workspaces.has(id),
       chatsPaused: chatsPaused(workspace),
       href: workspaceHref(id),

@@ -112,3 +112,15 @@ export const workingOf = (chats: readonly AiChatMetadata[]): Working[] =>
 
 /** How many things wait on a decision: each action, and each chat stopped on one no action says. */
 export const attentionCount = (groups: readonly AttentionGroup[]) => groups.reduce((sum, group) => sum + Math.max(1, group.asks.length), 0)
+
+/**
+ * The gadgets waiting on the user (`WorkspaceSummary.waiting`) for something of their own, which
+ * the Library counts: one is counted once `attention` has an action it asked outside any chat.
+ * Whatever a run it started asks is counted with its agent's runs instead. The summary may hear
+ * of an ask before the activity does, so a gadget is not counted until the activity says whose
+ * the ask is: it is counted late, never counted wrongly.
+ */
+export const gadgetsAskingOf = <Gadget extends { gadgetId: number }>(waiting: readonly Gadget[], attention: readonly AttentionGroup[]): Gadget[] => {
+  const asking = new Set(attention.flatMap(({ place, asks }) => (place.kind === 'elsewhere' ? asks.flatMap(({ gadgetId }) => (gadgetId === undefined ? [] : [gadgetId])) : [])))
+  return waiting.filter(({ gadgetId }) => asking.has(gadgetId))
+}

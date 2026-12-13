@@ -112,9 +112,10 @@ const nameOf = (agents: readonly CrewAgent[]) => {
  * rest, which is the first to wake: the header always has the way to them.
  *
  * As a run starts, the header names its agent and says what it is doing, in the chat's words, for
- * a moment, then is the clouds alone again; a run waiting on the user says so for as long as it
- * does. With one agent the clouds are a button to its page, beside the gadget; with more, a menu
- * of them, what wants the user first, each saying how it stands, which goes to the one chosen.
+ * a moment, then is the clouds alone again. A run waiting on the user is its cloud's dot alone:
+ * the ask over the gadget says what it wants. With one agent the clouds are a button to its page,
+ * beside the gadget; with more, a menu of them, what wants the user first, each saying how it
+ * stands, which goes to the one chosen.
  * Nothing is answered or stopped from the header: answers stay in the chat.
  *
  * However many there are, the header is three clouds at most and a count of the rest, which comes
@@ -128,10 +129,9 @@ export const AgentCrew = ({ agents, onOpen }: AgentCrewProps) => {
   const clouds: (CrewAgent | undefined)[] = shownAs.length > 0 ? shownAs.slice(0, CLOUDS) : [undefined]
   const more = shownAs.length - clouds.length
 
-  // What the header says beside the clouds: that a run waits on the user, or else who has just started.
-  const waiting = agents.some(({ state }) => state === 'waiting')
-  const starter = waiting ? undefined : agents.find(({ key, state }) => key === announced && state === 'working')
-  const says = waiting ? { name: 'Needs you', words: undefined, waiting } : starter && { name: starter.name, words: starter.words, waiting }
+  // What the header says beside the clouds: who has just started.
+  const starter = agents.find(({ key, state }) => key === announced && state === 'working')
+  const says = starter && { name: starter.name, words: starter.words }
   // Kept as it goes, so that the words are still there to draw back in.
   const [said, setSaid] = useState(says)
   if (says && (says.name !== said?.name || says.words !== said.words)) setSaid(says)
@@ -169,7 +169,7 @@ export const AgentCrew = ({ agents, onOpen }: AgentCrewProps) => {
             <span className="min-w-0 overflow-hidden">
               {shown && (
                 <span className="flex max-w-48 items-baseline gap-1 ps-1.5 pe-1 text-sm font-normal whitespace-nowrap">
-                  <span className={cn('shrink-0 font-medium', shown.waiting ? 'text-kumo-warning' : 'text-kumo-default')}>{shown.name}</span>
+                  <span className="shrink-0 font-medium text-kumo-default">{shown.name}</span>
                   {shown.words && (
                     <>
                       <span className="text-kumo-subtle">·</span>

@@ -14,7 +14,7 @@ const EMPTY = new RecentChats()
 export type RecentChatsValue = {
   chats: RecentChat[]
   /** How many of the viewer's chats wait on someone, by workspace id (`chatsWaitingOf`). */
-  waiting: ReadonlyMap<string, number>
+  waiting: ReadonlyMap<string, { chats: number; runs: number }>
   /** The account has said: with none listed, there are none. */
   known: boolean
   /** Mutes a chat for the viewer, or unmutes it, shown at once and put back if refused. Rejects with why. */

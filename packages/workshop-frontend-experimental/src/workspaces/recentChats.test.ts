@@ -24,7 +24,7 @@ describe('recentChatsOf', () => {
   it('leaves out a run the account marks as one, which waits, but counts it among what waits', () => {
     const threads = [thread(1, 30), thread(4, 1, { ...WAITS, agentRun: true })]
     expect(listed(threads).map(({ key }) => key)).toEqual(['w:1'])
-    expect(chatsWaitingOf(threads)).toEqual(new Map([['w', 1]]))
+    expect(chatsWaitingOf(threads)).toEqual(new Map([['w', { chats: 0, runs: 1 }]]))
   })
 
   it('lists the chats the viewer has read, asked to hear of, or wrote in, the latest first', () => {

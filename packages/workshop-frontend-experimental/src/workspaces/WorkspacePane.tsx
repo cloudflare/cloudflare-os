@@ -36,7 +36,7 @@ import { useRemoveWorkspace, useRenameWorkspace, useWorkspaces } from './Workspa
 import { setWorkspaceLook, useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { membersOnly, workspaceMembers } from './workspaceMembers'
-import { attentionCount, attentionOf } from './activity/overview'
+import { attentionCount, attentionOf, gadgetsAskingOf } from './activity/overview'
 import { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { WorkspaceHistory } from './activity/WorkspaceHistory'
 import { removalOf } from './workspaceRemoval'
@@ -93,6 +93,8 @@ export type WorkspacePaneProps = {
   /** The request has been answered, by showing the dialog or because the viewer may not: it is forgotten. */
   onInviteHandled?: () => void
 }
+
+const NO_GADGETS: readonly { gadgetId: number; actions: number }[] = []
 
 /**
  * One workspace: its title, which can be renamed, who it is shared with and the way to invite
@@ -155,25 +157,25 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   const agents = useWorkspaceAgents(workspaceId)
   const now = useNow()
   const wanting = agents.state.status === 'ready' ? runsWantingAttention(agents.state.agents) : []
-  const waiting = wanting.filter(({ run }) => run.status === 'waiting')
   // What else waits on the viewer: its gadgets that ask something, and the chats people had with
   // its agent stopped on a decision or an action, each counted on the tab that lists it.
-  const gadgetsWaiting = useWorkspaceSummaries().workspaces.get(workspaceId)?.waiting.length ?? 0
+  const summaryWaiting = useWorkspaceSummaries().workspaces.get(workspaceId)?.waiting ?? NO_GADGETS
   const chats = useWorkspaceChats(workspaceId)
   const actionsWaiting = agents.state.status === 'ready' ? agents.state.actionsWaiting : undefined
   const chatsWaiting = chats.status === 'ready'
     ? new Set(chats.chats.filter(({ id, awaitingDecision }) => awaitingDecision || actionsWaiting?.has(id)).map(({ id }) => id))
     : undefined
-  // Everything that waits on a decision, wherever it was asked for, and the runs that failed, on the
-  // chats' tab, which lists them all first.
+  // Everything that waits on a decision, wherever it was asked for, each on the tab that lists it.
   const activity = useWorkspaceActivity(workspaceId)
   const builds = workspace !== undefined && workspace.role !== 'use'
-  const failedRuns = wanting.filter(({ run }) => run.status === 'failed').map(({ agent, run }) => ({ chatId: run.chatId, title: run.title, agent: agent.name, at: run.lastActive }))
   // What waits outside any chat is the automations' to list, which ask it, not the chats'.
   const attention = builds && activity.state.status === 'ready' ? attentionOf(activity.state) : []
   const outsideAsks = attention.find(({ place }) => place.kind === 'elsewhere')?.asks ?? []
-  const needsCount = attentionCount(attention.filter(({ place }) => place.kind !== 'elsewhere')) + (builds ? failedRuns.length : 0)
-  const counts: Partial<Record<WorkspaceTab, number>> = { chats: needsCount, agents: waiting.length, library: gadgetsWaiting, automations: outsideAsks.length }
+  // An agent's run is counted on the Agents tab alone, whether it waits or failed, and not again
+  // for the gadget that started it.
+  const needsCount = attentionCount(attention.filter(({ place }) => place.kind === 'chat'))
+  const gadgetsWaiting = gadgetsAskingOf(summaryWaiting, attention).length
+  const counts: Partial<Record<WorkspaceTab, number>> = { chats: needsCount, agents: wanting.length, library: gadgetsWaiting, automations: outsideAsks.length }
   const tabs = WORKSPACE_TABS.map((each) => {
     const value = counts[each.value] ?? 0
     return value > 0 ? { ...each, count: { value, label: 'waiting on you', dot: true } } : each
@@ -258,7 +260,6 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               builds={builds}
               waiting={chatsWaiting}
               activity={activity}
-              failed={failedRuns}
               onMarkRead={markRead}
               onNewChat={() => onNewChat()}
             />

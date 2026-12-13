@@ -65,7 +65,7 @@ it('names the one that starts and says what it is doing, for a moment, then is t
 it('has a cloud for each with something to say, and keeps one for a moment after it is done', async () => {
   render([DRAFTING, FAILED, WAITING])
   await vi.waitFor(() => expect(clouds()).toBe(3))
-  expect(trigger().getAttribute('aria-label')).toBe('Needs you. Agents: Drafter is working, Refine failed, and Learner is waiting on you')
+  expect(trigger().getAttribute('aria-label')).toBe('Drafter · Reading the thread. Agents: Drafter is working, Refine failed, and Learner is waiting on you')
   expect([...trigger().querySelectorAll('.rounded-full')].map((dot) => (dot.className.includes('bg-kumo-danger') ? 'failed' : 'waiting'))).toEqual(['failed', 'waiting'])
 
   // The Drafter is done: its cloud stays to smile, then goes, as the others stay.
@@ -74,21 +74,18 @@ it('has a cloud for each with something to say, and keeps one for a moment after
   await vi.waitFor(() => expect(clouds()).toBe(2), { timeout: 4000 })
 })
 
-it('says a run waits on the user for as long as it does, over who started', async () => {
-  render([DRAFTING, REFINE, WAITING])
-  await vi.waitFor(() => expect(said()).toBe('Needs you'))
-  // Past the moment a start is named for.
-  await new Promise((resolve) => setTimeout(resolve, 4500))
-  expect(said()).toBe('Needs you')
-  render([DRAFTING, REFINE, LEARNER])
-  await vi.waitFor(() => expect(said()).toBe(''), { timeout: 6000 })
+it('leaves a run waiting on the user to its cloud’s dot, saying nothing beside the clouds', async () => {
+  render([REFINE, WAITING])
+  await vi.waitFor(() => expect(clouds()).toBe(1))
+  expect(said()).toBe('')
+  expect(trigger().getAttribute('aria-label')).toBe('Agents: Learner is waiting on you')
 })
 
 it('counts those beyond three clouds, in the header and in what it is called', async () => {
   render([DRAFTING, FAILED, WAITING, { ...DRAFTING, key: 'triage', name: 'Triage' }, { ...DRAFTING, key: 'digest', name: 'Digest' }])
   await vi.waitFor(() => expect(clouds()).toBe(3))
   expect(trigger().textContent).toContain('+2')
-  expect(trigger().getAttribute('aria-label')).toBe('Needs you. Agents: 1 waiting on you, 3 working, and 1 failed')
+  expect(trigger().getAttribute('aria-label')).toBe('Drafter · Reading the thread. Agents: 1 waiting on you, 3 working, and 1 failed')
 })
 
 it('goes to its one agent on a click', async () => {
