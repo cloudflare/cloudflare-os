@@ -583,6 +583,40 @@ describe("descriptions", () => {
       anchor: "block/g#r2c0", label: "Table › row 3, column 2", context: "B",
     });
     expect(textOf(tblG)).toBe("H\tQ1\nSide\tA\n\tB");
+
+    // 4. Overlapping malformed spans keep the longer carry alive after the shorter expires.
+    const overlap = editorWith(
+      '<table data-block-id="ov"><tbody>'
+      + '<tr><td>A</td><td rowspan="4">B</td></tr>'
+      + '<tr><td colspan="3" rowspan="2">C</td></tr>'
+      + '<tr><td>D</td></tr>'
+      + '<tr><td>E</td><td>F</td></tr>'
+      + '</tbody></table>',
+    );
+    const tblOv = at(overlap, "ov");
+    const ovCells = overlap.querySelectorAll("td");
+    expect(describeTarget({ block: tblOv, cell: ovCells[3]! })).toEqual({
+      anchor: "block/ov#r2c0", label: "Table › row 3, column 4", context: "D",
+    });
+    expect(describeTarget({ block: tblOv, cell: ovCells[5]! })).toEqual({
+      anchor: "block/ov#r3c1", label: "Table › row 4, column 3", context: "F",
+    });
+    expect(textOf(tblOv)).toBe("A\tB\nC\n\t\t\tD\nE\t\tF");
+
+    // 5. Skewed merged table (10x colspan="1000" rowspan="0" + 10k rows) bounds TSV during generation
+    // and tracks carried spans as coalesced ranges instead of expanding 10k slots per row.
+    const wideCarry = '<td colspan="1000" rowspan="0">x</td>'.repeat(10);
+    const tailRows = "<tr><td>y</td></tr>".repeat(10_000);
+    const huge = editorWith(`<table data-block-id="huge"><tbody><tr>${wideCarry}</tr>${tailRows}</tbody></table>`);
+    const tblHuge = at(huge, "huge");
+    const wholeSpot = normalizeFocus(describeTarget({ block: tblHuge }))!;
+    expect(wholeSpot.anchor).toBe("block/huge");
+    expect(wholeSpot.context!.length).toBe(2000);
+    expect(wholeSpot.context).toBe(`x${"\t".repeat(1000)}x${"\t".repeat(997)}…`);
+    const lastRowCell = tblHuge.querySelector("tbody")!.lastElementChild!.firstElementChild as HTMLTableCellElement;
+    expect(describeTarget({ block: tblHuge, cell: lastRowCell })).toEqual({
+      anchor: "block/huge#r10000c0", label: "Table › row 10001, column 10001", context: "y",
+    });
   });
 });
 
