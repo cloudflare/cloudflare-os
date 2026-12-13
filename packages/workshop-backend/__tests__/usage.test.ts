@@ -1,7 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { AdminUsageGadgetFilter, AdminUsagePeopleSort } from "@gadgets/workshop-shared/api";
+import type {
+  AdminUsageGadgetFilter, AdminUsagePeopleSort, AdminUsageTier,
+} from "@gadgets/workshop-shared/api";
 import type { UserDirectoryDurableObject } from "../src/user-directory.js";
 import type { UsageDurableObject } from "../src/usage.js";
 import {
@@ -102,7 +104,8 @@ describe("UsageStore", () => {
       reachBuilders: { value: 0, previous: 0 },
       // Ada on 2 and Grace on 1 of the last 28 days: occasional, short of engaged (8 of 28).
       engaged: { value: 0, previous: 0 },
-      tiers: { frequent: 0, weekly: 0, occasional: 2, inactive: 1 },
+      // Linus joined yesterday: new.
+      tiers: { new: 1, frequent: 0, weekly: 0, occasional: 2, inactive: 0 },
       droppedOff: 0, created: { value: 1, previous: 1 },
     });
     expect(overview.workspaces).toEqual({
@@ -114,11 +117,11 @@ describe("UsageStore", () => {
     expect(overview.byDay.map(day => day.weeklyActive)).toEqual([1, 1, 1, 1, 1, 2, 2]);
   });
 
-  it("judges tiers and engagement on the last 28 days, or the days since an account began",
+  it("judges tiers and engagement on the last 28 days, and an account under 28 days old new",
       async () => {
     let overview = await withStore(store => {
       let day = (ago: number) => new Date(NOW - ago * 86_400_000).toISOString().slice(0, 10);
-      // 16, 4 and 8 days of the last 28; then 2 of a 3-day-old account (2 of 3 days is 15 of 28).
+      // 16, 4 and 8 days of the last 28; then 2 of a 3-day-old account, new however active.
       for (let ago = 0; ago < 16; ago++) store.recordActive("frequent@example.com", day(ago));
       for (let ago = 0; ago < 4; ago++) store.recordActive("weekly@example.com", day(ago * 7));
       for (let ago = 0; ago < 8; ago++) store.recordActive("engaged@example.com", day(ago * 3));
@@ -130,10 +133,11 @@ describe("UsageStore", () => {
         "frequent", "weekly", "engaged", "gone"].map(name => ({ id: `${name}@example.com`, name }))
           .concat({ id: "new@example.com", name: "new", created: NOW - 2 * 86_400_000 }));
     });
-    expect(overview.people.tiers).toEqual({ frequent: 2, weekly: 2, occasional: 0, inactive: 1 });
-    // Frequent, engaged and new; a window back, frequent's 16 days still give 9 of 28 and
-    // engaged's 5, new not yet joined.
-    expect(overview.people.engaged).toEqual({ value: 3, previous: 1 });
+    expect(overview.people.tiers)
+        .toEqual({ new: 1, frequent: 1, weekly: 2, occasional: 0, inactive: 1 });
+    // Frequent and engaged, never new; a window back, frequent's 16 days still give 9 of 28 and
+    // engaged's 5.
+    expect(overview.people.engaged).toEqual({ value: 2, previous: 1 });
     expect(overview.people.monthlyActive).toBe(4);
   });
 
@@ -560,7 +564,7 @@ describe("UsageStore", () => {
       reachBuilders: { value: 1, previous: 0 },
       // Ada on 14 of the last 28 days, 7 of the 28 a week ago.
       engaged: { value: 1, previous: 0 },
-      tiers: { frequent: 0, weekly: 2, occasional: 1, inactive: 1 }, droppedOff: 1,
+      tiers: { new: 0, frequent: 0, weekly: 2, occasional: 1, inactive: 1 }, droppedOff: 1,
     });
     expect(overview.spend).toMatchObject({
       perActivePerson: 4.5, topPeopleShare: { people: 2, share: 1 },
@@ -626,6 +630,153 @@ describe("UsageStore", () => {
     expect(await titles("opens", "", "unused")).toEqual(["Forgotten"]);
     expect(await page("opens", "", "ownerInactive")).toMatchObject(
         { total: 1, gadgets: [{ title: "Forgotten" }] });
+  });
+
+  it("lists the people of one tier, or those who dropped off", async () => {
+    let pages = await withStore(store => {
+      store.recordActive("ada@example.com", "2026-12-11");
+      // Active in the window before alone: dropped off.
+      store.recordActive("cy@example.com", "2026-12-01");
+      store.recordActive("dee@example.com", "2026-12-12");
+      let people: DirectoryPerson[] = [
+        { id: "ada@example.com", name: "Ada" }, { id: "bob@example.com", name: "Bob" },
+        { id: "cy@example.com", name: "Cy" },
+        { id: "dee@example.com", name: "Dee", created: NOW - 3 * 86_400_000 },
+      ];
+      let ids = (options: { tier?: AdminUsageTier; droppedOff?: boolean }) => {
+        let page = store.people({ days: 7, sort: "name", direction: "asc", offset: 0, limit: 10,
+          ...options }, NOW, people, () => false);
+        return [page.total, ...page.people.map(person => person.name)];
+      };
+      return [ids({ tier: "occasional" }), ids({ tier: "new" }), ids({ tier: "inactive" }),
+        ids({ droppedOff: true }), ids({ tier: "new", droppedOff: true })];
+    });
+    expect(pages).toEqual([[2, "Ada", "Cy"], [1, "Dee"], [1, "Bob"], [1, "Cy"], [0]]);
+  });
+
+  it("reads one gadget's and one connection's use, and counts gadgets by how they are shared",
+      async () => {
+    let read = await withStore(store => {
+      let call = (day: string, vendor: string, fields: object = {}) => ({
+        day, vendor, source: "gadget" as const, userId: "ada@example.com", gadgetId: "1",
+        calls: 1, ...fields,
+      });
+      store.record({ workspaceId: "w1", about: { title: "Team", owner: "ada@example.com",
+        gadgets: [
+          { gadgetId: "1", title: "Standup", created: "2026-12-01", sharing: "link",
+            collaborators: 3 },
+          { gadgetId: "2", title: "Expenses", created: "2026-12-05", sharing: "shared",
+            collaborators: 1 },
+          { gadgetId: "3", title: "Notes", created: "2026-12-05" },
+        ] },
+      gadgetOpens: [
+        { day: "2026-12-11", gadgetId: "1", userId: "ada@example.com", other: false },
+        { day: "2026-12-11", gadgetId: "1", userId: "bob@example.com", other: true },
+        { day: "2026-12-12", gadgetId: "1", userId: "ada@example.com", other: false },
+      ],
+      gadgetRuns: [{ day: "2026-12-12", gadgetId: "1", runs: 2 }],
+      connectionCalls: [
+        call("2026-12-12", "github", { calls: 3 }),
+        call("2026-12-11", "github", { userId: "bob@example.com", action: "Create issue" }),
+        call("2026-12-12", "google"),
+        // Not the gadget's own.
+        call("2026-12-12", "github", { source: "chat", gadgetId: undefined, calls: 5 }),
+      ] });
+      let names = new Map([["ada@example.com", "Ada"]]);
+      let page = (sharing?: "shared") => store.gadgets({ days: 7, sort: "opens",
+        direction: "desc", query: "", offset: 0, limit: 10, sharing }, NOW, names);
+      let missing = "";
+      try {
+        store.gadget(99, 7, NOW);
+      } catch (error) {
+        missing = String(error);
+      }
+      return {
+        all: page(), shared: page("shared"), gadget: store.gadget(1, 7, NOW, names),
+        connection: store.connection("github", 7, NOW, names),
+        none: store.connection("slack", 7, NOW), missing,
+      };
+    });
+    let ada = { id: "ada@example.com", name: "Ada" };
+    expect(read.all).toMatchObject({ total: 3, bySharing: { private: 1, shared: 1, link: 1 } });
+    // The counts stay those of every way.
+    expect(read.shared).toMatchObject({ total: 1, gadgets: [{ title: "Expenses" }],
+      bySharing: { private: 1, shared: 1, link: 1 } });
+
+    expect(read.gadget.gadget).toMatchObject({ ref: 1, title: "Standup", opens: 3, runs: 2 });
+    expect(read.gadget.byDay).toHaveLength(7);
+    expect(read.gadget.byDay.slice(-2)).toEqual([
+      { day: "2026-12-11", opens: 2, runs: 0 }, { day: "2026-12-12", opens: 1, runs: 2 }]);
+    expect(read.gadget.connections).toEqual([
+      { vendorId: "github", reads: 3, actions: 1 }, { vendorId: "google", reads: 1, actions: 0 }]);
+    expect(read.missing).toContain("No gadget has that ref.");
+
+    let sources = (chat: number, gadget: number) => [
+      { source: "chat", calls: chat }, { source: "agent", calls: 0 },
+      { source: "automation", calls: 0 }, { source: "gadget", calls: gadget }];
+    expect(read.connection.connection).toMatchObject(
+        { vendorId: "github", calls: { value: 9, previous: 0 } });
+    expect(read.connection.topPeople).toEqual([
+      { person: ada, calls: 8, actions: 0 },
+      { person: { id: "bob@example.com", name: "bob@example.com" }, calls: 1, actions: 1 },
+    ]);
+    expect(read.connection.topGadgets).toEqual(
+        [{ ref: 1, title: "Standup", workspaceTitle: "Team", owner: ada, calls: 4 }]);
+    expect(read.connection.byDay.slice(-2)).toEqual([
+      { day: "2026-12-11", calls: 1, bySource: sources(0, 1) },
+      { day: "2026-12-12", calls: 8, bySource: sources(5, 3) },
+    ]);
+    // A vendor never called answers with nothing.
+    expect(read.none).toMatchObject({ connection: { vendorId: "slack", calls: { value: 0,
+      previous: 0 } }, topPeople: [], topGadgets: [] });
+    expect(read.none.byDay).toHaveLength(7);
+  });
+
+  it("reads who made gadgets from one blueprint, and each copy, by ref", async () => {
+    let read = await withStore(store => {
+      let use = (day: string, userId: string, kind: "workspace" | "added" | "applied") =>
+        ({ blueprintId: "b", title: "Tracker", day, userId, kind });
+      store.record({ workspaceId: "w1", about: about(0, "bob@example.com", "Bob's"),
+        blueprintUses: [use("2026-12-08", "bob@example.com", "workspace"),
+          use("2026-12-10", "bob@example.com", "applied"),
+          use("2026-12-10", "bob@example.com", "applied")] });
+      store.record({ workspaceId: "w2", blueprintUses: [use("2026-12-11", "cy@example.com", "added"),
+        // Before the window.
+        use("2026-12-01", "cy@example.com", "added")],
+        published: [{ blueprintId: "quiet", title: "Quiet",
+          author: { id: "ada@example.com", name: "Ada" } }] });
+      let missing = "";
+      try {
+        store.blueprint(9, 7, NOW);
+      } catch (error) {
+        missing = String(error);
+      }
+      return { detail: store.blueprint(1, 7, NOW, new Map([["bob@example.com", "Bob"]])),
+        unused: store.blueprint(2, 7, NOW), missing };
+    });
+    let bob = { id: "bob@example.com", name: "Bob" };
+    let cy = { id: "cy@example.com", name: "cy@example.com" };
+    expect(read.detail.blueprint).toMatchObject(
+        { ref: 1, title: "Tracker", instantiations: { value: 4, previous: 1 }, adopters: 2 });
+    expect(read.detail.adopters).toEqual([
+      { person: bob, copies: 3, lastCopied: "2026-12-10" },
+      { person: cy, copies: 1, lastCopied: "2026-12-11" },
+    ]);
+    // Cy's workspace never said what it is.
+    expect(read.detail.copies).toEqual([
+      { day: "2026-12-11", person: cy, kind: "added", count: 1 },
+      { day: "2026-12-10", person: bob, kind: "applied", count: 2, workspaceTitle: "Bob's",
+        owner: bob },
+      { day: "2026-12-08", person: bob, kind: "workspace", count: 1, workspaceTitle: "Bob's",
+        owner: bob },
+    ]);
+    expect(read.detail.byDay).toEqual([0, 0, 1, 0, 2, 1, 0]);
+    expect(JSON.stringify(read.detail)).not.toContain('"b"');
+    expect(read.unused.blueprint).toMatchObject(
+        { ref: 2, title: "Quiet", instantiations: { value: 0, previous: 0 }, adopters: 0 });
+    expect(read.unused.blueprint).not.toHaveProperty("lastUsed");
+    expect(read.unused.copies).toEqual([]);
+    expect(read.missing).toContain("No blueprint has that ref.");
   });
 
   it("brings tables of the version before up to date, keeping what they hold", async () => {

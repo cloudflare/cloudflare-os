@@ -304,6 +304,15 @@ export function adminUsageDays(days: number | undefined): number {
   return days;
 }
 
+/** A usage ref (AdminUsageGadget.ref, AdminUsageBlueprint.ref); throws unless a whole number of
+ * at least 1. */
+export function adminUsageRef(ref: number): number {
+  if (!isWholeNumberIn(ref, 1, Number.MAX_SAFE_INTEGER)) {
+    throw new TypeError("A usage ref must be a whole number of at least 1.");
+  }
+  return ref;
+}
+
 /** Where `offset` asks a page to start; throws unless absent (0) or a whole number. */
 export function adminListOffset(offset: number | undefined): number {
   if (offset === undefined) return 0;

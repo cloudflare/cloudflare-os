@@ -1,7 +1,9 @@
 import type {
-  AdminUsageBlueprint, AdminUsageConnection, AdminUsageGadgetFilter, AdminUsageGadgetPage,
-  AdminUsageGadgetSort, AdminUsagePersonDetail,
+  AdminUsageBlueprint, AdminUsageBlueprintDetail, AdminUsageConnection,
+  AdminUsageConnectionDetail, AdminUsageGadgetDetail, AdminUsageGadgetFilter,
+  AdminUsageGadgetPage, AdminUsageGadgetSort, AdminUsagePersonDetail, AdminUsageSharing,
   AdminUsageOverview, AdminUsagePeoplePage, AdminUsagePeopleSort, AdminUsageSortDirection,
+  AdminUsageTier,
 } from "@gadgets/workshop-shared/api";
 import { DurableObject } from "cloudflare:workers";
 import { isDeploymentAdmin } from "./auth/config.js";
@@ -102,15 +104,17 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
    * searches do. */
   async people(options: {
     days: number; sort: AdminUsagePeopleSort; direction: AdminUsageSortDirection; query: string;
-    offset: number; limit: number;
+    offset: number; limit: number; tier?: AdminUsageTier; droppedOff?: boolean;
   }): Promise<AdminUsagePeoplePage> {
-    let { days, sort, direction, query, offset, limit } = options;
+    let { days, sort, direction, query, offset, limit, tier, droppedOff } = options;
     validateQuery(query);
     await this.#seedDemoOnce();
-    return await this.#answer(["people", days, sort, direction, query, offset, limit],
+    return await this.#answer(
+        ["people", days, sort, direction, query, offset, limit, tier, droppedOff],
         async now => {
           let people = await this.#directory.usagePeople(query);
-          return this.#store.people({ days, sort, direction, offset, limit }, now, people,
+          return this.#store.people(
+              { days, sort, direction, offset, limit, tier, droppedOff }, now, people,
               id => isDeploymentAdmin(this.env, id));
         });
   }
@@ -132,14 +136,38 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
   /** AdminApi.getUsageGadgets() for validated options. Rejects a `query` as people() does. */
   async gadgets(options: {
     days: number; sort: AdminUsageGadgetSort; direction: AdminUsageSortDirection; query: string;
-    offset: number; limit: number; filter?: AdminUsageGadgetFilter;
+    offset: number; limit: number; filter?: AdminUsageGadgetFilter; sharing?: AdminUsageSharing;
   }): Promise<AdminUsageGadgetPage> {
     validateQuery(options.query);
     await this.#seedDemoOnce();
-    let { days, sort, direction, query, offset, limit, filter } = options;
-    return await this.#answer(["gadgets", days, sort, direction, query, offset, limit, filter],
-        async now => this.#store.gadgets(
-            { days, sort, direction, query, offset, limit, filter }, now, await this.#names()));
+    let { days, sort, direction, query, offset, limit, filter, sharing } = options;
+    return await this.#answer(
+        ["gadgets", days, sort, direction, query, offset, limit, filter, sharing],
+        async now => this.#store.gadgets({ days, sort, direction, query, offset, limit, filter,
+          sharing }, now, await this.#names()));
+  }
+
+  /** AdminApi.getUsageGadget() for a validated `ref` and `days`, less vendors' names. */
+  async gadget(ref: number, days: number): Promise<AdminUsageGadgetDetail> {
+    await this.#seedDemoOnce();
+    return await this.#answer(["gadget", ref, days],
+        async now => this.#store.gadget(ref, days, now, await this.#names()));
+  }
+
+  /** AdminApi.getUsageConnection() for a validated `days`, less the vendor's name. Rejects a
+   * `vendorId` as people() does a query. */
+  async connection(vendorId: string, days: number): Promise<AdminUsageConnectionDetail> {
+    validateQuery(vendorId);
+    await this.#seedDemoOnce();
+    return await this.#answer(["connection", vendorId, days],
+        async now => this.#store.connection(vendorId, days, now, await this.#names()));
+  }
+
+  /** AdminApi.getUsageBlueprint() for a validated `ref` and `days`. */
+  async blueprint(ref: number, days: number): Promise<AdminUsageBlueprintDetail> {
+    await this.#seedDemoOnce();
+    return await this.#answer(["blueprint", ref, days],
+        async now => this.#store.blueprint(ref, days, now, await this.#names()));
   }
 
   // Every account's display name, by canonical id, for owners the store knows by id alone.

@@ -25,11 +25,12 @@ declare module "cloudflare:workers" {
 //
 // Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12, the quickest of three
 // reads after a first: 266 MB a year in once folded; reads at 7 / 30 / 90 / 365 days, in ms:
-// overview 57 / 82 / 130 / 232 (138 / 169 / 239 / 319 for the first of a day, before the alarm
-// has worked out what it compares with), people by spend 51 / 80 / 143 / 298, by gadgets used
-// 56 / 88 / 168 / 328, by people reached 60 / 109 / 225 / 460, gadgets 135 / 148 / 177 / 247,
-// blueprints 0 / 9 / 32 / 90, connections 6 / 19 / 43 / 96. Runs vary by a fifth or so with what
-// else the machine is doing.
+// overview 57 / 81 / 136 / 269 (128 / 179 / 240 / 374 for the first of a day, before the alarm
+// has worked out what it compares with), people by spend 53 / 79 / 152 / 308, by gadgets used
+// 58 / 88 / 173 / 371, by people reached 61 / 113 / 229 / 511, gadgets 147 / 159 / 181 / 231,
+// blueprints 1 / 10 / 34 / 74, connections 6 / 18 / 40 / 105, one gadget 9 / 13 / 21 / 38, one
+// connection 73 / 91 / 121 / 231, one blueprint 0 / 4 / 15 / 42. Runs vary by a fifth or so with
+// what else the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;
@@ -179,10 +180,14 @@ function synthesize(sql: SqlStorage): void {
   sql.exec(`INSERT INTO connection_vendor_daily (day, vendor, calls, actions)
     SELECT day, vendor, sum(calls), sum(CASE WHEN action = '' THEN 0 ELSE calls END)
     FROM connection_daily GROUP BY day, vendor`);
+  sql.exec(`INSERT INTO user_vendor_daily (user, day, vendor, calls, actions)
+    SELECT u, day, vendor, count(*) * 12, count(*) * 2 FROM load_calls GROUP BY u, day, vendor`);
   // Each workspace's first gadget calls its vendors itself.
   sql.exec(`INSERT INTO gadget_services (gadget, vendor, last)
     SELECT ws * 2, vendor, ${Math.round((NOW - 364 * DAY_MS - Date.UTC(2020, 0, 1)) / DAY_MS)}
       + max(d) FROM load_calls GROUP BY ws, vendor`);
+  sql.exec(`INSERT INTO gadget_vendor_daily (gadget, day, vendor, calls, actions)
+    SELECT ws * 2, day, vendor, count(*) * 3, count(*) FROM load_calls GROUP BY ws, day, vendor`);
   // Blueprints: 300, a few dozen of them popular; a use for one active day in 25.
   sql.exec(`INSERT INTO blueprint_refs (ref, blueprint_id, title, author_id, author_name, bundled,
       build_cost)
@@ -213,7 +218,8 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
       let rows = Object.fromEntries(["user_daily", "user_model_daily", "workspace_daily",
         "connection_daily", "person_days", "workspace_days", "gadget_days", "gadget_use_days",
         "user_workspace_days", "connection_people_days", "connection_workspace_days",
-        "gadget_stats_daily", "gadget_services", "blueprint_uses"].map(table =>
+        "gadget_stats_daily", "gadget_services", "user_vendor_daily", "gadget_vendor_daily",
+        "blueprint_uses"].map(table =>
         [table, sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n]));
       return { rows, beforeFold: sql.databaseSize };
     });
@@ -265,6 +271,9 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
           query: "", offset: 0, limit: 50 }, NOW),
         blueprints: store => store.blueprints(days, NOW),
         connections: store => store.connections(days, NOW),
+        gadget: store => store.gadget(2, days, NOW),
+        connection: store => store.connection("github", days, NOW),
+        blueprint: store => store.blueprint(1, days, NOW),
       };
       for (let [name, read] of Object.entries(reads)) {
         // The first read of the day, then the quickest of three more, so that what else the

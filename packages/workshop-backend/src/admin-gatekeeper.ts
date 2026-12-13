@@ -27,7 +27,7 @@ import {
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
   type AdminUsageBlueprint, type AdminUsageConnection, type AdminUsageGadgetPage,
-  type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePersonDetail,
+  type AdminUsageGadgetQuery, type AdminUsageOverview, type AdminUsagePeoplePage, type AdminUsagePersonDetail, type AdminUsageGadgetDetail, type AdminUsageConnectionDetail, type AdminUsageBlueprintDetail,
   type AdminUsagePeopleQuery, type AdminUsageQuery,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
@@ -517,6 +517,26 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read one person's usage",
         intro: "Read one person's usage: their activity, spend, connections and workspaces.",
         args: {Person: id, Options: options}}, () => this.#api.getUsagePerson(id, options));
+  }
+
+  getUsageGadget(ref: number, options?: AdminUsageQuery): Promise<AdminUsageGadgetDetail> {
+    return this.#reads.read({title: "Read one gadget's usage",
+        intro: "Read one gadget's usage: its opens, runs and calls by connection.",
+        args: {Gadget: ref, Options: options}}, () => this.#api.getUsageGadget(ref, options));
+  }
+
+  getUsageConnection(vendorId: string, options?: AdminUsageQuery)
+      : Promise<AdminUsageConnectionDetail> {
+    return this.#reads.read({title: "Read one connection's usage",
+        intro: "Read one connection's calls: by day and source, and whose and which gadgets' they were.",
+        args: {Connection: vendorId, Options: options}},
+        () => this.#api.getUsageConnection(vendorId, options));
+  }
+
+  getUsageBlueprint(ref: number, options?: AdminUsageQuery): Promise<AdminUsageBlueprintDetail> {
+    return this.#reads.read({title: "Read one blueprint's usage",
+        intro: "Read who made gadgets from one blueprint, and when.",
+        args: {Blueprint: ref, Options: options}}, () => this.#api.getUsageBlueprint(ref, options));
   }
 
   listContentAccessRequests(query?: AdminContentRequestQuery): Promise<AdminContentRequest[]> {

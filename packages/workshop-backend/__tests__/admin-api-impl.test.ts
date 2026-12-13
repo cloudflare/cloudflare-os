@@ -704,6 +704,10 @@ describe("AdminApiImpl audit log", () => {
       connections: () => [{ vendorId: "nobody-binds-this" }],
       person: () => ({ person: { id: "ada" }, connections: [{ vendorId: "nobody-binds-this",
         reads: 1, actions: 0 }] }),
+      gadget: () => ({ gadget: { ref: 3 }, connections: [{ vendorId: "nobody-binds-this",
+        reads: 1, actions: 0 }] }),
+      connection: () => ({ connection: { vendorId: "nobody-binds-this" }, topPeople: [] }),
+      blueprint: () => ({ blueprint: { ref: 2 } }),
     } } });
     const api = mint();
     await api.getUsageOverview();
@@ -721,24 +725,39 @@ describe("AdminApiImpl audit log", () => {
       extra: true } as Parameters<AdminApiImpl["getUsagePeople"]>[0]);
     await api.getUsagePeople({ sort: "name" });
     await api.getUsagePeople({ sort: "name", direction: "desc" });
+    await api.getUsagePeople({ tier: "new", droppedOff: true });
     expect(callsTo("usage", "people").map(call => call.args[0])).toStrictEqual([
       { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50 },
       { days: 7, sort: "gadgetsUsed", direction: "desc", query: "ada", offset: 50, limit: 10 },
       { days: 30, sort: "name", direction: "asc", query: "", offset: 0, limit: 50 },
       { days: 30, sort: "name", direction: "desc", query: "", offset: 0, limit: 50 },
+      { days: 30, sort: "spend", direction: "desc", query: "", offset: 0, limit: 50,
+        tier: "new", droppedOff: true },
     ]);
     expect(await api.getUsageGadgets()).toStrictEqual(
         { gadgets: [{ ref: 1, services: [{ vendorId: "nobody-binds-this" }] }], total: 1 });
     await api.getUsageGadgets({ days: 7, sort: "opens", direction: "asc", query: "x", offset: 5,
-      limit: 5, filter: "unused" });
+      limit: 5, filter: "unused", sharing: "link" });
     expect(callsTo("usage", "gadgets").map(call => call.args[0])).toStrictEqual([
       { days: 30, sort: "usersBesidesOwner", direction: "desc", query: "", offset: 0, limit: 50 },
       { days: 7, sort: "opens", direction: "asc", query: "x", offset: 5, limit: 5,
-        filter: "unused" },
+        filter: "unused", sharing: "link" },
     ]);
     expect(await api.getUsagePerson("ada", { days: 7 })).toStrictEqual({ person: { id: "ada" },
       connections: [{ vendorId: "nobody-binds-this", reads: 1, actions: 0 }] });
     expect(callsTo("usage", "person")[0]!.args).toStrictEqual(["ada", 7]);
+    expect(await api.getUsageGadget(3)).toStrictEqual({ gadget: { ref: 3 },
+      connections: [{ vendorId: "nobody-binds-this", reads: 1, actions: 0 }] });
+    expect(await api.getUsageConnection("nobody-binds-this", { days: 90 })).toStrictEqual(
+        { connection: { vendorId: "nobody-binds-this" }, topPeople: [] });
+    expect(await api.getUsageBlueprint(2, { days: 7 })).toStrictEqual({ blueprint: { ref: 2 } });
+    expect([callsTo("usage", "gadget")[0]!.args, callsTo("usage", "connection")[0]!.args,
+      callsTo("usage", "blueprint")[0]!.args])
+        .toStrictEqual([[3, 30], ["nobody-binds-this", 90], [2, 7]]);
+    for (let ref of [0, -1, 1.5]) {
+      expect(await rejection(api.getUsageGadget(ref))).toBeInstanceOf(TypeError);
+      expect(await rejection(api.getUsageBlueprint(ref))).toBeInstanceOf(TypeError);
+    }
 
     for (let days of [0, 366, 2.5]) {
       expect(await rejection(api.getUsageOverview({ days }))).toBeInstanceOf(TypeError);
