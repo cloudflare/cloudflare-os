@@ -1,5 +1,5 @@
 import {
-  SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsagePeopleSort,
+  ADMIN_USAGE_GADGET_FILTERS, ADMIN_USAGE_PURPOSES, ADMIN_USAGE_SHARING, ADMIN_USAGE_TIERS, SUGGESTED_MODELS, type AdminUsageConnectionSource, type AdminUsageCount, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsagePeopleSort,
   type AdminUsagePerson, type AdminUsagePurpose, type AdminUsageSharing, type AdminUsageTier,
 } from '@gadgets/workshop-shared/api'
 
@@ -122,7 +122,7 @@ export const SOURCE_NAMES: Record<AdminUsagePurpose, string> = {
   agent: 'Agents',
   automation: 'Automations',
   gadget: 'Gadgets',
-  housekeeping: 'Housekeeping',
+  housekeeping: 'Background',
 }
 
 /** What each source is, in a few words. */
@@ -131,7 +131,7 @@ export const SOURCE_DETAILS: Record<AdminUsagePurpose, string> = {
   agent: 'Agents that other agents spawned',
   automation: 'Turns no one started by hand: hooks, schedules, gadget prompts and callbacks',
   gadget: 'Gadgets\u2019 own code',
-  housekeeping: 'Titles and keeping chats warm',
+  housekeeping: 'Titles and other calls the Workshop makes itself',
 }
 
 /** What each source of a call to a gatekeeper is, for pointing at its name. */
@@ -147,6 +147,24 @@ export const sentenceCase = (label: string) =>
   label.split(' ').map((word, index) => (index === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : /^[A-Z][a-z]+$/.test(word) ? word.toLowerCase() : word)).join(' ')
 
 const CLOCK = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' })
+const UTC_MOMENT = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })
+
+/**
+ * A moment as the UTC day and time it was, as Insights counts days: "Dec 13, 1:59 AM UTC", so that
+ * a day the charts end on that is tomorrow where the viewer is reads as what it is.
+ */
+export const formatUtcMoment = (ms: number) => `${UTC_MOMENT.format(new Date(ms))} UTC`
+
+/**
+ * What is said of a gadget that called no gatekeeper in the window starting `from`, as its calls are
+ * recorded only `since` a day: none, where they were all through; none since that day, where it
+ * fell in the window; or not recorded yet, where it has not come.
+ */
+export const noCallsSaid = (since: string | undefined, from: string, today: string) =>
+  since === undefined || since > today ? 'Not recorded yet' : since > from ? `None since ${formatDay(since)}` : 'None'
+
+/** What Insights says of its last day, which is a UTC day, still under way. */
+export const USAGE_SO_FAR = 'so far, UTC'
 
 /** A moment as the time of day it was, in the viewer's own time: 10:42 AM. */
 export const formatClock = (ms: number) => CLOCK.format(new Date(ms))
@@ -249,15 +267,39 @@ export type UsageView = (typeof USAGE_VIEWS)[number]
  * (`?section=admin-insights&view=people&days=7`) so that it lasts a reload and can be linked. The
  * first view and the default window are left out of it.
  */
-export type UsageShown = { view?: Exclude<UsageView, 'overview'>; days?: Exclude<UsageWindow, typeof DEFAULT_USAGE_WINDOW> }
+/**
+ * What a list is narrowed to and the page it is turned to, which the address keeps beside the view,
+ * so that going back undoes each: People's `show` (engaged, a tier, or dropped off) and spend on
+ * one `model` or `source`, never both; Gadgets' `show` (one of its filters) and `sharing`; and the
+ * `page`, from 2.
+ */
+export type UsageNarrow = { show?: string; sharing?: AdminUsageSharing; model?: string; source?: AdminUsagePurpose; page?: number }
+
+export type UsageShown = { view?: Exclude<UsageView, 'overview'>; days?: Exclude<UsageWindow, typeof DEFAULT_USAGE_WINDOW> } & UsageNarrow
+
+// What each list can be shown narrowed to, as its `show`.
+const PEOPLE_SHOWN: readonly string[] = ['engaged', ...ADMIN_USAGE_TIERS, 'droppedOff']
+const GADGETS_SHOWN: readonly string[] = ADMIN_USAGE_GADGET_FILTERS
 
 /** What the Usage part shows, from an address's search, ignoring whatever it cannot use. */
 export const usageShownOf = (search: Record<string, unknown>): UsageShown => {
   const view = USAGE_VIEWS.find((one) => one !== 'overview' && one === search.view)
   const days = USAGE_WINDOWS.find((one) => one !== DEFAULT_USAGE_WINDOW && String(one) === String(search.days))
+  const people = view === 'people'
+  const gadgets = view === 'gadgets'
+  const show = typeof search.show === 'string' && (people ? PEOPLE_SHOWN : gadgets ? GADGETS_SHOWN : []).includes(search.show) ? search.show : undefined
+  const sharing = gadgets ? ADMIN_USAGE_SHARING.find((one) => one === search.sharing) : undefined
+  const model = people && typeof search.model === 'string' && search.model.length > 0 && search.model.length <= 1000 && search.model !== 'other' ? search.model : undefined
+  const source = people && model === undefined ? ADMIN_USAGE_PURPOSES.find((one) => one === search.source) : undefined
+  const page = (people || gadgets) && /^\d{1,6}$/.test(String(search.page)) && Number(search.page) >= 2 ? Number(search.page) : undefined
   return {
     ...(view && { view: view as UsageShown['view'] }),
     ...(days && { days: days as UsageShown['days'] }),
+    ...(show && { show }),
+    ...(sharing && { sharing }),
+    ...(model && { model }),
+    ...(source && { source }),
+    ...(page && { page }),
   }
 }
 
@@ -274,10 +316,24 @@ export type UsageDrill =
   | { view: 'gatekeepers' | 'blueprints' }
 
 /** `usageShownOf`'s other way round: what is shown, as the address keeps it. */
-export const usageShownFor = (view: UsageView, days: UsageWindow): UsageShown => ({
+export const usageShownFor = (view: UsageView, days: UsageWindow, narrow: UsageNarrow = {}): UsageShown => ({
   ...(view !== 'overview' && { view }),
   ...(days !== DEFAULT_USAGE_WINDOW && { days }),
+  ...Object.fromEntries(Object.entries(narrow).filter(([, value]) => value !== undefined)),
 })
+
+/** What a list is narrowed to and turned to, of what is shown. */
+export const usageNarrowIn = ({ show, sharing, model, source, page }: UsageShown): UsageNarrow => ({ show, sharing, model, source, page })
+
+/** What a figure on the overview narrows the list it leads to, as the address keeps it. */
+export const usageNarrowOf = (to: UsageDrill): UsageNarrow => {
+  if (to.view === 'people') {
+    const show = to.droppedOff ? 'droppedOff' : to.engaged ? 'engaged' : to.tier
+    return { ...(show && { show }), ...(to.spendOn && ('model' in to.spendOn ? { model: to.spendOn.model } : { source: to.spendOn.source })) }
+  }
+  if (to.view === 'gadgets') return { ...(to.filter && { show: to.filter }), ...(to.sharing && { sharing: to.sharing }) }
+  return {}
+}
 
 /**
  * When the figures were read, said as a list says when something happened: "Updated just now",

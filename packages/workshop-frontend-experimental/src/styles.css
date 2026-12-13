@@ -148,3 +148,9 @@
   animation: tabs-fade linear both;
   animation-timeline: scroll(self inline);
 }
+/* A settings part with tables and charts to lay out (`SettingsPane`'s wide parts) has the room of
+   the whole pane, up to a wide page's, rather than the column a page of text is kept to, so that a
+   list's columns fit without scrolling sideways on a desktop. */
+div:has(> .settings-wide) {
+  max-width: 80rem;
+}

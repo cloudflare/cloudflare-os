@@ -7,7 +7,7 @@ import { TONE_BG } from '@/components/chartTones'
 import { SegmentBar } from '@/components/SegmentBar'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import {
-  CALL_SOURCE_DETAILS, callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, sentenceCase, SOURCE_NAMES,
+  CALL_SOURCE_DETAILS, callsBySource, formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, nameOfId, sentenceCase, SOURCE_NAMES, USAGE_SO_FAR,
 } from './usageFigures'
 import { Dash, UsageHint } from './UsageHint'
 import { SOURCE_TONES } from './usagePalette'
@@ -128,7 +128,7 @@ export const UsageGatekeepers = ({ days, reloads, byDay, actionsTaken, firstKnow
                 formatTick={formatCompactCount}
                 integer
                 firstKnown={firstKnown}
-                partialLast
+                partialLast={USAGE_SO_FAR}
               />
             </div>
           </SettingsCard>

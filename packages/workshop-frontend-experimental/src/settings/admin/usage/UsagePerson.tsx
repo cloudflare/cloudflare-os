@@ -4,7 +4,7 @@ import { DailyChart } from '@/components/DailyChart'
 import { ServiceStack } from '@/components/ServiceStack'
 import { Button } from '@gadgets/ui'
 import {
-  formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMoney, formatShare, modelName, SOURCE_NAMES, utcDay,
+  formatAxisMoney, formatCount, formatDay, formatLastDay, formatLongDay, formatMoney, formatShare, modelName, SOURCE_NAMES, utcDay, USAGE_SO_FAR,
 } from './usageFigures'
 import { DialogHeader, Figures, Loading, NameTag, Part, Quiet, Row, VendorRow } from './UsageDialog'
 import { workspaceLine } from './UsageGadget'
@@ -43,7 +43,7 @@ const Detail = ({ detail }: { detail: AdminUsagePersonDetail }) => {
           series={[{ label: 'Spend', values: detail.byDay.map(({ spend }) => spend), tone: 'strong' }]}
           formatValue={formatMoney}
           formatTick={formatAxisMoney}
-          partialLast
+          partialLast={USAGE_SO_FAR}
           height={132}
         />
       </Part>

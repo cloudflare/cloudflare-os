@@ -159,7 +159,9 @@ export const fakeUsageBlueprints = (fake: UsageFake, { days = 30 }: AdminUsageQu
       adopters: Math.max(value > 0 ? 1 : 0, Math.round(value * 0.7)),
       buildCost: build,
       adaptCost: adapt,
-      saved: build === undefined ? undefined : round2(build * value),
+      // One copy in five or so is its author's own, which saves nothing.
+      authorCopies: author ? Math.floor(value / 5) : 0,
+      saved: build === undefined ? undefined : round2(build * (value - (author ? Math.floor(value / 5) : 0))),
       lastUsed: lastIndex < 0 ? undefined : dayOf(TODAY - (days - 1 - lastIndex) * DAY_MS),
       byDay,
     }
@@ -232,6 +234,8 @@ const gadgetsFor = (fake: UsageFake, days: number): AdminUsageGadget[] => {
       output,
       workspaceTitle: workspace,
       owner: { id: idOf(owner), name: owner },
+      // Most are made by their workspace's owner; a few by someone working in it, and the oldest by no one known.
+      maker: ref % 7 === 3 ? { id: idOf(NAMES[(ref + 2) % NAMES.length]!), name: NAMES[(ref + 2) % NAMES.length]! } : ref % 9 === 8 ? undefined : { id: idOf(owner), name: owner },
       created: dayOf(TODAY - Math.round(5 + random() * 120) * DAY_MS),
       lastUsed: users === 0 ? undefined : dayOf(TODAY - Math.floor(random() * 6) * DAY_MS),
       opens: Math.round(users * (2 + random() * 6) * scale),
@@ -272,7 +276,8 @@ export const fakeUsageGadgets = (fake: UsageFake, { days = 30, sort = 'usersBesi
   // Counted before the sharing asked for, as the server counts them.
   const bySharing = { private: count(matching, (g) => g.sharing === 'private'), shared: count(matching, (g) => g.sharing === 'shared'), link: count(matching, (g) => g.sharing === 'link') }
   const shown = sharing ? matching.filter((g) => g.sharing === sharing) : matching
-  return { gadgets: shown.slice(offset, offset + limit), total: shown.length, next: offset + limit < shown.length ? offset + limit : undefined, bySharing }
+  const since = dayOf(TODAY - Math.min(days - 1, 5) * DAY_MS)
+  return { gadgets: shown.slice(offset, offset + limit), total: shown.length, next: offset + limit < shown.length ? offset + limit : undefined, bySharing, makersSince: since, gadgetCallsSince: since }
 }
 
 const idle = (person: AdminUsagePerson) => person.activeDays === 0 && person.turns === 0
@@ -355,6 +360,7 @@ export const fakeUsageOverview = (fake: UsageFake, { days = 30 }: AdminUsageQuer
       created: { value: fake === 'busy' ? 4 : fake === 'recent' ? 2 : 0, previous: fake === 'busy' ? 3 : 0 },
       used: { value: count(gadgets, ({ users }) => users > 0), previous: 6 },
       usedByOthers: { value: count(gadgets, ({ usersBesidesOwner }) => usersBesidesOwner > 0), previous: 4 },
+      createdWithoutMaker: count(gadgets, ({ created, maker }) => created !== undefined && maker === undefined),
       users: { value: Math.round(active.length * 0.7), previous: Math.round(active.length * 0.6) },
       runs: { value: total(gadgets, ({ runs }) => runs), previous: Math.round(total(gadgets, ({ runs }) => runs) * 0.8) },
     },
@@ -423,6 +429,7 @@ export const fakeUsageGadget = (fake: UsageFake, ref: number, { days = 30 }: Adm
     byDay,
     // Only its first gatekeeper has calls of its own recorded, as each gadget's calls are counted only from now on.
     connections: gadget.services.slice(0, 1).map((vendor) => ({ ...vendor, reads: 12 + ref, actions: ref % 3 })),
+    gadgetCallsSince: dayOf(TODAY - Math.min(days - 1, 5) * DAY_MS),
   }
 }
 

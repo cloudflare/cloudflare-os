@@ -1,7 +1,7 @@
 import { ADMIN_USAGE_CONNECTION_SOURCES, type AdminUsageConnectionDetail } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
 import { ServiceLogo } from '@/components/ServiceLogo'
-import { formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, SOURCE_NAMES } from './usageFigures'
+import { formatCompactCount, formatCount, formatDay, formatLongDay, formatShare, SOURCE_NAMES, USAGE_SO_FAR } from './usageFigures'
 import { DialogHeader, Figures, Loading, Part, Quiet, Row } from './UsageDialog'
 import { workspaceLine } from './UsageGadget'
 import { UsageHint } from './UsageHint'
@@ -52,7 +52,7 @@ const Detail = ({ detail, compare }: { detail: AdminUsageConnectionDetail; compa
           formatValue={formatCount}
           formatTick={formatCompactCount}
           integer
-          partialLast
+          partialLast={USAGE_SO_FAR}
           height={150}
         />
       </Part>

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AdminUsagePerson } from '@gadgets/workshop-shared/api'
 import {
   binned, binnedRanges, callsBySource, changeArrow, changeOf, changeDetail, formatLastDay, utcDay, nameOfId, isInactive, shownColumns, windowDays, comparesWithBefore, firstRecordedDay, describeChange, formatAxisMoney, formatChange, formatDay, formatMoney, formatShare, modelName, sentenceCase, tidyModelId, trackingStartIn, updatedNote,
-  usageShownFor, usageShownOf,
+  usageNarrowOf, usageShownFor, usageShownOf,
 } from './usageFigures'
 
 describe('formatMoney', () => {
@@ -111,6 +111,27 @@ describe('usageShownOf', () => {
     expect(usageShownFor('overview', 30)).toEqual({})
     expect(usageShownFor('people', 7)).toEqual({ view: 'people', days: 7 })
     expect(usageShownOf(usageShownFor('blueprints', 90))).toEqual({ view: 'blueprints', days: 90 })
+  })
+
+  it('keeps what each list is narrowed to and turned to, and only what that list has', () => {
+    expect(usageShownOf({ view: 'people', show: 'weekly', model: 'claude-opus', page: '3' })).toEqual({ view: 'people', show: 'weekly', model: 'claude-opus', page: 3 })
+    expect(usageShownOf({ view: 'gadgets', show: 'madeInWindow', sharing: 'link' })).toEqual({ view: 'gadgets', show: 'madeInWindow', sharing: 'link' })
+    expect(usageShownOf({ view: 'gadgets', show: 'weekly', model: 'x' })).toEqual({ view: 'gadgets' })
+    expect(usageShownOf({ view: 'blueprints', show: 'used', page: 2 })).toEqual({ view: 'blueprints' })
+  })
+
+  it('never narrows to a model and a source at once, nor to no model, nor to the first page', () => {
+    expect(usageShownOf({ view: 'people', model: 'claude-opus', source: 'chat' })).toEqual({ view: 'people', model: 'claude-opus' })
+    expect(usageShownOf({ view: 'people', model: 'other', page: 1 })).toEqual({ view: 'people' })
+  })
+})
+
+describe('usageNarrowOf', () => {
+  it('narrows the list a figure leads to as the figure counts', () => {
+    expect(usageNarrowOf({ view: 'people', droppedOff: true })).toEqual({ show: 'droppedOff' })
+    expect(usageNarrowOf({ view: 'people', spendOn: { source: 'agent' }, sort: 'spend' })).toEqual({ source: 'agent' })
+    expect(usageNarrowOf({ view: 'gadgets', filter: 'usedByOthers' })).toEqual({ show: 'usedByOthers' })
+    expect(usageNarrowOf({ view: 'blueprints' })).toEqual({})
   })
 })
 

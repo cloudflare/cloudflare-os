@@ -1387,7 +1387,7 @@ refusal they are read again, why being said over the part (`useAttempt`). What i
 length is saved or discarded by hand (`SettingText`), as Enter is a new line there.
 
 - Insights, first (`admin-insights`, named apart from the personal Usage & billing, and the one
-  part laid out wider, for its tables): how the deployment is used over the last 7, 30 or 90 days, which every view follows
+  part laid out as wide as the pane, up to 80rem, for its tables: `settings-wide` in `styles.css`): how the deployment is used over the last 7, 30 or 90 days, which every view follows
   (`AdminUsageSettings`, whose tabs, window and Refresh stay up while it loads, held frames
   standing in, and keep what was shown over a refresh that fails; errors are said plainly, never
   the server's message). Every change is drawn one way (`ChangeNote`: an arrow and how far, from
@@ -1402,7 +1402,7 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   (`comparesWithBefore`), the rows of a fixed span (last 28 days, this month) saying so, and a
   figure that a list counts, headlines too, leading to it (a chevron always beside it, the whole row
   its button, named with label, figure and view), ordered or narrowed so (`UsageDrill`, a fresh start of
-  that view each time, not kept in the address: People narrowed to a tier or to those who dropped
+  that view each time, its order not kept in the address but its narrowing kept: People narrowed to a tier or to those who dropped
   off, Gadgets to one sharing, each said above the list with a way back to all); adoption (what active people did, in parts that add up to them, and how
   often each account comes over its last 28 days, the accent fading to the empty track); activity and spend by source by day
   (`components/DailyChart`, SVG from Kumo's tokens, stacked where it has several bar series, the
@@ -1430,8 +1430,12 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   throughout (`usage/usagePalette.ts` over `components/chartTones.ts`): a source, money, people
   (the accent) or building;
   money follows one rule (`formatMoney`). The view and
-  window are in the address beside the part (`?section=admin-insights&view=people&days=7`, read by
-  `usageShownOf`, plain and tested), replaced as the audit log's filters are. The overview is read
+  window are in the address beside the part, with what a list is narrowed to and its page
+  (`?section=admin-insights&view=people&days=7&show=engaged&page=2`, read by `usageShownOf`, plain
+  and tested), each change a step of its own (`furtherIntoSettings`), so that going back undoes a
+  view, a figure followed, a narrowing or a page, one at a time. Every day is a UTC day, as the
+  server counts them, said under the controls with the time the data reaches in UTC, and of
+  today on each chart ("so far, UTC"). The overview is read
   whichever view shows, as it says when the figures were read, how far the data reaches and
   whether anything is recorded yet. The old UI has no such tab.
 - General: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`, ported and

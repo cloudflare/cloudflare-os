@@ -6,8 +6,8 @@ import { Button, EmptyState, formatActivity, Select, Tabs, useNarrowScreen } fro
 import { useNow } from '@/hooks/useNow'
 import { UsageBlueprints } from './usage/UsageBlueprints'
 import {
-  comparesWithBefore, DEFAULT_USAGE_WINDOW, firstRecordedDay, formatClock, formatDayWithYear, trackingStartIn, updatedNote, USAGE_WINDOWS, usageShownFor,
-  type UsageDrill, type UsageShown, type UsageView, type UsageWindow,
+  comparesWithBefore, DEFAULT_USAGE_WINDOW, firstRecordedDay, formatClock, formatDayWithYear, formatUtcMoment, trackingStartIn, updatedNote, USAGE_WINDOWS, usageNarrowIn, usageNarrowOf, usageShownFor,
+  type UsageDrill, type UsageNarrow, type UsageShown, type UsageView, type UsageWindow,
 } from './usage/usageFigures'
 import { UsageGatekeepers } from './usage/UsageGatekeepers'
 import { UsageGadgets } from './usage/UsageGadgets'
@@ -68,15 +68,18 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
   // Each Refresh, which every view reads again on.
   const [reloads, setReloads] = useState(0)
   // Where a figure on the overview led, and how many times one has, so that the view it led to
-  // starts afresh in the order it asked for, each time.
+  // starts afresh in the order it asked for, each time. What it narrowed the view to is the
+  // address's, as is every narrowing and page after.
   const [led, setLed] = useState<{ to: UsageDrill; times: number }>()
   const drill = (to: UsageDrill) => {
     setLed((before) => ({ to, times: (before?.times ?? 0) + 1 }))
-    onShownChange(usageShownFor(to.view, days))
+    onShownChange(usageShownFor(to.view, days, usageNarrowOf(to)))
   }
+  const narrow = usageNarrowIn(shown)
+  const narrowTo = (next: UsageNarrow) => onShownChange(usageShownFor(view, days, next))
   const { value: overview, busy, failed, reload } = useUsageRead(JSON.stringify([days, reloads]), (admin) => admin.getUsageOverview({ days }))
   const now = useNow()
-  const narrow = useNarrowScreen()
+  const smallScreen = useNarrowScreen()
 
   if (overview !== undefined && overview.trackingSince === undefined) {
     return (
@@ -116,11 +119,12 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
               aria-label="Window"
               value={String(days)}
               options={WINDOW_OPTIONS}
-              onValueChange={(next) => onShownChange(usageShownFor(view, Number(next) as UsageWindow))}
+              // The same list, narrowed the same, from its first page.
+              onValueChange={(next) => onShownChange(usageShownFor(view, Number(next) as UsageWindow, { ...narrow, page: undefined }))}
             />
             {/* Its icon alone on a narrow screen. */}
-            <Button icon={RefreshCwIcon} aria-label={narrow ? 'Refresh' : undefined} disabled={busy} onClick={() => setReloads((count) => count + 1)} className="ms-auto">
-              {narrow ? undefined : 'Refresh'}
+            <Button icon={RefreshCwIcon} aria-label={smallScreen ? 'Refresh' : undefined} disabled={busy} onClick={() => setReloads((count) => count + 1)} className="ms-auto">
+              {smallScreen ? undefined : 'Refresh'}
             </Button>
           </div>
           {overview && <Note overview={overview} now={now} failed={failed !== undefined} />}
@@ -134,12 +138,12 @@ export const AdminUsageSettings = ({ shown, onShownChange }: AdminUsageSettingsP
         </Tabs.Panel>
         <Tabs.Panel value="people" className="flex flex-col gap-12">
           {panel((read) => (
-            <UsagePeople key={led?.times} days={days} reloads={reloads} active={read.people.active.value} start={led?.to.view === 'people' ? led.to : undefined} />
+            <UsagePeople key={led?.times} days={days} reloads={reloads} active={read.people.active.value} sort={led?.to.view === 'people' ? led.to.sort : undefined} narrow={narrow} onNarrow={narrowTo} />
           ))}
         </Tabs.Panel>
         <Tabs.Panel value="gadgets" className="flex flex-col gap-12">
           {panel((read) => (
-            <UsageGadgets key={led?.times} days={days} reloads={reloads} totals={read.gadgets} start={led?.to.view === 'gadgets' ? led.to : undefined} />
+            <UsageGadgets key={led?.times} days={days} from={read.from} reloads={reloads} totals={read.gadgets} sort={led?.to.view === 'gadgets' ? led.to.sort : undefined} narrow={narrow} onNarrow={narrowTo} />
           ))}
         </Tabs.Panel>
         <Tabs.Panel value="gatekeepers" className="flex flex-col gap-12">
@@ -178,8 +182,9 @@ const Note = ({ overview, now, failed }: { overview: AdminUsageOverview; now: nu
   const since = trackingStartIn(overview.from, overview.trackingSince)
   const parts = [
     failed ? `Couldn’t refresh · showing ${formatClock(overview.updatedAt)}` : updatedNote(formatActivity(new Date(overview.updatedAt), new Date(now))),
-    overview.dataThrough !== undefined && `Data through ${formatClock(overview.dataThrough)}`,
-    // Days are counted from midnight UTC, which is not every reader's midnight.
+    // In UTC, as every day here is a UTC day, which is not every reader's: so the day the charts
+    // end on, which may be tomorrow where they are, is said too.
+    overview.dataThrough !== undefined && `Data through ${formatUtcMoment(overview.dataThrough)}`,
     'Days in UTC',
     comparesWithBefore(overview.from, overview.days, overview.trackingSince) && `Changes against the previous ${overview.days} days`,
     since && `Recorded since ${formatDayWithYear(since)}`,

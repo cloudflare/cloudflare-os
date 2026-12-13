@@ -50,9 +50,9 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
   const ranges = binnedRanges(windowDays(from, days))
   const runs = blueprints?.map(({ byDay }) => binned(byDay)) ?? []
   const most = Math.max(0, ...runs.flat())
-  // Copies of blueprints with a known build cost, which alone the estimate counts, and what they saved.
+  // Copies others made of blueprints with a known build cost, which alone the estimate counts, and what they saved.
   const counted = blueprints?.filter(({ buildCost }) => buildCost !== undefined)
-  const countedCopies = counted?.reduce((sum, { instantiations }) => sum + instantiations.value, 0)
+  const countedCopies = counted?.reduce((sum, { instantiations, authorCopies }) => sum + instantiations.value - authorCopies, 0)
   const countedSaved = counted?.reduce((sum, { saved }) => sum + (saved ?? 0), 0) ?? 0
 
   return (
@@ -62,7 +62,7 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
         columns={4}
         footer={<p className="text-sm text-kumo-subtle">An estimate: what building each blueprint cost, times the copies made, before adapting them.</p>}
       >
-        <Figure label={<UsageHint hint="Build cost times copies made, for blueprints whose build cost is known">Saved (est.)</UsageHint>} value={formatMoney(totals.saved)} days={days} />
+        <Figure label={<UsageHint hint="Build cost times copies made by people besides its author, whose own copies save nothing, for blueprints whose build cost is known">Saved (est.)</UsageHint>} value={formatMoney(totals.saved)} days={days} />
         <Figure
           label={<UsageHint hint="New gadgets made from a blueprint, and blueprints applied to existing ones">Copies made</UsageHint>}
           value={formatCount(totals.instantiations.value)}
@@ -75,7 +75,7 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
           days={days}
         >
           {/* Why it is fewer than those made, said where the two are side by side. */}
-          Of those made, copies of blueprints with a build cost
+          Of those made, copies of blueprints with a build cost, their authors’ own left out
         </Figure>
         <Figure label="Saved per counted copy" value={countedCopies ? formatMoney(countedSaved / countedCopies) : UNKNOWN} days={days} />
       </Summary>
@@ -102,7 +102,7 @@ export const UsageBlueprints = ({ days, reloads, from, compare, totals }: UsageB
                           <UsageHint hint="Spent on average adapting a copy afterwards; not taken off the saving">Adapt cost</UsageHint>
                         </th>
                         <th scope="col" className={cn(HEADING, 'w-24 text-right')}>
-                          <UsageHint hint="Build cost times copies made">Saved (est.)</UsageHint>
+                          <UsageHint hint="Build cost times copies made by people besides its author, whose own copies save nothing">Saved (est.)</UsageHint>
                         </th>
                         <th scope="col" className={cn(HEADING, WIDE, 'w-26 ps-4 text-right')}>
                           <UsageHint hint="Copies made, on one scale for every row">Last {days} days</UsageHint>

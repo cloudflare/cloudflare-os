@@ -4,8 +4,8 @@ import { readPeopleColumns, writePeopleColumns, type ColumnChoices } from '@/pre
 import { cn } from '@cloudflare/kumo/utils'
 import { ADMIN_USAGE_TIERS, type AdminUsagePeopleSort, type AdminUsagePerson, type AdminUsageTier } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
-import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, SOURCE_NAMES, UNKNOWN, utcDay, type UsageDrill } from './usageFigures'
-import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { formatCount, formatDayWithYear, formatLastDay, formatMoney, isInactive, modelName, shownColumns, SOURCE_NAMES, UNKNOWN, utcDay, type UsageNarrow, type UsageSpendOn } from './usageFigures'
+import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, useFirstPageOn, useSearch, WIDE, type Order } from './UsageList'
 import { UsageFilterMenu } from './UsageFilterMenu'
 import { Dash } from './UsageHint'
 import { TIER_NAMES } from './UsageOverview'
@@ -49,7 +49,7 @@ const COLUMNS: Column[] = [
   { id: 'activeDays', label: 'Active days', shown: true, width: 'w-24', figure: true, sort: 'activeDays', value: (p) => formatCount(p.activeDays), brief: (p) => `${plural(p.activeDays, 'day', 'days')} active` },
   { id: 'spend', label: 'Spend', shown: true, width: 'w-24', figure: true, sort: 'spend', value: (p) => formatMoney(p.spend), brief: (p) => `${formatMoney(p.spend)} spent` },
   { id: 'peopleReached', label: 'Others reached', hint: 'Other people who opened a gadget they own', shown: true, width: 'w-34', figure: true, sort: 'peopleReached', value: (p) => formatCount(p.peopleReached), brief: (p) => `reached ${plural(p.peopleReached, 'person', 'people')}` },
-  { id: 'blueprintCopies', label: 'Blueprint copies', hint: 'Gadgets made from blueprints they published', shown: true, width: 'w-36', figure: true, sort: 'blueprintCopies', value: (p) => formatCount(p.blueprintCopies), brief: (p) => plural(p.blueprintCopies, 'blueprint copy', 'blueprint copies') },
+  { id: 'blueprintCopies', label: 'Copies of their blueprints', hint: 'Gadgets made from blueprints they published; built-in blueprints have no author, so their copies are no one’s', shown: true, width: 'w-52', figure: true, sort: 'blueprintCopies', value: (p) => formatCount(p.blueprintCopies), brief: (p) => plural(p.blueprintCopies, 'blueprint copy', 'blueprint copies') },
   { id: 'workspaces', label: 'Workspaces', shown: false, width: 'w-24', figure: true, sort: 'workspaces', value: (p) => formatCount(p.workspaces), brief: (p) => plural(p.workspaces, 'workspace', 'workspaces') },
   { id: 'turns', label: 'Turns', hint: 'Agent turns they started', shown: false, width: 'w-16', figure: true, sort: 'turns', value: (p) => formatCount(p.turns), brief: (p) => plural(p.turns, 'turn', 'turns') },
   { id: 'gadgetsBuilt', label: 'Gadgets built', hint: 'Gadgets they made', shown: true, width: 'w-28', figure: true, sort: 'gadgetsBuilt', value: (p) => formatCount(p.gadgetsBuilt), brief: (p) => `${formatCount(p.gadgetsBuilt)} built` },
@@ -85,8 +85,12 @@ export type UsagePeopleProps = {
   reloads: number
   /** How many were active in the window, as the overview counts them. */
   active: number
-  /** What it is ordered by and narrowed to at first, where a figure on the overview led here. */
-  start?: Omit<Extract<UsageDrill, { view: 'people' }>, 'view'>
+  /** What it is ordered by at first, where a figure on the overview led here. */
+  sort?: AdminUsagePeopleSort
+  /** What it is narrowed to and the page it is turned to, which the address keeps. */
+  narrow: UsageNarrow
+  /** Narrows it, or turns its page, as a step that going back undoes. */
+  onNarrow: (narrow: UsageNarrow) => void
 }
 
 /**
@@ -100,24 +104,24 @@ export type UsagePeopleProps = {
  * device). On a narrow list only the figure ordered by (or the spend) has a column, and the rest
  * chosen are said under the name. Choosing someone shows what they did.
  */
-export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) => {
+export const UsagePeople = ({ days, reloads, active, sort, narrow, onNarrow }: UsagePeopleProps) => {
   const { typed, setTyped, query } = useSearch()
-  const sort = start?.sort
   const [order, setOrder] = useState<Order<AdminUsagePeopleSort>>(sort ? { by: sort, direction: sort === 'name' ? 'asc' : 'desc' } : DEFAULT_ORDER)
-  const [filter, setFilter] = useState<PeopleFilter>(start?.droppedOff ? 'droppedOff' : start?.engaged ? 'engaged' : start?.tier ?? 'all')
+  const filter = (narrow.show as PeopleFilter | undefined) ?? 'all'
+  const setFilter = (next: PeopleFilter) => onNarrow({ ...narrow, show: next === 'all' ? undefined : next, page: undefined })
   // Spend on one model or source, which those listed are narrowed to and their spend is of.
-  const [spendOn, setSpendOn] = useState(start?.spendOn)
+  const { model, source } = narrow
+  const spendOn: UsageSpendOn | undefined = model !== undefined ? { model } : source !== undefined ? { source } : undefined
   const spentOn = spendOn && ('model' in spendOn ? modelName(spendOn.model) : SOURCE_NAMES[spendOn.source])
-  const everyone = () => {
-    setFilter('all')
-    setSpendOn(undefined)
-  }
+  const everyone = () => onNarrow({})
   const show = useShowUsage()
   const [choices, setChoices] = useState<ColumnChoices>(readPeopleColumns)
   const showPerson = (person: AdminUsagePerson) => show({ kind: 'person', person } satisfies UsageItem)
-  const narrow = useNarrowScreen()
+  const smallScreen = useNarrowScreen()
+  const offset = ((narrow.page ?? 1) - 1) * USAGE_PEOPLE_PAGE_SIZE
+  const turn = (next: number) => onNarrow({ ...narrow, page: next > 0 ? next / USAGE_PEOPLE_PAGE_SIZE + 1 : undefined })
+  useFirstPageOn(JSON.stringify([query, order]), narrow, onNarrow)
   const under = JSON.stringify([query, order, filter, spendOn, days])
-  const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
     admin.getUsagePeople({
@@ -178,7 +182,7 @@ export const UsagePeople = ({ days, reloads, active, start }: UsagePeopleProps) 
         <ListToolbar
           noun="people"
           search={{ value: typed, onChange: setTyped }}
-          order={narrow ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsagePeopleSort, direction: id === 'name' ? 'asc' : 'desc' }) } : undefined}
+          order={smallScreen ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsagePeopleSort, direction: id === 'name' ? 'asc' : 'desc' }) } : undefined}
           action={(
             <div className="flex gap-2">
               <UsageFilterMenu choices={[{ id: 'show', label: 'Show', options: FILTERS, value: filter, default: 'all', onChange: (id) => setFilter(id as PeopleFilter) }]} />

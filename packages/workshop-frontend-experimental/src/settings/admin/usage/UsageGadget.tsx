@@ -1,6 +1,6 @@
-import type { AdminUsageGadget, AdminUsageGadgetDetail, AdminUsageSharing } from '@gadgets/workshop-shared/api'
+import type { AdminUsageGadget, AdminUsageGadgetDetail, AdminUsageSharing, NamedUser } from '@gadgets/workshop-shared/api'
 import { DailyChart } from '@/components/DailyChart'
-import { formatCompactCount, formatCount, formatDay, formatDayWithYear, formatLastDay, formatLongDay, formatMoney, utcDay } from './usageFigures'
+import { formatCompactCount, formatCount, formatDay, formatDayWithYear, formatLastDay, formatLongDay, formatMoney, noCallsSaid, utcDay, USAGE_SO_FAR } from './usageFigures'
 import { DialogHeader, Figures, Loading, Part, Quiet, VendorRow } from './UsageDialog'
 import { Dash, UsageHint } from './UsageHint'
 import { ReadFailed } from './UsageList'
@@ -20,7 +20,15 @@ export const SHARING_DETAILS: Record<AdminUsageSharing, string> = {
 }
 
 /** Where a gadget lives, said as a workspace: "in Platform team workspace". */
-export const workspaceLine = ({ workspaceTitle }: { workspaceTitle?: string }) => (workspaceTitle ? `in ${workspaceTitle} workspace` : undefined)
+export const workspaceLine = ({ workspaceTitle }: { workspaceTitle?: string }) => (workspaceTitle ? `in ${workspaceTitle}` : undefined)
+
+/**
+ * Who made a gadget, where it is someone besides its owner, as a byline says it: "made by Ana". Where
+ * the makers are what a list is of (`credit`), said of every gadget, its owner's too, and of one
+ * whose maker is not known.
+ */
+export const madeBy = ({ maker, owner }: { maker?: NamedUser; owner?: NamedUser }, credit = false) =>
+  maker ? (credit || maker.id !== owner?.id ? `made by ${maker.name}` : undefined) : credit ? 'maker not recorded' : undefined
 
 /** How "People" and "Others using" differ, as every view says it. */
 export const GADGET_PEOPLE_HINTS = {
@@ -74,7 +82,7 @@ const Detail = ({ detail }: { detail: AdminUsageGadgetDetail }) => {
           formatValue={formatCount}
           formatTick={formatCompactCount}
           integer
-          partialLast
+          partialLast={USAGE_SO_FAR}
           height={140}
         />
       </Part>
@@ -101,10 +109,10 @@ const Detail = ({ detail }: { detail: AdminUsageGadgetDetail }) => {
                       <VendorRow key={vendor.vendorId} face={vendorFace(services, vendor)} onPress={() => show({ kind: 'gatekeeper', vendorId: vendor.vendorId, name: vendor.name })} />
                     ))}
                   </ul>
-                  <Quiet>Its reads and actions are counted from now on.</Quiet>
+                  <Quiet>{detail.gadgetCallsSince ? `Its reads and actions are counted from ${formatDay(detail.gadgetCallsSince)}.` : 'Its reads and actions are not counted yet.'}</Quiet>
                 </>
               )
-            : <Quiet>None recorded yet.</Quiet>}
+            : <Quiet>{noCallsSaid(detail.gadgetCallsSince, detail.from, detail.to)}.</Quiet>}
       </Part>
     </>
   )
@@ -137,6 +145,11 @@ export const GadgetDialog = ({ item, days, onBack, onClose }: GadgetDialogProps)
           owner
             ? <button type="button" onClick={() => show({ kind: 'person', person: owner })} className="cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 hover:text-kumo-default">{owner.name}</button>
             : 'Owner unknown',
+          gadget && madeBy(gadget) && (
+            <button type="button" onClick={() => gadget.maker && show({ kind: 'person', person: gadget.maker })} className="cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 hover:text-kumo-default">
+              {madeBy(gadget)}
+            </button>
+          ),
           workspaceLine(gadget ?? item),
         ].filter(Boolean)}
         onBack={onBack}

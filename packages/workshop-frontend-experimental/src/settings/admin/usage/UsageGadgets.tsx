@@ -5,12 +5,12 @@ import { readGadgetsColumns, writeGadgetsColumns, type ColumnChoices } from '@/p
 import { cn } from '@cloudflare/kumo/utils'
 import { ADMIN_USAGE_SHARING, type AdminUsageGadget, type AdminUsageGadgetFilter, type AdminUsageGadgetSort, type AdminUsageOverview, type AdminUsageSharing } from '@gadgets/workshop-shared/api'
 import { Button, ListToolbar, SettingsCard, useNarrowScreen } from '@gadgets/ui'
-import { formatCount, formatDayWithYear, formatLastDay, formatMoney, shownColumns, UNKNOWN, utcDay } from './usageFigures'
-import { GADGET_PEOPLE_HINTS, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './UsageGadget'
+import { formatCount, formatDayWithYear, formatLastDay, formatMoney, noCallsSaid, shownColumns, UNKNOWN, utcDay, type UsageNarrow } from './usageFigures'
+import { GADGET_PEOPLE_HINTS, madeBy, SHARING_DETAILS, SHARING_NAMES, workspaceLine } from './UsageGadget'
 import { Dash } from './UsageHint'
 import { UsageFilterMenu } from './UsageFilterMenu'
 import { gadgetItem, useShowUsage } from './usageShow'
-import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, usePageTurned, useSearch, WIDE, type Order } from './UsageList'
+import { Briefs, orderFrom, Pager, PINNED, ReadFailed, ScrollTable, SortHeading, tableWidth, useFirstPageOn, useSearch, WIDE, type Order } from './UsageList'
 import { useServices, vendorFace } from './useServices'
 import { useUsageRead } from './useUsageRead'
 
@@ -39,6 +39,9 @@ type Column = {
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
 
+// What the gatekeepers column counts, before the day its calls were first recorded is known.
+const GATEKEEPERS_HINT = 'Gatekeepers its own code, UI or hooks called in this time; not those its people’s chats called'
+
 // Every column but the title, which always shows, in the order they are in. The owner is said under the title.
 const COLUMNS: Column[] = [
   { id: 'owner', label: 'Owner', shown: true, value: (g) => g.owner?.name ?? '' },
@@ -50,7 +53,7 @@ const COLUMNS: Column[] = [
   { id: 'opens', label: 'Opens', hint: 'Counted once per person a day', shown: true, width: 'w-20', figure: true, sort: 'opens', value: (g) => formatCount(g.opens), brief: (g) => plural(g.opens, 'open', 'opens') },
   { id: 'runs', label: 'Runs', hint: 'Times a schedule, event or callback woke it', shown: true, width: 'w-18', figure: true, sort: 'runs', value: (g) => formatCount(g.runs), brief: (g) => plural(g.runs, 'run', 'runs') },
   { id: 'workspaceSpend', label: 'Workspace spend', hint: 'Spend in its workspace, shared by every gadget there', shown: false, width: 'w-36', figure: true, sort: 'spend', value: (g) => formatMoney(g.workspaceSpend), brief: (g) => `${formatMoney(g.workspaceSpend)} in its workspace` },
-  { id: 'services', label: 'Gatekeepers', hint: 'Gatekeepers it called in this time', shown: true, width: 'w-34', value: () => '' },
+  { id: 'services', label: 'Gatekeepers', hint: GATEKEEPERS_HINT, shown: true, width: 'w-34', value: () => '' },
 ]
 
 const FILTERS: { id: AdminUsageGadgetFilter | 'all'; label: string }[] = [
@@ -87,7 +90,13 @@ export type UsageGadgetsProps = {
   days: number
   reloads: number
   /** What it is ordered by and narrowed to at first, where a figure on the overview led here. */
-  start?: { sort?: AdminUsageGadgetSort; filter?: AdminUsageGadgetFilter; sharing?: AdminUsageSharing }
+  sort?: AdminUsageGadgetSort
+  /** What it is narrowed to and the page it is turned to, which the address keeps. */
+  narrow: UsageNarrow
+  /** Narrows it, or turns its page, as a step that going back undoes. */
+  onNarrow: (narrow: UsageNarrow) => void
+  /** The window's first day, YYYY-MM-DD. */
+  from: string
   /** The overview's gadget counts, for the line over the list. */
   totals: AdminUsageOverview['gadgets']
 }
@@ -103,18 +112,22 @@ export type UsageGadgetsProps = {
  * where it is wider, the title kept in view; on a narrow list only the people besides the owner
  * have a column, and the rest chosen are said under the title. Choosing a gadget shows it whole.
  */
-export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps) => {
+export const UsageGadgets = ({ days, from, reloads, totals, sort, narrow, onNarrow }: UsageGadgetsProps) => {
   const { typed, setTyped, query } = useSearch()
-  const [order, setOrder] = useState<Order<AdminUsageGadgetSort>>(start?.sort ? { by: start.sort, direction: 'desc' } : DEFAULT_ORDER)
-  const [filter, setFilter] = useState<AdminUsageGadgetFilter | 'all'>(start?.filter ?? 'all')
-  const [sharing, setSharing] = useState<AdminUsageSharing | 'all'>(start?.sharing ?? 'all')
+  const [order, setOrder] = useState<Order<AdminUsageGadgetSort>>(sort ? { by: sort, direction: 'desc' } : DEFAULT_ORDER)
+  const filter = (narrow.show as AdminUsageGadgetFilter | undefined) ?? 'all'
+  const sharing = narrow.sharing ?? 'all'
+  const setFilter = (next: AdminUsageGadgetFilter | 'all') => onNarrow({ ...narrow, show: next === 'all' ? undefined : next, page: undefined })
+  const setSharing = (next: AdminUsageSharing | 'all') => onNarrow({ ...narrow, sharing: next === 'all' ? undefined : next, page: undefined })
   const [choices, setChoices] = useState<ColumnChoices>(readGadgetsColumns)
   const show = useShowUsage()
   const showGadget = (gadget: AdminUsageGadget) => show(gadgetItem(gadget))
-  const narrow = useNarrowScreen()
+  const smallScreen = useNarrowScreen()
   const services = useServices()
+  const offset = ((narrow.page ?? 1) - 1) * USAGE_GADGETS_PAGE_SIZE
+  const turn = (next: number) => onNarrow({ ...narrow, page: next > 0 ? next / USAGE_GADGETS_PAGE_SIZE + 1 : undefined })
+  useFirstPageOn(JSON.stringify([query, order]), narrow, onNarrow)
   const under = JSON.stringify([query, order, filter, sharing, days])
-  const [offset, turn] = usePageTurned(under)
 
   const { value: page, busy, failed, reload } = useUsageRead(JSON.stringify([under, offset, reloads]), (admin) =>
     admin.getUsageGadgets({ days, sort: order.by, direction: order.direction, query: query || undefined, filter: filter === 'all' ? undefined : filter, sharing: sharing === 'all' ? undefined : sharing, offset, limit: USAGE_GADGETS_PAGE_SIZE }))
@@ -123,6 +136,8 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
   const shown = shownColumns(COLUMNS, choices)
   // The column ordered by shows, chosen or not, so that the order can be seen.
   const columns = COLUMNS.filter(({ id, width, sort: by }) => (shown.has(id) || by === order.by) && width !== undefined)
+    // Since when its gatekeepers have been recorded, once the list says.
+    .map((column): Column => (column.id === 'services' && page?.gadgetCallsSince ? { ...column, hint: `${GATEKEEPERS_HINT}. Recorded since ${formatDayWithYear(page.gadgetCallsSince)}.` } : column))
   const said = columns.filter(({ id }) => id !== 'usersBesidesOwner' && id !== 'services')
   const choose = (next: ColumnChoices) => {
     setChoices(next)
@@ -154,7 +169,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
               : `${plural(totals.total, 'gadget', 'gadgets')} · ${formatCount(totals.used.value)} used in ${days} days · ${formatCount(totals.usedByOthers.value)} used by others`}
             {/* The narrowing said where it is set, and taken off there too. */}
             {(filter !== 'all' || sharing !== 'all') && page && page.total > 0 && (
-              <button type="button" onClick={() => { setFilter('all'); setSharing('all') }} className="cursor-pointer rounded-sm text-kumo-default underline decoration-current/40 underline-offset-4">
+              <button type="button" onClick={() => onNarrow({})} className="cursor-pointer rounded-sm text-kumo-default underline decoration-current/40 underline-offset-4">
                 Show all
               </button>
             )}
@@ -164,7 +179,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
         <ListToolbar
           noun="gadgets"
           search={{ value: typed, onChange: setTyped }}
-          order={narrow ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsageGadgetSort, direction: 'desc' }) } : undefined}
+          order={smallScreen ? { value: order.by, options: orders, onChange: (id) => setOrder({ by: id as AdminUsageGadgetSort, direction: 'desc' }) } : undefined}
           action={(
             <div className="flex gap-2">
               <UsageFilterMenu
@@ -193,7 +208,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
                 ? (
                     <p className="flex flex-wrap items-center gap-3 py-4 text-kumo-subtle">
                       {query ? `No gadget matches “${query}”.` : filter !== 'all' ? 'No gadgets here.' : offset > 0 ? 'No more gadgets.' : 'No gadgets yet.'}
-                      {narrowed && <Button variant="ghost" onClick={() => { setTyped(''); setFilter('all'); setSharing('all') }}>Show all gadgets</Button>}
+                      {narrowed && <Button variant="ghost" onClick={() => { setTyped(''); onNarrow({}) }}>Show all gadgets</Button>}
                     </p>
                   )
                 : (
@@ -217,7 +232,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
                       </thead>
                       <tbody>
                         {page.gadgets.map((gadget) => {
-                          const byline = [shown.has('owner') ? gadget.owner?.name : undefined, workspaceLine(gadget)].filter(Boolean)
+                          const byline = [shown.has('owner') ? gadget.owner?.name : undefined, madeBy(gadget, filter === 'madeInWindow'), workspaceLine(gadget)].filter(Boolean)
                           const briefs = said.map((column) => (column.brief ?? column.value)(gadget, today)).filter(Boolean)
                           return (
                             // The whole row shows the gadget to a pointer; its title is the button for the keyboard.
@@ -251,7 +266,7 @@ export const UsageGadgets = ({ days, reloads, totals, start }: UsageGadgetsProps
                                   {column.id === 'services'
                                     ? gadget.services.length > 0
                                       ? <ServiceStack label="Called" services={gadget.services.map((vendor) => vendorFace(services, vendor))} spaced />
-                                      : 'None'
+                                      : noCallsSaid(page.gadgetCallsSince, from, today)
                                     : column.why?.(gadget) ? <Dash why={column.why(gadget)!} /> : column.value(gadget, today)}
                                 </td>
                               ))}

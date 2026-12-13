@@ -9,7 +9,7 @@ import { SegmentBar } from '@/components/SegmentBar'
 import { formatTokenCount } from '@/components/usageFormat'
 import {
   comparesWithBefore, firstRecordedDay, formatAxisMoney, formatCompactCount, formatCount, formatDay, formatLongDay, formatMoney, formatMonthName, formatShare,
-  modelName, SOURCE_DETAILS, SOURCE_NAMES, type UsageDrill,
+  modelName, SOURCE_DETAILS, SOURCE_NAMES, type UsageDrill, USAGE_SO_FAR,
 } from './usageFigures'
 import { UsageHint } from './UsageHint'
 import { useAdminSettings } from '../useAdminSettings'
@@ -90,16 +90,19 @@ type OutputProps = {
   compare: boolean
   to: UsageDrill
   onDrill: (to: UsageDrill) => void
+  /** Said under it, quieter: what it counts that its list does not show. */
+  note?: string
 }
 
 // One of what the deployment turned out in the window, at the top of the overview, leading to the view that lists it.
-const Output = ({ label, hint, count, days, compare, to, onDrill }: OutputProps) => (
+const Output = ({ label, hint, count, days, compare, to, onDrill, note }: OutputProps) => (
   <li className="group relative isolate flex min-w-0 flex-col py-4">
     <span className="self-start text-sm text-kumo-subtle"><UsageHint hint={hint}>{label}</UsageHint></span>
     <Drill name={label} value={formatCount(count.value)} to={to} onDrill={onDrill} className="mt-1 self-start text-2xl font-medium text-kumo-default">
       {formatCount(count.value)}
     </Drill>
     {compare && <ChangeNote count={count} days={days} className="mt-0.5 self-start" />}
+    {note && <span className="mt-0.5 text-sm text-kumo-subtle">{note}</span>}
   </li>
 )
 
@@ -232,10 +235,15 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
       <div className="flex flex-col gap-3 @container">
         <SettingsCard>
           <ul aria-label="What was made and done" className="grid grid-cols-2 gap-x-6 @2xl:grid-cols-4">
-            <Output label="Gadgets built" hint="Gadgets made in this time, from scratch or from a blueprint" count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', filter: 'madeInWindow', sort: 'created' }} onDrill={onDrill} />
+            <Output
+              label="Gadgets built"
+              hint="Gadgets made in this time that still exist, from scratch or from a blueprint"
+              // Those People credits to no one, so that its builders' gadgets add up to this.
+              note={gadgets.createdWithoutMaker > 0 ? `${formatCount(gadgets.createdWithoutMaker)} made before makers were recorded` : undefined}
+              count={gadgets.created} days={days} compare={compare} to={{ view: 'gadgets', filter: 'madeInWindow', sort: 'created' }} onDrill={onDrill} />
             <Output label="Used by others" hint="Gadgets someone besides their maker opened in this time" count={gadgets.usedByOthers} days={days} compare={compare} to={{ view: 'gadgets', filter: 'usedByOthers' }} onDrill={onDrill} />
             <Output label="Actions in services" hint="Things gatekeepers did in connected services, such as mail sent or an issue filed" count={connections.actionsTaken} days={days} compare={compare} to={{ view: 'gatekeepers' }} onDrill={onDrill} />
-            <Output label="Blueprint copies" hint="Gadgets made from a blueprint in this time" count={blueprints.instantiations} days={days} compare={compare} to={{ view: 'blueprints' }} onDrill={onDrill} />
+            <Output label="Blueprint copies" hint="Blueprints used in this time: gadgets made from one, and ones applied to an existing gadget" count={blueprints.instantiations} days={days} compare={compare} to={{ view: 'blueprints' }} onDrill={onDrill} />
           </ul>
         </SettingsCard>
         <div className="grid gap-3 @2xl:grid-cols-3">
@@ -252,7 +260,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
             <Line label="New accounts" hint={`Accounts under ${ADMIN_USAGE_TIER_DAYS} days old, of ${formatCount(people.total)} in all`} span={`last ${ADMIN_USAGE_TIER_DAYS} days`} change={against(people.created)} days={days} value={formatCount(people.created.value)} />
             <Line
               label="Engaged"
-              hint={`Active most days or weekly: on 4 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, new accounts left out`}
+              hint={`Active most days or weekly: on 4 or more of their last ${ADMIN_USAGE_TIER_DAYS} days, accounts under ${ADMIN_USAGE_TIER_DAYS} days old left out`}
               span={`last ${ADMIN_USAGE_TIER_DAYS} days`}
               change={against(people.engaged)}
               days={days}
@@ -274,7 +282,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
             to={{ view: 'people', sort: 'spend' }}
             onDrill={onDrill}
           >
-            <Line label="Per active person" days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill} value={formatMoney(spend.perActivePerson)} />
+            <Line label="Per active person" hint="Spend divided among the people active in this time" days={days} to={{ view: 'people', sort: 'spend' }} onDrill={onDrill} value={formatMoney(spend.perActivePerson)} />
             {leaders > 0 && (
               <Line
                 label={`Top ${leaders} ${leaders === 1 ? 'person' : 'people'}`}
@@ -354,7 +362,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
               formatTick={formatCompactCount}
               integer
               firstKnown={firstKnown}
-              partialLast
+              partialLast={USAGE_SO_FAR}
             />
           </div>
         </SettingsCard>
@@ -375,7 +383,7 @@ export const UsageOverview = ({ overview, onDrill }: { overview: AdminUsageOverv
               formatValue={formatMoney}
               formatTick={formatAxisMoney}
               firstKnown={firstKnown}
-              partialLast
+              partialLast={USAGE_SO_FAR}
             />
           </div>
         </SettingsCard>

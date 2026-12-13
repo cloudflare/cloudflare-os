@@ -3,7 +3,7 @@ import type { ChartTone } from '@/components/chartTones'
 
 /**
  * What each colour means in Insights, the same on every view: a source of activity (Chats,
- * Agents, Automations, Gadgets, and Housekeeping for spend) is its colour wherever it is drawn,
+ * Agents, Automations, Gadgets, and Background for spend) is its colour wherever it is drawn,
  * money is teal, people, which most charts are about, are the app's accent colour, and building is green.
  */
 export const SOURCE_TONES: Record<AdminUsagePurpose, ChartTone> = {

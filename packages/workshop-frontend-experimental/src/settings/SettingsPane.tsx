@@ -159,7 +159,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, usa
         {info
           ? (
               // Another part is another page, cut to.
-              <div key={info.id} className={cn('mx-auto flex w-full flex-col gap-12 pt-4 pb-12', WIDE_SECTIONS.has(info.id) ? 'max-w-6xl' : 'max-w-3xl')}>
+              <div key={info.id} className={cn('mx-auto flex w-full flex-col gap-12 pt-4 pb-12', WIDE_SECTIONS.has(info.id) ? 'settings-wide' : 'max-w-3xl')}>
                 {isAdminSection(info.id) && !admin
                   ? <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
                   : parts[info.id]}

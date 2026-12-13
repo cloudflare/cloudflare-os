@@ -57,8 +57,9 @@ function Settings() {
       }}
       usage={{
         shown: usageShown,
-        // In place, as the audit log's filters are.
-        onShownChange: (shown) => void navigate({ to: '/settings', search: { section: 'admin-insights', ...shown }, replace: true, state: true }),
+        // A step of its own, so that going back undoes a view, a figure followed, a narrowing or a
+        // page turned, one at a time, and the ways out of the settings still go back past them.
+        onShownChange: (shown) => void navigate({ to: '/settings', search: { section: 'admin-insights', ...shown }, state: furtherIntoSettings }),
       }}
       reportHref={(id) => router.buildLocation({ to: '/settings', search: { section: 'admin-reports', report: id } }).href}
       report={report}

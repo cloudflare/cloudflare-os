@@ -3,7 +3,7 @@ import { ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon, ArrowUp01Icon } fro
 import { cn } from '@cloudflare/kumo/utils'
 import type { AdminUsageSortDirection } from '@gadgets/workshop-shared/api'
 import { Button, Tooltip } from '@gadgets/ui'
-import { formatCount } from './usageFigures'
+import { formatCount, type UsageNarrow } from './usageFigures'
 import { HINTED, UsageHint } from './UsageHint'
 
 /** What a list is ordered by, and which way. */
@@ -33,13 +33,17 @@ export const useSearch = () => {
 }
 
 /**
- * The page of a list turned to, by where it starts; back to the first once what is listed
- * (`under`, written as a string) changes, during that render.
+ * Back to a list's first page, in place, once what it lists in its own hands (`under`, written as a
+ * string: its search and order) changes, as the page turned to no longer means what it did. Its
+ * narrowing and page are the address's (`narrow`), which `onNarrow` changes.
  */
-export const usePageTurned = (under: string) => {
-  const [turned, setTurned] = useState({ under, offset: 0 })
-  if (turned.under !== under) setTurned({ under, offset: 0 })
-  return [turned.under === under ? turned.offset : 0, (offset: number) => setTurned({ under, offset })] as const
+export const useFirstPageOn = (under: string, narrow: UsageNarrow, onNarrow: (narrow: UsageNarrow) => void) => {
+  const [seen, setSeen] = useState(under)
+  useEffect(() => {
+    if (seen === under) return
+    setSeen(under)
+    if (narrow.page !== undefined) onNarrow({ ...narrow, page: undefined })
+  }, [under, seen, narrow, onNarrow])
 }
 
 type SortHeadingProps<Sort extends string> = {

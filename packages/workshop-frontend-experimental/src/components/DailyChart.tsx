@@ -35,8 +35,12 @@ export type DailyChartProps = {
    * are shaded and say so, rather than drawn as nothing.
    */
   firstKnown?: number
-  /** The last day is today, still under way: hatched or hollow, and said to be so far, under it too. */
-  partialLast?: boolean
+  /**
+   * The last day is today, still under way: hatched or hollow, and said to be so far, under it
+   * too; in these words where they are given, such as "so far, UTC" for a day that is not the
+   * viewer's own.
+   */
+  partialLast?: boolean | string
   height?: number
 }
 
@@ -119,7 +123,10 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
   const barWidth = Math.max(1, Math.min(band - 2, 20))
   const readoutLeft = active === undefined ? 0 : xOf(active)
   const last = count - 1
-  const nameOf = (index: number) => (partialLast && index === last ? `${dayNames[index]}, so far` : dayNames[index])
+  const soFar = typeof partialLast === 'string' ? partialLast : 'so far'
+  const nameOf = (index: number) => (partialLast && index === last ? `${dayNames[index]}, ${soFar}` : dayNames[index])
+  // The last day's names end at the plot's end rather than running past it, as they may be longer.
+  const plotEnd = AXIS_WIDTH + plotWidth
   const unknown = active !== undefined && active < firstKnown
   const said = (values: number[], index: number) => (index < firstKnown ? 'Not recorded' : formatValue(values[index] ?? 0))
   const readout = active !== undefined && (
@@ -199,11 +206,11 @@ export const DailyChart = ({ 'aria-label': label, days, dayNames, series, kind, 
             )}
             {named.map((index) => (
               // Under its own bar or point, the last day's too, which has the same slot as every other.
-              <text key={index} x={xOf(index)} y={height - 6 - (partialLast ? SO_FAR_HEIGHT : 0)} textAnchor="middle" fill="currentColor">
+              <text key={index} x={index === last ? plotEnd : xOf(index)} y={height - 6 - (partialLast ? SO_FAR_HEIGHT : 0)} textAnchor={index === last ? 'end' : 'middle'} fill="currentColor">
                 {days[index]}
               </text>
             ))}
-            {partialLast && count > 0 && <text x={xOf(last)} y={height - 6} textAnchor="middle" fill="currentColor">so far</text>}
+            {partialLast && count > 0 && <text x={plotEnd} y={height - 6} textAnchor="end" fill="currentColor">{soFar}</text>}
             {active !== undefined && kind === 'line' && (
               <line x1={xOf(active)} x2={xOf(active)} y1={TOP} y2={TOP + plotHeight} className="stroke-kumo-contrast/20" shapeRendering="crispEdges" />
             )}
