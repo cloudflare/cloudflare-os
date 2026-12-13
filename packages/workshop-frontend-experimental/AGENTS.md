@@ -1387,7 +1387,7 @@ refusal they are read again, why being said over the part (`useAttempt`). What i
 length is saved or discarded by hand (`SettingText`), as Enter is a new line there.
 
 - Insights, first (`admin-insights`, named apart from the personal Usage & billing, and the one
-  part laid out as wide as the pane, up to 80rem, for its tables: `settings-wide` in `styles.css`): how the deployment is used over the last 7, 30 or 90 days, which every view follows
+  part laid out as wide as the pane, up to 80rem, for its tables: `PageLayout`'s `wide`): how the deployment is used over the last 7, 30 or 90 days, which every view follows
   (`AdminUsageSettings`, whose tabs, window and Refresh stay up while it loads, held frames
   standing in, and keep what was shown over a refresh that fails; errors are said plainly, never
   the server's message). Every change is drawn one way (`ChangeNote`: an arrow and how far, from

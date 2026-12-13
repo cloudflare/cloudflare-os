@@ -59,7 +59,7 @@ const SolidHeader = ({ children }: { children: ReactNode }) => {
   )
 }
 
-// The parts with tables and charts to lay out, which have the room of a wider page; the rest read as a column of text does.
+// The parts with tables and charts to lay out, which have the room of a wide page (PageLayout's `wide`); the rest read as a column of text does.
 const WIDE_SECTIONS = new Set<SettingsSection>(['admin-insights'])
 
 export type SettingsPaneProps = {
@@ -142,6 +142,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, usa
     // Held across the parts, so that a visit is one admin session in the audit log.
     <AdminProvider enabled={admin === true}>
       <PageLayout
+        wide={info !== undefined && WIDE_SECTIONS.has(info.id)}
         header={narrow && info
           ? (
               // Gone into from the list, which the way back is to, before what it is.
@@ -159,7 +160,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, usa
         {info
           ? (
               // Another part is another page, cut to.
-              <div key={info.id} className={cn('mx-auto flex w-full flex-col gap-12 pt-4 pb-12', WIDE_SECTIONS.has(info.id) ? 'settings-wide' : 'max-w-3xl')}>
+              <div key={info.id} className={cn('mx-auto flex w-full flex-col gap-12 pt-4 pb-12', !WIDE_SECTIONS.has(info.id) && 'max-w-3xl')}>
                 {isAdminSection(info.id) && !admin
                   ? <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
                   : parts[info.id]}
