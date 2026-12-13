@@ -28,7 +28,7 @@
 // only direct grants from the owner count, so it narrows which edges `computeEffectiveAccess`
 // follows and must be checked synchronously with each grant's storage write.
 
-import { AiChatAuthorInfo, CollaboratorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
+import { AdminUsageSharing, AiChatAuthorInfo, CollaboratorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
     CollaboratorGrant, AffectedCollaborator, WorkpieceId, createOpenWorkspaceError,
     OPEN_WORKSPACE_ERROR_CODES } from "@gadgets/workshop-shared/api";
 import { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage";
@@ -675,6 +675,21 @@ export class SharingManager {
     crypto.getRandomValues(rawBytes);
     let key = rawBytes.toHex();
     return { key, hash: await hashShareKey(key) };
+  }
+
+  /**
+   * Who can reach each gadget, for the admin usage views (see AdminUsageGadget.sharing): the
+   * collaborators whose effective access includes it, and whether a live share link reaches it,
+   * which counts only while share links may be redeemed (not once `ownerInvitesOnly` is set).
+   */
+  gadgetReach(): (gadgetId: WorkpieceId) => { sharing: AdminUsageSharing; collaborators: number } {
+    let access = [...this.computeEffectiveAccess().values()];
+    let links = this.ownerInvitesOnly() ? [] : this.listShareLinkRecords();
+    return gadgetId => {
+      let collaborators = access.filter(grant => accessIncludesGadget(grant, gadgetId)).length;
+      let linked = links.some(link => accessIncludesGadget(ceilingOf(link), gadgetId));
+      return { sharing: linked ? "link" : collaborators > 0 ? "shared" : "private", collaborators };
+    };
   }
 
   /**

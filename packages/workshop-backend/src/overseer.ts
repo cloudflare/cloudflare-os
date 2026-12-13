@@ -2746,29 +2746,17 @@ class OverseerImpl implements AgentHooks {
         {get: () => this.storage.usagePending.get(), put: pending => this.storage.usagePending.put(pending)},
         () => this.#updateAlarm(),
         async () => {
-          // Who can reach each gadget: collaborators with access to it, and live share links to
-          // it, which can be redeemed only while the owner allows links.
-          let sharing = this.ownerId ? await this.getSharingManager() : undefined;
-          let access = [...sharing?.computeEffectiveAccess().values() ?? []];
-          let links = sharing && !this.storage.ownerInvitesOnly.get()
-            ? sharing.listShareLinkRecords() : [];
-          let reaches = (id: WorkpieceId, grant: {role?: CollaboratorRole; gadgetId?: WorkpieceId;
-              gadgetIds?: WorkpieceId[]}) => (grant.role ?? "build") === "build" ||
-              grant.gadgetId === id || (grant.gadgetIds?.includes(id) ?? false);
+          let reach = this.ownerId ? (await this.getSharingManager()).gadgetReach() : undefined;
           return {
             title: this.storage.title.get(),
             ...this.ownerId && {owner: await this.getOwnerProfileId()},
             gadgets: [...this.storage.gadgets.list()].flatMap(record => {
               if (record.type !== "gadget" || record.pending) return [];
-              let collaborators = access.filter(grant => grant.role === "build" ||
-                  grant.gadgetIds.includes(record.id)).length;
               return [{
                 gadgetId: String(record.id), title: record.title,
                 created: usageDay(record.created.getTime()),
                 ...record.output && {output: record.output.id},
-                sharing: links.some(link => reaches(record.id, link)) ? "link" as const
-                  : collaborators > 0 ? "shared" as const : "private" as const,
-                collaborators,
+                ...reach?.(record.id),
               }];
             }),
           };

@@ -165,6 +165,39 @@ describe("authorization", () => {
   });
 });
 
+describe("gadgetReach", () => {
+  it("counts collaborators with access to each gadget, and a link only while links work", () => {
+    let { storage, mgr, flags } = makeManagerWithFlag();
+    // Ada builds (every gadget); Bob uses gadget 2; Cy was granted gadget 3 by someone who no
+    // longer has access, so reaches nothing.
+    seedCollaborator(storage, "ada", [userEdge(OWNER)]);
+    seedCollaborator(storage, "bob", [gadgetEdge(OWNER, 2)]);
+    seedCollaborator(storage, "cy", [gadgetEdge("gone@example.com", 3)]);
+    // A live link to gadget 2, and a revoked one to gadget 3.
+    seedLink(storage, "link-2", OWNER, "use", 2);
+    seedLink(storage, "link-3", OWNER, "use", 3);
+    storage.shareKeys.put({ ...link(storage, "link-3"), revoked: true });
+    let reach = mgr.gadgetReach();
+    expect([1, 2, 3].map(reach)).toEqual([
+      { sharing: "shared", collaborators: 1 },
+      { sharing: "link", collaborators: 2 },
+      { sharing: "shared", collaborators: 1 },
+    ]);
+    // With only the owner's invitations allowed, no link can be redeemed.
+    flags.ownerInvitesOnly = true;
+    expect(mgr.gadgetReach()(2)).toEqual({ sharing: "shared", collaborators: 2 });
+    // A gadget no one else can reach is private.
+    let { mgr: alone } = makeManager();
+    expect(alone.gadgetReach()(1)).toEqual({ sharing: "private", collaborators: 0 });
+  });
+
+  it("counts a link to the whole workspace as reaching every gadget", () => {
+    let { storage, mgr } = makeManager();
+    seedLink(storage, "workspace", OWNER);
+    expect(mgr.gadgetReach()(3)).toEqual({ sharing: "link", collaborators: 0 });
+  });
+});
+
 describe("accessIncludesGadget", () => {
   it("includes every id for build access, else only the listed ones", () => {
     expect(accessIncludesGadget(BUILD, 99)).toBe(true);

@@ -42,7 +42,7 @@ function about(gadgets: number, owner = "ada@example.com", title = "Workspace")
 
 // Leaves `sql`'s tables as schema version 2 had them: a person's "active" days their sessions,
 // no gadget sharing, no per-person spend by purpose or workspace or calls by vendor, no calls by
-// source in the day's totals.
+// source or runs in the day's totals.
 function asVersion2(sql: SqlStorage): void {
   sql.exec("DELETE FROM person_days WHERE kind = 'active'");
   sql.exec("UPDATE person_days SET kind = 'active' WHERE kind = 'sessions'");
@@ -51,8 +51,8 @@ function asVersion2(sql: SqlStorage): void {
   for (let column of ["sharing", "collaborators"]) {
     sql.exec(`ALTER TABLE gadget_refs DROP COLUMN ${column}`);
   }
-  for (let source of ["chat", "agent", "automation", "gadget"]) {
-    sql.exec(`ALTER TABLE day_totals DROP COLUMN calls_${source}`);
+  for (let column of ["calls_chat", "calls_agent", "calls_automation", "calls_gadget", "runs"]) {
+    sql.exec(`ALTER TABLE day_totals DROP COLUMN ${column}`);
   }
   for (let table of ["user_purpose", "user_ws", "user_vendor"]) {
     for (let period of ["daily", "monthly"]) sql.exec(`DROP TABLE ${table}_${period}`);
@@ -149,6 +149,62 @@ describe("UsageStore", () => {
         store.overview(i + 1, NOW, NO_DIRECTORY).people.active);
     });
     expect(actual).toEqual(Array.from({ length: 20 }, (_, i) => ({ value: i + 1, previous: i + 1 })));
+  });
+
+  it("counts the people active in any window as their days say, however their days fall",
+      async () => {
+    // 30 people, each active on a scattered set of the last 70 days (a fixed pseudo-random one),
+    // counted for every window from 1 to 35 days and the one before it.
+    let days = Array.from({ length: 30 }, (_, person) =>
+      Array.from({ length: 70 }, (_, ago) => ago).filter(ago =>
+        ((person + 3) * 7919 * (ago + 11)) % 13 < 2 + person % 5));
+    let day = (ago: number) => new Date(NOW - ago * 86_400_000).toISOString().slice(0, 10);
+    let actual = await withStore(store => {
+      days.forEach((agos, person) => {
+        for (let ago of agos) store.recordActive(`p${person}@example.com`, day(ago));
+      });
+      return Array.from({ length: 35 }, (_, i) =>
+        store.overview(i + 1, NOW, NO_DIRECTORY).people.active);
+    });
+    let within = (low: number, high: number) =>
+      days.filter(agos => agos.some(ago => ago >= low && ago <= high)).length;
+    expect(actual).toEqual(Array.from({ length: 35 }, (_, i) =>
+      ({ value: within(0, i), previous: within(i + 1, 2 * i + 1) })));
+  });
+
+  it("keeps what the window before counted until usage arrives for one of its days", async () => {
+    let [first, second, third] = await withStore(store => {
+      store.recordActive("ada@example.com", "2026-12-01");
+      let read = () => store.overview(7, NOW, NO_DIRECTORY).people;
+      let before = read();
+      // A day of the window before: counted at once. A day of this window keeps what was kept.
+      store.recordActive("bob@example.com", "2026-12-02");
+      let after = read();
+      store.record({ workspaceId: "w1", about: about(1, "cy@example.com"),
+        gadgetOpens: [{ day: "2026-12-12", gadgetId: "1", userId: "dee@example.com", other: true }] });
+      return [before, after, read()];
+    });
+    expect(first.active).toEqual({ value: 0, previous: 1 });
+    expect(second.active).toEqual({ value: 0, previous: 2 });
+    expect(second.droppedOff).toBe(2);
+    expect(third).toMatchObject({ active: { value: 1, previous: 2 },
+      gadgetsOnly: { value: 1, previous: 0 }, reachBuilders: { value: 1, previous: 0 } });
+  });
+
+  it("works out the next day's comparisons ahead for the window lengths read", async () => {
+    let tomorrow = NOW + 86_400_000;
+    let [prepared, read] = await withStore(store => {
+      store.recordActive("ada@example.com", "2026-12-05");
+      store.overview(7, NOW, NO_DIRECTORY);
+      store.prepareDay(tomorrow);
+      let sql = (store as unknown as { sql: SqlStorage }).sql;
+      let kept = sql.exec<{ key: string; through: number }>(
+        "SELECT key, through FROM window_memo").toArray();
+      return [kept, store.overview(7, tomorrow, NO_DIRECTORY).people.active];
+    });
+    expect(prepared).toEqual([{ key: "before:7", through: expect.any(Number) }]);
+    // 30 November to 6 December, Ada's 5th among them.
+    expect(read).toEqual({ value: 0, previous: 1 });
   });
 
   it("rolls usage up on write and reports spend by model, purpose and day", async () => {
@@ -616,7 +672,8 @@ describe("UsageStore", () => {
       ], gadgetOpens: [
         { day: "2026-12-12", gadgetId: "1", userId: "bob@example.com", other: true },
       ], connectionCalls: [{ day: "2026-12-12", vendor: "github", source: "gadget",
-        userId: "bob@example.com", calls: 2 }] });
+        userId: "bob@example.com", calls: 2 }],
+      gadgetRuns: [{ day: "2026-12-11", gadgetId: "1", runs: 4 }] });
       let sql = (store as unknown as { sql: SqlStorage }).sql;
       asVersion2(sql);
       let migrated = new UsageStore(sql);
@@ -631,6 +688,8 @@ describe("UsageStore", () => {
     expect(overview.byDay.slice(-3).map(day => day.active)).toEqual([1, 1, 1]);
     // Calls by source are counted from the daily rows of calls kept.
     expect(overview.byDay.at(-1)!.connectionCallsBySource[3]).toEqual({ source: "gadget", calls: 2 });
+    // And runs from the daily rows of gadgets' runs.
+    expect(overview.gadgets.runs).toEqual({ value: 4, previous: 0 });
     expect(people.people.map(person => [person.id, person.activeDays, person.lastActive]))
         .toEqual([["ada@example.com", 1, "2026-12-10"], ["bob@example.com", 2, "2026-12-12"],
           ["cy@example.com", 0, undefined]]);
@@ -734,7 +793,8 @@ describe("UsageDurableObject", () => {
     expect(await usage.connections(30)).toEqual([]);
     expect(await usage.person("ada@example.com", 30)).toMatchObject(
         { person: { id: "ada@example.com", activeDays: 1, spend: 2 }, days: 30 });
-    await expect(usage.person("nobody@example.com", 30)).rejects.toThrow("No account has that id.");
+    let unknown = await usage.person("nobody@example.com", 30).then(() => "", String);
+    expect(unknown).toContain("No account has that id.");
 
     // An answer is kept for a minute: usage recorded meanwhile shows after that.
     await usage.record({ workspaceId: "w1", usage: [row(today, "ada@example.com", { cost: 1 })] });

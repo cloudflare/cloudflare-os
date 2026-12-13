@@ -213,13 +213,14 @@ export class UsageDurableObject extends DurableObject<Cloudflare.Env> {
     }));
   }
 
-  /** Fold the months that have aged out of the daily rows (see UsageStore.fold()), and wake again
-   * tomorrow. */
+  /** Fold the months that have aged out of the daily rows (see UsageStore.fold()), work out what
+   * the day's overviews will compare with (UsageStore.prepareDay()), and wake again tomorrow. */
   async alarm(): Promise<void> {
     let now = Date.now();
     for (let i = 0; i < FOLDS_PER_ALARM; i++) {
       if (!this.ctx.storage.transactionSync(() => this.#store.fold(now))) break;
     }
+    this.ctx.storage.transactionSync(() => this.#store.prepareDay(now));
     await this.ctx.storage.setAlarm(nextFold(now));
   }
 }

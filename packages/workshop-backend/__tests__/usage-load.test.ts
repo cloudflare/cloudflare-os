@@ -23,11 +23,13 @@ declare module "cloudflare:workers" {
 //
 //   USAGE_LOAD_TEST=1 pnpm exec vitest run __tests__/usage-load.test.ts --silent=false
 //
-// Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12: 266 MB a year in once
-// folded; reads at 7 / 30 / 90 / 365 days, in ms: overview 153 / 189 / 273 / 378, people by spend
-// 65 / 93 / 163 / 312, by gadgets used 73 / 100 / 186 / 346, by people reached
-// 72 / 156 / 235 / 504, gadgets 152 / 155 / 187 / 223, blueprints 2 / 12 / 35 / 77, connections
-// 8 / 19 / 39 / 99. Runs vary by a fifth or so with what else the machine is doing.
+// Measured on a busy M-series laptop (workerd, local SQLite), 2026-12-12, the quickest of three
+// reads after a first: 266 MB a year in once folded; reads at 7 / 30 / 90 / 365 days, in ms:
+// overview 57 / 82 / 130 / 232 (138 / 169 / 239 / 319 for the first of a day, before the alarm
+// has worked out what it compares with), people by spend 51 / 80 / 143 / 298, by gadgets used
+// 56 / 88 / 168 / 328, by people reached 60 / 109 / 225 / 460, gadgets 135 / 148 / 177 / 247,
+// blueprints 0 / 9 / 32 / 90, connections 6 / 19 / 43 / 96. Runs vary by a fifth or so with what
+// else the machine is doing.
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY_MS = 24 * 60 * 60_000;
@@ -151,6 +153,8 @@ function synthesize(sql: SqlStorage): void {
       sum(builds * (r % 500) / 100.0), sum(builds * (r % 500) / 100.0) * 0.8,
       sum(builds * (r % 500) / 100.0) * 0.2
     FROM load_act GROUP BY day`);
+  sql.exec(`UPDATE day_totals SET runs = coalesce((SELECT sum(runs) FROM gadget_stats_daily
+    WHERE gadget_stats_daily.day = day_totals.day), 0)`);
   sql.exec(`INSERT INTO gadget_daily (day, created) SELECT day, sum(builds * (r % 7 = 0))
     FROM load_act GROUP BY day`);
   // Connections: each vendor's calls by source, resource type and action, and who called them.
@@ -263,7 +267,12 @@ describe.skipIf(!env.USAGE_LOAD_TEST)("usage at 10,000 accounts over a year", ()
         connections: store => store.connections(days, NOW),
       };
       for (let [name, read] of Object.entries(reads)) {
-        (latency[name] ??= {})[days] = Math.max(0, await time(read) - empty);
+        // The first read of the day, then the quickest of three more, so that what else the
+        // machine is doing counts less.
+        let first = await time(read);
+        let runs = [await time(read), await time(read), await time(read)];
+        (latency[name] ??= {})[days] = Math.max(0, Math.min(...runs) - empty);
+        if (name === "overview") (latency.overviewFirst ??= {})[days] = Math.max(0, first - empty);
       }
     }
 
