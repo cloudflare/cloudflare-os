@@ -345,10 +345,11 @@ const AgentRuns = ({ runs, apart, more: moreRuns, search, now, gadgets, onOpenRu
       </section>
     )
   }
-  // What is listed apart above is left out, but for Failed, which lists every failed run, the one above included.
+  // What is listed apart above is left out of the history, but not of a search, which lists all it
+  // finds, nor of Failed, which lists every failed run, the one above included.
   const failedOnly = filter.includes('failed')
   const from = found ? (found.status === 'ready' ? found.runs : []) : runs
-  const shown = failedOnly ? from.filter(({ status }) => status === 'failed') : from.filter((run) => !apart.has(run.chatId))
+  const shown = failedOnly ? from.filter(({ status }) => status === 'failed') : searching ? from : from.filter((run) => !apart.has(run.chatId))
   const narrowed = searching || failedOnly
   // Nothing left to list once what is above is all there is.
   if (!narrowed && shown.length === 0 && !more) return null

@@ -82,8 +82,11 @@ it('shows a busy day fifty runs more at a time', async () => {
 
 it('searches its runs: what the server finds while a search is typed, and all of them again once it is cleared', async () => {
   const onChange = vi.fn<(query: string) => void>()
+  // One waits on the user, listed above the history, and found by a search all the same.
+  const waiting = run(101, 0.5, 'waiting')
+  const agent = { ...AGENT, runs: [waiting, ...RUNS], waiting: 1 }
   const view = (value: string, found: RunSearch['found']) => (
-    <AgentView search={{ value, onChange, found }} state={{ status: 'ready', agent: AGENT, all: true }} now={NOW.getTime()} onOpenRun={() => {}} onOpenGadget={() => {}} runHref={() => '#'} />
+    <AgentView search={{ value, onChange, found }} state={{ status: 'ready', agent, all: true }} now={NOW.getTime()} onOpenRun={() => {}} onOpenGadget={() => {}} runHref={() => '#'} />
   )
   root.render(view('', { status: 'loading' }))
   await vi.waitFor(() => expect(rows()).toBe(12))
@@ -95,6 +98,8 @@ it('searches its runs: what the server finds while a search is typed, and all of
   root.render(view('digest 50', { status: 'ready', runs: [run(50, 20, 'failed')] }))
   await vi.waitFor(() => expect(rows()).toBe(1))
   expect(headings()).toEqual(['Yesterday'])
+  root.render(view('digest 101', { status: 'ready', runs: [waiting] }))
+  await vi.waitFor(() => expect(rows()).toBe(1))
   root.render(view('invoice', { status: 'ready', runs: [] }))
   await userEvent.click(page.getByRole('button', { name: /show all/i }))
   expect(onChange).toHaveBeenLastCalledWith('')

@@ -25,6 +25,8 @@ describe('recentChatsOf', () => {
     const threads = [thread(1, 30), thread(4, 1, { ...WAITS, agentRun: true })]
     expect(listed(threads).map(({ key }) => key)).toEqual(['w:1'])
     expect(chatsWaitingOf(threads)).toEqual(new Map([['w', { chats: 0, runs: 1 }]]))
+    // Nor is it drawn back from a pin this browser has not yet learned is a run's.
+    expect(recentChatsOf(threads, new Map(), NOW, [{ key: 'w:4', title: 'Pinned' }]).map(({ key }) => key)).toEqual(['w:1'])
   })
 
   it('lists the chats the viewer has read, asked to hear of, or wrote in, the latest first', () => {

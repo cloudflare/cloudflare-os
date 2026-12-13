@@ -66,8 +66,10 @@ export const recentChatsOf = (
     const lastActive = thread.latestActivityAt
     const key = recentChatKey(thread.workspaceId, thread.chatId)
     const isPinned = pinPlace.has(key)
-    if (!lastActive || thread.agentRun || runs.has(key)) continue
+    if (!lastActive) continue
+    // Seen either way, so that a run's pin does not draw it back.
     seen.add(key)
+    if (thread.agentRun || runs.has(key)) continue
     const takesPart = thread.participated === true || thread.readThroughSequence >= 0 || thread.notificationsEnabledOverride === true
     if (!isPinned && !thread.waiting && !(takesPart && lastActive.getTime() >= now - RECENT_FOR)) continue
     const hiddenAt = hidden.get(key)

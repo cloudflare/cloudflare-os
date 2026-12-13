@@ -32,7 +32,8 @@ export const GadgetAgents = ({ workspaceId, gadgetId, onOpenAgent, onAddAgent }:
   const crew = state.status === 'ready' ? crewOf(state.agents, gadgetId) : []
   const live = useLiveRuns(workspaceId, crew.flatMap((member) => (member.state === 'working' && member.run ? [member.run.chatId] : [])).slice(0, WATCHED))
   if (crew.length === 0) {
-    return state.status === 'ready' && onAddAgent ? <HeaderBubble origin="end" className="me-1.5"><AgentInvite onAsk={onAddAgent} /></HeaderBubble> : null
+    // Once its agents are set up as well as listed, which is when none means none.
+    return state.status === 'ready' && state.setUpRead && onAddAgent ? <HeaderBubble origin="end" className="me-1.5"><AgentInvite onAsk={onAddAgent} /></HeaderBubble> : null
   }
   return (
     <HeaderBubble origin="end" className="me-1.5">
