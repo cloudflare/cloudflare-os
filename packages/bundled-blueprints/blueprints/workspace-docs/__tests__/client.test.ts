@@ -48,7 +48,14 @@ beforeAll(async () => {
   const gadget: Partial<GadgetStub> = {
     subscribe: vi.fn(async (callbacks: SubscriberCallbacks) => { subscriber = callbacks; return snapshot; }),
     getSettings: vi.fn(async () => snapshot.settings),
-    applyOperation: vi.fn(async () => ({ status: "applied" as const, revision: 2, conflicts: [] })),
+    applyOperation: vi.fn(async (op: Operation) => ({
+      status: "applied" as const,
+      revision: Math.max(2, op.baseRevision ?? 0),
+      conflicts: [],
+      upserts: (op.upserts ?? []).map((b) => ({ id: b.id, html: b.html, version: b.baseVersion + 1 })),
+      deletedIds: (op.deletes ?? []).map((d) => d.id),
+      order: op.order,
+    })),
   };
   // Where the tests below reach it.
   Object.assign(globalThis, { gadget });
@@ -513,6 +520,10 @@ describe("more edits", () => {
   const ids = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
   const send = (upserts: { id: string; html: string; version: number }[], deletedIds: string[] = []) =>
     subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts, deletedIds, order: [...ids().filter((id) => !deletedIds.includes(id)), ...upserts.map((b) => b.id).filter((id) => !ids().includes(id))] });
+  const drop = (...dropIds: string[]) => {
+    for (const id of dropIds) editor().querySelector(`[data-block-id="${id}"]`)?.remove();
+    send([], dropIds);
+  };
   const caretIn = (node: Node, offset: number) => {
     if (editor().tabIndex < 0) editor().tabIndex = 0;
     editor().focus();
@@ -551,7 +562,7 @@ describe("more edits", () => {
     expect(trs).toHaveLength(501);
     expect(Array.from(trs[0]!.cells, (c) => c.textContent)).toEqual(["H1", "H2"]);
     expect(Array.from(trs[500]!.cells, (c) => c.textContent)).toEqual(["r499", "v499"]);
-    send([], ["g1b"]);
+    drop("g1b");
   });
 
   it("keeps pasted rows in DOM table order across multiple tbody sections", () => {
@@ -587,7 +598,7 @@ describe("more edits", () => {
     expect(Array.from(trs[500]!.cells, (c) => [c.tagName, c.textContent])).toEqual([["TD", "r499"], ["TD", ""], ["TD", ""]]);
     const cols = editor().querySelectorAll<HTMLTableColElement>('[data-block-id="g1e"] col');
     expect(Array.from(cols, (c) => c.style.width)).toEqual(["33.3%", "33.3%", "33.3%"]);
-    send([], ["g1e"]);
+    drop("g1e");
   });
 
   it("sizes and inserts a table from the keyboard", () => {
@@ -714,7 +725,7 @@ describe("more edits", () => {
     expect(ragLines[0]!.split("|").length - 2).toBe(2_000);
     expect(ragLines[1]).toBe("|" + " --- |".repeat(2_000));
     expect(ragLines[3]).toBe("| x |");
-    send([], ["skew", "rag"]);
+    drop("skew", "rag");
   }, 20_000);
 
   // Only the selected text goes: the start of the first cell and the end of the last stay.

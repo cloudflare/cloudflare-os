@@ -13,7 +13,7 @@
 // characters as %XX, a lone surrogate as %uXXXX, the rest as it is), so any id the server accepts
 // leads back to its block, at about its own length. A run, cell, item or image whose anchor would
 // be too long for the host is named by its block.
-import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, escapeAnchorId, fitLabel, joinLabel, quote, unescapeAnchorId, type FocusSpot } from "@gadgets/bundled-blueprints/libraries/ui/client";
+import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, escapeAnchorId, fitLabel, joinLabel, quote, seen, unescapeAnchorId, type FocusSpot } from "@gadgets/bundled-blueprints/libraries/ui/client";
 
 /** A parsed anchor: the block, and the end of a run, a cell (row, column), a list item or an image in it. */
 export interface Anchor {
@@ -99,8 +99,10 @@ function anchorOf(block: Element, end?: Element, suffix = ""): string | null {
 }
 // Extra headroom past MAX_FOCUS_CONTEXT_LENGTH so truncation stays detectable after surrogate-safe slicing.
 const FOCUS_TEXT_LIMIT = MAX_FOCUS_CONTEXT_LENGTH + 2;
-// A heading's text as a label: one line.
-const headingLabel = (heading: Element) => textOf(heading, { maxLength: FOCUS_TEXT_LIMIT }).replace(/\s+/g, " ").trim();
+// Leading whitespace other than tab skipped before prose text so spaces/breaks don't exhaust budget.
+const LEAD_SPACE = /[^\S\t]/u;
+// A heading's text as a label: one line, collapsing whitespace while collecting so leading spaces don't exhaust budget.
+const headingLabel = (heading: Element) => textOf(heading, { maxLength: FOCUS_TEXT_LIMIT, collapseWhitespace: true });
 /**
  * The spot `anchor` names on the page, or null when its block -- or, for a run, its last block -- is
  * gone. A cell, item or image that is gone leaves the block it was in. Blocks are matched by
@@ -134,26 +136,26 @@ export function resolveAnchor(editor: Element, { block: id, end: endId, cell, it
 
 // Elements whose text is a line (or lines) of its own.
 const LINE = /^(P|H[1-6]|LI|TR|PRE|BLOCKQUOTE|DIV|UL|OL|TABLE|HR|FIGURE)$/;
-// What would split a cell across TSV rows or columns.
-const CELL_BREAKS = /[\t\r\n]+/g;
 // Elements whose own text is only the markup's indentation, never shown.
 const TABLE_STRUCT = /^(TABLE|THEAD|TBODY|TFOOT|TR)$/;
+const ROW_GROUP = /^(THEAD|TBODY|TFOOT)$/;
 // A selection's fragment holding these at its top was cut from inside table structure, so its own
 // text is indentation too.
 const TABLE_PART = /^(THEAD|TBODY|TFOOT|TR|TD|TH)$/;
 const isTableFragment = (n: Node) =>
   n.nodeType === Node.DOCUMENT_FRAGMENT_NODE && Array.from((n as DocumentFragment).children).some((c) => TABLE_PART.test(c.tagName));
 const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
-// A cell's HTML span count: `rowspan="0"` spans the rest of its row group; `colspan` caps at HTML's 1000.
-function spanOf(cell: Element, attr: "colspan" | "rowspan"): number {
-  const raw = cell.getAttribute(attr);
-  if (raw == null) return 1;
-  const n = Number.parseInt(raw, 10);
-  if (attr === "rowspan" && n === 0) return Infinity;
+// A cell's HTML span count from DOM properties: `rowSpan === 0` spans the rest of its row group,
+// `rowSpan` caps at HTML's 65534, and `colSpan` caps at HTML's 1000.
+function spanOf(cell: Element, prop: "colSpan" | "rowSpan"): number {
+  const n = (cell as HTMLTableCellElement)[prop];
+  if (prop === "rowSpan") return n === 0 ? Infinity : Number.isFinite(n) && n >= 1 ? Math.min(n, 65534) : 1;
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 1000) : 1;
 }
 // A carried vertical span covering grid columns [start, end) for `left` subsequent rows.
 type CarriedSpan = { start: number; end: number; left: number };
+// Initial grid context for a selection fragment that begins mid-table (below carried rowSpans or mid-row).
+type TableStartSeed = { section: string; carried: CarriedSpan[]; unselectedBefore: Element[] };
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 
 // Merges sorted surviving carried spans with sorted spans added by the current row, coalescing
@@ -176,17 +178,22 @@ function mergeCarried(carried: CarriedSpan[], added: CarriedSpan[]): void {
 }
 
 // Walks one row's cells at their visual grid columns, advancing carried rowSpans for the next row.
-function advanceRow(row: Element, carried: CarriedSpan[], onCell: (cell: Element, col: number) => boolean | void): void {
+// `unselectedBefore` advances past cells on the original row omitted from a cloned selection fragment.
+function advanceRow(
+  row: Element,
+  carried: CarriedSpan[],
+  onCell: (cell: Element, col: number) => boolean | void,
+  unselectedBefore?: Element[] | null,
+): void {
   let col = 0, ci = 0;
   let added: CarriedSpan[] | null = null;
-  for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
-    if (!isCell(c)) continue;
+  const place = (c: Element, emit: boolean): boolean => {
     while (ci < carried.length && carried[ci]!.start <= col) {
       if (carried[ci]!.end > col) col = carried[ci]!.end;
       ci++;
     }
-    if (onCell(c, col) === true) return;
-    const cs = spanOf(c, "colspan"), rs = spanOf(c, "rowspan");
+    if (emit && onCell(c, col) === true) return true;
+    const cs = spanOf(c, "colSpan"), rs = spanOf(c, "rowSpan");
     if (rs > 1) {
       const left = rs - 1;
       const last = added?.[added.length - 1];
@@ -194,6 +201,14 @@ function advanceRow(row: Element, carried: CarriedSpan[], onCell: (cell: Element
       else (added ??= []).push({ start: col, end: col + cs, left });
     }
     col += cs;
+    return false;
+  };
+  if (unselectedBefore) {
+    for (const c of unselectedBefore) place(c, false);
+  }
+  for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
+    if (!isCell(c)) continue;
+    if (place(c, true)) return;
   }
   let write = 0;
   for (let i = 0; i < carried.length; i++) {
@@ -220,23 +235,109 @@ function cellColumn(cell: HTMLTableCellElement): number {
   }
   return found >= 0 ? found : cell.cellIndex;
 }
-// A cell's text on one TSV line: an empty cell's placeholder `<br>` reads as nothing.
-const cellText = (cell: Element, maxLength = Infinity) => textOf(cell, { maxLength }).replace(CELL_BREAKS, " ");
+// First element at or after `(sc, so)` within `parent`, handling both element offsets and direct text-node boundaries.
+function nextElementAt(parent: Node, sc: Node, so: number, match?: (el: Element) => boolean): Element | null {
+  for (let n: Node | null = sc === parent ? parent.childNodes[so] ?? null : sc.nextSibling; n; n = n.nextSibling) {
+    if (n.nodeType !== Node.ELEMENT_NODE) continue;
+    if (!match || match(n as Element)) return n as Element;
+  }
+  return null;
+}
+// Grid context for the first row of `selection` when it begins inside a table row or row group, so
+// `cloneContents()` preserves carried rowSpans from earlier rows and mid-row starting columns.
+function tableStartSeed(editor: Element, selection: Range): TableStartSeed | null {
+  const sc = selection.startContainer, so = selection.startOffset;
+  const startEl = sc.nodeType === Node.ELEMENT_NODE ? sc as Element : sc.parentElement;
+  let table: HTMLTableElement | null = startEl?.closest("table") ?? null;
+  if (!table || !editor.contains(table)) return null;
+  // If the selection crosses out of a nested table, seed the enclosing table that owns the fragment's rows.
+  while (!table.contains(selection.commonAncestorContainer)) {
+    const outer: HTMLTableElement | null = table.parentElement?.closest("table") ?? null;
+    if (!outer || !editor.contains(outer)) break;
+    table = outer;
+  }
+  let startTr: Element | null = null, startCell: Element | null = null, prev: Element | null = null;
+  for (let n: Element | null = startEl; n && n !== table; prev = n, n = n.parentElement) {
+    if (n.tagName === "TR") { startTr = n; startCell = isCell(prev) ? prev : null; }
+  }
+  if (startTr && startEl === startTr) {
+    startCell = nextElementAt(startTr, sc, so, isCell);
+  } else if (!startTr && (startEl === table || ROW_GROUP.test(startEl!.tagName))) {
+    const first = nextElementAt(startEl!, sc, so);
+    if (first?.tagName === "TR") {
+      startTr = first;
+      for (let c = startTr.firstElementChild; c; c = c.nextElementSibling) {
+        if (isCell(c)) { startCell = c; break; }
+      }
+    }
+  }
+  const group = startTr?.parentElement;
+  if (!startTr || !group) return null;
+  const carried: CarriedSpan[] = [];
+  for (let row = group.firstElementChild; row && row !== startTr; row = row.nextElementSibling) {
+    if (row.tagName !== "TR") { carried.length = 0; continue; }
+    advanceRow(row, carried, () => {});
+  }
+  const unselectedBefore: Element[] = [];
+  for (let c = startTr.firstElementChild; c && c !== startCell; c = c.nextElementSibling) {
+    if (isCell(c)) unselectedBefore.push(c);
+  }
+  if (!carried.length && !unselectedBefore.length) return null;
+  return { section: ROW_GROUP.test(group.tagName) ? group.tagName : "TR", carried, unselectedBefore };
+}
+// True when a table or cloned table fragment holds at least two cell-bearing rows of the same table (stops at 2).
+function hasMultipleRows(root: Node): boolean {
+  let count = 0;
+  const scan = (n: Node): boolean => {
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = c as Element, tag = el.tagName;
+      if (tag === "TR") {
+        for (let cell = el.firstElementChild; cell; cell = cell.nextElementSibling) {
+          if (isCell(cell)) { if (++count > 1) return true; break; }
+        }
+      } else if (ROW_GROUP.test(tag) && scan(el)) return true;
+    }
+    return false;
+  };
+  return scan(root);
+}
+// A cell's text on one TSV line: breaks collapse to spaces while collecting so long <br> runs don't eat budget.
+const cellText = (cell: Element, maxLength = Infinity, trimLeading = false) =>
+  textOf(cell, { maxLength, cellBreaks: true, trimLeading });
 
 /**
  * The text `node` shows, as plain lines: a `<br>` and the start/end of a line or block break the
  * line, and the editor's zero-width spaces are dropped. A table reads as TSV, a row a line and its
  * cells a tab apart, each cell's own breaks and tabs turned to spaces; a cell alone keeps its lines.
- * Pass `maxLength` to stop traversing once `maxLength` characters are accumulated.
+ * Pass `maxLength` to stop traversing once `maxLength` cleaned characters are accumulated.
  */
-export function textOf(node: Node, { skipLists = false, maxLength = Infinity }: { skipLists?: boolean; maxLength?: number } = {}): string {
+export function textOf(
+  node: Node,
+  {
+    skipLists = false,
+    maxLength = Infinity,
+    trimLeading = false,
+    cellBreaks = false,
+    collapseWhitespace = false,
+    tableSeed = null,
+  }: {
+    skipLists?: boolean;
+    maxLength?: number;
+    trimLeading?: boolean;
+    cellBreaks?: boolean;
+    collapseWhitespace?: boolean;
+    tableSeed?: TableStartSeed | null;
+  } = {},
+): string {
   // Track the trailing newline separately: calling `endsWith` on `out` flattens V8's ConsString on
   // every row/item and turns large tables into O(n^2) copies.
   let out = "", endsNl = false, truncated = false;
-  const push = (raw: string) => {
-    if (truncated) return;
-    const s = raw.includes("\u200B") ? raw.replace(/\u200B/g, "") : raw;
-    if (!s) return;
+  let pendingSpace = false, pendingNonNl = false;
+  let seed: TableStartSeed | null = tableSeed;
+  const stripUnseen = trimLeading || collapseWhitespace || maxLength < Infinity;
+  const append = (s: string) => {
+    if (!s || truncated) return;
     const room = maxLength - out.length;
     if (s.length > room) {
       if (room > 0) {
@@ -252,6 +353,72 @@ export function textOf(node: Node, { skipLists = false, maxLength = Infinity }: 
     out += s;
     endsNl = s.charCodeAt(s.length - 1) === 10;
   };
+  const push = (raw: string) => {
+    if (truncated) return;
+    let s = raw.includes("\u200B") ? raw.replace(/\u200B/g, "") : raw;
+    // Preserve whitespace control separators before `seen()` strips control characters.
+    if (collapseWhitespace) s = s.replace(/[\r\f\v]+/g, " ");
+    else if (cellBreaks && s.includes("\r")) s = s.replace(/\r/g, "\t");
+    if (stripUnseen) s = seen(s);
+    if (!s) return;
+    if (collapseWhitespace) {
+      let i = 0;
+      while (i < s.length && !truncated) {
+        while (i < s.length && /\s/.test(s.charAt(i))) {
+          if (out) pendingSpace = true;
+          i++;
+        }
+        const start = i;
+        while (i < s.length && !/\s/.test(s.charAt(i))) i++;
+        if (i > start) {
+          if (pendingSpace) { append(" "); pendingSpace = false; }
+          append(s.slice(start, i));
+        }
+      }
+      return;
+    }
+    if (cellBreaks) {
+      let i = 0;
+      while (i < s.length && !truncated) {
+        let sawBreak = false;
+        while (i < s.length) {
+          const ch = s.charCodeAt(i);
+          if (ch === 10) { sawBreak = true; i++; }
+          else if (ch === 9) { sawBreak = true; pendingNonNl = true; i++; }
+          else break;
+        }
+        if (sawBreak) pendingSpace = true;
+        const start = i;
+        while (i < s.length) {
+          const ch = s.charCodeAt(i);
+          if (ch === 9 || ch === 10) break;
+          i++;
+        }
+        if (i > start) {
+          let seg = s.slice(start, i);
+          if (trimLeading && !out) {
+            let j = 0;
+            while (j < seg.length && LEAD_SPACE.test(seg.charAt(j))) j++;
+            seg = seg.slice(j);
+            if (!seg) continue;
+            pendingSpace = pendingNonNl = false;
+          } else if (pendingSpace) {
+            append(" ");
+            pendingSpace = pendingNonNl = false;
+          }
+          append(seg);
+        }
+      }
+      return;
+    }
+    if (trimLeading && !out) {
+      let i = 0;
+      while (i < s.length && LEAD_SPACE.test(s.charAt(i))) i++;
+      s = s.slice(i);
+      if (!s) return;
+    }
+    append(s);
+  };
   const pushTabs = (count: number) => {
     if (count <= 0 || truncated) return;
     const room = maxLength - out.length;
@@ -262,9 +429,29 @@ export function textOf(node: Node, { skipLists = false, maxLength = Infinity }: 
     }
     push("\t".repeat(count));
   };
-  const breakLine = () => { if (out && !endsNl) push("\n"); };
+  const breakLine = () => {
+    if (cellBreaks || collapseWhitespace) { if (out) pendingSpace = true; }
+    else if (out && !endsNl) push("\n");
+  };
+  const walkRow = (el: Element, rowCarried: CarriedSpan[], unselectedBefore: Element[] | null, multiRow: boolean) => {
+    let any = false, lastCol = 0;
+    advanceRow(el, rowCarried, (cell, col) => {
+      if (!any) {
+        breakLine();
+        any = true;
+        if (!multiRow && unselectedBefore?.length) lastCol = col;
+      }
+      if (truncated) return true;
+      if (col > lastCol) pushTabs(col - lastCol);
+      if (truncated) return true;
+      push(cellText(cell, maxLength - out.length + 1, trimLeading && !out));
+      lastCol = col;
+      return truncated;
+    }, unselectedBefore);
+    if (any && !truncated) { if (cellBreaks || collapseWhitespace) breakLine(); else append("\n"); }
+  };
   // `inTable`: n's parent is table structure, whose whitespace is indentation.
-  const walk = (n: Node, inTable: boolean, carried?: CarriedSpan[]) => {
+  const walk = (n: Node, inTable: boolean, carried?: CarriedSpan[], multiRow = false) => {
     if (truncated) return;
     if (n.nodeType === Node.TEXT_NODE) {
       const data = (n as Text).data;
@@ -276,23 +463,13 @@ export function textOf(node: Node, { skipLists = false, maxLength = Infinity }: 
     if (skipLists && n !== node && isList(el)) return;
     if (tag === "BR") { push("\n"); return; }
     if (tag === "TR") {
-      let any = false, lastCol = 0;
-      advanceRow(el, carried ?? [], (cell, col) => {
-        if (!any) { breakLine(); any = true; }
-        if (truncated) return true;
-        if (col > lastCol) pushTabs(col - lastCol);
-        if (truncated) return true;
-        push(cellText(cell, maxLength - out.length + 1));
-        lastCol = col;
-        return truncated;
-      });
-      if (any && !truncated) push("\n");
+      walkRow(el, carried ?? [], null, multiRow);
       return;
     }
     // Cells selected out of one row, with no row around them.
     if (n !== node && isCell(el)) {
-      push(cellText(el, maxLength - out.length + 1));
-      if (!truncated && isCell(el.nextElementSibling)) pushTabs(spanOf(el, "colspan"));
+      push(cellText(el, maxLength - out.length + 1, trimLeading && !out));
+      if (!truncated && isCell(el.nextElementSibling)) pushTabs(spanOf(el, "colSpan"));
       return;
     }
     const isLine = LINE.test(tag);
@@ -301,30 +478,53 @@ export function textOf(node: Node, { skipLists = false, maxLength = Infinity }: 
     const tableFragment = isTableFragment(n);
     const childrenInTable = TABLE_STRUCT.test(tag) || tableFragment;
     if (tag === "TABLE" || tableFragment) {
+      const tableMulti = seed?.unselectedBefore.length ? hasMultipleRows(n) : false;
       // Visual table order: caption, thead, tbody/tr, tfoot — matching HTMLTableElement.rows.
       const head: Node[] = [], body: Node[] = [], foot: Node[] = [];
+      let hasSections = false;
       for (const child of n.childNodes) {
         const ctag = (child as Element).tagName;
         if (ctag === "COLGROUP" || ctag === "COL") continue;
         if (ctag === "CAPTION") { walk(child, true); if (truncated) return; }
-        else if (ctag === "THEAD") head.push(child);
-        else if (ctag === "TFOOT") foot.push(child);
-        else body.push(child);
+        else if (ctag === "THEAD") { hasSections = true; head.push(child); }
+        else if (ctag === "TFOOT") { hasSections = true; foot.push(child); }
+        else {
+          if (ctag === "TBODY") hasSections = true;
+          body.push(child);
+        }
       }
-      for (const child of head) { walk(child, true); if (truncated) return; }
+      for (const child of head) { walk(child, true, undefined, tableMulti); if (truncated) return; }
       let directCarried: CarriedSpan[] = [];
       for (const child of body) {
-        if ((child as Element).tagName === "TR") walk(child, true, directCarried);
-        else {
-          if ((child as Element).nodeType === Node.ELEMENT_NODE) directCarried = [];
-          walk(child, true);
+        if ((child as Element).tagName === "TR") {
+          let directSkip: Element[] | null = null;
+          if (seed && (seed.section === "TR" || !hasSections)) {
+            directCarried = seed.carried;
+            directSkip = seed.unselectedBefore.length ? seed.unselectedBefore : null;
+            seed = null;
+          }
+          walkRow(child as Element, directCarried, directSkip, tableMulti);
+        } else {
+          if (child.nodeType === Node.ELEMENT_NODE) directCarried = [];
+          walk(child, true, undefined, tableMulti);
         }
         if (truncated) return;
       }
-      for (const child of foot) { walk(child, true); if (truncated) return; }
-    } else if (tag === "THEAD" || tag === "TBODY" || tag === "TFOOT") {
-      const groupCarried: CarriedSpan[] = [];
-      for (const child of n.childNodes) { walk(child, true, groupCarried); if (truncated) return; }
+      for (const child of foot) { walk(child, true, undefined, tableMulti); if (truncated) return; }
+    } else if (ROW_GROUP.test(tag)) {
+      const useSeed = seed?.section === tag ? seed : null;
+      if (useSeed) seed = null;
+      const groupCarried: CarriedSpan[] = useSeed ? useSeed.carried : [];
+      let rowSkip = useSeed?.unselectedBefore.length ? useSeed.unselectedBefore : null;
+      for (const child of n.childNodes) {
+        if ((child as Element).tagName === "TR") {
+          walkRow(child as Element, groupCarried, rowSkip, multiRow);
+          rowSkip = null;
+        } else {
+          walk(child, true, groupCarried, multiRow);
+        }
+        if (truncated) return;
+      }
     } else {
       for (const child of n.childNodes) { walk(child, childrenInTable); if (truncated) return; }
     }
@@ -332,6 +532,11 @@ export function textOf(node: Node, { skipLists = false, maxLength = Infinity }: 
   };
   walk(node, false);
   if (truncated) return out;
+  if (cellBreaks) {
+    if (pendingNonNl && !(trimLeading && !out)) append(" ");
+    return out;
+  }
+  if (collapseWhitespace) return out;
   // Trailing breaks trimmed by a scan: `/\n+$/` retries from each break of a long run inside.
   let end = out.length;
   while (end && out.charCodeAt(end - 1) === 10) end--;
@@ -358,7 +563,7 @@ export function kindLabel(block: Element): string {
     case "PRE": return "Code block";
     case "HR": return "Divider";
     case "TABLE": return "Table";
-    case "P": return block.querySelector("img") && !textOf(block, { maxLength: FOCUS_TEXT_LIMIT }).trim() ? "Image" : "Paragraph";
+    case "P": return block.querySelector("img") && !textOf(block, { maxLength: 2, collapseWhitespace: true }) ? "Image" : "Paragraph";
     default: return "Block";
   }
 }
@@ -369,7 +574,7 @@ function runText(from: Element, to: Element): { text: string; count: number } {
   for (let n: Element | null = from; n; n = n.nextElementSibling) {
     count++;
     const room = FOCUS_TEXT_LIMIT - text.length;
-    if (room > 0) text += (text ? "\n" : "") + textOf(n, { maxLength: room });
+    if (room > 0) text += (text ? "\n" : "") + textOf(n, { maxLength: room, trimLeading: !text });
     if (n === to) break;
   }
   return { text, count };
@@ -390,10 +595,10 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
   if (cell) {
     const row = (cell.parentElement as HTMLTableRowElement).rowIndex, col = cell.cellIndex;
     const gridCol = cellColumn(cell);
-    return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${gridCol + 1}`), context: selected || textOf(cell, { maxLength: FOCUS_TEXT_LIMIT }) };
+    return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${gridCol + 1}`), context: selected || textOf(cell, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true }) };
   }
   if (item) {
-    const path = itemPath(block, item) ?? [], text = textOf(item, { skipLists: true, maxLength: FOCUS_TEXT_LIMIT });
+    const path = itemPath(block, item) ?? [], text = textOf(item, { skipLists: true, maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
     // A list nested in a to-do list is one too, as the editor shows it.
     const todo = !!item.closest("ul.checklist");
     const mark = todo ? (item.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
@@ -415,7 +620,7 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
       context: `Image${alt ? `: ${alt}` : ""}${width ? ` (${/^\d+$/.test(width) ? width + "px" : width} wide)` : ""}`,
     };
   }
-  const text = textOf(block, { maxLength: FOCUS_TEXT_LIMIT });
+  const text = textOf(block, { maxLength: FOCUS_TEXT_LIMIT, trimLeading: true });
   if (isHeading(block)) return { anchor, label: fitLabel(headingLabel(block)) || "Heading", context: selected || text };
   return { anchor, label: joinLabel(heading, quote(selected || text) || kindLabel(block)), context: selected || text };
 }
@@ -704,7 +909,14 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
     if (resolved.excludeStart) selection.setStartAfter(resolved.excludeStart);
     if (resolved.excludeEnd) selection.setEndBefore(resolved.excludeEnd);
   }
-  return describeTarget(resolved.target, textOf(selection.cloneContents(), { maxLength: FOCUS_TEXT_LIMIT }));
+  const frag = selection.cloneContents();
+  const selected = textOf(frag, {
+    maxLength: FOCUS_TEXT_LIMIT,
+    trimLeading: true,
+    tableSeed: resolved.target.cell ? null : tableStartSeed(editor, selection),
+  });
+  // Keep a whitespace/invisible-only non-collapsed selection from falling back to the entire block.
+  return describeTarget(resolved.target, selected || (/[^\u200B]/.test(frag.textContent ?? "") ? " " : ""));
 }
 
 /** A selected image as a focus spot (see describeTarget). */
@@ -720,7 +932,7 @@ function itemTreeText(item: Element, budget: number): string {
   const visit = (li: Element, depth = 0) => {
     const todo = !!li.closest("ul.checklist");
     const mark = todo ? (li.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
-    const line = mark + textOf(li, { skipLists: true, maxLength: Math.max(1, budget - out.length + 2) });
+    const line = mark + textOf(li, { skipLists: true, maxLength: Math.max(1, budget - out.length + 2), trimLeading: true });
     if (line) {
       const indent = depth ? "  ".repeat(depth) : "";
       const text = indent ? indent + line.slice(0, Math.max(0, budget - out.length + 1)).replaceAll("\n", `\n${indent}`) : line;
@@ -743,7 +955,7 @@ function unitsText(editor: Element, units: Element[]): string {
     const list = u.parentElement !== editor ? u.parentElement : null;
     const chunk = list && u.tagName === "LI"
       ? itemTreeText(u, MAX_FOCUS_CONTEXT_LENGTH - out.length)
-      : textOf(u, { maxLength: Math.max(1, FOCUS_TEXT_LIMIT - out.length) });
+      : textOf(u, { maxLength: Math.max(1, FOCUS_TEXT_LIMIT - out.length), trimLeading: !out });
     if (chunk) {
       if (out) out += list && list === prevList ? "\n" : "\n\n";
       out += chunk;

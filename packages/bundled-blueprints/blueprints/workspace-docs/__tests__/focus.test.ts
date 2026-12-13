@@ -2,7 +2,7 @@
 // says, and which spot an anchor leads back to.
 import { describe, expect, it } from "vitest";
 import { normalizeFocus } from "@gadgets/bundled-blueprints/libraries/ui/client";
-import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, targetAt, textOf } from "../files/lib/focus.ts";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, kindLabel, parseAnchor, resolveAnchor, targetAt, textOf } from "../files/lib/focus.ts";
 
 function editorWith(html: string) {
   const editor = document.createElement("div");
@@ -617,6 +617,91 @@ describe("descriptions", () => {
     expect(describeTarget({ block: tblHuge, cell: lastRowCell })).toEqual({
       anchor: "block/huge#r10000c0", label: "Table › row 10001, column 10001", context: "y",
     });
+
+    // 6. rowSpan > 1000 follows HTML's 65534 limit (not colSpan's 1000 cap).
+    const tallSpan = editorWith(
+      `<table data-block-id="tall"><tbody><tr><td rowspan="1002">Left</td><td>R1</td></tr>${"<tr><td>R</td></tr>".repeat(1001)}</tbody></table>`,
+    );
+    const tblTall = at(tallSpan, "tall");
+    const lastTallCell = tblTall.querySelector("tbody")!.lastElementChild!.firstElementChild as HTMLTableCellElement;
+    expect(describeTarget({ block: tblTall, cell: lastTallCell })).toEqual({
+      anchor: "block/tall#r1001c0", label: "Table › row 1002, column 2", context: "R",
+    });
+
+    // 7. A selection starting below a rowspan preserves visual columns against subsequent rows.
+    const selDoc = editorWith(
+      '<table data-block-id="sel"><thead><tr><th>Group</th><th>Q1</th><th>Q2</th></tr></thead>'
+      + '<tbody><tr><td rowspan="2">North</td><td>10</td><td>20</td></tr>'
+      + '<tr><td>30</td><td>40</td></tr>'
+      + '<tr><td>West</td><td>50</td><td>60</td></tr></tbody></table>',
+    );
+    const selCells = selDoc.querySelectorAll("td");
+    const sr = document.createRange();
+    sr.setStart(selCells[3]!.firstChild!, 0); // 30
+    sr.setEnd(selCells[7]!.firstChild!, 2);   // 60
+    expect(describeRange(selDoc, sr)).toMatchObject({
+      anchor: "block/sel",
+      context: "\t30\t40\nWest\t50\t60",
+    });
+    // Starting mid-row at 40 through 60 aligns 40 over 60 (column 3).
+    sr.setStart(selCells[4]!.firstChild!, 0); // 40
+    expect(describeRange(selDoc, sr)).toMatchObject({
+      anchor: "block/sel",
+      context: "\t\t40\nWest\t50\t60",
+    });
+
+    // 8. Discarded leading spaces and collapsed cell breaks do not exhaust the focus budget.
+    const spacedHeading = editorWith(`<h1 data-block-id="hd">${" ".repeat(2200)}Quarterly revenue</h1>`);
+    expect(normalizeFocus(describeTarget({ block: at(spacedHeading, "hd") }))).toEqual({
+      anchor: "block/hd", label: "Quarterly revenue", context: "Quarterly revenue",
+    });
+    const tallBreaks = editorWith(
+      `<table data-block-id="tb"><tbody><tr><td>A${"<br>".repeat(2500)}Tail</td><td>End</td></tr></tbody></table>`,
+    );
+    expect(normalizeFocus(describeTarget({ block: at(tallBreaks, "tb") }))).toEqual({
+      anchor: "block/tb", label: "“A Tail End”", context: "A Tail\tEnd",
+    });
+    const leadingBrs = editorWith(`<p data-block-id="brs">${"<br>".repeat(2500)}Tail</p>`);
+    expect(normalizeFocus(describeTarget({ block: at(leadingBrs, "brs") }))).toEqual({
+      anchor: "block/brs", label: "“Tail”", context: "Tail",
+    });
+    const crTable = editorWith('<h1 data-block-id="ch">A&#13;B\fC\vD</h1><table data-block-id="cr"><tbody><tr><td>A&#13;B</td><td>C</td></tr></tbody></table>');
+    expect(normalizeFocus(describeTarget({ block: at(crTable, "ch") }))).toMatchObject({ anchor: "block/ch", label: "A B C D" });
+    expect(normalizeFocus(describeTarget({ block: at(crTable, "cr") }))).toMatchObject({
+      anchor: "block/cr", context: "A B\tC",
+    });
+    const tallTodo = editorWith(`<ul class="checklist" data-block-id="tt"><li>${"<br>".repeat(2500)}Tail</li></ul>`);
+    expect(normalizeFocus(describeUnits(tallTodo, [tallTodo.querySelector("li")!]))).toMatchObject({
+      anchor: "block/tt#item0", context: "[ ] Tail",
+    });
+
+    // 9. Whitespace- or invisible-only selection does not fall back to the whole block, and emoji+image stays Paragraph.
+    const wsDoc = editorWith('<p data-block-id="ws">A  B</p><p data-block-id="inv">A\u200EB</p><p data-block-id="em">🔥<img src="x" alt="pic"></p><p data-block-id="im"><img src="x" alt="pic"></p>');
+    const wsRange = document.createRange();
+    wsRange.setStart(at(wsDoc, "ws").firstChild!, 1);
+    wsRange.setEnd(at(wsDoc, "ws").firstChild!, 3);
+    expect(normalizeFocus(describeRange(wsDoc, wsRange))).toEqual({ anchor: "block/ws", label: "Paragraph" });
+    wsRange.setStart(at(wsDoc, "inv").firstChild!, 1);
+    wsRange.setEnd(at(wsDoc, "inv").firstChild!, 2);
+    expect(normalizeFocus(describeRange(wsDoc, wsRange))).toEqual({ anchor: "block/inv", label: "Paragraph" });
+    expect(kindLabel(at(wsDoc, "em"))).toBe("Paragraph");
+    expect(kindLabel(at(wsDoc, "im"))).toBe("Image");
+    const indentSel = editorWith('<table data-block-id="is"><tbody><tr><td>A</td>\n<td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table>');
+    const indentTr = indentSel.querySelector("tr")!;
+    const ir = document.createRange();
+    ir.setStart(indentTr.childNodes[1]!, 0); // newline text node between A and B
+    ir.setEnd(indentSel.querySelectorAll("td")[3]!.firstChild!, 1); // D
+    expect(describeRange(indentSel, ir)).toMatchObject({ anchor: "block/is", context: "\tB\nC\tD" });
+    const nestedCross = editorWith(
+      '<table data-block-id="nc"><tbody>'
+      + '<tr><td><table><tbody><tr><td>I0</td><td>I1</td></tr></tbody></table></td><td>O1</td></tr>'
+      + '<tr><td>O2</td><td>O3</td></tr>'
+      + '</tbody></table>',
+    );
+    const nr = document.createRange();
+    nr.setStart(nestedCross.querySelectorAll("table table td")[1]!.firstChild!, 0); // I1
+    nr.setEnd(nestedCross.querySelectorAll(":scope > table > tbody > tr")[1]!.children[1]!.firstChild!, 2); // O3
+    expect(describeRange(nestedCross, nr)).toMatchObject({ anchor: "block/nc", context: "I1\tO1\nO2\tO3" });
   });
 });
 
