@@ -726,6 +726,130 @@ describe("descriptions", () => {
     nr.setStart(nestedCross.querySelectorAll("table table td")[1]!.firstChild!, 0); // I1
     nr.setEnd(nestedCross.querySelectorAll(":scope > table > tbody > tr")[1]!.children[1]!.firstChild!, 2); // O3
     expect(describeRange(nestedCross, nr)).toMatchObject({ anchor: "block/nc", context: "I1\tO1\nO2\tO3" });
+
+    // 11. Range endpoints stay in the outer table even when a nested table cell precedes an untouched outer cell,
+    // and selecting across carried rowSpans inside a nested table preserves inner gaps without outer-span bleed.
+    const metrics = editorWith(
+      '<table data-block-id="metrics"><tbody>'
+      + '<tr><td>Region</td><td>Sales</td></tr>'
+      + '<tr><td><table><tbody><tr><td>North</td></tr></tbody></table></td><td>100</td></tr>'
+      + '</tbody></table>',
+    );
+    const outerSales = metrics.querySelectorAll(":scope > table > tbody > tr")[1]!.children[1]!;
+    const innerNorth = metrics.querySelector("table table td")!;
+    const mr = document.createRange();
+    mr.setStart(innerNorth.firstChild!, 0);
+    mr.setEnd(outerSales.firstChild!, 0);
+    expect(describeRange(metrics, mr)).toEqual({
+      anchor: "block/metrics#r1c0", label: "Table › row 2, column 1", context: "North",
+    });
+    const nestedGap = editorWith(
+      '<table data-block-id="ng"><tbody>'
+      + '<tr><td rowspan="2">Lead</td><td>Top</td></tr>'
+      + '<tr><td>before <table><tbody><tr><td>10</td><td rowspan="2">Span</td><td>20</td></tr><tr><td>30</td><td>40</td></tr></tbody></table> after</td></tr>'
+      + '</tbody></table>',
+    );
+    const ngInner = nestedGap.querySelectorAll("table table td");
+    const ngr = document.createRange();
+    ngr.setStart(ngInner[3]!.firstChild!, 0); // 30
+    ngr.setEnd(ngInner[4]!.firstChild!, 2);   // 40
+    expect(describeRange(nestedGap, ngr)).toEqual({
+      anchor: "block/ng#r1c0", label: "Table › row 2, column 2", context: "30\t\t40",
+    });
+    const outerHostCell = nestedGap.querySelectorAll(":scope > table > tbody > tr")[1]!.children[0]!;
+    ngr.selectNodeContents(outerHostCell);
+    expect(describeRange(nestedGap, ngr)?.context).toBe("before \n10\tSpan\t20\n30\t\t40\n after");
+    // Single-cell selection ending at start of next cell below a carried rowSpan keeps unpadded cell context.
+    const singleCellDoc = editorWith(
+      '<table data-block-id="sc"><tbody>'
+      + '<tr><td rowspan="2">Lead</td><td>A</td><td>B</td></tr>'
+      + '<tr><td>C</td><td>D</td></tr>'
+      + '</tbody></table>',
+    );
+    const scCells = singleCellDoc.querySelectorAll("td");
+    const scr = document.createRange();
+    scr.setStart(scCells[3]!.firstChild!, 0); // C
+    scr.setEnd(scCells[4]!.firstChild!, 0);   // start of untouched D
+    expect(describeRange(singleCellDoc, scr)).toEqual({
+      anchor: "block/sc#r1c0", label: "Table › row 2, column 2", context: "C",
+    });
+    // Sibling nested tables inside one outer cell clip an untouched leading table/cell before seeding.
+    const sibNested = editorWith(
+      '<table data-block-id="sn"><tbody><tr><td>'
+      + '<table><tbody><tr><td rowspan="2" colspan="5">Span</td><td>1</td></tr><tr><td>X</td></tr></tbody></table>'
+      + '<table><tbody><tr><td>Y</td></tr></tbody></table>'
+      + '</td></tr></tbody></table>',
+    );
+    const snInner = sibNested.querySelectorAll("table table td");
+    const snr = document.createRange();
+    snr.setStart(snInner[2]!.firstChild!, 1); // end of untouched X
+    snr.setEnd(snInner[3]!.firstChild!, 1);   // Y
+    expect(describeRange(sibNested, snr)).toEqual({
+      anchor: "block/sn#r0c0", label: "Table › row 1, column 1", context: "Y",
+    });
+    // Single nested cell below a carried rowSpan stays unpadded when ending on the row or at the next cell's start.
+    const nestedSingle = editorWith(
+      '<table data-block-id="ns"><tbody><tr><td>'
+      + '<table><tbody><tr><td rowspan="2" colspan="5">Lead</td><td>A</td><td>B</td></tr><tr><td>X</td><td>Y</td></tr></tbody></table>'
+      + '</td></tr></tbody></table>',
+    );
+    const nsInnerRow = nestedSingle.querySelectorAll("table table tr")[1]!;
+    const nsCells = nsInnerRow.querySelectorAll("td");
+    const nsr = document.createRange();
+    nsr.setStart(nsCells[0]!.firstChild!, 0);
+    nsr.setEnd(nsInnerRow, 1); // immediately after X
+    expect(describeRange(nestedSingle, nsr)).toEqual({
+      anchor: "block/ns#r0c0", label: "Table › row 1, column 1", context: "X",
+    });
+    nsr.setEnd(nsCells[1]!.firstChild!, 0); // start of untouched Y
+    expect(describeRange(nestedSingle, nsr)).toEqual({
+      anchor: "block/ns#r0c0", label: "Table › row 1, column 1", context: "X",
+    });
+    // Cross-row single-cell selections (X to start of Y in the next row) also stay unpadded (outer and nested).
+    const crossRowSingle = editorWith(
+      '<table data-block-id="crs"><tbody>'
+      + '<tr><td rowspan="2" colspan="5">Lead</td><td>A</td></tr>'
+      + '<tr><td>X</td></tr>'
+      + '<tr><td>Y</td></tr>'
+      + '</tbody></table>',
+    );
+    const crsCells = crossRowSingle.querySelectorAll("td");
+    const crsr = document.createRange();
+    crsr.setStart(crsCells[2]!.firstChild!, 0); // X
+    crsr.setEnd(crsCells[3]!.firstChild!, 0); // start of untouched Y in next row
+    expect(describeRange(crossRowSingle, crsr)).toEqual({
+      anchor: "block/crs#r1c0", label: "Table › row 2, column 6", context: "X",
+    });
+    const nestedCrossRow = editorWith(
+      '<table data-block-id="ncrs"><tbody><tr><td>'
+      + '<table><tbody><tr><td rowspan="2" colspan="5">Lead</td><td>A</td></tr><tr><td>X</td></tr><tr><td>Y</td></tr></tbody></table>'
+      + '</td></tr></tbody></table>',
+    );
+    const ncrsCells = nestedCrossRow.querySelectorAll("table table td");
+    const ncrsr = document.createRange();
+    ncrsr.setStart(ncrsCells[2]!.firstChild!, 0); // X
+    ncrsr.setEnd(ncrsCells[3]!.firstChild!, 0); // start of untouched Y in next row
+    expect(describeRange(nestedCrossRow, ncrsr)).toEqual({
+      anchor: "block/ncrs#r0c0", label: "Table › row 1, column 1", context: "X",
+    });
+    // A single nested cell extending to or into trailing prose in the outer cell also stays unpadded.
+    const nestedProse = editorWith(
+      '<table data-block-id="np"><tbody><tr><td>'
+      + '<table><tbody><tr><td rowspan="2" colspan="5">Lead</td><td>A</td></tr><tr><td>X</td></tr></tbody></table> after'
+      + '</td></tr></tbody></table>',
+    );
+    const npX = nestedProse.querySelectorAll("table table td")[2]!.firstChild!;
+    const npAfter = nestedProse.querySelector(":scope > table > tbody > tr > td")!.lastChild!;
+    const npr = document.createRange();
+    npr.setStart(npX, 0);
+    npr.setEnd(npAfter, 0);
+    expect(describeRange(nestedProse, npr)).toEqual({
+      anchor: "block/np#r0c0", label: "Table › row 1, column 1", context: "X",
+    });
+    npr.setEnd(npAfter, 6);
+    expect(describeRange(nestedProse, npr)).toEqual({
+      anchor: "block/np#r0c0", label: "Table › row 1, column 1", context: "X\n after",
+    });
   });
 });
 

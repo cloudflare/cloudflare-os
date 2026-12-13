@@ -256,16 +256,21 @@ function tableStartSeed(editor: Element, selection: Range): TableStartSeed | nul
   const startEl = sc.nodeType === Node.ELEMENT_NODE ? sc as Element : sc.parentElement;
   let table: HTMLTableElement | null = startEl?.closest("table") ?? null;
   if (!table || !editor.contains(table)) return null;
+  const cac = selection.commonAncestorContainer;
   // If the selection crosses out of a nested table, seed the enclosing table that owns the fragment's rows.
-  while (!table.contains(selection.commonAncestorContainer)) {
+  while (!table.contains(cac)) {
     const outer: HTMLTableElement | null = table.parentElement?.closest("table") ?? null;
     if (!outer || !editor.contains(outer)) break;
+    const outerCell: Element | null = table.parentElement?.closest("td, th") ?? null;
+    if (outerCell && outerCell.closest("table") === outer && outerCell.contains(cac)) break;
     table = outer;
   }
   let startTr: Element | null = null, startCell: Element | null = null, prev: Element | null = null;
   for (let n: Element | null = startEl; n && n !== table; prev = n, n = n.parentElement) {
     if (n.tagName === "TR") { startTr = n; startCell = isCell(prev) ? prev : null; }
   }
+  // A selection wholly inside one cell of `table` clones only that cell's contents, never `table`'s rows.
+  if (startCell?.contains(cac)) return null;
   if (startTr && startEl === startTr) {
     startCell = nextElementAt(startTr, sc, so, isCell);
   } else if (!startTr && (startEl === table || ROW_GROUP.test(startEl!.tagName))) {
@@ -291,22 +296,29 @@ function tableStartSeed(editor: Element, selection: Range): TableStartSeed | nul
   if (!carried.length && !unselectedBefore.length) return null;
   return { section: ROW_GROUP.test(group.tagName) ? group.tagName : "TR", carried, unselectedBefore };
 }
-// True when a table or cloned table fragment holds at least two cell-bearing rows of the same table (stops at 2).
-function hasMultipleRows(root: Node): boolean {
-  let count = 0;
-  const scan = (n: Node): boolean => {
-    for (let c = n.firstChild; c; c = c.nextSibling) {
+// Counts cell-bearing rows and cells in a table or cloned partial table fragment (both capped at 2).
+function tableGridCounts(root: Node): { rows: number; cells: number } {
+  let rows = 0, cells = 0, bareRow = false;
+  const scan = (n: Node) => {
+    for (let c = n.firstChild; c && (rows < 2 || cells < 2); c = c.nextSibling) {
       if (c.nodeType !== Node.ELEMENT_NODE) continue;
       const el = c as Element, tag = el.tagName;
-      if (tag === "TR") {
-        for (let cell = el.firstElementChild; cell; cell = cell.nextElementSibling) {
-          if (isCell(cell)) { if (++count > 1) return true; break; }
+      if (isCell(el)) {
+        cells++;
+        if (!bareRow) { bareRow = true; rows++; }
+      } else if (tag === "TR") {
+        let hasCell = false;
+        for (let td = el.firstElementChild; td; td = td.nextElementSibling) {
+          if (isCell(td)) { cells++; hasCell = true; if (cells >= 2) break; }
         }
-      } else if (ROW_GROUP.test(tag) && scan(el)) return true;
+        if (hasCell) rows++;
+      } else if (ROW_GROUP.test(tag)) {
+        scan(el);
+      }
     }
-    return false;
   };
-  return scan(root);
+  scan(root);
+  return { rows, cells };
 }
 // A cell's text on one TSV line: breaks collapse to spaces while collecting so long <br> runs don't eat budget.
 const cellText = (cell: Element, maxLength = Infinity, trimLeading = false) =>
@@ -478,7 +490,12 @@ export function textOf(
     const tableFragment = isTableFragment(n);
     const childrenInTable = TABLE_STRUCT.test(tag) || tableFragment;
     if (tag === "TABLE" || tableFragment) {
-      const tableMulti = seed?.unselectedBefore.length ? hasMultipleRows(n) : false;
+      let tableMulti = false;
+      if (seed) {
+        const counts = tableGridCounts(n);
+        if (counts.cells < 2) seed = null;
+        else tableMulti = !!seed.unselectedBefore.length && counts.rows > 1;
+      }
       // Visual table order: caption, thead, tbody/tr, tfoot — matching HTMLTableElement.rows.
       const head: Node[] = [], body: Node[] = [], foot: Node[] = [];
       let hasSections = false;
@@ -901,7 +918,9 @@ function resolveRange(editor: Element, range: Range): ResolvedRange | null {
     }
     return { target: { block: start, [kind]: unit } as Target, excludeStart, excludeEnd };
   };
-  return resolveUnit("cell", isCell) ?? resolveUnit("item", isListItem) ?? { target: from ?? to ?? { block: start }, excludeStart, excludeEnd };
+  const isOwnCell = (el: Element) => isCell(el) && el.closest("table") === start;
+  const isOwnItem = (el: Element) => isListItem(el) && !!itemPath(start, el);
+  return resolveUnit("cell", isOwnCell) ?? resolveUnit("item", isOwnItem) ?? { target: from ?? to ?? { block: start }, excludeStart, excludeEnd };
 }
 
 /**
@@ -925,11 +944,34 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
     if (resolved.excludeStart) selection.setStartAfter(resolved.excludeStart);
     if (resolved.excludeEnd) selection.setEndBefore(resolved.excludeEnd);
   }
+  // Clip untouched leading/trailing nested table or cell edges (outer edges are clipped by resolveRange).
+  for (const side of ["start", "end"] as const) {
+    for (;;) {
+      if (selection.collapsed) break;
+      const container = side === "start" ? selection.startContainer : selection.endContainer;
+      const offset = side === "start" ? selection.startOffset : selection.endOffset;
+      const other = side === "start" ? selection.endContainer : selection.startContainer;
+      const el = container.nodeType === Node.ELEMENT_NODE ? container as Element : container.parentElement;
+      const innerTable = el?.closest("table");
+      if (!innerTable || innerTable === resolved.target.block || !editor.contains(innerTable)) break;
+      const atEdge = side === "start" ? atEndOf : atStartOf;
+      const cell = el?.closest("td, th");
+      const clip = !innerTable.contains(other) && atEdge(innerTable, container, offset)
+        ? innerTable
+        : cell && cell.closest("table") === innerTable && !cell.contains(other) && atEdge(cell, container, offset)
+          ? cell
+          : null;
+      if (!clip) break;
+      if (selection === range) selection = range.cloneRange();
+      if (side === "start") selection.setStartAfter(clip);
+      else selection.setEndBefore(clip);
+    }
+  }
   const frag = selection.cloneContents();
   const selected = textOf(frag, {
     maxLength: FOCUS_TEXT_LIMIT,
     trimLeading: true,
-    tableSeed: resolved.target.cell ? null : tableStartSeed(editor, selection),
+    tableSeed: tableStartSeed(editor, selection),
   });
   // Keep a whitespace/invisible-only non-collapsed selection from falling back to the entire block.
   return describeTarget(resolved.target, selected || (/[^\u200B]/.test(frag.textContent ?? "") ? " " : ""));
