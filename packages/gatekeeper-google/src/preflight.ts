@@ -58,7 +58,8 @@ export async function describeDriveAccess(
   for (let id of ids) {
     let file: FileSubresource;
     try { file = parseFileSubresource(id); } catch { continue; }
-    // A read grant alone cannot establish canDownload for the recipient. Missing IDs mean unknown.
+    // The ACL cannot prove canDownload. Leave content unknown; the separate drive/file
+    // requirement recorded on open can still establish a denial.
     if (file.kind === "content" || file.fileId === UNCREATED_FILE_ID) continue;
     if (!files.has(file.fileId)) {
       if (files.size >= MAX_FILES) continue;
