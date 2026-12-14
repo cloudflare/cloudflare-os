@@ -2,6 +2,7 @@
 // The question a chat's changes wait on, opened to what keeping does: each action's row has a
 // Deny of its own, in Chromium, where the rows are real buttons beside real buttons.
 
+import { AnimatePresence } from 'motion/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { KeepChangesCard, type KeepChangesCardProps } from './KeepChangesCard'
@@ -80,4 +81,17 @@ it('warns beside its answers that the workspace has read sensitive data, open or
   // Changes to gadgets alone carry nothing out, and warn of nothing.
   render({ apps: [{ gadgetId: 1, title: 'Tip Jar', files: 2 }], restricted: true })
   await vi.waitFor(() => expect(note()).toBeNull())
+})
+
+it('takes no answer as it leaves, once what it asked about was answered elsewhere', async () => {
+  const onKeepAlways = vi.fn<() => void>()
+  const card = <KeepChangesCard key="keep" changes={[]} requests={[EMAIL]} onDenyRequests={() => {}} onKeep={() => {}} onKeepAlways={onKeepAlways} onDiscard={() => {}} open={false} onToggle={() => {}} />
+  const always = () => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Approve and switch to Auto')
+  root.render(<AnimatePresence>{card}</AnimatePresence>)
+  await vi.waitFor(() => expect(always()).toBeDefined())
+  root.render(<AnimatePresence>{null}</AnimatePresence>)
+  // Still drawn as it goes, and inert.
+  await vi.waitFor(() => expect(always()?.closest('[inert]')).not.toBeNull())
+  always()?.click()
+  expect(onKeepAlways).not.toHaveBeenCalled()
 })

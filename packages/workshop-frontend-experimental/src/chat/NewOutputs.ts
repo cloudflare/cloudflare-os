@@ -45,7 +45,8 @@ export class NewChanges {
   /** The latest such action since this was last asked. None the first time, when all of them are what the chat had. */
   take({ items, pinned }: Pick<ChatFeed, 'items' | 'pinned'>, draws: (action: ActionItem) => boolean): ActionItem | undefined {
     if (this.#seen === undefined) {
-      this.#seen = new Set([...items, ...pinned].filter(isAction).map(where))
+      // One denied by then changed nothing, as one denied later does not.
+      this.#seen = new Set([...items, ...pinned].filter(isAction).filter(({ state }) => state !== 'denied').map(where))
       return undefined
     }
     let shown: ActionItem | undefined

@@ -96,6 +96,13 @@ describe('NewChanges', () => {
     expect(queuedNow.take(changes([queued(1, 7, { state: 'approved', waitsForKeep: false }), queued(2, 7)]), always)).toBeUndefined()
   })
 
+  it('takes a change to what the chat had only been denied changing by the time it was opened', () => {
+    const queuedNow = new NewChanges()
+    const denied = queued(1, 7, { state: 'denied', waitsForKeep: false })
+    expect(queuedNow.take(changes([denied]), always)).toBeUndefined()
+    expect(queuedNow.take(changes([denied, queued(2, 7)]), always)?.actionId).toBe(2)
+  })
+
   it('takes no action the agent waits on, which its own card asks about', () => {
     const queuedNow = new NewChanges()
     queuedNow.take(changes([]), always)

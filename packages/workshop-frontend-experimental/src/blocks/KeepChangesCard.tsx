@@ -258,7 +258,8 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
   const describedBy = [warns && `${id}-restricted`, reason && `${id}-reason`].filter(Boolean).join(' ') || undefined
   return (
     // Beside the question where there is room, else under what it opens to, last, halving the width.
-    <div className="@container">
+    // Inert as it leaves, so that an answer given elsewhere leaves no button of it live as it goes.
+    <div className="@container" inert={leaving}>
       {/* As wide as a card gets whatever is in it, as what it opens to is wider than its question:
           opening it changes its height alone. */}
       <Card className="grid w-full cursor-pointer grid-cols-1 @md:grid-cols-[minmax(0,1fr)_auto] @md:gap-x-6" onClick={(event) => onCard(event) && onToggle()}>
