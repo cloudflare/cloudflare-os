@@ -30,19 +30,23 @@ const where = (action: ActionItem) => `${action.gatekeeperId} ${action.location?
  * Tells the changes a chat queues on its connections while it is open from those it had by then,
  * as `NewOutputs` does what it makes: an action that waits to be kept (`waitsForKeep`), however
  * the chat's changes are kept, whose connection draws what it changes (`draws`), once for each
- * thing it changes, so that what the change does is seen beside the chat as it is made. One whose
+ * thing it changes while the chat is open, a thing changed on an earlier visit included, so that
+ * what the change does is seen beside the chat as it is made. One whose
  * connection has not said yet whether it draws is looked at again next time, whatever became of
  * it meanwhile but denied: in Auto it may be applied before its connection answers.
  */
 export class NewChanges {
-  #seen?: Set<string>
+  // The actions the chat had when it was opened, by id, which are not shown.
+  #had?: Set<number>
+  // What was shown while it has been open.
+  #seen = new Set<string>()
   // What was changed before its connection said whether it draws.
   #asked = new Set<string>()
 
   /** The latest such action since this was last asked. None the first time, when all of them are what the chat had. */
   take({ items, pinned }: Pick<ChatFeed, 'items' | 'pinned'>, draws: (action: ActionItem) => boolean): ActionItem | undefined {
-    if (this.#seen === undefined) {
-      this.#seen = new Set([...items, ...pinned].filter(isAction).map(where))
+    if (this.#had === undefined) {
+      this.#had = new Set([...items, ...pinned].filter(isAction).map(({ actionId }) => actionId))
       return undefined
     }
     let shown: ActionItem | undefined
@@ -50,7 +54,7 @@ export class NewChanges {
     for (const action of [...items, ...pinned].filter(isAction)) {
       const changed = where(action)
       // One denied changes nothing: what it would have changed is still to be shown, when something does.
-      if (action.state === 'denied' || action.gatekeeperId === undefined || this.#seen.has(changed) || !(action.waitsForKeep || this.#asked.has(changed))) continue
+      if (action.state === 'denied' || action.gatekeeperId === undefined || this.#had.has(action.actionId) || this.#seen.has(changed) || !(action.waitsForKeep || this.#asked.has(changed))) continue
       if (!draws(action)) {
         this.#asked.add(changed)
         continue

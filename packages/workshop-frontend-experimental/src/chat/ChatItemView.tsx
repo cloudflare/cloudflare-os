@@ -193,7 +193,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
     case 'action': {
       // Its resource, or the item of it it changes, opens it beside the chat where that can be drawn.
       const onPreview = handlers.previewOf?.(item)
-      const resource = item.resource ?? (onPreview && item.location ? { title: item.location.label } : undefined)
+      // Named by the item where that is what opens, as a folder's title is on each of its files' changes.
+      const resource = onPreview && item.location ? { title: item.location.label } : item.resource
       const request = { title: item.title, description: item.description, resource: resource && { ...resource, onOpen: onPreview }, fields: item.fields, open: isOpen, onToggle: toggle }
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />

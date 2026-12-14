@@ -197,9 +197,10 @@ const Fold = ({ shown, children }: { shown: boolean; children: ReactNode }) => (
 
 const Folding = ({ children }: { children: ReactNode }) => {
   const transition = useReducedMotion() ? { duration: 0 } : FOLD_TRANSITION
-  // Clipped only as it folds, so as not to cut off the focus ring of a button in it.
+  // Clipped only as it folds, so as not to cut off the focus ring of a button in it, and inert, so
+  // that a decision made elsewhere leaves no button live as it goes.
   const leaving = !useIsPresent()
-  return <motion.div exit={FOLDED} transition={transition} className={leaving ? 'overflow-y-clip' : undefined}>{children}</motion.div>
+  return <motion.div exit={FOLDED} transition={transition} inert={leaving} className={leaving ? 'overflow-y-clip' : undefined}>{children}</motion.div>
 }
 
 // Approve and Deny, and Always approve where a rule may stand in for asking.

@@ -90,6 +90,12 @@ describe('NewChanges', () => {
     expect(queuedNow.take(changes([...since.pinned, queued(3, 8)]), () => draws)?.actionId).toBe(3)
   })
 
+  it('takes a fresh change to what was changed before the chat was opened', () => {
+    const queuedNow = new NewChanges()
+    expect(queuedNow.take(changes([queued(1, 7, { state: 'approved', waitsForKeep: false })]), always)).toBeUndefined()
+    expect(queuedNow.take(changes([queued(1, 7, { state: 'approved', waitsForKeep: false }), queued(2, 7)]), always)?.actionId).toBe(2)
+  })
+
   it('takes no action the agent waits on, which its own card asks about', () => {
     const queuedNow = new NewChanges()
     queuedNow.take(changes([]), always)
