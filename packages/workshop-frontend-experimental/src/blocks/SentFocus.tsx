@@ -3,17 +3,18 @@ import { FormatIcon } from '@/components/FormatIcon'
 import { focusLabel, type FocusName } from './composerDraft'
 
 // Its card: the whole of what it names, and what its gadget's page said is at the spot, which is
-// what the agent was told is there.
-const aboutOf = (focus: FocusName): ChipAbout =>
-  ({ icon: <FormatIcon name={focus.icon} />, title: focusLabel(focus), description: focus.spot?.context?.trim() || undefined, facts: ['Agent saw'] })
+// what the agent was told is there, once it has read the message: until then it was only in view.
+const aboutOf = (focus: FocusName, unread: boolean | undefined): ChipAbout =>
+  ({ icon: <FormatIcon name={focus.icon} />, title: focusLabel(focus), description: focus.spot?.context?.trim() || undefined, facts: [unread ? 'Was in view' : 'Agent saw'] })
 
 /**
  * What a sent message told the agent the sender was looking at, as the composer's line said it
  * would: a quiet line over the words, drawn with the gadget's own icon, by the spot, or by the
  * gadget where its page named none. Its card says the whole of it and what the agent was told is
- * there; with `onOpen`, choosing it shows the gadget there.
+ * there, or will be, for a message it has not read yet (`unread`); with `onOpen`, choosing it
+ * shows the gadget there.
  */
-export const SentFocus = ({ focus, onOpen }: { focus: FocusName; onOpen?: () => void }) => {
+export const SentFocus = ({ focus, unread, onOpen }: { focus: FocusName; unread?: boolean; onOpen?: () => void }) => {
   const face = (
     <>
       <FormatIcon name={focus.icon} className="size-3.5 shrink-0" />
@@ -22,7 +23,7 @@ export const SentFocus = ({ focus, onOpen }: { focus: FocusName; onOpen?: () => 
   )
   const line = 'flex max-w-full items-center gap-1.5 text-[13px]/[18px] opacity-80'
   return (
-    <ChipTooltip about={aboutOf(focus)}>
+    <ChipTooltip about={aboutOf(focus, unread)}>
       {onOpen
         ? (
             <button

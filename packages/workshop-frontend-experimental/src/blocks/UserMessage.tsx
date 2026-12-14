@@ -119,7 +119,7 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
       </button>
     </>
   )
-  const viewed = focus && <SentFocus focus={focus} onOpen={onOpenFocus} />
+  const viewed = focus && <SentFocus focus={focus} unread={unread} onOpen={onOpenFocus} />
   // The words' bubble, which the focus is in too, and which has the message's actions where it has either.
   const said = parts.length > 0 || focus !== undefined
   return (
