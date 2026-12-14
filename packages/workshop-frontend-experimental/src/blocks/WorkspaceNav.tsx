@@ -119,8 +119,8 @@ const WorkspaceNavList = ({
   rail = false,
   fades = false,
 }: WorkspaceNavProps) => {
+  const navRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  useScrollFadeFallback(scrollRef)
   const pinnedWorkspaces = pinned.flatMap((pin) => (pin.kind === 'workspace' ? [pin.workspace] : []))
   const pinnedApps = pinned.flatMap((pin) => (pin.kind === 'app' ? [pin.app] : []))
 
@@ -196,7 +196,11 @@ const WorkspaceNavList = ({
     has: (key) => tileKeys.includes(key),
     // Among the tiles as they are laid out without the one being dragged, whatever each is.
     place: (_, x, y) => {
-      const at = placeAmongTiles(dropRef.current, x, y)
+      // Only where they are seen: scrolling with the list, some may be under the header or footer,
+      // where letting go unpins.
+      const seen = navRef.current?.getBoundingClientRect()
+      const hidden = seen !== undefined && (x < seen.left || x > seen.right || y < seen.top || y > seen.bottom)
+      const at = hidden ? undefined : placeAmongTiles(dropRef.current, x, y)
       return rail || at === undefined ? { over: false, at: 0 } : { over: true, at }
     },
     drop: (source, at) => {
@@ -223,8 +227,7 @@ const WorkspaceNavList = ({
   const [pinsTall, setPinsTall] = useState(false)
   useLayoutEffect(() => {
     const area = dropRef.current
-    // The nav, which `ContextMenu` draws as its trigger.
-    const nav = scrollRef.current?.parentElement
+    const nav = navRef.current
     if (rail || !area || !nav) return
     const measure = () => setPinsTall(area.offsetHeight > nav.clientHeight / 2)
     measure()
@@ -233,6 +236,9 @@ const WorkspaceNavList = ({
     observer.observe(nav)
     return () => observer.disconnect()
   }, [rail])
+  // Faded where they scroll, the tiles with the list or the list alone (below).
+  useScrollFadeFallback(navRef, pinsTall)
+  useScrollFadeFallback(scrollRef, !pinsTall)
 
   // The row the menu is open on, as its chat's key or its workspace's id, or the app's.
   const menuOn = menuOpen ? (menu?.kind === 'chat' ? menu.chat.id : menu?.kind === 'app' ? menu.app.id : menu?.workspace.id) : undefined
@@ -303,6 +309,7 @@ const WorkspaceNavList = ({
 
   const nav = (
     <nav
+      ref={navRef}
       aria-label="Workspaces and chats"
       onPointerEnter={(event) => event.pointerType !== 'touch' && setPointed(true)}
       onPointerLeave={(event) => {

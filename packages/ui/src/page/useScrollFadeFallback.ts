@@ -5,12 +5,13 @@ const clamp = (value: number) => Math.min(Math.max(value, 0), 1)
 /**
  * Sets `--chat-fade-top` and `--chat-fade-bottom` (see `.chat-fade` in styles.css) from a
  * scroller's position, for browsers that cannot drive them with a scroll-driven animation. Where
- * they can, this does nothing and the animation owns both.
+ * they can, this does nothing and the animation owns both. Off (`enabled` false) for a scroller
+ * that only sometimes is the one that scrolls.
  */
-export const useScrollFadeFallback = (scroller: RefObject<HTMLElement | null>) => {
+export const useScrollFadeFallback = (scroller: RefObject<HTMLElement | null>, enabled = true) => {
   useEffect(() => {
     const element = scroller.current
-    if (!element || CSS.supports('animation-timeline: scroll()')) return
+    if (!enabled || !element || CSS.supports('animation-timeline: scroll()')) return
     // The same 3rem the animation ranges use.
     const range = 3 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
 
@@ -34,5 +35,5 @@ export const useScrollFadeFallback = (scroller: RefObject<HTMLElement | null>) =
       element.style.removeProperty('--chat-fade-top')
       element.style.removeProperty('--chat-fade-bottom')
     }
-  }, [scroller])
+  }, [scroller, enabled])
 }

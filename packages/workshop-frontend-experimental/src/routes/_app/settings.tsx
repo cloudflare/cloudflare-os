@@ -3,7 +3,7 @@ import { auditFilterOf, type AuditFilter } from '@/settings/admin/audit/auditFil
 import { openReportOf } from '@/settings/admin/reports/reportFilter'
 import { SettingsPane } from '@/settings/SettingsPane'
 import { isSettingsSection, type SettingsSection } from '@/settings/settingsSections'
-import { furtherIntoSettings, intoSettingsPart, reportFromList, settingsMenuSteps } from '../-settingsSteps'
+import { atSettingsStart, furtherIntoSettings, intoSettingsPart, reportFromList, settingsMenuSteps } from '../-settingsSteps'
 
 /**
  * The user's settings, in parts: `?section=` names the one showing. Beside a sidebar the parts
@@ -37,10 +37,12 @@ function Settings() {
       section={section}
       onSectionChange={(next) => {
         if (next === undefined) {
-          // Back to the list of the parts: where this part was gone into from, if it was.
-          const back = settingsMenuSteps(router.state.location.state)
+          // Back to the list of the parts: where this part was gone into from, if it was, or else in
+          // the place of where the settings started, past the steps taken in the part.
+          const { state } = router.state.location
+          const back = settingsMenuSteps(state)
           if (back !== undefined) return router.history.go(-back)
-          return void navigate({ to: '/settings', replace: true, state: true })
+          return atSettingsStart(router.history, state, () => void navigate({ to: '/settings', replace: true, state: true }))
         }
         // A part is gone into from the list, so going back is to the list.
         void navigate({ to: '/settings', search: { section: next }, state: intoSettingsPart })

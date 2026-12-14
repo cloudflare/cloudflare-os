@@ -5,7 +5,7 @@ import { GatekeeperAppPane } from '@/gatekeeperApps/GatekeeperAppPane'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { Button, HeaderBubble, useNarrowScreen } from '@gadgets/ui'
-import { furtherIntoSettings, settingsMenuSteps } from '../-settingsSteps'
+import { atSettingsStart, furtherIntoSettings, settingsMenuSteps } from '../-settingsSteps'
 
 /**
  * A gatekeeper's management app (`listGatekeeperApps()`), by its gatekeeper's id: whichever the
@@ -28,11 +28,13 @@ function GatekeeperApp() {
   useDocumentTitle(title && `${title} · Settings`)
   // A trailing slash names the same place; the app never sees an empty last segment.
   const path = `/${(_splat ?? '').replace(/\/+$/, '')}`
-  // As a part's way back: to the list of the parts it was gone into from, or else in its place.
+  // As a part's way back: to the list of the parts it was gone into from, or else in the place of
+  // where the settings started, past the steps taken in the app, so that going back leaves them.
   const backToSettings = () => {
-    const back = settingsMenuSteps(router.state.location.state)
+    const { state } = router.state.location
+    const back = settingsMenuSteps(state)
     if (back !== undefined) return router.history.go(-back)
-    void navigate({ to: '/settings', replace: true, state: true })
+    atSettingsStart(router.history, state, () => void navigate({ to: '/settings', replace: true, state: true }))
   }
   return (
     // On a narrow screen, under the way back to the settings, which the app's own page knows
