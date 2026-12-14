@@ -1,9 +1,9 @@
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, modelPath, asset } from "./access";
+import { entry, modelPath, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
-import { type Source, plugins, str, rows, segment, obj, type Data } from "./wire";
+import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
 
 const paths = {
@@ -167,18 +167,40 @@ export class Picker extends RpcTarget implements PickerApi {
         options.push({ value, title, subtitle });
     };
     if (kind === "Entry") {
-      if (query)
-        for (const x of rows((await api.get("search", { q: query, limit: 40 })).items))
-          add(x.id, x, str(x.collection));
-      else
-        for (const x of rows((await api.get("schema/collections")).items).slice(0, 6)) {
-          const collection = str(x.slug);
-          for (const y of rows(
-            (await api.get("content/" + segment(collection), { limit: 8 })).items,
-          ))
-            add(y.id, { ...y, title: obj(y.data).title }, collection);
+      // Public search ignores bearer credentials. Search inside collections
+      // so EmDash applies the editor's draft permissions. Limit concurrency
+      // and stop once the autocomplete has enough matches.
+      const catalog = rows((await api.get("schema/collections")).items);
+      const collections = query ? catalog : catalog.slice(0, 6);
+      for (let i = 0; i < collections.length && options.length < 40; i += 4) {
+        const batch = await Promise.all(
+          collections.slice(i, i + 4).map(async (model) => {
+            const collection = str(model.slug);
+            const page = await api
+              .get(collectionPath(collection), {
+                q: query || undefined,
+                limit: query ? 40 : 8,
+              })
+              .catch((error) => {
+                if (error instanceof ProviderError && [403, 404].includes(error.status))
+                  return { items: [] };
+                throw error;
+              });
+            return {
+              collection,
+              items: rows(page.items),
+              titleField: str(model.titleField || "title"),
+            };
+          }),
+        );
+        for (const { collection, items, titleField } of batch) {
+          for (const item of items) {
+            const data = obj(item.data);
+            add(item.id, { ...item, title: data[titleField] ?? data.title }, collection);
+          }
         }
-      return options;
+      }
+      return options.slice(0, 40);
     }
     const list =
       kind === "Byline"

@@ -153,6 +153,9 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   const frame = await api.startResourceConfigurator(account.id, "collection");
   const picker = stack.use(frame.ui as typeof frame.ui & RpcStub<PickerApi>);
   const [posts] = await picker.choices("Posts");
+  const entryPattern = vendor.supportedResources.find(r => r.id === "entry")!.urlPattern;
+  const drafts = await picker.choices("Original", [entryPattern]);
+  expect(drafts.map(d => d.value)).toContain(site + "/_emdash/admin/content/posts/" + id);
   const selected = await picker.selected(posts!.value);
   expect(selected).toBe(site + "/_emdash/admin/content/posts");
   const binding = await ws.newGatekeeper(account.id, selected);

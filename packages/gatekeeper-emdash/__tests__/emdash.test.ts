@@ -719,6 +719,19 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, ids)).toEqual([true, true, false, false]);
     expect(get).toHaveBeenCalledTimes(2);
   });
+  it("does not substitute a public target for an observed draft link with the same menu item ID", async () => {
+    const { api, get, session, queue } = setup();
+    const menu = { id: "nav", name: "main", locale: "en" };
+    const parent = { id: "parent", type: "post", referenceId: "draft" };
+    const child = { id: "child", type: "custom", parentId: "parent" };
+    get.mockResolvedValueOnce({ ...menu, items: [parent, child] });
+    await (await session({ kind: "Menu", id: "main", locale: "en" })).read("read");
+    const ids = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    get.mockResolvedValueOnce({ ...menu, items: [{ ...parent, referenceId: "public" }, child] });
+    expect(await canRead(api, ids)).toEqual([true, false, true]);
+    get.mockResolvedValueOnce({ ...menu, items: [parent, { ...child, parentId: null }] });
+    expect(await canRead(api, ids)).toEqual([true, true, false]);
+  });
   it("does not silently return published search hits for a draft query", async () => {
     const { session, get } = setup();
     for (const ref of [grant.ref, { kind: "Collection", id: "posts" } as const]) {
@@ -915,6 +928,18 @@ describe("domain behavior and observer coverage", () => {
       expectedTermIds: ["local", "fr1"],
       unresolved: [{ translationGroup: "translation", availableLocales: ["fr", "de"] }],
     });
+  });
+  it("does not infer sole membership from a list that omits trashed translations", async () => {
+    const { session, queue, get } = setup();
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce({ translations: [story] });
+    const entry = await session(article);
+    await expect(
+      entry.write("setTerms", { taxonomy: "topics", termIds: [], expectedTermIds: [] }),
+    ).rejects.toThrow("collection");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
   });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();

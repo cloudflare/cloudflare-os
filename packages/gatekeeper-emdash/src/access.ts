@@ -91,6 +91,20 @@ export async function ensureParent(api: Source, r: Ref) {
   if (r.folder) assertId(obj((await api.get("media/folders/" + seg(r.folder))).item), r.folder);
 }
 
+/**
+ * A menu item can keep its ID when retargeted. Each observed item, including
+ * every ancestor, must still be visible with the same parent and target.
+ */
+export function menuLink(item: Data) {
+  return JSON.stringify([
+    str(item.id),
+    item.parentId,
+    item.type,
+    item.referenceCollection,
+    item.referenceId,
+  ]);
+}
+
 // Observer credentials never receive a URL from another account. Only these known
 // resource kinds can produce a read, at the observer's own verified origin.
 async function probe(
@@ -180,16 +194,16 @@ async function probe(
     case "taxonomies":
       return read(kind, { locale: a });
     case "menu":
-    case "menu-item": {
+    case "menu-link": {
       // EmDash omits unpublished targets and their descendants for some readers.
-      // Check every visible ID against the observer's own view, fetched once per menu.
+      // Check the original links against the observer's view, fetched once per menu.
       const locale = kind === "menu" ? c : ids[3];
       const key = JSON.stringify([a, b, locale]);
       let visible = menus.get(key);
       if (!visible) {
         const menu = await api.get("menus/" + seg(a), { locale });
         if (menu.id !== b) return false;
-        visible = new Set(rows(menu.items).map((item) => str(item.id)));
+        visible = new Set(rows(menu.items).map(menuLink));
         menus.set(key, visible);
       }
       return kind === "menu" || visible.has(c);

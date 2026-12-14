@@ -8,6 +8,7 @@ import {
   entry,
   entryPath,
   modelPath,
+  menuLink,
   privateNeed,
   type Need,
 } from "./access";
@@ -563,7 +564,7 @@ export async function lookup(
       const d = await api.get("menus/" + id(), { locale });
       add("menu", r.id, d.id, d.locale);
       const items = rows(d.items);
-      for (const item of items) add("menu-item", r.id, d.id, str(item.id), d.locale);
+      for (const item of items) add("menu-link", r.id, d.id, menuLink(item), d.locale);
       return result({
         ...pick(d, menuKeys),
         items: items.map((x) => ({

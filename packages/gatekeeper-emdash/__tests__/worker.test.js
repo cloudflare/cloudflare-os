@@ -158,6 +158,15 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
               },
       });
     }
+    if (
+      path === "content/posts" &&
+      new URL(req.url).searchParams.get("q") === "Unpublished story"
+    ) {
+      return Response.json({
+        success: true,
+        data: { items: [{ id: "late", status: "draft", data: { title: "Unpublished story" } }] },
+      });
+    }
     if (path === "content/posts" && req.method === "POST") {
       const { data } = await req.json();
       const item = { id: crypto.randomUUID(), type: "posts", status: "draft", data };
@@ -208,7 +217,9 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       operation: { id: "one", state: "complete", stage: null, progress: null },
     };
     const responses = {
-      "schema/collections": { items: [collection] },
+      "schema/collections": {
+        items: [collection, { id: "limited", slug: "limited", label: "Private" }],
+      },
       "schema/collections/one": { item: collection },
       "schema/block-types/one": {
         item: {

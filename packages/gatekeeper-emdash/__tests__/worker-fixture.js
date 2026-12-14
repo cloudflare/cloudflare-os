@@ -205,6 +205,10 @@ export class Test extends DurableObject {
     const entryOnly = await groupPicker.choices("", [
       specs.find((s) => s.id === "entry").urlPattern,
     ]);
+    const draft = await groupPicker.choices("Unpublished story", [
+      specs.find((s) => s.id === "entry").urlPattern,
+    ]);
+    if (draft[0]?.value !== resourceUrl + "/late") throw Error("draft not found by title");
     if (!entryOnly.length || entryOnly.some((x) => x.value !== entryUrl))
       throw Error("wrong picker type");
     if (
