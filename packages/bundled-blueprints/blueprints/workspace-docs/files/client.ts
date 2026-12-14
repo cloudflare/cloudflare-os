@@ -3419,8 +3419,10 @@ function settle(before: Map<Element, number>, moved: Element[] = [], from: numbe
 // While blocks slide, the selection tint, hover tint and handles ride along,
 // and are measured again once the blocks land. Measured only once, at the
 // start, they'd be left behind where the blocks used to be.
+let blockSlides = 0;
 function rideAlong(slides: Animation[]) {
   if (!slides.length) return;
+  blockSlides++;
   let live = true;
   const frame = () => { if (!live) return; refreshBlockUi(); requestAnimationFrame(frame); };
   requestAnimationFrame(frame);
@@ -3428,6 +3430,10 @@ function rideAlong(slides: Animation[]) {
     live = false;
     refreshBlockUi();
     queueHover();
+    if (--blockSlides === 0 && reflowCheckQueued && !caretCheckQueued) {
+      reflowCheckQueued = false;
+      onLayoutReflow();
+    }
   });
 }
 // Can't go further: a small nudge instead of nothing.
@@ -5360,7 +5366,7 @@ function keepCaretVisible() {
   else if (rect.top < top) canvas.scrollTop -= top - rect.top;
 }
 
-let uiQueued = false, caretCheckQueued = false;
+let uiQueued = false, caretCheckQueued = false, reflowCheckQueued = false;
 function scheduleUi(typing = false) {
   if (typing) caretCheckQueued = true;
   if (uiQueued) return;
@@ -5372,6 +5378,7 @@ function scheduleUi(typing = false) {
     updateLinkView();
     refreshBlockUi();
     if (caretCheckQueued) { caretCheckQueued = false; keepCaretVisible(); }
+    if (reflowCheckQueued && !blockSlides) { reflowCheckQueued = false; onLayoutReflow(); }
   });
 }
 // Everything that has to follow a change to the document, whichever way it happened.
@@ -5417,52 +5424,7 @@ canvas.addEventListener("scroll", () => {
       navigated = null;
       if (!scrollbarDrag && !touching) armUserScrollClear();
     }
-    const range = caretFocus ? activeRange() : null;
-    const view = canvas.getBoundingClientRect();
-    if (range) {
-      const overlapsView = (r: DOMRect) =>
-        r.bottom >= view.top && r.top <= view.bottom && r.right >= view.left && r.left <= view.right;
-      const nonEmpty = (el: Element | null | undefined) => {
-        if (!el) return null;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 || r.height > 0 ? r : null;
-      };
-      let hasRect = false, visible = false;
-      if (typeof range.getClientRects === "function") {
-        for (const r of range.getClientRects()) {
-          if (r.height <= 0 || (!range.collapsed && r.width <= 0)) continue;
-          hasRect = true;
-          if (overlapsView(r)) { visible = true; break; }
-        }
-      }
-      if (hasRect) {
-        if (!visible) caretFocus = false;
-      } else {
-        const target = rangeTarget(editor, range);
-        if (target) {
-          let caretRect: DOMRect | null = null;
-          if (range.collapsed) {
-            const sc = range.startContainer;
-            const at = sc.nodeType === Node.ELEMENT_NODE
-              ? sc.childNodes[range.startOffset] ?? (range.startOffset > 0 ? sc.childNodes[range.startOffset - 1] : null)
-              : null;
-            if (at?.nodeType === Node.ELEMENT_NODE && target.block.contains(at)) caretRect = nonEmpty(at as Element);
-            for (let el = sc.nodeType === Node.ELEMENT_NODE ? sc as Element : sc.parentElement; !caretRect && el && el !== editor && target.block.contains(el); el = el.parentElement) {
-              caretRect = nonEmpty(el);
-            }
-          }
-          if (caretRect) {
-            if (!overlapsView(caretRect)) caretFocus = false;
-          } else {
-            const startRect = nonEmpty(target.cell ?? target.item ?? target.image) ?? boxRect(target.block);
-            const endRect = target.end ? boxRect(target.end) : startRect;
-            if (endRect.bottom < view.top || startRect.top > view.bottom || (!target.end && (startRect.right < view.left || startRect.left > view.right))) caretFocus = false;
-          }
-        }
-      }
-    }
-    const item = pickedItem?.isConnected ? pickedItem.getBoundingClientRect() : null;
-    if (pickedItem && (!item || item.bottom < view.top || item.top > view.bottom)) pickedItem = null;
+    dropOffscreenFocus();
     queueFocusRing();
   }
   focusReporter?.schedule(250);
@@ -5535,7 +5497,66 @@ window.addEventListener("lostpointercapture", (e) => {
 window.addEventListener("blur", released);
 document.addEventListener("visibilitychange", () => { if (document.hidden) released(); });
 for (const type of ["blur", "focus"]) window.addEventListener(type, queueFocusRing);
+function dropOffscreenFocus() {
+  if (!caretFocus && !pickedItem) return;
+  if (caretCheckQueued || blockSlides > 0) { reflowCheckQueued = true; return; }
+  const view = canvas.getBoundingClientRect();
+  if (view.width === 0 && view.height === 0) return;
+  const top = Math.max(view.top, bar.getBoundingClientRect().bottom);
+  if (top >= view.bottom || view.left >= view.right) { caretFocus = false; pickedItem = null; return; }
+  const overlapsView = (r: DOMRect) =>
+    (r.height > 0 ? r.bottom > top && r.top < view.bottom : r.bottom >= top && r.top <= view.bottom)
+    && (r.width > 0 ? r.right > view.left && r.left < view.right : r.left >= view.left && r.left <= view.right);
+  const range = caretFocus ? activeRange() : null;
+  if (range) {
+    const nonEmpty = (el: Element | null | undefined) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 || r.height > 0 ? r : null;
+    };
+    let hasRect = false, visible = false;
+    if (typeof range.getClientRects === "function") {
+      for (const r of range.getClientRects()) {
+        if (r.height <= 0 || (!range.collapsed && r.width <= 0)) continue;
+        hasRect = true;
+        if (overlapsView(r)) { visible = true; break; }
+      }
+    }
+    if (hasRect) {
+      if (!visible) caretFocus = false;
+    } else {
+      const target = rangeTarget(editor, range);
+      if (target) {
+        let caretRect: DOMRect | null = null;
+        if (range.collapsed) {
+          const sc = range.startContainer;
+          const at = sc.nodeType === Node.ELEMENT_NODE
+            ? sc.childNodes[range.startOffset] ?? (range.startOffset > 0 ? sc.childNodes[range.startOffset - 1] : null)
+            : null;
+          if (at?.nodeType === Node.ELEMENT_NODE && target.block.contains(at)) caretRect = nonEmpty(at as Element);
+          for (let el = sc.nodeType === Node.ELEMENT_NODE ? sc as Element : sc.parentElement; !caretRect && el && el !== editor && target.block.contains(el); el = el.parentElement) {
+            caretRect = nonEmpty(el);
+          }
+        }
+        if (caretRect) {
+          if (!overlapsView(caretRect)) caretFocus = false;
+        } else {
+          const startRect = nonEmpty(target.cell ?? target.item ?? target.image) ?? boxRect(target.block);
+          const endRect = target.end ? boxRect(target.end) : startRect;
+          if (target.end
+            ? (endRect.height > 0 || startRect.height > 0 ? endRect.bottom <= top || startRect.top >= view.bottom : endRect.bottom < top || startRect.top > view.bottom)
+            : !overlapsView(startRect)) {
+            caretFocus = false;
+          }
+        }
+      }
+    }
+  }
+  const item = pickedItem?.isConnected ? boxRect(pickedItem) : null;
+  if (pickedItem && (!item || !overlapsView(item))) pickedItem = null;
+}
 const onLayoutReflow = () => {
+  dropOffscreenFocus();
   queueFocusRing();
   if (selectedImage) positionImageControls();
   focusReporter?.schedule();
@@ -6764,6 +6785,7 @@ function afterRemoteChange() {
   scheduleUi();
   scheduleTabTitle();
   scheduleOutline();
+  dropOffscreenFocus();
   focusReporter?.schedule();
   queueFocusRing();
 }

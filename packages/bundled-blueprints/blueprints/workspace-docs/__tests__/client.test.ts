@@ -1848,6 +1848,128 @@ describe("focus", () => {
     }
   });
 
+  it("rechecks caret and ticked-item visibility on layout reflow without changing editor selection", async () => {
+    const p = block("fp1"), text = p.firstChild!, item = block("fl").children[1]! as HTMLElement;
+    const page = document.querySelector<HTMLElement>(".page")!;
+    const bar = document.querySelector(".bar")!;
+    let pRect = new DOMRect(40, 595, 600, 24);
+    let caretRects: DOMRect[] = [new DOMRect(40, 595, 0, 20)];
+    let itemRect = new DOMRect(40, 610, 600, 24);
+    const spies: Array<{ mockRestore(): void }> = [];
+    try {
+      spies.push(
+        vi.spyOn(canvas(), "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, 680)),
+        vi.spyOn(bar, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, 44)),
+        vi.spyOn(p, "getBoundingClientRect").mockImplementation(() => pRect),
+        vi.spyOn(item, "getBoundingClientRect").mockImplementation(() => itemRect),
+        vi.spyOn(block("fh"), "getBoundingClientRect").mockImplementation(() => new DOMRect(40, 60, 400, 32)),
+        vi.spyOn(block("fh2"), "getBoundingClientRect").mockImplementation(() => new DOMRect(40, 920, 400, 32)),
+        vi.spyOn(Range.prototype, "getClientRects").mockImplementation(() => caretRects as unknown as DOMRectList),
+      );
+      // Even while a no-scroll navigation's 1.5s navScrolling window is still active,
+      // clicking into `fp1` takes ownership so reflow visibility checks run immediately.
+      expect(await navigateTo("block/fh2")).toBe(true);
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: true, revision: 19 } });
+      expect(page.classList.contains("wide")).toBe(true);
+      select(text, 2);
+      await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+
+      // Collaborator switches full -> normal width; the paragraph stays in view as the transition starts,
+      // then reflows to y=753 (below 680 px) when max-width settles, with no scroll event.
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: false, revision: 20 } });
+      expect(page.classList.contains("wide")).toBe(false);
+      await settle();
+      pRect = new DOMRect(40, 753, 600, 24);
+      caretRects = [new DOMRect(40, 753, 0, 20)];
+      transitionEnded(page, "max-width");
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Editor's own selection is untouched.
+      expect(getSelection()!.getRangeAt(0)).toMatchObject({ startContainer: text, startOffset: 2 });
+
+      // A non-transitioned reflow (e.g. font change) also drops a caret pushed behind the sticky toolbar.
+      pRect = new DOMRect(40, 595, 600, 24);
+      caretRects = [new DOMRect(40, 595, 0, 20)];
+      select(text, 2);
+      await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+      pRect = new DOMRect(40, 10, 600, 24);
+      caretRects = [new DOMRect(40, 10, 0, 20)];
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "serif", wide: false, revision: 21 } });
+      await reported({ anchor: "block/fh", label: "Section" });
+      expect(getSelection()!.getRangeAt(0)).toMatchObject({ startContainer: text, startOffset: 2 });
+
+      // A resize in the same frame as typing defers visibility checking until keepCaretVisible() runs.
+      pRect = new DOMRect(40, 595, 600, 24);
+      caretRects = [new DOMRect(40, 595, 0, 20)];
+      select(text, 2);
+      await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+      const scrollSpy = vi.spyOn(canvas(), "scrollTop", "set").mockImplementation(() => {
+        pRect = new DOMRect(40, 520, 600, 24);
+        caretRects = [new DOMRect(40, 520, 0, 20)];
+      });
+      try {
+        editor().dispatchEvent(new Event("input", { bubbles: true }));
+        pRect = new DOMRect(40, 753, 600, 24);
+        caretRects = [new DOMRect(40, 753, 0, 20)];
+        window.dispatchEvent(new Event("resize"));
+        await settle();
+        expect(scrollSpy).toHaveBeenCalled();
+        expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+      } finally {
+        scrollSpy.mockRestore();
+      }
+
+      // A resize during an in-flight block slide animation defers until the slide settles.
+      const slide = Promise.withResolvers<void>();
+      const animSpy = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({ finished: slide.promise, cancel() {} }) as unknown as Animation);
+      const chSpy = vi.spyOn(canvas(), "clientHeight", "get").mockReturnValue(680);
+      try {
+        // Trigger an agent edit that shifts `fp1` from y=645 to y=450 so settle() starts a blk-flip slide.
+        let measureCount = 0;
+        spies[2]!.mockRestore();
+        spies[2] = vi.spyOn(p, "getBoundingClientRect").mockImplementation(() => {
+          if (++measureCount === 1) return new DOMRect(40, 645, 600, 24);
+          return pRect;
+        });
+        pRect = new DOMRect(40, 450, 600, 24);
+        caretRects = [new DOMRect(40, 450, 0, 20)];
+        subscriber.operation({
+          type: "operation", senderId: "agent", revision: ++revision, title: "Doc", lastModified: 0,
+          upserts: [{ id: "fh", html: "<h2>Section</h2>", version: 2 }],
+          deletedIds: [], order: ids(),
+        });
+        expect(animSpy).toHaveBeenCalled();
+        // Mid-slide: resize does not clear focus while the block is sliding; once the slide lands
+        // with the caret offscreen, rideAlong's completion replays the check and reports the heading.
+        pRect = new DOMRect(40, 720, 600, 24);
+        caretRects = [new DOMRect(40, 720, 0, 20)];
+        window.dispatchEvent(new Event("resize"));
+        await settle();
+        expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+        pRect = new DOMRect(40, 753, 600, 24);
+        caretRects = [new DOMRect(40, 753, 0, 20)];
+        slide.resolve();
+        await reported({ anchor: "block/fh", label: "Section" });
+      } finally {
+        slide.resolve();
+        animSpy.mockRestore();
+        chSpy.mockRestore();
+      }
+
+      // A ticked to-do item pushed below the viewport by a resize also falls back to the heading.
+      for (const type of ["mousedown", "mouseup", "click"]) item.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 4 }));
+      await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[ ] Ship it" });
+      itemRect = new DOMRect(40, 760, 600, 24);
+      window.dispatchEvent(new Event("resize"));
+      await reported({ anchor: "block/fh", label: "Section" });
+    } finally {
+      for (const s of spies) s.mockRestore();
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: false, revision: 22 } });
+      for (const type of ["mousedown", "mouseup", "click"]) item.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 4 }));
+      select(block("fp2").firstChild!, 3);
+      await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+    }
+  });
+
   it("clears the focus ring when a collaborator deletes the navigated block", async () => {
     const ring = document.querySelector<HTMLElement>(".ag-layer .focus-ring")!;
     subscriber.operation({
