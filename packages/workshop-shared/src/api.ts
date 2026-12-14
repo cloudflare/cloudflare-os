@@ -7226,8 +7226,8 @@ export interface Overseer extends RpcTarget {
   listCollaborators(): Promise<CollaboratorInfo[]>;
 
   /**
-   * Can the recipients read what this grant requires? Advisory only; observer verification
-   * remains authoritative. Only the connection creator can request live provider checks.
+   * Can the recipients read what this grant requires? Pass at most 100 recipients per call.
+   * Live checks run only for the connection creator. Observer verification remains authoritative.
    */
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 

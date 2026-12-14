@@ -3,10 +3,10 @@ import type { AccessTokenProvider } from "./auth-retry";
 import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
 import { parseFileSubresource, type FileSubresource } from "./file-subresources";
+import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
 import { nativeFileUrl } from "./resources";
 
 const MAX_FILES = 20;
-const FILE_CONCURRENCY = 5;
 const MAX_PAGES = 5;
 
 // Every Drive role confers read access. Discovery is immaterial for a known ID; like other
@@ -67,15 +67,11 @@ export async function describeDriveAccess(
   }
 
   let drive = new DriveApi(getToken);
-  let results = new Map<string, { access: ResourceAccess; url: string }>();
-  let batch = [...files.values()];
-  for (let i = 0; i < batch.length; i += FILE_CONCURRENCY) {
-    await Promise.all(batch.slice(i, i + FILE_CONCURRENCY).map(async file => {
-      // Lack of permission to enumerate one file (or a transient error) says nothing about others.
-      let access = await readAudience(drive, file.fileId).catch(() => ({ kind: "unknown" as const }));
-      results.set(file.fileId, { access, url: fileUrl(file) });
-    }));
-  }
+  let results = new Map(await mapWithConcurrency([...files.values()], DEFAULT_CONCURRENCY, async file => {
+    // Lack of permission to enumerate one file (or a transient error) says nothing about others.
+    let access = await readAudience(drive, file.fileId).catch(() => ({ kind: "unknown" as const }));
+    return [file.fileId, { access, url: fileUrl(file) }] as const;
+  }));
   let binding = bound && results.get(bound.fileId);
   return {
     ...(binding && { bindingAccess: binding.access, url: binding.url }),

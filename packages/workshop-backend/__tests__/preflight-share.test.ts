@@ -89,13 +89,17 @@ it("checks each supported connection once for its creator, including a legacy bi
     expect(await impl.preflightShare([alice], { gadgetId: 10, mode: "view" }, "owner")).toEqual({ connections: [] });
     await impl.preflightShare(["username"], "workspace", "owner");
     expect(getFacet).not.toHaveBeenCalled();
-    const report = await impl.preflightShare([alice.toUpperCase(), alice, bob, "username"], "workspace", "owner");
+    const batch = Array.from({ length: 96 }, (_, i) => "user" + i + "@example.com");
+    batch.push(alice.toUpperCase(), alice, bob, "username");
+    await expect(impl.preflightShare([...batch, alice], "workspace", "owner")).rejects.toThrow("at most 100");
+    const report = await impl.preflightShare(batch, "workspace", "owner");
     expect(getFacet.mock.calls).toEqual([[3], [5]]);
     expect(describeAccess).toHaveBeenCalledExactlyOnceWith([]);
     const byId = new Map(report.connections.map(c => [c.gatekeeperId, c.byRecipient]));
     expect(byId.get(1)?.[alice]).toEqual({ status: "denied" });
     for (const id of [2, 4, 5, 6]) expect(byId.get(id)?.[alice]).toEqual({ status: "unknown" });
-    expect(byId.get(3)).toEqual({
+    expect(Object.keys(byId.get(3)!)).toHaveLength(99);
+    expect(byId.get(3)).toMatchObject({
       [alice]: { status: "allowed" }, [bob]: { status: "denied", resources: [{ url: file }] },
       username: { status: "unknown" },
     });
