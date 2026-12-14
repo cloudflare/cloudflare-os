@@ -209,6 +209,19 @@ it.concurrent("a share is shown pending, reaches Google only when approved, and 
     expect.objectContaining({ type: "user", role: "reader", emailAddress: address }),
   ]);
   expect(google.requests.filter(request => request === post)).toHaveLength(1);
+
+  // Exercise the real facet RPC. The bound file and its recorded read need only one ACL lookup.
+  const get = `GET www.googleapis.com/drive/v3/files/${fileId}/permissions`;
+  const before = google.requests.filter(request => request === get).length;
+  const report = await ws.preflightShare([address, "other@example.com"], "workspace");
+  expect(report.connections).toContainEqual({
+    gatekeeperId: state.connectionIds.get("DRIVE"),
+    byRecipient: {
+      [address]: { status: "allowed" },
+      "other@example.com": { status: "denied", resources: [{ url: fileUrl(fileId) }] },
+    },
+  });
+  expect(google.requests.filter(request => request === get)).toHaveLength(before + 1);
 });
 
 it.concurrent("a move waits for its approval and then lands", async () => {
