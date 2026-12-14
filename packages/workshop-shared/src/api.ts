@@ -7226,6 +7226,12 @@ export interface Overseer extends RpcTarget {
   listCollaborators(): Promise<CollaboratorInfo[]>;
 
   /**
+   * Can the recipients read what this grant requires? Advisory only; observer verification
+   * remains authoritative. Only the connection creator can request live provider checks.
+   */
+  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
+
+  /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
    * them as a collaborator by username/email, or grant an existing one more access. The caller must
    * be the owner or a "build" collaborator, since only their grants confer anything.
@@ -10262,6 +10268,30 @@ export type PermissionEdge = {
    */
   keyId: string;
 });
+
+/** Advisory read access for one prospective recipient on one connection. */
+export type PreflightResult =
+  | { status: "allowed" }
+  | { status: "unknown" }
+  | {
+      status: "denied";
+      /**
+       * Best-effort links to review access, deduplicated by URL, not an inventory of denied
+       * resources. Objects leave room for titles from a later metadata lookup.
+       */
+      resources?: { url: string }[];
+    };
+
+/** One in-scope connection's results, keyed by trimmed, lowercased recipient email. */
+export type PreflightConnectionReport = {
+  gatekeeperId: WorkpieceId;
+  byRecipient: Record<string, PreflightResult>;
+};
+
+/** The advisory results of Overseer.preflightShare(). */
+export type PreflightShareResult = {
+  connections: PreflightConnectionReport[];
+};
 
 /** Information about a single collaborator, returned by list/add operations. */
 export type CollaboratorInfo = {
