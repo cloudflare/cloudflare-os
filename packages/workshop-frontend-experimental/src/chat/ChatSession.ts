@@ -12,6 +12,7 @@ import {
   type ToolEntry,
   type WorkEntry,
 } from './chatItems'
+import { gatekeepersSeen } from '@/aside/asideItems'
 import { agentKeyOf } from '@/automations/agents'
 import type { MessageFiles } from '@/blocks/AssistantMessage'
 import { answerParts } from './answerParts'
@@ -107,6 +108,8 @@ export type ChatSnapshot =
       hasEarlier: boolean
       loadingEarlier: boolean
       historyError: string | undefined
+      /** The signs of the connections it can see (`gatekeepersSeen`), the work under way's included: unchanged while only streaming text moves. */
+      gatekeepersSeen: string
     }
   | { status: 'failed'; message: string }
   /** The chat was deleted while it was open, by the viewer or by anyone else in the workspace. */
@@ -118,6 +121,7 @@ type Calls =
   | 'getChatHistory'
   | 'sendChatMessage'
   | 'listSlashCommands'
+  | 'listChatGatekeepers'
   | 'uploadBlob'
   | 'readBlob'
   | 'getChatAttachmentContent'
@@ -155,10 +159,15 @@ export type ChatOverseer = Pick<Overseer, Calls> & {
     subscriber: Parameters<RpcStub<Overseer>['subscribeToActions']>[0],
     startAfter?: Date,
   ): ReturnType<Overseer['subscribeToActions']>
+  /** One of the workspace's connections, as a stub to be disposed of. */
+  getGatekeeperById: RpcStub<Overseer>['getGatekeeperById']
 } & Disposable & {
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
 }
+
+/** What of a chat's workspace is read beside the chat through its session (`ChatSession.workspace`). */
+export type ChatWorkspace = Pick<ChatOverseer, 'listChatGatekeepers' | 'getGatekeeperById'>
 
 const sameSteer = (a: PendingSteer, b: PendingSteer) => a.text === b.text && a.from === b.from
 
@@ -303,6 +312,9 @@ export class ChatSession {
   // Formats seen while a createGadget call streamed. The durable call does not carry its format,
   // so this is what lets the card it becomes say what was made.
   #outputFormats = new Map<string, OutputFormat>()
+  // The connections that draw the whole of what they reach, as whoever shows the chat last said
+  // (`showPreviewsOf`): what a turn reads or changes through one is offered as a card.
+  #previewable: ReadonlySet<number> = new Set()
   // Files sent in the chat that were fetched for their tiles, oldest first, by id, with how large
   // each is (as its message says, until it is in).
   #attachments = new Map<string, { loading: Promise<Uint8Array>; size: number }>()
@@ -317,6 +329,8 @@ export class ChatSession {
   // The steps since the last message with the step being written joined on, rebuilt only when
   // either changes.
   #work: WorkEntry[] | undefined
+  // The signs of its connections, and the rows and steps they were read from: a step being written is never one.
+  #seen: { from: readonly unknown[]; seen: string } | undefined
   // Its reply is written and it is applying what the turn queued, being in Auto (`#rebuildFeed`).
   #saving = false
   // The thinking of the step being written, as last given (`#liveWork`).
@@ -612,6 +626,16 @@ export class ChatSession {
     return overseer.listSlashCommands()
   }
 
+  /**
+   * The chat's workspace, through the session's own connection to it, for what else is read of it
+   * beside the chat (`useChatGatekeepers`): opening it again would admit a collaborator again,
+   * verifying their access through each of its connections. Nothing until the chat is loaded,
+   * which is published (`subscribe`), so a connection made again is seen as another. The session
+   * disposes of it.
+   */
+  workspace = (): ChatWorkspace | undefined =>
+    this.#loaded ? this.#overseer : undefined
+
   /** Puts away the report of a failed send. */
   dismissSendError = () => {
     if (this.#sendError === undefined) return
@@ -816,6 +840,18 @@ export class ChatSession {
   rawMessage = (sequence: number): string | undefined => {
     const message = this.#messages.get(sequence)
     return message && JSON.stringify(message, null, 2)
+  }
+
+  /**
+   * Says which connections draw the whole of what they reach (`hasGadgetUi`), which the chat does
+   * not read itself: what a turn reads or changes through one is offered as a card from then on.
+   */
+  showPreviewsOf = (gatekeepers: ReadonlySet<number>) => {
+    if (gatekeepers.size === this.#previewable.size && [...gatekeepers].every((id) => this.#previewable.has(id))) return
+    this.#previewable = gatekeepers
+    if (!this.#loaded) return
+    this.#rebuildFeed()
+    this.#publishReady()
   }
 
   /**
@@ -1073,6 +1109,7 @@ export class ChatSession {
       automatic: this.#mode === 'auto',
       awaited: this.#awaitingDecision === true,
       outputFormats: this.#outputFormats,
+      previewable: this.#previewable,
       waitingBefore,
       isRun: this.#agent !== undefined,
     }
@@ -1197,6 +1234,12 @@ export class ChatSession {
     if (this.#deleted) return this.#publish(DELETED)
     if (this.#failure !== undefined) return this.#publish({ status: 'failed', message: this.#failure })
     const working = this.#agentActive || this.#streaming !== ''
+    // The steps since the last message, whether or not the agent is at work: a gadget beside the
+    // chat reads through a connection while it is idle.
+    const { items, pinned, work } = this.#feed
+    if (this.#seen?.from[0] !== items || this.#seen.from[1] !== pinned || this.#seen.from[2] !== work) {
+      this.#seen = { from: [items, pinned, work], seen: gatekeepersSeen({ items, pinned, work }) }
+    }
     this.#publish({
       status: 'ready',
       title: this.#title,
@@ -1216,6 +1259,7 @@ export class ChatSession {
       hasEarlier: this.#nextBeforeSequence !== undefined,
       loadingEarlier: this.#loadingEarlier,
       historyError: this.#historyError,
+      gatekeepersSeen: this.#seen.seen,
     })
   }
 

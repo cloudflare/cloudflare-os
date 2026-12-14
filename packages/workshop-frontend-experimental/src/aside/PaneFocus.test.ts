@@ -12,7 +12,7 @@ const shown = (gadget: ShownGadget = BUDGET) => {
   return pane
 }
 // What a pane showing the budget offers, where it is still to be kept in a chat.
-const offer = (pendingChatId?: number) => shown({ ...BUDGET, pendingChatId }).getSnapshot()
+const offer = (chatId?: number) => shown({ ...BUDGET, chatId }).getSnapshot()
 
 describe('PaneFocus', () => {
   it('offers the gadget whenever the pane shows one, even before or without a report', () => {
@@ -66,6 +66,16 @@ describe('PaneFocus', () => {
     expect(pane.getSnapshot()?.focus.spot).toEqual(B7)
     pane.reset()
     expect(pane.getSnapshot()?.focus).toEqual({ gadgetId: 7, gadgetTitle: 'Budget' })
+  })
+
+  it('offers the one item of a connection drawn at the item until its page reports a spot, and again once the page is replaced', () => {
+    const item = { anchor: 'doc-1', label: 'Q3 plan' }
+    const pane = shown({ ...BUDGET, spot: item })
+    expect(pane.getSnapshot()?.focus.spot).toEqual(item)
+    pane.report(B7)
+    expect(pane.getSnapshot()?.focus.spot).toEqual(B7)
+    pane.reset()
+    expect(pane.getSnapshot()?.focus.spot).toEqual(item)
   })
 
   it('never shows one gadget’s spot on another', () => {
@@ -148,6 +158,41 @@ describe('PaneFocus', () => {
       pane.open('w1', { gadgetId: 7, spot: B7 })
       expect(pane.getSnapshot()!.id).toBeGreaterThan(id)
     })
+
+    it('for another item of the same connection, even once a message has gone, at that item', () => {
+      const pane = shown({ ...BUDGET, spot: { anchor: 'doc-1', label: 'Q3 plan' } })
+      pane.report(B7)
+      pane.spend(pane.latest())
+      pane.show({ ...BUDGET, spot: { anchor: 'doc-2', label: 'Q4 plan' } })
+      const { id, focus } = pane.getSnapshot()!
+      expect(focus.spot).toEqual({ anchor: 'doc-2', label: 'Q4 plan' })
+      // The same item relabelled is the same offer.
+      pane.show({ ...BUDGET, spot: { anchor: 'doc-2', label: 'Q4 plan (draft)' } })
+      expect(pane.getSnapshot()).toMatchObject({ id, focus: { spot: { label: 'Q4 plan (draft)' } } })
+      // Its page reporting the item it was offered at is no new sign: one turned down stays so.
+      pane.spend(id)
+      pane.report({ anchor: 'doc-2', label: 'Q4 plan' })
+      expect(pane.getSnapshot()).toBeUndefined()
+      pane.report({ anchor: 'doc-2 para/4', label: 'Q4 plan › Risks' })
+      expect(pane.getSnapshot()!.id).toBeGreaterThan(id)
+    })
+
+    it('for a connection shown beside another chat, even once a message has gone, without the last one’s spot', () => {
+      const pane = shown({ ...BUDGET, chatId: 3 })
+      pane.report(B7)
+      const { id } = pane.getSnapshot()!
+      pane.spend(id)
+      pane.show({ ...BUDGET, chatId: 4 })
+      expect(pane.getSnapshot()).toEqual({ id: id + 1, workspaceId: 'w1', chatId: 4, focus: { gadgetId: 7, gadgetTitle: 'Budget' } })
+    })
+
+    it('not for a gadget still to be kept once it is kept, keeping its spot', () => {
+      const pane = shown({ ...BUDGET, chatId: 3 })
+      pane.report(B7)
+      const { id } = pane.getSnapshot()!
+      pane.show(BUDGET)
+      expect(pane.getSnapshot()).toEqual({ id, workspaceId: 'w1', focus: { gadgetId: 7, gadgetTitle: 'Budget', spot: B7 } })
+    })
   })
 
   describe('once a message has gone', () => {
@@ -203,6 +248,113 @@ describe('PaneFocus', () => {
       const { id } = pane.getSnapshot()!
       pane.show({ ...BUDGET })
       expect(pane.getSnapshot()!.id).toBe(id)
+    })
+  })
+
+  describe('for a preview, whose reader picks things', () => {
+    const ITEM = { anchor: 'doc-1', label: 'Q3 plan' }
+    const PICK = { anchor: 'doc-1 #h=risks', label: 'Selected text', context: 'Churn is up' }
+    const preview = () => shown({ ...BUDGET, spot: ITEM, picks: true })
+
+    it('keeps an offer that went gone when the pick is let go, as a refresh lets it go, or the page returns to the item', () => {
+      const pane = preview()
+      pane.report(PICK)
+      pane.spend(pane.latest())
+      pane.report(null)
+      expect(pane.getSnapshot()).toBeUndefined()
+      pane.report(PICK)
+      pane.spend(pane.latest())
+      pane.report(ITEM)
+      expect(pane.getSnapshot()).toBeUndefined()
+      pane.report(PICK)
+      pane.spend(pane.latest())
+      // Its context gone, at the heading the reader is scrolled to.
+      pane.report({ anchor: 'doc-1 #h=intro', label: 'Intro' })
+      expect(pane.getSnapshot()).toBeUndefined()
+    })
+
+    it('keeps an offer that stands when the pick is let go, at the item', () => {
+      const pane = preview()
+      pane.report(PICK)
+      const { id } = pane.getSnapshot()!
+      pane.report(null)
+      expect(pane.getSnapshot()).toMatchObject({ id, focus: { spot: ITEM } })
+    })
+
+    it('makes a new offer for another pick under the same anchor, or the same one picked again once let go', () => {
+      const pane = preview()
+      pane.report(PICK)
+      pane.spend(pane.latest())
+      pane.report({ ...PICK, context: 'Costs are down' })
+      const { id } = pane.getSnapshot()!
+      pane.spend(id)
+      pane.report(null)
+      pane.report({ ...PICK, context: 'Costs are down' })
+      expect(pane.getSnapshot()!.id).toBeGreaterThan(id)
+    })
+
+    it('keeps an offer that went gone when its page restores the pick a sent message’s focus opened', () => {
+      const pane = preview()
+      pane.open('w1', { gadgetId: 7, spot: PICK })
+      pane.addressed(PICK.anchor)
+      pane.spend(pane.latest())
+      pane.report(PICK)
+      expect(pane.getSnapshot()).toBeUndefined()
+      // Opened before the pane shows it, across the new page's start.
+      const fresh = new PaneFocus()
+      fresh.open('w1', { gadgetId: 7, spot: PICK })
+      fresh.show({ ...BUDGET, spot: ITEM, picks: true })
+      fresh.addressed(PICK.anchor)
+      fresh.spend(fresh.latest())
+      fresh.report(PICK)
+      expect(fresh.getSnapshot()).toBeUndefined()
+    })
+
+    it('offers a preview beside one chat, by way of none, anew beside another, with nothing the first reported', () => {
+      const pane = shown({ ...BUDGET, spot: ITEM, picks: true, chatId: 3 })
+      pane.report(PICK)
+      pane.spend(pane.latest())
+      pane.show({ ...BUDGET, spot: ITEM, picks: true })
+      pane.show({ ...BUDGET, spot: ITEM, picks: true, chatId: 4 })
+      expect(pane.getSnapshot()).toMatchObject({ chatId: 4, focus: { spot: ITEM } })
+    })
+
+    it('offers the pick a sent message’s focus opens under the anchor the address has already, not the one picked since', () => {
+      const pane = preview()
+      pane.addressed(PICK.anchor)
+      pane.report({ ...PICK, context: 'Costs are down' })
+      pane.spend(pane.latest())
+      pane.open('w1', { gadgetId: 7, spot: PICK })
+      expect(pane.getSnapshot()?.focus.spot).toEqual(PICK)
+    })
+
+    it('offers what its page reported once the user goes into it, over the pick a sent message’s focus opened there', () => {
+      const pane = preview()
+      pane.addressed(PICK.anchor)
+      pane.report({ ...PICK, context: 'Costs are down' })
+      pane.open('w1', { gadgetId: 7, spot: PICK })
+      // Choosing the focus of what is shown already comes back to it, as the pick opened.
+      pane.returned()
+      const { id, focus } = pane.getSnapshot()!
+      expect(focus.spot).toEqual(PICK)
+      pane.returned(true)
+      expect(pane.getSnapshot()).toMatchObject({ id: id + 1, focus: { spot: { context: 'Costs are down' } } })
+      // Picking the opened one again is another pick.
+      pane.spend(pane.latest())
+      pane.report(PICK)
+      expect(pane.getSnapshot()?.focus.spot).toEqual(PICK)
+    })
+
+    it('offers what its page reported when a sent message’s focus with no spot follows one with a pick', () => {
+      const pane = preview()
+      pane.addressed(PICK.anchor)
+      pane.report({ ...PICK, context: 'Costs are down' })
+      pane.open('w1', { gadgetId: 7, spot: PICK })
+      pane.open('w1', { gadgetId: 7 })
+      expect(pane.getSnapshot()?.focus.spot?.context).toBe('Costs are down')
+      pane.spend(pane.latest())
+      pane.report(PICK)
+      expect(pane.getSnapshot()?.focus.spot).toEqual(PICK)
     })
   })
 
@@ -297,7 +449,7 @@ describe('focusFor', () => {
   })
 
   it('offers a gadget still to be kept only to the chat that made it', () => {
-    expect(focusFor(offer(3), 'w1', 3)).toMatchObject({ pendingChatId: 3 })
+    expect(focusFor(offer(3), 'w1', 3)).toMatchObject({ chatId: 3 })
     expect(focusFor(offer(3), 'w1', 4)).toBeUndefined()
     expect(focusFor(offer(3), 'w1')).toBeUndefined()
   })

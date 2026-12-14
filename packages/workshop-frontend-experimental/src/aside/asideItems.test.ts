@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
-import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import type { ActionItem, AssistantItem, ChatItem, OutputItem, PreviewItem, UserItem } from '@/chat/chatItems'
+import { MAX_FOCUS_LABEL_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { asideItemFor, carriedOpen, chatAsideItems, chatConnectionItems, connectionFocusOf, connectionItems, formatAsideRef, gatekeepersSeen, itemFocusOf, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, withChatConnections, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -16,9 +16,9 @@ const action = (id: number, gatekeeperId: number, location?: string): ActionItem
   waitsForKeep: true, kept: false, needsApproval: false, goesAhead: false, inline: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
   location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
 })
-const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
+const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem | PreviewItem> = []): Extract<ChatSnapshot, { status: 'ready' }> => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
-  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
+  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review', gatekeepersSeen: '',
 })
 
 describe('aside refs', () => {
@@ -145,8 +145,11 @@ describe('connections beside a chat', () => {
     expect(chatAsideItems('ws', 3, forked)[0]).toMatchObject({ connection: { chatId: 3 } })
   })
 
-  it('names the connections the chat’s actions go through, each once', () => {
-    expect(actedThrough(ready([action(1, 8), action(2, 7)], [action(3, 8)]))).toEqual([7, 8])
+  it('lists what a turn read through a connection that draws it, as its card offers it, and the item a change names under its folder’s title', () => {
+    const read: PreviewItem = { kind: 'preview', id: 2, key: 'preview:1:9', gatekeeperId: 9, title: 'Roadmap', url: 'https://docs.example.com/9', hasPending: false }
+    const items = chatAsideItems('ws', 3, ready([user(1, new Date(1)), read, action(3, 8, 'doc-1')]))
+    expect(items.find(({ key }) => key === 'connection-9')).toMatchObject({ title: 'Roadmap', at: new Date(1), connection: { gatekeeperId: 9, url: 'https://docs.example.com/9' } })
+    expect(items.find(({ key }) => key === 'connection-8:doc-1')).toMatchObject({ connection: { connectionTitle: 'Doc 8', waiting: true } })
   })
 
   it('has no page of its own, and is what the ref says where the chat does not have it', () => {
@@ -155,35 +158,124 @@ describe('connections beside a chat', () => {
   })
 })
 
-describe('a workspace’s connections beside a chat', () => {
-  const DOC = { id: 7, title: 'Decisions', url: 'https://docs.example.com/7', service: { name: 'Google Docs' } }
+// A reply whose making read connection `gatekeeperId`.
+const read = (id: number, gatekeeperId: number) => ({ kind: 'assistant', id, key: `assistant:${id}`, text: '', parts: [], trace: [{ type: 'observation', key: `observation:${id}`, label: 'Read', description: '', fields: [], gatekeeperId }] }) as unknown as AssistantItem
 
-  it('lists, of what the chat changed, only what a change still waits on, with what it made', () => {
-    const kept: ActionItem = { ...action(2, 8), state: 'approved', waitsForKeep: false }
-    const chat = chatAsideItems('ws', 3, ready([user(0, new Date(1), ['notes.txt']), output(1, 9, 'Report'), kept], [action(3, 7)]), () => true)
-    expect(chat.map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'connection-8', 'file-notes.txt'])
-    expect(listedBesideChat(chat).map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'file-notes.txt'])
-    // Changed and kept, and changed again since: the change that waits lists it.
-    const again = chatAsideItems('ws', 3, ready([action(1, 7), { ...kept, gatekeeperId: 7 }]), () => true)
-    expect(listedBesideChat(again).map(({ key }) => key)).toEqual(['connection-7'])
-    expect(listedBesideChat(chatAsideItems('ws', 3, ready([kept]), () => true))).toEqual([])
+// A connection the agent asked for, as its row has it.
+const asked = (id: number, state: 'pending' | 'connected'): ChatItem => ({ kind: 'connection', id, key: `connection:${id}`, requestId: String(id), vendorId: 'google', vendorName: 'Google', reason: '', state })
+
+describe('a chat’s connections beside it', () => {
+  const DOC = { id: 7, title: 'Decisions', url: 'https://docs.example.com/7', service: { name: 'Google Docs' }, hasGadgetUi: true, items: [] }
+  const FOLDER = { id: 8, title: 'Team folder', service: { name: 'Google Drive' }, hasGadgetUi: false, items: [{ anchor: 'doc-1', label: 'Q3 plan' }, { anchor: 'doc-2', label: '' }] }
+  const SLACK = { id: 9, title: 'Slack', hasGadgetUi: false, items: [] }
+
+  it('lists every connection that draws its whole and every item the chat changed, whether or not a change waits on it, and nothing of one that draws nothing', () => {
+    const items = chatConnectionItems('ws', [DOC, FOLDER, SLACK], 3)
+    expect(items.map(({ key, title }) => [key, title])).toEqual([
+      ['connection-7', 'Decisions'],
+      ['connection-8:doc-1', 'Q3 plan'],
+      ['connection-8:doc-2', 'Team folder'],
+    ])
+    expect(items[0]).toMatchObject({ connection: { workspaceId: 'ws', gatekeeperId: 7, url: DOC.url, service: DOC.service, chatId: 3 } })
+    expect(items[1]).toMatchObject({ connection: { gatekeeperId: 8, item: 'doc-1', connectionTitle: 'Team folder', service: FOLDER.service, chatId: 3 } })
+    expect(items[1].kind === 'connection' && items[1].connection.url).toBeUndefined()
   })
 
-  it('describes each of the workspace’s as a whole, on the chat’s branch where it has one, to be shown and not listed', () => {
+  it('takes when and whether a change waits from the chat’s rows, the service from the listing, and keeps what the loaded rows do not show', () => {
+    const kept: ActionItem = { ...action(2, 7), state: 'approved', waitsForKeep: false }
+    const chat = chatAsideItems('ws', 3, ready([user(0, new Date(5), ['notes.txt']), output(1, 9, 'Report'), kept], [action(3, 8, 'doc-1')]), (id, named) => named || id === 7)
+    const merged = withChatConnections(chat, chatConnectionItems('ws', [DOC, FOLDER], undefined))
+    expect(merged.map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'connection-8:doc-1', 'connection-8:doc-2', 'file-notes.txt'])
+    expect(merged.find(({ key }) => key === 'connection-8:doc-1')).toMatchObject({ at: new Date(5), connection: { waiting: true, service: FOLDER.service } })
+    const doc = merged.find(({ key }) => key === 'connection-7')
+    expect(doc).toMatchObject({ at: new Date(5), connection: { url: 'https://docs.example.com/7', service: DOC.service } })
+    expect(doc?.kind === 'connection' && doc.connection.waiting).toBeUndefined()
+    // Changed further back than is loaded: listed all the same, with no time, after what has one.
+    const listed = workspaceAsideItems('ws', 3, [], merged)
+    expect(listed.at(-1)?.key).toBe('connection-8:doc-2')
+    expect(listed.at(-1)?.at).toBeUndefined()
+  })
+
+  it('describes each the chat can see as a whole, on the chat’s branch where it has one, to be shown from a message’s pill', () => {
     const items = connectionItems('ws', [DOC, { id: 8, title: '' }], 3)
     expect(items.map(({ key, title }) => [key, title])).toEqual([['connection-7', 'Decisions'], ['connection-8', 'Connection']])
-    expect(items[0]).toMatchObject({ connection: { workspaceId: 'ws', gatekeeperId: 7, url: DOC.url, service: DOC.service, chatId: 3 } })
-    // One opened from the message it was sent with is told by it.
     expect(asideItemFor('ws', { kind: 'connection', gatekeeperId: 7 }, 3, items)).toBe(items[0])
-    expect(listedBesideChat(items)).toEqual([])
   })
 
-  it('counts the connections a chat has seen made: sent with a message, or asked for and set up', () => {
+  it('counts the signs that the chat can see another connection, or that what one draws changed', () => {
     const sent: UserItem = { ...user(0), parts: [{ type: 'capsule', title: 'Decisions' }, { type: 'text', text: ' add a line' }] }
-    const asked = (id: number, state: 'pending' | 'connected'): ChatItem => ({ kind: 'connection', id, key: `connection:${id}`, requestId: String(id), vendorId: 'google', vendorName: 'Google', reason: '', state })
-    expect(connectionsSeen(ready([sent, asked(1, 'pending')]))).toBe(1)
-    expect(connectionsSeen(ready([sent, asked(1, 'connected')]))).toBe(2)
-    expect(connectionsSeen({ status: 'loading' })).toBe(0)
+    const replied = { kind: 'assistant', id: 4, key: 'assistant:4', text: 'Done', parts: [], trace: [{ type: 'observation', key: 'observation:3', label: 'Read', description: '', fields: [] }] } as unknown as AssistantItem
+    const before = gatekeepersSeen(ready([sent, asked(1, 'pending')]))
+    expect(gatekeepersSeen(ready([sent, asked(1, 'connected')]))).not.toBe(before)
+    expect(gatekeepersSeen(ready([sent, asked(1, 'connected'), replied], [action(5, 7)]))).not.toBe(gatekeepersSeen(ready([sent, asked(1, 'connected')])))
+  })
+
+  it('changes when a creation is decided in place, as one denied deletes its connection, or a message is sent focused on one', () => {
+    const pending: ActionItem = { ...action(5, 7), creation: { gatekeeperId: 7 } }
+    const denied: ActionItem = { ...pending, state: 'denied' }
+    expect(gatekeepersSeen(ready([], [denied]))).not.toBe(gatekeepersSeen(ready([], [pending])))
+    const focused: UserItem = { ...user(0, new Date(1)), focus: { gadgetId: 61, title: 'Decisions' } }
+    expect(gatekeepersSeen(ready([focused]))).not.toBe(gatekeepersSeen(ready([user(0, new Date(1))])))
+  })
+
+  it('counts a steer’s focus once it is in the chat’s log, which the listing reads, and not while it waits for the agent', () => {
+    const sent = user(0, new Date(1))
+    const queued: UserItem = { ...user(0), key: 'steer:0:0', focus: { gadgetId: 61, title: 'Decisions' }, unread: true }
+    expect(gatekeepersSeen(ready([sent, queued]))).toBe(gatekeepersSeen(ready([sent])))
+    expect(gatekeepersSeen(ready([sent, { ...queued, unread: undefined, sentAt: new Date(2) }]))).not.toBe(gatekeepersSeen(ready([sent, queued])))
+  })
+
+  it('stays the same as the chat works on what is listed already, and changes for an item no action named before', () => {
+    const once = gatekeepersSeen(ready([read(1, 7)], [action(5, 7, 'doc-1')]))
+    expect(gatekeepersSeen(ready([read(1, 7), read(2, 7)], [action(5, 7, 'doc-1'), { ...action(6, 7, 'doc-1'), state: 'approved' }]))).toBe(once)
+    expect(gatekeepersSeen(ready([read(1, 7)], [action(5, 7, 'doc-1'), action(6, 7, 'doc-2')]))).not.toBe(once)
+    expect(gatekeepersSeen(ready([read(1, 7), read(2, 8)], [action(5, 7, 'doc-1')]))).not.toBe(once)
+    // A read under way, before any reply, is a sign too, and the same one once its reply has it.
+    const base = ready([], [action(5, 7, 'doc-1')])
+    const working = { ...base, work: read(9, 8).trace }
+    expect(gatekeepersSeen(working)).not.toBe(gatekeepersSeen(base))
+    expect(gatekeepersSeen(ready([read(9, 8)], [action(5, 7, 'doc-1')]))).toBe(gatekeepersSeen(working))
+    // A change denied, as removing its connection denies what waited on it.
+    expect(gatekeepersSeen(ready([], [{ ...action(5, 7, 'doc-1'), state: 'denied' }]))).not.toBe(gatekeepersSeen(base))
+  })
+
+  it('leaves out what no change waits on of a connection the listing no longer has, as one deleted, once it is listed', () => {
+    const changed: ActionItem = { ...action(2, 8, 'doc-1'), state: 'approved', waitsForKeep: false }
+    const chat = chatAsideItems('ws', 3, ready([changed], [action(3, 9, 'doc-5')]))
+    expect(withChatConnections(chat, [], undefined).map(({ key }) => key).toSorted()).toEqual(['connection-8:doc-1', 'connection-9:doc-5'])
+    expect(withChatConnections(chat, [], new Set([9])).map(({ key }) => key)).toEqual(['connection-9:doc-5'])
+    expect(withChatConnections(chat, [], new Set()).map(({ key }) => key)).toEqual(['connection-9:doc-5'])
+  })
+
+  it('shows an item no listing names as its connection is shown, on the chat’s branch, through its service', () => {
+    const known = connectionItems('ws', [{ ...DOC, id: 62, title: 'Plans' }], 3)
+    const file = asideItemFor('ws', { kind: 'connection', gatekeeperId: 62, item: 'doc-9' }, 3, known)
+    expect(file).toMatchObject({ key: 'connection-62:doc-9', kind: 'connection', connection: { gatekeeperId: 62, item: 'doc-9', chatId: 3, connectionTitle: 'Plans' } })
+    // One known not at all is read outside any chat.
+    expect(asideItemFor('ws', { kind: 'connection', gatekeeperId: 63, item: 'doc-1' }, 3, known)).toEqual({
+      key: 'connection-63:doc-1', title: 'Connection', kind: 'connection', connection: { workspaceId: 'ws', gatekeeperId: 63, item: 'doc-1' },
+    })
+  })
+
+  it('offers a connection drawn to a message only once its code says it is there, an item of one at the item', () => {
+    const file = { workspaceId: 'ws', gatekeeperId: 62, item: 'doc-1', connectionTitle: 'Team folder' }
+    expect(connectionFocusOf(file, 'Q3 plan', false, 3)).toEqual({ workspaceId: 'ws', gadgetId: 62, title: undefined, chatId: 3, spot: { anchor: 'doc-1', label: 'Q3 plan' }, picks: true })
+    expect(connectionFocusOf(file, 'Q3 plan', true, 3).title).toBe('Team folder')
+    expect(connectionFocusOf({ workspaceId: 'ws', gatekeeperId: 61 }, 'Connection', true, 3)).toEqual({ workspaceId: 'ws', gadgetId: 61, title: 'Connection', chatId: 3, spot: undefined, picks: true })
+  })
+
+  it('offers a connection only beside a chat, which a new chat or the item’s own page is not', () => {
+    const file = { workspaceId: 'ws', gatekeeperId: 62, item: 'doc-1', connectionTitle: 'Team folder' }
+    // Untitled, it is offered to no composer (`PaneFocus`), not to every chat of the workspace.
+    expect(connectionFocusOf(file, 'Q3 plan', true, undefined)).toEqual({ workspaceId: 'ws', gadgetId: 62, title: undefined, chatId: undefined, spot: { anchor: 'doc-1', label: 'Q3 plan' }, picks: true })
+  })
+
+  it('names one item of a connection at its own anchor, on one line, cut to what a focus holds', () => {
+    expect(itemFocusOf({ item: undefined }, 'Plans')).toBeUndefined()
+    expect(itemFocusOf({ item: 'doc-1' }, 'Q3\nplan\u202e')).toEqual({ anchor: 'doc-1', label: 'Q3 plan' })
+    const long = itemFocusOf({ item: 'doc-1' }, 'x'.repeat(MAX_FOCUS_LABEL_LENGTH + 5))!
+    expect(long.label).toHaveLength(MAX_FOCUS_LABEL_LENGTH)
+    expect(long.label.endsWith('…')).toBe(true)
   })
 })
 
@@ -234,23 +326,5 @@ describe('keptVersion', () => {
   it('leaves a file fetched through its chat', () => {
     const file = asideItemFor('w', { kind: 'file', fileId: 'f' }, 3)
     expect(keptVersion(file)).toBe(file)
-  })
-})
-
-describe('drawnWith', () => {
-  const SERVICE = { name: 'Google Docs' }
-
-  it('gives what a chat changed its service, and a whole connection with no address its connection’s', () => {
-    const edit = { ...action(2, 7), resource: { title: 'Doc 7' } }
-    const [item] = drawnWith(chatAsideItems('w', 3, ready([edit]), () => true), [{ id: 7, url: 'https://docs.example.com/saved', service: SERVICE }])
-    expect(item).toMatchObject({ connection: { gatekeeperId: 7, url: 'https://docs.example.com/saved', service: SERVICE } })
-  })
-
-  it('keeps the address an action gave, and gives one file of a folder none', () => {
-    const items = chatAsideItems('w', 3, ready([action(1, 7), action(2, 8, 'doc-1')]), () => true)
-    const drawn = drawnWith(items, [{ id: 7, url: 'https://docs.example.com/other' }, { id: 8, url: 'https://drive.example.com/folder' }])
-    expect(drawn.find(({ key }) => key.includes('doc-1'))).toMatchObject({ connection: { item: 'doc-1', url: undefined } })
-    expect(drawn.find(({ key }) => !key.includes('doc-1'))).toMatchObject({ connection: { url: 'https://docs.example.com/7' } })
-    expect(drawnWith(items)).toEqual(items)
   })
 })

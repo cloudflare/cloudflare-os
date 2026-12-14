@@ -11,6 +11,7 @@ import {
   type AiChatMessage,
   type AiChatMetadata,
   type AiChatSubscriber,
+  type ChatGatekeeperInfo,
   type ChatListOptions,
   type ChatMessageOptions,
   type ChatReadState,
@@ -19,6 +20,7 @@ import {
   type CollaboratorInfo,
   type CommitInfo,
   type FileAtCommit,
+  type GadgetFocus,
   type ObserverBindingNeed,
   type PreApprovableAction,
   type PresenceSubscriber,
@@ -619,6 +621,29 @@ export class MockOverseer {
     return this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google-docs', resourceTitle: this.#doc.title }] : []
   }
 
+  /**
+   * The connections the chat's agent can see, as the server lists them: the scenario's doc, which
+   * draws itself (`hasGadgetUi`), and any other connection the chat's actions went through, with
+   * each item they named (`ActionDescription.location`), the latest label for each.
+   */
+  async listChatGatekeepers(chatId: number): Promise<ChatGatekeeperInfo[]> {
+    if (chatId !== CHAT_ID || this.#deleted) return []
+    type Listed = ChatGatekeeperInfo & { found: Map<string, GadgetFocus> }
+    const listed = new Map<number, Listed>()
+    const doc = this.#doc
+    if (doc) listed.set(doc.gatekeeperId, { id: doc.gatekeeperId, resourceTitle: doc.title, creationSpec: { type: 'gatekeeper', vendorId: 'google-docs', typeUrlPattern: '' }, hasGadgetUi: true, found: new Map() })
+    for (const message of this.#messages) {
+      const log = message.type === 'action' ? message.actionLog : undefined
+      if (!log || log.gatekeeperId === undefined || log.type === 'bindHook' || (log.type === 'observation' && log.gadgetId === log.gatekeeperId)) continue
+      const known: Listed = listed.get(log.gatekeeperId) ?? { id: log.gatekeeperId, resourceTitle: log.resourceTitle, creationSpec: { type: 'gatekeeper', vendorId: 'google-drive', typeUrlPattern: '' }, hasGadgetUi: false, found: new Map() }
+      known.resourceUrl ??= log.resourceUrl
+      const location = log.type === 'action' ? log.description.location : undefined
+      if (location) known.found.set(location.anchor, location)
+      listed.set(log.gatekeeperId, known)
+    }
+    return [...listed.values()].toSorted((a, b) => a.id - b.id).map(({ found, ...info }) => (found.size ? { ...info, items: [...found.values()] } : info))
+  }
+
   /** The workspace's agent spawners, as the scenario has them; none waits in a chat here. */
   async listAgentSpawners(): Promise<AgentSpawnerInfo[]> {
     return this.#agents.spawners
@@ -784,8 +809,11 @@ export class MockOverseer {
       const image = handle.mimeType.startsWith('image/')
       return { id, oid: handle.oid, mimeType: handle.mimeType, name: handle.name, size: content.byteLength, content: image ? content : undefined }
     })
-    // What its sender was looking at, with the gadget's title as it is now, as the workspace stamps it.
-    const focus = typeof message === 'string' && options?.focus ? { focus: { ...options.focus, gadgetTitle: this.#gadget(options.focus.gadgetId).title } } : {}
+    // What its sender was looking at, with the gadget's or the connection's title as it is now, as
+    // the workspace stamps it: a connection drawn in a gadget's place is no gadget, and makes none.
+    const focused = typeof message === 'string' ? options?.focus : undefined
+    const connectionTitle = focused && (await this.listChatGatekeepers(CHAT_ID)).find(({ id }) => id === focused.gadgetId)?.resourceTitle
+    const focus = focused ? { focus: { ...focused, gadgetTitle: connectionTitle ?? this.#gadget(focused.gadgetId).title } } : {}
     if (typeof message !== 'string') {
       this.#append({ type: 'slashCommand', request: message, author: VIEWER })
     } else if (attachments?.length) {

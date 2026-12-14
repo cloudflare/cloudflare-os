@@ -7,6 +7,7 @@ import { CapturedLogsChip } from '@/blocks/CapturedLogsChip'
 import { HookCard } from '@/blocks/HookCard'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
 import { OutputCard } from '@/blocks/OutputCard'
+import { ConnectionPreviewCard } from '@/blocks/ConnectionPreviewCard'
 import { FileListItem } from '@/blocks/FileListItem'
 import { FileView } from '@/blocks/FileView'
 import { LibraryRow } from '@/blocks/LibraryRow'
@@ -120,6 +121,13 @@ export const CardBlocksPreview = () => {
           <OutputCard title="Q3 platform review" kind="gadget" format={{ noun: 'Document', icon: 'fileText' }} href="#q3-platform-review" onOpen={() => say('open the document')} />
           <OutputCard title="Jira dashboard with a title long enough that it has to be cut off" kind="gadget" draft onOpen={() => say('open the app')} />
           <OutputCard title="Fix export timeout" kind="worktree" onOpen={() => say('open the worktree')} />
+        </Column>
+      </Section>
+      <Section title="ConnectionPreviewCard (what a turn read or changed through a connection that draws it: a doc with changes waiting, one file of a folder read, a service with no logo known)">
+        <Column>
+          <ConnectionPreviewCard title="Platform decisions" service={{ name: 'Google Docs', color: '#4285f4' }} hasPending onOpen={() => say('open the doc')} />
+          <ConnectionPreviewCard title="Q3 budget.xlsx" service={{ name: 'Google Drive' }} onOpen={() => say('open the file')} />
+          <ConnectionPreviewCard title="Roadmap with a title long enough that it has to be cut off somewhere" onOpen={() => say('open the connection')} />
         </Column>
       </Section>
       <Section title="LibraryRow (on the Library page: a starred document, which keeps its star out; an app with no format and a long title, both linking to their page; and one that says only what it is called. The star slides out when a row is pointed at)">

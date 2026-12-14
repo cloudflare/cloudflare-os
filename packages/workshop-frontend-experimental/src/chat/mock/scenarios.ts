@@ -839,8 +839,9 @@ const docEdit: Scenario = {
   id: 'doc-edit',
   title: 'Decisions doc',
   description:
-    'The agent adds a line to a Google Doc the workspace is connected to. The doc opens beside the chat as its ' +
-    'service draws it, with the line waiting to be kept marked in it; the action card’s resource opens it again. ' +
+    'The agent adds a line to a Google Doc the workspace is connected to. A card at the end of the turn, and the ' +
+    'library beside the chat, open the doc as its service draws it, with the line waiting to be kept marked in it; ' +
+    'the action card’s resource opens it too. ' +
     'Keep it, and the doc reads again with the line in it. Or send something first: the agent goes on with ' +
     'the line still waiting where it was made.',
   history: history([user('Add that we’re retiring the old metrics endpoint by November to the decisions doc.')]),

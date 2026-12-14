@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { actedThrough } from '@/aside/asideItems'
 import { usePendingConnectWarnings } from '@/connections/connectAccessWarning'
-import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
+import { useChatGatekeepers } from '@/connections/useChatGatekeepers'
 import {
   AGENT_SPAWNER_CONNECTION_ID,
   AI_MODEL_CONNECTION_ID,
@@ -15,7 +14,6 @@ import type { ComposerCommand } from '@/blocks/composerCommand'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import type { DraftFocus } from '@/blocks/composerDraft'
 import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
-import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
@@ -39,7 +37,7 @@ import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
-import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
+import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem, type PreviewItem } from './chatItems'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
 import { askedActions, keepChangeLines, keepReason, keptActions } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
@@ -58,7 +56,7 @@ import { startWithFormat, type StartFormat } from './startWithFormat'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
 import { useViewing } from './useViewing'
-import { canShowFocus, focusIconsOf, messageFocusOf, offersUpToNow } from './viewing'
+import { focusIconsOf, messageFocusOf, offersUpToNow, resolveFocusTarget, undiscarded, type FocusTarget } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
@@ -89,8 +87,11 @@ export type ChatPaneProps = {
   onOpenOutput?: ChatItemHandlers['onOpenOutput']
   /** Shows what a connection reaches beside the chat, or the one item of it, as its service draws it. */
   onOpenConnection?: (connection: { gatekeeperId: number; item?: string }) => void
-  /** Shows the gadget a sent message says its sender was looking at, at the spot in it. Left out, a message's focus only says so. */
-  onOpenFocus?: ChatItemHandlers['onOpenFocus']
+  /**
+   * Shows what a sent message says its sender was looking at, at the spot in it: a gadget, or what
+   * a connection draws (`target`). Left out, a message's focus only says so.
+   */
+  onOpenFocus?: (focus: ItemFocus, target: FocusTarget) => void
   outputHref?: ChatItemHandlers['outputHref']
   onSetUpConnection?: ChatItemHandlers['onSetUpConnection']
   onAlwaysApprove?: ChatItemHandlers['onAlwaysApprove']
@@ -116,6 +117,7 @@ const outputTitle = (items: readonly ChatItem[], gadgetId: number) => outputOf(i
 /** One chat, live: its title, the messages as they arrive, and the composer. */
 const NO_BINDINGS: { gadgetId: number; name: string }[] = []
 const NO_IDS: number[] = []
+const NO_PREVIEWS: ReadonlySet<number> = new Set()
 // What is asked about is opened to as a row is, kept as the conversation's own rows are: each
 // ask afresh, folded, once the changes asked about before are kept.
 const keepKey = ({ epoch }: KeepAsk) => `keep:${epoch ?? ''}`
@@ -143,7 +145,7 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
 export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenConnection, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the viewer is looking at in the gadget beside the chat, which the next message can say.
-  const viewing = useViewing(workspaceId, chatId)
+  const viewing = undiscarded(useViewing(workspaceId, chatId), chat.status === 'ready' ? chat : undefined)
   // What the bindings it waits to keep reach, by the names people know them by.
   const keeping = chat.status === 'ready' ? chat.keep?.changes : undefined
   const keepBindings = useBindingTitles(workspaceId, chatId, keeping?.bindings ?? NO_BINDINGS)
@@ -168,8 +170,15 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const queued = chat.status === 'ready' && keeping
     ? keptActions([...chat.items, ...chat.pinned])
     : []
-  // The services they go through, for their logos, read only while there are some.
-  const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
+  // The connections the chat can see, with what each draws and the service it goes through, read
+  // again as the chat shows signs of another or of a change to one.
+  const gatekeepers = useChatGatekeepers(workspaceId, chatId, chat.status === 'ready' ? chat.gatekeepersSeen : '')
+  // Those that draw the whole of what they reach, the same set for as long as they are the same.
+  const drawing = gatekeepers?.filter(({ hasGadgetUi }) => hasGadgetUi).map(({ id }) => id).join() ?? ''
+  const previewable = useMemo(() => (drawing === '' ? NO_PREVIEWS : new Set(drawing.split(',').map(Number))), [drawing])
+  // The session offers a card for what a turn reads or changes through one, which it cannot tell itself.
+  useEffect(() => actions.showPreviewsOf(previewable), [actions, previewable])
+  const serviceOf = useCallback((gatekeeperId: number) => gatekeepers?.find(({ id }) => id === gatekeeperId)?.service, [gatekeepers])
   // Warn directly on pending connection requests that would block existing collaborators.
   const pendingConnectionRequests = useMemo(() =>
     chat.status === 'ready'
@@ -186,13 +195,12 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const connectionWarningFor = usePendingConnectWarnings(workspaceId, pendingConnectionRequests)
   // What an action changes, shown beside the chat where its connection draws it: one that names
   // the item it changes always does, and any other connection says whether it draws what it reaches.
-  const acted = useMemo(() => actedThrough(chat), [chat])
-  const previews = useConnectionPreviews(workspaceId, acted)
   const previewOf = useCallback((action: Pick<ActionItem, 'gatekeeperId' | 'location'>) => {
     const { gatekeeperId, location } = action
-    if (!onOpenConnection || gatekeeperId === undefined || (!location && !previews.has(gatekeeperId))) return undefined
+    if (!onOpenConnection || gatekeeperId === undefined || (!location && !previewable.has(gatekeeperId))) return undefined
     return () => onOpenConnection({ gatekeeperId, item: location?.anchor })
-  }, [onOpenConnection, previews])
+  }, [onOpenConnection, previewable])
+  const openPreview = useMemo(() => onOpenConnection && (({ gatekeeperId, item }: PreviewItem) => onOpenConnection({ gatekeeperId, item })), [onOpenConnection])
 
   const model = useDefaultModel()
   const workspaces = useWorkspaces()
@@ -328,8 +336,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     return () => document.removeEventListener('visibilitychange', markIfShown)
   }, [actions, builds, latestRow])
   const commands = useChatCommands(workspaceId, actions.listCommands, chat.status === 'ready')
-  // What it makes, and what a change it queues does, beside it as each comes.
-  useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput, previewOf)
+  // What it makes, beside it as each comes. What a connection draws opens only from its card.
+  useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput)
 
   // What a view in an answer suggested, once the viewer clicked Send under it: a message of their
   // own, as from the composer, leaving the draft as it is.
@@ -352,13 +360,22 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     return known && { description: known.description, facts: [known.kind === 'skill' ? 'Skill' : 'Command', ...(known.source ? [known.source] : [])] }
   })
 
-  // What a sent message says its sender was looking at is shown where it still can be; what
-  // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
+  // What a sent message says its sender was looking at is shown where it still can be, a gadget or
+  // what a connection draws; what cannot, such as a gadget since deleted, says so.
+  // One that cannot be told yet, before the chat's connections are read, is shown once they are,
+  // rather than guessed at.
   const library = useLibrary()
+  const [awaitedFocus, setAwaitedFocus] = useState<ItemFocus>()
   const openFocus = useHandler((focus: ItemFocus) => {
     const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
-    if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
-    setNotice(`${focus.title} can’t be shown here.`)
+    const target = resolveFocusTarget(focus, { workspaceId, outputs: library.status === 'ready' ? library.outputs : undefined, rows, gatekeepers })
+    if (target === 'pending') {
+      setAwaitedFocus(focus)
+      return setNotice(`Finding ${focus.title}…`)
+    }
+    setAwaitedFocus(undefined)
+    setNotice(target ? undefined : `${focus.title} can’t be shown here.`)
+    if (target) onOpenFocus?.(focus, target)
   })
   // What each was made as, to draw it with: read only as the rows or the library change, not as
   // a reply streams in, and the same object for as long as it says the same, so that the rows are
@@ -369,6 +386,11 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const iconsNow = useMemo(() => focusIconsOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
   const [focusIcons, setFocusIcons] = useState(iconsNow)
   if (JSON.stringify(focusIcons) !== JSON.stringify(iconsNow)) setFocusIcons(iconsNow)
+  // The chat's connections are the server's to say, which nothing the user does here stands for;
+  // and the library, once read, says which gadgets the workspace has kept.
+  useEffect(() => {
+    if (awaitedFocus && (gatekeepers !== undefined || library.status === 'ready')) openFocus(awaitedFocus)
+  }, [awaitedFocus, gatekeepers, library.status, openFocus])
 
   // Whoever answers a question goes on in the draft: what they answered with goes away, and the
   // focus would go with it. Not on a touch screen, where a cursor there brings up the keyboard.
@@ -395,6 +417,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       messageFiles: (item) => actions.messageFiles(item.id),
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       previewOf,
+      onOpenPreview: openPreview,
+      serviceOf,
       onOpenFocus: onOpenFocus && openFocus,
       focusIcons,
       outputHref,
@@ -420,7 +444,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, connectionWarningFor])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, openPreview, serviceOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, connectionWarningFor])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
@@ -601,7 +625,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
                   // One file of a folder is said by its own name, which its folder's link would not open.
                   // One that failed is answered on its own card, which says what to check first.
-                  requests={queued.map((action) => ({ id: action.failure ? undefined : action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, incomplete: action.incomplete, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
+                  requests={queued.map((action) => ({ id: action.failure ? undefined : action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, incomplete: action.incomplete, service: action.gatekeeperId === undefined ? undefined : serviceOf(action.gatekeeperId), onOpen: previewOf(action) }))}
                   onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
                   onDenyRequest={answering((ids: number[]) => actions.rejectActions(ids))}
                   onKeep={answering(actions.keepChanges)}

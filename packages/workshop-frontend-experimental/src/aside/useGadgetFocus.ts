@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useHandler } from '@/hooks/useHandler'
 import { FocusAddress } from './FocusAddress'
-import type { GadgetConnection } from './GadgetConnection'
+import type { FocusKeeper } from './FocusRelay'
 import { paneFocus, type ShownGadget } from './PaneFocus'
 
 /**
@@ -9,6 +9,15 @@ import { paneFocus, type ShownGadget } from './PaneFocus'
  * place, which is no step of the history.
  */
 export type SpotAddress = { anchor: string | undefined; onChange: (anchor: string | undefined) => void }
+
+/**
+ * What is shown live whose pages say where the user is and are sent back there: a gadget
+ * (`GadgetConnection`), or what a connection draws (`ConnectionPreview`).
+ */
+export type FocusSource = {
+  keepFocus(keeper: FocusKeeper | undefined): void
+  sendTo(anchor: string | undefined): void
+}
 
 // Where each gadget was left this visit, by its workspace and id: the address names no spot on a
 // page come to some other way, such as another chat with the same gadget beside it, or the
@@ -22,11 +31,15 @@ const leftAt = new Map<string, string>()
  * spot as it starts, and again whenever the address is set some other way, as by a sent message's
  * focus being opened. With no address given, the spot is kept for as long as the pane is there.
  */
-export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
-  /** The gadget shown, live, and nothing for anything else. */
-  connection: GadgetConnection | undefined
-  /** What it is, as a message's focus names it. */
+export const useGadgetFocus = ({ connection, gadget, focusKey, defaultAnchor, spot, frame, narrow }: {
+  /** The gadget or connection shown, live, and nothing for anything else. */
+  connection: FocusSource | undefined
+  /** What it is, as a message's focus names it: a connection by its own id, as a gadget is. */
   gadget: ShownGadget | undefined
+  /** Tells apart what is shown of the same one, as the items of one folder are, each left where it was apart. */
+  focusKey?: string
+  /** Where its page starts with no spot named or left, as the one item of a connection drawn. */
+  defaultAnchor?: string
   spot?: SpotAddress
   /** The frame its page is in, which the user going into is a sign of where they are. */
   frame: RefObject<HTMLIFrameElement | null>
@@ -36,7 +49,7 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
   const [own, setOwn] = useState<string>()
   const write = useHandler((anchor: string | undefined) => (spot ? spot.onChange(anchor) : setOwn(anchor)))
   // One address for each gadget shown: what waits to be written for one never lands on the next.
-  const [held, setHeld] = useState<{ connection?: GadgetConnection; address?: FocusAddress }>({})
+  const [held, setHeld] = useState<{ connection?: FocusSource; address?: FocusAddress }>({})
   const fresh = held.connection !== connection
   if (fresh) {
     setHeld({ connection, address: connection && new FocusAddress(write, spot?.anchor) })
@@ -46,11 +59,11 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
   const anchor = spot ? spot.anchor : fresh ? undefined : own
   const workspaceId = gadget?.workspaceId
   const gadgetId = gadget?.gadgetId
-  const key = gadget && `${workspaceId}/${gadgetId}`
+  const key = gadget && `${workspaceId}/${gadgetId}${focusKey === undefined ? '' : ` ${focusKey}`}`
   // Where the page shown last said the user is, while that stands.
   const reported = useRef<string>(undefined)
   // The connection whose pages were last listened to.
-  const heard = useRef<GadgetConnection>(undefined)
+  const heard = useRef<FocusSource>(undefined)
 
   useEffect(() => {
     if (!connection || !address || key === undefined) return
@@ -60,7 +73,7 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
     if (heard.current !== undefined && heard.current !== connection) paneFocus.reset()
     heard.current = connection
     connection.keepFocus({
-      latestAnchor: () => address.latestAnchor() ?? leftAt.get(key),
+      latestAnchor: () => address.latestAnchor() ?? leftAt.get(key) ?? defaultAnchor,
       onReport: (focus) => {
         reported.current = focus?.anchor
         if (focus) leftAt.set(key, focus.anchor)
@@ -78,7 +91,7 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
       address.stop()
       reported.current = undefined
     }
-  }, [connection, address, key])
+  }, [connection, address, key, defaultAnchor])
 
   // The address set by anything but the page's own report is where the page is to go. One that
   // names no spot any more, as on another page come to with the gadget still running, is told
@@ -90,12 +103,16 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
   }, [connection, address, anchor])
 
   const title = gadget?.title
-  const pendingChatId = gadget?.pendingChatId
+  const chatId = gadget?.chatId
   const icon = gadget?.icon
+  const seedAnchor = gadget?.spot?.anchor
+  const seedLabel = gadget?.spot?.label
+  const picks = gadget?.picks
   useEffect(() => {
-    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId, icon })
+    const seed = seedAnchor === undefined || seedLabel === undefined ? undefined : { anchor: seedAnchor, label: seedLabel }
+    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, chatId, icon, spot: seed, picks })
     paneFocus.addressed(anchor)
-  }, [workspaceId, gadgetId, title, pendingChatId, icon, anchor])
+  }, [workspaceId, gadgetId, title, chatId, icon, seedAnchor, seedLabel, picks, anchor])
 
   const isNarrow = useRef(narrow)
   useLayoutEffect(() => {
@@ -111,7 +128,7 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
     const blurred = () => {
       // The frame is what has the focus only once the blur has been said.
       setTimeout(() => {
-        if (frame.current && document.activeElement === frame.current) paneFocus.returned()
+        if (frame.current && document.activeElement === frame.current) paneFocus.returned(true)
       })
     }
     window.addEventListener('blur', blurred)

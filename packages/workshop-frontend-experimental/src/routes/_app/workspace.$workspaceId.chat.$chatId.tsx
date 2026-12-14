@@ -9,6 +9,7 @@ import { paneFocus } from '@/aside/PaneFocus'
 import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
 import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
+import type { FocusTarget } from '@/chat/viewing'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConnection'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
@@ -56,12 +57,12 @@ function WorkspaceChat() {
     ({ gatekeeperId, item }: { gatekeeperId: number; item?: string }) => aside.show(formatAsideRef({ kind: 'connection', gatekeeperId, item }), { workspaceId, chatId }),
     [aside, workspaceId, chatId],
   )
-  // What a sent message says its sender was looking at: the gadget beside the chat, at that spot,
-  // which the composer then offers again, as the message has it.
+  // What a sent message says its sender was looking at: the gadget, or what the connection draws,
+  // beside the chat, at that spot, which the composer then offers again, as the message has it.
   const openFocus = useCallback(
-    ({ gadgetId, spot }: ItemFocus) => {
+    ({ gadgetId, spot }: ItemFocus, target: FocusTarget) => {
       paneFocus.open(workspaceId, { gadgetId, spot })
-      aside.show(formatAsideRef({ kind: 'output', workpieceId: gadgetId }), { workspaceId, chatId }, spot?.anchor)
+      aside.show(formatAsideRef(target), { workspaceId, chatId }, spot?.anchor)
     },
     [aside, workspaceId, chatId],
   )

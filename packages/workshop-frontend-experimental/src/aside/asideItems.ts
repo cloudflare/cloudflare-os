@@ -1,6 +1,7 @@
-import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, type GadgetFocus, type OutputSummary } from '@gadgets/workshop-shared/api'
 import type { ChatOutline } from '@/chat/useChatSession'
-import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
+import type { ChatAttachment, ChatItem, OutputFormat, WorkEntry } from '@/chat/chatItems'
+import type { ChatSnapshot } from '@/chat/ChatSession'
 
 /** An output, as what is needed to show it: where it is, and what it is. */
 export type AsideOutput = {
@@ -33,16 +34,18 @@ export type AsideConnection = {
   gatekeeperId: number
   /** The one item drawn, by the anchor its connection's code is sent to (`ActionDescription.location`). */
   item?: string
+  /** The title of the connection, where the one item drawn has a title of its own: what a message's focus on it names. */
+  connectionTitle?: string
   /** Where it is at its service, to open it there, which is where it is edited. */
   url?: string
-  /** The service it goes through, as it is drawn, once the workspace's connections are read. */
+  /** The service it goes through, as it is drawn, once the chat's connections are read. */
   service?: { name: string; logoUrl?: string; color?: string }
   /**
    * The chat it is shown beside, where that chat holds its changes on a branch of its own (Fork),
    * which its reads are then on. Any other chat's waiting changes show without it.
    */
   chatId?: number
-  /** A change of the chat's waits on it, which is when it is listed beside the chat. */
+  /** A change of the chat's waits on it. */
   waiting?: true
 }
 
@@ -177,9 +180,54 @@ export const asideItemFor = (workspaceId: string, ref: AsideRef, chatId: number 
       return { key, title: 'Untitled', kind: 'output', output: { workspaceId, workpieceId: ref.workpieceId, type: 'gadget', chatId } }
     case 'file':
       return { key, title: 'File', kind: 'file', file: { id: ref.fileId, name: 'File', mimeType: '', size: 0, workspaceId, chatId } }
-    case 'connection':
-      // Read outside any chat: a chat's branch is known only from the chat, which named it then.
-      return { key, title: 'Connection', kind: 'connection', connection: { workspaceId, gatekeeperId: ref.gatekeeperId, item: ref.item } }
+    case 'connection': {
+      // An item of a connection known as a whole, as a file of a folder named by a message's
+      // focus, is shown as that connection is: on the chat's branch, through its service. One
+      // known not at all is read outside any chat, whose branch only the chat names.
+      const whole = known.find((item) => item.key === formatAsideRef({ kind: 'connection', gatekeeperId: ref.gatekeeperId }))
+      if (whole?.kind !== 'connection' || ref.item === undefined) {
+        return { key, title: 'Connection', kind: 'connection', connection: { workspaceId, gatekeeperId: ref.gatekeeperId, item: ref.item } }
+      }
+      const { chatId: branch, service } = whole.connection
+      return { key, title: whole.title, kind: 'connection', connection: { workspaceId, gatekeeperId: ref.gatekeeperId, item: ref.item, connectionTitle: whole.title, service, chatId: branch } }
+    }
+  }
+}
+
+/**
+ * What a pane drawing `connection` offers a message to be focused on: the connection by its id and
+ * title, once its code has loaded (`drawn`), which says the workspace has it, as a message naming
+ * one it does not have is refused whole (one a stale link names, or one deleted while shown, which
+ * its preview then fails to draw); and the one item of it drawn, until its page says where in it
+ * the reader is (see `itemFocusOf`). Offered only beside a chat, `chatId`, and only to it, as a
+ * message gives its chat the connection: beside a new chat, or none, it is offered to nothing.
+ */
+export const connectionFocusOf = (connection: AsideConnection, title: string, drawn: boolean, chatId: number | undefined) => ({
+  workspaceId: connection.workspaceId,
+  gadgetId: connection.gatekeeperId,
+  title: drawn && chatId !== undefined ? connection.connectionTitle ?? title : undefined,
+  chatId,
+  spot: itemFocusOf(connection, title),
+  picks: true,
+})
+
+// What is not seen and can change how the text beside it reads, as a label leaves it out: control
+// characters and the marks that turn the direction text runs in.
+// oxlint-disable-next-line no-control-regex -- matching exactly these characters is the point
+const UNSEEN = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+
+/**
+ * The one item of a connection drawn, as a message's focus names it until its page says where the
+ * reader is in it: at the item's own anchor, by its title on one line, with nothing in it that is
+ * not seen, cut to what a focus holds at no half of a character (the workspace refuses a whole
+ * message whose focus is longer). Nothing for a whole connection.
+ */
+export const itemFocusOf = ({ item }: Pick<AsideConnection, 'item'>, title: string): GadgetFocus | undefined => {
+  if (item === undefined) return undefined
+  const label = title.replace(/[\t\n\r]+/g, ' ').replace(UNSEEN, '')
+  return {
+    anchor: item,
+    label: label.length > MAX_FOCUS_LABEL_LENGTH ? `${label.slice(0, MAX_FOCUS_LABEL_LENGTH - 1).replace(/[\ud800-\udbff]$/, '')}…` : label,
   }
 }
 
@@ -190,26 +238,17 @@ export const asideItemFor = (workspaceId: string, ref: AsideRef, chatId: number 
 export const keptVersion = (item: AsideItem): AsideItem =>
   item.kind === 'output' && item.output.chatId !== undefined ? { ...item, output: { ...item.output, chatId: undefined } } : item
 
-const NO_IDS: readonly number[] = []
-
-/** The connections a chat's actions go through, as far as it is loaded, each once, in a stable order. */
-export const actedThrough = (chat: ChatOutline): readonly number[] => {
-  if (chat.status !== 'ready') return NO_IDS
-  const ids = new Set<number>()
-  for (const row of [...chat.items, ...chat.pinned]) if (row.kind === 'action' && row.gatekeeperId !== undefined) ids.add(row.gatekeeperId)
-  return ids.size ? [...ids].toSorted((a, b) => a - b) : NO_IDS
-}
-
 /**
  * What a chat has to show beside it, as far as the conversation is loaded, most recently made,
  * changed or sent first: the outputs it made or worked on, the files sent in it, and what its
- * actions change through connections that draw it (`previews`: by the connection, and whether the
- * action names the item it changes, which is itself the offer of that item's drawing).
+ * actions changed and its reads read through connections that draw it (`previews`: by the
+ * connection, and whether the row names the item it is of, which is itself the offer of that
+ * item's drawing).
  */
 export const chatAsideItems = (
   workspaceId: string,
   chatId: number,
-  chat: ChatOutline,
+  chat: ChatOutline | ChatSnapshot,
   previews: (gatekeeperId: number, named: boolean) => boolean = (_, named) => named,
 ): AsideItem[] => {
   if (chat.status !== 'ready') return []
@@ -221,6 +260,7 @@ export const chatAsideItems = (
     if ((row.kind === 'user' || row.kind === 'assistant') && row.sentAt) latest = row.sentAt
     times.push(latest)
   }
+  const branch = chat.mode === 'fork' ? chatId : undefined
   const found = new Map<string, AsideItem>()
   // What a change waits on, whichever of its changes is the latest.
   const waiting = new Set<string>()
@@ -231,6 +271,21 @@ export const chatAsideItems = (
       for (const attachment of row.attachments) {
         const key = formatAsideRef({ kind: 'file', fileId: attachment.id })
         if (!found.has(key)) found.set(key, { key, title: attachment.name, at: row.sentAt, kind: 'file', file: { ...attachment, workspaceId, chatId } })
+      }
+      continue
+    }
+    if (row.kind === 'preview') {
+      // What a turn read or changed through a connection that draws it, as its card offers it.
+      const key = formatAsideRef({ kind: 'connection', gatekeeperId: row.gatekeeperId, item: row.item })
+      if (row.hasPending) waiting.add(key)
+      if (!found.has(key)) {
+        found.set(key, {
+          key,
+          title: row.title,
+          at: times[index],
+          kind: 'connection',
+          connection: { workspaceId, gatekeeperId: row.gatekeeperId, item: row.item, connectionTitle: row.connectionTitle, url: row.url, chatId: branch },
+        })
       }
       continue
     }
@@ -249,7 +304,14 @@ export const chatAsideItems = (
           title: row.location?.label ?? row.resource?.title ?? 'Connection',
           at: times[index],
           kind: 'connection',
-          connection: { workspaceId, gatekeeperId: row.gatekeeperId, item: row.location?.anchor, url: row.location ? undefined : row.resource?.url, chatId: chat.mode === 'fork' ? chatId : undefined },
+          connection: {
+            workspaceId,
+            gatekeeperId: row.gatekeeperId,
+            item: row.location?.anchor,
+            connectionTitle: row.location ? row.resource?.title : undefined,
+            url: row.location ? undefined : row.resource?.url,
+            chatId: branch,
+          },
         })
       }
       continue
@@ -271,52 +333,44 @@ export const chatAsideItems = (
 }
 
 /**
- * Those of what a chat has to show (`chatAsideItems`) that are listed beside it: what it made
- * and the files sent in it, and of what its actions change through connections, only what a
- * change still waits on. The workspace says every action that waits, however far back, so this
- * is the same however much of the conversation is loaded, which what was changed and kept is
- * not. Anything else is opened from where it is in the conversation.
+ * What a chat has shown, as far as it is loaded, of the connections it can see and what they
+ * draw, written out so that what could change their listing changes this, and nothing else does:
+ * each connection its actions went through, with each item they named, and each one denied (a
+ * creation denied deletes its connection, and one removed denies what waited on it), and how each
+ * creation stands; each connection read, in the replies or in the work under way (`work`, whose
+ * step being written reads nothing; not a connection's reads of itself, as its own preview); each
+ * message sent with connections, and what each message's focus was on once it is in the chat's log
+ * (`sentAt`), as a steer still waiting for the agent is not; and each
+ * connection the agent asked for and how that stands. Another action or read on what is listed
+ * already lists nothing new, nor does a read moving from the work under way into its reply.
+ * Nothing says when a chat gains a connection or loses one, so a change here is the reason to read
+ * them again.
  */
-export const listedBesideChat = (chat: readonly AsideItem[]): AsideItem[] => chat.filter((item) => item.kind !== 'connection' || item.connection.waiting === true)
-
-/**
- * How many connections a chat has seen made, as far as it is loaded: one sent with a message, and
- * one the agent asked for that was set up. Nothing says when a workspace gains a connection, so
- * more of these is the reason to read its connections again.
- */
-export const connectionsSeen = (chat: ChatOutline): number => {
-  if (chat.status !== 'ready') return 0
-  let seen = 0
-  for (const row of chat.items) {
-    if (row.kind === 'user') seen += row.parts.filter(({ type }) => type === 'capsule').length
-    else if (row.kind === 'connection' && row.state === 'connected') seen++
+export const gatekeepersSeen = (chat: { items: readonly ChatItem[]; pinned: readonly ChatItem[]; work: readonly WorkEntry[] }): string => {
+  const seen = new Set<string>()
+  const read = (steps: readonly WorkEntry[]) => {
+    for (const step of steps) if (step.type === 'observation' && step.gatekeeperId !== undefined) seen.add(`o${step.gatekeeperId}`)
   }
-  return seen
+  for (const row of [...chat.items, ...chat.pinned]) {
+    if (row.kind === 'action') seen.add(`a${row.gatekeeperId}:${row.location?.anchor ?? ''}${row.creation || row.state === 'denied' ? `:${row.actionId}${row.state}` : ''}`)
+    else if (row.kind === 'user') {
+      if (row.parts.some(({ type }) => type === 'capsule')) seen.add(`c${row.key}`)
+      if (row.focus && row.sentAt) seen.add(`f${row.focus.gadgetId}`)
+    } else if (row.kind === 'assistant') read(row.trace)
+    else if (row.kind === 'connection') seen.add(`r${row.requestId}${row.state}`)
+  }
+  read(chat.work)
+  return [...seen].toSorted().join()
 }
-
-/**
- * What a chat's actions change (`chatAsideItems`), each as its workspace's connection is drawn,
- * once those are read: with its service's logo, and for a whole connection with no address of its
- * own, the connection's. A file made in the chat has one only once it is saved, which the changes
- * made to it before never say; one file of a folder is not opened at its folder's.
- */
-export const drawnWith = (items: AsideItem[], connections: ReadonlyArray<Pick<ListedConnection, 'id' | 'url' | 'service'>> = []): AsideItem[] =>
-  items.map((item) => {
-    if (item.kind !== 'connection') return item
-    const listed = connections.find(({ id }) => id === item.connection.gatekeeperId)
-    if (!listed) return item
-    const url = item.connection.url ?? (item.connection.item === undefined ? listed.url : undefined)
-    return listed.service || url !== item.connection.url ? { ...item, connection: { ...item.connection, url, service: listed.service ?? item.connection.service } } : item
-  })
 
 /** A connection of a workspace to one of its services, as what is needed to describe it. */
 export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: number; title: string }
 
 /**
- * Each of a workspace's connections, as a whole, as what describes it once it is shown beside a
- * chat (`asideItemFor`'s `known`): from the pill of the message it was sent with, say, or from
- * the address after a reload. They are not listed: nothing says which chat can reach which.
- * `branch` is the chat, where it holds its changes on a branch of its own (`AsideConnection.chatId`).
+ * Each of a chat's connections, as a whole, as what describes it once it is shown beside the chat
+ * (`asideItemFor`'s `known`), whether or not it draws: from the pill of the message it was sent
+ * with, say, or from the address after a reload. `branch` is the chat, where it holds its changes
+ * on a branch of its own (`AsideConnection.chatId`).
  */
 export const connectionItems = (workspaceId: string, connections: readonly ListedConnection[], branch?: number): AsideItem[] =>
   connections.map(({ id, title, url, service }) => ({
@@ -325,6 +379,49 @@ export const connectionItems = (workspaceId: string, connections: readonly Liste
     kind: 'connection',
     connection: { workspaceId, gatekeeperId: id, url, service, chatId: branch },
   }))
+
+/**
+ * What a chat's connections draw (`Overseer.listChatGatekeepers()`), to list beside it: the whole
+ * of each that draws what it reaches (`hasGadgetUi`), and each item of one the chat's actions
+ * changed, however long ago and however much of the conversation is loaded. With no time, as
+ * nothing says when; the chat's own rows say that of what they show (`withChatConnections`).
+ */
+export const chatConnectionItems = (
+  workspaceId: string,
+  gatekeepers: ReadonlyArray<ListedConnection & { hasGadgetUi?: boolean; items: ReadonlyArray<{ anchor: string; label: string }> }>,
+  branch?: number,
+): AsideItem[] =>
+  gatekeepers.flatMap(({ id, title, url, service, hasGadgetUi, items }): AsideItem[] => [
+    ...(hasGadgetUi ? connectionItems(workspaceId, [{ id, title, url, service }], branch) : []),
+    ...items.map(({ anchor, label }): AsideItem => ({
+      key: formatAsideRef({ kind: 'connection', gatekeeperId: id, item: anchor }),
+      title: label || title || 'Connection',
+      kind: 'connection',
+      connection: { workspaceId, gatekeeperId: id, item: anchor, connectionTitle: title || undefined, service, chatId: branch },
+    })),
+  ])
+
+/**
+ * What a chat has to show (`chatAsideItems`) with what its connections draw
+ * (`chatConnectionItems`), each once: the chat's own row says when it was last worked on and
+ * whether a change waits on it, the connection's listing what its service is and where it is.
+ * What the loaded conversation does not show, as what was read or changed further back, is listed
+ * all the same.
+ */
+export const withChatConnections = (chat: readonly AsideItem[], listed: readonly AsideItem[], visible?: ReadonlySet<number>): AsideItem[] => {
+  const byKey = new Map(listed.map((item) => [item.key, item]))
+  // What no change waits on, of a connection the listing leaves out, as one since removed, is not
+  // there to draw: it is opened from the conversation, where its preview says so.
+  const kept = visible === undefined ? chat : chat.filter((item) => item.kind !== 'connection' || item.connection.waiting || visible.has(item.connection.gatekeeperId))
+  const merged = kept.map((item) => {
+    const known = byKey.get(item.key)
+    byKey.delete(item.key)
+    if (item.kind !== 'connection' || known?.kind !== 'connection') return item
+    const { url, service, connectionTitle } = known.connection
+    return { ...item, connection: { ...item.connection, url: item.connection.url ?? url, service: item.connection.service ?? service, connectionTitle: item.connection.connectionTitle ?? connectionTitle } }
+  })
+  return [...merged, ...byKey.values()]
+}
 
 /**
  * What a workspace has made, to list beside one of its chats, most recent first: its outputs as

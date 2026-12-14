@@ -31,7 +31,7 @@ import { formatActivity, webUrl } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
 import { asideItemIcon } from './asideItemIcon'
-import { formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
+import { connectionFocusOf, formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetAskDock } from './GadgetAskDock'
 import { itemChats } from './itemChats'
@@ -83,6 +83,8 @@ export type AsidePaneProps = {
       onExpand?: () => void
       /** The page it is beside is a chat, or one about to be (see `SidePane`). */
       besideChat?: boolean
+      /** The chat it is beside, the only one a connection shown is offered to (`ShownGadget.chatId`). */
+      chatId?: number
     }
   | {
       /** The page itself. */
@@ -160,9 +162,17 @@ export const AsidePane = (props: AsidePaneProps) => {
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
   // Where the user is in it, for the address and for the composer to offer a message. Titled only
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
+  // What a connection draws is offered as a gadget is, once it is drawn (`connectionFocusOf`), and
+  // each item of a folder is left where it was apart, starting at the item. A connection is
+  // offered only beside a chat and only to it, even once put away on a narrow screen.
+  const previewed = item.kind === 'connection' ? item.connection : undefined
   useGadgetFocus({
-    connection,
-    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, icon: gadget.format?.icon },
+    connection: connection ?? preview,
+    gadget: gadget
+      ? { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, chatId: snapshot.pendingChatId, icon: gadget.format?.icon }
+      : previewed && connectionFocusOf(previewed, item.title, previewUi.status === 'ready', props.placement === 'beside' ? props.chatId : undefined),
+    focusKey: previewed?.item,
+    defaultAnchor: previewed?.item,
     spot: props.spot,
     frame,
     narrow: narrow === true,
