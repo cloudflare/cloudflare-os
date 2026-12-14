@@ -726,7 +726,9 @@ export default function ShareModal({
     if (event.key === 'Enter') {
       event.preventDefault()
       if (typedRecipient) stageRecipient(typedRecipient)
-      else if (directoryQuery === '' && staged.length > 0) void handleInvite()
+      else if (directoryQuery === '' && staged.length > 0 && !(inviteAccess !== 'view' && ownerOnlyBlocked.length > 0)) {
+        void handleInvite()
+      }
       return
     }
     if (event.key === 'Backspace' && addUsername === '' && staged.length > 0 && !adding) {
@@ -1418,8 +1420,14 @@ export default function ShareModal({
                 // Keep the visible result highlighted until the click handler chooses it.
                 if (directoryOpen) event.preventDefault()
               }}
-              onClick={() => void handleInvite(typedRecipient)}
-              disabled={!canSubmitInvite || adding || (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0)}
+              onClick={() => {
+                if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && typedRecipient) {
+                  stageRecipient(typedRecipient)
+                  return
+                }
+                void handleInvite(typedRecipient)
+              }}
+              disabled={!canSubmitInvite || adding || (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && staged.length > 0)}
             >
               {adding ? 'Inviting…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
             </WorkshopButton>
@@ -1521,7 +1529,7 @@ export default function ShareModal({
           </div>
           )}
 
-          {canInvite && inviteCount > 0 && inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && (
+          {canInvite && staged.length > 0 && inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && (
             <section aria-label="Access check" role="alert" className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-kumo-line bg-kumo-tint/50 p-3 text-[12px]">
               <div className="flex items-center gap-1.5 px-0.5 text-[13px] font-medium text-kumo-default">
                 <WarningCircle size={15} weight="fill" className="shrink-0 text-kumo-warning" />

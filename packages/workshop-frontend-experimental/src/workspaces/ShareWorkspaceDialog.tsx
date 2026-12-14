@@ -77,6 +77,8 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   // forbade them is kept, and sends nothing until use is chosen, so that a change of policy never
   // makes a view a live share.
   const [inviteAccess, setInviteAccess] = useState<GadgetAccess>('use')
+  // Recipient held for confirmation when live (`use`) sharing would hit statically owner-only connections.
+  const [pendingRecipient, setPendingRecipient] = useState<string>()
   // Inline confirmation when upgrading a view-only collaborator to live access on a workspace with owner-only connections.
   const [pendingUpgradeId, setPendingUpgradeId] = useState<string>()
   // Whose access to the gadget is being changed, and what came of the last change.
@@ -160,11 +162,25 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
   const ownerOnlyBlocked = ownerOnlyResources(ready?.requirements, ready?.vendors)
   const totalRequirements = ready?.requirements?.length ?? 0
-  const recipientQuery = invite.value.trim()
   const showOwnerOnlyBlocker = Boolean(
     ready && standing?.canShare && inviteAccess !== 'view'
-    && recipientQuery !== '' && ownerOnlyBlocked.length > 0,
+    && pendingRecipient !== undefined && ownerOnlyBlocked.length > 0,
   )
+
+  const handleInviteSubmit = (userId: string) => {
+    const trimmed = userId.trim()
+    if (!trimmed) return
+    if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0) {
+      const refused = standing && inviteRefusal(trimmed, target, standing.owner, collaborators, inviteAccess)
+      if (!refused) {
+        invite.setValue(trimmed)
+        setPendingRecipient(trimmed)
+        return
+      }
+    }
+    setPendingRecipient(undefined)
+    invite.invite(trimmed)
+  }
   const linkGives = gadget ? ACCESS_LABELS[linkAccess ?? 'use'] : 'Can join'
   // As people are given it, so that the link reads as one more of them. A view link made before
   // views were forbidden still says what it is.
@@ -251,8 +267,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                 <div className="flex flex-col gap-2">
                   <InviteField
                     value={invite.value}
-                    onValueChange={invite.setValue}
-                    onInvite={(userId) => invite.invite(userId)}
+                    onValueChange={(next) => {
+                      if (pendingRecipient !== undefined) setPendingRecipient(undefined)
+                      invite.setValue(next)
+                    }}
+                    onInvite={handleInviteSubmit}
                     pending={invite.pending}
                     suggestions={search}
                     invalid={invite.feedback?.tone === 'error'}
@@ -263,17 +282,24 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         label={ACCESS_LABELS[inviteAccess]}
                         of="whoever you invite"
                         disabled={invite.pending}
-                        choices={{ options: offered, value: inviteAccess, onChange: setInviteAccess }}
+                        choices={{
+                          options: offered,
+                          value: inviteAccess,
+                          onChange: (next) => {
+                            if (next === 'view') setPendingRecipient(undefined)
+                            setInviteAccess(next)
+                          },
+                        }}
                       />
                     )}
                   />
                   {viewForbidden && <Banner title="View-only sharing is turned off on this deployment. Choose Can use to give live access." />}
-                  {showOwnerOnlyBlocker && (
+                  {showOwnerOnlyBlocker && pendingRecipient && (
                     <section aria-label="Access check" role="alert" className="appears flex flex-col gap-3 rounded-3xl bg-kumo-tint p-3">
                       <div className="flex items-center gap-3 px-1">
-                        <Avatar name={recipientQuery} className="bg-kumo-base" />
+                        <Avatar name={pendingRecipient} className="bg-kumo-base" />
                         <div className="flex min-w-0 flex-1 flex-col leading-snug">
-                          <span className="truncate text-sm font-medium text-kumo-default">{recipientQuery}</span>
+                          <span className="truncate text-sm font-medium text-kumo-default">{pendingRecipient}</span>
                           <span className="flex items-center gap-1.5 text-sm text-kumo-default">
                             <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
                             <span className="break-words">
@@ -288,10 +314,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         primaryLabel={gadget && viewsAllowed ? 'Share view only' : undefined}
                         secondaryLabel="Share anyway"
                         onPrimary={gadget && viewsAllowed ? () => {
+                          const targetUser = pendingRecipient
+                          setPendingRecipient(undefined)
                           setInviteAccess('view')
-                          invite.invite(recipientQuery, 'view')
+                          invite.invite(targetUser, 'view')
                         } : undefined}
-                        onSecondary={() => invite.invite(recipientQuery)}
+                        onSecondary={() => {
+                          const targetUser = pendingRecipient
+                          setPendingRecipient(undefined)
+                          invite.invite(targetUser)
+                        }}
                         onReviewResources={resources && resources.length > 0 ? () => setSubpage('resources') : undefined}
                       />
                     </section>
