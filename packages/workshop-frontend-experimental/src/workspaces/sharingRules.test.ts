@@ -19,6 +19,7 @@ import {
   invitedBy,
   inviteRefusal,
   listed,
+  ownerOnlyResources,
   removalOutcome,
   sharedPage,
   type ShareTarget,
@@ -264,5 +265,34 @@ describe('resourceTree', () => {
       ['agentSpawner:20', 'Agent that Launch checklist can start'],
       ['agentSpawner:22', 'Agent that Launch checklist can start'],
     ])
+  })
+})
+
+describe('ownerOnlyResources', () => {
+  const vendors: GatekeeperVendorInfo[] = [{
+    id: 'google',
+    description: { displayName: 'Google', color: '#4285F4', url: 'https://google.com', tagline: '', description: '' },
+    supportedResources: [
+      { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail Mailbox', description: '', ownerOnly: true },
+      { id: 'docs', urlPattern: 'https://docs.google.com/document/*', title: 'Google Doc', description: '' },
+    ],
+  }]
+
+  it('returns only requirements whose resolved SupportedResource has ownerOnly: true', () => {
+    const blocked = ownerOnlyResources([
+      { gatekeeperId: 1, vendorId: 'google', resourceTitle: 'Gmail Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/mail/u/0/' },
+      { gatekeeperId: 2, vendorId: 'google', resourceTitle: 'Q3 Plan', resourceTypeId: 'docs', resourceUrl: 'https://docs.google.com/document/d/abc' },
+    ], vendors)
+    expect(blocked).toEqual([{
+      gatekeeperId: 1,
+      title: 'Gmail Inbox',
+      vendorId: 'google',
+      service: { name: 'Google', logoUrl: undefined, color: '#4285F4' },
+    }])
+  })
+
+  it('returns empty when requirements or vendors are not loaded yet', () => {
+    expect(ownerOnlyResources(undefined, vendors)).toEqual([])
+    expect(ownerOnlyResources([], undefined)).toEqual([])
   })
 })

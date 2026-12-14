@@ -10,6 +10,7 @@ import type {
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { resolveRequestedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
@@ -313,6 +314,46 @@ export const resourceTree = (resources: readonly ProtectedResource[], shared = '
     }),
   ]
   return entriesOf(root, shared)
+}
+
+/** A connection whose resource type is statically owner-only and cannot be shared with observers. */
+export type OwnerOnlyResource = {
+  gatekeeperId: number
+  title: string
+  vendorId: string
+  service: { name: string; logoUrl?: string; color?: string }
+}
+
+/**
+ * Connections in `requirements` whose resource type is statically `ownerOnly` (e.g. personal
+ * Gmail, personal Google Chat, MCP servers) and therefore cannot be shared with collaborators.
+ * Advisory UX hint only — runtime observer verification remains authoritative.
+ */
+export const ownerOnlyResources = (
+  requirements: readonly ObserverBindingNeed[] | undefined,
+  vendors: readonly GatekeeperVendorInfo[] | undefined,
+): OwnerOnlyResource[] => {
+  if (!requirements || !vendors) return []
+  const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor]))
+  const blocked: OwnerOnlyResource[] = []
+  for (const need of requirements) {
+    const vendor = byId.get(need.vendorId.toLowerCase())
+    if (!vendor) continue
+    const resolved = resolveRequestedResource(vendor.supportedResources, need.resourceUrl, need.resourceTypeId)
+    if (resolved.ok && resolved.resource.ownerOnly) {
+      blocked.push({
+        gatekeeperId: need.gatekeeperId,
+        title: need.resourceTitle || vendor.description.displayName,
+        vendorId: need.vendorId,
+        service: {
+          name: vendor.description.displayName,
+          logoUrl: vendor.description.logo?.url,
+          color: vendor.description.color,
+        },
+      })
+    }
+  }
+  return blocked
 }
 
 /** Names as a sentence lists them: "Google", "Google and Slack", "Google, Slack and GitHub". */

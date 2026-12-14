@@ -367,6 +367,13 @@ export type SupportedResource = {
   icon?: AvatarImage;
 
   /**
+   * Advisory sharing hint: true when bindings of this resource type are statically owner-only and
+   * can never be shared with collaborators (e.g. personal Gmail, personal Google Chat, MCP
+   * servers). Never used for access control — runtime observer verification remains authoritative.
+   */
+  ownerOnly?: boolean;
+
+  /**
    * If true, this resource type is independently grantable. The user can enable or disable it at
    * account-connection time, and the Workshop will request only the underlying authorization (e.g.
    * OAuth scopes) needed for the resource types they enable.

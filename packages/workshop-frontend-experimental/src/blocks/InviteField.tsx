@@ -62,9 +62,16 @@ export const InviteField = ({ value, onValueChange, onInvite, pending, suggestio
       setPlace({ top, left: box.left, width: box.width, maxHeight: Math.max(120, window.innerHeight - top - 16) })
     }
     follow()
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(follow) : undefined
+    if (anchor.current) {
+      resizeObserver?.observe(anchor.current)
+      const dialog = anchor.current.closest('[role="dialog"]')
+      if (dialog) resizeObserver?.observe(dialog)
+    }
     window.addEventListener('resize', follow)
     window.addEventListener('scroll', follow, true)
     return () => {
+      resizeObserver?.disconnect()
       window.removeEventListener('resize', follow)
       window.removeEventListener('scroll', follow, true)
     }

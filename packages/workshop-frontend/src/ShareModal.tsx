@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, use
 import { createPortal, flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
 import { Checkbox, Dialog, DropdownMenu, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
-import { CaretDown, CaretLeft, CaretRight, Check, Copy, Eye, Link, LockSimple, PencilSimple, ShieldWarning, Trash, UserPlus, UsersThree, X } from '@phosphor-icons/react'
+import { CaretDown, CaretLeft, CaretRight, Check, Copy, Eye, Link, LockSimple, PencilSimple, ShieldWarning, Trash, UserPlus, UsersThree, WarningCircle, X } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
 import {
   Overseer,
@@ -18,6 +18,7 @@ import {
   PermissionEdge,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
+import { resolveRequestedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
 import { ComposerChip } from './components/ComposerChip'
@@ -25,6 +26,7 @@ import { copyToClipboard } from './clipboard'
 import { isImeComposing } from './keyboardEvent'
 import { useServerConfig } from './ServerConfigContext'
 import { useUserDirectorySearch } from './features/user-directory/useUserDirectorySearch'
+import { useGatekeeperVendors } from './useGatekeeperVendors'
 import { useVendorBranding } from './useVendorBranding'
 import { ProtectedResourceList } from './ProtectedResourceList'
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
@@ -752,22 +754,43 @@ export default function ShareModal({
     }
   }
 
+  const vendors = useGatekeeperVendors(open ? authenticatedApi : null)
+  const ownerOnlyBlocked = useMemo(() => {
+    if (!requirements || requirements.length === 0 || vendors.length === 0) return []
+    const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
+    const blocked: Array<{ gatekeeperId: WorkpieceId; title: string; serviceName: string }> = []
+    for (const need of requirements) {
+      const vendor = byId.get(need.vendorId.toLowerCase())
+      if (!vendor) continue
+      const resolved = resolveRequestedResource(vendor.supportedResources, need.resourceUrl, need.resourceTypeId)
+      if (resolved.ok && resolved.resource.ownerOnly) {
+        blocked.push({
+          gatekeeperId: need.gatekeeperId,
+          title: need.resourceTitle || vendor.description.displayName,
+          serviceName: vendor.description.displayName,
+        })
+      }
+    }
+    return blocked
+  }, [requirements, vendors])
+
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
   // over the one connection) and the membership list is refetched once. Failures are not toasted:
   // the person's chip stays in the composer carrying the reason, so it can be fixed and resent.
   // The composer stays live meanwhile: more people can be staged (they wait for the next batch)
   // but none removed, since a call already issued cannot be cancelled.
-  const handleInvite = async (extra: StagedRecipient | null = null) => {
+  const handleInvite = async (extra: StagedRecipient | null = null, accessOverride?: GadgetAccess) => {
+    const effectiveAccess = accessOverride ?? inviteAccess
     const recipients = extra ? withRecipient(staged, extra) : staged
-    if (recipients.length === 0 || addingRef.current || inviteAccessForbidden) return
+    if (recipients.length === 0 || addingRef.current || (effectiveAccess === 'view' && !snapshotSharingEnabled)) return
     if (extra) stageRecipient(extra)
 
     addingRef.current = true
     setAdding(true)
     try {
       const settled = await Promise.allSettled(
-        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, inviteAccess), undefined)))
+        recipients.map(recipient => overseer.addCollaborator(recipient.id, grantFor(gadgetId, effectiveAccess), undefined)))
       const added: AiChatAuthorInfo[] = []
       // Given the snapshot but already holding the full gadget, which a share never narrows.
       const keptFull: string[] = []
@@ -784,7 +807,7 @@ export default function ShareModal({
           failed.push({ ...recipient, error: 'No account found for that username or email.' })
         } else {
           added.push(outcome.value.profile)
-          if (gadgetId !== undefined && inviteAccess === 'view' &&
+          if (gadgetId !== undefined && effectiveAccess === 'view' &&
               !holdsOnlyView(outcome.value.access, gadgetId)) {
             keptFull.push(outcome.value.profile.name)
           }
@@ -1396,7 +1419,7 @@ export default function ShareModal({
                 if (directoryOpen) event.preventDefault()
               }}
               onClick={() => void handleInvite(typedRecipient)}
-              disabled={!canSubmitInvite || adding}
+              disabled={!canSubmitInvite || adding || (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0)}
             >
               {adding ? 'Inviting…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
             </WorkshopButton>
@@ -1496,6 +1519,68 @@ export default function ShareModal({
           )}
 
           </div>
+          )}
+
+          {canInvite && inviteCount > 0 && inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && (
+            <section aria-label="Access check" role="alert" className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-kumo-line bg-kumo-tint/50 p-3 text-[12px]">
+              <div className="flex items-center gap-1.5 px-0.5 text-[13px] font-medium text-kumo-default">
+                <WarningCircle size={15} weight="fill" className="shrink-0 text-kumo-warning" />
+                <span className="break-words">
+                  Can’t open {ownerOnlyBlocked.length} of the {requirements?.length ?? ownerOnlyBlocked.length}{' '}
+                  {(requirements?.length ?? ownerOnlyBlocked.length) === 1 ? 'thing' : 'things'} it reads
+                </span>
+              </div>
+              <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
+                <ul className="divide-y divide-kumo-line/60">
+                  {ownerOnlyBlocked.map((item) => (
+                    <li key={item.gatekeeperId} className="flex items-center justify-between gap-2.5 px-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="break-words text-[13px] font-medium text-kumo-default">{item.title}</div>
+                        <div className="break-words text-[11.5px] text-kumo-subtle">
+                          {item.serviceName} · Private to your account
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
+                        Private
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3 py-2.5">
+                  {gadgetId !== undefined && snapshotSharingEnabled && (
+                    <WorkshopButton
+                      tone="primary"
+                      size="sm"
+                      disabled={adding}
+                      onClick={() => {
+                        setInviteAccess('view')
+                        void handleInvite(typedRecipient, 'view')
+                      }}
+                    >
+                      Share view only
+                    </WorkshopButton>
+                  )}
+                  <WorkshopButton
+                    tone={gadgetId !== undefined && snapshotSharingEnabled ? 'secondary' : 'primary'}
+                    size="sm"
+                    disabled={adding}
+                    onClick={() => void handleInvite(typedRecipient)}
+                  >
+                    Share anyway
+                  </WorkshopButton>
+                  {requirements && requirements.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={adding}
+                      onClick={() => openSubpage('resources')}
+                      className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
+                    >
+                      Review resources
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
           )}
 
           <section aria-labelledby="people-heading" className="mt-3">
