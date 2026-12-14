@@ -29,16 +29,20 @@ import {
 import {
   connectHandoffPageHtml, errorPageHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import { NONCE_KEY, advanceToOAuth, claimOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
+import {
+  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
+} from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
+  CredentialsExpiredError,
   isConnectionSuperseded,
   isCredentialsExpired,
+  scopeAuthority,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
 import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
-import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import { CacheAuthorityChangedError, KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { createPkce } from "@gadgets/gatekeeper-kit/oauth-client";
 import { PreviewOAuth, PreviewOAuthConfigurationError } from "@gadgets/gatekeeper-kit/preview-oauth";
@@ -272,7 +276,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 }
 
-/** The live grant: the token pair and the scopes it was requested with (the token response carries none). */
+/** The live grant: the token pair and its granted scopes (from the token response, or the requested scopes when omitted). */
 type GitLabGrant = GitLabOAuthGrant & { scopes: string[] };
 
 /** A reconnect's grant, staged until the Workshop confirms it, and the connection it replaces. */
@@ -300,6 +304,8 @@ const REPLACED_TOKEN_IDENTITY = "replaced-token";
 export class UserAccount extends DurableObject<Env> implements AccountCredentials {
   readonly #creds = new CredentialCoordinator<GitLabGrant>(this.ctx.storage.kv, {
     expiresAt: grant => grant.expiresAt,
+    authority: grant => scopeAuthority(grant.scopes),
+    onAuthorityChange: () => this.#access.invalidateAll(),
     // The layout before the kit, which the deployed internal stub wrote too, minus `scopes`.
     legacyKeys: ["accessToken", "accessTokenExpiresAt", "refreshToken", "scopes"],
     upgrade: kv => {
@@ -333,7 +339,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
       try {
         const refreshed = await refreshAccessToken(gitlabInstance(this.env),
           { refreshToken: grant.refreshToken, ...oauthApp(this.env) });
-        return { ...refreshed, scopes: grant.scopes };
+        return { ...refreshed, scopes: refreshed.scopes ?? grant.scopes };
       } catch (error) {
         if (isCredentialsExpired(error)) throw error;
         throw new Error("Could not refresh GitLab credentials; please try again shortly.", { cause: error });
@@ -350,7 +356,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
   // has confirmed dead, serves no answer but throws: its access can no longer be determined.
   readonly #access = new KvTtlCache(this.ctx.storage.kv,
     async () => (await this.#creds.snapshot(this.#recovery.refresh, this.#recovery)).generation,
-    { name: "access" });
+    { name: "access", onAuthorityChange: "throw" });
 
   async setCallback(callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string,
                     requestedScopes: string[], ephemeral: boolean): Promise<void> {
@@ -378,13 +384,16 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    */
   async beginOAuthFlow(initiationNonce: string, redirectUri: string):
       Promise<{ oauthNonce: string; scopes: string[]; codeChallenge: string } | null> {
-    // Reading the generation below writes one, which an old link to a deleted account must not.
-    if (this.ctx.storage.kv.get(NONCE_KEY) === undefined) return null;
     const pkce = await createPkce();
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), {
-      codeVerifier: pkce.codeVerifier,
-      redirectUri,
-      startedUnder: this.#creds.connectionGeneration(),
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => {
+      // Normalize any legacy pre-kit grant before capturing the reconnect generation fence so
+      // post-exchange `isCurrentConnection()` (which stays read-only) finds the canonical key.
+      this.#creds.stored();
+      return {
+        codeVerifier: pkce.codeVerifier,
+        redirectUri,
+        startedUnder: this.#creds.connectionGeneration(),
+      };
     });
     if (oauthNonce === null) return null;
     const scopes = this.ctx.storage.kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
@@ -409,16 +418,17 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
     if (!callback) {
       throw new Error("Took too long to complete authorization. Please try again.");
     }
+    // Migrate any pre-kit legacy grant for callbacks started before upgrade (where beginOAuthFlow
+    // captured startedUnder without normalizing legacy keys), keeping the post-exchange check read-only.
+    if (!attempt.firstConnect) this.#creds.stored();
 
     const scopes = kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
-    const grant: GitLabGrant = {
-      ...await exchangeAuthCode(gitlabInstance(this.env), {
-        code, ...oauthApp(this.env), codeVerifier: attempt.codeVerifier,
-        // The exchange must repeat the authorize request's redirect_uri exactly (RFC 6749 §4.1.3).
-        redirectUri: attempt.redirectUri,
-      }),
-      scopes,
-    };
+    const exchanged = await exchangeAuthCode(gitlabInstance(this.env), {
+      code, ...oauthApp(this.env), codeVerifier: attempt.codeVerifier,
+      // The exchange must repeat the authorize request's redirect_uri exactly (RFC 6749 §4.1.3).
+      redirectUri: attempt.redirectUri,
+    });
+    const grant: GitLabGrant = { ...exchanged, scopes: exchanged.scopes ?? scopes };
 
     // A disconnect may have landed during the exchange: a finished one wiped the account and its
     // callback, one still running has moved the connection generation `connect` fences on. The
@@ -432,6 +442,16 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
 
     let handoff: ConnectHandoff;
     if (!attempt.firstConnect) {
+      if (!isCurrentConnectAttempt(kv, oauthNonce)
+        || !this.#creds.isCurrentConnection(attempt.startedUnder)) {
+        // Follow discardMint's policy: revoke only when the account was disconnected (nothing live
+        // to harm). Older self-hosted GitLab (Doorkeeper token reuse) can return the live pair on
+        // a reconnect, so revoking while a live grant remains could kill the working connection.
+        if (this.#creds.stored() === undefined) {
+          await this.#revokeTokens(grant.refreshToken, grant.accessToken);
+        }
+        throw new Error("This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.");
+      }
       // The reconnect URL is a bearer capability, so the new grant is only staged until the
       // Workshop has confirmed the browser that finished the flow is the owner's (see
       // commitReconnect). Bound gadgets keep reading the current token meanwhile.
@@ -471,7 +491,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    * Makes the grant staged under `stageId` live; see GatekeeperUser.commitReconnect. A reconnect
    * replaces the connection that was live when it started, so one that another reconnect has
    * overtaken -- its code exchange was still running while the newer flow finished -- is not
-   * committed over the newer grant: its tokens are revoked instead.
+   * committed over the newer grant.
    */
   async commitReconnect(stageId: string): Promise<void> {
     const staged = commitStagedCredentials<ReconnectStage>(this.ctx.storage.kv, Date.now(), stageId);
@@ -480,7 +500,9 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
       this.#creds.connect(staged.grant, { ifGeneration: staged.startedUnder });
     } catch (error) {
       if (!isConnectionSuperseded(error)) throw error;
-      await this.#revokeTokens(staged.grant.refreshToken, staged.grant.accessToken);
+      if (this.#creds.stored() === undefined) {
+        await this.#revokeTokens(staged.grant.refreshToken, staged.grant.accessToken);
+      }
       throw new Error("This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
         { cause: error });
     }
@@ -496,11 +518,12 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    */
   async getUser(): Promise<StoredUser> {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.#creds.stored()) throw new CredentialsExpiredError("This account is not connected.");
       const generation = this.#creds.connectionGeneration();
       const stored = this.ctx.storage.kv.get<StoredUser>("user");
       if (stored?.generation === generation) return stored;
       const { id } = await withAccountApi(this.env, this, api => api.getCurrentUser(), { replayable: true });
-      if (this.#creds.connectionGeneration() === generation) {
+      if (this.#creds.isCurrentConnection(generation)) {
         const user = { id, generation };
         this.ctx.storage.kv.put<StoredUser>("user", user);
         return user;
@@ -553,47 +576,47 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
     // GitLab answers for one project, feature or item per request, so each ID is cached on its own,
     // and a later failure keeps what earlier requests learned. Each project is asked once, first,
     // then each feature an ID needs, then the items a few at a time: a listing can name many.
-    const generation = this.#creds.connectionGeneration();
     try {
-      const projects = new Map<number, boolean>();
-      for (const { projectId } of required) {
-        if (projects.has(projectId)) continue;
-        projects.set(projectId, await this.#access.cached(projectSubresourceId(projectId), projectAccessTtl,
-          () => canSeeProject(this.env, this, projectId)));
-      }
-      const features = new Map<string, boolean>();
-      for (const { projectId, feature } of required) {
-        if (feature === undefined || !projects.get(projectId)) continue;
-        const id = featureSubresourceId(projectId, feature);
-        if (features.has(id)) continue;
-        features.set(id, await this.#access.cached(id, projectAccessTtl,
-          () => canReadProjectFeature(this.env, this, projectId, feature)));
-      }
-      const summaries = new Map<number, Promise<Set<number>>>();
-      const answers = await mapLimit(subresources.map((subresource, index) => ({ subresource, ...required[index] })),
-        ITEM_CHECK_CONCURRENCY, async ({ subresource, projectId, item, feature }) => {
-          if (!projects.get(projectId)) return false;
-          if (item === undefined || feature === undefined) return true;
-          if (!features.get(featureSubresourceId(projectId, feature))) return false;
-          if (item.kind === "feature") return true;
-          if (item.kind !== "job") {
-            return await this.#access.cached(subresource, projectAccessTtl,
-              () => canReadProjectItem(this.env, this, projectId, item));
-          }
-          // A running job's log may yet become a debug trace, and it may yet upload a restricted
-          // test report, so an answer allowing it is kept no longer than a denial.
-          return (await this.#access.cached(subresource,
-            ({ readable, running }: JobDataAccess) =>
-              readable && !running ? PROJECT_ACCESS_ALLOWED_TTL_MS : PROJECT_ACCESS_DENIED_TTL_MS,
-            () => item.data === "trace"
-              ? canReadJobLog(this.env, this, projectId, item.jobId)
-              : canReadJobTestReport(this.env, this, projectId, item.jobId, summaries))).readable;
-        });
-      if (this.#creds.connectionGeneration() !== generation) {
-        throw new Error("GitLab credentials changed while access was being checked. Please try again.");
-      }
-      return answers;
+      return await this.#access.fenced(async () => {
+        const projects = new Map<number, boolean>();
+        for (const { projectId } of required) {
+          if (projects.has(projectId)) continue;
+          projects.set(projectId, await this.#access.cached(projectSubresourceId(projectId), projectAccessTtl,
+            () => canSeeProject(this.env, this, projectId)));
+        }
+        const features = new Map<string, boolean>();
+        for (const { projectId, feature } of required) {
+          if (feature === undefined || !projects.get(projectId)) continue;
+          const id = featureSubresourceId(projectId, feature);
+          if (features.has(id)) continue;
+          features.set(id, await this.#access.cached(id, projectAccessTtl,
+            () => canReadProjectFeature(this.env, this, projectId, feature)));
+        }
+        const summaries = new Map<number, Promise<Set<number>>>();
+        return await mapLimit(subresources.map((subresource, index) => ({ subresource, ...required[index] })),
+          ITEM_CHECK_CONCURRENCY, async ({ subresource, projectId, item, feature }) => {
+            if (!projects.get(projectId)) return false;
+            if (item === undefined || feature === undefined) return true;
+            if (!features.get(featureSubresourceId(projectId, feature))) return false;
+            if (item.kind === "feature") return true;
+            if (item.kind !== "job") {
+              return await this.#access.cached(subresource, projectAccessTtl,
+                () => canReadProjectItem(this.env, this, projectId, item));
+            }
+            // A running job's log may yet become a debug trace, and it may yet upload a restricted
+            // test report, so an answer allowing it is kept no longer than a denial.
+            return (await this.#access.cached(subresource,
+              ({ readable, running }: JobDataAccess) =>
+                readable && !running ? PROJECT_ACCESS_ALLOWED_TTL_MS : PROJECT_ACCESS_DENIED_TTL_MS,
+              () => item.data === "trace"
+                ? canReadJobLog(this.env, this, projectId, item.jobId)
+                : canReadJobTestReport(this.env, this, projectId, item.jobId, summaries))).readable;
+          });
+      });
     } catch (error) {
+      if (error instanceof CacheAuthorityChangedError) {
+        throw new Error("GitLab credentials changed while access was being checked. Please try again.", { cause: error });
+      }
       if (!(error instanceof GitLabApiError)) throw error;
       // oxlint-disable-next-line eslint/preserve-caught-error -- the cause would carry GitLab's text.
       throw new Error(`GitLab could not check access (${error.status}). Please try again.`);

@@ -334,30 +334,73 @@ describe("withAccountApi", () => {
 });
 
 describe("UserAccount.commitReconnect", () => {
-  it("discards a reconnect that another overtook, revoking its tokens rather than committing them over the newer grant", async () => {
+  it("discards a reconnect that another overtook without revoking while a live grant remains", async () => {
     // Reconnect 1's code exchange is still running when reconnect 2 starts, finishes and is
-    // committed. Reconnect 1's ticket is still good once its exchange returns, but the connection
-    // it was to replace is gone: committing it would put its tokens -- perhaps another GitLab
-    // user's -- over the grant the owner confirmed last.
+    // committed. Reconnect 1 is rejected before staging so it neither overwrites a newer stage nor
+    // commits over the grant the owner confirmed last, and its tokens are dropped unrevoked
+    // (following discardMint: GitLab token reuse can return the live pair).
     const id = await seedAccount();
     await hooks().installCallback(id);
     await runInDurableObject(accountStub(id), async account => {
       const revoked = fakeOAuth(async code => {
         if (code === "code-1") await account.commitReconnect(await stageReconnect(account, "code-2"));
       });
-      const overtaken = await stageReconnect(account, "code-1");
-      await expect(account.commitReconnect(overtaken)).rejects.toThrow(/reconnected again/);
-      expect(revoked.toSorted()).toEqual(["access-1", "refresh-1"]);
+      await expect(stageReconnect(account, "code-1")).rejects.toThrow(/reconnected again/);
+      expect(revoked).toEqual([]);
       expect(await account.getAccessToken()).toBe("access-2");
     });
   });
 
-  it("commits a reconnect whose grant was only refreshed meanwhile", async () => {
-    // A refresh rotates the replaced grant's tokens, but it is still the connection the reconnect
-    // set out to replace.
-    const id = await seedAccount({ refreshToken: "refresh-0", expiresInMs: 0 });
+  it("does not revoke the live pair when a second reconnect link is armed while a token-reusing exchange is in flight", async () => {
+    // Older self-hosted GitLab (Doorkeeper token reuse) can return the same access/refresh pair as
+    // the live connection. Arming a second reconnect link while the first exchange is in flight
+    // must discard the superseded exchange without revoking the live tokens.
+    const id = await seedAccount({ accessToken: "live-access", refreshToken: "live-refresh" });
     await hooks().installCallback(id);
-    fakeOAuth();
+    await runInDurableObject(accountStub(id), async account => {
+      const revoked: string[] = [];
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        const body = new URLSearchParams(String(init?.body ?? ""));
+        if (url.pathname === "/oauth/revoke") {
+          revoked.push(body.get("token") ?? "");
+          return new Response(null, { status: 200 });
+        }
+        if (url.pathname === "/oauth/token" && body.get("grant_type") === "authorization_code") {
+          await account.prepareReconnect("newer-initiation");
+          return json({
+            access_token: "live-access",
+            refresh_token: "live-refresh",
+            token_type: "Bearer",
+            expires_in: 7200,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.pathname}`);
+      });
+      await expect(stageReconnect(account, "code-1")).rejects.toThrow(/reconnected again/);
+      expect(revoked).toEqual([]);
+      expect(await account.getAccessToken()).toBe("live-access");
+    });
+  });
+
+  it("commits a reconnect whose grant was refreshed meanwhile, even if refresh reported changed scopes", async () => {
+    // A refresh rotates the replaced grant's tokens (and may rotate cache partitions if scopes
+    // changed), but it is still the connection lifecycle the reconnect set out to replace.
+    const id = await seedAccount({ refreshToken: "refresh-0", expiresInMs: 0, scopes: ["api", "write_repository"] });
+    await hooks().installCallback(id);
+    let next = 0;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const body = new URLSearchParams(String(init?.body ?? ""));
+      if (url.pathname === "/oauth/token" && body.get("grant_type") === "authorization_code") {
+        next++;
+        return json({ ...tokenResponse(next), scope: "api write_repository" });
+      }
+      if (url.pathname === "/oauth/token" && body.get("grant_type") === "refresh_token") {
+        return json({ ...tokenResponse(10), scope: "read_api" });
+      }
+      throw new Error(`unexpected fetch: ${url.pathname}`);
+    });
     const stageId = await runInDurableObject(accountStub(id), async account => await stageReconnect(account, "code-1"));
     expect(await token(id)).toBe("access-10");
     await runInDurableObject(accountStub(id), async account => { await account.commitReconnect(stageId); });
@@ -531,5 +574,52 @@ describe("GatekeeperUserImpl identity", () => {
     expect(described.displayName).toBe("Ada");
     confirmed = false;
     expect(await unwrap(await hooks().userEmail(id))).toBeNull();
+  });
+
+  it("allows reconnecting an unmigrated legacy account directly", async () => {
+    fakeOAuth();
+    const id = env.USER_ACCOUNT.newUniqueId().toString();
+    await hooks().installCallback(id);
+    // Seed only pre-kit legacy keys, with no canonical `credentials` record.
+    await runInDurableObject(accountStub(id), async (_account, state) => {
+      state.storage.kv.put("accessToken", "legacy-access");
+      state.storage.kv.put("refreshToken", "legacy-refresh");
+      state.storage.kv.put("accessTokenExpiresAt", Date.now() + 3_600_000);
+    });
+
+    await runInDurableObject(accountStub(id), async account => {
+      const stageId = await stageReconnect(account, "code-1");
+      await account.commitReconnect(stageId);
+      expect(await account.getAccessToken()).toBe("access-1");
+    });
+  });
+
+  it("allows completing a reconnect whose OAuth nonce was issued before upgrade on a legacy account", async () => {
+    fakeOAuth();
+    const id = env.USER_ACCOUNT.newUniqueId().toString();
+    await hooks().installCallback(id);
+    const oauthNonce = "pre-upgrade-oauth-nonce";
+    // Simulate pre-upgrade beginOAuthFlow: legacy keys only + connectionGeneration captured in nonce.
+    await runInDurableObject(accountStub(id), async (_account, state) => {
+      state.storage.kv.put("accessToken", "legacy-access");
+      state.storage.kv.put("refreshToken", "legacy-refresh");
+      state.storage.kv.put("accessTokenExpiresAt", Date.now() + 3_600_000);
+      state.storage.kv.put("credentials:connection", "pre-upgrade-gen");
+      state.storage.kv.put("nonce", {
+        value: oauthNonce,
+        expiresAt: Date.now() + 600_000,
+        stage: "oauth",
+        codeVerifier: "verifier",
+        redirectUri: getRedirectUri(env),
+        startedUnder: "pre-upgrade-gen",
+      });
+    });
+
+    await runInDurableObject(accountStub(id), async account => {
+      const handoff = await account.acceptAuthCode("code-1", oauthNonce);
+      expect(handoff?.ticket).toMatch(/^[0-9a-f]+$/);
+      await account.commitReconnect(handoff!.ticket);
+      expect(await account.getAccessToken()).toBe("access-1");
+    });
   });
 });

@@ -671,4 +671,42 @@ describe("UserAccount with a non-expiring grant", () => {
     expect(github.tokenRequests).toEqual([]);
     expect(events()).toEqual(["complete", "credentialsExpired"]);
   });
+
+  it("fences a pre-upgrade reconnect callback without startedUnder if another reconnect commits during its exchange", async () => {
+    const github = new FakeGitHub();
+    const { account } = await connect(github, tokens(1));
+    const oauthNonce = "a".repeat(64);
+    let stageId!: string;
+    await runInDurableObject(account, async (_instance, state) => {
+      // Seed a pre-upgrade OAuth attempt (no startedUnder) plus a previously staged reconnect.
+      state.storage.kv.put("nonce", {
+        value: oauthNonce,
+        expiresAt: Date.now() + 600_000,
+        stage: "oauth",
+        reconnect: true,
+      });
+      state.storage.kv.put("stagedCredentials", {
+        creds: { accessToken: "gho_staged", scopes: ["repo"] },
+        stageId: "stage-winner",
+        expiresAt: Date.now() + 600_000,
+      });
+      stageId = "stage-winner";
+    });
+
+    // While the pre-upgrade callback is exchanging its code, the previously staged ticket commits.
+    const release = Promise.withResolvers<void>();
+    github.respondToken = async () => {
+      await release.promise;
+      return json(tokens(2));
+    };
+
+    const failed = rejection(account.acceptAuthCode("legacy-code", oauthNonce));
+    await vi.waitUntil(() => github.tokenRequests.length > 0);
+    await account.commitReconnect(stageId);
+    release.resolve();
+
+    expect(String(await failed)).toMatch(/reconnected again/);
+    expect(github.revoked).toEqual(["gho_2"]);
+    expect(await account.getAccessToken()).toBe("gho_staged");
+  });
 });

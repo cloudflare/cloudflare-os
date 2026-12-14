@@ -702,6 +702,24 @@ describe("OAuth", () => {
     });
   });
 
+  it("preserves provider-reported scopes on code exchange and refresh when present", async () => {
+    fakeFetch([
+      json({ ...fx.oauthTokenResponse.data, scope: "api  write_repository " }),
+      json({ ...fx.oauthRefreshResponse.data, scope: "read_user" }),
+      json({ ...fx.oauthRefreshResponse.data, scope: "" }),
+    ]);
+    const exchanged = await exchangeAuthCode(INSTANCE, {
+      code: "c", clientId: "app", clientSecret: "s", redirectUri: "r", codeVerifier: "v",
+    }, 0);
+    expect(exchanged.scopes).toEqual(["api", "write_repository"]);
+
+    const narrowed = await refreshAccessToken(INSTANCE, { refreshToken: "old", clientId: "app", clientSecret: "s" }, 0);
+    expect(narrowed.scopes).toEqual(["read_user"]);
+
+    const empty = await refreshAccessToken(INSTANCE, { refreshToken: "old", clientId: "app", clientSecret: "s" }, 0);
+    expect(empty.scopes).toEqual([]);
+  });
+
   it("reports only invalid_grant as the grant's death: a 5xx or an Access redirect is the request failing", async () => {
     fakeFetch([
       json(fx.oauthInvalidGrantResponse.data, { status: 400 }),
