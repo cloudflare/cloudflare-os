@@ -23,9 +23,9 @@ export const ShareWarning = ({ resources, onReview, children }: {
         </li>
       ))}
     </ul>
-    <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3.5 py-3">
+    <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3.5 py-2.5 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
       {children}
-      <Button variant="ghost" onClick={onReview} className="ms-auto">Review resources</Button>
+      <Button variant="ghost" onClick={onReview} className="ms-auto text-kumo-subtle">Review</Button>
     </div>
   </div>
 )

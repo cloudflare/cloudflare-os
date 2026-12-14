@@ -2161,7 +2161,7 @@ describe('ShareModal', () => {
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
       expect(button(rendered, 'Invite anyway')).toBeDefined()
-      await click(button(rendered, 'Review resources'))
+      await click(button(rendered, 'Review'))
       await click(button(rendered, 'Delete Inbox from workspace'))
       await click(button(rendered, 'Delete'))
       expect(rendered.textContent).not.toContain('Invite anyway')

@@ -5,9 +5,8 @@ import type { VendorBranding } from '../../useVendorBranding'
 
 export type WarningResource = VendorBranding & { key: string; title: string; serviceName: string }
 
-export const ShareWarning = ({ resources, total, onReview, children }: {
+export const ShareWarning = ({ resources, onReview, children }: {
   resources: readonly WarningResource[]
-  total: number
   onReview: () => void
   children: ReactNode
 }) => (
@@ -15,8 +14,7 @@ export const ShareWarning = ({ resources, total, onReview, children }: {
     <div className="flex items-center gap-1.5 px-0.5 text-[13px] font-medium text-kumo-default">
       <WarningCircle size={15} weight="fill" className="shrink-0 text-kumo-warning" />
       <span className="break-words">
-        Can’t open {resources.length} of the {total}{' '}
-        {total === 1 ? 'thing' : 'things'} it reads
+        {resources.length === 1 ? 'Can’t open it without access to this' : 'Can’t open it without access to these'}
       </span>
     </div>
     <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
@@ -49,7 +47,7 @@ export const ShareWarning = ({ resources, total, onReview, children }: {
           onClick={onReview}
           className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default"
         >
-          Review resources
+          Review
         </button>
       </div>
     </div>

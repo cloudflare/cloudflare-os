@@ -1233,7 +1233,7 @@ export default function ShareModal({
           </div>
         )}
         {changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.profileId === profile.id && (
-          <ShareWarning resources={privateResources} total={total} onReview={() => openSubpage('resources')}>
+          <ShareWarning resources={privateResources} onReview={() => openSubpage('resources')}>
             <WorkshopButton tone="primary" size="sm" onClick={() => setConfirmationTarget(null)}>Keep view only</WorkshopButton>
             <WorkshopButton tone="secondary" size="sm" disabled={confirmationBusy || !checkReady} onClick={() => {
               setConfirmationTarget(null)
@@ -1561,7 +1561,7 @@ export default function ShareModal({
           )}
 
           {confirmation?.kind === 'invite' && (
-            <ShareWarning resources={privateResources} total={total} onReview={() => openSubpage('resources')}>
+            <ShareWarning resources={privateResources} onReview={() => openSubpage('resources')}>
               {gadgetId !== undefined && snapshotSharingEnabled && (
                 <WorkshopButton tone="primary" size="sm" disabled={!canSubmitInvite || adding} onMouseDown={keepHighlight} onClick={() => {
                   setInviteAccess('view')

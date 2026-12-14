@@ -162,8 +162,8 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
   const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
   const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
-  const count = resources?.length ?? 0
-  const warning = privateResources.length > 0 ? `Can’t open ${privateResources.length} of the ${count} ${count === 1 ? 'thing' : 'things'} it reads` : undefined
+  const warning = privateResources.length === 1 ? 'Can’t open it without access to this'
+    : privateResources.length > 1 ? 'Can’t open it without access to these' : undefined
   const confirmingInvite = confirmation?.kind === 'invite' && warning !== undefined
 
   const handleInviteSubmit = (userId: string) => {

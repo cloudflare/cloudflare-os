@@ -20,6 +20,7 @@ export function useGatekeeperVendorsStatus(
   useEffect(() => {
     if (!authenticatedApi) return
     let cancelled = false
+    setState((prev) => (prev.settled ? { vendors: EMPTY, settled: false } : prev))
 
     let promise = cachedPromises.get(authenticatedApi)
     if (!promise) {
