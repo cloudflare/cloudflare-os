@@ -5,6 +5,7 @@ import { DEFAULT_CHAT_MODE } from './modelSelection'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
+import type { LoggedConnectionWork } from './features/connection-preview/connectionPreview'
 import type {
   ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiChatSubscriber, Overseer,
   WorkpieceSummary,
@@ -637,13 +638,22 @@ describe("a resource the agent created", () => {
     const server = makeOverseer()
     withChatApi(server)
     // Only the newer file's preview is offered, and the row opens the older one or nothing.
-    await renderChat(server.overseer, { connectionPreviews: { offered: [newer], onOpen } })
+    await renderChat(server.overseer, {
+      connectionPreviews: {
+        previews: [{ preview: newer, hasPending: true }], whole: new Map(), onOpen, onConnectionsChange: () => {},
+      },
+    })
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [file(1), file(2)] })
     expect(document.body.textContent).toContain('2 requests')
     expect(preview()).toBeUndefined()
 
-    await renderChat(server.overseer, { connectionPreviews: { offered: [newer, older], onOpen } })
+    await renderChat(server.overseer, {
+      connectionPreviews: {
+        previews: [{ preview: newer, hasPending: true }, { preview: older, hasPending: true }], whole: new Map(), onOpen,
+        onConnectionsChange: () => {},
+      },
+    })
     await act(async () => preview()!.click())
     expect(onOpen).toHaveBeenCalledExactlyOnceWith(older)
   })
@@ -1370,5 +1380,167 @@ describe('focus chip', () => {
     // The preview closed, the gadget's offer was turned down with that message.
     await show(5, 5)
     expect(chip()).toBeNull()
+  })
+})
+
+describe('connection previews in the transcript', () => {
+  const user = { type: 'user', id: 'me', name: 'Me' } as const
+  // A document connection with a preview of its own, and a folder whose files each are one.
+  const DOC = 7
+  const FOLDER = 8
+  const plan = { gatekeeperId: DOC, title: 'Plan', iconUrl: 'data:,doc' }
+  const reply = (sequence: number, message: string, author: typeof agent | typeof user = agent) =>
+    ({ chatId: 1, sequence, timestamp: new Date(), author, type: 'message', message }) as AiChatMessage
+  const logged = (sequence: number, log: ActionLogEntry) =>
+    ({ chatId: 1, sequence, timestamp: new Date(), author: agent, type: 'action', actionId: log.id, actionLog: log }) as AiChatMessage
+  const read = (id: number, over = {}) =>
+    entry(id, { gatekeeperId: DOC, type: 'observation', state: 'approved', chatId: 1, ...over })
+  const edit = (id: number, anchor: string, label = `File ${anchor}`) => entry(id, {
+    gatekeeperId: FOLDER, chatId: 1, resourceTitle: 'Finance',
+    description: {
+      title: 'Edit', description: '', implementsRevert: false, autoApprovable: false,
+      location: { anchor, label },
+    },
+  })
+  const cards = () => [...document.querySelectorAll('button')]
+    .filter(b => b.textContent?.includes('Click to'))
+    .map(b => b.textContent)
+
+  async function renderTranscript(
+    messages: AiChatMessage[],
+    onOpen = vi.fn<(preview: unknown) => void>(),
+    onConnectionsChange = vi.fn<(work: readonly LoggedConnectionWork[]) => void>(),
+  ) {
+    const server = makeOverseer()
+    const chat = withChatApi(server, undefined, [openChat])
+    await renderChat(server.overseer, {
+      selectedChatId: 1,
+      connectionPreviews: {
+        previews: [
+          { preview: plan, hasPending: false },
+          { preview: { gatekeeperId: FOLDER, item: 'b', title: 'File b', connectionTitle: 'Finance', iconUrl: 'data:,folder' }, hasPending: true },
+        ],
+        whole: new Map([[DOC, plan]]),
+        onOpen,
+        onConnectionsChange,
+      },
+    })
+    await server.resolveSubscription()
+    await server.resolvePendingQuery({ entries: [] })
+    for (const message of messages) chat.emitMessage(message)
+    flushFrames()
+    return { onOpen, chat }
+  }
+
+  it('offers each preview once in a turn, and again in the next, opening it only when clicked', async () => {
+    const { onOpen } = await renderTranscript([
+      reply(0, 'Reading the plan.'),
+      logged(1, read(1)),
+      logged(2, read(2)),
+      reply(3, 'Again?', user),
+      reply(4, 'Reading it again.'),
+      logged(5, read(3)),
+    ])
+
+    expect(cards()).toEqual(['PlanPreview · Click to open preview', 'PlanPreview · Click to open preview'])
+    expect(onOpen).not.toHaveBeenCalled()
+    await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Plan'))!.click())
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(plan)
+  })
+
+  it('offers the item a change names, with what is waiting, and nothing of what is no work', async () => {
+    await renderTranscript([
+      reply(0, 'Editing.'),
+      // The preview's own read, a discarded draft and a connection with no preview of its own.
+      logged(1, read(1, { from: 'gadget', gadgetId: DOC })),
+      logged(2, entry(2, { gatekeeperId: DOC, chatId: 1, creation: true, state: 'rejected' })),
+      logged(3, read(3, { gatekeeperId: FOLDER })),
+      logged(4, edit(4, 'a')),
+      logged(5, edit(5, 'b')),
+      logged(6, edit(6, 'a')),
+    ])
+
+    expect(cards()).toEqual([
+      'File aFinance · Click to open preview', 'File bPendingFinance · Click to preview changes',
+    ])
+    // A file not listed yet is drawn under its connection's icon all the same.
+    const icons = [...document.querySelectorAll('button img')].map(img => img.getAttribute('src'))
+    expect(icons).toEqual(['data:,folder', 'data:,folder'])
+  })
+
+  it('keeps one card through a message steered into the turn', async () => {
+    await renderTranscript([
+      reply(0, 'Reading the plan.'),
+      logged(1, read(1)),
+      { ...reply(2, 'Also check the dates.', user), steered: true } as AiChatMessage,
+      reply(3, 'Reading it again.'),
+      logged(4, read(2)),
+    ])
+
+    expect(cards()).toEqual(['PlanPreview · Click to open preview'])
+  })
+
+  it('offers the preview again after a call to the agent starts another turn', async () => {
+    const callback = {
+      chatId: 1, sequence: 2, timestamp: new Date(), author: agent, type: 'agentCallback', methodName: 'remind', argsSummary: '',
+    } as unknown as AiChatMessage
+    await renderTranscript([
+      reply(0, 'Reading the plan.'),
+      logged(1, read(1)),
+      callback,
+      reply(3, 'Reminded, reading it.'),
+      logged(4, read(2)),
+    ])
+
+    expect(cards()).toEqual(['PlanPreview · Click to open preview', 'PlanPreview · Click to open preview'])
+  })
+
+  it("gives a write that no agent's work holds its card on its own row", async () => {
+    // A gadget's write on the chat's branch, logged on its own after the turn ended.
+    await renderTranscript([
+      reply(0, 'Done.'),
+      reply(1, 'Thanks.', user),
+      logged(2, entry(2, { gatekeeperId: DOC, chatId: 1, from: 'gadget', gadgetId: 3 })),
+    ])
+
+    expect(cards()).toEqual(['PlanPreview · Click to open preview'])
+  })
+
+  it('reports the connection an accepted request brought in, which no action does', async () => {
+    const request = {
+      chatId: 1, sequence: 0, timestamp: new Date(), author: agent, type: 'connectionRequest', requestId: 'r',
+      vendorId: 'docs', vendorName: 'Docs', reason: 'To read the plan.', state: 'accepted', gatekeeperId: 9,
+    } as unknown as AiChatMessage
+    const onConnectionsChange = vi.fn<(work: readonly LoggedConnectionWork[]) => void>()
+    await renderTranscript([request], undefined, onConnectionsChange)
+
+    expect(onConnectionsChange).toHaveBeenLastCalledWith([{ gatekeeperId: 9 }])
+  })
+
+  it('reports the connection a message was sent focused on, which the chat is granted without any action', async () => {
+    const focused = { ...reply(0, 'Tighten this up.', user), focus: { gadgetId: 9, gadgetTitle: 'Plan' } } as AiChatMessage
+    const onConnectionsChange = vi.fn<(work: readonly LoggedConnectionWork[]) => void>()
+    await renderTranscript([focused, reply(1, 'Done.')], undefined, onConnectionsChange)
+
+    expect(onConnectionsChange).toHaveBeenLastCalledWith([{ gatekeeperId: 9 }])
+  })
+
+  it('reports what the actions the chat logged worked on, each item as it was last named', async () => {
+    const onConnectionsChange = vi.fn<(work: readonly LoggedConnectionWork[]) => void>()
+    const { chat } = await renderTranscript([
+      // A preview's read of itself is no work, and brings nothing in.
+      logged(0, read(1, { gatekeeperId: 8, from: 'gadget', gadgetId: 8 })),
+      logged(1, read(2, { gatekeeperId: 9, from: 'gadget', gadgetId: 3 })),
+      logged(2, edit(3, 'a')),
+      logged(3, edit(4, 'a', 'File a (final)')),
+    ], undefined, onConnectionsChange)
+    const work = [{ gatekeeperId: 9 }, { gatekeeperId: FOLDER, item: { anchor: 'a', label: 'File a (final)' } }]
+    expect(onConnectionsChange).toHaveBeenLastCalledWith(work)
+
+    // Told again at a later action, for what a listing that failed missed.
+    const told = onConnectionsChange.mock.calls.length
+    chat.emitMessage(logged(4, read(5, { gatekeeperId: 9 })))
+    flushFrames()
+    expect(onConnectionsChange.mock.calls.slice(told)).toEqual([[work]])
   })
 })

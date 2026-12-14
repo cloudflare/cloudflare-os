@@ -1,16 +1,20 @@
 import type { GadgetSummary, WorkpieceId, WorkpieceSummary } from '@gadgets/workshop-shared/api'
+import type { ConnectionPreview } from '../connection-preview/connectionPreview'
 
 /**
  * What the workspace pane shows: a workpiece (`app`, any of its tabs), nothing (`chat`, the pane
- * closed), or activity. `appId` is the workpiece the editor selects. Open, it is the one shown, and
- * is absent only while lazily migrating the legacy "open" value. Closed or showing activity, it is
- * the one the pane was showing, so that leaving it doesn't move the selection; that is kept in
- * memory only, never persisted.
+ * closed), activity, or a connection's preview. `appId` is the workpiece the editor selects. Open,
+ * it is the one shown, and is absent only while lazily migrating the legacy "open" value. Closed or
+ * showing activity or a preview, it is the one the pane was showing, so that leaving it doesn't
+ * move the selection; that is kept in memory only, never persisted, and neither are activity and
+ * previews. A preview reads on the branch of the chat it was opened beside (`chatId`), and is
+ * shown beside no other.
  */
 export type WorkspaceView =
   | { mode: 'chat'; appId?: WorkpieceId }
   | { mode: 'app'; appId?: WorkpieceId }
   | { mode: 'activity'; appId?: WorkpieceId }
+  | { mode: 'preview'; preview: ConnectionPreview; chatId: number | null; appId?: WorkpieceId }
 
 /** The view with the pane closed, remembering the selected workpiece. */
 export const closedWorkspaceView = (selected: WorkpieceId | null): Extract<WorkspaceView, { mode: 'chat' }> =>

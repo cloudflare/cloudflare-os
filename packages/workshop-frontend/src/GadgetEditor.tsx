@@ -92,11 +92,12 @@ import { WorkshopButton, WorkshopIconButton, WorkshopInput } from './components/
 import { useActionEntries, useActions } from './useActions'
 import { ConnectionPreviewPane } from './features/connection-preview/ConnectionPreviewPane'
 import {
-  itemFocusOf, previewAt, previewKey, previewOffers, type ConnectionPreview,
+  itemFocusOf, previewAt, previewKey, previewOffers, type ChatConnectionPreview, type ConnectionPreview,
 } from './features/connection-preview/connectionPreview'
-import { ClosedPreviewsMenu } from './features/connection-preview/ClosedPreviewsMenu'
-import { useAutoOpenConnectionPreview } from './features/connection-preview/useAutoOpenConnectionPreview'
+import { useChatConnectionPreviews } from './features/connection-preview/useChatConnectionPreviews'
+import { useDiscardedConnectionPreview } from './features/connection-preview/useDiscardedConnectionPreview'
 import { usePendingConnectionPreviews } from './features/connection-preview/usePendingConnectionPreviews'
+import { loadGatekeeperVendors } from './useGatekeeperVendors'
 import { usePreviewFocus } from './features/connection-preview/usePreviewFocus'
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog'
 import ReconnectingChip from './components/ReconnectingChip'
@@ -278,21 +279,28 @@ function PaneLabel({
 // only just fits doesn't look clipped.
 const TAB_REVEAL_MARGIN = 8
 
-// The workpiece tabs in the pane header, shown when the workspace holds more than one. The Outputs
-// rail only shows when the pane is closed, so without these an open output gives no sign that the
-// workspace holds others.
+// The workpiece tabs in the pane header, shown when the workspace holds more than one, together
+// with the previews of the chat's connections. The Outputs rail only shows when the pane is
+// closed, so without these an open output gives no sign that the workspace holds others.
 function PaneWorkpieceTabs({
   gadgets,
-  activeId,
+  previews,
+  open,
   onSelect,
+  onSelectPreview,
   onDelete,
 }: {
   gadgets: WorkpieceSummary[]
-  activeId: WorkpieceId | null
+  previews: readonly ChatConnectionPreview[]
+  // The workpiece open, or the key of the preview open (see previewKey).
+  open: { workpieceId: WorkpieceId | null } | { previewKey: string }
   onSelect: (id: WorkpieceId) => void
+  onSelectPreview: (preview: ConnectionPreview) => void
   // Asks to delete a gadget, from its tab's right-click menu; the caller confirms it.
   onDelete: (gadget: GadgetSummary) => void
 }) {
+  const activeId = 'workpieceId' in open ? open.workpieceId : null
+  const activePreview = 'previewKey' in open ? open.previewKey : null
   const scrollerRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef<HTMLButtonElement>(null)
 
@@ -328,7 +336,7 @@ function PaneWorkpieceTabs({
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [activeId, gadgets])
+  }, [activeId, activePreview, gadgets, previews])
 
   return (
     <div
@@ -365,6 +373,33 @@ function PaneWorkpieceTabs({
         return gadget.type === 'gadget'
           ? <GadgetContextMenu key={gadget.id} trigger={tab} onDelete={() => onDelete(gadget)} />
           : tab
+      })}
+      {previews.map(({ preview, hasPending }) => {
+        const key = previewKey(preview)
+        const isActive = key === activePreview
+        return (
+          <button
+            key={key}
+            ref={isActive ? activeRef : undefined}
+            type="button"
+            onClick={() => onSelectPreview(preview)}
+            title={preview.title}
+            aria-current={isActive ? 'page' : undefined}
+            className={`inline-flex flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium tracking-[-0.15px] transition-colors duration-150 ${
+              isActive
+                ? 'max-w-[240px] bg-kumo-tint text-kumo-default'
+                : 'max-w-[150px] text-kumo-subtle hover:bg-kumo-tint/50 hover:text-kumo-default'
+            }`}
+          >
+            {preview.iconUrl
+              ? <img src={preview.iconUrl} alt="" className="size-3.5 flex-shrink-0" />
+              : <FileText size={14} weight="bold" className="flex-shrink-0" />}
+            <span className="truncate">{preview.title}</span>
+            {hasPending && (
+              <span role="img" aria-label="Changes waiting" className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand" />
+            )}
+          </button>
+        )
       })}
     </div>
   )
@@ -569,8 +604,10 @@ export default function GadgetEditor() {
   const [workspaceTransitionEnabled, setWorkspaceTransitionEnabled] = useState(false)
   const activityReturnViewRef = useRef<WorkspaceView | null>(null)
   const [activityView, setActivityView] = useState<ActivityView>('history')
-  const [activityClosing, setActivityClosing] = useState(false)
-  // A connection preview shows in the Activity pane's place and shares its open and close handling.
+  // What the pane goes on showing while it animates closed.
+  const [closingPane, setClosingPane] = useState<'activity' | 'preview' | null>(null)
+  // The preview the pane last showed, kept once it moves on: the composer may still offer it, and
+  // the pane shows it as it closes.
   const [connectionPreview, setConnectionPreview] = useState<ConnectionPreview | null>(null)
   // How many resources were created from an open preview: its pane is opened anew on each.
   const [previewsCreated, setPreviewsCreated] = useState(0)
@@ -744,6 +781,16 @@ export default function GadgetEditor() {
   // console logs. A spawned agent's chat is never it, though one can be shown over it.
   const workingChatId = selectedChatId ?? (pinInitialChatSelection ? 0 : null)
   const shownChatId = agentChatId ?? workingChatId
+  // A preview shows its chat's changes, read on that chat's branch: leaving the chat closes it,
+  // and the composer of the chat shown instead is not offered it.
+  if (workspaceView?.mode === 'preview' && workspaceView.chatId !== shownChatId) {
+    setWorkspaceView(closedWorkspaceView(workspaceView.appId ?? null))
+  }
+  const [connectionPreviewChatId, setConnectionPreviewChatId] = useState(shownChatId)
+  if (connectionPreviewChatId !== shownChatId) {
+    setConnectionPreviewChatId(shownChatId)
+    setConnectionPreview(null)
+  }
 
   // ── workpiece selection ──────────────────────────────────────────────────────
 
@@ -943,20 +990,25 @@ export default function GadgetEditor() {
   const hasAnyApps = allGadgets.length > 0 || allWorktrees.length > 0
   const hasVisibleWorkpieces = visibleWorkpieces.length > 0
   const showingActivity = workspaceView?.mode === 'activity'
+  const showingPreview = workspaceView?.mode === 'preview'
   const showFullEditor = layoutModeReady && (
-    showingActivity || (hasVisibleWorkpieces && (workspaceView === null ? !simpleMode : workspaceView.mode === 'app'))
+    showingActivity || showingPreview ||
+      (hasVisibleWorkpieces && (workspaceView === null ? !simpleMode : workspaceView.mode === 'app'))
   )
-  const showOutputRail = layoutModeReady && hasAnyApps && !showFullEditor
-  const paneShowsActivity = showingActivity || activityClosing
-  const panePreview = paneShowsActivity ? connectionPreview : null
+  const paneShowsActivity = showingActivity || closingPane === 'activity'
+  const panePreview = workspaceView?.mode === 'preview' ? workspaceView.preview
+    : closingPane === 'preview' ? connectionPreview : null
+  // Whether the pane shows the selected workpiece, rather than activity or a preview, or nothing
+  // as it closes on those.
+  const paneShowsWorkpiece = !showingActivity && !showingPreview && closingPane === null
   const previewLabel = panePreview && (
     <PaneLabel icon={FileText} iconUrl={panePreview.iconUrl} title={panePreview.title} />
   )
   useEffect(() => {
-    if (!activityClosing) return
-    const timeout = window.setTimeout(() => setActivityClosing(false), WORKSPACE_TRANSITION_MS)
+    if (!closingPane) return
+    const timeout = window.setTimeout(() => setClosingPane(null), WORKSPACE_TRANSITION_MS)
     return () => window.clearTimeout(timeout)
-  }, [activityClosing])
+  }, [closingPane])
   // Whether the pane has come to its width since it opened, which a preview's frame waits for.
   const [paneOpened, setPaneOpened] = useState(showFullEditor)
   useEffect(() => {
@@ -967,7 +1019,6 @@ export default function GadgetEditor() {
     const timeout = window.setTimeout(() => setPaneOpened(true), workspaceTransitionEnabled ? WORKSPACE_TRANSITION_MS : 0)
     return () => window.clearTimeout(timeout)
   }, [showFullEditor, workspaceTransitionEnabled])
-  const outputRailWidth = showOutputRail ? workpieceRailWidth : 0
   const workspaceTransitionClass = workspaceTransitionEnabled && !isResizing
     ? 'transition-[width,opacity] duration-200 ease-out'
     : ''
@@ -1038,7 +1089,7 @@ export default function GadgetEditor() {
 
   const setWorkspaceVisibility = useCallback((visibility: 'open' | 'closed', appId?: WorkpieceId) => {
     setWorkspaceTransitionEnabled(true)
-    setActivityClosing(false)
+    setClosingPane(null)
     activityReturnViewRef.current = null
     if (visibility === 'closed') {
       const view = closedWorkspaceView(selectedWorkpieceIdRef.current)
@@ -1098,11 +1149,11 @@ export default function GadgetEditor() {
   } = usePaneFocus({
     uiFocus: focusUrl,
     gadget: selectedGadgetSummary,
-    pane: !showFullEditor ? null : showingActivity ? 'activity' : 'workpiece',
+    pane: !showFullEditor ? null : showingActivity || showingPreview ? 'activity' : 'workpiece',
     singlePane,
   })
-  // A connection's preview is drawn in a gadget's place, in the activity pane's, and is offered
-  // as one: by its connection, which is what the agent knows.
+  // A connection's preview is drawn in a gadget's place and is offered as one: by its connection,
+  // which is what the agent knows.
   const previewFocus = usePreviewFocus(id)
   const previewPane = usePaneFocus({
     uiFocus: connectionPreview ? previewFocus.focusOf(connectionPreview) : undefined,
@@ -1110,7 +1161,7 @@ export default function GadgetEditor() {
       id: connectionPreview.gatekeeperId,
       title: connectionPreview.connectionTitle ?? connectionPreview.title,
     } : undefined,
-    pane: !showFullEditor ? null : showingActivity ? 'workpiece' : 'activity',
+    pane: !showFullEditor ? null : showingPreview ? 'workpiece' : 'activity',
     singlePane,
     picks: true,
     // The item, named as the preview is: by the item's name, or by its connection's once a sent
@@ -1124,17 +1175,25 @@ export default function GadgetEditor() {
 
   const openActivity = useCallback((initialView: ActivityView) => {
     setWorkspaceTransitionEnabled(true)
-    setActivityClosing(false)
+    setClosingPane(null)
     if (workspaceView?.mode !== 'activity') activityReturnViewRef.current = workspaceView
     setActivityView(initialView)
-    setConnectionPreview(null)
     setWorkspaceView({ mode: 'activity', appId: selectedWorkpieceIdRef.current ?? undefined })
   }, [workspaceView])
 
+  // Only ever the user's own opening (a tab, a card, a sent message's chip), which the turn's
+  // following of the agent must not undo, as with picking a gadget. Set while no turn runs, it is
+  // cleared as the next one starts.
   const openConnectionPreview = useCallback((preview: ConnectionPreview) => {
-    openActivity(activityView)
+    userPickedWorkpieceThisTurnRef.current = true
+    setWorkspaceTransitionEnabled(true)
+    setClosingPane(null)
+    activityReturnViewRef.current = null
     setConnectionPreview(preview)
-  }, [openActivity, activityView])
+    setWorkspaceView({
+      mode: 'preview', preview, chatId: shownChatId, appId: selectedWorkpieceIdRef.current ?? undefined,
+    })
+  }, [shownChatId])
   // The user's own opening of a preview asks for its focus again, as picking a gadget does.
   const offerPreviewFocus = previewPane.onWorkpieceSelected
   const pickConnectionPreview = useCallback((preview: ConnectionPreview) => {
@@ -1142,9 +1201,10 @@ export default function GadgetEditor() {
     offerPreviewFocus()
   }, [openConnectionPreview, offerPreviewFocus])
 
-  // One asking for each stay in a workspace, where a connection's number means one connection.
+  // One asking for each stay in a workspace, where a connection's number means one connection. The
+  // vendors, for the icons, are the session's, which the chat lists too.
   const offersPreview = useMemo(
-    () => previewOffers(() => authenticatedApi.listGatekeeperVendors()), [authenticatedApi, id])
+    () => previewOffers(() => loadGatekeeperVendors(authenticatedApi)), [authenticatedApi, id])
   // A connection gone from a workspace is offered no more there, and takes its preview with it, in
   // the pane or behind the chat. Read at call time: a deletion started under one preview may finish
   // under another, or once the editor shows another workspace, which numbers its connections afresh.
@@ -1152,39 +1212,53 @@ export default function GadgetEditor() {
   connectionGoneRef.current = (workspaceId, gatekeeperId) => {
     if (workspaceId !== id) return
     offersPreview.deleted(gatekeeperId)
+    refreshChatPreviews()
+    const returnView = activityReturnViewRef.current
+    if (returnView?.mode === 'preview' && returnView.preview.gatekeeperId === gatekeeperId) {
+      activityReturnViewRef.current = null
+    }
     if (connectionPreview?.gatekeeperId !== gatekeeperId) return
-    if (showingActivity) closeWorkspacePane()
+    if (showingPreview) closeWorkspacePane()
     setConnectionPreview(null)
   }
-  const dismissConnectionPreview = useAutoOpenConnectionPreview(overseerStub, id, preview => {
-    // With one pane, opening the preview would take the chat away from someone typing in it.
-    if (!isSinglePaneLayout()) openConnectionPreview(preview)
-  }, offersPreview, discarded => {
-    // Its connection went with the draft.
-    connectionGoneRef.current(id, discarded)
-  }, workingChatId)
+  // Its connection went with the draft.
+  useDiscardedConnectionPreview(overseerStub, discarded => connectionGoneRef.current(id, discarded))
 
-  // A preview that is closed while its connection has changes waiting can be opened again.
-  const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
-  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
-  const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
+  // Of the chat shown, whose transcript offers them, even a spawned agent's over the working chat.
+  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, shownChatId)
+  const {
+    previews: chatPreviews, whole: wholeChatPreviews, refresh: refreshChatPreviews, ask: askChatPreviews,
+  } = useChatConnectionPreviews(overseerStub, shownChatId, offersPreview, pendingPreviews)
+  // The previews the pane's tabs list: the chat's, and the one open if it is not among them (one a
+  // sent message's chip opened, say).
+  const tabPreviews: readonly ChatConnectionPreview[] =
+    panePreview && !chatPreviews.some(({ preview }) => previewKey(preview) === previewKey(panePreview))
+      ? [...chatPreviews, { preview: panePreview, hasPending: false }]
+      : chatPreviews
+  const showOutputRail = layoutModeReady && (hasAnyApps || chatPreviews.length > 0) && !showFullEditor
+  const outputRailWidth = showOutputRail ? workpieceRailWidth : 0
 
   const closeWorkspacePane = useCallback(() => {
+    if (showingPreview) {
+      setWorkspaceVisibility('closed')
+      setClosingPane('preview')
+      return
+    }
     if (!showingActivity) {
       setWorkspaceVisibility('closed')
       return
     }
-    // Only a preview being shown is closed: one left behind for an app is not dismissed with it.
-    if (connectionPreview) dismissConnectionPreview(connectionPreview)
     setWorkspaceTransitionEnabled(true)
-    const returnView = activityReturnViewRef.current
-    const returnShowsPane = hasVisibleWorkpieces && (returnView?.mode === 'app'
-      || (returnView === null && !simpleMode))
-    setActivityClosing(!returnShowsPane)
+    const saved = activityReturnViewRef.current
+    // A preview of a chat since left is not returned to: leaving the chat let go of it.
+    const returnView = saved?.mode === 'preview' && connectionPreview === null
+      ? closedWorkspaceView(saved.appId ?? null) : saved
+    const returnShowsPane = returnView?.mode === 'preview' || (hasVisibleWorkpieces && (returnView?.mode === 'app'
+      || (returnView === null && !simpleMode)))
+    setClosingPane(returnShowsPane ? null : 'activity')
     setWorkspaceView(returnView)
     activityReturnViewRef.current = null
-  }, [showingActivity, setWorkspaceVisibility, hasVisibleWorkpieces, simpleMode, connectionPreview,
-    dismissConnectionPreview])
+  }, [showingPreview, showingActivity, setWorkspaceVisibility, hasVisibleWorkpieces, simpleMode, connectionPreview])
 
   // Ignore the initial listing, then open apps created by the active chat.
   useEffect(() => {
@@ -1322,7 +1396,7 @@ export default function GadgetEditor() {
     setConnectionPreview(null)
     openedWorkpieceParamRef.current = null
     activityReturnViewRef.current = null
-    setActivityClosing(false)
+    setClosingPane(null)
     setWorkspaceTransitionEnabled(false)
     setWorkpieces(new Map())
     setWorkpiecesReady(false)
@@ -1460,7 +1534,7 @@ export default function GadgetEditor() {
   // and the other tabs, and there `isVisible` alone would still let it.
   // Whether the selected gadget's pane is shown at all, whichever of its tabs is open: a gadget
   // closed back to the chat keeps its id, so the editor can reopen it.
-  const gadgetPaneShown = isGadgetFullscreen || (showFullEditor && !paneShowsActivity)
+  const gadgetPaneShown = isGadgetFullscreen || (showFullEditor && paneShowsWorkpiece)
   const shownGadget = {
     workspaceId: id,
     gadgetId: selectedGadgetId,
@@ -1710,14 +1784,14 @@ export default function GadgetEditor() {
     if (userPickedWorkpieceThisTurnRef.current) return
     const targetSummary = visibleWorkpieces.find(g => g.id === target.workpieceId)
     if (!targetSummary) return
-    if (targetSummary.type === 'worktree' && (!showFullEditor || showingActivity)) return
+    if (targetSummary.type === 'worktree' && (!showFullEditor || !paneShowsWorkpiece)) return
     navigate({
       to: '/workspace/$id',
       params: { id: id! },
       search: (prev: Record<string, unknown>) => withWorkpiece(prev, target.workpieceId),
       replace: true,
     })
-  }, [streamingActiveFile, selectedWorkpieceId, visibleWorkpieces, showFullEditor, showingActivity,
+  }, [streamingActiveFile, selectedWorkpieceId, visibleWorkpieces, showFullEditor, paneShowsWorkpiece,
       navigate, id])
 
   // ── workpiece picker handlers ───────────────────────────────────────────────────
@@ -1756,9 +1830,11 @@ export default function GadgetEditor() {
   const workpieceOf = useCallback(
     (workpieceId: WorkpieceId) => workpieces.get(workpieceId), [workpieces])
 
-  // The workspace shown, for an answer that comes after it may have changed.
+  // The workspace and chat shown, for an answer that comes after either may have changed.
   const workspaceRef = useRef(id)
   workspaceRef.current = id
+  const shownChatIdRef = useRef(shownChatId)
+  shownChatIdRef.current = shownChatId
   // How many focus chips have been opened, for an answer that comes after a later one was.
   const focusOpens = useRef(0)
 
@@ -1767,13 +1843,16 @@ export default function GadgetEditor() {
     // Not reached yet, which is not the preview gone.
     if (!overseerStub) return
     const opened = focusOpens.current
+    // What the chat shows (with changes waiting among it) opens as its picker opens it, without
+    // waiting on what its connection offers.
+    const shown = chatPreviews.map(({ preview }) => preview)
     const preview = await previewAt(
-      focus, connectionPreview ? [connectionPreview, ...pendingPreviews] : pendingPreviews,
+      focus, connectionPreview ? [connectionPreview, ...shown] : shown,
       () => offersPreview(overseerStub, { gatekeeperId: focus.gadgetId }),
     ).catch(() => undefined)
     // The answer is of the workspace asked, and another numbers its connections from the same
-    // start; and the pane is the last chip's to send.
-    if (workspaceRef.current !== id || focusOpens.current !== opened) return
+    // start; the preview reads the chat's branch, whose chip it was; and the pane is the last chip's to send.
+    if (workspaceRef.current !== id || shownChatIdRef.current !== shownChatId || focusOpens.current !== opened) return
     if (!preview) {
       toasts.add({ title: 'That is no longer available', variant: 'info' })
       return
@@ -2036,9 +2115,12 @@ export default function GadgetEditor() {
   // The mobile bar's workpiece tab: a gadget's preview, or -- since a worktree has nothing to
   // preview -- its code. The "More" menu lights up for whatever else the pane is showing.
   const mobilePrimaryTab: RightTab = selectedWorkpieceSummary?.type === 'worktree' ? 'code' : 'app'
-  const mobilePreviewActive = showFullEditor && !paneShowsActivity && activeTab === 'app'
-  const mobilePrimaryActive = showFullEditor && !paneShowsActivity && activeTab === mobilePrimaryTab
-  const mobileMoreActive = showFullEditor && !paneShowsActivity && activeTab !== mobilePrimaryTab
+  const mobilePreviewActive = showFullEditor && paneShowsWorkpiece && activeTab === 'app'
+  const mobilePrimaryActive = showFullEditor && paneShowsWorkpiece && activeTab === mobilePrimaryTab
+  const mobileMoreActive = showFullEditor &&
+    (panePreview !== null || (paneShowsWorkpiece && activeTab !== mobilePrimaryTab))
+  // Whether the pane switches between several things: workpieces and the chat's previews alike.
+  const paneSwitches = visibleWorkpieces.length + tabPreviews.length > 1
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
@@ -2136,8 +2218,6 @@ export default function GadgetEditor() {
             onViewActivity={openActivity}
             restricted={metadata?.containsRestrictedData === true}
           />
-
-          <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
 
           {showReconnecting && <ReconnectingChip />}
 
@@ -2290,20 +2370,45 @@ export default function GadgetEditor() {
                 Connections
               </DropdownMenu.Item>
             )}
-            {visibleWorkpieces.length > 1 && <DropdownMenu.Separator />}
-            {visibleWorkpieces.length > 1 && visibleWorkpieces.map(workpiece => (
-              <DropdownMenu.Item
-                key={workpiece.id}
-                onClick={() => handleSelectWorkpiece(workpiece.id)}
-                aria-current={workpiece.id === selectedWorkpieceId ? 'true' : undefined}
-                className={`${MENU_ITEM} ${workpiece.id === selectedWorkpieceId ? 'font-medium' : ''}`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <WorkpieceGlyph summary={workpiece} className="flex-shrink-0 text-kumo-subtle" />
-                  <span className="truncate">{workpiece.title}</span>
-                </span>
-              </DropdownMenu.Item>
-            ))}
+            {(paneSwitches || tabPreviews.length > 0) && <DropdownMenu.Separator />}
+            {paneSwitches && visibleWorkpieces.map(workpiece => {
+              const current = !panePreview && workpiece.id === selectedWorkpieceId
+              return (
+                <DropdownMenu.Item
+                  key={workpiece.id}
+                  onClick={() => handleSelectWorkpiece(workpiece.id)}
+                  aria-current={current ? 'true' : undefined}
+                  className={`${MENU_ITEM} ${current ? 'font-medium' : ''}`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <WorkpieceGlyph summary={workpiece} className="flex-shrink-0 text-kumo-subtle" />
+                    <span className="truncate">{workpiece.title}</span>
+                  </span>
+                </DropdownMenu.Item>
+              )
+            })}
+            {/* Listed even when it is all the pane can show: on a phone there is no rail to open it from. */}
+            {tabPreviews.map(({ preview, hasPending }) => {
+              const current = panePreview !== null && previewKey(preview) === previewKey(panePreview)
+              return (
+                <DropdownMenu.Item
+                  key={previewKey(preview)}
+                  onClick={() => pickConnectionPreview(preview)}
+                  aria-current={current ? 'true' : undefined}
+                  className={`${MENU_ITEM} ${current ? 'font-medium' : ''}`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {preview.iconUrl
+                      ? <img src={preview.iconUrl} alt="" className="size-3.5 flex-shrink-0" />
+                      : <FileText size={14} className="flex-shrink-0 text-kumo-subtle" />}
+                    <span className="truncate">{preview.title}</span>
+                    {hasPending && (
+                      <span role="img" aria-label="Changes waiting" className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand" />
+                    )}
+                  </span>
+                </DropdownMenu.Item>
+              )
+            })}
             <DropdownMenu.Separator />
             <DropdownMenu.Item onClick={() => setIsEditingTitle(true)} className={MENU_ITEM}>
               Rename workspace
@@ -2439,7 +2544,10 @@ export default function GadgetEditor() {
                   onAgentActiveChange={handleAgentActiveChange}
                   autoApproval={autoApproval}
                   onViewActivity={openActivity}
-                  connectionPreviews={{ offered: pendingPreviews, onOpen: pickConnectionPreview }}
+                  connectionPreviews={{
+                    previews: chatPreviews, whole: wholeChatPreviews, onOpen: pickConnectionPreview,
+                    onConnectionsChange: askChatPreviews,
+                  }}
                   onAnyChatProposedChangesChange={setAnyChatProposedWorkpieces}
                   onChatsWithChangesChange={setChatsWithChanges}
                   onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
@@ -2497,16 +2605,18 @@ export default function GadgetEditor() {
             style={{ height: TABBAR_H }}
           >
             <div className="flex min-w-0 flex-1 items-center overflow-hidden">
-              {previewLabel ?? (paneShowsActivity ? (
+              {paneShowsActivity ? (
                 <PaneLabel icon={Pulse} title="Activity" />
-              ) : visibleWorkpieces.length > 1 ? (
+              ) : paneSwitches ? (
                 <PaneWorkpieceTabs
                   gadgets={visibleWorkpieces}
-                  activeId={selectedWorkpieceId}
+                  previews={tabPreviews}
+                  open={panePreview ? { previewKey: previewKey(panePreview) } : { workpieceId: selectedWorkpieceId }}
                   onSelect={handleSelectWorkpiece}
+                  onSelectPreview={pickConnectionPreview}
                   onDelete={requestGadgetDeletion}
                 />
-              ) : selectedGadgetSummary ? (
+              ) : previewLabel ?? (selectedGadgetSummary ? (
                 <GadgetContextMenu
                   trigger={(
                     // Focusable, so that the keyboard's menu key reaches it as it does a tab.
@@ -2547,7 +2657,7 @@ export default function GadgetEditor() {
                   ))}
               </div>
 
-              {!paneShowsActivity && (
+              {paneShowsWorkpiece && (
                 <GadgetExportMenu
                   gadget={selectedGadgetStub}
                   gadgetTitle={selectedGadgetSummary?.title ?? 'Gadget'}
@@ -2557,7 +2667,7 @@ export default function GadgetEditor() {
               )}
 
               {/* A draft belongs to its chat until accepted, and only accepted gadgets can be shared. */}
-              {!paneShowsActivity && selectedGadgetSummary && (
+              {paneShowsWorkpiece && selectedGadgetSummary && (
                 <WorkshopIconButton
                   aria-label="Share gadget"
                   title={selectedGadgetSummary.chatId === undefined ? 'Share gadget' : 'Accept this draft to share it'}
@@ -2568,7 +2678,7 @@ export default function GadgetEditor() {
                 </WorkshopIconButton>
               )}
 
-              {!paneShowsActivity && selectedWorkpieceSummary?.type !== 'worktree' && (
+              {paneShowsWorkpiece && selectedWorkpieceSummary?.type !== 'worktree' && (
                 <WorkshopIconButton
                   aria-label="Enter full screen"
                   title={activeTab === 'app'
@@ -2582,8 +2692,8 @@ export default function GadgetEditor() {
               )}
 
               <WorkshopIconButton
-                aria-label={paneShowsActivity
-                  ? panePreview ? 'Close preview' : 'Close activity'
+                aria-label={panePreview ? 'Close preview'
+                  : paneShowsActivity ? 'Close activity'
                   : selectedWorkpieceSummary?.type === 'worktree' ? 'Close worktree pane' : 'Close gadget pane'}
                 title="Close"
                 onClick={closeWorkspacePane}
@@ -2594,7 +2704,7 @@ export default function GadgetEditor() {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {paneShowsActivity && !panePreview && (
+            {paneShowsActivity && (
               <div className="flex h-11 items-center gap-1 overflow-x-auto border-b border-kumo-line px-2 md:hidden">
                 {ACTIVITY_TABS.map(tab => (
                   <PaneTab
@@ -2619,19 +2729,20 @@ export default function GadgetEditor() {
                   key={`${previewKey(panePreview)} ${previewsCreated}`}
                   overseer={overseer.stub}
                   preview={panePreview}
-                  chat={workingChatId === null ? null : { id: workingChatId, forked: selectedChatForked }}
+                  chat={shownChatId === null ? null : { id: shownChatId, forked: selectedChatForked }}
                   focus={previewPane.uiFocus}
                   onCreated={created => {
                     setConnectionPreview(created)
+                    setWorkspaceView(view => view?.mode === 'preview' ? { ...view, preview: created } : view)
                     setPreviewsCreated(count => count + 1)
                   }}
                   restricted={metadata?.containsRestrictedData === true}
-                  closing={!showingActivity}
+                  closing={!showingPreview}
                   opening={showFullEditor && !paneOpened}
                 />
               </div>
             )}
-            {paneShowsActivity && !panePreview && (
+            {paneShowsActivity && (
               <div className="min-h-0 flex-1">
                 <Activity
                   overseer={overseer.stub}
@@ -2648,7 +2759,7 @@ export default function GadgetEditor() {
                 />
               </div>
             )}
-            <div className={paneShowsActivity ? 'hidden' : 'contents'}>
+            <div className={paneShowsWorkpiece ? 'contents' : 'hidden'}>
             <div
               ref={fullscreenOverlayRef}
               tabIndex={isGadgetFullscreen ? -1 : undefined}
@@ -2744,6 +2855,8 @@ export default function GadgetEditor() {
               onSelect={handleSelectWorkpiece}
               onRename={handleRenameWorkpiece}
               onDelete={requestGadgetDeletion}
+              previews={chatPreviews}
+              onSelectPreview={pickConnectionPreview}
               pendingActivityCount={pendingActionCount}
               onOpenActivity={() => openActivity(pendingActionCount > 0 ? 'review' : 'history')}
             />

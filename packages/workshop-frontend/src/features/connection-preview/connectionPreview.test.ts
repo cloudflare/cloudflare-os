@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import type { RpcStub } from 'capnweb'
-import type { Overseer, WorkpieceId } from '@gadgets/workshop-shared/api'
+import type { AuthenticatedApi, ChatGatekeeperInfo, GatekeeperVendorInfo, Overseer, WorkpieceId } from '@gadgets/workshop-shared/api'
+import { loadGatekeeperVendors } from '../../useGatekeeperVendors'
 import {
   itemFocusOf, previewAt, previewKey, previewOffers, type ConnectionPreview, type PreviewOffer,
 } from './connectionPreview'
@@ -79,4 +80,73 @@ it('offers nothing of a connection once it is deleted, cached, being described, 
   await expect(offersPreview(overseer, { gatekeeperId: 8, item: 'files:a' })).rejects.toThrow('deleted')
   // Another connection of the workspace is still offered.
   expect(await offersPreview(overseer, { gatekeeperId: 9 })).toEqual({ iconUrl: undefined })
+})
+
+it('says neither that a connection deleted while it is described offers no preview nor that it does', async () => {
+  const describing = Promise.withResolvers<{ hasGadgetUi: boolean }>()
+  const overseer = {
+    getGatekeeperById: () => ({
+      describe: () => describing.promise, getCreationSpec: async () => ({ type: 'ambient' }), [Symbol.dispose]: () => {},
+    }),
+  } as unknown as RpcStub<Overseer>
+  const offersPreview = previewOffers(async () => [])
+  const legacy = { id: 7, creationSpec: { type: 'ambient' } } as ChatGatekeeperInfo
+  // An answer of none would let a sent message's chip open the item it saved, of a connection gone.
+  const offered = offersPreview(overseer, { gatekeeperId: 7 })
+  const listed = offersPreview.listed(overseer, legacy)
+
+  offersPreview.deleted(7)
+  describing.resolve({ hasGadgetUi: false })
+
+  await expect(offered).rejects.toThrow('deleted')
+  await expect(listed).rejects.toThrow('deleted')
+})
+
+it('keeps what a listing says of a connection when a describing already under way fails', async () => {
+  const describing = Promise.withResolvers<{ hasGadgetUi: boolean }>()
+  let describes = 0
+  const overseer = {
+    getGatekeeperById: () => ({
+      describe: () => {
+        describes++
+        return describing.promise
+      },
+      getCreationSpec: async () => ({ type: 'ambient' }), [Symbol.dispose]: () => {},
+    }),
+  } as unknown as RpcStub<Overseer>
+  const offersPreview = previewOffers(async () => [])
+  // Its changes waiting asked first, before the listing came.
+  const offered = offersPreview(overseer, { gatekeeperId: 7 })
+  const listed = offersPreview.listed(overseer, { id: 7, creationSpec: { type: 'ambient' }, hasGadgetUi: true } as ChatGatekeeperInfo)
+
+  describing.reject(new Error('provider down'))
+
+  await expect(offered).rejects.toThrow('provider down')
+  expect(await listed).toBe(true)
+  // Asked again, as a sent message's chip asks, it answers as listed without asking the provider.
+  expect(await offersPreview(overseer, { gatekeeperId: 7 })).toEqual({ iconUrl: undefined })
+  expect(describes).toBe(1)
+})
+
+it('takes a later listing over what an earlier one said of a connection', async () => {
+  const overseer = {
+    getGatekeeperById: () => { throw new Error('not described') },
+  } as unknown as RpcStub<Overseer>
+  const offersPreview = previewOffers(async () => [])
+  const info = { id: 7, creationSpec: { type: 'ambient' } } as ChatGatekeeperInfo
+  expect(await offersPreview.listed(overseer, { ...info, hasGadgetUi: false })).toBe(false)
+  expect(await offersPreview(overseer, { gatekeeperId: 7 })).toBeUndefined()
+  // Its gatekeeper has drawn a preview since, as its describing recorded.
+  expect(await offersPreview.listed(overseer, { ...info, hasGadgetUi: true })).toBe(true)
+  expect(await offersPreview(overseer, { gatekeeperId: 7 })).toEqual({ iconUrl: undefined })
+})
+
+it('draws a type’s icon once its vendor, which could not be loaded when first listed, can be', async () => {
+  const docs = { id: 'docs', supportedResources: [{ id: 'doc', title: 'Doc', urlPattern: '', icon: { url: 'data:,doc' } }] }
+  const answers = [[{ id: 'docs', unavailable: true, supportedResources: [] }], [docs]] as unknown as GatekeeperVendorInfo[][]
+  const api = { listGatekeeperVendors: async () => answers.shift() } as unknown as RpcStub<AuthenticatedApi>
+  const offersPreview = previewOffers(() => loadGatekeeperVendors(api))
+  const spec = { type: 'gatekeeper', vendorId: 'docs', resourceTypeId: 'doc', typeUrlPattern: '' } as const
+  expect(await offersPreview.iconOf(spec)).toBeUndefined()
+  expect(await offersPreview.iconOf(spec)).toBe('data:,doc')
 })
