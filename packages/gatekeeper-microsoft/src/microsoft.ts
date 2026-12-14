@@ -30,7 +30,7 @@ import { workerVersionTag, resourceTypeUrlPattern, requestedResourceUrlPatterns,
 import {
   PAGE_STYLE, connectHandoffPageHtml, errorPageHtml, escapeHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import { CacheAuthorityChangedError, KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import {
   advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
 } from "@gadgets/gatekeeper-kit/connect-handshake";
@@ -767,15 +767,22 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * This connection's tenant, user and primary SMTP address (what calendar sharing lists name), or
-   * null when its grant reaches none of the resources. Throws when the connection can't be used,
-   * which says nothing about what its user may see.
+   * This connection's tenant, user and primary SMTP address (what calendar sharing lists name), and
+   * the authority partition its scopes were read under, or null when its grant reaches none of the
+   * resources. Throws when the connection can't be used, which says nothing about what its user may
+   * see, and when that partition moved while it was read.
    */
   async verifiedIdentity(): Promise<VerifiedIdentity | null> {
-    const { creds } = await this.getCredentials();
+    const { creds, generation } = await this.getCredentials();
     if (grantedResourcePatterns(creds.scopes).length === 0) return null;
     const identity = await this.getIdentity();
-    return { tenantId: identity.tenantId, objectId: identity.objectId, ...(identity.email ? { email: identity.email.toLowerCase() } : {}) };
+    // Re-reading the identity can wait on Graph, while a refresh changes the scopes `generation` vouches for.
+    if ((await this.getCredentials()).generation !== generation) {
+      throw new CacheAuthorityChangedError("The Microsoft 365 connection changed while its identity was being read.");
+    }
+    return {
+      tenantId: identity.tenantId, objectId: identity.objectId, ...(identity.email ? { email: identity.email.toLowerCase() } : {}), generation,
+    };
   }
 
   /**
