@@ -14,8 +14,20 @@ export type AuthoritySource = {
    * @returns The live connection fence, or `undefined` when the source cannot vouch for one. Read
    * per use, so a reconnect repartitions before the next hit rather than at the next provider call.
    */
-  cacheAuthority(): Promise<string | undefined>;
+  cacheAuthority(): string | undefined | Promise<string | undefined>;
 };
+
+/**
+ * Thrown by a strict (`onAuthorityChange: "throw"`) cache or {@link KvTtlCache.fenced} when the
+ * cache authority is unavailable or changes (or the cache is invalidated) while an operation is in
+ * flight.
+ */
+export class CacheAuthorityChangedError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "CacheAuthorityChangedError";
+  }
+}
 
 type CacheEntry<T> = {
   value: T;
@@ -23,6 +35,14 @@ type CacheEntry<T> = {
   generation: number;
   authority: string;
 };
+
+type BatchOutcome<T> =
+  | { ok: true; values: T[] }
+  | { ok: false; values: T[]; error: unknown };
+
+type FlightEntry<T> =
+  | { ok: true; value: T }
+  | { ok: false; value: T; error: unknown };
 
 // Coalesced per storage, not per instance: a facet that builds its cache per call would
 // otherwise let an older load overwrite a newer entry after the post-load fence read.
@@ -42,6 +62,19 @@ const CACHE_NAME = /^[A-Za-z0-9_-]+$/;
 export type CacheNamespace =
   | { name: string; legacyUnnamed?: never }
   | { name?: never; legacyUnnamed: true };
+
+/** Options for constructing a {@link KvTtlCache}. */
+export type CacheOptions = CacheNamespace & {
+  /**
+   * What to do when authority is unavailable (`undefined`) before a load, or when authority or
+   * cache generation changes (or the authority read throws) while a load is in flight:
+   * - `"return"` (default): bypass caching and return the loaded values (for read caches).
+   * - `"throw"`: throw {@link CacheAuthorityChangedError} (or rethrow an authority-read error)
+   *   instead of returning values loaded under a stale or unknown authority (for authorization /
+   *   observer access caches).
+   */
+  onAuthorityChange?: "return" | "throw";
+};
 
 /**
  * Durable TTL cache partitioned by authority and generation. In-flight loads are stored only when
@@ -65,10 +98,13 @@ export class KvTtlCache {
   readonly #kv: CacheKv;
   readonly #authority: () => string | undefined | Promise<string | undefined>;
   readonly #prefix: string;
+  readonly #throwOnAuthorityChange: boolean;
 
   /**
-   * Creates a durable TTL cache. Authority must change on reconnect but remain stable across token
-   * refresh; `undefined` (unknown authority) bypasses the cache entirely, since a value stored or
+   * Creates a durable TTL cache. Authority must change on reconnect (and on any refresh that
+   * changes the grant's permission boundary) while staying stable across ordinary same-permission
+   * token refreshes; `undefined` (unknown authority) bypasses the cache in default mode or throws
+   * {@link CacheAuthorityChangedError} under `onAuthorityChange: "throw"`, since a value stored or
    * served without a partition could cross a reconnect. An owner that installs credentials itself
    * may instead keep the authority constant while connected and call {@link invalidateAll} on
    * every install.
@@ -81,10 +117,11 @@ export class KvTtlCache {
   constructor(
     kv: CacheKv,
     authority: () => string | undefined | Promise<string | undefined>,
-    options: CacheNamespace,
+    options: CacheOptions,
   ) {
     this.#kv = kv;
     this.#authority = authority;
+    this.#throwOnAuthorityChange = options.onAuthorityChange === "throw";
     const { name } = options;
     if (name !== undefined && !CACHE_NAME.test(name)) {
       throw new Error(`Cache name "${name}" must match ${CACHE_NAME.source}.`);
@@ -109,9 +146,34 @@ export class KvTtlCache {
   static partitionedBy(
     kv: CacheKv,
     source: AuthoritySource,
-    options: CacheNamespace,
+    options: CacheOptions,
   ): KvTtlCache {
     return new KvTtlCache(kv, () => source.cacheAuthority(), options);
+  }
+
+  /**
+   * Runs `fn` inside a single authority and cache-generation fence: captures both before `fn` runs
+   * and verifies neither changed after `fn` settles. Throws {@link CacheAuthorityChangedError} if
+   * authority is `undefined` before or after, or if authority or generation moved while `fn` ran;
+   * any error thrown by the authority callback itself propagates.
+   *
+   * Wrap multi-step authorization checks (such as `checkSubresourceAccess`) in this so cached hits
+   * and live probes from different connections or scope sets can never be combined.
+   * @param fn Async operation to run under one authority fence.
+   * @returns The result of `fn`.
+   */
+  async fenced<T>(fn: () => Promise<T>): Promise<T> {
+    const authority = await this.#authority();
+    if (authority === undefined) {
+      throw new CacheAuthorityChangedError("Cache authority is unavailable.");
+    }
+    const generation = this.#generation();
+    const result = await fn();
+    const current = await this.#authority();
+    if (current !== authority || this.#generation() !== generation) {
+      throw new CacheAuthorityChangedError("Cache authority changed while running fenced check.");
+    }
+    return result;
   }
 
   /**
@@ -163,6 +225,9 @@ export class KvTtlCache {
       ? Infinity : requirePositiveInt("batchSize", options.batchSize);
     const authority = await this.#authority();
     if (authority === undefined) {
+      if (this.#throwOnAuthorityChange) {
+        throw new CacheAuthorityChangedError("Cache authority is unavailable.");
+      }
       const unique = [...new Set(keys)];
       const loaded = new Map<string, T>();
       for (let start = 0; start < unique.length; start += batchSize) {
@@ -193,18 +258,39 @@ export class KvTtlCache {
     // claims the key for one of this call's batches. Batches are cut from the claimed keys alone,
     // so fresh and joined keys never take a place in one.
     const missing: string[] = [];
-    const batches: PromiseWithResolvers<T[]>[] = [];
+    const batches: PromiseWithResolvers<BatchOutcome<T>>[] = [];
+    let joined = false;
     for (const [key, loadKey] of loadKeys) {
-      results.set(key, flights.run(loadKey, () => {
+      // Flights stay policy-neutral so a permissive leader cannot leak a stale value to a strict
+      // waiter, and a strict leader cannot fail a permissive waiter on an authority change.
+      let owned = false;
+      const flight = flights.run<FlightEntry<T>>(loadKey, () => {
+        owned = true;
         const index = missing.push(key) - 1;
-        const batch = batches[Math.floor(index / batchSize)] ??= Promise.withResolvers<T[]>();
-        return batch.promise.then(values => values[index % batchSize]);
+        const batch = batches[Math.floor(index / batchSize)] ??= Promise.withResolvers<BatchOutcome<T>>();
+        return batch.promise.then(outcome => outcome.ok
+          ? { ok: true, value: outcome.values[index % batchSize] }
+          : { ok: false, value: outcome.values[index % batchSize], error: outcome.error });
+      });
+      if (!owned) joined = true;
+      results.set(key, flight.then(entry => {
+        if (this.#throwOnAuthorityChange && !entry.ok) throw entry.error;
+        return entry.value;
       }));
     }
     if (missing.length > 0) {
       void this.#loadBatches(missing, batches, batchSize, generation, authority, ttlMs, load);
     }
-    return Promise.all(keys.map(key => results.get(key)!));
+    const resolved = await Promise.all(keys.map(key => results.get(key)!));
+    // A strict waiter that joined another instance's flight must also verify its own authority
+    // source before returning, in case that source stopped vouching while the leader's still did.
+    if (this.#throwOnAuthorityChange && joined) {
+      const current = await this.#authority();
+      if (current !== authority || this.#generation() !== generation) {
+        throw new CacheAuthorityChangedError("Cache authority changed while loading.");
+      }
+    }
+    return resolved;
   }
 
   /**
@@ -212,7 +298,7 @@ export class KvTtlCache {
    * A failed batch fails itself and every batch after it, which are never loaded.
    */
   async #loadBatches<T>(
-    missing: string[], batches: PromiseWithResolvers<T[]>[], batchSize: number,
+    missing: string[], batches: PromiseWithResolvers<BatchOutcome<T>>[], batchSize: number,
     generation: number, authority: string, ttlMs: number | ((value: T) => number),
     load: (keys: string[]) => Promise<T[]>,
   ): Promise<void> {
@@ -229,13 +315,14 @@ export class KvTtlCache {
 
   /**
    * Loads `keys` together and stores each value, unless the generation or authority moved during
-   * the load: such a load returns to its callers but is not cached. A value the TTL function
-   * refuses fails the load, rather than being stored and refused at every later read.
+   * the load: such a load is not cached, and reports its fence failure so each caller can apply its
+   * own `onAuthorityChange` policy. A value the TTL function refuses fails the load, rather than
+   * being stored and refused at every later read.
    */
   async #loadAndStore<T>(
     keys: string[], generation: number, authority: string,
     ttlMs: number | ((value: T) => number), load: (keys: string[]) => Promise<T[]>,
-  ): Promise<T[]> {
+  ): Promise<BatchOutcome<T>> {
     // Stamped before the load, not after it or the fence read that follows: the provider answered
     // somewhere in between, and a loader making several requests learned its first answer long
     // before it returned, so a later stamp would serve that answer past its TTL.
@@ -247,9 +334,9 @@ export class KvTtlCache {
     let current: string | undefined;
     try {
       current = await this.#authority();
-    } catch {
-      // The load succeeded and its callers are owed it; an unreadable fence only blocks caching.
-      return values;
+    } catch (error) {
+      // The load succeeded; an unreadable fence only blocks caching (or throws for strict callers).
+      return { ok: false, values, error };
     }
     // The generation read is the last synchronous act before the writes, so an `invalidateAll()`
     // landing during the authority read cannot be written past.
@@ -258,8 +345,13 @@ export class KvTtlCache {
         this.#kv.put<CacheEntry<T>>(`${this.#prefix}entry:${key}`,
           { value: values[index], fetchedAt, generation, authority });
       });
+      return { ok: true, values };
     }
-    return values;
+    return {
+      ok: false,
+      values,
+      error: new CacheAuthorityChangedError("Cache authority changed while loading."),
+    };
   }
 
   /** Invalidates every cached entry by advancing the shared generation. */
