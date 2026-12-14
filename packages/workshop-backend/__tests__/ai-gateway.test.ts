@@ -271,18 +271,18 @@ describe("GatewayModels", () => {
   });
 
   it("lists each provider's models in the admin's order, the rest after in their own", () => {
-    const hidden = "@cf/zai-org/glm-5.3-flash";
-    expect(SUGGESTED_MODELS.cloudflare[hidden]?.hidden).toBe(true);
+    const hidden = "claude-haiku-4-5";
+    expect(SUGGESTED_MODELS.anthropic[hidden]?.hidden).toBe(true);
     const models = gatewayModels({
       addedModels: ADDED,
-      // The added model first, then a hidden catalog model; a stale ID changes nothing.
-      modelOrder: { cloudflare: ["@cf/test/added", "@cf/test/removed", hidden] },
+      // The added model first; a stale ID changes nothing. Then a hidden catalog model.
+      modelOrder: { cloudflare: ["@cf/test/added", "@cf/test/removed"], anthropic: [hidden] },
     });
     // Each provider's models stay together, and other providers keep their order.
     expect(ids(models.all)).toEqual([
-      "@cf/test/added", hidden,
-      ...Object.keys(SUGGESTED_MODELS.cloudflare).filter(id => id !== hidden),
-      ...Object.keys(SUGGESTED_MODELS.anthropic), "claude-test", "claude-test-2",
+      "@cf/test/added", ...Object.keys(SUGGESTED_MODELS.cloudflare),
+      hidden, ...Object.keys(SUGGESTED_MODELS.anthropic).filter(id => id !== hidden),
+      "claude-test", "claude-test-2",
       ...Object.keys(SUGGESTED_MODELS.openai),
     ]);
     // The default model is the first one enabled.

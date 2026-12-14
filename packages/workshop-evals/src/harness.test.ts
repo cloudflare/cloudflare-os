@@ -67,7 +67,7 @@ const ACCESS: LocalModelAccess = {
   apiToken: "token",
 };
 const IDENTITY = { gitCommit: "a".repeat(40), taskVersion: "v1" };
-const MODEL = "@cf/zai-org/glm-5.2";
+const MODEL = "@cf/zai-org/glm-5.3";
 
 afterEach(() => {
   vi.useRealTimers();
