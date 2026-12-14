@@ -1202,4 +1202,46 @@ describe("the heading being read", () => {
       Range.prototype.getBoundingClientRect = origRect;
     }
   });
+
+  it("stops at the first in-flow heading below the reading line instead of measuring the rest of the document", () => {
+    const ed = editorWith(
+      '<h2 data-block-id="a">A</h2><h2 data-block-id="b">B</h2><h2 data-block-id="c">C</h2><h2 data-block-id="d">D</h2>',
+    );
+    let cCalls = 0, dCalls = 0;
+    at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 120, 100, 20);
+    at(ed, "c").getBoundingClientRect = () => { cCalls++; return new DOMRect(0, 240, 100, 20); };
+    at(ed, "d").getBoundingClientRect = () => { dCalls++; return new DOMRect(0, 360, 100, 20); };
+    expect(headingInView(ed, 40, false)).toEqual({ anchor: "block/a", label: "A" });
+    expect(cCalls).toBe(0);
+    expect(dCalls).toBe(0);
+  });
+
+  it("skips measuring descendants of empty display:contents headings", () => {
+    const ed = editorWith(
+      '<h2 data-block-id="a">A</h2><h2 data-block-id="blank" style="display:contents">   </h2><h2 data-block-id="b">B</h2>',
+    );
+    at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(ed, "blank").getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 120, 100, 20);
+    const origRect = Range.prototype.getBoundingClientRect;
+    let rangeReads = 0;
+    Range.prototype.getBoundingClientRect = () => { rangeReads++; return new DOMRect(0, 0, 0, 0); };
+    try {
+      expect(headingInView(ed, 40, false)).toEqual({ anchor: "block/a", label: "A" });
+      expect(rangeReads).toBe(0);
+    } finally {
+      Range.prototype.getBoundingClientRect = origRect;
+    }
+  });
+
+  it("skips headings shifted past the reading line via individual CSS transforms", () => {
+    const ed = editorWith(
+      '<h2 data-block-id="a">A</h2><h2 data-block-id="b" style="translate: 0 110px">B</h2><h2 data-block-id="c">C</h2>',
+    );
+    at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 180, 100, 20);
+    at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 125, 100, 20);
+    expect(headingInView(ed, 140, false)).toEqual({ anchor: "block/c", label: "C" });
+  });
 });

@@ -1288,18 +1288,55 @@ export function describeUnits(editor: Element, units: Element[]): FocusSpot | nu
   return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: unitsText(editor, units) } : null;
 }
 
+const isOutOfFlow = (n: Element): boolean => {
+  const cs = n.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(n) : null;
+  const st = (n as HTMLElement).style;
+  const prop = (k: "position" | "cssFloat" | "transform" | "translate" | "rotate" | "scale") => cs?.[k] || st?.[k];
+  const pos = prop("position"), flt = prop("cssFloat");
+  return (!!pos && pos !== "static") || (!!flt && flt !== "none") ||
+    (["transform", "translate", "rotate", "scale"] as const).some((k) => { const v = prop(k); return !!v && v !== "none"; });
+};
+const isHeadingHidden = (n: Element): boolean =>
+  (n as HTMLElement).style?.display === "none" || (n.hasAttribute("hidden") && isBoxHidden(n));
+const headingTop = (n: Element): number | null => {
+  if (isHeadingHidden(n)) return null;
+  const r = n.getBoundingClientRect();
+  if (r.width > 0 || r.height > 0) return r.top;
+  if (computedDisplay(n) === "none") return null;
+  if (isContentsDisplay(n)) return visibleContentsRect(n)?.top ?? null;
+  return r.top;
+};
 /**
  * The heading the reader is under: the last non-empty H1–H3 whose top is at or above `line` (any,
  * when scrolled to the bottom), named by its text. Null above the first heading.
  */
 export function headingInView(editor: Element, line: number, atBottom: boolean): FocusSpot | null {
-  let found: Element | null = null;
-  for (const n of editor.children) {
-    if (!isHeading(n) || !anchorOf(n) || !headingLabel(n) || isBoxHidden(n) || computedDisplay(n) === "none") continue;
-    const rect = isContentsDisplay(n) ? visibleContentsRect(n) : n.getBoundingClientRect();
-    if (!rect) continue;
-    if (!atBottom && rect.top > line) continue;
-    found = n;
+  // Walk element siblings directly instead of indexing `editor.children` so Blink does not
+  // materialize the full HTMLCollection on large documents.
+  let cursor: Element | null = editor.lastElementChild;
+  if (!atBottom) {
+    // Stop at the first in-flow heading past `line` (assuming normal-flow document order after it),
+    // skipping hidden, `display: contents`, and out-of-flow headings without measuring boxless
+    // descendants during this cutoff pass.
+    for (let n = editor.firstElementChild; n; n = n.nextElementSibling) {
+      if (!isHeading(n) || isHeadingHidden(n)) continue;
+      const r = n.getBoundingClientRect();
+      if (r.top <= line) continue;
+      if (r.width === 0 && r.height === 0 && (computedDisplay(n) === "none" || isContentsDisplay(n))) continue;
+      if (isOutOfFlow(n)) continue;
+      cursor = n.previousElementSibling;
+      break;
+    }
   }
-  return found && { anchor: anchorOf(found)!, label: fitLabel(headingLabel(found)) };
+  for (let n = cursor; n; n = n.previousElementSibling) {
+    if (!isHeading(n)) continue;
+    const anchor = anchorOf(n);
+    if (!anchor) continue;
+    const label = headingLabel(n);
+    if (!label) continue;
+    const top = headingTop(n);
+    if (top === null || (!atBottom && top > line)) continue;
+    return { anchor, label: fitLabel(label) };
+  }
+  return null;
 }
