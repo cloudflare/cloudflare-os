@@ -43,6 +43,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         return Response.json({
           access_token: "fake-access-token",
           token_type: "Bearer",
+          scope: "media:read media:write",
           expires_in: 3600,
         });
       }

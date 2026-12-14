@@ -19,6 +19,8 @@ A **Site** binding covers editorial work. Schema management, moderation, adminis
 
 Use the picker to generate binding URLs. They identify resources to Workshop and can differ from the site's dashboard routes. The 26 resource types appear on 19 cards. For example, the collection picker can select either one entry or its collection. Types share a picker only when they request the same scopes. Each binding still grants just the selected resource.
 
+Workshop requests the permissions for the selected card. If you connect all resource types, this includes administration. Workshop limits new bindings to the selected types and respects narrower scopes returned by OAuth. For personal tokens, the site enforces its own token scopes on each call. Adding a card can open a new consent flow.
+
 On OAuth reconnect, the permissions selected last time are checked by default. You can change them before continuing. Workshop activates the new credentials only after it confirms the handoff. The site stays fixed. When EmDash can return a stable user ID from `auth/me`, the same user can continue using existing bindings. A different user, or a token without access to that ID, needs fresh bindings. Reconnect never transfers pending actions or cached results to the new credentials.
 
 ## Edit an article
@@ -32,13 +34,15 @@ await article.update(before.revision, { fields: { title: "An editor's guide" } }
 const preview = await article.compare();
 ```
 
+Search returns only published entries. Use `collection.listEntries({ status: "draft" })` for drafts.
+
 Use `compare()` on collections that support revisions. Publishing and scheduling are separate operations. A review chat previews its own pending drafts, edits and list changes. Other chats see the stored content until the change is staged for the workspace or approved. Search indexing, generated values, plugin output and transfer progress require a response from the site. Rejection discards the pending change. EmDash has no universal undo operation.
 
 ## Actions that need a decision
 
 - Posting a visitor comment requires review. The author name, email, and text are supplied by the caller. A site can publish the comment immediately. If it requires a browser submission, use the site's own form.
 - Publishing, changing deployed redirects, replacing menus and executing imports require review. Restoring a trashed entry returns it to an unscheduled draft.
-- A plugin call or transfer step needs a response before work can continue. Submit one step, yield, then read `result()` or `status()` on the next turn. A pending response is a reason to wait. Repeating the call would create another action.
+- A plugin call or transfer step needs a response before work can continue. For a plugin call, save `await call.getId()` before yielding. On the next turn, use `await tools.getCall(id).result()`. For a transfer, submit one step, yield, then read `status()`. A pending response is a reason to wait. Repeating the call would create another action.
 - Duplicate entries have no history or terms to read until EmDash creates them. After replacing a menu, wait for EmDash to assign item IDs before addressing individual items.
 
 ## Provider behavior
@@ -70,4 +74,4 @@ pnpm --filter @gadgets/integration-tests test:emdash
 
 This opt-in test installs EmDash 1.7.1 and Astro in a temporary directory, starts a disposable SQLite site on loopback, and runs Workshop and the gatekeeper in workerd. It needs registry access and local sockets. The harness routes one test hostname to the local CMS and forwards its real REST and MCP responses. The runner removes the site and its test token on exit.
 
-Workshop connects with a personal access token, redeems the handoff, uses the collection picker, and installs a gadget bound to the posts collection. The test opens two review chats and checks that only the editing chat sees its preview and that both see the approved title. It also checks rejection, publication and a competing edit. It reads the CMS independently and checks the MCP calls and Workshop action log. Browser OAuth and hosted routing are outside this test.
+Workshop checks the permissions requested for Users, connects the Collection card with a personal access token and verifies that adding Users takes effect only after handoff. It then uses the collection picker and installs a gadget bound to the posts collection. The test opens two review chats and checks that only the editing chat sees its preview and that both see the approved title. It also checks rejection, publication and a competing edit. It reads the CMS independently and checks the MCP calls and Workshop action log. Browser OAuth and hosted routing are outside this test.

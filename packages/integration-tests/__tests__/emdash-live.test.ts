@@ -113,20 +113,42 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   using stack = new DisposableStack();
   const username = nextUsernames("editor")[0]!;
   const api = stack.use(await signUp(stack.use(connect(harness.url)), username));
-  const { url, nonce } = await api.connectAccount("emdash");
-  const result = await harness.fetchWorker("gatekeeper-emdash", url, {
-    method: "POST",
-    headers: { Origin: new URL(url).origin, "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ site, token }).toString(),
-  });
-  expect(result.status).toBe(200);
-  const literal = /var ticket = (".*?");\n/.exec(await result.text());
-  if (!literal) throw new Error("Missing handoff ticket");
+  const vendor = (await api.listGatekeeperVendors()).find(v => v.id === "emdash")!;
+  // Use only the grantable IDs on the selected Workshop card, as the Connect modal does.
+  const card = (cardId: string) => vendor.supportedResources
+    .filter(r => r.grantable && (r.groupedWith ?? r.id) === cardId).map(r => r.id!);
+  expect(card("users")).toEqual(["users"]);
+  const users = await api.connectAccount("emdash", card("users"));
+  const form = await harness.fetchWorker("gatekeeper-emdash", users.url);
+  expect(await form.text()).toContain("Requested scopes include admin.");
   const popup = stack.use(await logIn(stack.use(connect(harness.url)), username));
-  await popup.completeConnectHandoff(JSON.parse(literal[1]!), nonce);
+  async function authorize({ url, nonce }: { url: string; nonce: string }) {
+    const result = await harness.fetchWorker("gatekeeper-emdash", url, {
+      method: "POST",
+      headers: { Origin: new URL(url).origin, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ site, token }).toString(),
+    });
+    expect(result.status).toBe(200);
+    const literal = /var ticket = (".*?");\n/.exec(await result.text());
+    if (!literal) throw new Error("Missing handoff ticket");
+    return () => popup.completeConnectHandoff(JSON.parse(literal[1]!), nonce);
+  }
+  const confirm = await authorize(await api.connectAccount("emdash", card("collection")));
+  await confirm();
   const account = await waitFor("connected EmDash account", async () =>
     (await listConnectedAccounts(api)).find(a => a.vendorId === "emdash") ?? null);
 
+  expect(account.description.grantedResourceTypeIds).toEqual(["collection", "entry"]);
+  expect(await api.ensureAccountResources(account.id, ["entry"])).toBeNull();
+  const expansion = await api.ensureAccountResources(account.id, card("users"));
+  if (!expansion) throw new Error("Expected separate consent for Users");
+  const confirmUsers = await authorize(expansion);
+  const grants = async () => (await listConnectedAccounts(api)).find(a => a.id === account.id)
+    ?.description.grantedResourceTypeIds;
+  expect(await grants()).toEqual(["collection", "entry"]);
+  await confirmUsers();
+  await waitFor("confirmed Users grant", async () => (await grants())?.includes("users") || null);
+  expect(await grants()).toEqual(["collection", "entry", "users"]);
   const ws = stack.use(await api.newWorkspace());
   const frame = await api.startResourceConfigurator(account.id, "collection");
   const picker = stack.use(frame.ui as typeof frame.ui & RpcStub<PickerApi>);

@@ -247,14 +247,12 @@ export async function lookup(
     case "Site.suggest":
     case "Collection.search": {
       const collection = r.kind === "Collection" ? r.id : undefined;
-      const draft = options.status !== undefined && options.status !== "published";
+      // Public search ignores bearer credentials and always returns published entries.
+      if (options.status !== undefined && options.status !== "published")
+        throw new Error(
+          "Search only supports published entries. Use collection.listEntries() for other statuses.",
+        );
       add("search", collection);
-      if (draft) {
-        if (collection) {
-          if (!(await drafts(api, collection))) throw new Error("Draft access is required.");
-          add("editorial", collection);
-        } else protect();
-      }
       const suggest = method === "suggest";
       const d = await api.get(suggest ? "search/suggest" : "search", {
         ...query,
@@ -268,7 +266,7 @@ export async function lookup(
       return page(d, (x) => {
         if (collection && x.collection !== collection)
           throw new Error("Search returned an unrelated collection.");
-        add(draft ? "draft" : "published", x.collection, x.id);
+        add("published", x.collection, x.id);
         return suggest
           ? pick(x, "id collection title url")
           : { ...pick(x, "id collection slug locale title url score"), excerpt: x.snippet };
@@ -550,9 +548,11 @@ export async function lookup(
     case "Menu.read": {
       const d = await api.get("menus/" + id(), { locale });
       add("menu", r.id, d.id, d.locale);
+      const items = rows(d.items);
+      for (const item of items) add("menu-item", r.id, d.id, str(item.id), d.locale);
       return result({
         ...pick(d, menuKeys),
-        items: rows(d.items).map((x) => ({
+        items: items.map((x) => ({
           ...pick(
             x,
             "id parentId label type referenceCollection referenceId target titleAttr cssClasses",

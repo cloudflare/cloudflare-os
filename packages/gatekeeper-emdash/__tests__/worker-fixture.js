@@ -101,15 +101,28 @@ export class Test extends DurableObject {
       if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
         throw Error("missing read approval for " + spec.id);
       if (kind === "PluginTools") {
-        using call = await session.call("extra__check", {});
-        if (
-          (await call.result()).state !== "pending" ||
-          queue.actions[0].autoApprovable !== false ||
-          !queue.actions[0].awaitDecision
-        )
-          throw Error("plugin not queued");
+        let callId;
+        {
+          using call = await session.call("extra__check", {});
+          callId = await call.getId();
+          if (
+            (await call.result()).state !== "pending" ||
+            queue.actions[0].autoApprovable !== false ||
+            !queue.actions[0].awaitDecision
+          )
+            throw Error("plugin not queued");
+        }
         await approve(facet, queue.actions[0].id);
-        if ((await call.result()).state !== "complete") throw Error("no plugin result");
+        const next = new Queue();
+        using reopened = await facet.startSession(next);
+        using previous = await reopened.getCall(callId);
+        if (
+          (await previous.result()).state !== "complete" ||
+          next.observations.length !== 1 ||
+          !next.observations[0].containsRestrictedData ||
+          next.actions.length
+        )
+          throw Error("plugin result unavailable to the next execution");
       }
     }
   }
@@ -153,6 +166,11 @@ export class Test extends DurableObject {
     using groupPicker = card.ui;
     const options = await groupPicker.choices("");
     const entryUrl = resourceUrl + "/one";
+    const entryOnly = await groupPicker.choices("", [
+      specs.find((s) => s.id === "entry").urlPattern,
+    ]);
+    if (!entryOnly.length || entryOnly.some((x) => x.value !== entryUrl))
+      throw Error("wrong picker type");
     if (
       !options.some((x) => x.value === entryUrl) ||
       (await groupPicker.selected(resourceUrl)) !== resourceUrl
@@ -214,6 +232,8 @@ export class Test extends DurableObject {
       if ((await e.read()).fields.title !== current)
         throw Error("reconnect activated before confirmation");
       const stageId = await this.env.TEST.getByName("reconnect").stage();
+      // Starting the next flow must leave the first handoff redeemable.
+      await user.reconnect();
       await user.commitReconnect(stageId);
     };
     await reconnectAs("ec_pat_staged", "B");
@@ -235,7 +255,7 @@ export class Test extends DurableObject {
     using current = await newSession.getEntry("one");
     await current.read();
     const o = await vendor.connectAccount(this.ctx.exports.Callback({}), {
-      resourceTypeIds: ["asset"],
+      resourceTypeIds: ["asset", "users"],
     });
     const redirect = await worker.fetch(
       new Request(o.url, {
@@ -252,7 +272,7 @@ export class Test extends DurableObject {
     if (
       !qargs.get("code_challenge") ||
       qargs.get("code_challenge_method") !== "S256" ||
-      qargs.get("scope") !== "media:read media:write settings:read"
+      qargs.get("scope") !== "media:read media:write admin settings:read"
     )
       throw Error("unexpected scopes or PKCE");
     const finish = new URL(qargs.get("redirect_uri"));
@@ -267,6 +287,12 @@ export class Test extends DurableObject {
     const oauthUser = this.ctx.exports.GatekeeperUserImpl({
       props: { accountObjectId: new URL(o.url).pathname.split("/").at(-2) },
     });
+    if ((await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
+      throw Error("reported scopes withheld by provider");
+    if ((await oauthUser.ensureResources(["asset"])).url) throw Error("already granted");
+    const expand = await oauthUser.ensureResources(["users"]);
+    if (!expand.url || (await oauthUser.describe()).grantedResourceTypeIds.includes("users"))
+      throw Error("grant expansion was not staged");
     const again = await oauthUser.reconnect();
     const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
     if (!(await form.text()).includes('value="settings:read" checked'))

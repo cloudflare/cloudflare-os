@@ -5,6 +5,7 @@ import {
   requestedResourceUrlPatterns,
   resourceTypeUrlPattern,
   type GatekeeperVendor as Vendor,
+  type AccountDescription,
   type GatekeeperUser,
   type Gatekeeper,
   type GatekeeperUserVerifier,
@@ -23,14 +24,7 @@ import { McpGatekeeperUserBase, mcpGatekeeperUserContext } from "@gadgets/mcp-sh
 import { generateNonce } from "@gadgets/mcp-shared/connect-nonce";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { baseUrl } from "./connect";
-import {
-  resources,
-  requestedScopes,
-  parseGrant,
-  sessionTypes,
-  type Grant,
-  type Root,
-} from "./resources";
+import { resources, parseGrant, sessionTypes, type Grant, type Root } from "./resources";
 import { EmDashApi } from "./wire";
 import { Picker, pinGrant } from "./picker";
 import { openSession } from "./capabilities";
@@ -49,6 +43,15 @@ const avatar = {
     ),
 };
 const supported = () => resources.map((r) => r.resource);
+function requestedIds(options?: GatekeeperConnectOptions) {
+  const patterns = requestedResourceUrlPatterns(options, supported());
+  if (!patterns) return supported().map((r) => r.id);
+  return patterns.map((pattern) => {
+    const resource = supported().find((r) => r.urlPattern === pattern);
+    if (!resource) throw new Error("Unknown EmDash resource type.");
+    return resource.id;
+  });
+}
 
 @validateRpc()
 export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Vendor {
@@ -72,8 +75,9 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Vendor {
   ) {
     const id = this.ctx.exports.EmDashAccount.newUniqueId();
     const nonce = generateNonce();
-    const scopes = requestedScopes(requestedResourceUrlPatterns(options, supported()));
-    await this.ctx.exports.EmDashAccount.get(id).beginSite(callback, nonce, scopes);
+    const ids = requestedIds(options);
+    if (!ids.length) throw new Error("Select an EmDash resource to connect.");
+    await this.ctx.exports.EmDashAccount.get(id).beginSite(callback, nonce, ids);
     return { url: baseUrl(this.env) + "/" + id.toString() + "/" + nonce };
   }
   async getSupportedResources(): Promise<SupportedResource[]> {
@@ -96,6 +100,24 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
   async getSupportedResources(): Promise<SupportedResource[]> {
     return supported();
   }
+  override async describe(): Promise<AccountDescription> {
+    const [account, grantedResourceTypeIds] = await Promise.all([
+      super.describe(),
+      this.#account().grants(),
+    ]);
+    return { ...account, grantedResourceTypeIds };
+  }
+  override async ensureResources(resourceTypeIds: string[]) {
+    const ids = requestedIds({ resourceTypeIds });
+    const nonce = generateNonce();
+    if (!(await this.#account().expand(nonce, ids))) return {};
+    return { url: baseUrl(this.env) + "/" + this.ctx.props.accountObjectId + "/" + nonce };
+  }
+  async #requireGrant(id: string) {
+    const granted = await this.#account().grants();
+    if (!granted.includes(id)) throw new Error("Grant access to this EmDash resource type first.");
+    return granted;
+  }
   async #api() {
     const account = this.#account();
     return new EmDashApi(new URL((await account.getServer()).endpoint).origin, account);
@@ -106,6 +128,7 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
     const identity = await this.#account().identity();
     const api = await this.#api();
     const parsed = parseGrant(url, api.origin);
+    await this.#requireGrant(parsed.resource.id);
     const grant = await pinGrant(api, parsed);
     await this.#account().epoch(identity);
     const props = { ...this.ctx.props, grant, identity };
@@ -115,9 +138,10 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
     const pattern = resourceTypeUrlPattern(supported(), resourceTypeId);
     const selected = resources.find((r) => r.resource.urlPattern === pattern);
     if (!selected) throw new Error("Unknown EmDash resource type.");
+    const granted = await this.#requireGrant(selected.resource.id);
     return {
       iframeHtml: selected.kind === "PluginTools" ? pluginsHtml : resourceHtml,
-      ui: new RpcStub(new Picker(await this.#api(), selected)),
+      ui: new RpcStub(new Picker(await this.#api(), selected, granted)),
     };
   }
   @skipRpcValidation()

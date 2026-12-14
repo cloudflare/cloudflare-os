@@ -15,12 +15,14 @@ import {
   PAGE_STYLE,
 } from "@gadgets/mcp-shared/html";
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
-import { site } from "./resources";
-import { endpoint } from "./wire";
+import { site, requestedScopes } from "./resources";
+import { endpoint, parseJson, obj } from "./wire";
 
 export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
 const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
+
+const slots = ["pat:", "extra:", "actor:", "types:"];
 
 export class EmDashAccount extends McpAccountBase<Env> {
   protected baseUrl() {
@@ -34,17 +36,42 @@ export class EmDashAccount extends McpAccountBase<Env> {
       props: { accountObjectId: this.ctx.id.toString() },
     });
   }
-  async beginSite(callback: Fetcher<GatekeeperConnectCallback>, nonce: string, scopes: string[]) {
-    this.ctx.storage.kv.put("scopes", scopes);
+  async beginSite(callback: Fetcher<GatekeeperConnectCallback>, nonce: string, ids: string[]) {
+    this.ctx.storage.kv.put("requestedTypes", ids);
     await this.setCallback(callback, nonce);
   }
+  #types() {
+    return this.ctx.storage.kv.get<string[]>("types:" + this.requireServer().serverId) ?? [];
+  }
+  async grants() {
+    const types = this.#types();
+    // A PAT has no scope introspection. Restrict it to the types selected in Workshop.
+    // OAuth may narrow consent. Omitted scope means the requested scope was granted.
+    const scope = this.grantedOAuthScope();
+    if (scope === undefined) return types;
+    const granted = new Set(scope.split(" "));
+    return types.filter((id) =>
+      requestedScopes([id]).every((s) => granted.has(s) || granted.has("admin")),
+    );
+  }
+  async expand(nonce: string, ids: string[]) {
+    const current = await this.grants();
+    if (ids.every((id) => current.includes(id))) return false;
+    await this.#prepare(nonce, [...new Set([...this.#types(), ...ids])]);
+    return true;
+  }
   override async prepareReconnect(nonce: string) {
+    await this.#prepare(nonce, this.#types());
+  }
+  async #prepare(nonce: string, ids: string[]) {
     const live = this.requireServer().serverId;
-    for (const prefix of ["pat:", "extra:", "actor:"]) {
+    const staged = this.stagedServerId();
+    for (const prefix of slots) {
       for (const [key] of this.ctx.storage.kv.list({ prefix })) {
-        if (key !== prefix + live) this.ctx.storage.kv.delete(key);
+        if (key !== prefix + live && key !== prefix + staged) this.ctx.storage.kv.delete(key);
       }
     }
+    this.ctx.storage.kv.put("requestedTypes", ids);
     await super.prepareReconnect(nonce);
   }
   /** Without access to auth/me, bind only to this particular connection. */
@@ -65,7 +92,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     if (!this.awaitingSelection(nonce)) return null;
     return {
       origin: this.hasConnectedServer() ? new URL(this.requireServer().endpoint).origin : "",
-      scopes: this.ctx.storage.kv.get<string[]>("scopes") ?? ["content:read"],
+      scopes: requestedScopes(this.ctx.storage.kv.get<string[]>("requestedTypes") ?? []),
       extra: this.hasConnectedServer()
         ? (this.ctx.storage.kv.get<string[]>("extra:" + this.requireServer().serverId) ?? [])
         : [],
@@ -86,6 +113,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
       if (!/^ec_pat_[a-zA-Z0-9_-]+$/.test(token)) throw new Error("Invalid EmDash token.");
       this.ctx.storage.kv.put(key, token);
     }
+    const types = this.ctx.storage.kv.get<string[]>("requestedTypes") ?? [];
+    this.ctx.storage.kv.put("types:" + id, types);
     try {
       const outcome = await this.beginConnect(nonce, {
         endpoint: endpoint(origin),
@@ -94,10 +123,10 @@ export class EmDashAccount extends McpAccountBase<Env> {
         auth: token ? "token" : "oauth",
         provenance: "user",
       });
-      if (outcome.kind === "invalid") this.ctx.storage.kv.delete(key);
+      if (outcome.kind === "invalid") this.#forget(id);
       if (outcome.kind === "redirect") {
         const url = new URL(outcome.url);
-        const scopes = new Set(this.ctx.storage.kv.get<string[]>("scopes") ?? ["content:read"]);
+        const scopes = new Set(requestedScopes(types));
         const selected = extra.filter((scope) => optionalScopes.some(([name]) => scope === name));
         // Only the server selected by the committed handoff supplies reconnect defaults.
         this.ctx.storage.kv.put("extra:" + id, selected);
@@ -107,16 +136,17 @@ export class EmDashAccount extends McpAccountBase<Env> {
       }
       return outcome;
     } catch (error) {
-      this.ctx.storage.kv.delete(key);
+      this.#forget(id);
       throw error;
     }
+  }
+  #forget(id: string) {
+    for (const prefix of slots) this.ctx.storage.kv.delete(prefix + id);
   }
   override async commitReconnect(stageId: string) {
     const old = this.requireServer().serverId;
     await super.commitReconnect(stageId);
-    if (this.requireServer().serverId !== old) {
-      for (const prefix of ["pat:", "extra:", "actor:"]) this.ctx.storage.kv.delete(prefix + old);
-    }
+    if (this.requireServer().serverId !== old) this.#forget(old);
   }
   protected override async probe(server: ConnectedServer, accessToken: string | null) {
     const result = await this.#probeAccess(server, accessToken);
@@ -128,7 +158,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
       signal: AbortSignal.timeout(10000),
     });
     if (profile.ok) {
-      const user = JSON.parse(await readTextCapped(profile, 65536)) as { data?: { id?: string } };
+      const user = parseJson(await readTextCapped(profile, 65536)) as { data?: { id?: string } };
       if (typeof user.data?.id === "string" && user.data.id)
         this.ctx.storage.kv.put("actor:" + server.serverId, user.data.id);
     } else {
@@ -162,9 +192,10 @@ export class EmDashAccount extends McpAccountBase<Env> {
           redirect: "manual",
           signal: AbortSignal.timeout(10000),
         });
-        if (response.ok && (await response.json<{ success?: boolean }>()).success)
-          return { info: {}, sessionId: null };
-        await response.body?.cancel();
+        if (response.ok) {
+          if (obj(parseJson(await readTextCapped(response))).success === true)
+            return { info: {}, sessionId: null };
+        } else await response.body?.cancel();
         if (response.status === 401) break;
       }
       throw new Error("Cannot validate EmDash access.", { cause: error });

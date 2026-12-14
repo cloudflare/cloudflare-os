@@ -67,8 +67,10 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
 export class Picker extends RpcTarget implements PickerApi {
   #api: Source;
   #choice: (typeof resources)[number];
-  constructor(api: Source, choice: (typeof resources)[number]) {
+  #granted: string[];
+  constructor(api: Source, choice: (typeof resources)[number], granted: string[]) {
     super();
+    this.#granted = granted;
     this.#api = api;
     this.#choice = choice;
   }
@@ -80,13 +82,29 @@ export class Picker extends RpcTarget implements PickerApi {
       value = resource.urlPattern.replace("https://*", this.#api.origin) + "#" + p;
     }
     const parsed = parseGrant(value, this.#api.origin);
-    if (!resources.some((r) => r.kind === parsed.kind && r.card === this.#choice.card))
+    if (
+      !resources.some(
+        (r) =>
+          r.kind === parsed.kind &&
+          r.card === this.#choice.card &&
+          this.#granted.includes(r.resource.id),
+      )
+    )
       throw new Error("Choose " + resource.title + " on the connected site.");
     return parsed.url;
   }
-  async choices(query: string): Promise<{ value: string; title: string; subtitle?: string }[]> {
-    const members = resources.filter((r) => r.card === this.#choice.card);
-    if (members.length === 1) return this.#options(this.#choice, query);
+  async choices(
+    query: string,
+    acceptedPatterns?: string[],
+  ): Promise<{ value: string; title: string; subtitle?: string }[]> {
+    const members = resources.filter(
+      (r) =>
+        r.card === this.#choice.card &&
+        this.#granted.includes(r.resource.id) &&
+        (!acceptedPatterns || acceptedPatterns.includes(r.resource.urlPattern)),
+    );
+    if (members.length === 0) return [];
+    if (members.length === 1) return this.#options(members[0], query);
     // A site may offer only a subset of the card's operations (e.g. no MCP).
     const groups = await Promise.allSettled(
       members.map(async (member) => {

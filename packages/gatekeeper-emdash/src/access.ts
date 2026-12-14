@@ -93,7 +93,12 @@ export async function ensureParent(api: Source, r: Ref) {
 
 // Observer credentials never receive a URL from another account. Only these known
 // resource kinds can produce a read, at the observer's own verified origin.
-async function probe(api: Source, kind: string, ids: string[]): Promise<boolean> {
+async function probe(
+  api: Source,
+  kind: string,
+  ids: string[],
+  menus: Map<string, Set<string>>,
+): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
     await api.get(path, params);
@@ -174,11 +179,24 @@ async function probe(api: Source, kind: string, ids: string[]): Promise<boolean>
     case "taxonomies":
       return read(kind, { locale: a });
     case "menu":
+    case "menu-item": {
+      // EmDash omits unpublished targets and their descendants for some readers.
+      // Check every visible ID against the observer's own view, fetched once per menu.
+      const locale = kind === "menu" ? c : ids[3];
+      const key = JSON.stringify([a, b, locale]);
+      let visible = menus.get(key);
+      if (!visible) {
+        const menu = await api.get("menus/" + seg(a), { locale });
+        if (menu.id !== b) return false;
+        visible = new Set(rows(menu.items).map((item) => str(item.id)));
+        menus.set(key, visible);
+      }
+      return kind === "menu" || visible.has(c);
+    }
     case "section":
     case "area":
     case "taxonomy": {
       const path = {
-        menu: "menus",
         section: "sections",
         area: "widget-areas",
         taxonomy: "taxonomies",
@@ -199,6 +217,7 @@ async function probe(api: Source, kind: string, ids: string[]): Promise<boolean>
 
 export async function canRead(api: Source, ids: string[]) {
   const results: boolean[] = [];
+  const menus = new Map<string, Set<string>>();
   for (const id of ids) {
     let decoded;
     try {
@@ -218,6 +237,7 @@ export async function canRead(api: Source, ids: string[]) {
           api,
           root.name,
           args.map((a) => a.id),
+          menus,
         ),
       );
     } catch (e) {

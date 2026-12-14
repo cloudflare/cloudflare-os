@@ -2,6 +2,7 @@ import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import type * as T from "./types";
 import type { Session, Pager } from "./session";
+import { temporary } from "./simulation";
 import type { Root } from "./resources";
 
 // Only the methods of the selected class cross the RPC boundary. Internal state is
@@ -1403,7 +1404,12 @@ class PluginTools extends RpcTarget implements T.EmDashPluginTools {
 
   async call(name: string, input: T.EmDashObject): Promise<T.EmDashPluginCall> {
     const idCreated = await this.#s.write("call", { name, input });
-    return new PluginCall(this.#s.child("PluginCall", idCreated));
+    return this.getCall(idCreated);
+  }
+
+  async getCall(id: string): Promise<T.EmDashPluginCall> {
+    if (!temporary(id)) throw new Error("Expected a plugin call ID.");
+    return new PluginCall(this.#s.child("PluginCall", id));
   }
 }
 
@@ -1416,6 +1422,10 @@ class PluginCall extends RpcTarget implements T.EmDashPluginCall {
   }
   [Symbol.dispose]() {
     this.#s.close();
+  }
+
+  async getId(): Promise<string> {
+    return this.#s.ref.id!;
   }
 
   async result(): Promise<

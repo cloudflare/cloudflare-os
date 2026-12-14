@@ -40,7 +40,7 @@ export function filePath(value: unknown) {
   return str(value).split("/").map(segment).join("/");
 }
 
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
   // SyntaxError messages can contain fragments of vendor data.
   try {
     return JSON.parse(text);

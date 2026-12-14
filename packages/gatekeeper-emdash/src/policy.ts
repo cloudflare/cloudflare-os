@@ -9,7 +9,7 @@ import type { Change } from "./writes";
 // capabilities inherit only the groups that are reachable from the binding.
 const eligible: Partial<Record<Kind, string>> = {
   Collection: "createDraft createTranslation duplicate",
-  Entry: "update restoreRevision setTerms acquireLock releaseLock",
+  Entry: "update setTerms acquireLock releaseLock",
   // Rule 1 allows restore. EmDash clears the live revision and schedule and restores a draft.
   TrashedEntry: "restore",
   Discussion: "start updateAnchors",
@@ -40,7 +40,8 @@ const eligible: Partial<Record<Kind, string>> = {
 const reviewOnly: Partial<Record<Kind, string>> = {
   // Rule 5 covers publication, including a visitor comment that can go live immediately.
   // Rule 1 covers unpublished removals, discarded drafts and trash.
-  Entry: "postComment publish unpublish schedule unschedule discardDraft trash",
+  // Restoring a revision also replaces live references on the translation group.
+  Entry: "restoreRevision postComment publish unpublish schedule unschedule discardDraft trash",
   // Rule 1 covers permanent deletion, replacement and cleanup.
   TrashedEntry: "deletePermanently",
   Thread: "deleteComment delete",
@@ -138,6 +139,11 @@ export function verdict(ref: Ref, method: string, args: Data, live: boolean) {
       method,
     )
   )
+    return false;
+  // Rule 1 covers whole-section replacements and term assignments shared by translations.
+  if (ref.kind === "Section" && method === "update" && Object.hasOwn(obj(args.patch), "content"))
+    return false;
+  if (method === "createTranslation" && Object.keys(obj(obj(args.input).taxonomies ?? {})).length)
     return false;
   if (
     method === "setTerms" &&

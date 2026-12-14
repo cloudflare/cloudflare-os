@@ -6,7 +6,7 @@ export interface EmDashSite {
   /** Opens the collection identified by its slug, such as "posts". */
   getCollection(slug: string): Promise<EmDashCollection>;
 
-  /** Searches indexed collections. Defaults to published content. Draft searches require draft access. */
+  /** Searches published entries. Use getCollection(slug).listEntries() for other statuses. */
   search(query: string, options?: EmDashSearchOptions): Promise<EmDashCursor<EmDashSearchHit>>;
 
   /** Returns autocomplete suggestions from the site's search index. */
@@ -57,7 +57,7 @@ export interface EmDashCollection {
   /** Creates an unpublished entry. Omit locale to use the site's default locale. */
   createDraft(input: EmDashNewEntry): Promise<EmDashEntry>;
 
-  /** Finds indexed entries within this collection. Defaults to published content. */
+  /** Searches published entries within this collection. Use listEntries() for other statuses. */
   search(query: string, options?: EmDashSearchOptions): Promise<EmDashCursor<EmDashSearchHit>>;
 
   /** Lists distinct authors of entries in this collection. */
@@ -268,7 +268,7 @@ export type EmDashFieldFilter =
 export interface EmDashSearchOptions {
   locale?: string;
   scope?: "all" | "title";
-  status?: EmDashStatus;
+  status?: "published";
 }
 
 /** Open the match by its collection slug and entry ID. */
@@ -1454,10 +1454,16 @@ export interface EmDashPluginTools {
 
   /** Starts a call with arguments matching the chosen tool's schema. */
   call(name: string, input: EmDashObject): Promise<EmDashPluginCall>;
+
+  /** Reopens a previous call on this binding by its saved ID without resubmitting it. */
+  getCall(id: string): Promise<EmDashPluginCall>;
 }
 
 /** The result of one plugin call. If pending, stop here and read the result on the next turn. */
 export interface EmDashPluginCall {
+  /** Save this ID before yielding. On the next turn use getCall(id).result(). */
+  getId(): Promise<string>;
+
   /** Returns the tool's text and structured output or its failure message. */
   result(): Promise<
     | { state: "pending" }

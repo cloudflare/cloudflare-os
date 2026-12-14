@@ -74,7 +74,8 @@ const base = "/_emdash/admin";
 export const resources = (Object.keys(definitions) as Root[]).map((kind) => {
   const [path, title, description] = definitions[kind];
   const card = groupedWith[kind] ?? kind;
-  const resource: SupportedResource = {
+  const resource: SupportedResource & { id: string } = {
+    grantable: true,
     id: resourceId(kind),
     ...(card === kind ? {} : { groupedWith: resourceId(card) }),
     urlPattern: "https://*" + base + (path ? "/" + path : ""),
@@ -85,12 +86,10 @@ export const resources = (Object.keys(definitions) as Root[]).map((kind) => {
 });
 
 /** Keep unrelated administration and plugin permissions out of editorial consent. */
-export function requestedScopes(patterns?: string[]) {
+export function requestedScopes(ids: string[]) {
   const scopes = new Set<string>();
-  const kinds = patterns
-    ? resources.filter((x) => patterns.includes(x.resource.urlPattern)).map((x) => x.kind)
-    : ["Site"];
-  for (const kind of kinds) {
+  for (const { kind, resource } of resources) {
+    if (!ids.includes(resource.id)) continue;
     let group: string;
     switch (kind) {
       case "Site":
@@ -147,7 +146,7 @@ export function requestedScopes(patterns?: string[]) {
     }
     for (const s of group.split(" ")) scopes.add(s);
   }
-  return scopes.size ? [...scopes] : ["content:read"];
+  return [...scopes];
 }
 function checkUrl(input: string) {
   // URL normalizes dot segments and backslashes before matching a grant. A

@@ -675,7 +675,8 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   );
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
-  if (!["update", "publish", "restoreRevision", "setTerms"].includes(method)) return false;
+  if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))
+    return false;
   const changes = obj(a.changes ?? {});
   if (changes.references) {
     const current = references(item);
@@ -702,6 +703,7 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
         (f) =>
           f.translatable === false &&
           (method === "publish" ||
+            method === "schedule" ||
             method === "restoreRevision" ||
             Object.hasOwn(touched, str(f.slug))),
       )

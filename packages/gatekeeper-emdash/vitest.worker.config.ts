@@ -38,6 +38,8 @@ export default defineConfig({
   test: {
     include: ["__tests__/worker.test.js"],
     setupFiles: ["../../scripts/assert-workerd.ts"],
+    // The MCP scenario exercises the branch harness and all 26 bindings in one Worker.
+    testTimeout: 20_000,
     unstubGlobals: true,
   },
 });

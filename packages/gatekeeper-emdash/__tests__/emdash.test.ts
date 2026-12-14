@@ -8,10 +8,11 @@ import {
   type Grant,
   type Ref,
 } from "../src/resources";
-import { EmDashApi, ProviderError, type Data, type Source, segment } from "../src/wire";
+import { parseJson, EmDashApi, ProviderError, type Data, type Source, segment } from "../src/wire";
+import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { canRead, requirements } from "../src/access";
-import { verdict } from "../src/policy";
+import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
 import source from "../src/types.d.ts?raw";
 import type {
@@ -125,6 +126,17 @@ describe("resource grants", () => {
         expect(text).not.toContain("interface EmDashUsers ");
     }
     expect(sessionTypes(source, "Entry")).not.toContain("interface EmDashCollection ");
+  });
+  it("keeps Save disabled for pasted and prefilled URLs outside the accepted type", () => {
+    const acceptedResourceUrlPatterns = [
+      resources.find((r) => r.kind === "Entry")!.resource.urlPattern,
+    ];
+    const ready = (value: string) =>
+      picker.isReady({ values: { mode: "url", value }, acceptedResourceUrlPatterns });
+    expect(ready(base + "/content/posts")).toBe(false);
+    expect(ready("not a URL")).toBe(false);
+    expect(ready(base + "/content/posts/one")).toBe(true);
+    expect(ready(base + "/content/posts/one/")).toBe(true);
   });
   it("groups only resources using identical OAuth scopes", () => {
     for (const { resource, kind } of resources) {
@@ -438,6 +450,38 @@ describe("queued changes", () => {
       expect.objectContaining({ _rev: "1" }),
     ]);
   });
+  it("requires review for live reference restores and whole-list replacements", () => {
+    const collection: Ref = { kind: "Collection", id: "posts" };
+    const input = { locale: "de" };
+    expect(verdict(collection, "createTranslation", { input }, false)).toBe(true);
+    expect(
+      verdict(
+        collection,
+        "createTranslation",
+        { input: { ...input, taxonomies: { tags: [] } } },
+        false,
+      ),
+    ).toBe(false);
+    expect(verdict(article, "restoreRevision", {}, false)).toBe(false);
+    expect(allowedKinds({ ...grant, ref: article }).map((k) => k.tag)).not.toContain(
+      "emdash-entry-restorerevision",
+    );
+    const section: Ref = { kind: "Section", id: "about" };
+    expect(verdict(section, "update", { patch: { label: "About" } }, false)).toBe(true);
+    expect(verdict(section, "update", { patch: { content: [] } }, false)).toBe(false);
+  });
+  it("checks shared fields when scheduling a single locale, including at apply", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const entry = await session(article);
+    const schedule = () => entry.write("schedule", { revision: "1", at: "2030-01-01T00:00:00Z" });
+    // The working copy was edited in EmDash, without a preceding gatekeeper update.
+    await expect(schedule()).rejects.toThrow("shared field");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" });
+    await schedule();
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("rechecks grant and publication effects", async () => {
     const { api, get } = setup();
     await expect(
@@ -477,7 +521,7 @@ describe("queued changes", () => {
 });
 
 const scopes = (name: string) =>
-  requestedScopes([resources.find((x) => x.kind === name)!.resource.urlPattern]);
+  requestedScopes([resources.find((x) => x.kind === name)!.resource.id]);
 describe("MCP and REST adapters", () => {
   it("requests only the OAuth permissions for the selected resource", () => {
     expect(scopes("MediaFolder")).toEqual(["media:read", "media:write"]);
@@ -485,7 +529,7 @@ describe("MCP and REST adapters", () => {
     expect(scopes("Site")).toEqual(expect.arrayContaining(["menus:manage", "taxonomies:manage"]));
     expect(scopes("Layout")).toEqual(["content:read", "content:write", "menus:manage"]);
     expect(scopes("Entry")).not.toContain("admin");
-    expect(requestedScopes()).not.toContain("transfer:execute");
+    expect(requestedScopes([])).toEqual([]);
   });
   it("keeps a transfer tied to the original approval and reads status without advancing", async () => {
     const { api, session, actions, queue, tool, send } = setup();
@@ -627,6 +671,32 @@ describe("MCP and REST adapters", () => {
 });
 
 describe("domain behavior and observer coverage", () => {
+  it("sanitizes invalid provider JSON before logging", () => {
+    expect(() => parseJson("private response")).toThrow(/^EmDash returned invalid JSON\.$/);
+  });
+  it("verifies each visible menu item with the observer's filtered menu", async () => {
+    const { api, get, session, queue } = setup();
+    const menu = { id: "nav", name: "main", locale: "en" };
+    get.mockResolvedValueOnce({
+      ...menu,
+      items: [{ id: "home" }, { id: "draft" }, { id: "child" }],
+    });
+    await (await session({ kind: "Menu", id: "main", locale: "en" })).read("read");
+    const ids = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    get.mockResolvedValueOnce({ ...menu, items: [{ id: "home" }] });
+    expect(await canRead(api, ids)).toEqual([true, true, false, false]);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+  it("does not silently return published search hits for a draft query", async () => {
+    const { session, get } = setup();
+    for (const ref of [grant.ref, { kind: "Collection", id: "posts" } as const]) {
+      const reader = await session(ref);
+      await expect(
+        reader.read("search", { query: "news", options: { status: "draft" } }),
+      ).rejects.toThrow("listEntries");
+    }
+    expect(get).not.toHaveBeenCalled();
+  });
   it("returns stored bylines and ordered reference IDs without the expanded target data", async () => {
     const { session, get } = setup();
     get.mockResolvedValue({

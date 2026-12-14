@@ -18,6 +18,7 @@ import type { ConnectHandoff, GatekeeperConnectCallback, GatekeeperUser }
 import {
   commitStagedCredentials,
   discardStagedCredentials,
+  peekStagedCredentials,
   stageCredentials,
 } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
@@ -257,6 +258,16 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const server = this.server();
     if (!server) throw new Error("This MCP account is not connected to a server yet.");
     return server;
+  }
+
+  /** A redeemable reconnect still owns any connector-specific storage for this server. */
+  protected stagedServerId(): string | undefined {
+    return peekStagedCredentials<StagedReconnect>(this.ctx.storage.kv, Date.now())?.creds.server.serverId;
+  }
+
+  /** Scope reported for the live grant, excluding tokens awaiting a reconnect handoff. */
+  protected grantedOAuthScope(): string | undefined {
+    return this.ctx.storage.kv.get<OAuthTokens>("tokens")?.scope;
   }
 
   /**
