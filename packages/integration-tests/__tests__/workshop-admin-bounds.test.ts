@@ -51,6 +51,21 @@ afterAll(async () => {
   }
 });
 
+/**
+ * Logs `username` in once the Workshop answers again. A redeploy restarts every Worker, ending
+ * every session open at the time. The session is disposed with `stack`.
+ */
+function logInAfresh(stack: DisposableStack, username: string)
+    : Promise<RpcStub<AuthenticatedApi>> {
+  return waitFor(`${username} to log in again`, async () => {
+    try {
+      return stack.use(await logIn(stack.use(connect(harness.url)), username));
+    } catch {
+      return null;
+    }
+  });
+}
+
 /** The newest record of the deployment-wide audit log of `kind`, if any. */
 async function newest(api: RpcStub<AdminApi>, kind: AdminAuditRecord["kind"])
     : Promise<AdminAuditRecord | undefined> {
@@ -62,13 +77,34 @@ it("holds the admins' choices within the deployment's defaults", async () => {
   expect(settings.adminWorkspaceAccess)
       .toEqual({ effective: "metadata", chosen: "metadata", max: "metadata" });
   expect(settings.adminAuditRetentionDays).toEqual({ effective: 90, chosen: 90, min: 90 });
+  expect(settings.feedbackReportRetentionDays).toEqual({ effective: 90, chosen: 90, min: 90 });
 
   const before = await newest(admin, "setting");
   // Not a level, so the setter refuses it as a value of the wrong type, whatever the bound.
   await expect(admin.setAdminWorkspaceAccess("full" as never)).rejects.toThrow(TypeError);
+  // A level, but above the cap an unset ADMIN_WORKSPACE_ACCESS_MAX gives.
+  await expect(admin.setAdminWorkspaceAccess("content"))
+      .rejects.toThrow(/ADMIN_WORKSPACE_ACCESS_MAX/);
   await expect(admin.setAdminAuditRetentionDays(89))
       .rejects.toThrow(/ADMIN_AUDIT_RETENTION_MIN_DAYS/);
+  // Feedback reports have a floor of their own, of the same kind.
+  await expect(admin.setFeedbackReportRetentionDays(89))
+      .rejects.toThrow(/FEEDBACK_REPORT_RETENTION_MIN_DAYS/);
+  await expect(admin.setFeedbackReportRetentionDays(3651)).rejects.toThrow();
   expect(await newest(admin, "setting")).toEqual(before);
+
+  // Above the floor an admin chooses, and the choice is recorded as any setting is.
+  try {
+    await admin.setFeedbackReportRetentionDays(180);
+    expect((await admin.getSettings()).feedbackReportRetentionDays)
+        .toEqual({ effective: 180, chosen: 180, min: 90 });
+    expect(await newest(admin, "setting")).toMatchObject({
+      kind: "setting", admin: ADMIN_USERNAME, method: "setFeedbackReportRetentionDays",
+      changes: [{ setting: "feedbackReportRetentionDays", before: "90", after: "180" }],
+    });
+  } finally {
+    await admin.setFeedbackReportRetentionDays(90);
+  }
 
   try {
     await admin.setAdminWorkspaceAccess("off");
@@ -89,8 +125,7 @@ it("lets an admin inspect another user's workspace", async () => {
   const demoted = await adminApiOf(demotedApi);
   demotedView = fileScope.use(await demoted.inspectWorkspace(workspaceId, REASON));
   const description = await demotedView.describe();
-  expect(description).toMatchObject({ id: workspaceId });
-  expect(description).not.toHaveProperty("access");
+  expect(description).toMatchObject({ id: workspaceId, access: "metadata", grants: [] });
 });
 
 /** Expects `api` to refuse a write as a deployment without ADMIN_WORKSPACE_WRITES "on" does,
@@ -113,6 +148,7 @@ it("applies a redeploy's tighter bounds and demotion", async () => {
       ...config.vars,
       ADMINS: [ADMIN_USERNAME],
       ADMIN_AUDIT_RETENTION_MIN_DAYS: "120",
+      FEEDBACK_REPORT_RETENTION_MIN_DAYS: "150",
       // Not a level, so the cap must fail closed to "off".
       ADMIN_WORKSPACE_ACCESS_MAX: "full",
       // Not "on", so writes must fail closed to off.
@@ -120,30 +156,26 @@ it("applies a redeploy's tighter bounds and demotion", async () => {
     };
   });
 
-  // The redeploy restarts every Worker, ending every session open at the time.
   using stack = new DisposableStack();
-  const logInAfresh = (username: string) => waitFor(`${username} to log in again`, async () => {
-    try {
-      return stack.use(await logIn(stack.use(connect(harness.url)), username));
-    } catch {
-      return null;
-    }
-  });
 
   // No session survives an ADMINS change, so the old view fails here because its session ended.
   // The per-call re-check that stops a live view once its admin is demoted is covered by the
   // Overseer's unit suite.
-  const demoted = await logInAfresh(DEMOTED_USERNAME);
+  const demoted = await logInAfresh(stack, DEMOTED_USERNAME);
   expect(await demoted.getAdminApi()).toBeNull();
   expect(await demoted.amIAdmin()).toBe(false);
   await expect(demotedView.describe()).rejects.toThrow();
 
-  const adminApi = await logInAfresh(ADMIN_USERNAME);
+  const adminApi = await logInAfresh(stack, ADMIN_USERNAME);
   const fresh = await adminApi.getAdminApi();
   if (fresh === null) throw new Error("The admin API was unavailable after the redeploy");
   stack.use(fresh);
   const settings = await fresh.getSettings();
   expect(settings.adminAuditRetentionDays).toEqual({ effective: 120, chosen: 90, min: 120 });
+  // Each floor holds its own retention: the admins' choice stays stored, below what is enforced.
+  expect(settings.feedbackReportRetentionDays).toEqual({ effective: 150, chosen: 90, min: 150 });
+  await expect(fresh.setFeedbackReportRetentionDays(149))
+      .rejects.toThrow(/FEEDBACK_REPORT_RETENTION_MIN_DAYS/);
   expect(settings.adminWorkspaceAccess)
       .toEqual({ effective: "off", chosen: "metadata", max: "off" });
   await expect(fresh.setAdminWorkspaceAccess("metadata"))
@@ -166,4 +198,37 @@ it("applies a redeploy's tighter bounds and demotion", async () => {
       .toEqual(["describe", "inspectWorkspace"]);
 
   await expectWritesOff(fresh);
+});
+
+it("lets an admin choose content once a redeploy raises the cap to it", async () => {
+  await harness.redeployWorkshop(config => {
+    config.vars = {
+      ...config.vars, ADMINS: [ADMIN_USERNAME], ADMIN_WORKSPACE_ACCESS_MAX: "content",
+    };
+  });
+
+  using stack = new DisposableStack();
+  const adminApi = await logInAfresh(stack, ADMIN_USERNAME);
+  const fresh = await adminApi.getAdminApi();
+  if (fresh === null) throw new Error("The admin API was unavailable after the redeploy");
+  stack.use(fresh);
+  const publicApi = stack.use(connect(harness.url));
+
+  // The cap alone grants nothing: content stays off until an admin picks it.
+  expect((await fresh.getSettings()).adminWorkspaceAccess)
+      .toEqual({ effective: "metadata", chosen: "metadata", max: "content" });
+  expect(await publicApi.getServerConfig()).not.toHaveProperty("adminContentGrants");
+
+  await fresh.setAdminWorkspaceAccess("content");
+  expect((await fresh.getSettings()).adminWorkspaceAccess)
+      .toEqual({ effective: "content", chosen: "content", max: "content" });
+  expect(await newest(fresh, "setting")).toMatchObject({
+    kind: "setting", admin: ADMIN_USERNAME, method: "setAdminWorkspaceAccess",
+    changes: [{ setting: "adminWorkspaceAccess", before: "metadata", after: "content" }],
+  });
+  // What a client that has not signed in reads of it: that a content grant can be given.
+  expect((await publicApi.getServerConfig()).adminContentGrants).toBe(true);
+
+  await fresh.setAdminWorkspaceAccess("metadata");
+  expect(await publicApi.getServerConfig()).not.toHaveProperty("adminContentGrants");
 });

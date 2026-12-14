@@ -15,7 +15,8 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import {
-  ACCESS_CONFIRMATION_ERROR_CODES, createAccessConfirmationError, getAccessConfirmationErrorCode,
+  ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_CONNECTION_ID, createAccessConfirmationError,
+  getAccessConfirmationErrorCode,
   type CollaboratorAccess, type CollaboratorGrant,
 } from "@gadgets/workshop-shared/api";
 import type {
@@ -202,6 +203,26 @@ function seedConnection(impl: ObserverImpl, id = CONN): void {
     id, resourceTitle: `Connection ${id}`, class: fakeGatekeeperClass,
     creationSpec: spec("vendor", id),
   });
+}
+
+// A built-in connection that verifies who each observer is with the Workshop's own verifier
+// (observerVerifierSource() is "kernel"), as the admin connection does.
+function seedKernelConnection(impl: ObserverImpl, id = CONN): void {
+  impl.storage.gatekeepers.put({
+    id, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+    creationSpec: { type: "admin" },
+  });
+}
+
+// A kernel-verified connection's verifyObserverAccess(): allows the observers whose verifier says
+// they are one of `allowed`, recording every profile id it was told.
+function verifyByUserId(allowed: Set<string>, told: string[]) {
+  return async (observers: { id: string, verifier: unknown }[]) => {
+    let ids = await Promise.all(observers.map(observer =>
+        (observer.verifier as { userId(): Promise<string> }).userId()));
+    told.push(...ids);
+    return { allowedObserverIds: observers.filter((_, i) => allowed.has(ids[i])).map(o => o.id) };
+  };
 }
 
 // `bindings` maps binding names to connection ids; a bound connection is in "use" scope.
@@ -1214,19 +1235,6 @@ describe("background reads", () => {
     }
   }));
 
-  it("admits no one, calling nothing, while the workspace has a legacy connection", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    await admitOffline(world);
-    let calls: FacetCall[] = [];
-    fakeFacets(impl, { calls });
-    await read(world, ["x"]);
-    impl.storage.gatekeepers.put({ ...impl.storage.gatekeepers.get(CONN), id: CONN + 50,
-      creationSpec: undefined });
-    expect(await background(world)).toBe(false);
-    expect(calls).toEqual([]);
-  }));
-
   it("checks a long history in one call per 10,000 new keys", () => withWorld(async world => {
     let { impl } = world;
     // Admitted before any action: a watermark of -1.
@@ -1984,6 +1992,129 @@ describe("admission against recorded requirements", () => {
   }));
 });
 
+describe("a connection verified with the Workshop's own verifier", () => {
+  // Asks for accounts as configureAll does, recording that it was asked.
+  function recordingConfigure(prompts: number[][]) {
+    return {
+      configure: async (needs: { gatekeeperId: number }[]) => {
+        prompts.push(needs.map(need => need.gatekeeperId));
+        return configureAll.configure(needs);
+      },
+    } as any;
+  }
+
+  it("admits a collaborator as themselves, asking no account, and records no choice", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    let vendor = CONN + 1;
+    seedKernelConnection(impl);
+    seedConnection(impl, vendor);
+    addRows(impl, WORKSPACE, CONN, ["global"]);
+    let told: string[] = [];
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls, verify: verifyByUserId(new Set(["carol"]), told) });
+    world.roles.set("carol", "build");
+    let prompts: number[][] = [];
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace",
+        recordingConfigure(prompts));
+
+    // Only the vendor's connection asked for an account; the built-in one was told who she is.
+    expect(prompts).toEqual([[vendor]]);
+    expect(told).toEqual(["carol"]);
+    expect(callsTo(calls, "addObserver").toSorted()).toEqual([CONN, vendor]);
+    expect(impl.storage.observers.get("carol").accountChoices)
+        .toMatchObject({ [CONN]: { accountId: null }, [vendor]: { accountId: 30 } });
+    // The share dialog's listing names it under ADMIN_CONNECTION_ID, asking no account for it.
+    expect(impl.listObserverRequirements("workspace")).toEqual([
+      { gatekeeperId: CONN, vendorId: ADMIN_CONNECTION_ID, resourceTitle: "Deployment admin",
+        resourceUrl: undefined, resourceTypeId: undefined },
+      expect.objectContaining({ gatekeeperId: vendor, vendorId: "vendor" }),
+    ]);
+  }));
+
+  it("lists the admin connection for a gadget reaching it, with the route that does", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    seedGadget(impl, GADGET + 1, { ADMIN: CONN });
+    seedGadget(impl, GADGET, { HELPER: GADGET + 1 });
+
+    expect(impl.listObserverRequirements({ gadgetId: GADGET })).toEqual([{
+      gatekeeperId: CONN, vendorId: ADMIN_CONNECTION_ID, resourceTitle: "Deployment admin",
+      resourceUrl: undefined, resourceTypeId: undefined,
+      paths: [[{ type: "gadget", id: GADGET + 1, title: "G" }]],
+    }]);
+  }));
+
+  it("refuses at once, with no prompt and no account named, when it denies", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    addRows(impl, WORKSPACE, CONN, ["global"]);
+    let told: string[] = [];
+    fakeFacets(impl, { verify: verifyByUserId(new Set(), told) });
+    world.roles.set("carol", "build");
+    let prompts: number[][] = [];
+
+    let refusal = impl.ensureObserver("carol", world.clientUser("carol"), "workspace",
+        recordingConfigure(prompts));
+    await expect(refusal).rejects.toThrow(
+        "This workspace could not confirm that you are permitted to observe all of the data it " +
+        "has accessed:\nDeployment admin — Your account can't access some of the data read " +
+        "from this resource.");
+    // One pass: a refusal no account can repair is not offered again.
+    expect(told).toEqual(["carol"]);
+    expect(prompts).toEqual([]);
+    expect(impl.storage.observers.get("carol").accountChoices).toEqual({});
+  }));
+
+  it("admits to a gadget whose agent spawner binds it only a deployment admin", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    impl.storage.gatekeepers.put({
+      id: 7, resourceTitle: "Spawner", class: fakeGatekeeperClass,
+      creationSpec: { type: "agentSpawner", config: { displayName: "S", modelId: null } },
+      bindings: { ADMIN: { target: CONN } },
+    });
+    seedGadget(impl, GADGET, { SPAWN: 7 });
+    addRows(impl, gadget(GADGET), CONN, ["global"]);
+    let told: string[] = [];
+    fakeFacets(impl, { verify: verifyByUserId(new Set(["carol"]), told) });
+    world.roles.set("carol", "use");
+    world.roles.set("dave", "use");
+
+    // An agent spawned through the gadget holds the connection, so opening the gadget is verified
+    // against it.
+    await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
+    await expect(impl.ensureObserver("dave", world.clientUser("dave"), { gadgetId: GADGET },
+        configureAll)).rejects.toThrow("could not confirm that you are permitted");
+    expect(told).toEqual(["carol", "dave"]);
+  }));
+
+  it("checks each read against an admitted collaborator as themselves", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    let allowed = new Set(["carol"]);
+    let told: string[] = [];
+    fakeFacets(impl, { verify: verifyByUserId(allowed, told) });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(
+        { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: null } } });
+
+    await impl.authorizeObservation(CONN, withSubresources(["global"]), { from: "user" });
+    expect(told).toEqual(["carol"]);
+    expect(rows(impl, WORKSPACE)).toEqual(["2:global"]);
+
+    allowed.clear();
+    await expect(impl.authorizeObservation(CONN, withSubresources(["global"]), { from: "user" }))
+        .rejects.toThrow(/could not be confirmed/);
+    expect(told).toEqual(["carol", "carol"]);
+  }));
+});
+
 describe("additive admission", () => {
   it("denies an addObserver refusal with no recorded requirements, never asking " +
       "verifyObserverAccess", () => withWorld(async world => {
@@ -2121,6 +2252,8 @@ describe("pending creation", () => {
       let { impl } = world;
       impl.env = { ...impl.env, BLUEPRINTS: { get: async () => null } };
       impl.ownerId = "owner";
+      // The chat the creation is submitted from.
+      impl.storage.chatMeta.put({ id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
       impl.traceAgentActionApproval = () => {};
       impl.wrapUserDo = (user: unknown) => user;
       let sharing = await impl.getSharingManager();
@@ -2175,8 +2308,7 @@ describe("pending creation", () => {
         leave();
         let [creation] = impl.storage.actions.pendingByGatekeeper.get(gatekeeperId);
         await impl.applyPendingAction(creation,
-            { type: "user", id: "owner", name: "Owner" }, false,
-            { creator: {}, configuration: null });
+            { type: "user", id: "owner", name: "Owner" }, { creator: {}, configuration: null });
         expect(impl.storage.actions.get(creation.id).state).toBe("approved");
         expect([...impl.storage.gatekeepers.list()].map((record: GatekeeperRecord) => record.id))
             .toEqual([gatekeeperId]);

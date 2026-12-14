@@ -76,6 +76,8 @@ describe("Slides definitions reused through Drive", () => {
         { label: "File name", kind: "inline", value: "Q3 deck" },
         ...own.fields ?? [],
       ],
+      // What a preview of the change is of: the file, by its kind and its way in.
+      location: { anchor: "slides:deck-1", label: "Q3 deck" },
     });
     expect(own.descriptionIsComplete).toBe(true);
     expect(card.descriptionIsComplete).toBe(true);
@@ -170,13 +172,16 @@ describe("Slides definitions reused through Drive", () => {
     let drive: DriveHost = {
       api: {} as DriveHost["api"], docs: {} as DriveHost["docs"], scope: () => ({ kind: "account" }),
       writeRefusal: async () => undefined, attempts: { get: () => undefined, put() {}, delete() {} },
-      madeCopies: { put() {} }, queued: () => [],
+      madeFiles: { put() {} }, queued: () => [],
+      uploads: { readStream: async () => { throw new Error("No upload here."); } },
       ...NO_SLIDES,
     };
     let actions = DRIVE_ACTIONS.bind(new ActionJournal<DriveAction>(new FakeKv(), { namespace: "drive" }), drive);
     expect(actions.autoApprovableKinds()).toEqual([
       { tag: "driveComments", label: "Drive comments" }, { tag: "driveRenames", label: "Drive renames" },
       { tag: "driveCopies", label: "Drive copies" },
+      { tag: "driveExportCopies", label: "Drive exported copies" },
+      { tag: "driveUploads", label: "Drive uploads" },
       ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS,
     ]);
   });

@@ -4,10 +4,13 @@ import { useState, useEffect, useRef } from 'react'
 import { DropdownMenu, Dialog, Button, useKumoToastManager } from '@cloudflare/kumo'
 import { useUnreadState } from '../features/notifications/UnreadStateBridge'
 import { UnreadBadge } from '../features/notifications/UnreadBadge'
+import { ChatsPausedMark, chatsPaused } from '../features/notifications/ChatsPausedMark'
 import { RpcStub } from 'capnweb'
 import { useAuthenticatedApi } from '../AuthContext'
 import { WorkspaceMetadataWithTimestamps, BlueprintPublicInfo, Overseer, AiChatAuthorInfo, NotificationMute } from '@gadgets/workshop-shared/api'
 import { WorkspaceNotificationsMenu } from '../features/notifications/WorkspaceNotificationsMenu'
+import { ReportFeedbackItem } from '../features/feedback-reports/ReportFeedbackItem'
+import { reportWorkspaceAccess } from '../features/feedback-reports/reportWorkspaceAccess'
 import { describeMute } from '../features/notifications/notificationMute'
 import ShareModal from '../ShareModal'
 import { BindingBadge, getGradient as getBlueprintGradient, uniqueBindingBadges } from './BlueprintCard'
@@ -59,6 +62,7 @@ function AppRow({
   const [isRenaming, setIsRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(gadget.title || '')
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const actionsButtonRef = useRef<HTMLButtonElement>(null)
   const unread = useUnreadState()
   const unreadMessages = unread?.state?.workspaces.find(workspace => workspace.workspaceId === gadget.id)?.unreadMessageCount ?? 0
 
@@ -122,6 +126,7 @@ function AppRow({
           {muteDescription && (
             <BellSlash size={12} alt={muteDescription} className="text-kumo-inactive flex-shrink-0" />
           )}
+          {chatsPaused(gadget) && <ChatsPausedMark />}
         </div>
         {gadget.owner && (
           <p className="text-xs text-kumo-subtle truncate mt-0.5">
@@ -143,6 +148,8 @@ function AppRow({
         <DropdownMenu.Trigger
           render={
             <button
+              ref={actionsButtonRef}
+              aria-label="Workspace actions"
               className="p-1.5 text-kumo-subtle hover:text-kumo-default rounded-md hover:bg-kumo-fill transition-colors sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
             >
               <DotsThreeVertical size={16} />
@@ -176,6 +183,10 @@ function AppRow({
             workspaceId={gadget.id}
             mute={gadget.notificationMute}
             onMuteChange={mute => onNotificationMuteChange(gadget, mute)}
+          />
+          <ReportFeedbackItem
+            context={{ workspace: { id: gadget.id, access: reportWorkspaceAccess(gadget), title: gadget.title } }}
+            opener={actionsButtonRef}
           />
           <DropdownMenu.Separator />
           <DropdownMenu.Item

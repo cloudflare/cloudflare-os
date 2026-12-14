@@ -26,6 +26,18 @@ export type ActionFileStoreOptions = {
   readonly maxTotalBytes: number;
 };
 
+/** What a streamed capture does once it is stored. */
+export type ActionFileCaptureOptions = {
+  /**
+   * Called with the file in the synchronous step that stores its manifest, before the capture
+   * resolves and so before any task or microtask queued meanwhile runs, such as a sweep. A consumer
+   * that keeps its own captures from `pruneUnreferenced()` takes its hold here: the allocation is
+   * dated when the capture began, which may already be past its cutoff. Not called for a capture
+   * that fails; one that throws fails the capture, which then keeps nothing.
+   */
+  readonly onStored?: (file: ActionFileReference) => void;
+};
+
 /** Transactional Durable Object storage used by an action-file store. */
 export type ActionFileStorage = {
   /** Synchronous KV storage for file records. */
@@ -128,15 +140,20 @@ export class ActionFileStore {
    * not when it is enqueued, so a producer must leave an enqueued piece unchanged until then or
    * enqueue a copy; with `highWaterMark: 0`, reusing a buffer in the next `pull()` is safe.
    * Until it resolves, the chunks stored so far count toward `maxTotalBytes` under an allocation
-   * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture.
+   * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture. The
+   * file keeps that date once stored, so a sweep that runs before the caller resumes may delete it
+   * too: a caller that holds its captures from sweeps takes its hold in `onStored`.
    * If the stream errors, gives more than `maxFileBytes` or anything but `Uint8Array` chunks, or
    * would take the store past `maxTotalBytes`, the capture fails and keeps nothing, and the stream
    * is cancelled without the failure waiting for the cancel to settle. Needs workerd's
    * `crypto.DigestStream`; without it, the capture rejects and leaves `content` unlocked.
    * @param content File bytes to retain.
+   * @param options `onStored`, called with the file as its manifest is stored.
    * @returns A reference suitable for a queued-action payload.
    */
-  async captureStream(content: ReadableStream<Uint8Array>): Promise<ActionFileReference> {
+  async captureStream(
+    content: ReadableStream<Uint8Array>, { onStored }: ActionFileCaptureOptions = {},
+  ): Promise<ActionFileReference> {
     const handle = crypto.randomUUID();
     const startedAt = Date.now();
     const digest = new crypto.DigestStream("SHA-256");
@@ -183,6 +200,7 @@ export class ActionFileStore {
       await hashing.close();
       const file: ActionFileReference = { handle, size, digest: hex(await digest.digest) };
       this.#storeManifest(file, startedAt, chunks);
+      onStored?.(file);
       return file;
     } catch (error) {
       try {

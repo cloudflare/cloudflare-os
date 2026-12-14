@@ -108,7 +108,8 @@ describe("OverseerImpl.authorizeFetch", () => {
 describe("ApprovalQueueImpl.getFetcher", () => {
   // A session's queue on a gatekeeper connection, as the gatekeeper receives it.
   async function openQueue(impl: any, caller: object, executionId?: string) {
-    impl.storage.gatekeepers.put({ id: 7, class: impl.ctx.exports.ReplicaGitSource({}) });
+    impl.storage.gatekeepers.put({ id: 7, class: impl.ctx.exports.ReplicaGitSource({}),
+      creationSpec: { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" } });
     return await impl.openGatekeeperSession(
         7, { startSession: (queue: unknown) => queue } as never, caller, executionId);
   }

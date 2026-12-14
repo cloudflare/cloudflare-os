@@ -4,8 +4,8 @@ import { DownloadSimple, GitBranch, List } from '@phosphor-icons/react'
 import type {
   Overseer, WorkpieceId, WorkpieceSummary,
 } from '@gadgets/workshop-shared/api'
-import type {
-  CodeChange, FileChange, FileContent, TextChange,
+import {
+  isGitlinkRef, submoduleMessage, type CodeChange, type FileChange, type FileContent, type TextChange,
 } from '@gadgets/workshop-shared/code-change'
 import { RpcStub } from 'capnweb'
 import FileBrowser, { isOpenableKind, type ExpandedDirs, type FileBrowserHandle } from './FileBrowser'
@@ -970,16 +970,18 @@ export default function WorkpieceCodeInterface({
   // below, which lists it as deleted while it exists at the review base.
   //
   // Keyed on the *set* of overlaid paths (as signatures), not on the content maps: the tree is
-  // proportional to the repository, and a keystroke must not rebuild it.
-  const presentSignature = branchMode
-    ? touchedPaths.filter(path => !removedPaths.has(path)).join('\u0000')
-    : ''
+  // proportional to the repository, and a keystroke must not rebuild it. The paths the chat set
+  // a submodule at are keyed apart, since they change a leaf's kind without changing the set.
+  const presentPaths = branchMode ? touchedPaths.filter(path => !removedPaths.has(path)) : NO_PATHS
+  const presentSignature = presentPaths.join('\u0000')
+  const submoduleSignature = presentPaths.filter(path => isGitlinkRef(chatFiles?.get(path))).join('\u0000')
   const browserTree = useMemo(() => {
     if (baseTree === null) return null
     const present = presentSignature === '' ? NO_PATHS : presentSignature.split('\u0000')
     const removed = removedSignature === '' ? NO_REMOVED : new Set(removedSignature.split('\u0000'))
-    return buildBrowserTree(baseTree, present, removed)
-  }, [baseTree, presentSignature, removedSignature])
+    const submodules = submoduleSignature === '' ? NO_REMOVED : new Set(submoduleSignature.split('\u0000'))
+    return buildBrowserTree(baseTree, present, removed, submodules)
+  }, [baseTree, presentSignature, removedSignature, submoduleSignature])
 
   // The paths where the content base differs from the review base, which the commit the chat's
   // pin is re-rooted at changed (see ChatGadgetPinState.mergedCommit). An untouched path
@@ -1207,7 +1209,9 @@ export default function WorkpieceCodeInterface({
   // ---- file management (create / delete / rename / download) --------------------------------
 
   const handleFileSelect = (filename: string) => {
-    if (!isOpenableKind(leafKindOf(filename))) return
+    // A submodule selects only from the Changes list, to compare its commits (see FileBrowser).
+    const kind = leafKindOf(filename)
+    if (!isOpenableKind(kind) && kind !== 'submodule') return
     if (activeFile !== filename) {
       hasUserSwitchedFilesThisTurnRef.current = true
     }
@@ -1303,7 +1307,7 @@ export default function WorkpieceCodeInterface({
       saveTextToFile(filename, content)
       return
     }
-    const blob = content === null ? null : await reader.readBlob(content.oid)
+    const blob = content === null || isGitlinkRef(content) ? null : await reader.readBlob(content.oid)
       .then(stream => new Response(stream).blob()).catch(() => null)
     if (blob === null) {
       toasts.add({ title: `Could not download ${filename}`, variant: 'error' })
@@ -1385,6 +1389,7 @@ export default function WorkpieceCodeInterface({
     if (overlaid !== undefined) {
       activeResolved = overlaid === null ? { kind: 'absent' }
         : typeof overlaid === 'string' ? { kind: 'text', text: overlaid }
+        : isGitlinkRef(overlaid) ? { kind: 'unreadable', message: submoduleMessage(activeFile, overlaid.commitId) }
         : { kind: 'blob', blob: overlaid }
     } else if (contentBase !== undefined) {
       activeResolved = activeBaseFiles.get(activeFile)
@@ -1587,16 +1592,44 @@ export default function WorkpieceCodeInterface({
                 </div>
               )
             ) : activeResolved.kind === 'blob' && activeFile !== null ? (
-              <BinaryFileView
-                filename={activeFile} blob={activeResolved.blob} readBlob={reader.readBlob}
-              />
+              // In review, a binary that replaced a submodule or symlink says what it replaced:
+              // the preview alone would hide that the old entry is gone.
+              isDiffMode && activeReview?.kind === 'unreadable' ? (
+                <div className="flex h-full flex-col">
+                  <p className="m-0 border-b border-kumo-line px-4 py-2 text-sm text-kumo-subtle">
+                    In the review base, {activeReview.message}.
+                  </p>
+                  <div className="min-h-0 flex-1">
+                    <BinaryFileView
+                      filename={activeFile} blob={activeResolved.blob} readBlob={reader.readBlob}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <BinaryFileView
+                  filename={activeFile} blob={activeResolved.blob} readBlob={reader.readBlob}
+                />
+              )
             ) : activeFileUnreadable !== null ? (
-              <CodeEditor
-                filename={activeFile}
-                text={activeFileUnreadable}
-                readOnly
-                height="100%"
-              />
+              // In review, an entry with no text (a submodule the Changes list opens) diffs its
+              // explanation against the review base's, so a repinned submodule shows its old and
+              // new commits.
+              isDiffMode ? (
+                <CodeDiffEditor
+                  filename={activeFile}
+                  original={activeReview?.kind === 'unreadable' ? activeReview.message : activeFileOriginal}
+                  text={activeFileUnreadable}
+                  readOnly
+                  height="100%"
+                />
+              ) : (
+                <CodeEditor
+                  filename={activeFile}
+                  text={activeFileUnreadable}
+                  readOnly
+                  height="100%"
+                />
+              )
             ) : isDiffMode ? (
               <CodeDiffEditor
                 filename={activeFile}

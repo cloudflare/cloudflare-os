@@ -9,6 +9,11 @@ declare global {
       // Deployment-wide admin usernames: a JSON binding, or the same array as a JSON string
       // (which is what a secret binding, can carry).
       ADMINS?: string[] | string;
+      // The super admins, in ADMINS's format: those of ADMINS who may approve a request to read a
+      // workspace's content without its owner (isSuperAdmin() in auth/config.ts). An environment
+      // variable, not an admin setting, so that a compromised admin session cannot promote
+      // itself. Unset, empty or malformed, there are none, and no such request can be approved.
+      SUPER_ADMINS?: string[] | string;
 
       // The Models tab's admin settings a deployment has until an admin changes one: a JSON object
       // of the AdminConfig fields ADMIN_CONFIG_SEED_FIELDS lists, or the same object as a JSON
@@ -26,8 +31,9 @@ declare global {
       // environment variables so that a compromised admin session cannot widen them.
       //
       // The most an admin may let AdminApi.inspectWorkspace() and AdminApi.inspectUser() show:
-      // "off" or "metadata". "metadata" when unset or blank, and "off" for any value that is not
-      // a level.
+      // "off", "metadata" or "content", where "content" still needs a grant on the workspace and
+      // shows no more of a user's account than "metadata" does. "metadata" when unset or blank,
+      // and "off" for any value that is not a level.
       ADMIN_WORKSPACE_ACCESS_MAX?: string;
       // The fewest days the admin audit log keeps a record, whatever admins choose: a positive
       // whole number. 90 when unset, blank or invalid.
@@ -37,6 +43,14 @@ declare global {
       // variable for the reason the two above are, and a bound of its own, which
       // ADMIN_WORKSPACE_ACCESS_MAX does not limit.
       ADMIN_WORKSPACE_WRITES?: string;
+      // Whether the deployment takes feedback reports (see docs/feedback-reports.md): "on" enables
+      // them, and unset, blank, "off" or anything else leaves them off. An environment variable,
+      // like ADMIN_WORKSPACE_WRITES, so that each deployment turns the feature on itself.
+      FEEDBACK_REPORTS?: string;
+      // The fewest days a feedback report is kept from its filing, whatever admins choose: a
+      // positive whole number. 90 when unset, blank or invalid. An environment variable for the
+      // same reason.
+      FEEDBACK_REPORT_RETENTION_MIN_DAYS?: string;
 
       // Workers AI binding (injected by generate-wrangler-prod / run-dev-server; not in base wrangler.jsonc).
       WORKERS_AI: Ai;
@@ -55,6 +69,9 @@ declare global {
       // Blueprint storage bindings.
       BLUEPRINTS: KVNamespace;             // Workers KV for blueprint metadata lookup
       BLUEPRINT_CONTENT: R2Bucket;         // R2 bucket for blueprint code snapshots
+
+      // Feedback report storage.
+      FEEDBACK_IMAGES: R2Bucket;              // R2 bucket for the images of feedback reports
 
       // User avatar storage.
       AVATARS: KVNamespace;                // Workers KV for user avatar images
@@ -97,7 +114,7 @@ declare global {
 
       // Cloudflare Access configuration. When CF_ACCESS_AUD is set, the deployment authenticates via
       // Cloudflare Access (SSO). (Also referenced via a local Env extension in server.ts.)
-      CF_ACCESS_AUD?: string;   // audience
+      CF_ACCESS_AUD?: string;   // audience; a comma-separated list accepts tokens for any of them
       CF_ACCESS_ISS?: string;   // team URL, e.g. https://<team>.cloudflareaccess.com
 
       // Comma-separated allowlist of gatekeeper vendor ids permitted to drive sign-in (e.g.

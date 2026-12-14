@@ -1,16 +1,21 @@
 import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
+import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
+import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
   PreviewOAuth,
   PreviewOAuthConfigurationError,
   type PreviewOAuthState,
 } from "@gadgets/gatekeeper-kit/preview-oauth";
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { exchangeAuthCode, getAccessToken, getGoogleAccountDescription, getGoogleAccountProfile, getGoogleVerifiedEmail, GoogleAccessToken, GoogleUserInfoError, RefreshFailure, revokeGoogleToken } from "./google-api";
 import type { GoogleDocEditSession, GoogleDocReadSession } from "./docs-types";
@@ -44,11 +49,13 @@ import {
   MAX_BATCH_FILES, type DrivePermissionRecord,
 } from "./drive-api";
 import {
-  DRIVE_ACTIONS, type DriveAction, type DriveActions, type DriveQueue,
+  DRIVE_ACTIONS, pendingFile, pendingFilesInto, pendingNameInto, waitingFile, type DriveAction,
+  type DriveActions, type DriveQueue,
 } from "./drive-actions";
 import {
   DriveFileEditors, editedFile, editorOfMimeType, editorOfTag, type DriveEditorName,
 } from "./drive-editors";
+import { DRIVE_PREVIEW_FILES } from "./previews/files";
 import {
   checkSuggestion, composeComment, composeReply, composeResolve, requireQuote, savedDoc,
   selectTab,
@@ -67,9 +74,14 @@ import {
   hasPendingRename, newFileName, RENAME_PENDING, RENAME_SAME_NAME, RENAME_TRASHED,
 } from "./drive-renames";
 import {
-  COPY_WAITING, DRIVE_COPIES, importLimitRefusal, madeCopies, NAMES_NO_COPY, pendingActionId,
-  pendingCopiesInto, pendingCopy, planCopy, requireCopyOptions, simulatedCopy, waitingNativeCopy,
+  DRIVE_COPIES, DRIVE_EXPORT_COPIES, FILE_WAITING, importLimitRefusal, madeFiles, NAMES_NO_FILE,
+  pendingActionId, planCopy, requireCopyOptions, simulatedCopy,
 } from "./drive-copies";
+import {
+  captureUpload, DRIVE_UPLOADS, NAME_WAITING, ReadHeldUploads, replacedFile, replacedVersion,
+  requireConvertible, requireUploadOptions, UPLOAD_FILE_STORE, UPLOAD_GRACE_MS, uploadBytes,
+  uploadContentType, uploadConversion, uploadEntry, uploadFileOf, type DriveUploadAction,
+} from "./drive-uploads";
 import {
   ACCESS_WAITING_CHANGE, ACCESS_WAITING_REMOVE, CHANGE_PENDING, checkAccessName, checkShare,
   hasPendingChange, hasPendingShare, overlayPendingAccess, pendingAccess, pendingAccessRefusal,
@@ -85,8 +97,8 @@ import {
   type PdfConverter, type PdfRangeReader, type PdfRead,
 } from "./drive-pdf";
 import {
-  downloadableFile, exactRange, exportMimeType, fileReadRange, FILE_CHANGED, handOver, idleTimed,
-  type OpenedFileRead,
+  downloadableFile, exactRange, exportMimeType, fileReadRange, FILE_CHANGED, fromByte, handOver,
+  idleTimed, type OpenedFileRead,
 } from "./drive-file-read";
 import { driveObserverTracker, type DriveObservation } from "./drive-observers";
 import {
@@ -99,12 +111,13 @@ import {
   COPY_SINGLE_FILE, driveModifiedTime, DriveFolderSessionCore, DriveSessionCore,
   GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE, MOVE_INTO_ITSELF,
   MOVE_SINGLE_FILE, PDF_MIME_TYPE, requireDriveBindingScope, type DriveBindingScope,
-  type DriveCore, type DriveFolderSessionCoreOptions, type DriveWriteTarget, type NativeRead,
-  type NativeReadOptions, type SimulatedEntry, type SimulatedListing,
+  type DriveCore, type DriveFolderSessionCoreOptions, type DriveUploadDestination,
+  type DriveWriteTarget, type NativeRead, type NativeReadOptions, type SimulatedEntry,
+  type SimulatedListing, UPLOAD_SINGLE_FILE,
 } from "./drive-session";
 import type {
   DocSuggestion, DriveAccess, DriveComment, DriveCommentOptions, DriveCommentReply,
-  DriveCopyOptions, DriveEntry,
+  DriveCopyOptions, DriveEntry, DriveUploadOptions,
   DriveExport, DriveExportFormat, DriveFileBytes, DriveFileReadOptions, DriveGrantee,
   DriveListOptions, DrivePdfText, DriveScope,
   DriveSessionSearchQuery, DriveShareOptions, DriveShareRole,
@@ -120,9 +133,10 @@ import {
   BigQueryQueryOptions, BigQueryQueryResult, BigQuerySession, BigQueryTable,
 } from "./bigquery-types";
 import {
-  calendarEventOverlaps, calendarEventSortKey, eventPatchToGoogle, GoogleCalendarApi,
-  GoogleCalendarApiError, hasCalendarPrivateAccessRole, MAX_FREE_BUSY_CALENDARS, validateCalendarTimeWindow,
-  type LiveCalendarEvent,
+  calendarEventOverlaps, calendarEventSortKey, CONTACTS_CALENDAR_SUFFIX, eventPatchToGoogle,
+  GoogleCalendarApi, GoogleCalendarApiError, hasCalendarPrivateAccessRole, hasCalendarReadRole,
+  hasCalendarWriteRole, MAX_FREE_BUSY_CALENDARS, validateCalendarTimeWindow,
+  type EventSharing, type LiveCalendarEvent,
 } from "./calendar-api";
 import {
   CALENDAR_EVENTS_ACTION, CALENDAR_INVITATIONS_ACTION, createEventVerdict, updateEventVerdict,
@@ -130,7 +144,7 @@ import {
 import type {
   CalendarAvailabilityMode, CalendarEvent, CalendarEventDraft, CalendarEventPatch,
   CalendarListEventsOptions, CalendarSendUpdates, CalendarTime, GoogleCalendarCapabilities,
-  GoogleCalendarInfo, GoogleCalendarSession, PersonAvailability,
+  GoogleCalendarInfo, GoogleCalendarReader, GoogleCalendarSession, PersonAvailability,
 } from "./calendar-types";
 import TYPES_CODE from "./types.txt";
 import CHAT_TYPES_CODE from "./chat-types.txt";
@@ -150,6 +164,7 @@ import {
   GoogleGroupConfiguratorUI,
   DriveConfiguratorUI,
   CreationLocationConfiguratorUI,
+  TasksConfiguratorUI,
 } from "./google-configurators";
 import BIGQUERY_CONFIGURATOR_HTML from "./generated/bigquery-configurator-ui.txt";
 import CALENDAR_CONFIGURATOR_HTML from "./generated/calendar-configurator-ui.txt";
@@ -160,6 +175,7 @@ import GMAIL_CONFIGURATOR_HTML from "./generated/gmail-configurator-ui.txt";
 import GOOGLE_GROUP_CONFIGURATOR_HTML from "./generated/google-group-configurator-ui.txt";
 import DRIVE_CONFIGURATOR_HTML from "./generated/drive-configurator-ui.txt";
 import CREATION_LOCATION_CONFIGURATOR_HTML from "./generated/creation-location-configurator-ui.txt";
+import TASKS_CONFIGURATOR_HTML from "./generated/tasks-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
 import { obsContext } from "./observability.js";
 import { AccessTokenCache, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, type AccessTokenProvider } from "./auth-retry";
@@ -170,13 +186,19 @@ import {
   docSourceUnder, driveDocSource, getGoogleDocTypesCode, GoogleDocEditSessionImpl,
   GoogleDocReadSessionImpl, type DocFreshness, type DocSource, type GoogleDocGatekeeperImplProps,
 } from "./docs";
+import { GoogleTasksApi, TasksApiError } from "./tasks-api";
 import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy";
 import { ReadGate } from "./read-gate";
+import {
+  getGoogleTasksTypesCode, GoogleTasksGatekeeperImpl, parseTasksSubresource,
+  sanitizeTokenRefreshError, TASKS_SUBRESOURCE_NAMESPACE,
+  type GoogleTasksGatekeeperImplProps, type TasksSubresource,
+} from "./tasks";
 import { saveFile } from "./save-file";
 import {
   BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
-  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
+  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   RESOURCE_BY_KIND,
   SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
   DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
@@ -200,11 +222,12 @@ import {
 import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
   GMAIL_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX,
-  stripTypeModulePrefix,
+  stripTypeModulePrefix, TASK_LIST_TYPES_MODULE_PREFIX,
 } from "./type-bundle";
 
 
 export { GoogleDocGatekeeperImpl } from "./docs";
+export { GoogleTasksGatekeeperImpl };
 
 let driveReadAgentTypesCode: string | undefined;
 let driveAgentTypesCode: string | undefined;
@@ -270,6 +293,12 @@ const TOKEN_MINT_TIMEOUT_MS = 20 * 1000;
 const AUTH_CODE_EXCHANGE_TIMEOUT_MS = 30 * 1000;
 const TOKEN_REVOKE_TIMEOUT_MS = 10 * 1000;
 
+/**
+ * The longest an upload's Drive reads wait, all told, between keeping its bytes and queueing it:
+ * until it is queued there is no action to reject, so nothing else could free them.
+ */
+const HELD_UPLOAD_READ_MAX_MS = 30 * 1000;
+
 // How long a permanent mint failure suppresses further attempts. Long enough to absorb the burst a
 // revoke produces (every outstanding token 401s at once, so callers arrive within milliseconds),
 // short enough that the account recovers on its own once the cause is fixed — an admin lifting a
@@ -294,8 +323,13 @@ function generateNonce(): string {
   return hexEncode(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
 }
 
-/** The random bytes of a native copy's token, by which a look finds what it made. */
-const COPY_TOKEN_BYTES = 16;
+/** The random bytes of a native copy's or a converted upload's token, by which a look finds what it made. */
+const TOKEN_BYTES = 16;
+
+/** A native copy's or a converted upload's token. */
+function generateToken(): string {
+  return hexEncode(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
+}
 
 
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
@@ -475,14 +509,14 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       url: "https://google.com",
       logo: { url: GOOGLE_LOGO_URL },
       color: "#e8f0fe",
-      tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars, post to Chat, and analyze data",
+      tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars and tasks, post to Chat, and analyze data",
       description:
           "Connect your Google account to give Cloudflare OS access to Gmail, Google Docs, Google " +
-          "Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, and BigQuery. Build " +
-          "agents that triage email, draft and edit documents, spreadsheets and presentations, " +
-          "search Drive and read its Docs, Sheets, Slides, PDFs and other files, find focus time, " +
-          "schedule meetings, follow and post to Chat conversations, or run analytics queries on " +
-          "your data.",
+          "Sheets, Google Slides, Google Drive, Google Calendar, Google Tasks, Google Chat, and " +
+          "BigQuery. Build agents that triage email, draft and edit documents, spreadsheets and " +
+          "presentations, search Drive and read its Docs, Sheets, Slides, PDFs and other files, " +
+          "find focus time, schedule meetings, organize task lists, follow and post to Chat " +
+          "conversations, or run analytics queries on your data.",
       providesAuth: true,
     };
   }
@@ -543,6 +577,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX), getGoogleDocTypesCode(),
       getGoogleSheetsTypesCode(), getGoogleSlidesTypesCode(), CALENDAR_TYPES_CODE,
       BIGQUERY_TYPES_CODE, getDriveReadAgentTypesCode(), getDriveAgentTypesCode(), CHAT_TYPES_CODE,
+      stripTypeModulePrefix(getGoogleTasksTypesCode(), TASK_LIST_TYPES_MODULE_PREFIX),
     ].join("\n");
   }
 }
@@ -568,12 +603,24 @@ type StagedGoogleCredentials = {
 const SUBRESOURCE_ACCESS_ALLOWED_TTL_MS = 15 * 60_000;
 const SUBRESOURCE_ACCESS_DENIED_TTL_MS = 15_000;
 
+/** How long an answer about access to a subresource is reused, as it allowed or denied it. */
+function subresourceAccessTtl(allowed: boolean): number {
+  return allowed ? SUBRESOURCE_ACCESS_ALLOWED_TTL_MS : SUBRESOURCE_ACCESS_DENIED_TTL_MS;
+}
+
+// The most answers about events an account keeps (see #eventAnswers): several of the largest
+// listings an observation can report.
+const MAX_EVENT_ANSWERS = 10_000;
+
 /** A subresource whose access a UserAccount checks for itself (see parseAccountSubresource). */
 type AccountSubresource =
-  | { kind: "calendar" | "freeBusy"; calendarId: string }
+  | { kind: "calendar" | "events" | "owner"; calendarId: string }
+  | { kind: "freeBusy"; calendarId: string }
+  | { kind: "event"; calendarId: string; eventId: string }
   | { kind: "bigQueryDataset"; dataset: BigQueryDatasetRef }
   | GmailSubresource
   | ChatSubresource
+  | TasksSubresource
   | FileSubresource;
 
 /**
@@ -594,6 +641,8 @@ function parseAccountSubresource(subresource: string): AccountSubresource {
       return parseGmailSubresource(subresource);
     case CHAT_SUBRESOURCE_NAMESPACE:
       return parseChatSubresource(subresource);
+    case TASKS_SUBRESOURCE_NAMESPACE:
+      return parseTasksSubresource(subresource);
     case DRIVE_SUBRESOURCE_NAMESPACE:
     case DOCS_SUBRESOURCE_NAMESPACE:
     case SHEETS_SUBRESOURCE_NAMESPACE:
@@ -620,6 +669,14 @@ function refreshFailureMessage(failure: RefreshFailure): string {
   return "Google credentials have expired or been revoked. Please re-authenticate.";
 }
 
+const TASKS_OAUTH_SCOPE = "https://www.googleapis.com/auth/tasks";
+const TASKS_READONLY_OAUTH_SCOPE = "https://www.googleapis.com/auth/tasks.readonly";
+
+function hasTasksOAuthScope(scopes: readonly string[] | undefined): boolean {
+  return scopes !== undefined &&
+    scopes.some(scope => scope === TASKS_OAUTH_SCOPE || scope === TASKS_READONLY_OAUTH_SCOPE);
+}
+
 export class UserAccount extends DurableObject<Env> {
   // Serialize minting, reconnect, and revoke against each other. Minting is a network round trip, so
   // without this a single invalidated token has every concurrent caller mint its own — a burst
@@ -635,6 +692,15 @@ export class UserAccount extends DurableObject<Env> {
   // outlive a disconnect that left storage behind, nor survive a reconnect, which may sign in as
   // another Google account. Bypassed while the account holds no credentials.
   #access = new KvTtlCache(this.ctx.storage.kv, () => this.#credentialsId(), { name: "access" });
+
+  // This account's answers about events, each with whether readers see the event in full and when
+  // what it shows was asked, for the credentials that learned them: what Google answered when asked,
+  // and what a listing showed (see recordSharedEvents). Held in memory alone, the oldest dropped past
+  // MAX_EVENT_ANSWERS, since every listing would otherwise store a row per event for good.
+  #eventAnswers: {credentialsId: string; answers: Map<string, {shared: boolean; at: number}>} | undefined;
+  // Lookups of an event under way, each keyed by the credentials asking and the event's ID, so
+  // checks made together share one, and no older answer lands after a newer one.
+  #eventLookups = new SingleFlight();
 
   // Names the credentials installed now, or undefined while there are none. Every install names
   // its credentials afresh, and revoking deletes the name with everything else, so no load that
@@ -810,18 +876,29 @@ export class UserAccount extends DurableObject<Env> {
   /**
    * Whether this account can read each subresource, in order. An allowed answer is reused for up
    * to SUBRESOURCE_ACCESS_ALLOWED_TTL_MS and a denial for up to SUBRESOURCE_ACCESS_DENIED_TTL_MS,
-   * until credentials are next installed. Throws for an ID it can't check, or when access can't be
+   * until credentials are next installed; one about an event is kept in memory alone, so it is also
+   * forgotten when this object is. Throws for an ID it can't check, or when access can't be
    * determined, which is never reused.
    */
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
     // Parsed before anything is asked, so an ID this account can't check is refused outright.
     let parsed = new Map(subresources.map(subresource =>
         [subresource, parseAccountSubresource(subresource)] as const));
-    let getToken = async (opts?: AccessTokenRequest) => (await this.getAccessToken(opts)).token;
+    // Whoever is being admitted sees what this throws, so a failed refresh of this account's
+    // credentials reports Google's error code, never its prose.
+    let getToken = async (opts?: AccessTokenRequest) => {
+      try {
+        return (await this.getAccessToken(opts)).token;
+      } catch (error) {
+        throw sanitizeTokenRefreshError(error);
+      }
+    };
     let freeBusy = new Map<string, string>();
-    let calendars = new Map<string, string>();
+    let calendars = new Map<string, {kind: "calendar" | "events" | "owner"; calendarId: string}>();
+    let events = new Map<string, {calendarId: string; eventId: string}>();
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
+    let tasksOwners = new Map<string, string>();
     let groups = new Map<string, string>();
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
     let driveUnits = new Map<string, DriveUnit>();
@@ -830,6 +907,8 @@ export class UserAccount extends DurableObject<Env> {
       if (resource.kind === "bigQueryDataset") datasets.set(subresource, resource.dataset);
       else if (resource.kind === "gmailUser" || resource.kind === "chatUser") {
         owners.set(subresource, resource.subject);
+      } else if (resource.kind === "tasksUser") {
+        tasksOwners.set(subresource, resource.subject);
       } else if (resource.kind === "gmailGroup") {
         groups.set(subresource, resource.groupName);
       } else if (resource.kind === "chatSpace" || resource.kind === "chatSpaceMembers") {
@@ -840,12 +919,13 @@ export class UserAccount extends DurableObject<Env> {
       ) {
         driveUnits.set(subresource, resource);
       } else if ("calendarId" in resource) {
-        (resource.kind === "freeBusy" ? freeBusy : calendars).set(subresource, resource.calendarId);
+        if (resource.kind === "freeBusy") freeBusy.set(subresource, resource.calendarId);
+        else if (resource.kind === "event") events.set(subresource, resource);
+        else calendars.set(subresource, resource);
       } else nativeFiles.set(subresource, resource);
     }
     let api = new GoogleCalendarApi(getToken);
-    let ttl = (allowed: boolean) =>
-        allowed ? SUBRESOURCE_ACCESS_ALLOWED_TTL_MS : SUBRESOURCE_ACCESS_DENIED_TTL_MS;
+    let ttl = subresourceAccessTtl;
     let access = new Map<string, boolean>();
     // Each Google request is cached on its own, so a later failure keeps what earlier ones learned,
     // and the free/busy queries carry only the calendars without a recent answer. One request at a
@@ -857,10 +937,44 @@ export class UserAccount extends DurableObject<Env> {
         api.hasFreeBusyAccess(missing.map(subresource => freeBusy.get(subresource)!)),
         {batchSize: MAX_FREE_BUSY_CALENDARS});
     freeBusyIds.forEach((subresource, index) => access.set(subresource, freeBusyAnswers[index]));
-    for (let [subresource, calendarId] of calendars) {
-      access.set(subresource, await this.#access.cached(subresource, ttl,
-          () => hasCalendarDetailAccess(api, calendarId)));
+    for (let [subresource, {kind, calendarId}] of calendars) {
+      // What Gmail added is the original account's alone, and no account can be shown to be it: a
+      // primary calendar's ID is an address, which Google can give a new account once the old is
+      // deleted.
+      if (kind === "owner") {
+        access.set(subresource, false);
+        continue;
+      }
+      access.set(subresource, await this.#access.cached(subresource, ttl, () => api.hasCalendarRole(
+          calendarId, kind === "events" ? hasCalendarReadRole : hasCalendarPrivateAccessRole)));
     }
+    // Google answers for one event per request, so a few run at a time, and once one fails no more
+    // start. Nor once an event isn't shared with readers: its calendar then requires private access
+    // whatever the rest answer, so they would only spend the account's quota.
+    let eventEntries = [...events];
+    let unshared = new Set<string>();
+    let eventAnswers = await mapLimit(eventEntries, DEFAULT_CONCURRENCY,
+      async ([subresource, {calendarId, eventId}]) => {
+        if (unshared.has(calendarId)) return false;
+        let shared = this.#knownEventAnswer(subresource);
+        if (shared === undefined) {
+          let credentialsId = this.#credentialsId();
+          shared = await this.#eventLookups.run(`${credentialsId} ${subresource}`, async () => {
+            let at = Date.now();
+            let answer = await api.readersSeeAsMuch(calendarId, eventId);
+            // Its requests each take the current token, so a reconnect between them could pair one
+            // account's 404 with another's role, which reads as the event purged.
+            if (this.#credentialsId() !== credentialsId) {
+              throw new Error("Google account credentials changed during observer verification.");
+            }
+            this.#rememberEventAnswers([subresource], answer, at, false);
+            return answer;
+          });
+        }
+        if (!shared) unshared.add(calendarId);
+        return shared;
+      });
+    eventEntries.forEach(([subresource], index) => access.set(subresource, eventAnswers[index]));
     if (datasets.size > 0) {
       let bigQuery = new BigQueryApi(getToken);
       for (let [subresource, dataset] of datasets) {
@@ -904,16 +1018,188 @@ export class UserAccount extends DurableObject<Env> {
       }
     }
     if (owners.size > 0) {
-      // A mailbox or a Chat account is private to its owner, so only that same Google account can
-      // read it.
+      // A mailbox, Chat account, or Google Tasks account is private to its owner, so only that
+      // same Google account can read it. Check credential generation across the profile lookup so
+      // an in-flight allow overtaken by a reconnect cannot be returned for the new account.
       let ownerIds = [...owners.keys()];
       let answers = await this.#access.cachedMany(ownerIds, ttl, async missing => {
+        let credBefore = this.#credentialsId();
         let { sub } = await getGoogleAccountProfile(getToken);
+        if (this.#credentialsId() !== credBefore) {
+          throw new Error("Google account credentials changed during observer verification.");
+        }
         return missing.map(subresource => owners.get(subresource) === sub);
       });
       ownerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }
+    if (tasksOwners.size > 0) {
+      // Google Tasks data is private to the connected account AND requires live Tasks read access.
+      // UserInfo (to verify `sub`) and, when `sub` matches a requested owner, a lightweight
+      // `tasklists.list(maxResults=1)` probe run against the same access token and credential
+      // generation, so a revoked or missing Tasks scope cannot pass on UserInfo alone. Answers are
+      // cached per credential generation for SUBRESOURCE_ACCESS_ALLOWED_TTL_MS when allowed and
+      // SUBRESOURCE_ACCESS_DENIED_TTL_MS when denied.
+      let tasksOwnerIds = [...tasksOwners.keys()];
+      let answers = await this.#access.cachedMany(tasksOwnerIds, ttl, async missing => {
+        let credBefore = this.#credentialsId();
+        if (!credBefore || !this.ctx.storage.kv.get<string>("refreshToken")) {
+          throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
+        }
+        let hasTasksScope = hasTasksOAuthScope(this.#recordedGrant().oauthScopes);
+        if (!hasTasksScope) {
+          return missing.map(() => false);
+        }
+        let token = await getToken();
+        let probe = async () => {
+          let { sub } = await getGoogleAccountProfile(async () => token);
+          // Another Google account can never read these tasks, so only the owner's own needs the
+          // Tasks probe: an outage there must not hold up a denial UserInfo already settles.
+          if (missing.some(subresource => tasksOwners.get(subresource) === sub)) {
+            await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
+          }
+          return sub;
+        };
+        let sub: string;
+        try {
+          try {
+            sub = await probe();
+          } catch (error) {
+            if (!((error instanceof TasksApiError || error instanceof GoogleUserInfoError) && error.status === 401)) {
+              throw error;
+            }
+            if (this.#credentialsId() !== credBefore) {
+              throw new Error("Google account credentials changed during observer verification.", { cause: error });
+            }
+            token = await getToken({ forceRefresh: true, staleToken: token });
+            sub = await probe();
+          }
+        } catch (error) {
+          if (
+            error instanceof TasksApiError &&
+            error.status === 403 &&
+            isDefiniteTasksAccessDenial(error)
+          ) {
+            return missing.map(() => false);
+          }
+          throw error;
+        }
+        let credAfter = this.#credentialsId();
+        if (!credAfter || credAfter !== credBefore) {
+          throw new Error("Google account credentials changed during observer verification.");
+        }
+        let stillHasTasksScope = hasTasksOAuthScope(this.#recordedGrant().oauthScopes);
+        if (!stillHasTasksScope) {
+          return missing.map(() => false);
+        }
+        return missing.map(subresource => tasksOwners.get(subresource) === sub);
+      });
+      tasksOwnerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
+    }
     return subresources.map(subresource => access.get(subresource)!);
+  }
+
+  /** Current credential generation ID, or undefined when disconnected. */
+  async getCredentialsId(): Promise<string | undefined> {
+    if (!this.ctx.storage.kv.get<string>("refreshToken")) return undefined;
+    return this.#credentialsId();
+  }
+
+  /**
+   * Atomically checks that this account is connected and holds at least one grant in
+   * `acceptedUrlPatterns`, then returns an access token paired with the credential generation
+   * (`credentialsId`) that backed it. Throws if disconnected, ungranted, or if credentials rotated
+   * while minting the token.
+   */
+  async getGrantedCredentialSnapshot(
+    acceptedUrlPatterns: string[],
+    opts?: AccessTokenRequest,
+  ): Promise<{ token: GoogleAccessToken; credentialsId: string }> {
+    let credBefore = this.#credentialsId();
+    if (!credBefore || !this.ctx.storage.kv.get<string>("refreshToken")) {
+      throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
+    }
+    let hasGrant = () => {
+      let granted = grantedResourceUrlPatterns(this.#recordedGrant());
+      return acceptedUrlPatterns.some(pattern => granted.includes(pattern));
+    };
+    if (!hasGrant()) {
+      throw new Error(
+        "This Google account has not granted access to the requested resource. Reconnect to grant it.",
+      );
+    }
+    let token: GoogleAccessToken;
+    try {
+      token = await this.getAccessToken(opts);
+    } catch (error) {
+      throw sanitizeTokenRefreshError(error);
+    }
+    let credAfter = this.#credentialsId();
+    if (!credAfter || credAfter !== credBefore) {
+      throw new Error("Google account credentials changed while loading token.");
+    }
+    if (!hasGrant()) {
+      throw new Error(
+        "This Google account has not granted access to the requested resource. Reconnect to grant it.",
+      );
+    }
+    return { token, credentialsId: credAfter };
+  }
+
+  /**
+   * Records that this account was shown each event as shared with every reader, by a listing begun
+   * at `startedAt` and fetched with `token` alone, so verifying that listing can rely on it for as
+   * long as an allowed answer is reused. Recorded only if `token` is still this account's current
+   * one: a gatekeeper can hold a bearer from credentials since replaced, perhaps another account's.
+   * Each counts from when the listing began, no later than now as the gatekeeper's clock may run
+   * ahead of this one, so it never outlives what Google showed. Takes event IDs only, since any
+   * other answer recorded true would admit observers it never checked.
+   */
+  async recordSharedEvents(subresources: string[], token: string, startedAt: number): Promise<void> {
+    if (subresources.some(subresource => parseAccountSubresource(subresource).kind !== "event")) {
+      throw new Error("Only Calendar event subresources can be recorded as shared.");
+    }
+    if (this.ctx.storage.kv.get<GoogleAccessToken>("accessToken")?.token !== token) return;
+    this.#rememberEventAnswers(subresources, true, Math.min(startedAt, Date.now()), true);
+  }
+
+  /**
+   * Remembers answers about events asked at `at` under the credentials installed now. One
+   * `fromListing`, which shows an event shared, replaces neither a denial nor one a lookup under
+   * way will give: either may be newer than what the listing showed, and no clock can tell, as a
+   * lookup may answer long after it asked and the listing's start is the gatekeeper's to say. A
+   * denial no longer reused is asked about again instead.
+   */
+  #rememberEventAnswers(subresources: string[], shared: boolean, at: number, fromListing: boolean): void {
+    let credentialsId = this.#credentialsId();
+    if (credentialsId === undefined) return;
+    if (this.#eventAnswers?.credentialsId !== credentialsId) {
+      this.#eventAnswers = {credentialsId, answers: new Map()};
+    }
+    let {answers} = this.#eventAnswers;
+    for (let subresource of subresources) {
+      let known = answers.get(subresource);
+      let answer = {shared, at};
+      if (fromListing && (known?.shared === false ||
+          this.#eventLookups.pending(`${credentialsId} ${subresource}`))) {
+        if (!known) continue;
+        // Kept over the listing's, but moved like it, since verifying the listing will want it.
+        answer = known;
+      }
+      // Moved to the end, as a Map keeps insertion order, so the oldest go first.
+      answers.delete(subresource);
+      answers.set(subresource, answer);
+    }
+    for (let subresource of answers.keys()) {
+      if (answers.size <= MAX_EVENT_ANSWERS) break;
+      answers.delete(subresource);
+    }
+  }
+
+  /** This account's fresh answer about an event, under the credentials installed now, if it has one. */
+  #knownEventAnswer(subresource: string): boolean | undefined {
+    if (this.#eventAnswers?.credentialsId !== this.#credentialsId()) return undefined;
+    let known = this.#eventAnswers?.answers.get(subresource);
+    return known && Date.now() - known.at < subresourceAccessTtl(known.shared) ? known.shared : undefined;
   }
 
   /**
@@ -1174,8 +1460,17 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         return {class: this.ctx.exports.GoogleSlidesGatekeeperImpl({props}), resource};
       }
       case "calendar": {
+        // As the picker does: every read shows events, which a free/busy role can't see.
+        let tokens = new AccessTokenCache(this.#configuratorAccess().getToken);
+        let api = new GoogleCalendarApi(opts => tokens.get(opts));
+        if (!await api.hasCalendarRole(target.calendarId, hasCalendarReadRole)) {
+          throw new Error("This Google account can't read that calendar's events. Ask its owner to share " +
+            "it with at least \"See event details\", or pick a calendar the account can read.");
+        }
         let props: GoogleCalendarGatekeeperImplProps = {
           userObjectId, calendarId: target.calendarId, availabilityMode: target.availabilityMode,
+          ...(target.readOnly ? {readOnly: true} : {}),
+          reportsSubresources: true,
         };
         return {class: this.ctx.exports.GoogleCalendarGatekeeperImpl({props}), resource};
       }
@@ -1198,6 +1493,37 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
           ...(target.kind === "chatThread" ? { threadId: target.threadId } : {}),
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
+      }
+      case "tasksAccount":
+      case "taskList": {
+        let account = this.ctx.exports.UserAccount.get(
+          this.ctx.exports.UserAccount.idFromString(userObjectId),
+        );
+        // Enforce the exact parsed resource's recorded grant (grouped grants are independent).
+        let granted = await account.getGrantedResourceUrlPatterns();
+        if (!granted.includes(resource.urlPattern)) {
+          throw new Error(
+            `This Google account has not granted access to ${resource.title}. Reconnect to grant it.`,
+          );
+        }
+        let snap = await account.getGrantedCredentialSnapshot([resource.urlPattern]);
+        let { sub: accountSubject } = await getGoogleAccountProfile(async retry => {
+          if (!retry) return snap.token.token;
+          let next = await account.getGrantedCredentialSnapshot([resource.urlPattern], retry);
+          if (next.credentialsId !== snap.credentialsId) {
+            throw new Error("Google account credentials changed while creating binding.");
+          }
+          return next.token.token;
+        });
+        if ((await account.getCredentialsId()) !== snap.credentialsId) {
+          throw new Error("Google account credentials changed while creating binding.");
+        }
+        let props: GoogleTasksGatekeeperImplProps = {
+          userObjectId,
+          accountSubject,
+          ...(target.kind === "taskList" ? { listId: target.listId } : {}),
+        };
+        return { class: this.ctx.exports.GoogleTasksGatekeeperImpl({ props }), resource };
       }
       case "driveAccount":
       case "driveFolder":
@@ -1231,13 +1557,19 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return {
       getToken: async (opts?: AccessTokenRequest) => await account.getAccessToken(opts),
       holds: async (grant: string) => (await account.getGrantedResourceUrlPatterns()).includes(grant),
+      getTasksSnapshot: async (opts?: AccessTokenRequest) =>
+        await account.getGrantedCredentialSnapshot(
+          [GOOGLE_TASKS_RESOURCE.urlPattern, GOOGLE_TASK_LIST_RESOURCE.urlPattern],
+          opts,
+        ),
+      getCredentialsId: async () => await account.getCredentialsId(),
     };
   }
 
   async startResourceConfigurator(
       resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
     resourceUrlPattern = resourceTypeUrlPattern(await this.getSupportedResources(), resourceUrlPattern);
-    let { getToken, holds } = this.#configuratorAccess();
+    let { getToken, holds, getTasksSnapshot, getCredentialsId } = this.#configuratorAccess();
 
     if (resourceUrlPattern === BIGQUERY_RESOURCE.urlPattern) {
       return {
@@ -1285,6 +1617,16 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       return {
         iframeHtml: CHAT_THREAD_CONFIGURATOR_HTML,
         ui: new RpcStub(new ChatThreadConfiguratorUI()),
+      };
+    }
+
+    if (
+      resourceUrlPattern === GOOGLE_TASKS_RESOURCE.urlPattern ||
+      resourceUrlPattern === GOOGLE_TASK_LIST_RESOURCE.urlPattern
+    ) {
+      return {
+        iframeHtml: TASKS_CONFIGURATOR_HTML,
+        ui: new RpcStub(new TasksConfiguratorUI(getTasksSnapshot, getCredentialsId)),
       };
     }
 
@@ -1408,11 +1750,16 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 //     the file visible, downloadable or the folder listable), which addObserver still uses, asking
 //     Drive every time, for the bound folder or file and the units recorded before reads reported
 //     them.
-//   - Google Calendar — strategy B reporting subresources: every read reports the calendar or
-//     free/busy it returned, checked by checkSubresourceAccess, where a calendar needs the role
-//     hasCalendarWriterAccess also checks for the bound calendar at admission;
-//     hasCalendarFreeBusyAccess covers the calendars availability queries recorded before they
-//     reported them. The observer's UserAccount answers both, reusing recent answers.
+//   - Google Calendar — strategy B reporting subresources: every read reports the calendar at the
+//     detail it showed (`calendar` with details a reader may not see, `events` with what every
+//     reader sees, plus each event whose details those are) or the free/busy it returned, checked
+//     by checkSubresourceAccess for a writer's or a reader's role, the connected account's for
+//     whether each such event now hides details from readers, or Google answering free/busy.
+//     addObserver() still asks hasCalendarReaderAccess for the bound calendar, or
+//     hasCalendarWriterAccess on a binding made before reads reported subresources, neither
+//     reusing answers. hasCalendarFreeBusyAccess covers the calendars availability queries
+//     recorded before they reported them. The observer's UserAccount answers all of them but the
+//     events.
 //   - BigQuery — strategy C by dataset, kernel-checked: reads report each dataset whose data they
 //     reveal as a `bigquery/project/<projectId>/dataset/<datasetId>` subresource, checked by
 //     checkSubresourceAccess like Calendar's. hasDatasetAccess answers, without reusing answers,
@@ -1438,19 +1785,6 @@ function httpStatusFromError(error: unknown): number | undefined {
   if (!(error instanceof Error)) return undefined;
   let m = error.message.match(/\[http=(\d{3})\]/) ?? error.message.match(/:\s(\d{3})(?:\s|$)/);
   return m ? Number(m[1]) : undefined;
-}
-
-// Whether the account behind `api` holds a role on the calendar that sees private event details,
-// not merely write access (see hasCalendarPrivateAccessRole): false when the calendar isn't on the
-// account's list (404), and a throw for any other failure. A refused request (expired
-// credentials, a missing scope, a rate limit) says nothing about the account's access.
-async function hasCalendarDetailAccess(api: GoogleCalendarApi, calendarId: string): Promise<boolean> {
-  try {
-    return hasCalendarPrivateAccessRole(await api.getCalendar(calendarId));
-  } catch (error) {
-    if (httpStatusFromError(error) === 404) return false;
-    throw error;
-  }
 }
 
 /**
@@ -1492,6 +1826,23 @@ async function hasChatAccess(api: ChatApi, spaceName: string, members: boolean):
     }
     throw error;
   }
+}
+
+/**
+ * Whether a 403 from Google Tasks proves this account/token cannot read Tasks (missing scope or
+ * explicit denial), rather than a transient/deployment error (rate limit, quota, disabled API, or
+ * unreadable error body) that must propagate instead of poisoning the denial cache.
+ */
+function isDefiniteTasksAccessDenial(error: TasksApiError): boolean {
+  if (error.isApiDisabled || error.isRateLimited) return false;
+  if (error.reasons.some(reason =>
+    reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT" ||
+    reason === "insufficientPermissions" ||
+    reason === "forbidden"
+  )) {
+    return true;
+  }
+  return error.providerErrorRead === true && error.reasons.length === 0;
 }
 
 /**
@@ -1575,10 +1926,16 @@ export type { GoogleVerifierApi } from "./google-verifier-types";
 @validateRpc()
 export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
     implements GoogleVerifierApi {
+  // What the verifier throws reaches whoever is being admitted and the logs, so a failed refresh of
+  // this account's credentials reports Google's error code, never its prose.
   async #getToken(opts?: AccessTokenRequest): Promise<string> {
     let account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return (await account.getAccessToken(opts)).token;
+    try {
+      return (await account.getAccessToken(opts)).token;
+    } catch (error) {
+      throw sanitizeTokenRefreshError(error);
+    }
   }
 
   async hasDocAccess(documentId: string): Promise<boolean> {
@@ -1598,10 +1955,18 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
 
   /**
    * Observers need the roles that see private event details, not merely write access; see
-   * `hasCalendarDetailAccess` and the observer notes on GoogleCalendarGatekeeperImpl.
+   * `hasCalendarPrivateAccessRole` and the observer notes on GoogleCalendarGatekeeperImpl. From the
+   * calendar list only, as when reads didn't report what they showed: their history, which may
+   * hold what Gmail added, keeps the check it was disclosed under.
    */
   async hasCalendarWriterAccess(calendarId: string): Promise<boolean> {
-    return hasCalendarDetailAccess(new GoogleCalendarApi(opts => this.#getToken(opts)), calendarId);
+    return new GoogleCalendarApi(opts => this.#getToken(opts))
+      .hasCalendarRole(calendarId, hasCalendarPrivateAccessRole, {listedOnly: true});
+  }
+
+  /** Whether the observer's account can read the calendar's events, asked live as admission needs. */
+  async hasCalendarReaderAccess(calendarId: string): Promise<boolean> {
+    return new GoogleCalendarApi(opts => this.#getToken(opts)).hasCalendarRole(calendarId, hasCalendarReadRole);
   }
 
   async hasCalendarFreeBusyAccess(calendarId: string): Promise<boolean> {
@@ -1732,6 +2097,17 @@ export type GoogleCalendarGatekeeperImplProps = {
   userObjectId: string;
   calendarId: string;
   availabilityMode: CalendarAvailabilityMode;
+  /**
+   * Set when the user kept this connection to reading: it creates and changes no events, whatever
+   * the account's role. Absent where it changes events the account can edit.
+   */
+  readOnly?: true;
+  /**
+   * Set on every binding made since each read reported what it showed, which addObserver() then
+   * need not cover beyond describe(). Absent on older bindings, whose earlier reads may have shown
+   * private event details unreported.
+   */
+  reportsSubresources?: true;
 }
 
 function pendingCalendarEventFromDraft(
@@ -1750,6 +2126,7 @@ function pendingCalendarEventFromDraft(
     ...(action.event.attendees ? {attendees: action.event.attendees} : {}),
     ...(action.event.transparency ? {transparency: action.event.transparency} : {}),
     ...(action.event.visibility ? {visibility: action.event.visibility} : {}),
+    ...(action.event.colorId ? {colorId: action.event.colorId} : {}),
     pending: true,
   };
 }
@@ -1767,6 +2144,7 @@ function applyCalendarPatchToEvent(
   if (patch.location !== undefined) event.location = patch.location;
   if (patch.transparency !== undefined) event.transparency = patch.transparency;
   if (patch.visibility !== undefined) event.visibility = patch.visibility;
+  if (patch.colorId !== undefined) event.colorId = patch.colorId ?? undefined;
   if (patch.description !== undefined && opts.includeDescriptions) {
     event.description = patch.description;
   }
@@ -1785,6 +2163,7 @@ function priorCalendarPatch(oldEvent: CalendarEvent, patch: CalendarEventPatch):
   if (patch.description !== undefined) previous.description = oldEvent.description ?? "";
   if (patch.transparency !== undefined) previous.transparency = oldEvent.transparency ?? "opaque";
   if (patch.visibility !== undefined) previous.visibility = oldEvent.visibility ?? "default";
+  if (patch.colorId !== undefined) previous.colorId = oldEvent.colorId ?? null;
   if (patch.attendees !== undefined) {
     previous.attendees = (oldEvent.attendees ?? []).map(a => ({
       email: a.email,
@@ -1850,26 +2229,82 @@ function validateEventTimes(start: CalendarTime, end: CalendarTime): void {
   if (!(endMs > startMs)) throw new Error("Event end must be after start.");
 }
 
+// A colour must be one of Google's event palette IDs, or null to reset it. An event with a custom
+// label has no palette ID to read back, so a colour change to it could not be undone.
+function validateColorId(colorId: unknown, current?: LiveCalendarEvent): void {
+  if (current?.eventLabelId) {
+    throw new Error("This event has a custom Google Calendar label, which colorId cannot change.");
+  }
+  if (colorId !== null && (typeof colorId !== "string" || !/^(?:[1-9]|1[01])$/.test(colorId))) {
+    throw new Error('colorId must be "1" to "11", or null to reset it.');
+  }
+}
+
 function summarizePeople(people: string[]): string {
   if (people.length <= 5) return people.join(", ");
   return `${people.slice(0, 5).join(", ")}, and ${people.length - 5} more`;
 }
 
-// What Calendar reports as subresources, each something a read returned from Google: a calendar
-// (`calendar/calendar/<calendarId>`) for its metadata and its events, which its role on the
-// calendar decides who may see, and a calendar's free/busy information
-// (`calendar/freeBusy/<calendarId>`), which Google shares separately from, and more widely than,
-// its events ("See only free/busy").
+// What Calendar reports as subresources, each something a read returned from Google: a calendar's
+// metadata and events, and a calendar's free/busy information (`calendar/freeBusy/<calendarId>`),
+// which Google shares separately from, and more widely than, its events ("See only free/busy").
+// Metadata, which every reader is shown in each events listing too, reports
+// `calendar/events/<calendarId>`. Events report what every reader is sure to see of them (see
+// eventsReadSubresources), and the details of an event Gmail added `calendar/owner/<calendarId>`.
 const CALENDAR_SUBRESOURCE_NAMESPACE = "calendar";
 const CALENDAR_FRAGMENT = "calendar";
+const EVENTS_FRAGMENT = "events";
+const EVENT_FRAGMENT = "event";
 const FREE_BUSY_FRAGMENT = "freeBusy";
+const OWNER_FRAGMENT = "owner";
 
-/** The subresource ID of a calendar. */
-function calendarSubresourceId(calendarId: string): string {
+/** What a read may have shown of a calendar: what any reader sees, more, or what only its owner may. */
+type CalendarDetail = "private" | "events" | "owner";
+
+/** The subresource ID of a calendar's metadata and events, as shown at `detail`. */
+function calendarSubresourceId(calendarId: string, detail: CalendarDetail): string {
   return formatSubresourceId({
     namespace: CALENDAR_SUBRESOURCE_NAMESPACE,
-    fragments: [{name: CALENDAR_FRAGMENT, id: calendarId}],
+    fragments: [{
+      name: detail === "private" ? CALENDAR_FRAGMENT
+        : detail === "owner" ? OWNER_FRAGMENT : EVENTS_FRAGMENT,
+      id: calendarId,
+    }],
   });
+}
+
+// The most code units of subresource IDs the Workshop takes of one observation.
+const MAX_SUBRESOURCES_LENGTH = 500_000;
+
+/**
+ * What a read showing events reports, each with what every reader is sure to see of it as it was
+ * read. A private event's time, as Google showed it to a role without private access, needs only
+ * a reader's role, as does an event Google shows every reader, which also reports
+ * `calendar/events/<calendarId>/event/<eventId>`, since Google hides it again once it is made
+ * private: verifyObserverAccess asks the connected account whether it still shows it (or,
+ * deleted, shows it to nobody). Anything else needs what a private event's details do.
+ */
+function eventsReadSubresources(calendarId: string, shown: Iterable<[string, EventSharing]>): string[] {
+  let shared: string[] = [];
+  let hidden = false;
+  for (let [eventId, sharing] of shown) {
+    if (sharing === "owner") return [calendarSubresourceId(calendarId, "owner")];
+    if (sharing === "private") hidden = true;
+    if (sharing === "readers") {
+      shared.push(formatSubresourceId({
+        namespace: CALENDAR_SUBRESOURCE_NAMESPACE,
+        fragments: [{name: EVENTS_FRAGMENT, id: calendarId}, {name: EVENT_FRAGMENT, id: eventId}],
+      }));
+    }
+  }
+  if (hidden) return [calendarSubresourceId(calendarId, "private")];
+  let reported = [calendarSubresourceId(calendarId, "events"), ...shared];
+  // More than the Workshop takes of one read (see ObservationDescription.subresources). Refused
+  // rather than reported as the calendar, which would keep readers out for good.
+  if (reported.reduce((length, id) => length + id.length, 0) > MAX_SUBRESOURCES_LENGTH) {
+    throw new Error("Too many events in the requested window. Narrow timeMin/timeMax and try again.");
+  }
+  return reported;
 }
 
 /** The subresource ID of a calendar's free/busy information. */
@@ -1880,24 +2315,30 @@ function freeBusySubresourceId(calendarId: string): string {
   });
 }
 
-/**
- * The calendar a calendar or free/busy subresource names, and which of the two it is. Throws for
- * any other ID.
- */
-function parseCalendarSubresource(subresource: string)
-    : {kind: "calendar" | "freeBusy", calendarId: string} {
+/** What a Calendar subresource names, and which kind it is. Throws for any other ID. */
+function parseCalendarSubresource(subresource: string):
+    | {kind: "calendar" | "events" | "owner" | "freeBusy", calendarId: string}
+    | {kind: "event", calendarId: string, eventId: string} {
   let {namespace, fragments} = parseSubresourceId(subresource);
   if (namespace === CALENDAR_SUBRESOURCE_NAMESPACE && fragments.length === 1) {
     let [{name, id}] = fragments;
     if (name === CALENDAR_FRAGMENT) return {kind: "calendar", calendarId: id};
+    if (name === EVENTS_FRAGMENT) return {kind: "events", calendarId: id};
     if (name === FREE_BUSY_FRAGMENT) return {kind: "freeBusy", calendarId: id};
+    if (name === OWNER_FRAGMENT) return {kind: "owner", calendarId: id};
+  }
+  if (namespace === CALENDAR_SUBRESOURCE_NAMESPACE && fragments.length === 2) {
+    let [calendar, event] = fragments;
+    if (calendar.name === EVENTS_FRAGMENT && event.name === EVENT_FRAGMENT) {
+      return {kind: "event", calendarId: calendar.id, eventId: event.id};
+    }
   }
   throw new Error("Not a Google Calendar subresource.");
 }
 
 export class GoogleCalendarGatekeeperImpl
     extends DurableObject<Env, GoogleCalendarGatekeeperImplProps>
-    implements Gatekeeper<GoogleCalendarSession> {
+    implements Gatekeeper<GoogleCalendarReader | GoogleCalendarSession> {
   #tokens = new AccessTokenCache(opts => {
     let stub: DurableObjectStub<UserAccount> = this.ctx.exports.UserAccount.get(
         this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
@@ -1920,12 +2361,14 @@ export class GoogleCalendarGatekeeperImpl
     let availability = this.ctx.props.availabilityMode === "allVisible"
         ? " Availability lookup covers all calendars visible to the account."
         : " Availability lookup is limited to this calendar.";
+    let readOnly = this.ctx.props.readOnly ? " This connection can only read the calendar."
+        : hasCalendarWriteRole(calendar) ? "" : " The account can only read this calendar.";
     return {
       url: `https://calendar.google.com/calendar/u/0/r?cid=${encodeURIComponent(this.ctx.props.calendarId)}`,
       title: `Calendar: ${calendar.summary}`,
-      snippet: `Google Calendar: ${calendar.summary}.${availability}`,
+      snippet: `Google Calendar: ${calendar.summary}.${readOnly}${availability}`,
       suggestedBindingName: "GOOGLE_CALENDAR",
-      tsType: "GoogleCalendarSession",
+      tsType: this.ctx.props.readOnly ? "GoogleCalendarReader" : "GoogleCalendarSession",
     };
   }
 
@@ -1934,20 +2377,24 @@ export class GoogleCalendarGatekeeperImpl
   }
 
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return [CALENDAR_EVENTS_ACTION, CALENDAR_INVITATIONS_ACTION];
+    // A read-only connection queues no action to approve.
+    return this.ctx.props.readOnly ? [] : [CALENDAR_EVENTS_ACTION, CALENDAR_INVITATIONS_ACTION];
   }
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
-      : Promise<GoogleCalendarSession> {
-    let api = new GoogleCalendarApi(opts => this.#getAccessToken(opts));
+      : Promise<GoogleCalendarReader | GoogleCalendarSession> {
     let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
-    return new GoogleCalendarSessionImpl(
-      api,
+    let account = this.ctx.exports.UserAccount.get(
+        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
+    let session = new GoogleCalendarSessionImpl(
+      opts => this.#getAccessToken(opts),
       this.ctx.props.calendarId,
       this.ctx.props.availabilityMode,
       approvalQueue.dup(),
       pendingActions,
+      (subresources, token, startedAt) => account.recordSharedEvents(subresources, token, startedAt),
     );
+    return this.ctx.props.readOnly ? new GoogleCalendarReaderImpl(session) : session;
   }
 
   async applyAction(actionId: number): Promise<void> {
@@ -1976,6 +2423,8 @@ export class GoogleCalendarGatekeeperImpl
       }
       case "updateEvent": {
         let oldEvent = await api.getEvent(action.calendarId, action.eventId);
+        // A label added in Google since it was proposed would leave the undo nothing to restore.
+        if (action.patch.colorId !== undefined) validateColorId(action.patch.colorId, oldEvent);
         // Whoever approved it, it was approved as reaching nobody, or as an invitation; with guests
         // added or removed or its visibility narrowed in Google since, applying it would now email
         // people under a kind the user may not trust, or expose the event.
@@ -1983,9 +2432,11 @@ export class GoogleCalendarGatekeeperImpl
           "The event has changed in Google Calendar since this was proposed: who is on it has " +
           "changed, or this change would widen who can see it. This attempt changed nothing. " +
           "Reject this and ask the agent to read the event again.");
-        // The write below is conditional on the etag, so an event Google sent without one cannot
-        // be updated without a person.
-        if (action.autoApprovable && !oldEvent.etag) {
+        // The write below is conditional on the etag when auto-approved, so guests added since this
+        // read cannot receive it, and for any colour change, whose undo restores the colour read
+        // here. An event Google sent without one cannot be changed that way.
+        let conditional = action.autoApprovable || action.patch.colorId !== undefined;
+        if (conditional && !oldEvent.etag) {
           throw new Error(
             "Google Calendar sent this event without the version tag this change needs to apply " +
             "only to the event as it was checked. This attempt changed nothing. Reject this and " +
@@ -2003,7 +2454,7 @@ export class GoogleCalendarGatekeeperImpl
           await api.patchEvent(
             action.calendarId, action.eventId,
             eventPatchToGoogle(action.patch), action.sendUpdates,
-            action.autoApprovable ? oldEvent.etag : undefined);
+            conditional ? oldEvent.etag : undefined);
         } catch (error) {
           if (error instanceof GoogleCalendarApiError && error.status === 412) throw changedError;
           throw error;
@@ -2063,15 +2514,14 @@ export class GoogleCalendarGatekeeperImpl
     // No hooks for Google Calendar.
   }
 
-  // Observers: every read reports what it returned from Google as subresources, which the
-  // Workshop checks through verifyObserverAccess(): the bound calendar for its metadata, each event
-  // a listing returns, and the free/busy of each calendar an availability check read. A calendar
-  // and its events need a writer or owner role on it, since Google hides private event details
-  // from readers; free/busy needs only Google answering for the calendar. addObserver() keeps
-  // requiring that role on the bound calendar for the event reads made before reads reported
-  // subresources.
-  // TODO: Let the binding owner choose whether private events are included. A public-only mode
-  // could admit readers instead of requiring writer access from every collaborator.
+  // Observers: every read reports what it returned from Google as subresources (see
+  // CALENDAR_SUBRESOURCE_NAMESPACE and eventsReadSubresources), which the Workshop checks through
+  // verifyObserverAccess().
+  //
+  // addObserver() covers what no read reports: describe() put the calendar's name and ID in the
+  // connection's record, so every observer of a binding made since reads reported subresources
+  // must be able to read the calendar, asked live. An older binding's observers still need the
+  // writer or owner role, for the event reads it made before reads reported them.
 
   // Guards only legacy history: the foreign calendars availability checks recorded before they
   // reported them as subresources, which addObserver() keeps checking. No read records more or
@@ -2092,7 +2542,19 @@ export class GoogleCalendarGatekeeperImpl
 
   async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
-    if (!(await verifier.hasCalendarWriterAccess(this.ctx.props.calendarId))) {
+    let {calendarId, reportsSubresources} = this.ctx.props;
+    if (calendarId.endsWith(CONTACTS_CALENDAR_SUFFIX)) {
+      throw new Error(
+        "Google's Birthdays calendar shows each account its own contacts, so no collaborator can be " +
+        "allowed to observe this one.");
+    }
+    if (reportsSubresources) {
+      if (!(await verifier.hasCalendarReaderAccess(calendarId))) {
+        throw new Error(
+          "This collaborator cannot read the bound Google Calendar, so they cannot be allowed to " +
+          "observe it.");
+      }
+    } else if (!(await verifier.hasCalendarWriterAccess(calendarId))) {
       throw new Error(
         "This collaborator does not have writer access to the bound Google Calendar, so they " +
         "cannot be allowed to observe its event details.");
@@ -2105,39 +2567,88 @@ export class GoogleCalendarGatekeeperImpl
   }
 
   /**
-   * Checks the subresources this binding's reads report, each with the observer's own account.
-   * Any ID Calendar doesn't report fails the whole call.
+   * Checks the subresources this binding's reads report, each with the observer's own account but
+   * for events, whose requirement is the same for everyone: whether roles with private access now
+   * see more of their details than readers, asked once of the connected account, and only for
+   * observers who don't hold such a role. Where they don't, an observer needs a reader's role on
+   * the calendar; where they do, the role that sees a private event's details. Any ID Calendar
+   * doesn't report fails the whole call.
    */
   async verifyObserverAccess(
       observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],
       subresources: string[]): Promise<{allowedObserverIds: string[]}> {
     // Refused here rather than by the account, which also checks other Google gatekeepers'
     // subresources.
-    for (let subresource of subresources) parseCalendarSubresource(subresource);
-    return verifyGoogleSubresourceAccess(observers, subresources);
+    let parsed = subresources.map(parseCalendarSubresource);
+    // Nobody else's Birthdays calendar is this account's, whatever their role on its ID.
+    if (parsed.some(({calendarId}) => calendarId.endsWith(CONTACTS_CALENDAR_SUFFIX))) {
+      return {allowedObserverIds: []};
+    }
+    let required = (shared: Set<string>) => [...new Set(subresources.map((subresource, index) => {
+      let resource = parsed[index];
+      return resource.kind !== "event" ? subresource
+        : calendarSubresourceId(resource.calendarId, shared.has(subresource) ? "events" : "private");
+    }))];
+    // An event on a calendar already required in full needs nothing looked up of its own.
+    let whole = new Set(parsed.filter(({kind}) => kind === "calendar" || kind === "owner")
+      .map(({calendarId}) => calendarId));
+    let events = subresources.filter((_, index) =>
+      parsed[index].kind === "event" && !whole.has(parsed[index].calendarId));
+    if (events.length === 0) return verifyGoogleSubresourceAccess(observers, required(new Set()));
+    // Whoever passes as though no event were still shared needs none looked up. Only a shortcut:
+    // an answer Google won't give here may not be one the check below needs.
+    let shortcut = await verifyGoogleSubresourceAccess(observers, required(new Set())).catch(() => undefined);
+    let allowed = shortcut?.allowedObserverIds ?? [];
+    let rest = observers.filter(({id}) => !allowed.includes(id));
+    if (rest.length === 0) return {allowedObserverIds: allowed};
+    // Nor whoever fails even as though every event still were: no answer could let them in. Unless
+    // the shortcut failed, as a writer it couldn't answer for may still pass once events are known.
+    if (shortcut) {
+      let {allowedObserverIds: possible} = await verifyGoogleSubresourceAccess(rest, required(new Set(events)));
+      rest = rest.filter(({id}) => possible.includes(id));
+      if (rest.length === 0) return {allowedObserverIds: allowed};
+    }
+    let account = this.ctx.exports.UserAccount.get(
+        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
+    let answers = await account.checkSubresourceAccess(events);
+    let {allowedObserverIds: readers} = await verifyGoogleSubresourceAccess(
+        rest, required(new Set(events.filter((_, index) => answers[index]))));
+    return {allowedObserverIds: observers.map(({id}) => id)
+        .filter(id => allowed.includes(id) || readers.includes(id))};
   }
 }
 
 class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSession {
+  #getToken: AccessTokenProvider;
   #api: GoogleCalendarApi;
   #calendarId: string;
   #availabilityMode: CalendarAvailabilityMode;
   #approvalQueue: RpcStub<ApprovalQueue>;
   #pendingActions: PendingActionStore<GoogleCalendarAction>;
+  #recordSharedEvents: (subresources: string[], token: string, startedAt: number) => Promise<void>;
 
   constructor(
-    api: GoogleCalendarApi,
+    getToken: AccessTokenProvider,
     calendarId: string,
     availabilityMode: CalendarAvailabilityMode,
     approvalQueue: RpcStub<ApprovalQueue>,
     pendingActions: PendingActionStore<GoogleCalendarAction>,
+    recordSharedEvents: (subresources: string[], token: string, startedAt: number) => Promise<void>,
   ) {
     super();
-    this.#api = api;
+    this.#getToken = getToken;
+    this.#api = new GoogleCalendarApi(getToken);
     this.#calendarId = calendarId;
     this.#availabilityMode = availabilityMode;
     this.#approvalQueue = approvalQueue;
     this.#pendingActions = pendingActions;
+    this.#recordSharedEvents = recordSharedEvents;
+  }
+
+  // The queue is a duplicate the gatekeeper was handed, and holding it keeps the session's holder
+  // counted as present in the workspace.
+  [Symbol.dispose](): void {
+    this.#approvalQueue[Symbol.dispose]();
   }
 
   // Every read authorizes through here, which makes `subresources` required: each read must name
@@ -2148,7 +2659,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   }
 
   async getCapabilities(): Promise<GoogleCalendarCapabilities> {
-    return {availabilityMode: this.#availabilityMode};
+    return {availabilityMode: this.#availabilityMode, access: "write"};
   }
 
   async getCalendar(): Promise<GoogleCalendarInfo> {
@@ -2156,28 +2667,58 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     await this.#authorizeObservation({
       title: "Read Google Calendar metadata",
       description: `Read metadata for Google Calendar ${calendar.summary} (${calendar.id}).`,
-      subresources: [calendarSubresourceId(this.#calendarId)],
+      subresources: [calendarSubresourceId(this.#calendarId, "events")],
     });
     return calendar;
   }
 
   async listEvents(opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
     validateCalendarTimeWindow(opts.timeMin, opts.timeMax, 366);
-    let events = await this.#api.listEvents(this.#calendarId, opts);
-    let simulated = applyPendingCalendarActions(events, this.#pendingActions.list(), opts);
-    // Even an empty window reveals something about the calendar, so every listing reports it.
-    let subresources = [calendarSubresourceId(this.#calendarId)];
+    // How many requests each bearer made that Google didn't refuse it for, so its answers are
+    // recorded only for the credentials that gave them. A retry after a 401 names the bearer
+    // refused, and one after a 403 follows the last bearer handed out, as pages are fetched one at
+    // a time: either answered nothing for that request.
+    let served = new Map<string, number>();
+    let last: string | undefined;
+    let api = new GoogleCalendarApi(async request => {
+      let refused = request?.staleToken ?? (request?.reloadStored ? last : undefined);
+      if (refused !== undefined) served.set(refused, (served.get(refused) ?? 1) - 1);
+      last = await this.#getToken(request);
+      served.set(last, (served.get(last) ?? 0) + 1);
+      return last;
+    });
+    let startedAt = Date.now();
+    let {events: listed, sharing} = await api.listEvents(this.#calendarId, opts);
+    let events = applyPendingCalendarActions(listed, this.#pendingActions.list(), opts);
+    // Even an empty window reveals something about the calendar, so every listing reports it. What
+    // pending actions add or change is their callers' own input, which reports nothing.
+    let subresources = eventsReadSubresources(this.#calendarId, sharing);
+    // A listing leaves cancelled events out, so each event it shows shared is just what verifying it
+    // would ask the connected account, and one bearer answered for them all. Only a warmup: a failure
+    // to record them leaves verification to ask.
+    let shared = subresources.filter(subresource => parseAccountSubresource(subresource).kind === "event");
+    let bearers = [...served].filter(([, requests]) => requests > 0);
+    if (shared.length > 0 && bearers.length === 1) {
+      try {
+        await this.#recordSharedEvents(shared, bearers[0][0], startedAt);
+      } catch (error) {
+        logger.warn("could not record a Calendar listing's shared events", {
+          event: "google.calendar.shared_events.record_failed",
+          error,
+        });
+      }
+    }
 
     await this.#authorizeObservation({
       title: "List Google Calendar events",
       description:
-          `List ${simulated.length} event(s) on calendar ${this.#calendarId} from ` +
+          `List ${events.length} event(s) on calendar ${this.#calendarId} from ` +
           `${opts.timeMin.toISOString()} to ${opts.timeMax.toISOString()}.` +
           (opts.includeDescriptions ? " Event descriptions are included." : ""),
       subresources,
     });
 
-    return simulated;
+    return events;
   }
 
   async checkAvailability(opts: {
@@ -2226,6 +2767,8 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   ): Promise<void> {
     if (!event.title.trim()) throw new Error("Event title is required.");
     validateEventTimes(event.start, event.end);
+    if (event.colorId !== undefined) validateColorId(event.colorId);
+    await this.#requireWriteRole();
     let action: GoogleCalendarAction = {
       type: "createEvent",
       calendarId: this.#calendarId,
@@ -2264,14 +2807,22 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   ): Promise<void> {
     if (!eventId.trim()) throw new Error("eventId is required.");
     if (Object.keys(patch).length === 0) throw new Error("patch must change at least one field.");
+    let calendar = await this.#requireWriteRole();
     // Read for the verdict, which turns on who is on the event, and for the side of a start/end
-    // pair the patch leaves alone.
-    let current = await this.#api.getEvent(this.#calendarId, eventId);
+    // pair the patch leaves alone. Both reach whoever sees the action or this call's error, so the
+    // read is authorized as what it showed of the event; pending changes to it are caller input.
+    let current = await this.#api.getEvent(this.#calendarId, eventId, calendar);
+    let pending = this.#pendingActions.list();
+    await this.#authorizeObservation({
+      title: "Check Google Calendar event",
+      description: `Check event ${eventId} on calendar ${this.#calendarId} before changing it.`,
+      subresources: eventsReadSubresources(this.#calendarId, [[eventId, current.sharing]]),
+    });
     if (patch.start !== undefined || patch.end !== undefined) {
       validateEventTimes(patch.start ?? current.start, patch.end ?? current.end);
     }
-    let verdict = updateEventVerdict(
-      simulatedCalendarEvent(current, this.#pendingActions.list()), patch);
+    if (patch.colorId !== undefined) validateColorId(patch.colorId, current);
+    let verdict = updateEventVerdict(simulatedCalendarEvent(current, pending), patch);
     let action: GoogleCalendarAction = {
       type: "updateEvent",
       calendarId: this.#calendarId,
@@ -2304,12 +2855,58 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     }
   }
 
+  // Read for the refusal, before anything is queued: Google would refuse the write anyway, but
+  // only after someone approved it. Returns the calendar, with the connected account's role.
+  async #requireWriteRole(): Promise<GoogleCalendarInfo> {
+    let calendar = await this.#api.getCalendar(this.#calendarId);
+    if (!hasCalendarWriteRole(calendar)) {
+      throw new Error(
+        "The connected Google account can only read this calendar, so it can't create or change " +
+        "events on it.");
+    }
+    return calendar;
+  }
+
   // An auto-approval can apply an action before its submit reply arrives. Its pending record goes
   // only once the overseer has applied or rejected it, and is marked while an apply is under way
   // or has failed, so a lost reply then is no failure: reporting one would invite a repeated write,
   // and dropping the record would take away the retry.
   #receivedDespite(actionId: number): boolean {
     return this.#pendingActions.get(actionId) === undefined || this.#pendingActions.isApplying(actionId);
+  }
+}
+
+/**
+ * A read-only connection's session: the reads of the session it wraps and nothing else, so what the
+ * agent holds has no way to create or change events.
+ */
+@validateRpc()
+class GoogleCalendarReaderImpl extends RpcTarget implements GoogleCalendarReader {
+  #session: GoogleCalendarSessionImpl;
+
+  constructor(session: GoogleCalendarSessionImpl) {
+    super();
+    this.#session = session;
+  }
+
+  [Symbol.dispose](): void {
+    this.#session[Symbol.dispose]();
+  }
+
+  async getCapabilities(): Promise<GoogleCalendarCapabilities> {
+    return {...await this.#session.getCapabilities(), access: "read"};
+  }
+
+  getCalendar(): Promise<GoogleCalendarInfo> {
+    return this.#session.getCalendar();
+  }
+
+  listEvents(opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
+    return this.#session.listEvents(opts);
+  }
+
+  checkAvailability(opts: Parameters<GoogleCalendarReader["checkAvailability"]>[0]): Promise<PersonAvailability[]> {
+    return this.#session.checkAvailability(opts);
   }
 }
 
@@ -2360,10 +2957,14 @@ export class GoogleDriveGatekeeperImpl
   #api = new DriveApi(opts => this.#getAccessToken(opts));
   #journal = new ActionJournal<DriveAction>(this.ctx.storage.kv, { namespace: "drive" });
   #attempts = writeAttempts(this.ctx.storage.kv);
-  #madeCopies = madeCopies(this.ctx.storage.kv);
+  #madeFiles = madeFiles(this.ctx.storage.kv);
+  /** Each upload's bytes, from when it is queued until it is decided, as an approval reads them. */
+  #uploadFiles = new ActionFileStore(this.ctx.storage, UPLOAD_FILE_STORE);
+  /** The same bytes as sessions read them and decisions delete them: kept for a read still open. */
+  #uploads = new ReadHeldUploads(this.#uploadFiles);
   /**
-   * The one token an approval of a sharing change, a move or a copy sends everything under, while
-   * that approval runs (see applyAction()). Approvals run one at a time, behind #reads.
+   * The one token an approval of a sharing change, a move, a copy or an upload sends everything
+   * under, while that approval runs (see applyAction()). Approvals run one at a time, behind #reads.
    */
   #approvalToken: string | undefined;
   /**
@@ -2379,7 +2980,8 @@ export class GoogleDriveGatekeeperImpl
     docs: new GoogleDocsApi(async opts => this.#approvalToken ?? this.#getAccessToken(opts)),
     scope: () => this.#scope, writeRefusal: () => this.#writeRefusal(),
     attempts: this.#attempts,
-    madeCopies: this.#madeCopies,
+    madeFiles: this.#madeFiles,
+    uploads: this.#uploadFiles,
     queued: () => this.#journal.listPending(),
     // An edit is not tied to an account, so it is sent under the connection's own token.
     editors: {
@@ -2397,6 +2999,8 @@ export class GoogleDriveGatekeeperImpl
   };
   #actions = DRIVE_ACTIONS.bind(this.#journal, this.#host);
   #reads = new ReadGate();
+  /** The binding's Drive writes, queued one at a time; see {@link DriveWriteQueue.submit}. */
+  #submissions = new SerialTaskQueue();
   /** The connection's Doc store, made at the first Doc it opens, since most connections open none. */
   #docs = lazyDocStore(this.ctx.storage);
   #editors = new DriveFileEditors({
@@ -2507,7 +3111,7 @@ export class GoogleDriveGatekeeperImpl
         url: GOOGLE_DRIVE_RESOURCE.urlPattern,
         title: titled("Google Drive Account"),
         snippet: write
-          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files, read and queue comments, change who files are shared with, and move and copy files`
+          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files, read and queue comments, change who files are shared with, and move, copy and upload files`
           : `Read-only: ${reads}, and read comments`,
         suggestedBindingName: "GOOGLE_DRIVE",
         tsType: write ? "GoogleDriveSession" : "GoogleDriveReadSession",
@@ -2524,7 +3128,7 @@ export class GoogleDriveGatekeeperImpl
         url: `https://drive.google.com/drive/folders/${encodeURIComponent(scope.folderId)}`,
         title: titled(folder.name),
         snippet: write
-          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files among direct children, read and queue comments on direct children, change who they and the folder are shared with, and move and copy them within Drive folder "${folder.name}"`
+          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files among direct children, read and queue comments on direct children, change who they and the folder are shared with, move and copy them, and upload files within Drive folder "${folder.name}"`
           : `Read-only: ${reads}, and read comments on direct children in Drive folder "${folder.name}"`,
         suggestedBindingName: "GOOGLE_DRIVE_FOLDER",
         tsType: write ? "GoogleDriveFolderSession" : "GoogleDriveFolderReadSession",
@@ -2549,9 +3153,19 @@ export class GoogleDriveGatekeeperImpl
   }
 
   /**
+   * The preview of a file an edit's `location` names: the one each kind of file has when
+   * connected on its own, all three behind one entry, since this is asked before any file is
+   * named. The entry opens the file its host sends it to, by the methods an agent opens one
+   * with, and starts the preview of its kind. A Drive connection has no preview of itself.
+   */
+  async getGadgetUi(): Promise<UiModule[]> {
+    return DRIVE_PREVIEW_FILES;
+  }
+
+  /**
    * A read-only binding submits nothing, so it lists no kind. An exact-file binding lists the
-   * kinds of its file's editor alone, once describe() has read which that is, and no copies,
-   * which it cannot make.
+   * kinds of its file's editor alone, once describe() has read which that is, and no copies or
+   * uploads, which it cannot make.
    */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
     if (!this.#writes) return [];
@@ -2559,7 +3173,7 @@ export class GoogleDriveGatekeeperImpl
     if (this.#scope.kind !== "file") return kinds;
     let bound = this.ctx.storage.kv.get<DriveEditorName | null>(BOUND_FILE_EDITOR_KEY);
     return kinds.filter(({ tag }) => {
-      if (tag === DRIVE_COPIES.tag) return false;
+      if ([DRIVE_COPIES.tag, DRIVE_EXPORT_COPIES.tag, DRIVE_UPLOADS.tag].includes(tag)) return false;
       let editor = editorOfTag(tag);
       return editor === undefined || editor === bound;
     });
@@ -2569,7 +3183,9 @@ export class GoogleDriveGatekeeperImpl
     let props = this.ctx.props;
     if (isSimulated(props)) return new UncreatedDriveFolderSessionImpl(props.creation.title, approvalQueue.dup());
     // Only an undecided or claimed write can be applied again, so no other marker is read again.
-    this.#attempts.sweep(new Set(this.#journal.listPending().map(({ id }) => id)));
+    let pending = this.#journal.listPending();
+    this.#attempts.sweep(new Set(pending.map(({ id }) => id)));
+    this.#pruneUploads();
     this.#editors.sweep();
     let getDriveAccessToken = (opts?: AccessTokenRequest) => this.#getAccessToken(opts);
     let convertPdf = pdfConverter(this.env);
@@ -2580,16 +3196,20 @@ export class GoogleDriveGatekeeperImpl
       useStoredToken: async () => {
         await this.#getAccessToken({ reloadStored: true });
       },
-      submit: (queue, kind, payload, fence) =>
-        this.#actions.submit(queue, kind, payload, fence ? { fence } : undefined),
+      submit: (queue, kind, payload, fence, refuse) => this.#submissions.run(async () => {
+        let refused = refuse && await this.#reads.read(async () => refuse(this.#journal.listPending()));
+        if (refused !== undefined) throw new Error(refused);
+        return this.#actions.submit(queue, kind, payload, fence ? { fence } : undefined);
+      }),
       undecided: read => this.#reads.read(() => read(this.#journal.listUndecided())),
       // A claim an approval left behind is taken up by the next one (see #adoptOrphanedClaim()),
       // so it waits as much as an undecided write does. Reads wait behind a running approval, so
       // none sees the claim that approval holds.
       waiting: read => this.#reads.read(() => read(this.#journal.listPending())),
       queued: () => this.#journal.listPending(),
-      madeCopy: id => this.#madeCopies.get(id),
+      madeFile: id => this.#madeFiles.get(id),
       attempted: id => this.#attempts.get(id) !== undefined,
+      uploads: this.#uploads,
     };
     return new GoogleDriveSessionImpl(
       this.#api,
@@ -2632,10 +3252,11 @@ export class GoogleDriveGatekeeperImpl
     // An edit is applied in its file's turn, which a comment's reads need not wait for.
     let edit = this.#editors.apply(actionId);
     if (edit) return edit;
+    let release = this.#uploadRelease(actionId);
     return this.#reads.resolve(async () => {
-      // A sharing change, a move or a copy was staged under the Google account that queued it. Only a
-      // record still to be applied needs the account asked: the kit answers an applied or failed
-      // one from what it stored, and that must not depend on Google answering.
+      // A sharing change, a move, a copy or an upload was staged under the Google account that
+      // queued it. Only a record still to be applied needs the account asked: the kit answers an
+      // applied or failed one from what it stored, and that must not depend on Google answering.
       let record = this.#journal.get(actionId);
       let settled = record === undefined || record.state === "failed" ||
         this.#journal.wasApplied(actionId);
@@ -2687,7 +3308,7 @@ export class GoogleDriveGatekeeperImpl
       } finally {
         this.#approvalToken = undefined;
       }
-    });
+    }).finally(release);
   }
 
   /**
@@ -2720,10 +3341,40 @@ export class GoogleDriveGatekeeperImpl
     this.#editors.tendDocCopies();
     let edit = this.#editors.reject(actionId);
     if (edit) return edit;
+    let release = this.#uploadRelease(actionId);
     return this.#reads.resolve(async () => {
       await this.#actions.reject(actionId);
       this.#attempts.delete(actionId);
-    });
+    }).finally(release);
+  }
+
+  /**
+   * What lets go of upload `actionId`'s bytes once its resolution ends: they are deleted once its
+   * record is gone or settled, and so are those over an hour old of any upload nothing can apply
+   * and no call still queues. A staged record keeps them: an approval can run before the queue
+   * answers its submission, which then completes. The bytes are found before the resolution
+   * starts, since an applied or rejected record is retired.
+   */
+  #uploadRelease(actionId: number): () => void {
+    let record = this.#journal.get(actionId);
+    let file = record && uploadFileOf(record);
+    return () => {
+      if (!file) return;
+      let state = this.#journal.get(actionId)?.state;
+      if (state === undefined || state === "failed" || state === "applied") this.#uploads.delete(file);
+      this.#pruneUploads();
+    };
+  }
+
+  /**
+   * Deletes the bytes of every upload captured over an hour ago that no unsettled record holds,
+   * nor a call still on its way into the queue or a read still open ({@link ReadHeldUploads}). A
+   * staged record or a call holds them however long ago their capture began, since its submission
+   * can still complete.
+   */
+  #pruneUploads(): void {
+    let held = new Set(this.#journal.listUnsettled().flatMap(entry => uploadFileOf(entry)?.handle ?? []));
+    this.#uploads.pruneUnreferenced(held, Date.now() - UPLOAD_GRACE_MS);
   }
 
   revertAction(_action: number): Promise<void> {
@@ -2819,6 +3470,36 @@ const COPY_EDITS_WAITING =
   "That file has changes waiting for approval, which a copy would leave out: Google Drive " +
   "copies the file as it is on Drive. Copy it once they are decided.";
 
+/**
+ * `message` while an edit this binding queued to `fileId` is among `pending`. Drive exports and
+ * copies the file as Google has it, and the binding's own reads show its edits waiting as if
+ * made, so an export or a copy without them would pass for one of the file as read.
+ */
+function editsWaiting(
+  fileId: string, pending: readonly QueuedWrite[], message: string,
+): string | undefined {
+  return pending.some(({ action }) => editedFile(action)?.target.fileId === fileId)
+    ? message : undefined;
+}
+
+/** Said of a read of an exported copy that still waits, which names the export of its source. */
+function exportCopyWaiting(sourceId: string, format: DriveExportFormat): string {
+  return "That file is an exported copy still waiting for approval: Google exports the file only " +
+    "when the copy is approved. Read the export of the file as it is now with " +
+    `exportFile(${JSON.stringify(sourceId)}, ${JSON.stringify(format)}) from a session that ` +
+    "reaches that file, or wait for the copy to be approved.";
+}
+
+/** What a copy's or an upload's payload says of the folder it goes into, as its scope check found it. */
+function destinationPayload(target: DriveUploadDestination) {
+  return {
+    toFolderId: target.toFolderId,
+    ...(target.toName === undefined ? {} : { toName: shownFileName(target.toName) }),
+    ...(target.toMyDrive ? { toMyDrive: true as const } : {}),
+    ...(target.driveId ? { driveId: target.driveId } : {}),
+    ...(target.folderIds ? { folderIds: target.folderIds } : {}),
+  };
+}
 /** Said of an export Google refuses for its size. */
 const EXPORT_TOO_LARGE =
   "Google Drive exports at most 10 MB, and this file is larger in that format. Export it to a " +
@@ -2861,14 +3542,14 @@ const THROUGH_SHORTCUT =
   "commented on, shared, listed for who they are shared with, or moved.";
 
 /**
- * How many times a listing's last page is read while copies into its folder are decided, before
+ * How many times a listing's last page is read while files into its folder are decided, before
  * it is answered as last read.
  */
 const LAST_PAGE_FETCHES = 3;
 
-/** Refuses a `pending:` ID that names no copy this session can see. */
-function namesNoCopy(): never {
-  throw new Error(NAMES_NO_COPY);
+/** Refuses a `pending:` ID that names no copy or upload this session can see. */
+function namesNoFile(): never {
+  throw new Error(NAMES_NO_FILE);
 }
 
 /** The Drive session methods that open a native file. */
@@ -2954,28 +3635,28 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   async list(options?: DriveListOptions): Promise<Cursor<DriveEntry>> {
-    // Only a session that can write has queued copies to show. The queue is read in a read of its
-    // own, never across Drive's answer, which could keep every approval waiting.
-    let copiesInto: SimulatedListing | undefined = this.#showsQueued
+    // Only a session that can write has queued copies or uploads to show. The queue is read in a
+    // read of its own, never across Drive's answer, which could keep every approval waiting.
+    let filesInto: SimulatedListing | undefined = this.#showsQueued
       ? async (folderId, fetch, prove = async shown => shown) => {
-        // Most folders have no copy waiting to go into them, and their pages read no queue.
-        if (pendingCopiesInto(folderId, this.#writes.queued()).length === 0) {
+        // Most folders have no file waiting to go into them, and their pages read no queue.
+        if (pendingFilesInto(folderId, this.#writes.queued()).length === 0) {
           return { page: await fetch(), shown: [] };
         }
-        let copies = () => this.#writes.waiting(async pending => pendingCopiesInto(folderId, pending));
+        let files = () => this.#writes.waiting(async pending => pendingFilesInto(folderId, pending));
         let ids = (entries: SimulatedEntry[]) => entries.map(({ entry }) => entry.id);
-        let before = ids(await copies());
+        let before = ids(await files());
         for (let fetched = 1; ; fetched++) {
           let page = await fetch();
           if (page.nextPageToken !== undefined) return { page, shown: [] };
-          let after = await copies();
+          let after = await files();
           let shown = await prove(after);
-          // A copy waiting before the page and after the proof of what it shows waited throughout,
+          // A file waiting before the page and after the proof of what it shows waited throughout,
           // so neither holds it made. One decided meanwhile may or may not be on the page, or
-          // proved, so both are read again, a few times at most: copies queued and decided as
+          // proved, so both are read again, a few times at most: files queued and decided as
           // fast as the page is read would keep this going, and one listing may miss one of them,
-          // as one made by anyone else as it is paged may be. A copy shown still waits.
-          let now = ids(await copies());
+          // as one made by anyone else as it is paged may be. A file shown still waits.
+          let now = ids(await files());
           if (fetched >= LAST_PAGE_FETCHES || [...before, ...ids(after)].every(id => now.includes(id))) {
             return { page, shown: shown.filter(({ entry }) => now.includes(entry.id)) };
           }
@@ -2983,7 +3664,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
         }
       }
       : undefined;
-    return this.#cursor(core => core.list(options, copiesInto));
+    return this.#cursor(core => core.list(options, filesInto));
   }
 
   async search(query: DriveSessionSearchQuery): Promise<Cursor<DriveEntry>> {
@@ -3162,24 +3843,41 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   async readFile(fileId: string, options: DriveFileReadOptions = {}): Promise<DriveFileBytes> {
-    let shown = await this.#shown(fileId);
+    let named = await this.#named(fileId);
+    if ("waiting" in named) {
+      let { waiting } = named;
+      let { entry, content } = waiting;
+      // An upload under its own ID reports where it is once, as its bytes are read, which refuses
+      // it as any file outside a session that cannot show it. Anything else waiting is first shown
+      // as #shown() shows it, which for a copy reports where it goes before its source is read.
+      if (content.kind === "upload" && !isPendingId(entry.id)) {
+        return this.#readWaiting(entry.id, options,
+          stillWaiting => this.#readUpload(waiting, content.file, options, stillWaiting));
+      }
+    }
+    let shown = await this.#shown(fileId, named);
     if (!("waiting" in shown)) return handOver(await this.#openRead(shown.fileId, options));
-    let { entry, sourceId } = shown.waiting;
-    // Only an ordinary copy is the file it is a copy of until it is made: a conversion is not.
-    if (isPendingId(entry.id)) throw new Error(COPY_WAITING);
+    let { entry, content } = shown.waiting;
+    // A file Drive gives an ID only once it is made holds nothing to read until then.
+    if (content.kind === "upload" || isPendingId(entry.id)) throw new Error(FILE_WAITING);
+    if (content.kind === "export") {
+      throw new Error(exportCopyWaiting(content.sourceId, content.format));
+    }
     return this.#readWaiting(entry.id, options, stillWaiting =>
-      this.#openRead(sourceId, options, { id: entry.id, stillWaiting }));
+      this.#openRead(content.sourceId, options, { id: entry.id, stillWaiting }));
   }
 
   /**
-   * Reads waiting file `fileId` with `open`, which opens what it would hold and, before it reports
-   * the read, calls the `stillWaiting` it is given, which names `fileId` again ({@link #named}) and
-   * throws once it no longer waits. An approval may have made it while `open` opened, or sent it
-   * with Drive's answer lost, and what `open` opened changed since, so that its bytes, or its
-   * failure, say nothing of the file made: then that file is read, and reported, instead. The
-   * queue is read only once Drive has answered, never across its answer, which could keep every
-   * approval waiting; and what `open` opened is handed over only after, since the check waits out
-   * any decision in progress, which its stream's idle wait must not count.
+   * Reads waiting file `fileId` with `open`, which opens what it would hold and, before it hands
+   * that over, and before it reports a read of Drive, calls the `stillWaiting` it is given, which
+   * names `fileId` again ({@link #named}) and throws once it no longer waits. An approval may have
+   * made it while `open` opened, or sent it with Drive's answer lost, and what `open` opened
+   * changed since, or a decision may have dropped the bytes an upload holds, so that its bytes, or
+   * its failure, say nothing of the file: then it is read, and reported, as Drive has it, which
+   * refuses it if it was never made. The queue is read only once Drive has answered, never across
+   * its answer, which could keep every approval waiting; and what `open` opened is handed over
+   * only after, since the check waits out any decision in progress, which its stream's idle wait
+   * must not count.
    */
   async #readWaiting(
     fileId: string, options: DriveFileReadOptions,
@@ -3195,6 +3893,42 @@ export class GoogleDriveSessionImpl extends RpcTarget
   /** Throws once `fileId` no longer names a waiting write ({@link #named}). */
   async #stillWaiting(fileId: string): Promise<void> {
     if (!("waiting" in await this.#named(fileId))) throw new Error(FILE_CHANGED);
+  }
+
+  /**
+   * Opens a read of the bytes upload `waiting` holds, which the file it makes will hold, given up
+   * when `stillWaiting` throws.
+   */
+  async #readUpload(
+    waiting: SimulatedEntry, file: ActionFileReference, options: DriveFileReadOptions,
+    stillWaiting: () => Promise<void>,
+  ): Promise<OpenedFileRead> {
+    let range = fileReadRange(options);
+    let { entry } = waiting;
+    let { offset } = range;
+    let length = Math.max(0, Math.min(range.length, file.size - offset));
+    // Once the read's last check has passed, so that a read of an upload decided meanwhile, as a
+    // folder binding proves its path, reports nothing.
+    await this.#core.authorizeSimulated(waiting, "Read file from Google Drive",
+      `Read ${length} bytes of ${entry.id}, an upload into folder ${entry.parentId} waiting for ` +
+      `approval, from byte ${offset}.`, undefined, stillWaiting);
+    // Told only once the read is authorized, since it tells the upload's size.
+    if (offset > file.size) {
+      throw new Error(
+        `offset ${offset} is past the end of the Drive file, which is ${file.size} bytes long.`);
+    }
+    // As for a Drive file, its idle wait starts only once it is handed over, so one spent checking
+    // that the upload still waits is not counted against it.
+    let source = length === 0 ? undefined
+      : fromByte(await this.#writes.uploads.readStream(file), offset);
+    await stillWaiting().catch(async (error: unknown) => {
+      await source?.cancel().catch(() => undefined);
+      throw error;
+    });
+    return {
+      mimeType: entry.mimeType, size: file.size, modifiedTime: entry.modifiedTime, offset, length,
+      ...(source ? { source } : {}),
+    };
   }
 
   /**
@@ -3302,14 +4036,11 @@ export class GoogleDriveSessionImpl extends RpcTarget
    * be of any other file.
    */
   #refuseEditsWaiting(fileId: string, message: string): void {
-    // Drive exports and copies the file as Google has it. A writable binding's own reads show its
-    // edits still waiting as if made, so an export or a copy without them would pass for one of
-    // the file as read. A read-only binding's show none, even of edits queued before the
-    // deployment kept Drive read-only, so its export is the file as they read it.
+    // A read-only binding's reads show no queued edit, even of edits queued before the deployment
+    // kept Drive read-only, so its export or copy is the file as they read it.
     if (this.#writes.access !== "write") return;
-    if (this.#writes.queued().some(({ action }) => editedFile(action)?.target.fileId === fileId)) {
-      throw new Error(message);
-    }
+    let refused = editsWaiting(fileId, this.#writes.queued(), message);
+    if (refused !== undefined) throw new Error(refused);
   }
 
   async listComments(fileId: string): Promise<Cursor<DriveComment>> {
@@ -3541,9 +4272,9 @@ export class GoogleDriveSessionImpl extends RpcTarget
       });
     }
     let plan = planCopy(target, options);
-    if (plan.convertTo !== undefined) {
+    if (plan.kind === "copyNative" && plan.convertTo !== undefined) {
       let refused = await importLimitRefusal(
-        this.#driveApi, target.fileId, target.size, plan.mimeType);
+        this.#driveApi, target.size, plan.mimeType, target.fileId);
       if (refused !== undefined) throw new Error(refused);
     }
     let base = {
@@ -3551,11 +4282,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
       fileName: shownFileName(target.name),
       name: plan.name,
       mimeType: plan.mimeType,
-      toFolderId: target.toFolderId,
-      ...(target.toName === undefined ? {} : { toName: shownFileName(target.toName) }),
-      ...(target.toMyDrive ? { toMyDrive: true as const } : {}),
-      ...(target.driveId ? { driveId: target.driveId } : {}),
-      ...(folderIds ? { folderIds } : {}),
+      ...destinationPayload(target),
       queuedAt: new Date().toISOString(),
     };
     if (plan.kind === "copyFile") {
@@ -3567,112 +4294,200 @@ export class GoogleDriveSessionImpl extends RpcTarget
         this.#approvalQueue, "copyFile", payload, actorFence(actor));
       return simulatedCopy({ id, action: { kind: "copyFile", payload } }).entry;
     }
+    if (plan.kind === "exportCopy") {
+      let payload = { ...base, copyId: await this.#driveApi.generateFileId(), format: plan.format };
+      // Asked as the copy is queued rather than as it was planned: an edit queued meanwhile, such
+      // as while its ID was reserved, would wait ahead of it.
+      let id = await this.#writes.submit(
+        this.#approvalQueue, "exportCopy", payload, actorFence(actor),
+        pending => editsWaiting(target.fileId, pending, COPY_EDITS_WAITING));
+      return simulatedCopy({ id, action: { kind: "exportCopy", payload } }).entry;
+    }
     let payload = {
-      ...base, token: hexEncode(crypto.getRandomValues(new Uint8Array(COPY_TOKEN_BYTES))),
+      ...base, token: generateToken(),
       ...(plan.convertTo === undefined ? {} : { convertTo: plan.convertTo }),
     };
-    let id = await this.#writes.submit(
-      this.#approvalQueue, "copyNative", payload, actorFence(actor));
-    return simulatedCopy({ id, action: { kind: "copyNative", payload } }).entry;
+    // A conversion into a Google Sheet runs formulas nothing checks, so no rule applies it.
+    let kind = plan.convertTo === "spreadsheet" ? "copyNativeSheet" as const : "copyNative" as const;
+    let id = await this.#writes.submit(this.#approvalQueue, kind, payload, actorFence(actor));
+    return simulatedCopy({ id, action: { kind, payload } }).entry;
+  }
+
+  async uploadFile(
+    name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
+    options: DriveUploadOptions = {},
+  ): Promise<DriveEntry> {
+    let file: ActionFileReference | undefined;
+    try {
+      requireUploadOptions(name, options);
+      let bytes = uploadBytes(content);
+      let conversion = options.convertTo === undefined ? undefined : uploadConversion(
+        name, uploadContentType(name, content, options.mimeType), options.convertTo);
+      let fileName = conversion?.name ?? name;
+      // Said before the write refusal, whose URL on a read-only file binding could not upload either.
+      if (this.#scope.kind === "file") throw new Error(UPLOAD_SINGLE_FILE);
+      await this.#requireWritable();
+      let folderId = options.folderId === undefined ? undefined : await this.#fileId(options.folderId);
+      let actor = await this.#writes.actor();
+      let target = await this.#core.uploadTarget(folderId, fileName);
+      let { folderIds } = target;
+      let refusal = (pending: readonly QueuedWrite[]) => {
+        // As for a copy: a folder binding proves the folder again at approval along the saved path.
+        if (folderIds && hasPendingMove(folderIds, pending)) return MOVE_WAITING;
+        if (folderIds && hasPendingMove([target.toFolderId], pending)) return MOVE_DESTINATION_WAITING;
+        return pendingNameInto(target.toFolderId, fileName, pending) ? NAME_WAITING : undefined;
+      };
+      await this.#refuseQueued(refusal);
+      let replacing = replacedFile(target.named, options.overwrite, conversion?.name);
+      let replaced = replacing &&
+        replacedVersion(await this.#driveApi.getContentVersion(replacing.id));
+      let contentType = uploadContentType(name, content, options.mimeType, replacing?.mimeType);
+      file = await captureUpload(this.#writes.uploads, bytes);
+      let deadline = AbortSignal.timeout(HELD_UPLOAD_READ_MAX_MS);
+      if (conversion) {
+        requireConvertible(file);
+        let refused = await importLimitRefusal(
+          this.#driveApi, file.size, conversion.mimeType, undefined, deadline);
+        if (refused !== undefined) throw new Error(refused);
+      }
+      let base = {
+        name: fileName, contentType, file,
+        ...destinationPayload(target),
+        queuedAt: new Date().toISOString(),
+      };
+      let action: DriveUploadAction = replacing && replaced
+        ? { kind: "replaceFile", payload: { ...base, fileId: replacing.id, replaced } }
+        : options.convertTo !== undefined
+          ? {
+            // A conversion into a Google Sheet runs formulas nothing checks, so no rule applies it.
+            kind: options.convertTo === "spreadsheet" ? "uploadConvertedSheet" : "uploadConverted",
+            payload: { ...base, convertTo: options.convertTo, token: generateToken() },
+          }
+          : { kind: "uploadFile", payload: { ...base, fileId: await this.#driveApi.generateFileId(deadline) } };
+      // Asked again as it is queued: reading the bytes and reserving an ID take time, in which
+      // another call may have queued the same name.
+      let id = await this.#writes.submit(
+        this.#approvalQueue, action.kind, action.payload, actorFence(actor), refusal);
+      return uploadEntry({ id, action });
+    } catch (error) {
+      // Nothing waits, so nothing is to keep the bytes once the call lets them go; a stream not
+      // yet read is let go.
+      if (file) this.#writes.uploads.delete(file);
+      else if (content instanceof ReadableStream) void content.cancel(error).catch(() => {});
+      throw error;
+    } finally {
+      // The upload's record keeps the bytes from a sweep from here; a failed call's go with the hold.
+      if (file) this.#writes.uploads.release(file);
+    }
   }
 
   /**
-   * What `fileId` names among the copies this binding queued: one an approval can still make,
-   * with what it shows; the file a native copy made, which `pending:<n>` names from then on,
-   * marked `made` for {@link #shown} to prove; or, for any other ID, that ID. A `pending:` ID that
-   * names no copy is refused, as is one of a copy that waits on a session that cannot write
-   * ({@link #showsQueued}) or that this session could not show, both at once: only a copy this
-   * session could show waits for an approval that is running, which might make it, so that none
-   * says by its timing that a copy waits elsewhere.
-   * An ordinary copy that waits after a send whose answer was lost is the file Drive holds under
-   * its reserved ID, if it holds one: the file it copies, changed since, is no longer the copy.
+   * What `fileId` names among the copies and uploads this binding queued: one an approval can
+   * still make, with what it shows; the file a native copy or a converted upload made, which
+   * `pending:<n>` names from then on, marked `made` for {@link #shown} to prove; or, for any other
+   * ID, that ID. A `pending:` ID that names no copy or upload is refused, as is one of a copy or an
+   * upload that waits on a session that cannot write ({@link #showsQueued}) or that this session
+   * could not show, both at once: only one this session could show waits for an approval that is
+   * running, which might make it, so that none says by its timing that a copy or an upload waits
+   * elsewhere.
+   * A copy, an exported copy or an upload under a reserved ID that waits after a send whose answer
+   * was lost is the file Drive holds under that ID, if it holds one: what the action would make
+   * of it, the file a copy copies or an export exports as it is now, or the bytes an upload keeps,
+   * is no longer that file.
    */
   async #named(
     fileId: string,
   ): Promise<{ waiting: SimulatedEntry } | { fileId: string; made?: true }> {
     if (isPendingId(fileId)) {
       let actionId = pendingActionId(fileId);
-      if (actionId === undefined) namesNoCopy();
-      // A copy once made is known at once, with no approval that is running to wait for.
-      let made = this.#writes.madeCopy(actionId);
+      if (actionId === undefined) namesNoFile();
+      // A file once made is known at once, with no approval that is running to wait for.
+      let made = this.#writes.madeFile(actionId);
       if (made !== undefined) return { fileId: made, made: true };
       // A session that cannot write shows nothing queued as if made, even what was queued before
       // the deployment kept Drive read-only.
-      if (!this.#showsQueued) namesNoCopy();
-      // Read in the same tick as the made copy, which an approval records before it settles the
-      // copy, so a copy found in neither was rejected or never queued.
-      let queued = waitingNativeCopy(actionId, this.#writes.queued());
-      if (!queued || !this.#core.shows(queued)) namesNoCopy();
+      if (!this.#showsQueued) namesNoFile();
+      // Read in the same tick as the made file, which an approval records before it settles the
+      // copy or upload, so one found in neither was rejected or never queued.
+      let queued = waitingFile(actionId, this.#writes.queued());
+      if (!queued || !this.#core.shows(queued)) namesNoFile();
       return this.#writes.waiting(async pending => {
-        let made = this.#writes.madeCopy(actionId);
+        let made = this.#writes.madeFile(actionId);
         if (made !== undefined) return { fileId: made, made: true };
-        let waiting = waitingNativeCopy(actionId, pending);
-        return waiting ? { waiting } : namesNoCopy();
+        let waiting = waitingFile(actionId, pending);
+        return waiting ? { waiting } : namesNoFile();
       });
     }
-    // Nor does it show a waiting ordinary copy, so it reads no queue.
+    // Nor does it show a waiting copy or upload under its own ID, so it reads no queue.
     if (!this.#showsQueued) return { fileId };
-    // Most IDs are no queued copy's, and need not wait for an approval that is running, which may
-    // be of any other file. One that is waits for it, so as to show the copy made if it makes it.
-    if (pendingCopy(fileId, this.#writes.queued()) === undefined) return { fileId };
+    // Most IDs are no queued copy's or upload's, and need not wait for an approval that is
+    // running, which may be of any other file. One that is waits for it, so as to show the file
+    // if it makes it.
+    if (pendingFile(fileId, this.#writes.queued()) === undefined) return { fileId };
     let settled = await this.#writes.waiting(async pending => {
-      let waiting = pendingCopy(fileId, pending);
+      let waiting = pendingFile(fileId, pending);
       return waiting && { waiting, sent: this.#writes.attempted(waiting.actionId) };
     });
     if (!settled) return { fileId };
     if (!settled.sent) return { waiting: settled.waiting };
     // Asked of Drive outside the gate, since Drive's answer could keep every approval waiting; the
-    // queue is read again once it answers, so that a copy decided meanwhile no longer waits.
+    // queue is read again once it answers, so that a copy or an upload decided meanwhile no longer
+    // waits.
     if (await this.#core.holds(fileId)) return { fileId };
-    let waiting = await this.#writes.waiting(async pending => pendingCopy(fileId, pending));
+    let waiting = await this.#writes.waiting(async pending => pendingFile(fileId, pending));
     return waiting ? { waiting } : { fileId };
   }
 
   /**
    * Whether this session shows what the binding queued as if made: only one that can write, which
    * one the deployment keeps read-only, a read-only binding, and a folder opened through a
-   * shortcut cannot. The binding can no longer make a copy into a folder that left its tree,
-   * which a shortcut may still reach.
+   * shortcut cannot. The binding can no longer make a copy or an upload into a folder that left
+   * its tree, which a shortcut may still reach.
    */
   get #showsQueued(): boolean {
     return this.#writes.access === "write" && !this.#location?.shortcuts;
   }
 
   /**
-   * {@link #named}, with a waiting copy's entry as this session shows it, which reports where it
-   * is before anything says it waits: on a folder binding only in the folder it goes into, and
-   * only while its file is still there. A copy the session cannot show is refused as an ID that
-   * names nothing here is, a `pending:` ID with {@link NAMES_NO_COPY} and a reserved one as any
-   * file outside the session, so that no session learns of a copy queued outside it. That proof
-   * reads Drive while the copy may be decided, so `fileId` is named again once it has passed,
-   * before the entry is reported, and again if it fails: a copy no longer waiting is answered as
-   * what it names now. So is the file a native copy made, which its sequential `pending:<n>` names
-   * only where this session reaches that file: elsewhere it names no copy here, as an ID never
-   * issued does, so that no session learns of a copy made outside it, nor that one made in it has
+   * {@link #named}, with a waiting copy's or upload's entry as this session shows it, which reports
+   * where it is before anything says it waits: on a folder binding only in the folder it goes
+   * into, and for a copy or an export only while its file is still there. One the session cannot
+   * show is refused as an ID that names nothing here is, a `pending:` ID with
+   * {@link NAMES_NO_FILE} and a reserved one as any file outside the session, so that no session
+   * learns of a copy or an upload queued outside it. That proof reads Drive while the copy or
+   * upload may be decided, so `fileId` is named again once it has passed, before the entry is
+   * reported, and again if it fails: one no longer waiting is answered as what it names now. So is
+   * the file a native copy or a converted upload made, which its sequential `pending:<n>` names
+   * only where this session reaches that file: elsewhere it names no file here, as an ID never
+   * issued does, so that no session learns of one made outside it, nor that one made in it has
    * left. That costs a Drive read an ID never issued does not; and a file that moves between it
-   * and the call's own read is answered as outside.
+   * and the call's own read is answered as outside. `named` is what {@link #named} answered for
+   * `fileId`, when the caller has it.
    */
   async #shown(
-    fileId: string,
+    fileId: string, named?: { waiting: SimulatedEntry } | { fileId: string; made?: true },
   ): Promise<{ waiting: SimulatedEntry; entry: DriveEntry } | { fileId: string }> {
-    let named = await this.#named(fileId);
+    named ??= await this.#named(fileId);
     if ("waiting" in named) {
       let { waiting } = named;
-      let refuse = isPendingId(fileId) ? namesNoCopy : outsideScope;
+      let refuse = isPendingId(fileId) ? namesNoFile : outsideScope;
       let [proof] = await Promise.allSettled(
         [this.#core.simulatedEntry(waiting, refuse, () => this.#stillWaiting(fileId))]);
       if (proof.status === "fulfilled") return { waiting, entry: proof.value };
       named = await this.#named(fileId);
       if ("waiting" in named) throw proof.reason;
     }
-    if (named.made) await this.#core.requireReach(named.fileId, namesNoCopy);
+    if (named.made) await this.#core.requireReach(named.fileId, namesNoFile);
     return { fileId: named.fileId };
   }
 
-  /** The Drive file `fileId` names, refused while it is a copy this session shows waiting. */
+  /**
+   * The Drive file `fileId` names, refused while it is a copy or an upload this session shows
+   * waiting.
+   */
   async #fileId(fileId: string): Promise<string> {
     let shown = await this.#shown(fileId);
-    if ("waiting" in shown) throw new Error(COPY_WAITING);
+    if ("waiting" in shown) throw new Error(FILE_WAITING);
     return shown.fileId;
   }
 
@@ -4084,6 +4899,14 @@ class UncreatedDriveFolderSessionImpl extends RpcTarget
   }
 
   async copyFile(_fileId: string, _options?: DriveCopyOptions): Promise<DriveEntry> {
+    throw new Error(UNCREATED_FOLDER);
+  }
+
+  async uploadFile(
+    _name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
+    _options?: DriveUploadOptions,
+  ): Promise<DriveEntry> {
+    if (content instanceof ReadableStream) void content.cancel().catch(() => {});
     throw new Error(UNCREATED_FOLDER);
   }
 

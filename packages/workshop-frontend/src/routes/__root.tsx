@@ -15,6 +15,7 @@ import LoginPage from '../LoginPage'
 import OnboardingWizard from '../OnboardingWizard'
 import AccountSelectionModal from '../components/billing/AccountSelectionModal'
 import { NotificationBridge } from '../features/notifications/NotificationBridge'
+import { ExpiredAccountsProvider } from '../components/ExpiredAccountsProvider'
 import { BrowserPushBridge } from '../features/notifications/BrowserPushBridge'
 import { UnreadStateBridge } from '../features/notifications/UnreadStateBridge'
 import {
@@ -23,6 +24,7 @@ import {
 } from '../features/native-app/DeviceSessionHandoff'
 import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
+import { ReportFeedbackProvider } from '../features/feedback-reports/ReportFeedbackHost'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -136,10 +138,14 @@ function RootComponent() {
               <BrowserPushBridge />
               <NativeAppBridge />
               <PageUpdateNotice />
-              <AuthenticatedShell
-                authenticatedApi={authenticatedApi}
-                isWorkspaceEditor={isWorkspaceEditor}
-              />
+              <ExpiredAccountsProvider authenticatedApi={authenticatedApi}>
+                <ReportFeedbackProvider>
+                  <AuthenticatedShell
+                    authenticatedApi={authenticatedApi}
+                    isWorkspaceEditor={isWorkspaceEditor}
+                  />
+                </ReportFeedbackProvider>
+              </ExpiredAccountsProvider>
             </UnreadStateBridge>
           </Toasty>
         </TooltipProvider>

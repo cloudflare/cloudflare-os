@@ -60,7 +60,7 @@ async function commitFiles(impl: any, files: Record<string, string>, parents: st
 async function setup(impl: any, files: Record<string, string> = BASE)
     : Promise<{ id: number, base: string }> {
   impl.storage.chatMeta.put(
-      { id: CHAT, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+      { id: CHAT, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
   let base = await commitFiles(impl, files);
   let { id } = await impl.createWorktree("Repo", CHAT, base);
   await impl.commitAgentStep(CHAT, AGENT, [], {
@@ -550,7 +550,7 @@ describe("an admin view of a re-rooted worktree", () => {
     impl.storage.ownerId.put("owner-user-do");
     impl.ownerProfileId = USER.id;
     return await instance.openForAdmin(ADMIN, "Reroot check", crypto.randomUUID(),
-        { via: "api", expiresAt: new Date(Date.now() + 60_000) });
+        { via: "api", access: "metadata", expiresAt: new Date(Date.now() + 60_000) });
   }
 
   // What a listing should hold for the worktree: its pin's two commits, and each path an accept

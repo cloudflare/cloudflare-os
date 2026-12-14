@@ -78,7 +78,8 @@ const setup = async (): Promise<Fixture> => {
 const ask = (impl: Impl, id: number, caller: GatekeeperCaller,
     state: "pending" | "approved" = "pending") => {
   let gatekeeperId = impl.storage.gatekeepers.get(7) ? 7 : 99;
-  if (gatekeeperId === 99 && !impl.storage.gatekeepers.get(99)) impl.storage.gatekeepers.put({id: 99, resourceTitle: "Tracker"} as never);
+  if (gatekeeperId === 99 && !impl.storage.gatekeepers.get(99)) impl.storage.gatekeepers.put({id: 99, resourceTitle: "Tracker",
+    creationSpec: {type: "aiModel", modelId: "m", provider: "anthropic", modelName: "claude"}} as never);
   putAction(impl.storage, id, {state, gatekeeperId});
   impl.storage.actions.put({...impl.storage.actions.get(id)!, caller});
 };
@@ -572,6 +573,31 @@ describe("a chat's head", () => {
 
     await withImpl(fixture.workspace, impl =>
       impl.storage.actions.put({...impl.storage.actions.get(0)!, state: "approved"}));
+    await vi.waitFor(async () => expect(await recentHead(fixture.user, fixture.workspaceId, 1)).not.toHaveProperty("waiting"));
+  });
+
+  it("says a chat waits for approval while it proposes a change, though it has no action", async () => {
+    const fixture = await setup();
+    await track(fixture);
+    // A gadget the chat created, then the write of the chat that follows such a change.
+    const propose = (pending?: {chatId: number}) => withImpl(fixture.workspace, impl => {
+      impl.storage.gadgets.put({...impl.storage.gadgets.get(10)!, pending});
+      impl.storage.chatMeta.put(impl.storage.chatMeta.get(1)!);
+    });
+    await propose({chatId: 1});
+    await vi.waitFor(async () => expect((await recentHead(fixture.user, fixture.workspaceId, 1))?.waiting)
+      .toEqual({kind: "approval"}));
+
+    // An action of its own is what it asks while one is pending, and the change again after.
+    await withImpl(fixture.workspace, impl => ask(impl, 0, {from: "agent", chatId: 1}));
+    await vi.waitFor(async () => expect((await recentHead(fixture.user, fixture.workspaceId, 1))?.waiting)
+      .toEqual({kind: "approval", ask: {type: "action", title: "Action 0"}}));
+    await withImpl(fixture.workspace, impl =>
+      impl.storage.actions.put({...impl.storage.actions.get(0)!, state: "approved"}));
+    await vi.waitFor(async () => expect((await recentHead(fixture.user, fixture.workspaceId, 1))?.waiting)
+      .toEqual({kind: "approval"}));
+
+    await propose();
     await vi.waitFor(async () => expect(await recentHead(fixture.user, fixture.workspaceId, 1)).not.toHaveProperty("waiting"));
   });
 

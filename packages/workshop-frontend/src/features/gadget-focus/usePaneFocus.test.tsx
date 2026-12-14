@@ -6,9 +6,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GadgetFocus, GadgetSummary, MessageFocus } from '@gadgets/workshop-shared/api'
 import type { GadgetUIFocus } from '../../GadgetUI'
-import type { PaneFocus } from './paneFocus'
+import { messageFocusOf, type PaneFocus } from './paneFocus'
 import { usePaneFocus, type PaneView } from './usePaneFocus'
 import { closedWorkspaceView, selectWorkpiece, type WorkspaceView } from '../workspace-pane/workspaceView'
+import { previewAt } from '../connection-preview/connectionPreview'
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 const previousActEnvironment = testGlobal.IS_REACT_ACT_ENVIRONMENT
@@ -25,9 +26,11 @@ const trips = gadget(4, 'Trips')
 const q3: GadgetFocus = { anchor: 'sheet/q3/cell/B7', label: 'Q3 › cell B7' }
 const q4: GadgetFocus = { anchor: 'sheet/q4/cell/C2', label: 'Q4 › cell C2', context: 'Net revenue: 1,204,331' }
 const lisbon: GadgetFocus = { anchor: 'trip/t_9', label: 'Lisbon', context: 'Flights booked, hotel pending' }
+const budgetFile: GadgetFocus = { anchor: 'files:budget', label: 'Budget' }
+const forecastFile: GadgetFocus = { anchor: 'files:forecast', label: 'Forecast' }
 
 // `anchor` is the URL's `at` for the selected gadget.
-type State = { gadget: GadgetSummary | undefined; anchor: string | undefined; pane: PaneView; singlePane: boolean }
+type State = { gadget: GadgetSummary | undefined; anchor: string | undefined; pane: PaneView; singlePane: boolean; picks?: boolean; item?: GadgetFocus }
 
 let container: HTMLDivElement
 let root: Root
@@ -35,17 +38,20 @@ let state: State
 // What the hook last returned.
 let uiFocus: GadgetUIFocus | undefined
 let paneFocus: PaneFocus | undefined
+let latestOfferId: number
 let onFocusOpened: (focus: MessageFocus) => void
 let onWorkpieceSelected: () => void
 let onWorkspaceChange: () => void
 const urlFocusChange = vi.fn<(focus: GadgetFocus | null) => void>()
 
 const Harness = () => {
-  ({ uiFocus, paneFocus, onFocusOpened, onWorkpieceSelected, onWorkspaceChange } = usePaneFocus({
+  ({ uiFocus, paneFocus, latestOfferId, onFocusOpened, onWorkpieceSelected, onWorkspaceChange } = usePaneFocus({
     uiFocus: state.gadget && { anchor: state.anchor, navigation: 0, latestAnchor: () => state.anchor, onFocusChange: urlFocusChange },
     gadget: state.gadget,
     pane: state.pane,
     singlePane: state.singlePane,
+    picks: state.picks,
+    item: state.item,
   }))
   return null
 }
@@ -95,6 +101,13 @@ describe('usePaneFocus', () => {
     expect(paneFocus).toBeUndefined()
     await render({ pane: null, gadget: budget })
     expect(paneFocus).toBeUndefined()
+  })
+
+  it('counts the offers a pane not shown makes, which a message sent with the other pane\'s turns down', async () => {
+    await render({ pane: 'activity' })
+    const before = latestOfferId
+    await report(q3)
+    expect([paneFocus, latestOfferId > before]).toStrictEqual([undefined, true])
   })
 
   describe('on a single-pane layout, where the chat tab hides the pane', () => {
@@ -208,6 +221,19 @@ describe('usePaneFocus', () => {
     expect(urlFocusChange).toHaveBeenCalledOnce()
   })
 
+  it("offers the item a preview shows as its spot until its frame reports, which a sent chip reopens", async () => {
+    await render({ picks: true, item: budgetFile })
+    expect(paneFocus?.focus).toStrictEqual({ gadgetId: 3, gadgetTitle: 'Budget', spot: budgetFile })
+    // Sent before the file opened, the message names the file, and its chip opens that file.
+    const sent = messageFocusOf(paneFocus!.focus)
+    expect(await previewAt({ ...sent, gadgetTitle: 'Finance' }, [], async () => undefined))
+      .toStrictEqual({ gatekeeperId: 3, item: 'files:budget', title: 'Finance' })
+    // A frame replaced is told by the file again until it reports.
+    await report({ anchor: 'files:budget 1!B2', label: 'Budget › Sheet1 › B2' })
+    await reset()
+    expect(paneFocus?.focus.spot).toStrictEqual(budgetFile)
+  })
+
   it("never shows one gadget's spot on another", async () => {
     await render({})
     await report(q3)
@@ -311,6 +337,73 @@ describe('usePaneFocus', () => {
       }
     })
 
+    it('for another thing picked at the same spot where the reader picks, but not for one let go', async () => {
+      await render({ picks: true })
+      await report(q3)
+      let last = offerId()
+      for (const [context, isNew] of [
+        ['Rent', true],
+        ['Rent', false],
+        ['12', true],
+        [undefined, false],
+        ['12', true],
+      ] as const) {
+        await report({ ...q3, context })
+        expect(offerId() !== last).toBe(isNew)
+        last = offerId()
+      }
+    })
+
+    it('not for a spot the preview withdraws, as a refresh lets its pick go, but for the same one picked again', async () => {
+      await render({ picks: true })
+      // A spot with no context, and one with.
+      for (const picked of [q3, q4]) {
+        await report(picked)
+        const last = offerId()
+        const latest = latestOfferId
+        await report(null)
+        expect(paneFocus!.focus).toStrictEqual({ gadgetId: 3, gadgetTitle: 'Budget' })
+        expect(offerId()).toBe(last)
+        expect(latestOfferId).toBe(latest)
+        await report(picked)
+        expect(offerId()).not.toBe(last)
+      }
+    })
+
+    it('not for a pick let go to the place around it, but for a move from there', async () => {
+      await render({ picks: true })
+      await report(q4)
+      const last = offerId()
+      await report({ anchor: 'sheet/q4', label: 'Q4' })
+      expect(paneFocus!.focus.spot).toStrictEqual({ anchor: 'sheet/q4', label: 'Q4' })
+      expect(offerId()).toBe(last)
+      await report(q3)
+      expect(offerId()).not.toBe(last)
+    })
+
+    it('not for a pick that held nothing to tell withdrawn to the item a preview shows, but for one picked again', async () => {
+      await render({ picks: true, item: budgetFile })
+      const empty = { anchor: 'files:budget 1!B2', label: 'Budget › Sheet1 › B2' }
+      await report(empty)
+      const last = offerId()
+      await report(budgetFile)
+      expect(paneFocus!.focus.spot).toStrictEqual(budgetFile)
+      expect(offerId()).toBe(last)
+      await report(empty)
+      expect(offerId()).not.toBe(last)
+    })
+
+    it('when the preview shows another item, which tells none of the last one\'s spot and withdraws nothing by reporting itself', async () => {
+      await render({ picks: true, item: budgetFile })
+      await report({ anchor: 'files:budget 1!B2', label: 'Budget › Sheet1 › B2' })
+      const last = offerId()
+      await render({ item: forecastFile })
+      const next = offerId()
+      expect([paneFocus!.focus.spot, next === last]).toStrictEqual([forecastFile, false])
+      await report(forecastFile)
+      expect([paneFocus!.focus.spot, offerId()]).toStrictEqual([forecastFile, next])
+    })
+
     it('not for a new frame restored to the spot', async () => {
       await render({ anchor: q3.anchor })
       await report(q3)
@@ -381,6 +474,17 @@ describe('usePaneFocus', () => {
       await render({ gadget: trips })
       await render({ gadget: budget })
       expect(offerId()).not.toBe(last)
+    })
+
+    it("numbered after every one made before it, another pane's among them", async () => {
+      await render({})
+      await report(q3)
+      const last = offerId()
+      // The hook anew, as the editor keeps one for the gadget's pane and one for a preview's.
+      await act(async () => root.unmount())
+      root = createRoot(container)
+      await render({ gadget: trips })
+      expect(offerId()).toBeGreaterThan(last)
     })
   })
 

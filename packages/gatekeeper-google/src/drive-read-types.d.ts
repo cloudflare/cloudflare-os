@@ -99,8 +99,9 @@ export type DriveEntry = {
   /** Shortcut target metadata, present only for shortcuts. */
   shortcut?: DriveShortcut;
   /**
-   * A copy this binding queued that is still waiting for approval. Only a binding with read and
-   * write access shows one.
+   * A copy or an upload this binding queued that is still waiting for approval, or a file whose
+   * content an upload with `overwrite` replaces once approved. Only a binding with read and write
+   * access shows one.
    */
   pending?: true;
 };
@@ -118,7 +119,7 @@ export type DriveListOptions = {
   directParentId?: string;
   /**
    * Result order. Defaults to most recently modified first. A session that can write lists the
-   * copies waiting to go into a folder after the ordered results, on the last page.
+   * copies and uploads waiting to go into a folder after the ordered results, on the last page.
    */
   order?: DriveOrder;
 };
@@ -299,6 +300,12 @@ export type DriveExport = {
  * request a folder that holds both where the file is and where it goes,
  * or all of Drive. Where the deployment keeps Google Drive read-only, no binding has read and write
  * access, whatever was requested, and a write fails saying so.
+ *
+ * A `<user-focus>` on this binding says which Docs, Sheets or Slides file the user was viewing.
+ * Its `anchor` starts `docs:`, `sheets:` or `slides:`, then the IDs of the folders between the
+ * binding and the file and the file's own, joined by `/`. After a space comes the place in the
+ * file, as a `<user-focus>` on a binding to that file gives it. Its `label` starts with the file's
+ * name.
  */
 export interface GoogleDriveReadSession {
   /**

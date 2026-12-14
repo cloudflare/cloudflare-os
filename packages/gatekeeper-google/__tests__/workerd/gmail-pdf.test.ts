@@ -119,6 +119,9 @@ function installGmail(parts: Part[] = [], raw?: string) {
       throw new Error(`Unexpected request: ${url}`);
     }
     if (path === "/labels") return json({labels: [{id: "INBOX", name: "INBOX", type: "system"}]});
+    if (path === "/settings/sendAs") {
+      return json({sendAs: [{sendAsEmail: "owner@example.com", isPrimary: true, isDefault: true}]});
+    }
     if (path === "/drafts" && init?.method === "POST") {
       draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
       return json({id: DRAFT_ID, message: {id: MESSAGE_ID, threadId: "def456"}});

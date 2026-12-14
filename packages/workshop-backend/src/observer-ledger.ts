@@ -17,14 +17,16 @@
 //   never replace it: an observation omitting `subresources` is checked by nothing here, and
 //   admission runs every connection's addObserver() as well as the checks here.
 
-import type { WorkpieceId } from "@gadgets/workshop-shared/api";
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { validateRpc } from "capnweb-validate";
+import type { AiChatMetadata, WorkpieceId } from "@gadgets/workshop-shared/api";
 import type {
   Gatekeeper, GatekeeperUserVerifier, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  connectionVendorId, observerContextOf, observerRequirementKey, observerRequirementPrefix,
-  observerRequirementSubresource, type GatekeeperCaller, type GatekeeperRecord,
-  type ObserverContext, type ObserverRecord, type OverseerStorage,
+  observerContextOf, observerRequirementKey, observerRequirementPrefix,
+  observerRequirementSubresource, observerVerifierSource, type GatekeeperCaller,
+  type GatekeeperRecord, type ObserverContext, type ObserverRecord, type OverseerStorage,
 } from "./storage-schema/overseer-storage";
 import { accessIncludesLiveGadget, type SharingManager } from "./sharing";
 import type { UserDurableObject } from "./user";
@@ -77,7 +79,8 @@ type VerifyingGatekeeper =
 
 /** The observer identity and selected account reached by one observation. */
 type ObservationRecipient = Pick<ObserverRecord, "profileId" | "observerId"> & {
-  accountId: number;
+  /** Null for the admin connection, which has no provider account (see ObserverAccountChoice). */
+  accountId: number | null;
 
   /** Identifies this recipient's check: a changed account choice must be checked again. */
   key: string;
@@ -116,6 +119,7 @@ export function sameObserverScope(verified: ObserverScope, current: ObserverScop
  * (as with OverseerMigrationHost).
  */
 export interface ObserverLedgerHost {
+  ctx: {exports: Cloudflare.Exports};
   storage: OverseerStorage;
   logger: WorkshopLogger;
   users: DurableObjectNamespace<UserDurableObject>;
@@ -143,6 +147,27 @@ export interface ObserverLedgerHost {
    * minted into one, or an admission in flight.
    */
   liveCollaborators(): string[];
+}
+
+/** Props of a KernelObserverVerifier. */
+export type KernelObserverVerifierProps = {
+  /** The observer's profile id: the name their User DO and isDeploymentAdmin() know them by. */
+  userId: string;
+};
+
+/**
+ * The verifier the Workshop mints for a collaborator observing through a built-in connection that
+ * verifies who they are rather than an account of theirs (observerVerifierSource() is "kernel").
+ * It stands for the collaborator alone: a built-in connection is the Workshop's own code, so it
+ * may trust what this says.
+ */
+@validateRpc()
+export class KernelObserverVerifier extends WorkerEntrypoint<Cloudflare.Env, KernelObserverVerifierProps>
+    implements GatekeeperUserVerifier {
+  /** The profile id of the collaborator this verifier stands for. */
+  async userId(): Promise<string> {
+    return this.ctx.props.userId;
+  }
 }
 
 /**
@@ -192,6 +217,25 @@ export class ObserverLedger {
 
   get #storage() { return this.host.storage; }
 
+  /**
+   * The verifier `connection` is handed for observer `profileId`: for a built-in connection that
+   * verifies who they are (observerVerifierSource() is "kernel"), a KernelObserverVerifier for
+   * them; otherwise the verifier of `accountId`, their choice for the connection, from `user`,
+   * their own User DO. Throws for a connection that verifies nobody, and as requireVerifier() does.
+   */
+  async verifierFor(connection: GatekeeperRecord, user: DurableObjectStub<UserDurableObject>,
+                    profileId: string, accountId: number | null)
+      : Promise<Fetcher<GatekeeperUserVerifier>> {
+    let source = observerVerifierSource(connection);
+    if (source === "kernel") {
+      return this.host.ctx.exports.KernelObserverVerifier({props: {userId: profileId}});
+    }
+    if (source === undefined || accountId === null) {
+      throw new Error("An observer account was requested for a non-gatekeeper binding.");
+    }
+    return await requireVerifier(user, accountId, source.vendorId);
+  }
+
   // ---------------------------------------------------------------------------------------
   // Observation
 
@@ -230,7 +274,6 @@ export class ObserverLedger {
     }
 
     let connection = this.#storage.gatekeepers.get(gatekeeperId)!;
-    let vendorId = connectionVendorId(connection)!;
     let sharing = await this.host.getSharingManager();
     // Who the previous pass checked: an audience still within it is confirmed.
     let checked = new Set<string>();
@@ -248,7 +291,8 @@ export class ObserverLedger {
         let observers = await Promise.all(audience.map(async observer => {
           let user = this.host.wrapUserDo(
               this.host.users.get(this.host.users.idFromName(observer.profileId)));
-          let verifier = await requireVerifier(user, observer.accountId, vendorId);
+          let verifier = await this.verifierFor(
+              connection, user, observer.profileId, observer.accountId);
           return {id: observer.observerId, verifier};
         }));
         denied = await this.#deniedObservers(connection, observers, subresources);
@@ -364,6 +408,20 @@ export class ObserverLedger {
       if (ids.size > 0) requirements.set(connection.id, [...ids]);
     }
     return {gatekeepers, requirements};
+  }
+
+  /** The existing chats that recorded requirements through `gatekeeperId`. */
+  chatsUsing(gatekeeperId: WorkpieceId): Pick<AiChatMetadata, "id" | "title">[] {
+    let index = this.#storage.actions.byObserverRequirement;
+    let recorded = (chatId: number) => {
+      let prefix = observerRequirementPrefix(gatekeeperId, {type: "chat", chatId});
+      for (let _ of index.listKeys({prefix, limit: 1})) return true;
+      return false;
+    };
+    // Listed up front: each probe lists the index, which would end this listing.
+    return Array.from(this.#storage.chatMeta.list())
+        .filter(({id}) => recorded(id))
+        .map(({id, title}) => ({id, title}));
   }
 
   /**

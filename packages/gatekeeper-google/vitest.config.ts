@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
@@ -8,6 +8,8 @@ export default defineConfig({
     // several times the default pass's.
     testTimeout: 15_000 * (process.env.GOOGLE_DOCS_WIDER_TESTS ? 4 : 1),
     include: ["__tests__/*.test.ts"],
+    // The browser suites run in Chromium only (vitest.browser.config.ts).
+    exclude: [...configDefaults.exclude, "**/*.browser.test.{ts,tsx}"],
     // The suites' own calls as a corpus of the differential of the builders on a piece.
     setupFiles: ["__tests__/docs-piece-suite-shadow.ts"],
     environment: "node",

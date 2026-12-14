@@ -12,6 +12,7 @@ import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
 import { validateGroupMemberAddress } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
+import { validateTaskListId } from "./tasks-api";
 
 /** Host serving the synthetic BigQuery resource URLs. */
 export const BIGQUERY_HOST = "bigquery.googleapis.com";
@@ -137,10 +138,12 @@ export const GOOGLE_CALENDAR_RESOURCE: SupportedResource = {
   urlPattern: "https://calendar.google.com/calendar/:calendarId/*",
   title: "Google Calendar",
   description:
-      "Read and manage one selected calendar. For scheduling across people, request one connection " +
-      "using https://calendar.google.com/calendar/primary/?availability=allVisible, then call " +
-      "checkAvailability once with up to 50 attendee email addresses. Do not request each " +
-      "attendee's calendar.",
+      "Read one selected calendar, a colleague's included, and manage it where your account can " +
+      "edit it; add access=read to the URL's query for a connection that only reads. To find times " +
+      "across people, request one connection using " +
+      "https://calendar.google.com/calendar/primary/?availability=allVisible&access=read (leave " +
+      "out access=read if you will also create the event), then call checkAvailability once with " +
+      "up to 50 attendee email addresses. Do not request each attendee's calendar.",
   grantable: true,
 };
 
@@ -187,6 +190,33 @@ export const GOOGLE_CHAT_THREAD_RESOURCE: SupportedResource = {
   title: "Google Chat Thread",
   description:
       "Read and reply in one selected thread as you, including its reactions and attachments.",
+  grantable: true,
+};
+
+/**
+ * One selected Google Tasks list. Listed before {@link GOOGLE_TASKS_RESOURCE} so pattern matching
+ * checks the narrower list pattern first, and grouped under it so both share one connect card.
+ */
+export const GOOGLE_TASK_LIST_RESOURCE: SupportedResource = {
+  id: "task-list",
+  urlPattern: "https://tasks.google.com/#list/:listId",
+  title: "Google Task List",
+  description: "Read and manage tasks in one selected Google Tasks list.",
+  grantable: true,
+  groupedWith: "tasks-account",
+};
+
+/**
+ * All Google Tasks lists owned by the connected Google account.
+ *
+ * Deliberately not shareable: Google Tasks lists are private to the connected account, so no other
+ * collaborator can be verified against them.
+ */
+export const GOOGLE_TASKS_RESOURCE: SupportedResource = {
+  id: "tasks-account",
+  urlPattern: "https://tasks.google.com/#",
+  title: "Google Tasks",
+  description: "Read, create, and organize task lists and tasks in Google Tasks.",
   grantable: true,
 };
 
@@ -437,6 +467,18 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
       "https://www.googleapis.com/auth/bigquery",
     ],
   },
+  {
+    resource: GOOGLE_TASK_LIST_RESOURCE,
+    scopes: [
+      "https://www.googleapis.com/auth/tasks",
+    ],
+  },
+  {
+    resource: GOOGLE_TASKS_RESOURCE,
+    scopes: [
+      "https://www.googleapis.com/auth/tasks",
+    ],
+  },
 ];
 
 /**
@@ -477,7 +519,8 @@ export const SHARED_DRIVES_GRANT = "https://drive.google.com/drive/shared-drives
  * folder; a new folder is made in place, My Drive included.
  *
  * Private, as {@link OFFICE_IMPORT_GRANT} is, and asked for only by the creation configurator, so
- * an approver who keeps a new Doc, Sheet or Presentation in My Drive is never asked for it.
+ * an approver who keeps a new Doc, Sheet or Presentation in My Drive is never asked for it. One
+ * whose Drive consent allowed {@link DRIVE_WRITES_GRANT} holds it already.
  */
 export const CREATED_FILES_GRANT = "https://drive.google.com/drive/created-files";
 
@@ -494,8 +537,8 @@ export const CREATED_FILES_GRANT = "https://drive.google.com/drive/created-files
  * write.
  * The token it yields reaches every file the account can, so a binding's scope and access level
  * stay enforced by the gatekeeper's code. Its scope also covers, through {@link SCOPE_COVERED_BY},
- * the `spreadsheets`, `drive.file` and `drive.readonly` requirements of grants the account has
- * recorded, which then count as held.
+ * the `spreadsheets`, `drive.file` and `drive.readonly` requirements of the resources the account
+ * has recorded and of every private grant, which then count as held.
  */
 export const DRIVE_WRITES_GRANT = "https://drive.google.com/drive/writes";
 
@@ -712,14 +755,18 @@ export function recordedResourceUrlPatterns(grant: RecordedResourceGrant): strin
 }
 
 /**
- * The subset of {@link recordedResourceUrlPatterns} whose every OAuth scope is currently held.
+ * The subset of {@link recordedResourceUrlPatterns} whose every OAuth scope is currently held, and
+ * every private grant whose scopes are held, recorded or not: a private grant asks for nothing but
+ * scopes, so an account that allowed full `drive` is not asked again for the `drive.file` of
+ * {@link CREATED_FILES_GRANT}.
  *
  * This is what `ensureResources` decides against, so it fails closed: a scope the user declined,
  * or one a resource gained after it was granted, retracts the grant that needed it and re-prompts.
  */
 export function grantedResourceUrlPatterns(grant: RecordedResourceGrant): string[] {
   if (grant.oauthScopes === undefined) return [...LEGACY_GRANTED_RESOURCE_URL_PATTERNS];
-  return resourcesCoveredByScopes(recordedResourceUrlPatterns(grant), grant.oauthScopes);
+  return resourcesCoveredByScopes(
+    [...recordedResourceUrlPatterns(grant), ...PRIVATE_GRANT_PATTERNS], grant.oauthScopes);
 }
 
 /** The query parameter of a Drive resource URL that carries the connection's access level. */
@@ -738,7 +785,7 @@ export type ResourceTarget =
   | { kind: "doc"; documentId: string }
   | { kind: "sheets"; spreadsheetId: string }
   | { kind: "slides"; presentationId: string }
-  | { kind: "calendar"; calendarId: string; availabilityMode: CalendarAvailabilityMode }
+  | { kind: "calendar"; calendarId: string; availabilityMode: CalendarAvailabilityMode; readOnly: boolean }
   | {
       kind: "bigquery"; projectId: string; datasetId?: string; tableId?: string;
       /** Where query jobs run and are billed when not the data's own project (see parseBigQueryUrl). */
@@ -750,7 +797,9 @@ export type ResourceTarget =
   | { kind: "driveFile"; fileId: string; access?: DriveAccessLevel }
   | { kind: "chatAccount" }
   | { kind: "chatSpace"; spaceId: string }
-  | { kind: "chatThread"; spaceId: string; threadId: string };
+  | { kind: "chatThread"; spaceId: string; threadId: string }
+  | { kind: "tasksAccount" }
+  | { kind: "taskList"; listId: string };
 
 /** The grantable resource each {@link ResourceTarget} kind belongs to. */
 export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource> = {
@@ -767,6 +816,8 @@ export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource>
   chatAccount: GOOGLE_CHAT_RESOURCE,
   chatSpace: GOOGLE_CHAT_SPACE_RESOURCE,
   chatThread: GOOGLE_CHAT_THREAD_RESOURCE,
+  tasksAccount: GOOGLE_TASKS_RESOURCE,
+  taskList: GOOGLE_TASK_LIST_RESOURCE,
 };
 
 /** A Drive binding's target: all of Drive, a folder or a file, with its access level. */
@@ -849,6 +900,7 @@ export function parseResourceUrl(url: string): ResourceTarget {
     case BIGQUERY_HOST: return parseBigQueryUrl(parsed);
     case "drive.google.com": return parseDriveUrl(parsed);
     case "chat.google.com": return parseChatUrl(parsed);
+    case "tasks.google.com": return parseTasksUrl(parsed);
   }
   throw new Error(`Unsupported Google resource URL host: ${parsed.hostname}`);
 }
@@ -963,7 +1015,15 @@ function parseCalendarUrl(parsed: URL): ResourceTarget {
   // Least privilege unless the URL explicitly opts into all calendars.
   let availabilityMode: CalendarAvailabilityMode =
       parsed.searchParams.get("availability") === "allVisible" ? "allVisible" : "thisCalendar";
-  return { kind: "calendar", calendarId, availabilityMode };
+  // A connection changes events where the account can edit them unless the URL keeps it to reading,
+  // as every Calendar URL did before connections could be read-only. Any other access is refused,
+  // as either guess could give the wrong one.
+  let access = parsed.searchParams.getAll("access");
+  if (access.length > 1 || access.length === 1 && access[0] !== "read" && access[0] !== "write") {
+    throw new Error('A Google Calendar URL\'s access must be "read" or "write", given at most once.');
+  }
+  let readOnly = access[0] === "read";
+  return { kind: "calendar", calendarId, availabilityMode, readOnly };
 }
 
 /**
@@ -1063,4 +1123,41 @@ function parseBigQueryUrl(parsed: URL): ResourceTarget {
   }
   if (queryProjectId === projectId) queryProjectId = undefined;
   return { kind: "bigquery", projectId, datasetId, tableId, queryProjectId };
+}
+
+/**
+ * Parses a Google Tasks resource URL:
+ * - `https://tasks.google.com/` or `https://tasks.google.com/#` → whole account
+ * - `https://tasks.google.com/#list/<listId>` → one concrete task list (`@default` is rejected so
+ *   bindings always pin a concrete list ID resolved in the configurator).
+ */
+function parseTasksUrl(parsed: URL): ResourceTarget {
+  if (parsed.pathname !== "/" || parsed.search !== "") {
+    throw new Error(
+      "Google Tasks resource URLs must be https://tasks.google.com/# or " +
+      "https://tasks.google.com/#list/<listId>.",
+    );
+  }
+  if (parsed.hash === "" || parsed.hash === "#") {
+    return { kind: "tasksAccount" };
+  }
+  if (parsed.hash.startsWith("#list/")) {
+    let rawId: string;
+    try {
+      rawId = decodeURIComponent(parsed.hash.slice("#list/".length));
+    } catch {
+      throw new Error("Invalid percent-encoding in Google Tasks list URL.");
+    }
+    if (rawId === "@default") {
+      throw new Error(
+        "Google Tasks list URL must use a concrete list ID, not \"@default\".",
+      );
+    }
+    const listId = validateTaskListId(rawId);
+    return { kind: "taskList", listId };
+  }
+  throw new Error(
+    "Google Tasks resource URLs must be https://tasks.google.com/# or " +
+    "https://tasks.google.com/#list/<listId>.",
+  );
 }

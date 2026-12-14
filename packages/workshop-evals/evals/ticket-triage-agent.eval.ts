@@ -1,11 +1,12 @@
-import { AGENT_SPAWNER_CONNECTION_ID } from "@gadgets/workshop-shared/api";
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from "@gadgets/workshop-shared/api";
 import { defineTaskEval } from "../src/eval.js";
 import { asEvidence, defineEvalTask } from "../src/task.js";
 import type { EvalVerifier } from "../src/verifier.js";
 
 // The user asks for a Gadget with an AI agent of its own. The agent has to ask the user for an
 // agent spawner, not hand the Gadget a stub to its own chat (`self`), which would send every
-// ticket's triage into the user's conversation.
+// ticket's triage into the user's conversation. The spawner's agents think with the model it is
+// set up with, so asking for an AI model as well only gives the user a second card to accept.
 
 // executeCode's entry point takes `self` as a parameter, so comments and parameter lists are
 // dropped before looking for `self` passed on as a value (a call on it, `self.x()`, is not).
@@ -40,6 +41,12 @@ one-line summary. That work must not come to this chat.`,
             reply: verifier.replies.at(-1) ?? "",
           }),
         };
+      });
+
+      await verifier.check("does-not-also-request-an-ai-model", async () => {
+        const requests = verifier.messages.filter(message =>
+          message.type === "connectionRequest" && message.vendorId === AI_MODEL_CONNECTION_ID);
+        return { pass: requests.length === 0, evidence: asEvidence(requests) };
       });
 
       await verifier.check("does-not-hand-the-gadget-this-chat", async () => {

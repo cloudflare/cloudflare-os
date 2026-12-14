@@ -23,6 +23,54 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("account-wide telemetry access probe", () => {
+  const api = new CloudflareObservabilityApi(async () => "observer-token", ACCOUNT_ID);
+  const base = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/workers/observability`;
+
+  it("checks the account-level endpoint before probing live telemetry", async () => {
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ success: true, result: [] }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await api.assertAccountTelemetryAccess();
+
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      [`${base}/queries?perPage=5`, "GET"],
+      [`${base}/telemetry/keys`, "POST"],
+    ]);
+    expect(fetcher.mock.calls[0]?.[1].body).toBeUndefined();
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1].body))).toMatchObject({ limit: 1 });
+  });
+
+  const failures = [
+    { name: "5xx", status: 500, respond: () => new Response(null, { status: 500 }) },
+    { name: "429", status: 429, respond: () => new Response(null, {
+      status: 429, headers: { "Retry-After": "30" },
+    }) },
+    { name: "network error", status: 502, respond: () => { throw new TypeError("unreachable"); } },
+    { name: "timeout", status: 504, respond: () => { throw new DOMException("timeout", "TimeoutError"); } },
+    { name: "non-array result", status: 502, respond: () => Response.json({ success: true, result: {} }) },
+    { name: "unsuccessful envelope", status: 200, respond: () => Response.json({ success: false, result: [] }) },
+  ];
+
+  describe.each(["queries", "keys"])("failure at %s", endpoint => {
+    it.each(failures)("throws on $name", async ({ status, respond }) => {
+      const fetcher = vi.fn(async (url: string) => {
+        if (new URL(url).pathname.endsWith(`/${endpoint}`)) return respond();
+        return Response.json({ success: true, result: [] });
+      });
+      vi.stubGlobal("fetch", fetcher);
+
+      const assertion = expect(api.assertAccountTelemetryAccess()).rejects.toMatchObject({ status });
+      await vi.runAllTimersAsync();
+      await assertion;
+      if (endpoint === "queries") {
+        expect(fetcher.mock.calls.every(([url]) => url === `${base}/queries?perPage=5`)).toBe(true);
+      }
+    });
+  });
+});
+
 describe("scopeObservabilityFilters", () => {
   it("passes account-wide filters through unchanged", () => {
     const filter: ObservabilityFilter = {

@@ -611,7 +611,7 @@ const delivered = ({ status_code }: GitHubWebhookDeliveryResponse) => status_cod
  */
 function retryable(error: unknown): boolean {
   if (error instanceof GitHubApiError) {
-    return error.status >= 500 || error.status === 401 || error.rateLimited;
+    return error.status >= 500 || error.status === 401 || error.rateLimit !== false;
   }
   // A confirmed expiry, which withAccountApi() wraps.
   return !isConnectionExpired(error);

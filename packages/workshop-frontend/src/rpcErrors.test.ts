@@ -5,15 +5,17 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 import { deserialize, serialize } from 'capnweb'
-import { AUTH_ERROR_CODES, createAuthError } from '@gadgets/workshop-shared/api'
+import {
+  AUTH_ERROR_CODES, createAuthError, createGatekeeperError, GATEKEEPER_ERROR_CODES,
+} from '@gadgets/workshop-shared/api'
 
 vi.mock('./errorReporting', () => ({ reportIssue: vi.fn<(site: string, err: unknown, options?: object) => void>() }))
 
 import { reportIssue } from './errorReporting'
 import {
   classifyRpcError, getDurableObjectId, isDurableObjectResetError, isOverloadedError,
-  CONNECTION_MESSAGES, isTransientRpcError, logRpcFailure, reportDoResetError,
-  rpcFailureDescription,
+  CONNECTION_MESSAGES, isCuredByReplacementSession, isTransientRpcError, logRpcFailure,
+  reportDoResetError, rpcFailureDescription,
 } from './rpcErrors'
 
 const rpcError = (message: string, props?: object) => Object.assign(new Error(message), props)
@@ -86,6 +88,18 @@ describe('isTransientRpcError', () => {
     expect(isTransientRpcError(new Error('Peer closed WebSocket: 1006 '))).toBe(true)
     expect(isTransientRpcError(new Error('invalid session token'))).toBe(false)
     expect(isTransientRpcError(new Error('Workspace not found.'))).toBe(false)
+  })
+})
+
+describe('isCuredByReplacementSession', () => {
+  it('holds for the restart refusal and the browser losing its session', () => {
+    expect(isCuredByReplacementSession(createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart))).toBe(true)
+    expect(isCuredByReplacementSession(rpcError('Peer closed WebSocket: 3000 RPC session was shut down by disposing the main stub'))).toBe(true)
+  })
+
+  it('does not hold for a flagged reset, which a healthy session can carry from downstream', () => {
+    expect(isCuredByReplacementSession(rpcError('reset', { durableObjectReset: true }))).toBe(false)
+    expect(isCuredByReplacementSession(rpcError('The vendor refused'))).toBe(false)
   })
 })
 

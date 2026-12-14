@@ -204,6 +204,31 @@ test("a reserved prefix shrinks the slug budget rather than overflowing it", () 
   assert.equal(slugifyPreviewName("feature/foo", { reserve: 9 }), "feature-foo");
 });
 
+test("the backend binds the configured account's Flagship app, and none without one", () => {
+  const packages = readDeployablePackages(PACKAGES_DIR);
+  const build = (flagshipAppId?: string) => buildPreviewConfigs({
+    previewName: PREVIEW_NAME,
+    packages,
+    accountId: ACCOUNT_ID,
+    workersDevHost: WORKERS_DEV_HOST,
+    flagshipAppId,
+  }).get("workshop-backend")!;
+
+  const bound = build("app-in-target-account");
+  const binding = [{ binding: "FLAGS", app_id: "app-in-target-account" }];
+  assert.deepEqual(bound.flagship, binding);
+  assert.deepEqual(bound.previews?.flagship, binding);
+
+  const unbound = build();
+  assert.equal(unbound.flagship, undefined);
+  assert.equal(unbound.previews && "flagship" in unbound.previews, false);
+
+  assert.equal(resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev",
+    flagshipAppId: "app" }).flagshipAppId, "app");
+  assert.equal(resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev",
+    flagshipAppId: "" }).flagshipAppId, undefined);
+});
+
 test("every deployable package gets a preview config, on the configured account", () => {
   const { packages, configs } = buildAll();
 
@@ -238,13 +263,14 @@ test("the backend's per-preview resources carry no ids, so wrangler provisions t
   const previews = previewsOf(configs, "workshop-backend");
 
   assert.deepEqual(previews.kv_namespaces, [{ binding: "BLUEPRINTS" }, { binding: "AVATARS" }]);
-  assert.deepEqual(previews.r2_buckets, [{ binding: "BLUEPRINT_CONTENT" }]);
+  assert.deepEqual(previews.r2_buckets,
+      [{ binding: "BLUEPRINT_CONTENT" }, { binding: "FEEDBACK_IMAGES" }]);
   assert.deepEqual(previews.worker_loaders, [{ binding: "LOADER" }]);
   assert.deepEqual(previews.ai, { binding: "WORKERS_AI" });
   assert.deepEqual(previews.browser, { binding: "BROWSER" });
 
   // An id or bucket name here would point the preview at the shared baseline resource, so every
-  // preview would read and write one another's blueprints.
+  // preview would read and write one another's blueprints and feedback report images.
   for (const resource of [...(previews.kv_namespaces ?? []), ...(previews.r2_buckets ?? [])]) {
     assert.deepEqual(Object.keys(resource), ["binding"], JSON.stringify(resource));
   }
@@ -261,18 +287,21 @@ test("no config names a resource belonging to another deployment", () => {
   }
 });
 
-test("the backend is told the router's origin and that admin writes are on, and no more", () => {
+test("the backend is told the router's origin and its admin bounds, and no more", () => {
   const { configs } = buildAll();
   const vars = previewsOf(configs, "workshop-backend").vars;
   assert.ok(vars, "the backend preview declares no vars");
 
   // These are the only values the backend needs that are safe to write into a config Wrangler
   // will print; its admins and Access pair are uploaded as secrets instead (below).
-  assert.deepEqual(Object.keys(vars), ["PUBLIC_BASE_URL", "ADMIN_WORKSPACE_WRITES"]);
+  assert.deepEqual(Object.keys(vars),
+      ["PUBLIC_BASE_URL", "ADMIN_WORKSPACE_WRITES", "ADMIN_WORKSPACE_ACCESS_MAX", "FEEDBACK_REPORTS"]);
   assert.equal(vars.PUBLIC_BASE_URL, BASE_URL);
   assert.equal(vars.ADMIN_WORKSPACE_WRITES, "on");
-  // The baseline every preview branches from is deployed from the top-level vars: writes stay off
-  // there, so they end with the preview.
+  assert.equal(vars.ADMIN_WORKSPACE_ACCESS_MAX, "content");
+  assert.equal(vars.FEEDBACK_REPORTS, "on");
+  // The baseline every preview branches from is deployed from the top-level vars: writes and
+  // content stay off there, so they end with the preview.
   const baseline = configs.get("workshop-backend")!.vars;
   assert.deepEqual(Object.keys(baseline ?? {}), ["PUBLIC_BASE_URL"]);
   // Setting CF_ACCESS_AUD closes the password path on its own — login() and createAccount() both
@@ -587,7 +616,7 @@ test("the target account has no default, in either direction", () => {
   // failing, and the two have to move together: BASE_URL comes from the host, the workers from
   // the account.
   assert.deepEqual(
-      resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev" }),
+      resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev", flagshipAppId: "" }),
       { accountId: "abc", workersDevHost: "x.workers.dev" });
   assert.throws(() => resolveTarget({ accountId: "", workersDevHost: "" }),
       /CLOUDFLARE_ACCOUNT_ID and PREVIEW_WORKERS_DEV_HOST/);

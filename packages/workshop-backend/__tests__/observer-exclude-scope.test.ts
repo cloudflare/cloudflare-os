@@ -120,9 +120,9 @@ describe("excludeObservers against the observer's forward reach", () => {
 
   it("a use collaborator whose gadgets don't reach the connection is de-registered",
       () => withImpl({ role: "use", gadgetIds: [101] }, async (impl, removals) => {
-    // Another gadget binds the connection, but hers does not: a legacy connection's exclusion
-    // spans the connection, yet she holds nothing that reads it, so her stale registration must
-    // not block the read. She keeps her record (she is still a collaborator).
+    // Another gadget binds the connection, but hers does not: the exclusion spans the
+    // connection, yet she holds nothing that reads it, so her stale registration must not block
+    // the read. She keeps her record (she is still a collaborator).
     bindIntoGadget(impl);
     seedGadget(impl, 101);
 

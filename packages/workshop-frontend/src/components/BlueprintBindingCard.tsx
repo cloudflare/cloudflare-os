@@ -12,6 +12,15 @@ export type BindingCardData = {
   annotation: BlueprintBindingAnnotation
 }
 
+/**
+ * Whether a blueprint carries a binding to this connection. The backend's export leaves out the
+ * admin connection, which its owner adds for their own deployment, so it has no blueprint settings
+ * to edit.
+ */
+export function inBlueprints(spec: GatekeeperCreationSpec): boolean {
+  return spec.type !== 'admin'
+}
+
 // Names what the box would suggest, since a model binding's title (a spawner's display name, say)
 // doesn't say which model that is.
 const suggestValueLabel = (spec: GatekeeperCreationSpec, resourceTitle: string): string => {
@@ -28,7 +37,8 @@ const suggestValueLabel = (spec: GatekeeperCreationSpec, resourceTitle: string):
         ? `Suggest "${spec.modelName}" for this agent by default`
         : 'Suggest this agent setup by default'
     case 'ambient':
-      // Ambient resources are auto-provided and excluded from blueprints, so this never renders.
+    case 'admin':
+      // Ambient resources and the admin connection are excluded from blueprints, so this never renders.
       return 'Suggest this by default'
   }
 }

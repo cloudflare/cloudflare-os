@@ -18,9 +18,10 @@ import {
 // buttons, indented by depth.
 //
 // Only `file` and `executable` leaves open: a symlink or submodule has no text and is listed for
-// completeness, with its kind. Rename is also withheld from executables: a rename is a remove plus
-// a set, and the tree writer takes a new path's mode from the *destination's* base entry, so a
-// renamed script would silently lose its executable bit at the next accept or commit -- a
+// completeness, with its kind. A submodule the Changes list shows is selectable, to compare its
+// old and new commits read-only, but offers no file actions. Rename is also withheld from
+// executables: a rename is a remove plus a set, and the tree writer takes a new path's mode from
+// the *destination's* base entry, so a
 // CodeChange has no way to say "same mode at a new path".
 
 /** Trees with more leaves than this open collapsed to their first level. */
@@ -209,6 +210,7 @@ export default function FileBrowser({
     status: statuses?.get(path),
     editLocked,
     kind,
+    selectable: isOpenableKind(kind) || (section === 'changes' && kind === 'submodule'),
     isRenaming: renaming !== null && renaming.path === path && renaming.section === section,
     onSelect: () => onFileSelect(path),
     onRename: () => setRenaming({ path, section }),
@@ -426,6 +428,8 @@ interface FileRowProps {
   path: string
   indent: number
   kind: LeafKind
+  // Whether clicking the row selects it; only an openable kind also offers file actions.
+  selectable: boolean
   isActive: boolean
   isStreamingActive: boolean
   status?: ChangedFile['status'] | 'unchanged'
@@ -445,6 +449,7 @@ function FileRow({
   path,
   indent,
   kind,
+  selectable,
   isActive,
   isStreamingActive,
   status,
@@ -465,7 +470,8 @@ function FileRow({
   const isPending = status === 'pending'
   const dotClass = getStatusDotClass(status)
   const KindIcon = LEAF_ICONS[kind]
-  const kindLabel = isPending ? 'Loading this change\u2026' : LEAF_KIND_LABELS[kind]
+  const kindLabel = isPending ? 'Loading this change\u2026'
+    : selectable && !openable ? 'Submodule (read-only)' : LEAF_KIND_LABELS[kind]
 
   useEffect(() => {
     if (!isRenaming) return
@@ -492,13 +498,13 @@ function FileRow({
           ? 'bg-kumo-base ring-1 ring-kumo-ring/40'
           : isActive
             ? 'file-row-active cursor-pointer bg-kumo-recessed text-kumo-default font-medium'
-            : openable
+            : selectable
               ? 'cursor-pointer text-kumo-default hover:bg-kumo-tint'
               : 'text-kumo-subtle',
       ].join(' ')}
       style={{ paddingLeft: indent }}
       title={kindLabel}
-      onClick={isRenaming || !openable ? undefined : onSelect}
+      onClick={isRenaming || !selectable ? undefined : onSelect}
     >
       <KindIcon size={14} className="shrink-0 text-kumo-inactive" />
 
@@ -531,7 +537,7 @@ function FileRow({
           aria-label={`Rename ${path}`}
           className="min-w-0 flex-1 bg-transparent text-[16px] leading-5 text-kumo-default outline-none placeholder:text-kumo-inactive md:text-[13px] md:leading-[18px]"
         />
-      ) : openable ? (
+      ) : selectable ? (
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 self-stretch bg-transparent p-0 text-left text-[13px] leading-[18px] tracking-[-0.2px] text-inherit outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:ring-offset-1 focus-visible:ring-offset-kumo-base"

@@ -11,6 +11,12 @@ export type GitHubObservabilityFields = {
   ciValue: string;
   /** How many errors GitHub returned alongside partial GraphQL data. */
   graphqlErrorCount: number;
+  /** An HTTP status GitHub answered with. */
+  status: number;
+  /** Whether a failed GitHub API request hit a rate limit. */
+  rateLimited: boolean;
+  /** Error class name (`TimeoutError`, `AbortError`, `TypeError`, `SyntaxError`, etc.) for non-HTTP failures. */
+  errorName: string;
 };
 
 /** Ambient observability fields for one GitHub gatekeeper operation. */

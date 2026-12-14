@@ -220,7 +220,9 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   like binaries. Untouched entries of every kind ride through commits
   unchanged (tree rebuilds copy mode + oid verbatim), and symlink blobs
   travel in push closures like any blob; gitlink target *commits* are still
-  never pulled, walked, or pushed (§1).
+  never pulled, walked, or pushed (§1). (Gitlinks themselves are later made
+  manageable as pointers by the binding's submodule operations; see the
+  symlinks/submodules decision below.)
 - **Paths are strict UTF-8; a non-UTF-8 tree entry name throws.** Git permits
   arbitrary non-NUL bytes in entry names, but every layer above the object
   store here speaks string paths, and a *lossy* decode (replacement
@@ -658,10 +660,21 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   directory"`; reads report "no such file"): a git tree cannot hold a file and a
   directory of one name, so such a write could never commit, and failing at the
   write keeps the error next to its cause rather than surfacing at a far-away
-  `commit()` or accept-time auto-commit. The check covers base entries only — a
-  conflicting shape the overlay itself creates (`set a/b` then `set a`) is caught
-  by commit-time tree building ("conflicting file paths"), the backstop for
-  everything write-time checks can't see. Directories are never deleted
+  `commit()` or accept-time auto-commit. The same holds for a path beneath a
+  non-directory (`"<path>: <ancestor> is not a directory"`), whether the base tree
+  or the overlay holds it, and for a path the overlay holds files beneath (`set
+  a/b` then `set a`), and for a new name the tree writer refuses (one git
+  reserves -- `.git` and the names filesystems alias to it -- or one it can't
+  encode, with a NUL or ill-formed Unicode). The overlay half is synchronous,
+  so the binding's writes check it again just before appending, refusing what
+  a concurrent call put in the way (a delete likewise rechecks for a gitlink
+  set at its path, and the submodule operations check and append in one
+  step). Deletions give way at tree building where they overlap the change
+  set's other paths, since the base can't hold both: a draft that deleted
+  `a/b` and then wrote or deleted `a` commits, and so does one that wrote and
+  deleted `a` and then wrote `a/b`.
+  Commit-time tree building ("conflicting file paths") stays the backstop for
+  anything write-time checks miss. Directories are never deleted
   explicitly: git has no empty directories, so deleting a directory's last file
   prunes it (recursively) from the committed tree.
 - **Epoch reset in `mergeChanges`**: after commits land and pins reset, **every**
@@ -1058,14 +1071,30 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   (warn-logged) and self-heals when the bytes arrive by any route. Accepted:
   it requires a forged/buggy advertisement aimed at an oid the same workspace
   has queued for push, and the failure is loud, not silent.
-- **Symlinks and submodules (gitlink entries) are inert everywhere** (the modes
-  locked decision): the lazy walker and `listFiles` surface them with their
-  kind and never walk through a gitlink; file ops on them throw the
-  descriptive errors (naming the symlink target / gitlink commit); grep skips
-  them with a note. The marking walk skips gitlinks (§1 — following one would
-  mark a foreign repo's commit) and pushes never include their target commits,
-  while symlink blobs travel in push closures like any other blob. Consistent
-  with the text-only scope.
+- **Symlinks are inert everywhere; submodules (gitlink entries) are managed
+  only as pointers** (the modes locked decision): the lazy walker and
+  `listFiles` surface both with their kind and never walk through a gitlink;
+  file ops on them throw the descriptive errors (naming the symlink target /
+  gitlink commit); grep skips them with a note. The Worktree binding's
+  submodule operations (`listSubmodules`/`setSubmodule`/`deleteSubmodule`)
+  create, repin and delete gitlinks, each as one `setGitlink` or `remove` row;
+  a move is a delete and a set. A gitlink may take the path of a deleted file
+  and a file that of a deleted gitlink, but not a directory's, as for files.
+  A name git reads as `.gitmodules` or `.gitattributes` (with its case, HFS+
+  and NTFS aliases, short names included) must be a blob under `fsck`, so no
+  gitlink or new directory takes one; files can.
+  `.gitmodules` is deliberately an ordinary file the agent edits itself: the
+  kernel neither parses nor writes git config, so the pointer and its
+  configuration are kept in step by the agent, not by the binding.
+  `diff`/`structuredDiff` report pointer changes by commit, and the code
+  view's Changes list opens a changed gitlink read-only, diffing its old and
+  new commits (the tree's row stays inert). Child files are
+  never read; a child is edited through its own worktree. Clients cannot
+  submit `setGitlink`, and neither can a replica's command: only the
+  worktree's side of a submission's merge carries a gitlink change (see
+  docs/worktree-replicas.md). The marking walk skips gitlinks (§1 — following one
+  would mark a foreign repo's commit) and pushes never include their target
+  commits, while symlink blobs travel in push closures like any other blob.
 - **Local-root histories are unpushable by design**: a worktree created from a
   purely local commit (gadget history, another worktree) fails ancestry
   verification against every gatekeeper — nothing in its history is proven on

@@ -1,0 +1,16 @@
+// Type-checks the previews' browser suites (`__tests__/browser/`) as the page they run in sees
+// them: DOM types, and Vite's `?raw` and `?url` imports, with no Worker declarations.
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["vite/client"],
+    "paths": {
+      "@gadgets/workshop-shared/*": ["../workshop-shared/src/*"]
+    }
+  },
+  "include": ["__tests__/browser"]
+}

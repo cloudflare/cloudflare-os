@@ -1145,6 +1145,21 @@ describe("ChatComposer", () => {
       expect(dismissButton()).not.toBeNull();
     });
 
+    it("stays dismissed when the offer loses its spot, and sends no focus", async () => {
+      const onSend = vi.fn<ComposerProps["onSend"]>();
+      await render({ onSend, focusOffer: budget });
+      await act(async () => dismissButton()!.click());
+      // A preview's refresh lets the cell go: the same offer, now of the whole connection.
+      await render({ onSend, focusOffer: { focus: { gadgetId: 3, gadgetTitle: "Budget" }, offerId: 1 } });
+      expect(dismissButton()).toBeNull();
+      await send("Undo this");
+      expect(onSend.mock.lastCall![2].focus).toBeUndefined();
+
+      await render({ onSend, focusOffer: { ...budget, offerId: 2 } });
+      expect(container!.textContent).toContain("Budget › Q3 › cell B7");
+      expect(dismissButton()).not.toBeNull();
+    });
+
     it("is never attached to a slash command, which leaves the offer for the next message", async () => {
       const skill = {
         selection: { gatekeeperId: 42, commandId: "review" },

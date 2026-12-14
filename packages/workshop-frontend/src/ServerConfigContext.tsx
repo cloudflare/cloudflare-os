@@ -7,10 +7,17 @@ import { ServerConfig, AuthVendorInfo, resolveSiteName } from '@gadgets/workshop
  */
 export const ServerConfigContext = createContext<ServerConfig | null>(null)
 export const ServerConfigErrorContext = createContext(false)
+/** Fetches the server config again, for a view that needs a setting an admin may since have changed. */
+export const ServerConfigRefreshContext = createContext<() => void>(() => {})
 
 /** Returns the server config, or null while it is still loading. */
 export function useServerConfig(): ServerConfig | null {
   return useContext(ServerConfigContext)
+}
+
+/** Returns the function that fetches the server config again (see ServerConfigRefreshContext). */
+export function useRefreshServerConfig(): () => void {
+  return useContext(ServerConfigRefreshContext)
 }
 
 /** Returns whether the latest deployment-config request failed. */

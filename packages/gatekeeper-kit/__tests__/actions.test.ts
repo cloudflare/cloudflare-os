@@ -391,6 +391,23 @@ describe("ActionJournal", () => {
     expect(journal.get(staged)?.state).toBe("staged");
   });
 
+  it("lists a staged record among those not yet settled, with pending and claimed ones", () => {
+    const journal = new ActionJournal<Sql>(makeKv(), { namespace: "pending" });
+    const staged = journal.allocate({ sql: "staged" });
+    const pending = journal.allocate({ sql: "pending" });
+    const claimed = journal.allocate({ sql: "claimed" });
+    const failed = journal.allocate({ sql: "failed" });
+    const applied = journal.allocate({ sql: "applied" });
+    for (const id of [pending, claimed]) journal.markSubmitted(id);
+    journal.markClaimed(claimed);
+    journal.markFailed(failed, "the provider rejected the statement");
+    journal.retain(applied);
+
+    // What a staged record names must outlive its submission, which the overseer can resolve
+    // before it returns.
+    expect(journal.listUnsettled().map(({ id }) => id)).toEqual([staged, pending, claimed]);
+  });
+
   it("never moves a record out of a state it has already settled in", () => {
     const journal = new ActionJournal<Sql>(makeKv(), { namespace: "pending" });
     const applied = journal.allocate({ sql: "applied" });

@@ -73,6 +73,29 @@ export function zoomAt(view: ZoomView, scale: number, anchor: { x: number; y: nu
   }, fit, viewport);
 }
 
+/** How far inside the stage's edge {@link panTo} brings a box. */
+const REVEAL_MARGIN = 24;
+
+/**
+ * `view` panned as little as it takes to bring `box` (in slide coordinates) on screen, with a
+ * margin -- centred on it along an axis where it is bigger than the stage -- then clamped. The
+ * scale stays.
+ */
+export function panTo(view: ZoomView, box: { x: number; y: number; w: number; h: number }, fit: number, viewport: Viewport): ZoomView {
+  // Along one axis: the box's start and size, the slide's and the stage's size, and the pan now.
+  const axis = (start: number, size: number, slide: number, room: number, pan: number) => {
+    const lo = (start - slide / 2) * view.scale + pan, hi = lo + size * view.scale;
+    const half = room / 2 - REVEAL_MARGIN;
+    if (hi - lo > 2 * half) return pan - (lo + hi) / 2;
+    return lo < -half ? pan - half - lo : hi > half ? pan - (hi - half) : pan;
+  };
+  return clampView({
+    scale: view.scale,
+    panX: axis(box.x, box.w, SLIDE_W, viewport.w, view.panX),
+    panY: axis(box.y, box.h, SLIDE_H, viewport.h, view.panY),
+  }, fit, viewport);
+}
+
 /**
  * The zoom factor for one wheel event with ⌘/Ctrl held (a trackpad pinch arrives as one):
  * smooth for a pinch's small deltas, and a big mouse-wheel notch is capped so it doesn't leap.

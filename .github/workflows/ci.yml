@@ -67,8 +67,10 @@ jobs:
       - name: Build release
         run: node scripts/release/build-release.ts --out "$RUNNER_TEMP/release"
 
-  # The four slowest test tasks each get a runner, and every other package shares one. Each leg runs
-  # the root `test` script's command (package.json) with its own filters; keep the two in step.
+  # The four slowest test tasks each get a runner, as do the Google gatekeeper's browser suites, and
+  # every other package shares one. Each leg runs the root `test` script's command (package.json)
+  # with its own filters, and the task in `task` if it names one; keep the two in step. The Google
+  # gatekeeper's `test` is its `test:unit` and `test:browser` together.
   test:
     name: Test (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -97,7 +99,13 @@ jobs:
             vitest-workers: 3
           - name: google-gatekeeper
             filters: --filter=@gadgets/google-gatekeeper
+            task: test:unit
             vitest-workers: 3
+          - name: google-gatekeeper-browser
+            filters: --filter=@gadgets/google-gatekeeper
+            task: test:browser
+            vitest-workers: 3
+            chromium: true
           # Must exclude every package named above, or its tests run twice.
           - name: other packages
             filters: >-
@@ -130,10 +138,10 @@ jobs:
           cache: false
           run-install: true
 
-      # The frontend's and configurator-ui's browser suites (`vitest.browser.config.ts`), and
-      # configurator-ui's generated-frame test, run in Chromium, which Playwright downloads outside
-      # node_modules, as does gatekeeper-kit's connect-form test; all three pin the catalog
-      # `playwright`, so one install serves them.
+      # The frontend's, configurator-ui's and the Google gatekeeper's browser suites
+      # (`vitest.browser.config.ts`), and configurator-ui's generated-frame test, run in Chromium,
+      # which Playwright downloads outside node_modules, as does gatekeeper-kit's connect-form test;
+      # all four pin the catalog `playwright`, so one install serves them.
       # `--with-deps` adds the system libraries it needs.
       - name: Install Chromium for the browser suite
         if: ${{ matrix.chromium }}
@@ -148,11 +156,12 @@ jobs:
       - name: Test
         env:
           FILTERS: ${{ matrix.filters }}
+          TASK: ${{ matrix.task || 'test' }}
           VITEST_WORKERS: ${{ matrix.vitest-workers }}
           FAST_CHECK_SEED: "1"
         run: |
           [ -z "$VITEST_WORKERS" ] || export VITEST_MAX_WORKERS="$VITEST_WORKERS"
-          node scripts/vp/run.ts --cache --fail-if-no-match $FILTERS test
+          node scripts/vp/run.ts --cache --fail-if-no-match $FILTERS "$TASK"
 
   # main's ruleset requires a check with exactly this name: renaming the job blocks every merge. It
   # passes only if every `test` leg passed. `always()` because a skipped required check counts as

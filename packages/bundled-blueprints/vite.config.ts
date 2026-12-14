@@ -31,4 +31,4 @@ export default withVitestTask({
       },
     },
   },
-}, ["vitest run"]);
+}, [{ command: "vitest run", idleSeconds: 180 }]);

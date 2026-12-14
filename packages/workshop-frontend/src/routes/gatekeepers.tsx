@@ -90,6 +90,7 @@ interface ConnectorCardProps {
   onReconnect?: () => void
   reconnectBusy?: boolean
   view?: 'grid' | 'list'
+  cardRef?: (node: HTMLDivElement | null) => void
 }
 
 function ConnectorCard({
@@ -105,6 +106,7 @@ function ConnectorCard({
   onReconnect,
   reconnectBusy = false,
   view = 'grid',
+  cardRef,
 }: ConnectorCardProps) {
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.currentTarget !== event.target) return
@@ -166,6 +168,7 @@ function ConnectorCard({
   if (view === 'list') {
     return (
       <div
+        ref={cardRef}
         role="button"
         tabIndex={0}
         onClick={onClick}
@@ -202,6 +205,7 @@ function ConnectorCard({
 
   return (
     <div
+      ref={cardRef}
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -239,15 +243,31 @@ function ConnectorCard({
   )
 }
 
-function SectionEyebrow({ label, count }: { label: string; count?: number }) {
+function SectionEyebrow({
+  label,
+  count,
+  tone = 'default',
+}: {
+  label: string
+  count?: number
+  tone?: 'default' | 'danger'
+}) {
   return (
     <div className="mb-3.5 flex items-center gap-3 px-1">
-      <h2 className="m-0 text-[11px] leading-4 font-semibold uppercase tracking-[0.9px] text-kumo-subtle">
+      <h2
+        className={`m-0 text-[11px] leading-4 font-semibold uppercase tracking-[0.9px] ${
+          tone === 'danger' ? 'text-kumo-danger' : 'text-kumo-subtle'
+        }`}
+      >
         {label}
       </h2>
       <div className="h-px flex-1 bg-kumo-line" />
       {typeof count === 'number' && (
-        <span className="text-[11px] leading-4 font-semibold tracking-[-0.1px] text-kumo-inactive">
+        <span
+          className={`text-[11px] leading-4 font-semibold tracking-[-0.1px] ${
+            tone === 'danger' ? 'text-kumo-danger' : 'text-kumo-inactive'
+          }`}
+        >
           {count}
         </span>
       )}
@@ -470,12 +490,18 @@ function ConnectorsPage() {
   const [connecting, setConnecting] = useState(false)
   const [canCancelConnect, setCanCancelConnect] = useState(false)
   const connectCancellation = useRef<AbortController | null>(null)
+  const [canCancelReconnect, setCanCancelReconnect] = useState(false)
+  const reconnectCancellation = useRef<AbortController | null>(null)
+  const accountCardRefs = useRef(new Map<number, HTMLDivElement>())
   const [disconnecting, setDisconnecting] = useState(false)
 
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
   const [ensuringResourceTypeIds, setEnsuringResourceTypeIds] = useState<string[]>([])
 
-  useEffect(() => () => connectCancellation.current?.abort(), [])
+  useEffect(() => () => {
+    connectCancellation.current?.abort()
+    reconnectCancellation.current?.abort()
+  }, [])
 
   useEffect(() => {
     localStorage.setItem('gatekeepers-view', view)
@@ -566,8 +592,18 @@ function ConnectorsPage() {
   }
 
   const handleCloseModal = () => {
+    const closingAccountId = modalTarget?.kind === 'manage' ? modalTarget.accountId : null
+    const focusWasInDialog = Boolean(document.activeElement?.closest('[role="dialog"]'))
     setModalTarget(null)
     setEnsuringResourceTypeIds([])
+    if (closingAccountId !== null && focusWasInDialog) {
+      // If the account moved between "Needs reconnection" and "Connected" while Manage was open,
+      // the card that opened the dialog unmounted (and Kumo may hand focus to an older trigger);
+      // restore focus directly to the closing account's current card node.
+      requestAnimationFrame(() => {
+        accountCardRefs.current.get(closingAccountId)?.focus()
+      })
+    }
   }
 
   const handleConfirmConnect = async (resourceTypeIds?: string[]) => {
@@ -643,15 +679,26 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
+    reconnectCancellation.current?.abort()
+    const cancellation = new AbortController()
+    reconnectCancellation.current = cancellation
+    setCanCancelReconnect(false)
     setReconnectingAccountId(accountId)
     try {
-      await openConnectWindow(await authenticatedApi.reconnectAccount(accountId), authenticatedApi)
+      const flow = await authenticatedApi.reconnectAccount(accountId)
+      if (reconnectCancellation.current !== cancellation) return
+      setCanCancelReconnect(!!nativeApp()?.authentication)
+      await openConnectWindow(flow, authenticatedApi, cancellation.signal)
     } catch (err) {
       if (err instanceof AuthPopupCancelledError) return
       console.error('Failed to reconnect account:', err)
       toasts.add({ title: err instanceof Error ? err.message : 'Failed to reconnect account', variant: 'error' })
     } finally {
-      setReconnectingAccountId(null)
+      if (reconnectCancellation.current === cancellation) {
+        reconnectCancellation.current = null
+        setCanCancelReconnect(false)
+        setReconnectingAccountId(null)
+      }
     }
   }
 
@@ -717,9 +764,50 @@ function ConnectorsPage() {
         }
       : undefined
 
-  // True when the connect modal targets an ambient gatekeeper (added directly, no OAuth flow).
-  const isTargetAmbient =
-    modalTarget?.kind === 'connect' && !!activeVendor?.description.autoProvisionsAccount
+  // True when the active vendor is an ambient gatekeeper (no OAuth flow, so no reconnect).
+  const isTargetAmbient = !!activeVendor?.description.autoProvisionsAccount
+  const activeReconnecting = activeAccount !== undefined && reconnectingAccountId === activeAccount.id
+
+  const expiredAccounts = filteredAccounts.filter((account) => !account.credentialsValid)
+  const connectedAccounts = filteredAccounts.filter((account) => account.credentialsValid)
+  const renderAccountCard = (account: AccountEntry) => {
+    const displayName =
+      account.accountDescription.displayName ??
+      account.accountDescription.uniqueName ??
+      'Connected'
+    const tagline = account.vendorDescription.tagline
+    return (
+      <ConnectorCard
+        key={account.id}
+        logoUrl={account.vendorDescription.logo?.url}
+        color={account.vendorDescription.color}
+        fallback={account.vendorDescription.displayName}
+        name={account.vendorDescription.displayName}
+        metaLine={
+          account.credentialsValid ? (
+            <span className="truncate">{displayName}</span>
+          ) : (
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate">{displayName}</span>
+              <span className="font-medium text-kumo-danger">
+                Credentials expired
+              </span>
+            </span>
+          )
+        }
+        tagline={tagline}
+        state={account.credentialsValid ? 'connected' : 'expired'}
+        onClick={() => handleOpenManage(account.id)}
+        onReconnect={() => handleReconnect(account.id)}
+        reconnectBusy={reconnectingAccountId === account.id}
+        view={view}
+        cardRef={(node) => {
+          if (node) accountCardRefs.current.set(account.id, node)
+          else accountCardRefs.current.delete(account.id)
+        }}
+      />
+    )
+  }
 
   const sectionGridClass =
     view === 'list' ? 'flex flex-col gap-0.5' : 'grid gap-3 sm:grid-cols-2'
@@ -780,43 +868,24 @@ function ConnectorsPage() {
           </div>
         )}
 
-        {filteredAccounts.length > 0 && (
+        {expiredAccounts.length > 0 && (
           <section className="mb-10">
-            <SectionEyebrow label="Connected" count={filteredAccounts.length} />
+            <SectionEyebrow
+              label="Needs reconnection"
+              count={expiredAccounts.length}
+              tone="danger"
+            />
             <div className={sectionGridClass}>
-              {filteredAccounts.map((account) => {
-                const displayName =
-                  account.accountDescription.displayName ??
-                  account.accountDescription.uniqueName ??
-                  'Connected'
-                const tagline = account.vendorDescription.tagline
-                return (
-                  <ConnectorCard
-                    key={account.id}
-                    logoUrl={account.vendorDescription.logo?.url}
-                    color={account.vendorDescription.color}
-                    fallback={account.vendorDescription.displayName}
-                    name={account.vendorDescription.displayName}
-                    metaLine={
-                      <span
-                        className={`truncate ${
-                          account.credentialsValid ? '' : 'text-kumo-danger'
-                        }`}
-                      >
-                        {account.credentialsValid
-                          ? displayName
-                          : 'Credentials expired'}
-                      </span>
-                    }
-                    tagline={tagline}
-                    state={account.credentialsValid ? 'connected' : 'expired'}
-                    onClick={() => handleOpenManage(account.id)}
-                    onReconnect={() => handleReconnect(account.id)}
-                    reconnectBusy={reconnectingAccountId === account.id}
-                    view={view}
-                  />
-                )
-              })}
+              {expiredAccounts.map(renderAccountCard)}
+            </div>
+          </section>
+        )}
+
+        {connectedAccounts.length > 0 && (
+          <section className="mb-10">
+            <SectionEyebrow label="Connected" count={connectedAccounts.length} />
+            <div className={sectionGridClass}>
+              {connectedAccounts.map(renderAccountCard)}
             </div>
           </section>
         )}
@@ -881,6 +950,9 @@ function ConnectorsPage() {
           onConfirm={handleConfirmConnect}
           accountDescription={activeAccount?.accountDescription}
           credentialsValid={activeAccount?.credentialsValid}
+          reconnecting={activeReconnecting}
+          onReconnect={activeAccount !== undefined ? () => handleReconnect(activeAccount.id) : undefined}
+          onCancelReconnect={canCancelReconnect && activeReconnecting ? () => reconnectCancellation.current?.abort() : undefined}
           grantedResourceTypeIds={activeAccount?.accountDescription.grantedResourceTypeIds}
           grantedResourceUrlPatterns={activeAccount?.accountDescription.grantedResourceUrlPatterns}
           onEnsureResources={handleEnsureResources}
@@ -888,7 +960,7 @@ function ConnectorsPage() {
           disconnecting={disconnecting}
           onDisconnect={handleDisconnect}
           onOpenChange={(open) => {
-            if (!open && !connecting && !disconnecting) handleCloseModal()
+            if (!open && !connecting && !disconnecting && !activeReconnecting) handleCloseModal()
           }}
         />
       )}

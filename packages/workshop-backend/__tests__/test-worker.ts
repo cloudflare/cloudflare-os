@@ -57,6 +57,10 @@ export { CodeModeTailLoopback } from "../src/server.js";
 export { FetchLoopback } from "../src/server.js";
 /** What an enabled hook delivers its events through, likewise. */
 export { GatekeeperHookLoopback } from "../src/server.js";
+/** The verifier a built-in connection's observers are checked with, likewise. */
+export { KernelObserverVerifier } from "../src/server.js";
+/** What enables, disables and delivers to a watcher of the admin connection, likewise. */
+export { AdminReportHookController } from "../src/server.js";
 /**
  * The Workshop's connect callback, reachable through `ctx.exports`: the pool derives those from this
  * module's own declarations, so an entrypoint a test reaches that way has to be named here rather
@@ -104,6 +108,11 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
     const calls = accountCalls.get(this.ctx.props.name) ?? [];
     calls.push(call);
     accountCalls.set(this.ctx.props.name, calls);
+  }
+
+  async getSupportedResources() {
+    this.#record("getSupportedResources");
+    return [];
   }
 
   async describe(): Promise<AccountDescription> {

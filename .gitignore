@@ -3,6 +3,8 @@ node_modules/
 
 # Build outputs
 dist/
+# workshop-frontend-experimental's build beside workshop-frontend's (`build:workshop-assets`)
+packages/workshop-frontend-experimental/dist-workshop/
 # Generated gatekeeper UI bundles, rebuilt as a prerequisite of build/deploy
 packages/gatekeeper-*/src/generated/*-configurator-ui.txt
 packages/gatekeeper-*/src/generated/*-configurator-ui.js*
@@ -18,6 +20,7 @@ packages/workshop-backend/src/generated/browser-export-page.js
 # (packages/api-schema/scripts/generate.ts --if-stale).
 packages/api-schema/generated/
 packages/api-cli/generated/
+packages/workshop-backend/src/generated/admin-binding.txt
 
 # TypeScript build info
 *.tsbuildinfo
@@ -50,3 +53,9 @@ wrangler.dev.jsonc
 .dev.vars.*
 **/.dev.vars
 **/.dev.vars.*
+
+# Design reference screenshots (local only).
+/cfos redesign/
+
+# Local Vite env overrides (dev auto-login etc.).
+.env.local

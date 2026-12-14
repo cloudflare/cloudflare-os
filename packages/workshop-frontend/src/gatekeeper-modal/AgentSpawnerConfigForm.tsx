@@ -21,6 +21,9 @@ export interface SpawnerEnvRow {
 
   /** Whether the entry is included in the spawner's env at all. */
   enabled: boolean
+
+  /** True when the edge is provisional to a chat and should stay read-only here. */
+  pending?: boolean
 }
 
 /**
@@ -31,10 +34,15 @@ export function validateSpawnerEnv(rows: SpawnerEnvRow[]): string | null {
   const seen = new Set<string>()
   for (const row of rows) {
     if (!row.enabled) continue
-    try {
-      validateBindingName(row.name)
-    } catch (err) {
-      return err instanceof Error ? err.message : String(err)
+    if (!row.pending) {
+      if (row.name === 'GIT') {
+        return 'The binding name `GIT` is reserved.'
+      }
+      try {
+        validateBindingName(row.name)
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err)
+      }
     }
     if (seen.has(row.name)) {
       return `Two bindings are both named "${row.name}".`
@@ -48,13 +56,15 @@ export function validateSpawnerEnv(rows: SpawnerEnvRow[]): string | null {
 export function spawnerEnvFromRows(rows: SpawnerEnvRow[]): Record<string, WorkpieceId> {
   const env: Record<string, WorkpieceId> = {}
   for (const row of rows) {
-    if (row.enabled) env[row.name] = row.target
+    if (row.enabled && !row.pending) env[row.name] = row.target
   }
   return env
 }
 
 export interface AgentSpawnerConfigFormProps {
   availableModels: AiChatAuthorInfo[]
+  /** Fallback model option when the spawner's current model isn't in `availableModels` (e.g. a collaborator editing the owner's spawner). */
+  currentModelFallback?: { id: string; label: string }
   displayName: string
   modelId: string | null
   env: SpawnerEnvRow[]
@@ -67,6 +77,7 @@ export interface AgentSpawnerConfigFormProps {
 
 export function AgentSpawnerConfigForm({
   availableModels,
+  currentModelFallback,
   displayName,
   modelId,
   env,
@@ -79,6 +90,8 @@ export function AgentSpawnerConfigForm({
   const updateRow = (index: number, updates: Partial<SpawnerEnvRow>) => {
     onEnvChange(env.map((row, i) => (i === index ? { ...row, ...updates } : row)))
   }
+  const hasFallbackModel = currentModelFallback !== undefined &&
+    !availableModels.some((m) => m.id === currentModelFallback.id)
 
   return (
     <section className="grid gap-4">
@@ -108,12 +121,18 @@ export function AgentSpawnerConfigForm({
           onValueChange={(v) => onModelIdChange(v as string | null)}
           renderValue={(id) => {
             if (id === null) return 'None (no agent)'
+            if (hasFallbackModel && id === currentModelFallback.id) return currentModelFallback.label
             return availableModels.find((m) => m.id === id)?.name ?? String(id)
           }}
         >
           <Select.Option value={null as any}>
             None (no agent)
           </Select.Option>
+          {hasFallbackModel && (
+            <Select.Option value={currentModelFallback.id}>
+              {currentModelFallback.label}
+            </Select.Option>
+          )}
           {availableModels.map(model => (
             <Select.Option key={model.id} value={model.id}>
               {model.name}
@@ -141,18 +160,24 @@ export function AgentSpawnerConfigForm({
                 <Checkbox
                   aria-label={`Give spawned agents access to ${row.targetTitle}`}
                   checked={row.enabled}
+                  disabled={row.pending}
                   onCheckedChange={(checked) => updateRow(index, { enabled: checked === true })}
                 />
                 <WorkshopInput
                   aria-label={`Binding name for ${row.targetTitle}`}
                   value={row.name}
-                  disabled={!row.enabled}
+                  disabled={!row.enabled || row.pending}
                   onChange={(e) => updateRow(index, { name: e.target.value })}
                   className="!h-8 w-[180px] min-w-0 font-mono"
                 />
                 <span className="min-w-0 flex-1 truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
                   {row.targetTitle}
                 </span>
+                {row.pending && (
+                  <span className="shrink-0 rounded-full bg-kumo-fill px-1.5 py-0.5 text-[10px] leading-none font-medium text-kumo-subtle">
+                    Draft
+                  </span>
+                )}
               </div>
             ))}
             {envError && (

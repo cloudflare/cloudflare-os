@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { isDeploymentAdmin } from "../src/auth/config.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isDeploymentAdmin, isSuperAdmin } from "../src/auth/config.js";
 
 const withAdmins = (admins: unknown) => ({ ADMINS: admins }) as unknown as Cloudflare.Env;
 
@@ -34,5 +34,55 @@ describe("isDeploymentAdmin", () => {
     expect(isDeploymentAdmin(withAdmins(undefined), "admin")).toBe(false);
     expect(() => isDeploymentAdmin(withAdmins(JSON.stringify({ admin: true })), "admin"))
         .toThrow("ADMINS must be configured as an array of usernames.");
+  });
+});
+
+describe("isSuperAdmin", () => {
+  const withSuperAdmins = (superAdmins: unknown, admins: unknown = ["kim@example.com", "grace"]) =>
+      ({ ADMINS: admins, SUPER_ADMINS: superAdmins }) as unknown as Cloudflare.Env;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("names an admin SUPER_ADMINS lists, regardless of case, and no one else", () => {
+    let env = withSuperAdmins(["Kim@Example.com"]);
+    expect(isSuperAdmin(env, "kim@example.com")).toBe(true);
+    expect(isSuperAdmin(env, "KIM@EXAMPLE.COM")).toBe(true);
+    expect(isSuperAdmin(env, "grace")).toBe(false);
+    expect(isSuperAdmin(env, undefined)).toBe(false);
+  });
+
+  it("folds only ASCII letters, as ADMINS is matched", () => {
+    expect(isSuperAdmin(withSuperAdmins(["kim@example.com"]), "\u212Aim@example.com")).toBe(false);
+  });
+
+  it("reads a list given as a JSON string", () => {
+    expect(isSuperAdmin(withSuperAdmins(JSON.stringify(["grace"])), "grace")).toBe(true);
+  });
+
+  it("names no one ADMINS leaves out", () => {
+    expect(isSuperAdmin(withSuperAdmins(["ada"]), "ada")).toBe(false);
+    expect(isSuperAdmin(withSuperAdmins(["ada"], undefined), "ada")).toBe(false);
+  });
+
+  it.each([["unset", undefined], ["blank", ""], ["empty", []], ["an empty JSON list", "[]"]])(
+      "names no one while it is %s", (_name, superAdmins) => {
+    expect(isSuperAdmin(withSuperAdmins(superAdmins), "grace")).toBe(false);
+  });
+
+  it.each(["grace", "{\"grace\": true}", { grace: true }, ["grace", null], null, false, 0])(
+      "names no one while it is %j, logged once per isolate without the value, and never throws",
+      async superAdmins => {
+    // A fresh module, so that this value is the isolate's first.
+    vi.resetModules();
+    let { isSuperAdmin: fresh } = await import("../src/auth/config.js");
+    let error = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (let check = 0; check < 2; check++) {
+      expect(fresh(withSuperAdmins(superAdmins), "grace")).toBe(false);
+    }
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(error.mock.calls)).toContain("SUPER_ADMINS");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("grace");
   });
 });

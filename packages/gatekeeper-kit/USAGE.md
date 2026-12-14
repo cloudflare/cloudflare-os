@@ -686,7 +686,10 @@ on resolution normally, but only when `journal.retire(id)` removes an expired re
 `pruneUnreferenced(referenced, createdBefore)`
 before a new capture, passing every handle your pending **and retained** records name, plus a cutoff
 old enough to spare a capture whose submission is still in flight; a streamed capture's allocation
-is dated when it began, so the cutoff must also spare one still being streamed. An orphan outlives a
+is dated when it began, so the cutoff must also spare one still being streamed. A gatekeeper that
+instead holds its own captures from the sweep until their records are stored takes a streamed
+capture's hold in `captureStream(content, { onStored })`, called as its manifest is stored: by the
+time the capture resolves, a sweep already queued may have run. An orphan outlives a
 rejected action, a terminal failure, and a capture whose `submit` never landed; without a sweep they
 accumulate until the cap refuses every new file-backed action.
 
@@ -888,6 +891,86 @@ Sharp edges:
 - **A base the gatekeeper keeps between reads is provider data.** A read served from it authorizes
   as any cached read does ([Observations](#observations)).
 
+### Branches: one view per session
+
+Each chat has its own branch of pending actions, and a session sees only its own view's
+(`BranchView` in `workshop-shared/src/gatekeeper.ts`; the design is
+[`plans/forking-reality.md`](../../plans/forking-reality.md)). The kit carries all of it: an author
+never reads a `BranchView`, filters by branch, or handles a submission still waiting for its reply.
+A gatekeeper adopts branches as a whole, by doing these things together:
+
+```ts
+// The facet: delegations. Pass `branch` straight through, without looking inside it.
+async startSession(queue: RpcStub<ApprovalQueue>, branch?: BranchView) {
+  const kept = queue.dup();
+  return new TaskSession(kept, await this.#actions.session(kept, branch), /* … */);
+}
+applyActions(branch: BranchView, actions: number[], cache: RpcStub<GitCache>) {
+  return this.#actions.applyList(branch, actions, { gitCache: cache, generation });
+}
+stageActions(branch: BranchView, actions: number[]) {
+  return this.#actions.stageList(branch, actions);
+}
+rejectAction(id: number) {
+  return this.#actions.rejectAction(id);
+}
+
+// The session: submit, and overlay what is pending, through the handle.
+await this.actions.submit("createTask", task, { fence: read });
+const tasks = replaySimulation(await api.listTasks(), this.actions.pending(), applyPending);
+```
+
+- **Implementing `applyActions()` is the declaration.** The Workshop then treats every action the
+  gatekeeper submits as being on its queue's branch, so every submission goes through a session
+  handle, hook firings included (`startHook()` returns the view beside the queue). Drop
+  `applyAction()` in the same release.
+- **Reads overlay `handle.pending()` on every read path**, afresh each time: staging changes under
+  every chat. It returns, in replay order, the actions submitted before the gatekeeper adopted
+  branches (which every session still sees), then staged actions, then the branch's own. That is
+  not ID order, so pass `keepOrder: true` to `createSimulationView`.
+- **Never cache simulated state across branches.** Cache what the provider said and overlay on every
+  read; a cache with pending actions folded in is wrong for every other branch unless keyed by
+  branch.
+- **`session()` may wait.** After a restart, the first session asks the Workshop about each
+  submission the previous activation never saw answered (`holdsAction()`), keeping those it holds
+  and deleting the rest through the `reject` hook, and no session reads or submits until the answer
+  is in. With none, it resolves at once.
+- **`applyList()` applies the Workshop's list in order** through each record's own handler, stops at
+  the first failure, and reports it retryable unless the record failed terminally, with
+  `outcomeUnknown` for an unknown outcome, which the Workshop then leaves for a user. Once it has
+  applied something it returns after about 30 seconds, and the Workshop calls again with the rest.
+  An optional `batch` hook on the set takes runs of consecutive actions of the kinds it names in one
+  provider call, all or nothing; a batch that throws anything but `ActionOutcomeUnknownError` is
+  applied again one action at a time.
+- **`stageList()` moves a branch's actions to staging** when the Workshop says they are staged
+  (`Gatekeeper.stageActions()`): a user accepted them on a resource not created yet, which nothing
+  can apply to until it is saved. It rewrites the records' stored view, so every session sees them
+  as staged actions and a later `applyList()` takes them as such; a repeated call changes nothing.
+  A gatekeeper that offers creation must delegate it, or accepted changes stay private to the chat.
+- **`rejectAction()` reports what a denial did**: the pending and failed actions that needed a
+  reference only the denied one provided are rejected with it, and `restart` asks for a restart when
+  a session was shown the action and something was built on it. `reject()` keeps its old behavior
+  for gatekeepers that have not adopted branches.
+- **Dependencies follow visibility.** `dependsOn` may name a reference only a visible pending action
+  provides: a staged action cannot build on a chat's, and a reference minted on one branch resolves
+  on another only once it is bound.
+- **Capacity is per branch** for submissions through a handle; one with no view still counts against
+  every unresolved action.
+- **Outside a session**, use `journal.pendingBefore(id)` for an apply-time guard over "the changes
+  queued before it" and `journal.pendingAfter(id)` for what was built on an action.
+  `listPendingAcrossBranches()` and `listUndecidedAcrossBranches()` read every branch and are for
+  housekeeping such as pruning stored files; `listPending()` and `listUndecided()` are their
+  deprecated names.
+
+Records submitted before the switch carry no view and stay valid: every view simulates them first,
+and they apply when a list names them.
+
+Test the switch with the branch harness from `./testing` (Workers only): `branchHarnessCases()`
+drives the facet through branch isolation, a refused submission, one awaiting its reply, and an
+apply that outruns the reply, given a callback that submits a marker and one that reads it back.
+Given `stageActions`, or `offersCreation: true` for a gatekeeper that offers creation, which then
+fails without it, it also checks that staged actions are seen by every view.
+
 ## Observations
 
 Every method that returns information to its caller must await `authorizeObservation()` before
@@ -968,7 +1051,9 @@ the reader already received what it replays. Re-reporting adds no admission work
 reads distinct requirement keys, though each read still checks its own audience.
 
 Content one chat writes into a pending action reaches every other chat and gadget on the connection
-before anyone approves it, with no requirement, and stays disclosed if the action is rejected. A
+before anyone approves it, with no requirement, and stays disclosed if the action is rejected,
+unless the gatekeeper has adopted branches ([Branches](#branches-one-view-per-session)): then only
+a staged action, or one submitted before the switch, reaches every session. A
 chat's audience is its "build" collaborators while a gadget's includes "use" collaborators, so text
 a chat quotes from a resource checked only against "build" collaborators can reach "use"
 collaborators this way. The kernel accepts this as indirect disclosure (`docs/observers.md` §10):
@@ -1160,7 +1245,7 @@ provider IDs, not string interpolation.
 
 | Resource / disclosure | Strategy and requirements | Observer oracle / important boundary |
 | --- | --- | --- |
-| **Calendar metadata and events** ([#980](https://github.com/cloudflare/cloudflare-os/pull/980), `GoogleCalendarSessionImpl`) | B: `calendar/calendar/<calendarId>`, including empty event windows. Event IDs are unnecessary because the calendar determines visibility. | The observer's calendar-list role must include private-detail visibility (`owner` or `writer`); `writerWithoutPrivateAccess` or `reader` is not equivalent to the owner's full disclosure. |
+| **Calendar metadata and events** ([#980](https://github.com/cloudflare/cloudflare-os/pull/980), `GoogleCalendarSessionImpl`) | B: metadata reports `calendar/events/<calendarId>`, as every events listing shows readers the same name, description and time zone. Event reads report `calendar/events/<calendarId>` (a private event's time, as shown to a role without private access; such a busy block isn't checked again) plus `calendar/events/<calendarId>/event/<eventId>` for each event Google shows every reader (not private/confidential, guest list not hidden, not added by Gmail), untitled ones included; any other detail shown reports `calendar/calendar/<calendarId>`, and a Gmail-added event's details `calendar/owner/<calendarId>` (Google's "Only me" default hides them even from editors, and the API doesn't expose it). Pending actions' drafts and patches are caller input and add nothing; Google's events keep their requirements, moved out of the window or not. A listing whose IDs exceed the observation's 500,000 code units is refused, not coarsened, which would keep readers out. A calendar role alone is no oracle for an event's details, which Google hides again once the event is made private. | Per observer: `owner`/`writer` for `calendar`, `reader` or better for `events`, from their calendar list or, for a calendar not on it, its events listing; `owner` admits nobody, as a primary calendar's ID is an address Google can reassign once its account is deleted, so it can't stand for the original account. **Known limitation:** `calendar` and `events` still follow that address, since nothing more stable names a colleague's calendar (CalendarList repeats the ID, `dataOwner` is an address, ACL IDs name rules), so a reassigned address admits the new calendar's readers or writers to the old one's history. Per event, once for everyone, and skipped when every observer passes with each event counted as `calendar` or fails with each counted as `events`, when the same check already requires `calendar` or `owner` for its calendar, or once another event on that calendar isn't shared: the connected account must still see it shared with readers (not private/confidential, guest list not hidden; a cancelled one, and a cancelled occurrence's series, judged the same; a 404 passes as purged only while the account holds `writer`/`owner`, since it also means a calendar it lost or a private free event hidden from its role), else the observer needs `calendar`. `describe()` names the calendar unreported, so `addObserver()` asks live for a reader's role on the bound calendar (on bindings without `reportsSubresources`, a writer's from their calendar list alone, the legacy check unchanged). Google's Birthdays calendar (`…#contacts@group.v.calendar.google.com`) admits nobody: every account has that ID, filled with its own contacts. |
 | **Calendar availability** (same PR) | A separate information class: `calendar/freeBusy/<calendarId>` for each successful result, even one with no busy blocks. `allVisible` can span foreign calendars (C) without granting their event details. | Query free/busy with the observer's credentials, not the event-detail role. Failed per-calendar lookups contribute no successful availability requirement; assess their error information separately. Account-relative `primary` is refused. |
 | **BigQuery project/dataset/table grants** ([#983](https://github.com/cloudflare/cloudflare-os/pull/983), `BigQuerySessionImpl`) | C: `bigquery/project/<projectId>/dataset/<datasetId>` for every dataset in provider dry-run `referencedTables`, deduplicated across joins. The same dataset unit is used under narrower table grants; table listings keep it even when empty. | Scope validation and read-only SQL checks are separate from observer access. **Existing limitation:** `datasets.get` proves metadata access, not table-row or row/column-policy equivalence. Copy dependency derivation, not this probe as proof of query-result access. |
 | **Gmail mailbox, label, or search grants** ([#984](https://github.com/cloudflare/cloudflare-os/pull/984), `gmail.ts`) | A: every read, cursor page, nested message/attachment capability, and hook reports `gmail/user/<Google-sub>`. A label or search narrows authority, not the mailbox's sharing ACL. | Compare the observer's stable provider subject to the mailbox owner. This is a private-identity policy, not delegated-mailbox ACL verification or a probe of current Gmail content scopes. |

@@ -144,6 +144,10 @@ class FakeGitHub {
   readonly branchRules = new Map<string, { type: string }[]>();
   /** When set, the ruleset read answers this status, as GitHub does to an account it refuses. */
   branchRulesStatus: number | undefined;
+  /** Optional raw response override for branch ruleset reads (e.g. truncated error bodies). */
+  branchRulesResponse: (() => Response) | undefined;
+  /** Optional raw response override for branch protection reads. */
+  branchResponse: (() => Response) | undefined;
   readonly restCommits = new Map<string, { sha: string, message: string }>();  // ref → commit
   readonly receivePackExchanges: ReceivePackExchange[] = [];
   readonly receivePackResponses: Uint8Array[] = [];
@@ -188,6 +192,7 @@ class FakeGitHub {
     }
 
     if (path.startsWith(`${API_BASE}/branches/`)) {
+      if (this.branchResponse) return this.branchResponse();
       const name = decodeURIComponent(path.slice(`${API_BASE}/branches/`.length));
       const head = this.branches.get(name);
       if (head === undefined) {
@@ -197,6 +202,7 @@ class FakeGitHub {
     }
 
     if (path.startsWith(`${API_BASE}/rules/branches/`)) {
+      if (this.branchRulesResponse) return this.branchRulesResponse();
       if (this.branchRulesStatus !== undefined) {
         return Response.json({ message: "Resource not accessible" }, { status: this.branchRulesStatus });
       }
@@ -546,6 +552,56 @@ describe("auto-approval", () => {
     const github = repoWith("main", "feature");
     github.branchRulesStatus = 429;
     expect(await verdict(github, "feature"))
+      .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
+  });
+
+  it("holds a push for a person when a 403 branch protection or ruleset error body is unreadable", async () => {
+    const rulesGithub = repoWith("main", "feature");
+    rulesGithub.branchRulesResponse = () => new Response("{truncated", {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+    expect(await verdict(rulesGithub, "feature"))
+      .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
+
+    const protectionGithub = repoWith("main", "feature");
+    protectionGithub.branchResponse = () => new Response("{truncated", {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+    expect(await verdict(protectionGithub, "feature"))
+      .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
+  });
+
+  it("holds a push for a person when a 403 branch ruleset response has rate-limit headers even with invalid Retry-After or denial text", async () => {
+    const invalidRetryAfterGithub = repoWith("main", "feature");
+    invalidRetryAfterGithub.branchRulesResponse = () => new Response(JSON.stringify({ message: "Forbidden" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "-1",
+      },
+    });
+    expect(await verdict(invalidRetryAfterGithub, "feature"))
+      .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
+
+    const zeroQuotaGithub = repoWith("main", "feature");
+    zeroQuotaGithub.branchRulesResponse = () => new Response(JSON.stringify({ message: "Resource not accessible" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+      },
+    });
+    expect(await verdict(zeroQuotaGithub, "feature"))
+      .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
+
+    const bodyOnlyRateLimitGithub = repoWith("main", "feature");
+    bodyOnlyRateLimitGithub.branchRulesResponse = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+    expect(await verdict(bodyOnlyRateLimitGithub, "feature"))
       .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
   });
 });

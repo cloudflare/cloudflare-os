@@ -117,6 +117,7 @@ export async function openFakeOverseer(
         }),
       },
       storage: Object.assign(storage, {
+        ownerId: { get: () => ownerId },
         deleting: { get: () => false },
         containsRestrictedData: { get: () => false },
         title: { get: () => "Test Workspace" },

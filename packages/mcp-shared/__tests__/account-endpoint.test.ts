@@ -136,7 +136,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 // An authorization server that registers any client, exchanges any code, and revokes any token,
 // recording the bodies of the revocations it is asked for.
-function stubOAuthServer(): { revoked: string[] } {
+function stubOAuthServer(tokenResponse?: Record<string, unknown>): { revoked: string[] } {
   const revoked: string[] = [];
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     const url = String(input);
@@ -170,7 +170,7 @@ function stubOAuthServer(): { revoked: string[] } {
       });
     }
     if (url === "https://auth.example/token") {
-      return Response.json({
+      return Response.json(tokenResponse ?? {
         access_token: "access-token",
         refresh_token: "refresh-token",
         token_type: "Bearer",
@@ -499,6 +499,7 @@ describe("connect initiation nonce", () => {
       .toBe("access-token");
     expect(context.storage.kv.get("mcpSessionId")).toBe("session-for-access-token");
     expect(complete).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledWith(expect.anything(), undefined);
     expect(await resumed.acceptAuthCode("authorization-code", oauthNonce)).toBeNull();
   });
 
@@ -532,7 +533,10 @@ describe("connect initiation nonce", () => {
     expect(context.storage.kv.get("mcpSessionId")).toBe("old-session");
     expect(context.storage.kv.get("reconnectTokens")).toBeUndefined();
     // The Workshop was told which stage this completion produced, and only that id commits it.
+    // Refreshable grants omit expiresAt so short-lived access tokens do not falsely mark healthy
+    // connections as expired.
     const stageId = reconnectComplete.mock.calls[0][0];
+    expect(reconnectComplete).toHaveBeenCalledWith(stageId, undefined);
     expect(stageId).toMatch(/^[0-9a-f]{64}$/);
     await expect(account.commitReconnect("0".repeat(64))).rejects.toThrow(/No reconnect is awaiting/);
     expect(context.storage.kv.get<{ access_token: string }>("tokens")?.access_token)
@@ -545,6 +549,44 @@ describe("connect initiation nonce", () => {
     expect(context.storage.kv.get("mcpSessionId")).toBe("session-for-access-token");
     expect(context.storage.kv.get("stagedCredentials")).toBeUndefined();
     await expect(account.commitReconnect(stageId)).rejects.toThrow(/No reconnect is awaiting/);
+  });
+
+  it("reports expiresAt only for non-refreshable grants", async () => {
+    // Non-refreshable grant with explicit expires_in: pass expiresAt on both connect & reconnect.
+    stubOAuthServer({ access_token: "short-lived", token_type: "Bearer", expires_in: 600 });
+    const connectCtx = fakeContext();
+    const complete = vi.fn(async (_user: unknown, _expiresAt?: Date) => HANDOFF);
+    const reconnectComplete = vi.fn(async (_stageId: string, _expiresAt?: Date) => HANDOFF);
+    const fresh = new OAuthFlowAccount(connectCtx as never, {});
+    const connectNonce = "8".repeat(64);
+    await fresh.setCallback({ complete, reconnectComplete } as never, connectNonce);
+    const connectOutcome = await fresh.beginConnect(connectNonce, server("https://mcp.example/mcp"));
+    const connectState = new URL((connectOutcome as { url: string }).url).searchParams.get("state")!;
+    await fresh.acceptAuthCode("code", connectState.slice(connectState.indexOf(":") + 1));
+    expect(complete).toHaveBeenCalledOnce();
+    expect(complete.mock.calls[0][1]).toBeInstanceOf(Date);
+
+    // Same non-refreshable grant on reconnect: also passes expiresAt.
+    const reconnectNonce = "9".repeat(64);
+    await fresh.prepareReconnect(reconnectNonce);
+    const reconnectOutcome = await fresh.beginConnect(reconnectNonce, null);
+    const reconnectState = new URL((reconnectOutcome as { url: string }).url).searchParams.get("state")!;
+    await fresh.acceptAuthCode("code", reconnectState.slice(reconnectState.indexOf(":") + 1));
+    expect(reconnectComplete).toHaveBeenCalledOnce();
+    expect(reconnectComplete.mock.calls[0][1]).toBeInstanceOf(Date);
+
+    // Non-refreshable grant without expires_in: saveTokens() enforces a fallback deadline, so
+    // report that same enforced cutoff to Workshop.
+    stubOAuthServer({ access_token: "no-ttl", token_type: "Bearer" });
+    const noTtlReconnect = vi.fn(async (_stageId: string, _expiresAt?: Date) => HANDOFF);
+    connectCtx.storage.kv.put("callback", { complete, reconnectComplete: noTtlReconnect });
+    const noTtlNonce = "a".repeat(64);
+    await fresh.prepareReconnect(noTtlNonce);
+    const noTtlOutcome = await fresh.beginConnect(noTtlNonce, null);
+    const noTtlState = new URL((noTtlOutcome as { url: string }).url).searchParams.get("state")!;
+    await fresh.acceptAuthCode("code", noTtlState.slice(noTtlState.indexOf(":") + 1));
+    expect(noTtlReconnect).toHaveBeenCalledOnce();
+    expect(noTtlReconnect.mock.calls[0][1]).toBeInstanceOf(Date);
   });
 
   it("discards and revokes a reconnect's parked tokens when the probe fails after the exchange", async () => {

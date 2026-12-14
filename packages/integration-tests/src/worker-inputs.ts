@@ -64,6 +64,8 @@ const WORKER_INPUTS: WorkerInput[] = [
   { kind: "dir", path: "packages/workshop-shared", excludeDirs: BUILT },
   { kind: "dir", path: "packages/observability", excludeDirs: BUILT },
   { kind: "dir", path: "packages/error-reporting", excludeDirs: BUILT },
+  // Generates the admin binding's declarations the Worker serves to agents.
+  { kind: "dir", path: "packages/api-schema", excludeDirs: [...BUILT, "generated"] },
   // Bundled into the fixture gatekeeper.
   { kind: "dir", path: "packages/gatekeeper-kit", excludeDirs: BUILT },
   // The real Context gatekeeper, split to keep its generated SPA and validated tree out of watch.

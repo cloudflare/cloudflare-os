@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
@@ -207,6 +207,58 @@ describe("connect handoff", () => {
       expect(user.storage.connectedAccounts.get(0)).toMatchObject({
         credentialsExpired: false, credentialExpiresAt: new Date("2027-06-01"),
         description: { displayName: "renewed" },
+      });
+    });
+  });
+
+  it("does not resurrect an account disconnected during reconnect metadata refresh", async () => {
+    const { inDo } = freshUser();
+    await inDo(async user => {
+      const account = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "disconnected-during-restore" } });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account, vendorId: "github", description: { displayName: "old" },
+        credentialsExpired: true,
+      });
+      const { ticket } = await user.stagePendingRestore(0, STAGE_ID);
+      const nonce = await user.openConnectFlow(0);
+      await account.pauseDescriptions(true);
+      const completion = user.completeConnectHandoff(ticket, nonce);
+      try {
+        await vi.waitFor(async () => expect(await account.calls()).toContain("describe"));
+        await user.disconnectAccount(0);
+        expect(user.storage.connectedAccounts.get(0)).toBeUndefined();
+      } finally {
+        await account.pauseDescriptions(false);
+        await completion;
+      }
+      expect(await account.calls()).toEqual([`commitReconnect(${STAGE_ID})`, "describe", "revoke"]);
+      expect(user.storage.connectedAccounts.get(0)).toBeUndefined();
+    });
+  });
+
+  it("preserves a new expiry during reconnect metadata refresh", async () => {
+    const { inDo } = freshUser();
+    await inDo(async user => {
+      const account = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "expired-during-restore" } });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account, vendorId: "github", description: { displayName: "old" },
+        credentialsExpired: true,
+      });
+      const { ticket } = await user.stagePendingRestore(0, STAGE_ID);
+      const nonce = await user.openConnectFlow(0);
+      await account.pauseDescriptions(true);
+      const completion = user.completeConnectHandoff(ticket, nonce);
+      try {
+        await vi.waitFor(async () => expect(await account.calls()).toContain("describe"));
+        await user.markCredentialsExpired(0);
+      } finally {
+        await account.pauseDescriptions(false);
+        await completion;
+      }
+      expect(user.storage.connectedAccounts.get(0)).toMatchObject({
+        credentialsExpired: true, description: { displayName: "expired-during-restore" },
       });
     });
   });

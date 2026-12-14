@@ -8,9 +8,11 @@ export type FocusOffer = {
   focus: TitledFocus
   /**
    * Changes with each new focus signal (the gadget selected, even again; a spot other than the last
-   * reported; the user moving into its frame; a sent message's chip opened), so that dismissing the
-   * chip, or sending a message, turns down only this focus. A repeat report of the same spot, or a
-   * new frame restored to it, is the same offer.
+   * reported; another thing picked at it in a preview; the user moving into its frame; a sent
+   * message's chip opened), so that dismissing the chip, or sending a message, turns down only this
+   * focus. A repeat report of the same spot, or a new frame restored to it, is the same offer.
+   * Offers count up in the order they are made, over a gadget's and a preview's alike, so that a
+   * sent message turns down each made before it, which a pane shown again would offer anew.
    */
   offerId: number
 }

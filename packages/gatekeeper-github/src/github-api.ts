@@ -1,7 +1,7 @@
 import { CredentialsExpiredError, isCredentialsExpired, type RefreshCredentials } from "@gadgets/gatekeeper-kit/credentials";
 import { validateBranchName } from "@gadgets/gatekeeper-kit/git-transport";
 import {
-  isInvalidGrant, mergeOAuthTokens, OAuthClient, oauthRefresh,
+  isInvalidGrant, mergeOAuthTokens, OAuthClient, OAuthResponseError, oauthRefresh,
 } from "@gadgets/gatekeeper-kit/oauth-client";
 import type { UserAccount } from "./github";
 
@@ -370,27 +370,101 @@ export type GitHubGraphqlError = { message: string; type?: string; path?: (strin
 export type GitHubGraphqlResult<T> = {
   data: T;
   errors: GitHubGraphqlError[];
+  headers?: Headers;
+  httpStatus?: number;
 };
 
 export class GitHubApiError extends Error {
   status: number;
+  /** Actual HTTP transport status from GitHub (differs from `status` for HTTP 200 GraphQL error payloads). */
+  httpStatus: number;
   details?: unknown;
   isAuthError: boolean;
   /**
-   * Whether GitHub refused the request for a rate limit, primary or secondary, rather than for want
-   * of permission: with a 429, or a 403 that its rate-limit headers mark as one, or whose message
-   * does, as GitHub's docs say a secondary limit's may be told by alone.
+   * Whether GitHub refused the request for a rate limit:
+   * - `"confirmed"`: 429, HTTP 200 GraphQL rate limit, or a readable 403 with positive rate-limit
+   *   body evidence and no SAML/structured denial (safe to degrade to fallback or start a cooldown).
+   * - `"suspected"`: an ambiguous 403 carrying rate-limit headers without confirmed body evidence
+   *   (callers that treat non-rate-limited 403 as a refusal should fail closed instead).
+   * - `false`: no rate-limit signal.
    */
-  rateLimited: boolean;
+  rateLimit: "confirmed" | "suspected" | false;
+  /** Whether response headers reported zero remaining primary quota (`x-ratelimit-remaining: 0`). */
+  quotaExhausted: boolean;
+  /** Whether this error was raised locally because a pinned repository moved or redirected out of bounds. */
+  outOfBoundRepository: boolean;
+  /** Epoch ms when GitHub says a rate-limited request may be retried, if reported in headers. */
+  retryAfterAt?: number;
 
-  constructor(status: number, message: string, details?: unknown, headers?: Headers) {
+  constructor(
+    status: number,
+    message: string,
+    details?: unknown,
+    headers?: Headers,
+    options?: {
+      rateLimit?: "confirmed" | "suspected" | false;
+      outOfBoundRepository?: boolean;
+      httpStatus?: number;
+      bodyUnreadable?: boolean;
+    },
+  ) {
     super(message);
     this.name = "GitHubApiError";
     this.status = status;
+    this.httpStatus = options?.httpStatus ?? status;
     this.details = details;
     this.isAuthError = status === 401;
-    this.rateLimited = status === 429 || (status === 403 && (headers?.get("x-ratelimit-remaining") === "0" ||
-      headers?.has("retry-after") === true || /\bsecondary rate limit\b/i.test(message)));
+    this.outOfBoundRepository = options?.outOfBoundRepository ?? false;
+    const bodyUnreadable = options?.bodyUnreadable ?? false;
+    const remainingZero = headers?.get("x-ratelimit-remaining")?.trim() === "0";
+    const bodyErrors = details && typeof details === "object" && "errors" in details && Array.isArray(details.errors)
+      ? details.errors as GitHubGraphqlError[]
+      : undefined;
+    const hasSsoRequired = /\brequired\b/i.test(headers?.get("x-github-sso") ?? "");
+    const hasStructuredDenial = bodyErrors !== undefined && graphqlErrorStatus(bodyErrors) !== 502;
+    const rateLimitInMessage = /\b(?:api rate limit|secondary rate limit|rate limit exceeded|abuse detection)\b/i.test(message);
+    const rateLimitInBody = bodyErrors !== undefined && isGraphqlRateLimitError(bodyErrors);
+    const confirmed403RateLimit = status === 403 && !bodyUnreadable && !hasSsoRequired && !hasStructuredDenial
+      && (rateLimitInMessage || rateLimitInBody);
+    this.quotaExhausted = remainingZero;
+    const confirmed = status === 429 || confirmed403RateLimit;
+    const suspected = status === 403 && (
+      remainingZero ||
+      headers?.has("retry-after") === true ||
+      /\bsecondary rate limit\b/i.test(message) ||
+      rateLimitInBody
+    );
+    this.rateLimit = options?.rateLimit ?? (confirmed ? "confirmed" : suspected ? "suspected" : false);
+    if (this.rateLimit === "confirmed" || this.quotaExhausted) {
+      this.retryAfterAt = parseRetryAfterAt(headers);
+    }
+  }
+}
+
+/** Thrown when a caller's `beforeFetch` guard cancels a request immediately before `fetch()`. */
+export class GitHubRequestSkippedError extends Error {
+  constructor() {
+    super("GitHub request skipped before dispatch.");
+    this.name = "GitHubRequestSkippedError";
+  }
+}
+
+/**
+ * Raised when a GitHub HTTP fetch or 2xx response body read fails at the transport/parsing layer
+ * (including workerd's plain `Error("Network connection lost.")`, timeouts, or malformed 200 JSON).
+ */
+export class GitHubTransportError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error || cause instanceof DOMException ? cause.message : String(cause), { cause });
+    this.name = "GitHubTransportError";
+  }
+}
+
+async function fetchGitHub(url: URL, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (error) {
+    throw new GitHubTransportError(error);
   }
 }
 
@@ -405,6 +479,10 @@ type RequestOptions = {
    * as for a download GitHub hands off to its blob storage.
    */
   externalRedirect?: true;
+  /** Synchronous guard invoked after credential retrieval, immediately before `fetch()`. */
+  beforeFetch?: () => boolean;
+  /** Keep HTTP status and headers authoritative even if reading or parsing an error body fails. */
+  preserveErrorStatus?: true;
   basicAuth?: {
     username: string;
     password: string;
@@ -432,6 +510,8 @@ export type ConditionalRequestResult<T> =
 
 export type ConditionalRequestOptions = {
   ifNoneMatch?: string;
+  /** Keep HTTP status and headers authoritative even if reading or parsing an error body fails. */
+  preserveErrorStatus?: true;
 };
 
 const API_BASE_URL = "https://api.github.com";
@@ -553,16 +633,24 @@ async function request<T>(
     return options.externalRedirect === true && isRedirect(r.status) &&
       location?.protocol === "https:" && location.origin !== API_BASE_URL;
   };
-  let response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (options.beforeFetch && !options.beforeFetch()) {
+    throw new GitHubRequestSkippedError();
+  }
+  let response = await fetchGitHub(url, init);
   if (isRedirect(response.status) && !handedOff(response)) {
     const target = redirectTarget(url, response.headers.get("location"), pin);
     if (target) {
-      response = await fetch(target, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      response = await fetchGitHub(target, init);
     }
     if (!target || (isRedirect(response.status) && !handedOff(response))) {
       // The destination is withheld: it may name a repository the binding's observers cannot read.
-      throw new GitHubApiError(response.status,
-        `GitHub moved ${url.pathname} out of the bound repository; it was not followed.`);
+      throw new GitHubApiError(
+        response.status,
+        `GitHub moved ${url.pathname} out of the bound repository; it was not followed.`,
+        undefined,
+        undefined,
+        { outOfBoundRepository: true },
+      );
     }
   }
   if (isRedirect(response.status)) {
@@ -571,21 +659,48 @@ async function request<T>(
   }
 
   if (!response.ok && !(options.okStatuses ?? []).includes(response.status)) {
-    const parsed = await parseBody(response);
+    let parsed: unknown;
+    let bodyUnreadable = false;
+    if (options.preserveErrorStatus) {
+      try {
+        parsed = await parseBody(response);
+      } catch {
+        // Keep HTTP status and headers authoritative even if reading or parsing the error body fails.
+        bodyUnreadable = true;
+      }
+    } else {
+      parsed = await parseBody(response);
+    }
     let message = `${response.status} ${response.statusText}`;
     if (typeof parsed === "string" && parsed.length > 0) {
       message = parsed;
     } else if (parsed && typeof parsed === "object") {
-      const errorMessage = (parsed as { message?: string; error?: string }).message
-        ?? (parsed as { message?: string; error?: string }).error;
-      if (errorMessage) {
-        message = errorMessage;
+      const { message: bodyMessage, error: bodyError } = parsed as { message?: unknown; error?: unknown };
+      if (typeof bodyMessage === "string" && bodyMessage.length > 0) {
+        message = bodyMessage;
+      } else if (typeof bodyError === "string" && bodyError.length > 0) {
+        message = bodyError;
+      }
+      // A 422's `message` is just "Unprocessable Entity" or "Validation Failed"; what failed is in
+      // `errors`, each a string or an object with its own `message` or `code`.
+      const details = (parsed as { errors?: unknown }).errors;
+      if (Array.isArray(details)) {
+        const described = details
+          .map(detail => typeof detail === "string" ? detail
+            : (detail as { message?: unknown; code?: unknown } | null)?.message ?? (detail as { code?: unknown } | null)?.code)
+          .filter((detail): detail is string => typeof detail === "string" && detail.length > 0);
+        if (described.length > 0) message = `${message}: ${described.join("; ")}`;
       }
     }
-    throw new GitHubApiError(response.status, message, parsed, response.headers);
+    throw new GitHubApiError(response.status, message, parsed, response.headers, { bodyUnreadable });
   }
 
-  const parsed = await parseBody(response);
+  let parsed: unknown;
+  try {
+    parsed = await parseBody(response);
+  } catch (error) {
+    throw new GitHubTransportError(error);
+  }
   return {
     data: parsed as T,
     headers: response.headers,
@@ -637,6 +752,18 @@ export function refreshGitHubGrant(
       || (error.oauthError === "bad_refresh_token" && error.httpStatus < 500),
     expiredMessage,
   });
+}
+
+/**
+ * Whether a token refresh failed only because GitHub's token endpoint was briefly unavailable: a
+ * 5xx or 429 answer, or no answer at all. A transport failure takes whatever shape the runtime gives
+ * it (workerd throws a plain `Error` for a dropped connection), so any failure other than a dead
+ * grant or the endpoint's 4xx refusal counts.
+ */
+export function isTransientRefreshFailure(error: unknown): boolean {
+  return error instanceof OAuthResponseError
+    ? error.httpStatus >= 500 || error.httpStatus === 429
+    : !isCredentialsExpired(error);
 }
 
 /**
@@ -702,6 +829,7 @@ export class GitHubApi {
         ...(accept ? { Accept: accept } : undefined),
       },
       okStatuses: [304],
+      preserveErrorStatus: options.preserveErrorStatus,
     });
     if (result.status === 304) {
       return {
@@ -1286,7 +1414,8 @@ export class GitHubApi {
     body: {
       commit_id: string;
       body?: string;
-      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      /** Omitted, the review is left pending. */
+      event?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
       comments?: Array<{
         path: string;
         body: string;
@@ -1294,17 +1423,75 @@ export class GitHubApi {
         line?: number;
         start_line?: number;
         start_side?: "LEFT" | "RIGHT";
-        subject_type?: "line" | "file";
       }>;
     },
-  ): Promise<GitHubPullRequestReviewResponse> {
-    return (await this.#request<GitHubPullRequestReviewResponse>(
+  ): Promise<GitHubPullRequestReviewResponse & { node_id: string }> {
+    return (await this.#request<GitHubPullRequestReviewResponse & { node_id: string }>(
       "POST",
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews`,
       {
         body,
       },
     )).data;
+  }
+
+  /**
+   * Adds a file-level comment thread to a pending review. Only GraphQL can: REST's create-review
+   * `comments` take no `subject_type`, and its standalone review comment joins no review.
+   */
+  async addPendingReviewFileThread(reviewNodeId: string, path: string, body: string): Promise<void> {
+    const { data, errors } = await this.graphql<{ addPullRequestReviewThread: { thread: { id: string } | null } | null }>(
+      `mutation($review: ID!, $path: String!, $body: String!) {
+        addPullRequestReviewThread(input: {
+          pullRequestReviewId: $review, path: $path, body: $body, subjectType: FILE
+        }) { thread { id } }
+      }`,
+      { review: reviewNodeId, path, body },
+    );
+    if (!data.addPullRequestReviewThread?.thread) {
+      throw new GitHubApiError(422,
+        `GitHub refused a file-level review comment: ${errors.map(error => error.message).join("; ") || "no thread"}`,
+        errors);
+    }
+  }
+
+  async getPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<GitHubPullRequestReviewResponse> {
+    return (await this.#request<GitHubPullRequestReviewResponse>(
+      "GET",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}`,
+    )).data;
+  }
+
+  async submitPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+    body: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body?: string },
+  ): Promise<GitHubPullRequestReviewResponse> {
+    return (await this.#request<GitHubPullRequestReviewResponse>(
+      "POST",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}/events`,
+      { body },
+    )).data;
+  }
+
+  /** Deletes a review that is still pending; GitHub refuses once it is submitted. */
+  async deletePendingPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<void> {
+    await this.#request<void>(
+      "DELETE",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}`,
+    );
   }
 
   async updatePullRequestReview(
@@ -1662,16 +1849,31 @@ export class GitHubApi {
    * A GraphQL query. Throws when GitHub answers with errors and no data; with partial data, the
    * fields that failed are null and `errors` says why.
    */
-  async graphql<T>(query: string, variables: Record<string, unknown>): Promise<GitHubGraphqlResult<T>> {
-    const { data } = await this.#request<{ data?: T | null; errors?: GitHubGraphqlError[] }>(
-      "POST", "/graphql", { body: { query, variables } });
+  async graphql<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    options?: { beforeFetch?: () => boolean },
+  ): Promise<GitHubGraphqlResult<T>> {
+    const { data, headers, status: httpStatus } = await this.#request<{ data?: T | null; errors?: GitHubGraphqlError[] }>(
+      "POST", "/graphql", { body: { query, variables }, beforeFetch: options?.beforeFetch, preserveErrorStatus: true });
     const errors = data.errors ?? [];
     if (data.data === undefined || data.data === null) {
-      const type = errors[0]?.type;
-      throw new GitHubApiError(type === "NOT_FOUND" ? 404 : type === "FORBIDDEN" ? 403 : 502,
-        `GitHub GraphQL query failed: ${errors.map(error => error.message).join("; ") || "no data"}`, errors);
+      const status = graphqlErrorStatus(errors);
+      const rateLimited = status === 502 && isGraphqlRateLimitError(errors);
+      const message = status === 404
+        ? "GitHub GraphQL resource was not found."
+        : status === 403
+          ? "GitHub GraphQL access was denied."
+          : "GitHub GraphQL query failed.";
+      throw new GitHubApiError(
+        status,
+        message,
+        undefined,
+        status === 502 ? headers : undefined,
+        { rateLimit: rateLimited ? "confirmed" : false, httpStatus },
+      );
     }
-    return { data: data.data, errors };
+    return { data: data.data, errors, headers, httpStatus };
   }
 
   /**
@@ -1681,15 +1883,50 @@ export class GitHubApi {
    * redirects are; without a pin, renames are not followed.
    */
   async queryRepository<T extends { repository: { databaseId: number | null } | null }>(
-    owner: string, repo: string, query: string, variables: Record<string, unknown>,
+    owner: string,
+    repo: string,
+    query: string,
+    variables: Record<string, unknown>,
+    options?: { beforeFetch?: () => boolean },
   ): Promise<GitHubGraphqlResult<T>> {
     const result = await this.graphql<T>(query, {
       ...variables, owner, name: repo, followRenames: this.#repo !== undefined,
-    });
+    }, options);
     const found = result.data.repository;
-    if (found === null) throw new GitHubApiError(404, `Repository ${owner}/${repo} was not found.`);
+    if (found === null) {
+      const status = result.errors.length > 0 ? graphqlErrorStatus(result.errors) : 404;
+      const rateLimited = status === 502 && isGraphqlRateLimitError(result.errors);
+      throw new GitHubApiError(
+        status,
+        status === 404 ? `Repository ${owner}/${repo} was not found.`
+          : status === 403 ? `Access to repository ${owner}/${repo} was denied.`
+          : `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
+        undefined,
+        status === 502 ? result.headers : undefined,
+        { rateLimit: rateLimited ? "confirmed" : false, httpStatus: result.httpStatus },
+      );
+    }
     if (this.#repo !== undefined && found.databaseId !== this.#repo.id) {
-      throw new GitHubApiError(404, `GitHub moved ${owner}/${repo} out of the bound repository; it was not followed.`);
+      const databaseIdFailed = found.databaseId === null && result.errors.some(error =>
+        error.path?.length === 2 && error.path[0] === "repository" && error.path[1] === "databaseId",
+      );
+      if (databaseIdFailed && graphqlErrorStatus(result.errors) === 502) {
+        const rateLimited = isGraphqlRateLimitError(result.errors);
+        throw new GitHubApiError(
+          502,
+          `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
+          undefined,
+          result.headers,
+          { rateLimit: rateLimited ? "confirmed" : false, httpStatus: result.httpStatus },
+        );
+      }
+      throw new GitHubApiError(
+        404,
+        `GitHub moved ${owner}/${repo} out of the bound repository; it was not followed.`,
+        undefined,
+        undefined,
+        { outOfBoundRepository: true, httpStatus: result.httpStatus },
+      );
     }
     return result;
   }
@@ -1873,6 +2110,70 @@ export class GitHubApi {
   }
 }
 
+/**
+ * Maps a GraphQL `errors` array to an HTTP status, giving explicit NOT_FOUND / permission denials
+ * precedence over transient errors anywhere in the array.
+ */
+export function graphqlErrorStatus(errors: readonly GitHubGraphqlError[]): number {
+  if (errors.some(error => error?.type === "NOT_FOUND")) return 404;
+  if (errors.some(error => error?.type === "FORBIDDEN" && !(typeof error.message === "string" && /\bsecondary rate limit\b/i.test(error.message)))) {
+    return 403;
+  }
+  return 502;
+}
+
+const IMF_FIXDATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const RFC850_DATE_RE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
+const ASCTIME_DATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/;
+
+/**
+ * Whether a GraphQL `errors` array represents a GitHub rate limit (HTTP 200 `RATE_LIMITED`
+ * or secondary rate-limit error). Callers should check `graphqlErrorStatus(errors) === 502`
+ * first so explicit `NOT_FOUND` / permission denials take precedence.
+ */
+export function isGraphqlRateLimitError(errors: readonly GitHubGraphqlError[]): boolean {
+  return errors.some(error =>
+    error?.type === "RATE_LIMITED"
+    || (typeof error?.message === "string" && /\b(?:api|secondary) rate limit\b/i.test(error.message)));
+}
+
+/** GitHub's primary rate-limit window is 1 hour; allow 5 minutes of clock skew before treating a reset as malformed (e.g. ms vs s). */
+const MAX_PRIMARY_RESET_WINDOW_MS = 65 * 60_000;
+
+/** Parses an RFC 9110 §10.2.3 `Retry-After` header (non-negative delta seconds or HTTP-date). */
+function parseRetryAfterHeader(headers: Headers | undefined, now = Date.now()): number | undefined {
+  const retryAfter = headers?.get("retry-after")?.trim();
+  if (!retryAfter) return undefined;
+  if (/^\d+$/.test(retryAfter)) {
+    const deadline = now + Number(retryAfter) * 1000;
+    return Number.isSafeInteger(deadline) ? deadline : undefined;
+  }
+  if (IMF_FIXDATE_RE.test(retryAfter) || RFC850_DATE_RE.test(retryAfter) || ASCTIME_DATE_RE.test(retryAfter)) {
+    const dateMs = Date.parse(retryAfter);
+    return Number.isFinite(dateMs) ? dateMs : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Parses the retry deadline (epoch ms) from `Retry-After` and (when primary quota is exhausted,
+ * `x-ratelimit-remaining: 0`) `x-ratelimit-reset`, returning the later applicable deadline.
+ */
+export function parseRetryAfterAt(headers: Headers | undefined, now = Date.now()): number | undefined {
+  if (!headers) return undefined;
+  let deadline = parseRetryAfterHeader(headers, now);
+  if (headers.get("x-ratelimit-remaining")?.trim() === "0") {
+    const reset = headers.get("x-ratelimit-reset")?.trim();
+    if (reset && /^\d+$/.test(reset)) {
+      const resetAt = Number(reset) * 1000;
+      if (Number.isSafeInteger(resetAt) && resetAt <= now + MAX_PRIMARY_RESET_WINDOW_MS) {
+        deadline = deadline === undefined ? resetAt : Math.max(deadline, resetAt);
+      }
+    }
+  }
+  return deadline;
+}
+
 /** Whether `error` is `withAccountApi`'s report of a confirmed expiry: the owner has to reconnect. */
 export function isConnectionExpired(error: unknown): boolean {
   return isCredentialsExpired((error as { cause?: unknown } | undefined)?.cause);
@@ -1886,17 +2187,23 @@ export const CREDENTIALS_EXPIRED_MESSAGE =
  * its id (see GitHubApi). GitHub's rejection of the token a request presented is the account's to
  * adjudicate, so a token replaced while the request was in flight fails as retryable rather than
  * marking the account expired. With `replayable`, which only calls safe to run twice may pass, such
- * a failure instead reruns `fn` once with the replacement token.
+ * a failure instead reruns `fn` once with the replacement token. With `connectionGeneration`, the
+ * request is optional work for that connection: it is sent only with that connection's token, and
+ * fails with `GitHubRequestSkippedError` instead after a reconnect or while a token refresh fails
+ * transiently (see `UserAccount.getAccessToken`).
  */
 export async function withAccountApi<T>(
   account: Pick<UserAccount, "getAccessToken" | "reportTokenRejected">,
   fn: (api: GitHubApi) => Promise<T>,
-  options: { replayable?: true; repo?: PinnedRepo } = {},
+  options: { replayable?: true; repo?: PinnedRepo; connectionGeneration?: string } = {},
 ): Promise<T> {
   for (let replays = options.replayable ? 1 : 0; ; replays--) {
     let presented: string | undefined;
-    const api = new GitHubApi(async () => (presented = await account.getAccessToken()),
-      { repo: options.repo });
+    const api = new GitHubApi(async () => {
+      const token = await account.getAccessToken(options.connectionGeneration);
+      if (token === null) throw new GitHubRequestSkippedError();
+      return (presented = token);
+    }, { repo: options.repo });
     try {
       return await fn(api);
     } catch (error) {

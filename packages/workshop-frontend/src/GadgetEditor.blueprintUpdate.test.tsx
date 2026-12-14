@@ -20,7 +20,8 @@ import {
 // the one a gadget's UI names), how a spawned agent's chat is shown over the chat the gadget pane
 // follows,
 // which gadget stub a use-only collaborator's view is given while gadgets are admitted or viewed
-// as snapshots, and which workspace a gadget's deletion is confirmed in.
+// as snapshots, which workspace a gadget's deletion is confirmed in, and which preview the pane
+// shows when the chips of sent messages are opened one after another.
 // Everything the editor composes is stubbed down to the callbacks that drive its layout.
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -65,10 +66,18 @@ const mocks = vi.hoisted(() => {
       returnChatId?: number | null
       pendingConsoleLogCount: number
       onNavigateToChat: (chatId: number | null) => void
+      onOpenFocus: (focus: { gadgetId: number; gadgetTitle: string }) => void
     },
+    // What each connection says of itself when asked, by its ID, and the preview last drawn.
+    describes: {} as Record<number, Promise<{ hasGadgetUi: boolean }>>,
+    preview: null as null | { gatekeeperId: number },
     codeView: null as null | { selectedChatId?: number | null },
     connections: null as null | { chatId?: number },
     gadgetUi: null as null | { onConsoleLog?: (log: unknown) => void },
+    // The props the user menu in the top bar was last rendered with.
+    userMenu: null as null | { report?: unknown },
+    // What useReportFeedback() hands the editor's own "Report feedback" item.
+    openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
     // The props the use-only view was last rendered with.
     useView: null as null | {
       gadget: unknown
@@ -88,6 +97,9 @@ const mocks = vi.hoisted(() => {
             return disposable
           },
           getGadget: () => disposable,
+          getGatekeeperById: (id: number) => ({
+            ...disposable, describe: () => mocks.describes[id], getCreationSpec: async () => undefined,
+          }),
           isViewOnly: async () => false,
           getGadgetSnapshot: () => disposable,
           listHooks: async () => [],
@@ -150,6 +162,8 @@ vi.mock('./useWorkspaceOpen', () => ({
 }))
 vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionEntries: () => {} }))
 vi.mock('./errorReporting', () => ({ reportIssue: () => {} }))
+// Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
+vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('./features/blueprint-updates/useBlueprintUpdateAvailable', () => ({
   useBlueprintUpdateAvailable: () => false,
 }))
@@ -210,6 +224,12 @@ vi.mock('./Connections', () => ({
   },
 }))
 vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
+vi.mock('./features/connection-preview/ConnectionPreviewPane', () => ({
+  ConnectionPreviewPane: ({ preview }: { preview: NonNullable<typeof mocks.preview> }) => {
+    mocks.preview = preview
+    return null
+  },
+}))
 vi.mock('./GadgetUI', () => ({
   default: ({ onOpenAgentChat, onConsoleLog }: {
     onOpenAgentChat?: typeof mocks.onOpenAgentChat
@@ -237,7 +257,15 @@ vi.mock('./TopBarNotice', () => ({ default: () => null }))
 vi.mock('./components/DeleteConfirmationDialog', () => ({ default: () => null }))
 vi.mock('./components/ReconnectingChip', () => ({ default: () => null }))
 vi.mock('./components/SiteLogo', () => ({ default: () => null }))
-vi.mock('./components/UserMenu', () => ({ default: () => null }))
+vi.mock('./components/UserMenu', () => ({
+  default: (props: NonNullable<typeof mocks.userMenu>) => {
+    mocks.userMenu = props
+    return null
+  },
+}))
+vi.mock('./features/feedback-reports/ReportFeedbackHost', () => ({
+  useReportFeedback: () => mocks.openReport,
+}))
 vi.mock('./components/WorkspaceOpenErrorPage', () => ({ default: () => null }))
 vi.mock('./features/notifications/WorkspaceNotificationsMenu', () => ({ WorkspaceNotificationsMenu: () => null }))
 // A gadget's tab with its menu's Delete beside it, and the confirmation as one button.
@@ -307,6 +335,8 @@ beforeEach(() => {
   mocks.codeView = null
   mocks.connections = null
   mocks.gadgetUi = null
+  mocks.describes = {}
+  mocks.preview = null
   mocks.navigate.mockReset()
   mocks.search = {}
   mocks.workspaceId = 'workspace'
@@ -461,7 +491,7 @@ describe('GadgetEditor, opening a chat from a notification', () => {
 
 /** A chat's metadata, as the chat pane lists it. */
 function chatMeta(id: number, extra: Partial<AiChatMetadata> = {}): AiChatMetadata {
-  return { id, title: `Chat ${id}`, started: new Date(0), lastActive: new Date(0), ...extra }
+  return { id, title: `Chat ${id}`, mode: 'auto', started: new Date(0), lastActive: new Date(0), ...extra }
 }
 
 /** A spawned agent's chat, which a gadget names by its token. */
@@ -966,5 +996,98 @@ describe('GadgetEditor, deleting a gadget', () => {
     await openWorkspace('trips', ['Itinerary', 'Packing'])
     expect(hasButton('confirm deleting Packing')).toBe(false)
     expect(removed).toEqual([])
+  })
+})
+
+describe('GadgetEditor, opening the preview a sent message was focused on', () => {
+  const open = (gadgetId: number) => act(async () => mocks.chatPane!.onOpenFocus({ gadgetId, gadgetTitle: 'Plan' }))
+
+  it('stays on the chip opened last when the connection of an earlier one answers late', async () => {
+    const slow = Promise.withResolvers<{ hasGadgetUi: boolean }>()
+    mocks.describes = { 5: slow.promise, 6: Promise.resolve({ hasGadgetUi: true }) }
+    await openEditor('desktop')
+
+    await open(5)
+    await open(6)
+    expect(mocks.preview?.gatekeeperId).toBe(6)
+
+    await act(async () => slow.resolve({ hasGadgetUi: true }))
+    expect(mocks.preview?.gatekeeperId).toBe(6)
+  })
+})
+
+// The editor has two ways to "Report feedback": the user menu in its top bar, and the phone
+// layout's menu. Both say the same of where the reporter was.
+const reportItems = () => [...container.querySelectorAll('button')]
+  .filter(candidate => candidate.textContent === 'Report feedback')
+
+describe('GadgetEditor, reporting feedback', () => {
+  const workspace = mocks.workspace
+  const original = { overseer: workspace.overseer, metadata: workspace.metadata }
+  beforeEach(() => {
+    mocks.userMenu = null
+    mocks.openReport.mockReset()
+  })
+
+  afterEach(() => {
+    workspace.overseer = original.overseer
+    workspace.metadata = original.metadata
+  })
+
+  it.each(['phone', 'desktop'] as const)(
+    'names the workspace, the open chat and the open gadget on a %s', async screen => {
+      mocks.search = { chat: 3 }
+      await openEditor(screen)
+
+      const context = { workspace: { id: 'workspace', access: 'owner', title: 'Trips' }, chatId: 3, gadgetId: 1 }
+      expect(mocks.userMenu?.report).toEqual(context)
+
+      // The user menu is mocked away, so the one item left is the phone menu's.
+      expect(reportItems()).toHaveLength(1)
+      await act(async () => { reportItems()[0].click() })
+      expect(mocks.openReport).toHaveBeenCalledOnce()
+      const [reported, opener] = mocks.openReport.mock.calls[0]
+      expect(reported).toEqual(context)
+      expect(opener).toBe(container.querySelector('[aria-label="More workspace views and actions"]'))
+      expect(opener).not.toBeNull()
+    },
+  )
+
+  it.each([
+    ['can edit the workspace', {}, 'edit'],
+    ['can edit a workspace only its owner adds people to', { ownerInvitesOnly: true }, 'view'],
+  ] as const)('says a collaborator %s', async (_what, change, access) => {
+    workspace.metadata = {
+      ...original.metadata, owner: { id: 'olga', name: 'Olga Owner' }, ...change,
+    } as WorkspaceMetadata
+    mocks.search = { chat: 3 }
+    await openEditor('desktop')
+
+    const context = { workspace: { id: 'workspace', access, title: 'Trips' }, chatId: 3, gadgetId: 1 }
+    expect(mocks.userMenu?.report).toEqual(context)
+    await act(async () => { reportItems()[0].click() })
+    expect(mocks.openReport.mock.calls[0][0]).toEqual(context)
+  })
+
+  it('names no chat and no gadget when none is open', async () => {
+    const disposable = { [Symbol.dispose]() {} }
+    workspace.overseer = {
+      stub: {
+        ...original.overseer.stub,
+        subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
+          await subscriber.ready()
+          return disposable
+        },
+      },
+    }
+    await openEditor('desktop')
+
+    const context = { workspace: { id: 'workspace', access: 'owner', title: 'Trips' } }
+    expect(mocks.userMenu?.report).toEqual(context)
+    expect(Object.keys(mocks.userMenu?.report as object)).toEqual(['workspace'])
+    await act(async () => { reportItems()[0].click() })
+    const reported = mocks.openReport.mock.calls[0][0]
+    expect(reported).toEqual(context)
+    expect(Object.keys(reported as object)).toEqual(['workspace'])
   })
 })

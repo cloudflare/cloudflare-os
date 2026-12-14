@@ -220,16 +220,19 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// Codegen, the frontend bundle the router serves, and each gatekeeper's SPA bundle. Vite+ caches
-// per task, so this is cheap on a warm tree.
+// Codegen, both Workshop UIs and each gatekeeper's SPA bundle, then the two UIs in the one
+// directory the backend serves (workshop-frontend-experimental's `build:workshop-assets`; see applyBackend in
+// staging-config.ts). Vite+ caches per task, so this is cheap on a warm tree.
 //
 // Whether the UI signs in through Cloudflare Access or with a password is a build-time flag
 // (workshop-frontend/src/useAuth.ts), so a preview needs the same one build-release.ts sets:
 // otherwise it serves a password form the backend rejects every password from. The frontend's
 // `build` task already declares `cache: { env: ['VITE_*'] }`.
-function buildWorkspace(): Promise<void> {
-  return runAsync("pnpm", ["run", "build"],
-      { cwd: ROOT, env: { ...process.env, VITE_CF_ACCESS_MODE: "true" } });
+async function buildWorkspace(): Promise<void> {
+  const env = { ...process.env, VITE_CF_ACCESS_MODE: "true" };
+  await runAsync("pnpm", ["run", "build"], { cwd: ROOT, env });
+  await runAsync("pnpm", ["exec", "vp", "run", "-F", "@gadgets/workshop-frontend-experimental", "build:workshop-assets"],
+      { cwd: ROOT, env });
 }
 
 function preparePreviewWrangler(): PreviewWrangler {

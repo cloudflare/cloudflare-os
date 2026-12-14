@@ -36,6 +36,7 @@ describe("googleService", () => {
     ["chat-api.ts", "https://people.googleapis.com/v1", "google-people"],
     ["bigquery-api.ts", "https://bigquery.googleapis.com/bigquery/v2", "google-bigquery"],
     ["chat-hooks.ts", "https://workspaceevents.googleapis.com/v1", "google-events"],
+    ["tasks-api.ts", "https://tasks.googleapis.com/tasks/v1", "google-tasks"],
   ])("%s: %s is %s", (file, base, service) => {
     expect(readFileSync(join(SOURCE_DIR, file), "utf8")).toContain(base);
     expect(googleService(base)).toBe(service);
