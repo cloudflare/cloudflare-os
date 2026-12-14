@@ -48,6 +48,20 @@ it("looks up a file once, isolates a viewer 403 and does not infer download righ
   ]);
 });
 
+it("treats a filtered metadata grant as unresolved only for metadata, not folder listings", async () => {
+  const fetch = vi.fn(async () => Response.json({ permissions: [
+    { id: "1", type: "user", role: "reader", emailAddress: "ada@example.com" },
+    { id: "2", type: "user", role: "reader", emailAddress: "bob@example.com", view: "metadata" },
+  ] }));
+  vi.stubGlobal("fetch", fetch);
+  const result = await describeDriveAccess(token, { kind: "folder", fileId: "root1" },
+      ["drive/file/root1", "drive/folder/root1"]);
+  const access = { kind: "principals", principals: [{ kind: "email", email: "ada@example.com" }] };
+  expect(result.bindingAccess).toEqual(access);
+  expect(result.subresources?.map(entry => entry.access)).toEqual([{ ...access, incomplete: true }, access]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it("keeps grants from earlier pages when a folder's next page fails", async () => {
   vi.stubGlobal("fetch", vi.fn()
     .mockResolvedValueOnce(Response.json({ nextPageToken: "more", permissions: [
