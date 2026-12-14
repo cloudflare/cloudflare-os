@@ -761,7 +761,7 @@ export default function ShareModal({
   }
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
-  const checkReady = requirementsStatus !== 'loading' && vendorsSettled
+  const checkReady = requirementsStatus !== 'loading' && (requirements?.length === 0 || vendorsSettled)
   const { privateResources, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
     const resources = new Map<string, WarningResource | undefined>()

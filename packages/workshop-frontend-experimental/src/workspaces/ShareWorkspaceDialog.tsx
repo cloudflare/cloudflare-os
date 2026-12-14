@@ -161,7 +161,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
   const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
-  const checkReady = ready?.requirementsSettled && (ready.vendors !== undefined || ready.vendorsFailed)
+  const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
   const count = resources?.length ?? 0
   const warning = privateResources.length > 0 ? `Can’t open ${privateResources.length} of the ${count} ${count === 1 ? 'thing' : 'things'} it reads` : undefined
   const confirmingInvite = confirmation?.kind === 'invite' && warning !== undefined
@@ -177,7 +177,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   }
 
   const confirmInvite = (access: GadgetAccess) => {
-    if (confirmation?.kind !== 'invite' || (access === 'use' && !checkReady)) return
+    if (confirmation?.kind !== 'invite' || connection?.blocked() || (access === 'use' && !checkReady)) return
     setConfirmation(undefined)
     setInviteAccess(access)
     invite.invite(confirmation.userId, gadget ? access : undefined)
