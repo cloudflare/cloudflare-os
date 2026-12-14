@@ -156,7 +156,8 @@ import {
   type UnredeemedShareKey,
 } from "./sharing";
 import {
-  MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
+  MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type LiveSessionScope,
+  type ObserverScope,
 } from "./observer-ledger";
 import { AutoApprovalDrainer, type ApplyItem } from "./auto-approval";
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
@@ -1367,20 +1368,18 @@ class OverseerImpl implements AgentHooks {
 
   /**
    * The collaborators holding a live session (see joinSession), each profile id once, with what
-   * their sessions can open: "build" if one of theirs is a "build" session, else "workspace" if
-   * one is a "use" collaborator's workspace shell, else the gadgets their "use" sessions hold.
+   * their sessions can open.
    */
-  liveCollaborators(): Map<string, "build" | "workspace" | WorkpieceId[]> {
-    let live = new Map<string, "build" | "workspace" | WorkpieceId[]>();
+  liveCollaborators(): Map<string, LiveSessionScope> {
+    let live = new Map<string, LiveSessionScope>();
     for (let {holder: {kind, profileId}, holds} of this.#liveSessions) {
       let held = live.get(profileId);
-      if (held === "build") continue;
-      if (kind === "build" || held === "workspace" || holds === "workspace") {
-        live.set(profileId, kind === "build" ? "build" : "workspace");
-        continue;
+      if (kind === "build" || holds === "workspace") {
+        live.set(profileId, "all");
+      } else if (held !== "all") {
+        if (held === undefined) live.set(profileId, held = []);
+        if (holds !== undefined) held.push(holds);
       }
-      if (held === undefined) live.set(profileId, held = []);
-      if (holds !== undefined) held.push(holds);
     }
     return live;
   }
@@ -17927,8 +17926,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     super();
     // A "use" collaborator's workspace shell can get any gadget their access includes; a link's
     // can open nothing before it gets its gadget (see OverseerImpl.joinSession()).
-    this.#leaveSession = this.impl.joinSession({kind: "use", profileId: this.clientProfileId},
-        onlyGadget === undefined ? "workspace" : undefined);
+    this.#holds = onlyGadget === undefined ? "workspace" : undefined;
+    this.#leaveSession = this.impl.joinSession(
+        {kind: "use", profileId: this.clientProfileId}, this.#holds);
     this.#leavePresence = joinSessionPresence(
         this.impl, this.clientProfileId, "use",
         () => retryOnDoReset(() => this.#clientUser.whoami(), this.impl.logger));
@@ -17952,6 +17952,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         this.impl.users.get(this.impl.users.idFromString(this.clientUserId)));
   }
 
+  #holds: "workspace" | undefined;
   #listed: CollaboratorAccess;
   #leaveSession: () => void;
   #leavePresence: () => void;
@@ -17976,8 +17977,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // subscriptions: every export minted into a collaborator session counts, rather than
   // per-subscription reasoning about which could carry data. Counted as this session is.
   #subscriptionLease(subscription: RpcStub<{}>): RpcStub<{}> {
-    let leave = this.impl.joinSession({kind: "use", profileId: this.clientProfileId},
-        this.onlyGadget === undefined ? "workspace" : undefined);
+    let leave = this.impl.joinSession({kind: "use", profileId: this.clientProfileId}, this.#holds);
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return new NativeRpcStub<{}>({
       [Symbol.dispose]() {
@@ -18054,22 +18054,23 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         this.impl.subscribeToWorkpieces(subscriber, false, this.#listed));
   }
 
-  // Whether this session may open gadget `id` at all: an openGadget() session only its own. Any
-  // other is refused exactly like one that doesn't exist, so the refusal reveals nothing.
-  #inScope(id: WorkpieceId): boolean {
-    return this.onlyGadget === undefined || id === this.onlyGadget;
+  // How this session may open gadget `id` (see OverseerImpl.gadgetOpenMode), or null if not at
+  // all: an openGadget() session opens only its own.
+  async #openMode(id: WorkpieceId): Promise<"live" | "view" | null> {
+    return this.onlyGadget === undefined || id === this.onlyGadget
+        ? await this.impl.gadgetOpenMode(this.clientProfileId, id) : null;
   }
 
   // Verifies the collaborator for this one gadget (see OverseerImpl.authorizeGadget) before
-  // handing it over. A gadget their access does not include, or one out of scope (#inScope), is
-  // refused exactly like one that doesn't exist, so the refusal reveals nothing about the
-  // workspace. Each call is recorded as a `sharing/v1` `open` of the gadget.
+  // handing it over. A gadget their access does not include, or one an openGadget() session
+  // doesn't hold, is refused exactly like one that doesn't exist, so the refusal reveals nothing
+  // about the workspace. Each call is recorded as a `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
     let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
-      if (!this.#inScope(id)) {
+      if (this.onlyGadget !== undefined && id !== this.onlyGadget) {
         open.refuse("no_gadget_access");
         throw new Error(`No such gadget: ${id}`);
       }
@@ -18087,7 +18088,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // recorded as a refused `sharing/v1` `open` of the gadget. An answer is not: the open that
   // follows it is recorded.
   async isViewOnly(id: WorkpieceId): Promise<boolean> {
-    let mode = this.#inScope(id) ? await this.impl.gadgetOpenMode(this.clientProfileId, id) : null;
+    let mode = await this.#openMode(id);
     if (!mode) {
       let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
       await open.track(async () => {
@@ -18107,8 +18108,8 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     let open = new SharingOpen(this.impl, this.clientUserId, "snapshot", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetSnapshotClient>> => {
       await this.impl.requireSnapshotSharing();
-      let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";
-      if (!this.#inScope(id) || !await mayOpen()) {
+      let mayOpen = async () => await this.#openMode(id) === "view";
+      if (!await mayOpen()) {
         open.refuse("no_gadget_access");
         throw new Error(`No such gadget: ${id}`);
       }

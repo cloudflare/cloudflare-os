@@ -88,9 +88,8 @@ type World = {
   clientUser(profileId: string): any;
   // Collaborators holding no live session (everyone else holds one).
   offline: Set<string>;
-  // What their sessions can open (see OverseerImpl.liveCollaborators), where it is not what a
-  // collaborator's role opens: a "build" session, or a "use" collaborator's workspace shell.
-  holding: Map<string, "workspace" | number[]>;
+  // What their sessions can open (see LiveSessionScope), where it is not "all".
+  holding: Map<string, number[]>;
 };
 
 // `answer` gives the denied IDs from `ids`.
@@ -173,8 +172,7 @@ async function inOverseer(name: string, fn: (world: World) => Promise<void>): Pr
       ...world.roles.keys(),
       ...Array.from(world.impl.storage.observers.list(), (record: { profileId: string }) => record.profileId),
     ])].filter(profileId => !world.offline.has(profileId))
-        .map(profileId => [profileId, world.holding.get(profileId) ??
-            (world.roles.get(profileId) === "build" ? "build" : "workspace")]));
+        .map(profileId => [profileId, world.holding.get(profileId) ?? "all"]));
     fakeFacets(world.impl);
     world.impl.getSharingManager = async () => ({
       getEffectiveAccess: (id: string) => {
@@ -2974,7 +2972,6 @@ describe("direct context authorization", () => {
         { profileId: "carol", observerId: "obs-carol", accountChoices: { [CONN]: { accountId: 20 } } });
     world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
     // Her shell can get B at any moment, though she holds only A.
-    world.holding.set("carol", "workspace");
     await expect(impl.authorizeObservation(CONN, withSubresources(["b"]),
         { from: "gadget", gadgetId: GADGET + 1 })).rejects.toThrow(/could not be confirmed/);
   }));

@@ -145,12 +145,17 @@ export interface ObserverLedgerHost {
 
   /**
    * The collaborators holding a live session, by profile id: a client interface, a capability
-   * minted into one, or an admission in flight. Each maps to what their sessions can open:
-   * "build" if one is a "build" session, else "workspace" if one is a "use" collaborator's
-   * workspace shell, else the gadgets their "use" sessions hold.
+   * minted into one, or an admission in flight. Each maps to what their sessions can open.
    */
-  liveCollaborators(): Map<string, "build" | "workspace" | WorkpieceId[]>;
+  liveCollaborators(): Map<string, LiveSessionScope>;
 }
+
+/**
+ * What a collaborator's live sessions can open: "all" if one is a "build" session or a "use"
+ * collaborator's workspace shell, which can get any gadget their access includes; else the
+ * gadgets their "use" sessions hold.
+ */
+export type LiveSessionScope = "all" | WorkpieceId[];
 
 /** Props of a KernelObserverVerifier. */
 export type KernelObserverVerifierProps = {
@@ -339,16 +344,14 @@ export class ObserverLedger {
   }
 
   // Everyone who can see what `context` reads right now, counting only collaborators who hold a
-  // live session, whatever their role: "build" collaborators holding a "build" session for any
-  // read, anyone else who can open a live gadget for a workspace read (which every chat and gadget
-  // includes), and for a gadget's read, those who can open a gadget that reaches it. A "use"
-  // collaborator's workspace shell can open any gadget their access includes, whether or not they
-  // have opened it; any other session, as a link to one gadget opens for "build" collaborators
-  // too (AuthenticatedApi.openGadget()), only the gadget it holds. One
-  // without a session is checked against every requirement this read records when they next open,
-  // so an offline collaborator's lapsed account cannot block the read; what can reach them before
-  // then is listed under Known limitations in docs/observers.md. An admission counts as a session
-  // from before it verifies, so a read either checks it or commits before it rescopes.
+  // live session, whatever their role (see LiveSessionScope): a "build" collaborator whose
+  // sessions can open everything sees any read; anyone else, a workspace read (which every chat
+  // and gadget includes) if they can open a live gadget, and a gadget's read if they can open a
+  // gadget that reaches it. One without a session is checked against every requirement this read
+  // records when they next open, so an offline collaborator's lapsed account cannot block the
+  // read; what can reach them before then is listed under Known limitations in
+  // docs/observers.md. An admission counts as a session from before it verifies, so a read either
+  // checks it or commits before it rescopes.
   //
   // Observers without a choice for this connection have had no session holding anything whose
   // verification scope it entered since (every widening restarts the sessions holding what
@@ -370,18 +373,18 @@ export class ObserverLedger {
       let observer = this.#storage.observers.get(profileId);
       let accountId = observer?.accountChoices[gatekeeperId]?.accountId;
       if (access === undefined || observer === undefined || accountId === undefined) continue;
-      if (!(access.role === "build" && (held === "build" || held === "workspace"))) {
-        let candidates = typeof held !== "string" ? held
-            : access.role === "build" ? [] : access.gadgetIds;
-        // A snapshot sees no read.
-        let opens = (gadgetId: WorkpieceId) => accessIncludesLiveGadget(access, gadgetId) &&
-            (typeof held === "string" || held.includes(gadgetId));
-        if (!candidates.some(opens)) continue;
-        if (context.type !== "workspace") {
-          if (context.type === "chat") continue;
-          readers ??= this.host.gadgetsReaching(context.gadgetId);
-          if (!readers.some(opens)) continue;
-        }
+      // The gadgets their sessions can open; null = everything.
+      let scope = typeof held !== "string" ? held
+          : access.role === "build" ? null : access.gadgetIds;
+      if (scope !== null) {
+        if (context.type === "chat") continue;
+        // A snapshot sees no read. A gadget's read reaches whoever opens a gadget reaching it,
+        // which also means they open a live one, as a workspace read asks.
+        let reached = context.type === "workspace"
+            ? scope.some(gadgetId => accessIncludesLiveGadget(access, gadgetId))
+            : (readers ??= this.host.gadgetsReaching(context.gadgetId)).some(gadgetId =>
+                scope.includes(gadgetId) && accessIncludesLiveGadget(access, gadgetId));
+        if (!reached) continue;
       }
       let {observerId} = observer;
       audience.push({

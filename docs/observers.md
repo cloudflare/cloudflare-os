@@ -1142,17 +1142,16 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   independently, but must still pass the connection-wide `addObserver()` check above.
   Each observation checks its IDs for every configured observer the data reaches who holds a live
   session (a client interface, a capability minted into one, or an admission in flight):
-  for a gadget's read, "build" collaborators and those who can open a gadget that reaches it
-  (`gadgetsReaching`); for a workspace read, anyone who can open a live gadget; for a chat's,
-  "build" collaborators. What a collaborator can open is what their sessions can: a "build"
-  session, everything; a "use" collaborator's workspace shell, every gadget their access
-  includes, whether or not they have opened it; any other "use" session, as a link to one gadget
-  opens for "build" collaborators too (`AuthenticatedApi.openGadget()`), only the gadget it holds,
-  and nothing before it gets one. A collaborator who lost access is skipped. One who holds no
-  session never blocks the read, so an offline collaborator's expired or lapsed account cannot
-  refuse it; the read still records its requirements, which their next admission checks, and
-  which are checked before
-  a background read reaches them (below). For each observer in the audience, the Workshop looks up
+  "build" collaborators whose sessions can open everything, for any read; anyone else, for a
+  workspace read if they can open a live gadget, and for a gadget's read if they can open a
+  gadget that reaches it (`gadgetsReaching`). A "build" session or a "use" collaborator's
+  workspace shell can open every gadget their access includes, opened or not; any other "use"
+  session, as a link to one gadget opens for "build" collaborators too
+  (`AuthenticatedApi.openGadget()`), only the gadget it holds, and nothing before it gets one
+  (`LiveSessionScope`). A collaborator who lost access is skipped. One who holds no session never
+  blocks the read, so an offline collaborator's expired or lapsed account cannot refuse it; the
+  read still records its requirements, which their next admission checks, and which are checked
+  before a background read reaches them (below). For each observer in the audience, the Workshop looks up
   their verifier for their chosen account (`getVerifier()` refuses a disconnected or wrong-vendor
   account even when there is nothing to check) and asks `verifyObserverAccess()`: one call at a
   time, each for at most 10 observers and 10,000 IDs, and any denial among them refuses the

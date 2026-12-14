@@ -227,12 +227,7 @@ export type BindingRecord = {
 export type GadgetRecord = {
   type: "gadget";
   id: WorkpieceId;
-  /**
-   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 64 random bits as 16 hex
-   * digits (see newGadgetUrlId()), so that a link says nothing of how many gadgets the workspace
-   * has or in what order they were made. Not a credential: opening the gadget still takes a grant
-   * of it. Fixed for the gadget's life.
-   */
+  /** The gadget's id in links to it: GadgetSummary.urlId, made by newGadgetUrlId(). */
   urlId: string;
   title: string;
   created: Date;
