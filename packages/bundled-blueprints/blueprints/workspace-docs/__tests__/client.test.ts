@@ -1909,6 +1909,89 @@ describe("focus", () => {
     });
   });
 
+  it("reopens display:contents blocks using padded/margined scroll bounds, places flash and ring, and preserves real zero-size boxes", async () => {
+    subscriber.operation({
+      type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+      upserts: [
+        { id: "fdc", html: '<p style="display:contents">Boxless content</p>', version: 1 },
+        { id: "fdch", html: '<h3 style="display:contents;scroll-margin-top:68px">Boxless heading</h3>', version: 1 },
+        { id: "fz", html: '<p style="width:0;height:0;overflow:clip"><span>Clipped</span></p>', version: 1 },
+      ],
+      deletedIds: [], order: [...ids(), "fdc", "fdch", "fz"],
+    });
+    const dc = block("fdc"), dch = block("fdch"), fz = block("fz");
+    const ring = document.querySelector(".ag-layer .focus-ring") as HTMLElement;
+    const scrollIntoView = vi.mocked(Element.prototype.scrollIntoView);
+    const origScrollTo = canvas().scrollTo;
+    const scrollTo = vi.fn();
+    canvas().scrollTo = scrollTo;
+    const origPad = canvas().style.scrollPaddingTop;
+    canvas().style.scrollPaddingTop = "72px";
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 400)),
+      vi.spyOn(document.querySelector(".page")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 1200)),
+      vi.spyOn(dc, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 0, 0)),
+      vi.spyOn(dch, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 0, 0)),
+      vi.spyOn(fz, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 0, 0)),
+      vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 620, 180, 20)),
+    ];
+    try {
+      expect(await navigateTo("block/fdc")).toBe(true);
+      // Centered in padded viewport [72, 400 - 96] (height 232): inset = 72 + (232 - 20)/2 = 178 -> top = 620 - 178 = 442.
+      expect(scrollTo).toHaveBeenCalledWith({ top: 442, behavior: "smooth" });
+      const flashEl = document.querySelector(".ag-layer .focus-flash") as HTMLElement;
+      expect(flashEl.style.transform).toContain("617px");
+      await vi.waitFor(() => expect(ring.style.transform).toContain("617px"));
+      await reported({ anchor: "block/fdc", label: "Later › “Boxless content”", context: "Boxless content" });
+      // Boxless heading aligns below scroll-padding-top (72) + scroll-margin-top (68) = 140 -> top = 620 - 140 = 480.
+      scrollTo.mockClear();
+      expect(await navigateTo("block/fdch")).toBe(true);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 480, behavior: "smooth" });
+      // Real zero-size box (not display:contents) still uses native scrollIntoView.
+      scrollTo.mockClear();
+      scrollIntoView.mockClear();
+      expect(await navigateTo("block/fz")).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollTo).not.toHaveBeenCalled();
+    } finally {
+      canvas().style.scrollPaddingTop = origPad;
+      canvas().scrollTo = origScrollTo;
+      for (const rect of rects) rect.mockRestore();
+      subscriber.operation({
+        type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0,
+        upserts: [], deletedIds: ["fdc", "fdch", "fz"], order: ids().filter((id) => !["fdc", "fdch", "fz"].includes(id)),
+      });
+    }
+  });
+
+  it("clears the navigation press guard only for the matching pointer or when the tab hides", async () => {
+    const p = block("fp2");
+    const ptr = (type: string, pointerId: number, buttons: number) =>
+      Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, buttons }), { pointerId });
+    // Touch press (pointerId 5) is not cleared by an unrelated mouse hover (pointerId 1, buttons 0).
+    p.dispatchEvent(ptr("pointerdown", 5, 1));
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, buttons: 1 }));
+    window.dispatchEvent(ptr("pointermove", 1, 0));
+    expect(await navigateTo("block/fh2")).toBe(false);
+    window.dispatchEvent(ptr("pointermove", 5, 0));
+    expect(await navigateTo("block/fh2")).toBe(true);
+
+    p.dispatchEvent(ptr("pointerdown", 7, 1));
+    window.dispatchEvent(ptr("lostpointercapture", 1, 0));
+    expect(await navigateTo("block/fh")).toBe(false);
+    window.dispatchEvent(ptr("lostpointercapture", 7, 0));
+    expect(await navigateTo("block/fh")).toBe(true);
+
+    p.dispatchEvent(ptr("pointerdown", 9, 1));
+    expect(await navigateTo("block/fh2")).toBe(false);
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+    expect(await navigateTo("block/fh2")).toBe(true);
+  });
   it("navigates to a cell, an item, a heading or a run without touching the document", async () => {
     const scroll = vi.mocked(Element.prototype.scrollIntoView);
     const { gadget } = globalThis as unknown as { gadget: GadgetStub };

@@ -112,11 +112,10 @@ export function resolveAnchor(editor: Element, { block: id, end: endId, cell, it
   const useCheckVis = editor.isConnected && typeof editor.checkVisibility === "function" && editor.checkVisibility();
   const byId = (wanted: string) => Array.from(editor.children).find((n): n is HTMLElement => idOf(n) === wanted) ?? null;
   const block = byId(id);
-  if (!block || !hasScrollableBox(block, useCheckVis)) return null;
+  if (!block || !hasRenderedTarget(block, useCheckVis)) return null;
   if (endId !== undefined) {
     const end = byId(endId);
-    if (!end || !hasScrollableBox(end, useCheckVis)) return null;
-    // A run named end first is the same run.
+    if (!end || !hasRenderedTarget(end, useCheckVis)) return null;
     return block.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_PRECEDING ? { block: end, end: block } : { block, end };
   }
   if (cell && block.tagName === "TABLE") {
@@ -176,19 +175,96 @@ const isBoxHidden = (el: Element): boolean => {
   const live = computedDisplay(el);
   return live ? live === "none" : !display;
 };
-// Live scrollable-box check for navigation targets: uses native `checkVisibility()` when available,
-// falling back to computed/inline `display` (rejecting `none` and boxless `contents`) for detached/jsdom trees.
-const hasScrollableBox = (el: Element, useCheckVis: boolean): boolean => {
-  if (useCheckVis) return el.checkVisibility();
-  const live = computedDisplay(el) || (el as HTMLElement).style?.display;
-  return live === "contents" ? false : live ? live !== "none" : !isBoxHidden(el);
+/** Whether `el` uses `display: contents` (no CSS box of its own, though its children may render). */
+export const isContentsDisplay = (el: Element): boolean =>
+  (computedDisplay(el) || (el as HTMLElement).style?.display) === "contents";
+const liveInvisible = (el: Element, inherited: boolean): boolean => {
+  if (el.isConnected && typeof getComputedStyle === "function") {
+    const v = getComputedStyle(el).visibility;
+    if (v === "hidden" || v === "collapse") return true;
+    if (v === "visible") return false;
+  }
+  return visibilityHidden(el, inherited);
 };
-// A cell, item or image can be targeted only when it has a scrollable box and no ancestor up through `block` hides or skips it.
+/**
+ * Union bounding rect of visible rendered descendants inside a `display: contents` element,
+ * skipping hidden subtrees and `visibility: hidden` nodes (while honoring `visibility: visible` resets).
+ */
+export function visibleContentsRect(el: Element): DOMRect | null {
+  const doc = el.ownerDocument;
+  const range = typeof doc?.createRange === "function" ? doc.createRange() : null;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const addRect = (r: DOMRect | null | undefined) => {
+    if (!r || (r.width <= 0 && r.height <= 0)) return;
+    if (r.left < left) left = r.left;
+    if (r.top < top) top = r.top;
+    if (r.right > right) right = r.right;
+    if (r.bottom > bottom) bottom = r.bottom;
+  };
+  const opaque = (c: string | undefined) =>
+    !!c && c !== "transparent" && !/(?:(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,|\/)\s*(?:0(?:\.0+)?|\.0+)%?\s*\)$/i.test(c);
+  const hasVisibleBox = (node: Element): boolean => {
+    if (/^(?:IMG|SVG|HR|BR|CANVAS|VIDEO|IFRAME|INPUT|TEXTAREA|SELECT|OBJECT)$/.test(node.tagName)) return true;
+    if (!node.isConnected || typeof getComputedStyle !== "function") return false;
+    const cs = getComputedStyle(node);
+    return (
+      (!!cs.backgroundImage && cs.backgroundImage !== "none") ||
+      opaque(cs.backgroundColor) ||
+      (!!cs.boxShadow && cs.boxShadow !== "none") ||
+      (!!cs.outlineStyle && cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 && opaque(cs.outlineColor)) ||
+      (parseFloat(cs.borderTopWidth) > 0 && opaque(cs.borderTopColor)) ||
+      (parseFloat(cs.borderRightWidth) > 0 && opaque(cs.borderRightColor)) ||
+      (parseFloat(cs.borderBottomWidth) > 0 && opaque(cs.borderBottomColor)) ||
+      (parseFloat(cs.borderLeftWidth) > 0 && opaque(cs.borderLeftColor))
+    );
+  };
+  const walk = (node: Node, invisible: boolean) => {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === Node.TEXT_NODE) {
+        if (invisible || !range || typeof range.getBoundingClientRect !== "function") continue;
+        range.selectNode(c);
+        addRect(range.getBoundingClientRect());
+      } else if (c.nodeType === Node.ELEMENT_NODE) {
+        const child = c as Element;
+        if (isHiddenElement(child) || computedDisplay(child) === "none") continue;
+        const childInv = liveInvisible(child, invisible);
+        if (!childInv && !isContentsDisplay(child) && hasVisibleBox(child)) {
+          addRect(child.getBoundingClientRect());
+        }
+        walk(child, childInv);
+      }
+    }
+  };
+  walk(el, liveInvisible(el, hasInvisibleAncestor(el, null)));
+  return left <= right && top <= bottom ? new DOMRect(left, top, right - left, bottom - top) : null;
+}
+const hasContentsTarget = (el: Element, useCheckVis: boolean): boolean =>
+  visibleContentsRect(el) !== null
+  || (!useCheckVis && Array.from(el.childNodes).some((c) => hasVisibleContent(c, false, true, liveInvisible(el, hasInvisibleAncestor(el, null)))));
+// Live navigation target check: accepts elements with a visible box (`checkVisibility()` when
+// available) and `display: contents` elements whose visible descendant content is rendered.
+const hasRenderedTarget = (el: Element, useCheckVis: boolean): boolean => {
+  const display = computedDisplay(el) || (el as HTMLElement).style?.display;
+  if (display === "contents") return hasContentsTarget(el, useCheckVis);
+  if (useCheckVis) return el.checkVisibility();
+  return display ? display !== "none" : !isBoxHidden(el);
+};
+const isAncestorSkipping = (el: Element, useCheckVis: boolean): boolean => {
+  if (useCheckVis) {
+    if (computedDisplay(el) !== "contents" && !el.checkVisibility()) return true;
+    return getComputedStyle(el).getPropertyValue("content-visibility") === "hidden" && supportsContentVisibility(el);
+  }
+  return computedDisplay(el) === "none" || isHiddenElement(el);
+};
+// A cell, item or image can be targeted only when it renders and no ancestor up through `block` hides or skips it.
 const canTargetSub = (found: Element, block: Element, useCheckVis: boolean): boolean => {
-  if (useCheckVis) return found.checkVisibility();
-  if (!hasScrollableBox(found, false)) return false;
+  const display = computedDisplay(found) || (found as HTMLElement).style?.display;
+  if (display !== "contents") {
+    if (useCheckVis) return found.checkVisibility();
+    if (display ? display === "none" : isBoxHidden(found)) return false;
+  } else if (!hasContentsTarget(found, useCheckVis)) return false;
   for (let el = found.parentElement; el && el !== block.parentElement; el = el.parentElement) {
-    if (computedDisplay(el) === "none" || isHiddenElement(el)) return false;
+    if (isAncestorSkipping(el, useCheckVis)) return false;
   }
   return true;
 };

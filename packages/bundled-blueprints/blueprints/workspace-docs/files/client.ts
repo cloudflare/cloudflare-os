@@ -48,7 +48,7 @@ import {
   readFileAsDataURL,
 } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { RpcTarget } from "capnweb";
-import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, rangeTarget, resolveAnchor, targetAt, type Anchor, type Target } from "./lib/focus.ts";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, isContentsDisplay, parseAnchor, rangeTarget, resolveAnchor, targetAt, visibleContentsRect, type Anchor, type Target } from "./lib/focus.ts";
 
 // The RPC stub to this gadget's Durable Object, which main() is handed.
 let gadget: GadgetStub;
@@ -5453,8 +5453,8 @@ canvas.addEventListener("scroll", () => {
           if (caretRect) {
             if (!overlapsView(caretRect)) caretFocus = false;
           } else {
-            const startRect = nonEmpty(target.cell ?? target.item ?? target.image) ?? target.block.getBoundingClientRect();
-            const endRect = target.end ? target.end.getBoundingClientRect() : startRect;
+            const startRect = nonEmpty(target.cell ?? target.item ?? target.image) ?? boxRect(target.block);
+            const endRect = target.end ? boxRect(target.end) : startRect;
             if (endRect.bottom < view.top || startRect.top > view.bottom || (!target.end && (startRect.right < view.left || startRect.left > view.right))) caretFocus = false;
           }
         }
@@ -5511,19 +5511,28 @@ canvas.addEventListener("mousedown", (e) => {
 // A native drag, which takes the pointer over with a pointercancel, has no presses or releases
 // until it ends; seeing one ends a drag whose dragend never came (see clearNativeDrag). The
 // frame's blur doesn't: a drag can cross to another tab and come back.
-let pressing = false;
+let pressing = false, pressPointerId: number | null = null;
 const released = () => {
   pressing = false;
+  pressPointerId = null;
   if (scrollbarDrag) { scrollbarDrag = false; armUserScrollClear(); }
 };
 const releasedAll = () => { released(); clearNativeDrag(); };
-for (const type of ["pointerdown", "mousedown"]) canvas.addEventListener(type, () => { pressing = true; clearNativeDrag(); }, true);
+canvas.addEventListener("pointerdown", (e) => { pressing = true; pressPointerId = e.pointerId; clearNativeDrag(); }, true);
+canvas.addEventListener("mousedown", () => { pressing = true; clearNativeDrag(); }, true);
 for (const type of ["pointerup", "mouseup"]) window.addEventListener(type, releasedAll, true);
-window.addEventListener("pointercancel", released, true);
+window.addEventListener("pointermove", (e) => {
+  if (pressing && e.buttons === 0 && (pressPointerId === null || e.pointerId === pressPointerId)) releasedAll();
+}, true);
+window.addEventListener("pointercancel", (e) => {
+  if (pressPointerId === null || e.pointerId === pressPointerId) released();
+}, true);
+window.addEventListener("lostpointercapture", (e) => {
+  if (e.buttons === 0 && (pressPointerId === null || e.pointerId === pressPointerId)) released();
+}, true);
 // Not captured: an element's blur (no bubbling) is not the frame's.
 window.addEventListener("blur", released);
-// Leaving the frame -- to ask about the spot in the chat -- frames the caret's block; coming back
-// to work there clears it.
+document.addEventListener("visibilitychange", () => { if (document.hidden) released(); });
 for (const type of ["blur", "focus"]) window.addEventListener(type, queueFocusRing);
 // An image loading above the spot moves it (a load doesn't bubble).
 editor.addEventListener("load", queueFocusRing, true);
@@ -5606,18 +5615,62 @@ function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
   navScrollTimer = setTimeout(() => { navScrolling = false; }, 1500);
   const node = target.cell ?? target.item ?? target.image ?? target.block;
   const heading = node === target.block && !target.end && /^H[1-3]$/.test(node.tagName);
-  node.scrollIntoView({ behavior: smooth && !reducedMotion.matches ? "smooth" : "auto", block: heading ? "start" : "center" });
+  const behavior: ScrollBehavior = smooth && !reducedMotion.matches ? "smooth" : "auto";
+  let content = isContentsDisplay(node) ? visibleContentsRect(node) : null;
+  if (content) {
+    const nodeCs = typeof getComputedStyle === "function" ? getComputedStyle(node) : null;
+    const marginTop = heading ? parseFloat(nodeCs?.scrollMarginTop || "0") || 0 : 0;
+    for (let sc = node.parentElement; sc; sc = sc.parentElement) {
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(sc) : null;
+      const canY = sc === canvas || (sc.scrollHeight > sc.clientHeight && !!cs && /^(auto|scroll|overlay|hidden)$/.test(cs.overflowY));
+      const canX = sc.scrollWidth > sc.clientWidth && !!cs && /^(auto|scroll|overlay|hidden)$/.test(cs.overflowX);
+      if (!canY && !canX) { if (sc === canvas) break; continue; }
+      const view = sc.getBoundingClientRect();
+      const viewTop = view.top + sc.clientTop, viewLeft = view.left + sc.clientLeft;
+      const viewH = sc.clientHeight || view.height, viewW = sc.clientWidth || view.width;
+      const padTop = parseFloat(cs?.scrollPaddingTop || "0") || 0;
+      const padBottom = parseFloat(cs?.scrollPaddingBottom || "0") || 0;
+      const padLeft = parseFloat(cs?.scrollPaddingLeft || "0") || 0;
+      const padRight = parseFloat(cs?.scrollPaddingRight || "0") || 0;
+      const opts: ScrollToOptions = { behavior: sc === canvas ? behavior : "instant" };
+      if (canY) {
+        const portH = Math.max(0, viewH - padTop - padBottom);
+        const inset = heading ? padTop + marginTop : padTop + Math.max(0, (portH - content.height) / 2);
+        opts.top = sc.scrollTop + content.top - viewTop - inset;
+      }
+      if (canX && (content.left < viewLeft + padLeft || content.right > viewLeft + viewW - padRight)) {
+        const portW = Math.max(0, viewW - padLeft - padRight);
+        const insetX = padLeft + Math.max(0, (portW - content.width) / 2);
+        opts.left = sc.scrollLeft + content.left - viewLeft - insetX;
+      }
+      if (opts.top !== undefined || opts.left !== undefined) {
+        if (typeof sc.scrollTo === "function") sc.scrollTo(opts);
+        else {
+          if (opts.top !== undefined) sc.scrollTop = opts.top;
+          if (opts.left !== undefined) sc.scrollLeft = opts.left;
+        }
+        if (sc !== canvas) content = visibleContentsRect(node) ?? content;
+      }
+      if (sc === canvas) break;
+    }
+  } else {
+    node.scrollIntoView({ behavior, block: heading ? "start" : "center" });
+  }
   flashTarget(target);
   queueFocusRing();
   focusReporter?.report(force);
   return true;
 }
+// Bounding rect of `node`, using visible descendant bounds only when `node` is boxless (`display: contents`).
+function boxRect(node: Element): DOMRect {
+  return isContentsDisplay(node) ? visibleContentsRect(node) ?? node.getBoundingClientRect() : node.getBoundingClientRect();
+}
 // Where an overlay marks `target`: around its cell, item or image, or behind its run of blocks.
 function targetRect({ block, end, cell, item, image }: Target) {
   const part = cell ?? item ?? image;
-  if (part) { const r = part.getBoundingClientRect(); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
+  if (part) { const r = boxRect(part); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
   const r = washRect(block);
-  return end ? new DOMRect(r.left, r.top, r.width, end.getBoundingClientRect().bottom + 3 - r.top) : r;
+  return end ? new DOMRect(r.left, r.top, r.width, boxRect(end).bottom + 3 - r.top) : r;
 }
 let flash: HTMLElement | null = null;
 function flashTarget(target: Target) {
@@ -5760,7 +5813,10 @@ function flashOnLayer(className: string, rect: DOMRect, keyframes: Keyframe[], o
 }
 // The block's highlight area: the same box block selection uses.
 function washRect(node: Element) {
-  const r = node.getBoundingClientRect(), cb = contentBox();
+  const r = boxRect(node), cb = contentBox();
+  if (isContentsDisplay(node) && (r.right < cb.left || r.left > cb.right)) {
+    return new DOMRect(r.left - 2, r.top - 3, r.width + 4, r.height + 6);
+  }
   return new DOMRect(cb.left - BOX_INSET, r.top - 3, cb.right - cb.left + 2 * BOX_INSET, r.height + 6);
 }
 
