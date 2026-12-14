@@ -1284,13 +1284,12 @@ function parsePermissionDetail(value: unknown): DrivePermissionDetail {
 }
 
 /**
- * One permission of a file, or `undefined` for one that belongs to a view of the file: that is
- * access to the view, not to the file, and Drive documents a role for it that no file permission
- * has, so it is left out before anything else of it is read. An expiry is never read.
+ * A view grant isn't a file permission and can have a different role. Remember metadata views
+ * for preflight, but skip all view grants before parsing file-specific fields.
  */
-function parsePermission(value: unknown): DrivePermissionRecord | undefined {
+function parsePermission(value: unknown): DrivePermissionRecord | "metadata" | undefined {
   if (!isRecord(value)) throw new Error("Invalid Google Drive permission response");
-  if (value.view !== undefined) return undefined;
+  if (value.view !== undefined) return value.view === "metadata" ? "metadata" : undefined;
   if (typeof value.id !== "string" || !value.id || !isPermissionType(value.type) ||
       !isPermissionRole(value.role)) {
     throw new Error("Invalid Google Drive permission response");
@@ -1321,7 +1320,7 @@ function parsePermission(value: unknown): DrivePermissionRecord | undefined {
 /** The permission a write answered with. One that belongs to a view cannot be what a write made. */
 function parseWrittenPermission(value: unknown): DrivePermissionRecord {
   let permission = parsePermission(value);
-  if (!permission) throw new Error("Invalid Google Drive permission response");
+  if (typeof permission !== "object") throw new Error("Invalid Google Drive permission response");
   return permission;
 }
 
@@ -2110,16 +2109,12 @@ export class DriveApi {
       supportsAllDrives: "true",
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
-    let hasMetadataView = false;
     let page = parseListPage(
       await this.#getUnknown(`/files/${encodeURIComponent(fileId)}/permissions`, params),
-      "permissions", value => {
-        if (isRecord(value) && value.view === "metadata") hasMetadataView = true;
-        return parsePermission(value);
-      });
+      "permissions", parsePermission);
     return {
-      permissions: page.permissions.filter(permission => permission !== undefined),
-      ...(hasMetadataView ? { hasMetadataView: true } : {}),
+      permissions: page.permissions.filter(permission => typeof permission === "object"),
+      ...(page.permissions.includes("metadata") ? { hasMetadataView: true } : {}),
       ...(page.nextPageToken ? { nextPageToken: page.nextPageToken } : {}),
     };
   }
