@@ -39,6 +39,15 @@ describe("preflightMatcher", () => {
     expect(preflightMatcher(doc, ["missing"])(alice).status).toBe("unknown");
   });
 
+  it("preserves a Drive file denial without assuming a reader can download its content", () => {
+    const evaluate = preflightMatcher({ subresources: [{
+      subresourceId: "drive/file/123", url: file,
+      access: { kind: "principals", principals: [{ kind: "email", email: alice }] },
+    }] }, ["drive/file/123", "drive/content/123"]);
+    expect(evaluate(alice)).toEqual({ status: "unknown" });
+    expect(evaluate(bob)).toEqual({ status: "denied", resources: [{ url: file }] });
+  });
+
   it("requires every read, returning distinct denied URLs only, even alongside unknowns", () => {
     const evaluate = preflightMatcher({ ...doc, subresources: [
       { subresourceId: "a", access: { kind: "private" }, url: file },
