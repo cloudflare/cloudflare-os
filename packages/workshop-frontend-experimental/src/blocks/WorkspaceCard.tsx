@@ -6,7 +6,7 @@ import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { MemberAvatars, type ListedMember } from './MemberAvatars'
 import { StarButton } from './StarButton'
 import { UnreadDot } from './UnreadDot'
@@ -36,7 +36,7 @@ export type WorkspaceCardProps = {
   chatsPaused?: boolean
   /** How the viewer may take it out of their list, from its more menu. */
   removal?: WorkspaceMoreMenuProps['removal']
-  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there from its more menu. */
   sidebar?: SidebarPinning
   /** What else can be done to it from its more menu, for whoever may (`WorkspaceMoreItems`). */
   more?: WorkspaceMoreActions
@@ -50,7 +50,7 @@ const HIGHLIGHT = 'group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kum
 
 /**
  * One workspace on the Workspaces page, as a card: its icon, and under it its title, on two lines
- * at most, then on one line when it was last active, after a dot while it has anything unread and a mark while its chats are not kept up to date and one while it is pinned to the sidebar, and, at its end, who has access to it. Pointed at, its star shows in its corner; a starred
+ * at most, then on one line when it was last active, after a dot while it has anything unread and a mark while its chats are not kept up to date, and, at its end, who has access to it. Pointed at, its star shows in its corner; a starred
  * one keeps its star. Right-clicked, or pressed and held on a touch screen, it has its more menu
  * (`WorkspaceMoreItems`). Renamed from there, its title is typed where it is, and the card opens
  * nothing until that is done.
@@ -71,7 +71,6 @@ export const WorkspaceCard = ({ workspaceLabel, workspaceLook, title, time, memb
           <span className="flex min-w-0 items-center gap-1.5">
             {unread && <UnreadDot />}
             {chatsPaused && <ChatsPausedMark />}
-            {sidebar?.pinned && <SidebarPinMark />}
             <span className="truncate text-sm text-kumo-subtle">{time}</span>
           </span>
           {members && members.length > 0 && <MemberAvatars members={members} count={memberCount} small />}

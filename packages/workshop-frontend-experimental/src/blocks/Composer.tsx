@@ -238,7 +238,11 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const waiting = links ? links.lines.filter(({ pending, problem: failed, ask }) => pending || failed || ask) : []
   // The draft has been sent and it is not known yet whether it went: it stays as it is meanwhile.
   const [sending, setSending] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  // Over the buttons once it does not fit on the line beside them, and whenever it says what the
+  // viewer is looking at: that pill is there unasked and can be most of a line, which would leave
+  // the words what little is left between it and the buttons.
+  const expanded = overflows || focusPill !== undefined
   // Asked to stop and not yet stopped: steering would be refused, and asking again is no use.
   const [stopping, setStopping] = useState(false)
   if (stopping && !stop) setStopping(false)
@@ -573,7 +577,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
       // Always measure at the compact width: the wider expanded field may fit the
       // same text on one line, which would otherwise make the layout oscillate.
       const lineHeight = Number.parseFloat(getComputedStyle(measure).lineHeight)
-      setExpanded(measure.getBoundingClientRect().height > lineHeight + 1)
+      setOverflows(measure.getBoundingClientRect().height > lineHeight + 1)
       // Only measure the fixed-width probes, never the animated field. Otherwise
       // each animation frame changes the target and restarts the height transition.
       field.style.setProperty('--composer-line-height', `${lineHeight}px`)

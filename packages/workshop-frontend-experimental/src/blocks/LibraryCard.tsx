@@ -7,7 +7,7 @@ import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { StarButton } from './StarButton'
 import { TemplatePreview } from './TemplatePreview'
 import { WaitingBadge } from './WaitingBadge'
@@ -34,7 +34,7 @@ export type LibraryCardProps = {
   onSelect: () => void
   /** What else can be done to it from its more menu, for whoever may (`LibraryMoreItems`). */
   more?: LibraryMoreActions
-  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there from its more menu. */
   sidebar?: SidebarPinning
   /** How many things it asks that wait on the user, which it says at the end of its last line. */
   waiting?: number
@@ -51,7 +51,7 @@ const TOOLTIP_DELAY = 150
  * One output on the Library page, as a card, as a template is one (`TemplateCard`): a picture of
  * what it is (`TemplatePreview`), with the icon of the workspace it is in in its corner, which goes
  * there, and its type's beside that, then its title, and at its end whose it is, as their picture,
- * and when it was, and a mark while it is pinned to the sidebar. Each of those says what it is
+ * and when it was. Each of those says what it is
  * when pointed at. Pointed at, its star shows in its corner; a starred one keeps its star.
  * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
  * Renamed from there, its title is typed where it is, and the card opens nothing until that is done.
@@ -86,7 +86,6 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
             </Tooltip>
           )}
           {time && <span className="truncate">{time}</span>}
-          {sidebar?.pinned && <SidebarPinMark />}
           {waiting > 0 && <WaitingBadge count={waiting} className="ms-auto" />}
         </span>
       </span>

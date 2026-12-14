@@ -6,7 +6,7 @@ import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { MemberAvatars, type ListedMember } from './MemberAvatars'
 import { RowAction } from './RowAction'
 import { StarButton } from './StarButton'
@@ -37,7 +37,7 @@ export type WorkspaceRowProps = {
   chatsPaused?: boolean
   /** How the viewer may take it out of their list, from its more menu. */
   removal?: WorkspaceMoreMenuProps['removal']
-  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there from its more menu. */
   sidebar?: SidebarPinning
   /** What else can be done to it from its more menu, for whoever may (`WorkspaceMoreItems`). */
   more?: WorkspaceMoreActions
@@ -50,7 +50,7 @@ const ROW = 'flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-3 pr-2.5 pl-3
 
 /**
  * One workspace on the Workspaces page, on one line: its icon and title, a dot while it has
- * anything unread, a mark while its chats are not kept up to date and one while it is pinned to the sidebar, and at the far end who has access to it and when it was last active. Pointed at, its star slides out at the end; a starred one keeps
+ * anything unread, a mark while its chats are not kept up to date, and at the far end who has access to it and when it was last active. Pointed at, its star slides out at the end; a starred one keeps
  * its star out. Right-clicked, or pressed and held on a touch screen, it has its more menu
  * (`WorkspaceMoreItems`). Renamed from there, its title is typed where it is, and the row opens
  * nothing until that is done. On a narrow screen the line has room for less: the time is left out.
@@ -66,7 +66,6 @@ export const WorkspaceRow = ({ workspaceLabel, workspaceLook, title, time, membe
       {name}
       {unread && <UnreadDot />}
       {chatsPaused && <ChatsPausedMark />}
-      {sidebar?.pinned && <SidebarPinMark />}
       {members && members.length > 0 && <MemberAvatars members={members} count={memberCount} />}
       {time && <span className="shrink-0 text-end text-kumo-subtle max-md:hidden">{time}</span>}
     </>

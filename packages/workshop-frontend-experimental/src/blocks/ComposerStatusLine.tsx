@@ -3,12 +3,6 @@ import { Select, type SelectOption, Tooltip } from '@gadgets/ui'
 import { formatCost, formatExactCost, formatTokenCount } from '@/components/usageFormat'
 
 export type ComposerStatusLineProps = {
-  /** The model that answers. Left out while the models are being read, and for a user who has none. */
-  model?: {
-    value: string
-    options: SelectOption<string>[]
-    onChange: (id: string) => void
-  }
   /** What the chat's context holds, as the server measured it. */
   context?: {
     /**
@@ -62,20 +56,15 @@ const Figure = ({ tip, children }: { tip: ReactNode; children: ReactNode }) => (
 )
 
 /**
- * What a chat is running on, under its composer, for those who build on the app: the model on the
- * left, which can be changed there, and on the right what the context holds and what the chat has
- * cost. Shortened figures, exact when pointed at.
+ * What a chat has used, under its composer, at its end, for those who build on the app: what the
+ * context holds and what the chat has cost. Shortened figures, exact when pointed at. The model
+ * that answers is not here: the composer has it, before its send button.
  */
-export const ComposerStatusLine = ({ model, context, cost, problem }: ComposerStatusLineProps) => {
+export const ComposerStatusLine = ({ context, cost, problem }: ComposerStatusLineProps) => {
   const text = context && (contextText(context) ?? (context.sizes ? 'Context size' : undefined))
   return (
     <div className="flex flex-col gap-0.5 px-1 text-xs text-kumo-subtle">
-      <div className="flex min-h-7 items-center justify-between gap-3">
-        <div className="min-w-0 max-w-[60%]">
-          {model && model.options.length > 0 && (
-            <Select aria-label="Model" value={model.value} options={model.options} onValueChange={model.onChange} searchable={model.options.length > 8} compact={{ align: 'start', medium: true }} />
-          )}
-        </div>
+      <div className="flex min-h-7 items-center justify-end">
         <div className="flex shrink-0 items-center">
           {context && text !== undefined && (
             context.sizes

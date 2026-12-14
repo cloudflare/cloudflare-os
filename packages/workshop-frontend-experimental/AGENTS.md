@@ -786,8 +786,8 @@ its more menu: it opens where it is right-clicked, or pressed and held on a touc
 (`ContextMenu`, with `WorkspaceMoreItems` or `LibraryMoreItems`, the items `WorkspaceMoreMenu`
 and `LibraryMoreMenu` put behind a button elsewhere), and not while its title is being renamed
 from it. Both menus are laid out alike: Open, Open in new tab, Copy link and Pin to sidebar (or
-Unpin), whose mark (`SidebarPinMark`, a small pin) is on the row or card while it is pinned
-(`SidebarPinning`); then what is for whoever may (for a workspace New chat, Rename, Invite user…
+Unpin, `SidebarPinning`), which nothing on the row or card marks: what is pinned is seen in the
+sidebar, and a mark beside the star read as a second way to favourite it; then what is for whoever may (for a workspace New chat, Rename, Invite user…
 where `shareStanding` lets them, and Workspace settings); a workspace's then Mark as read and
 Mute, then Report feedback; and after a line Delete. Pinned from a menu, it comes first among the
 tiles (`leavePinOrder`, `useSidebarPinning` for an output).
@@ -1341,9 +1341,7 @@ shown is the Thinking setting.
 Preferences' Developer mode, under Advanced (`prefs/devMode.ts`, kept on this device and read by `useDevMode`; defined
 once in `usePreferenceSettings`, so ⌘K flips it too) shows what is for those who build on the app,
 and nothing else changes while it is off. A chat has, under its composer, `ChatStatusLine`
-(`ComposerStatusLine` block): the model on the left, which is the default model, so choosing another
-there is choosing it in the settings (`setPreferred`, which tells `useDefaultModel`), and on the
-right what the context holds with its share of the budget in brackets (`83.3K (42%)`), and what the chat has cost, in short figures with
+(`ComposerStatusLine` block), at its end (the model is the composer's to choose, above): what the context holds with its share of the budget in brackets (`83.3K (42%)`), and what the chat has cost, in short figures with
 the exact ones in a tooltip. The usage is the chat's metadata (`ChatSnapshot.usage`: `totalTokens`
 and `contextBudget`, `totalCost`, the cache counts). The share is the server's: `totalTokens` is the
 last step's tokens, and `contextBudget` the prompt budget the agent compacts against on the model
@@ -1378,7 +1376,9 @@ where it no longer offers it.
 (`GatekeeperAppsProvider`, `useGatekeeperApps()`) is read on each connection and again whenever
 the user's accounts change, so turning a tool on or off shows without a refresh. Each app gets a
 sidebar row under Automations with its own icon (`MaskIcon`, or a window), a ⌘K Go to entry, and a
-page at `/apps/$appId` (`GatekeeperAppPane`). Old `/gatekeepers/<id>` links redirect there, and
+page at `/apps/$appId` (`GatekeeperAppPane`). Scheduled Tasks' app is the one left out of the
+list (`LISTED_ELSEWHERE`, by its gatekeeper's id), as its schedules are on the Automations page; its
+address still shows it. Old `/gatekeepers/<id>` links redirect there, and
 `/gatekeepers/<id>/<path>` to `/apps/<id>/<path>`, the place in the app (`routes/-legacy.ts`).
 
 The app runs in a frame sandboxed with no origin (`allow-scripts allow-modals`, as the old app had
@@ -1391,7 +1391,7 @@ the window for its own dialogs, going to a workspace, starting a chat with a pro
 composer, looking up workspace titles, and the Workshop's person picker. The picker
 (`UserPickerDialog`, logic in `UserPicker.ts`, plain and tested) gets a ticket for one person at a
 time and gives it to the app's frame, never to the gatekeeper. Done waits for whoever is being
-added. No gatekeeper is named anywhere in this code.
+added. No gatekeeper is named anywhere else in this code.
 
 ## Automations
 
