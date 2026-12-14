@@ -677,10 +677,11 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             }}
           />
         </div>
-        {/* What the draft holds besides its words, said as it changes: its pills are out of the
-            cursor's reach, so they are not come across by reading the draft. */}
+        {/* What the draft holds besides its words, and what the agent will see beside it, said as
+            they change: its pills are out of the cursor's reach, and the line over it further
+            still, so they are not come across by reading the draft. */}
         <span className="sr-only" role="status">
-          {[...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
+          {[...(including ? [`Agent sees ${focusSpoken(offered)}`] : []), ...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
         </span>
         <span id={removalHint} className="sr-only">Backspace at the start of the message removes what it holds, the last added first.</span>
         <div

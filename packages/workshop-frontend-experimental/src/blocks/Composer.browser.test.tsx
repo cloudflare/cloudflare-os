@@ -497,6 +497,16 @@ it('says what the agent will see of what the viewer is looking at, which goes wi
   await expect.poll(seen).toBeNull()
 })
 
+it('says what the agent will see to a screen reader with what the draft holds, and keeps a long spot clear of the way to take it off', async () => {
+  container.style.width = '260px'
+  await render({ viewing: { ...cell, spot: { anchor: 's9', label: 'Quarterly numbers for the whole of the northern region › B2' } } })
+  const status = () => [...container.querySelectorAll('form [role="status"]')].map((each) => each.textContent).filter((text) => text?.startsWith('Agent sees'))
+  await expect.poll(status).toEqual(['Agent sees Quarterly numbers for the whole of the northern region › B2, in Budget'])
+  const remove = container.querySelector<HTMLElement>('form [aria-label^="Don’t let the agent see"]')!
+  const edge = remove.getBoundingClientRect().left
+  for (const part of remove.previousElementSibling!.querySelectorAll('span')) expect(part.getBoundingClientRect().right).toBeLessThanOrEqual(edge + 0.5)
+})
+
 it('sends what the viewer is looking at with words that steer a working agent', async () => {
   const onSend = await render({ viewing: cell, stop: { waiting: [], onStop: () => false } })
   await expect.poll(seen).toBe('Q3 › cell B7')

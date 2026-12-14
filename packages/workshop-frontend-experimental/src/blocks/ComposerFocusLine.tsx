@@ -8,14 +8,15 @@ const TRANSITION = { duration: 0.18, ease: [0.25, 0.1, 0.25, 1] } as const
 
 /**
  * What a focus is called on its line: the spot, where its page named one, with where it is kept
- * whole and what is there cut short where there is no room; or the gadget.
+ * whole and what is there cut short where there is no room; or the gadget. Where it is is cut
+ * short too once it is long, or by itself wider than the line, so that it stays clear of the ×.
  */
 const Name = ({ focus: { title, spot } }: { focus: DraftFocus }) => {
   if (!spot) return <span className="min-w-0 truncate">{title}</span>
   const { where, what } = spotParts(spot.label)
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <span className="max-w-40 shrink-0 truncate">{where}</span>
+      <span className="max-w-[min(10rem,100%)] shrink-0 truncate">{where}</span>
       {/* Read as one, where it is read as text: the gap between them is the flex box's. */}
       {what && <>{' '}<span className="min-w-0 truncate">› {what}</span></>}
     </span>
