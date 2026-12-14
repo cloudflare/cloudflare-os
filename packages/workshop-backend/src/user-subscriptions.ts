@@ -7,7 +7,7 @@ export const MAX_SUBSCRIPTIONS = 64;
 
 // A plain object with a symbol property loses its cleanup when sent through RPC.
 @validateRpc()
-class SubscriptionLease extends RpcTarget {
+export class SubscriptionLease extends RpcTarget {
   #release: () => void;
 
   constructor(release: () => void) {

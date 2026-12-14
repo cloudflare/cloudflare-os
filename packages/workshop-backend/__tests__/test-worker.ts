@@ -4,10 +4,12 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import type {
   AccountDescription,
+  AccountResourceGrants,
   AppUiContext,
   GatekeeperUiFrame,
   GatekeeperUserSelection,
   GatekeeperUserVerifier,
+  SupportedResource,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { GatekeeperConnectCallbackImpl } from "../src/user.js";
 import { LoginConnectCallbackImpl } from "../src/auth/login-flow.js";
@@ -91,32 +93,86 @@ export class FakeGatekeeperVerifier
 /** What each FakeGatekeeperAccount has been asked to do, by its `name` prop. */
 const accountCalls = new Map<string, string[]>();
 const pausedDescriptions = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+const overrideResourceGrants = new Map<string, AccountResourceGrants>();
+const armedFailedGrantReads = new Set<string>();
+interface HeldGrantRead {
+  entered: PromiseWithResolvers<void>;
+  release: PromiseWithResolvers<void>;
+  claimed: boolean;
+}
+const heldGrantReadQueues = new Map<string, HeldGrantRead[]>();
+interface HeldSupportedResourcesRead {
+  entered: PromiseWithResolvers<void>;
+  release: PromiseWithResolvers<boolean>;
+  claimed: boolean;
+}
+const heldSupportedResourcesQueues = new Map<string, HeldSupportedResourcesRead[]>();
 
 /** A ticket a FakeGatekeeperAccount redeems when its UI is next opened, by account name. */
 const stashedTickets = new Map<string, string>();
 
-/**
- * A gatekeeper account as the Workshop sees one: a persistent stub it can store and call back into.
- * Records calls by `props.name` so a test can ask any instance what happened (`calls()`); with
- * `failRevoke` / `failDescribe`, that method rejects after being recorded.
- */
-export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
-  name: string; failRevoke?: boolean; failDescribe?: boolean; providesUi?: boolean;
+type FakeGatekeeperAccountProps = {
+  name: string;
+  failRevoke?: boolean;
+  failDescribe?: boolean;
+  failResourceGrants?: boolean;
+  providesUi?: boolean;
   description?: AccountDescription;
-}> {
-  #record(call: string) {
-    const calls = accountCalls.get(this.ctx.props.name) ?? [];
-    calls.push(call);
-    accountCalls.set(this.ctx.props.name, calls);
+  supportedResources?: SupportedResource[];
+  resourceGrants?: AccountResourceGrants;
+};
+
+function recordAccountCall(name: string, call: string) {
+  const calls = accountCalls.get(name) ?? [];
+  calls.push(call);
+  accountCalls.set(name, calls);
+}
+
+/**
+ * Fake gatekeeper account that does not implement `getResourceGrants()`, matching a gatekeeper
+ * Worker from before this RPC method was rolled out.
+ */
+export class UnupgradedFakeGatekeeperAccount
+    extends WorkerEntrypoint<Cloudflare.Env, FakeGatekeeperAccountProps> {
+  async holdNextSupportedResources(): Promise<void> {
+    let queue = heldSupportedResourcesQueues.get(this.ctx.props.name);
+    if (!queue) {
+      queue = [];
+      heldSupportedResourcesQueues.set(this.ctx.props.name, queue);
+    }
+    queue.push({
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<boolean>(),
+      claimed: false,
+    });
   }
 
-  async getSupportedResources() {
-    this.#record("getSupportedResources");
-    return [];
+  async waitNextSupportedResourcesEntered(): Promise<void> {
+    const queue = heldSupportedResourcesQueues.get(this.ctx.props.name);
+    await queue?.at(-1)?.entered.promise;
+  }
+
+  async releaseHeldSupportedResources(fail = false): Promise<void> {
+    const queue = heldSupportedResourcesQueues.get(this.ctx.props.name);
+    const held = queue?.shift();
+    if (queue && queue.length === 0) heldSupportedResourcesQueues.delete(this.ctx.props.name);
+    held?.release.resolve(fail);
+  }
+
+  async getSupportedResources(): Promise<SupportedResource[]> {
+    recordAccountCall(this.ctx.props.name, "getSupportedResources");
+    const held = heldSupportedResourcesQueues.get(this.ctx.props.name)?.find(entry => !entry.claimed);
+    if (held) {
+      held.claimed = true;
+      held.entered.resolve();
+      const shouldFail = await held.release.promise;
+      if (shouldFail) throw new Error("getSupportedResources failed");
+    }
+    return this.ctx.props.supportedResources ?? [];
   }
 
   async describe(): Promise<AccountDescription> {
-    this.#record("describe");
+    recordAccountCall(this.ctx.props.name, "describe");
     const paused = pausedDescriptions.get(this.ctx.props.name);
     if (paused) await paused.promise;
     if (this.ctx.props.failDescribe) throw new Error("private provider response body");
@@ -128,16 +184,16 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
   }
 
   async revoke(): Promise<void> {
-    this.#record("revoke");
+    recordAccountCall(this.ctx.props.name, "revoke");
     if (this.ctx.props.failRevoke) throw new Error("revoke failed");
   }
 
   async commitReconnect(stageId: string): Promise<void> {
-    this.#record(`commitReconnect(${stageId})`);
+    recordAccountCall(this.ctx.props.name, `commitReconnect(${stageId})`);
   }
 
   async reconnect(): Promise<{ url: string }> {
-    this.#record("reconnect");
+    recordAccountCall(this.ctx.props.name, "reconnect");
     return { url: `https://gk.example/reconnect/${this.ctx.props.name}` };
   }
 
@@ -146,7 +202,7 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
    * every requested resource.
    */
   async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
-    this.#record(`ensureResources(${resourceUrlPatterns.join(",")})`);
+    recordAccountCall(this.ctx.props.name, `ensureResources(${resourceUrlPatterns.join(",")})`);
     if (resourceUrlPatterns.length === 0) return {};
     return { url: `https://gk.example/expand/${this.ctx.props.name}` };
   }
@@ -175,7 +231,7 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
         outcome = `error: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
-    this.#record(`startAppUi(${context.isAdmin}, ${outcome})`);
+    recordAccountCall(this.ctx.props.name, `startAppUi(${context.isAdmin}, ${outcome})`);
     return { iframeHtml: "<!doctype html>", ui: new RpcStub(new RpcTarget()) };
   }
 
@@ -189,6 +245,64 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
       pausedDescriptions.get(this.ctx.props.name)?.resolve();
       pausedDescriptions.delete(this.ctx.props.name);
     }
+  }
+}
+
+/**
+ * A gatekeeper account as the Workshop sees one: a persistent stub it can store and call back into.
+ * Records calls by `props.name` so a test can ask any instance what happened (`calls()`); with
+ * `failRevoke` / `failDescribe` / `failResourceGrants`, that method rejects after being recorded.
+ */
+export class FakeGatekeeperAccount extends UnupgradedFakeGatekeeperAccount {
+  async setResourceGrants(grants: AccountResourceGrants): Promise<void> {
+    overrideResourceGrants.set(this.ctx.props.name, grants);
+  }
+
+  async failNextResourceGrants(): Promise<void> {
+    armedFailedGrantReads.add(this.ctx.props.name);
+  }
+
+  async holdNextResourceGrants(): Promise<void> {
+    let queue = heldGrantReadQueues.get(this.ctx.props.name);
+    if (!queue) {
+      queue = [];
+      heldGrantReadQueues.set(this.ctx.props.name, queue);
+    }
+    queue.push({
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+      claimed: false,
+    });
+  }
+
+  async waitNextResourceGrantsEntered(): Promise<void> {
+    const queue = heldGrantReadQueues.get(this.ctx.props.name);
+    await queue?.at(-1)?.entered.promise;
+  }
+
+  async releaseHeldResourceGrants(): Promise<void> {
+    const queue = heldGrantReadQueues.get(this.ctx.props.name);
+    const held = queue?.shift();
+    if (queue && queue.length === 0) heldGrantReadQueues.delete(this.ctx.props.name);
+    held?.release.resolve();
+  }
+
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    recordAccountCall(this.ctx.props.name, "getResourceGrants");
+    const held = heldGrantReadQueues.get(this.ctx.props.name)?.find(entry => !entry.claimed);
+    if (held) {
+      held.claimed = true;
+      const snapshot = overrideResourceGrants.get(this.ctx.props.name)
+          ?? this.ctx.props.resourceGrants ?? {};
+      held.entered.resolve();
+      await held.release.promise;
+      if (this.ctx.props.failResourceGrants) throw new Error("getResourceGrants failed");
+      return snapshot;
+    }
+    if (armedFailedGrantReads.delete(this.ctx.props.name) || this.ctx.props.failResourceGrants) {
+      throw new Error("getResourceGrants failed");
+    }
+    return overrideResourceGrants.get(this.ctx.props.name) ?? this.ctx.props.resourceGrants ?? {};
   }
 }
 
