@@ -37,6 +37,13 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
     revokeShareLink: vi.fn<Overseer['revokeShareLink']>(async () => []),
     previewRevokeShareLink: vi.fn<Overseer['previewRevokeShareLink']>(async () => lost),
     changeDefaultShareLink: vi.fn<Overseer['changeDefaultShareLink']>(async () => ({ key: 'swapped', linkId: 'new', affected: [] })),
+    getGatekeeperById: vi.fn<SharingOverseer['getGatekeeperById']>((id) => ({
+      getId: vi.fn(async () => id),
+      listChatsUsing: vi.fn(async () => []),
+      remove: vi.fn(async () => {}),
+      [Symbol.dispose]: vi.fn(),
+    }) as unknown as ReturnType<SharingOverseer['getGatekeeperById']>),
+    deleteChat: vi.fn<Overseer['deleteChat']>(async () => {}),
     onRpcBroken: (callback: (error: unknown) => void) => { broken = callback },
     [Symbol.dispose]: vi.fn<() => void>(),
   } satisfies SharingOverseer
@@ -242,5 +249,80 @@ describe('SharingSession', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('deduplicates chats across connections and disposes every gatekeeper stub', async () => {
+    const { overseer } = fakeOverseer()
+    const disposed: number[] = []
+    overseer.getGatekeeperById.mockImplementation((id) => ({
+      getId: async () => id,
+      listChatsUsing: async () => id === 1
+        ? [{ id: 10, title: 'Planning' }, { id: 11, title: 'Review' }]
+        : [{ id: 11, title: 'Review' }, { id: 12, title: 'Retro' }],
+      remove: async () => {},
+      [Symbol.dispose]: () => disposed.push(id),
+    }) as unknown as ReturnType<SharingOverseer['getGatekeeperById']>)
+
+    const session = new SharingSession(sharing(overseer))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot().status).toBe('ready'))
+
+    const chats = await session.listConnectionChats([1, 2])
+    expect(chats).toEqual([
+      { id: 10, title: 'Planning' },
+      { id: 11, title: 'Review' },
+      { id: 12, title: 'Retro' },
+    ])
+    expect(disposed).toEqual([1, 2])
+    session.stop()
+  })
+
+  it('deletes chats before removing connections and refreshes requirements', async () => {
+    const { overseer } = fakeOverseer()
+    const events: string[] = []
+    overseer.listObserverRequirements
+      .mockResolvedValueOnce([{ gatekeeperId: 5, vendorId: 'google', resourceTitle: 'Budget' }])
+      .mockResolvedValueOnce([])
+    overseer.getGatekeeperById.mockImplementation((id) => ({
+      getId: async () => { events.push(`getId:${id}`); return id },
+      listChatsUsing: async () => [],
+      remove: async () => { events.push(`remove:${id}`) },
+      [Symbol.dispose]: () => { events.push(`dispose:${id}`) },
+    }) as unknown as ReturnType<SharingOverseer['getGatekeeperById']>)
+    overseer.deleteChat.mockImplementation(async (chatId) => { events.push(`deleteChat:${chatId}`) })
+
+    const session = new SharingSession(sharing(overseer))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({
+      status: 'ready',
+      requirements: [{ gatekeeperId: 5, vendorId: 'google', resourceTitle: 'Budget' }],
+    }))
+
+    await session.deleteConnections([5], [10, 11])
+    expect(events).toEqual(['getId:5', 'deleteChat:10', 'deleteChat:11', 'remove:5', 'dispose:5'])
+    expect(session.getSnapshot()).toMatchObject({ status: 'ready', requirements: [] })
+    session.stop()
+  })
+
+  it('keeps connections intact when deleting a chat fails', async () => {
+    const { overseer } = fakeOverseer()
+    const remove = vi.fn(async () => {})
+    const dispose = vi.fn()
+    overseer.getGatekeeperById.mockImplementation((id) => ({
+      getId: async () => id,
+      listChatsUsing: async () => [],
+      remove,
+      [Symbol.dispose]: dispose,
+    }) as unknown as ReturnType<SharingOverseer['getGatekeeperById']>)
+    overseer.deleteChat.mockRejectedValueOnce(new Error('boom'))
+
+    const session = new SharingSession(sharing(overseer))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot().status).toBe('ready'))
+
+    await expect(session.deleteConnections([5], [10])).rejects.toThrow('Connection kept because one chat could not be deleted.')
+    expect(remove).not.toHaveBeenCalled()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    session.stop()
   })
 })

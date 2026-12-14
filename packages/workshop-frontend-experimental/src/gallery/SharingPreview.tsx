@@ -134,6 +134,13 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
     }),
+    getGatekeeperById: (id: number) => ({
+      getId: () => later(() => id),
+      listChatsUsing: () => later(() => [{ id: 1, title: 'Q3 planning chat' }]),
+      remove: () => later(() => {}),
+      [Symbol.dispose]: () => {},
+    }) as unknown as ReturnType<SharingOverseer['getGatekeeperById']>,
+    deleteChat: () => later(() => {}),
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},
   } satisfies SharingOverseer

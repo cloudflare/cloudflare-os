@@ -1,9 +1,11 @@
 import type {
   AffectedCollaborator,
+  AiChatMetadata,
   CollaboratorInfo,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   Overseer,
+  WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
@@ -21,9 +23,18 @@ type Calls =
   | 'revokeShareLink'
   | 'previewRevokeShareLink'
   | 'changeDefaultShareLink'
+  | 'deleteChat'
+
+/** The part of a gatekeeper stub that deleting a protected resource uses, and its lease. */
+export type SharingGatekeeper = {
+  getId(): Promise<WorkpieceId>
+  listChatsUsing(): Promise<Pick<AiChatMetadata, 'id' | 'title'>[]>
+  remove(): Promise<void>
+} & Disposable
 
 /** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
 export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
+  getGatekeeperById(id: WorkpieceId): SharingGatekeeper
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
 }
@@ -200,6 +211,65 @@ export class SharingSession {
     const run = this.#run
     const collaborators = await overseer.listCollaborators()
     if (run === this.#run) this.#update({ collaborators })
+  }
+
+  /** Reads the protected resources in scope again, keeping what is shown up meanwhile. */
+  async #reloadRequirements() {
+    const sharing = this.source.sharing
+    if (!sharing) return
+    const overseer = this.#require()
+    const run = this.#run
+    const requirements = await overseer.listObserverRequirements(grantOf(sharing.target))
+    if (run === this.#run) this.#update({ requirements })
+  }
+
+  /**
+   * Lists the chats that have read data through any of `gatekeeperIds`, deduplicated by chat id.
+   * Deleting those connections requires deleting these chats first so no chat retains data from a
+   * removed connection.
+   */
+  async listConnectionChats(gatekeeperIds: readonly WorkpieceId[]): Promise<Pick<AiChatMetadata, 'id' | 'title'>[]> {
+    const overseer = this.#require()
+    const seen = new Map<number, Pick<AiChatMetadata, 'id' | 'title'>>()
+    for (const id of gatekeeperIds) {
+      const gatekeeper = overseer.getGatekeeperById(id)
+      try {
+        for (const chat of await gatekeeper.listChatsUsing()) {
+          if (!seen.has(chat.id)) seen.set(chat.id, { id: chat.id, title: chat.title })
+        }
+      } finally {
+        gatekeeper[Symbol.dispose]()
+      }
+    }
+    return [...seen.values()]
+  }
+
+  /**
+   * Deletes `chatIds` and removes `gatekeeperIds` from the workspace, then refreshes the in-scope
+   * observer requirements. Every connection is verified to exist before any chat is deleted, and
+   * connections are kept if any chat fails to delete.
+   */
+  async deleteConnections(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<void> {
+    if (gatekeeperIds.length === 0) return
+    const overseer = this.#require()
+    const stubs = gatekeeperIds.map((id) => overseer.getGatekeeperById(id))
+    try {
+      // Resolved first: a lookup that fails must leave every chat in place.
+      await Promise.all(stubs.map((stub) => stub.getId()))
+      // The chats go first: a connection is kept while any chat that read through it remains.
+      const failed = (await Promise.allSettled(chatIds.map((id) => overseer.deleteChat(id))))
+        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed.length > 0) {
+        throw new Error(failed.length === 1
+          ? 'Connection kept because one chat could not be deleted.'
+          : `Connection kept because ${failed.length} chats could not be deleted.`,
+        { cause: failed.map(({ reason }) => reason) })
+      }
+      for (const stub of stubs) await stub.remove()
+    } finally {
+      for (const stub of stubs) stub[Symbol.dispose]()
+    }
+    await this.#reloadRequirements().catch(() => {})
   }
 
   #require() {
