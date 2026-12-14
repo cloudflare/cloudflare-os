@@ -2058,6 +2058,37 @@ describe('ShareModal', () => {
       expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', VIEW_GRANT, undefined)
     })
 
+    it('skips the owner-only warning when inviting with Can view', async () => {
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await renderGadget(
+        fakeOverseer({ requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await chooseAccess(rendered, 'Invite access: ', 'Can view')
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(rendered.textContent).not.toContain('Share anyway')
+      expect(button(rendered, 'Invite').disabled).toBe(false)
+      await click(button(rendered, 'Invite'))
+      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', VIEW_GRANT, undefined)
+    })
+
+    it('commits live access on Share anyway and Upgrade anyway', async () => {
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, id === 'vi@example.com' ? 'Vi' : 'Ada'))
+      const rendered = await renderGadget(
+        fakeOverseer({ collaborators: [VIEWER], requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      await click(button(rendered, 'Share anyway'))
+      expect(addCollaborator).toHaveBeenLastCalledWith('ada@example.com', { gadgetId: 0 }, undefined)
+
+      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      await click(button(rendered, 'Upgrade anyway'))
+      expect(addCollaborator).toHaveBeenLastCalledWith('vi@example.com', { gadgetId: 0 }, undefined)
+    })
+
     it('invites people to view only the snapshot when the composer says Can view', async () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))
       const rendered = await renderGadget(fakeOverseer({ addCollaborator }))
