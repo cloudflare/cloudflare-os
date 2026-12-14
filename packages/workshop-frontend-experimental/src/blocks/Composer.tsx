@@ -739,9 +739,11 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
                 // What it types may open the + menu, once it is in the draft. With whatever else a
                 // keyboard needs for it, but not as a shortcut of the browser's or the app's.
                 about.current = event.metaKey || (event.ctrlKey && !event.altKey) ? 'shortcut' : event.key
-                // Backspace in an empty draft takes off what the viewer is looking at, as it would
-                // the last of the pills it holds. Pressed, not held: one held to clear the draft stops there.
-                if (event.key === 'Backspace' && !event.repeat && including && attachments.length === 0 && draftIsEmpty(editor.current?.getDocument() ?? [])) {
+                // Backspace in a draft with nothing in it, not so much as a space, takes off what
+                // the viewer is looking at, as it would the last of the pills it holds. Pressed, not
+                // held: one held to clear the draft stops there. And not one an IME is given.
+                const plain = !event.repeat && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey
+                if (event.key === 'Backspace' && plain && including && attachments.length === 0 && documentLength(editor.current?.getDocument() ?? []) === 0) {
                   event.preventDefault()
                   return setDeclined(offered.offer)
                 }

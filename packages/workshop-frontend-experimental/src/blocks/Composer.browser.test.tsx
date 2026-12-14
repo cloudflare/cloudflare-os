@@ -529,6 +529,11 @@ it('takes what the viewer is looking at off with Backspace in an empty draft, an
   await type('ab{Backspace>4/}')
   await expect.poll(words).toBe('')
   expect(seen()).toBe('Q3 › cell B7')
+  // A space is something to delete first, and a Backspace an IME is given is the IME's.
+  await type(' {Backspace}')
+  await expect.poll(() => field()?.textContent?.replaceAll('\u200b', '')).toBe('')
+  field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', isComposing: true, bubbles: true, cancelable: true }))
+  expect(seen()).toBe('Q3 › cell B7')
   await type('{Backspace}')
   await expect.poll(seen).toBeNull()
   expect(spoken()).toEqual(['The agent won’t see Q3 › cell B7, in Budget'])

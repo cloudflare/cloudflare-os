@@ -28,12 +28,20 @@ export const canShowFocus = ({ gadgetId }: ItemFocus, workspaceId: string, outpu
  * shows it. Nothing for an app, or for what is not known, which is drawn as an app is.
  */
 export const focusIconsOf = (rows: readonly ChatItem[], workspaceId: string, outputs: readonly OutputSummary[] | undefined): Record<number, FormatIconName> => {
-  const icons: Record<number, FormatIconName> = {}
+  // The gadgets the messages name, and what the chat made each of its own as: the rows are read once.
+  const named = new Set<number>()
+  const made = new Map<number, FormatIconName>()
   for (const row of rows) {
-    if (row.kind !== 'user' || !row.focus) continue
-    const { gadgetId } = row.focus
-    const icon = outputs?.find((output) => output.workspaceId === workspaceId && output.workpieceId === gadgetId)?.output?.icon ??
-      rows.flatMap((made) => (made.kind === 'output' && made.workpieceId === gadgetId ? [made.format?.icon] : []))[0]
+    if (row.kind === 'user' && row.focus) named.add(row.focus.gadgetId)
+    else if (row.kind === 'output' && row.format && !made.has(row.workpieceId)) made.set(row.workpieceId, row.format.icon)
+  }
+  const icons: Record<number, FormatIconName> = {}
+  if (named.size === 0) return icons
+  for (const output of outputs ?? []) {
+    if (output.workspaceId === workspaceId && output.output && named.has(output.workpieceId)) icons[output.workpieceId] = output.output.icon
+  }
+  for (const gadgetId of named) {
+    const icon = icons[gadgetId] ?? made.get(gadgetId)
     if (icon) icons[gadgetId] = icon
   }
   return icons

@@ -341,9 +341,13 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
     setNotice(`${focus.title} can’t be shown here.`)
   })
-  // What each was made as, to draw it with: the same object for as long as it says the same, so
-  // that the rows are drawn again only as one becomes known, as when the library is read.
-  const iconsNow = focusIconsOf(chat.status === 'ready' ? [...chat.items, ...chat.pinned] : [], workspaceId, library.status === 'ready' ? library.outputs : undefined)
+  // What each was made as, to draw it with: read only as the rows or the library change, not as
+  // a reply streams in, and the same object for as long as it says the same, so that the rows are
+  // drawn again only as one becomes known, as when the library is read.
+  const focusRows = chat.status === 'ready' ? chat.items : undefined
+  const focusPinned = chat.status === 'ready' ? chat.pinned : undefined
+  const focusOutputs = library.status === 'ready' ? library.outputs : undefined
+  const iconsNow = useMemo(() => focusIconsOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
   const [focusIcons, setFocusIcons] = useState(iconsNow)
   if (JSON.stringify(focusIcons) !== JSON.stringify(iconsNow)) setFocusIcons(iconsNow)
 
