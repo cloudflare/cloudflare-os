@@ -478,6 +478,7 @@ describe("RadioCards", () => {
         return (
           <div>
             <p>Blank space</p>
+            <input aria-label="Calendar" />
             <Field label="Access">
               <RadioCards
                 compact={compact}
@@ -493,6 +494,7 @@ describe("RadioCards", () => {
         );
       },
     });
+    const calendar = page.getByRole("textbox", { name: "Calendar" });
     const read = page.getByRole("radio", { name: /^Read only/ });
     const write = page.getByRole("radio", { name: /^Read and change events/ });
 
@@ -500,11 +502,14 @@ describe("RadioCards", () => {
     await expect.element(write).toHaveFocus();
     await userEvent.click(page.getByText("Blank space"));
     await expect.element(write).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
 
     disableWrite();
     await expect.element(read).toBeChecked();
     await expect.element(write).toBeDisabled();
     await expect.element(read).not.toHaveFocus();
+    await expect.element(calendar).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
   });
 });
 
