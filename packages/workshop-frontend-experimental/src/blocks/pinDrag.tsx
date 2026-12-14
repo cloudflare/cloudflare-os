@@ -13,7 +13,7 @@ import { gestureOf } from './swipeGesture'
 /** What dragging a workspace pins (`PinTrigger`): its icon, as its tile draws it. */
 export const workspacePinSource = ({ id, label, look }: { id: string; label: string; look?: WorkspaceLook }): Omit<PinSource, 'from'> => ({
   key: workspacePinKey(id),
-  ghost: <WorkspaceIcon label={label} {...look} />,
+  ghost: <WorkspaceIcon label={label} {...look} large />,
 })
 
 /** What dragging an app, or anything else the library has, pins (`PinTrigger`). */

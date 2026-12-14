@@ -97,7 +97,7 @@ const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, cha
   >
     {/* Out of sight while the icon dragged here flies into its place. */}
     <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <WorkspaceIcon label={workspaceLabel} {...workspaceLook} />
+      <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large />
       {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
       {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
     </span>
@@ -209,7 +209,7 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
             <div ref={hoverUnderlayRef} aria-hidden="true" className={UNDERLAY} />
             {cells.map((cell) => cell === INCOMING
               ? (
-                  <div key={INCOMING} data-card={INCOMING} aria-hidden="true" className={cn('grid w-[calc(100%/min(var(--count),var(--most)))] place-items-center px-1', placeholder && 'min-h-19.75')}>
+                  <div key={INCOMING} data-card={INCOMING} aria-hidden="true" className={cn('grid w-[calc(100%/min(var(--count),var(--most)))] place-items-center px-1', placeholder && 'min-h-[82.75px]')}>
                     {placeholder && (
                       <span
                         className={cn(

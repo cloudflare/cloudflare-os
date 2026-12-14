@@ -46,6 +46,9 @@ function Settings() {
         void navigate({ to: '/settings', search: { section: next }, state: intoSettingsPart })
       }}
       sectionHref={(id) => router.buildLocation({ to: '/settings', search: { section: id } }).href}
+      // Gone into from the list as a part is, so going back is to the list.
+      onOpenApp={(appId) => void navigate({ to: '/apps/$appId', params: { appId }, state: intoSettingsPart })}
+      appHref={(appId) => router.buildLocation({ to: '/apps/$appId', params: { appId } }).href}
       audit={{
         filter: auditFilter,
         // In place, as a part is chosen, so that going back leaves the log rather than undoing its filters one at a time.

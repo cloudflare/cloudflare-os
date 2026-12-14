@@ -54,9 +54,10 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   const { user } = useApi()
   const workspaces = useWorkspaces()
   const looks = useWorkspaceLooks()
-  // The gatekeepers' apps, as the sidebar lists them.
+  // The gatekeepers' apps, as the settings list them.
   const apps = useGatekeeperApps()
-  const inSettings = useRouterState({ select: ({ location }) => location.pathname.startsWith('/settings') })
+  // A tool's app is one of the settings.
+  const inSettings = useRouterState({ select: ({ location }) => location.pathname.startsWith('/settings') || location.pathname.startsWith('/apps/') })
   // Where a chat is started already, home, in a workspace or not, so that another is not offered there.
   const startsChat = useRouterState({ select: ({ location }) => location.pathname === '/' })
   // As the sidebar's own parts do: in place where the settings are open already, so that going back leaves them.
@@ -65,6 +66,11 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
     if (!inSettings) return void navigate({ to: '/settings', search: { section }, state: { settingsOpenedHere: true } })
     atSettingsStart(router.history, router.state.location.state,
         () => void navigate({ to: '/settings', search: { section }, replace: true, state: true }))
+  }
+  const openApp = (appId: string) => {
+    if (!inSettings) return void navigate({ to: '/apps/$appId', params: { appId }, state: { settingsOpenedHere: true } })
+    atSettingsStart(router.history, router.state.location.state,
+        () => void navigate({ to: '/apps/$appId', params: { appId }, replace: true, state: true }))
   }
   const settings = useSettingsSearchEntries(open, openSection)
   // Everything the user has made, found by typing, from the library the app keeps live.
@@ -102,14 +108,6 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
     { key: 'workspaces', group: 'Go to', title: 'Workspaces', icon: <Folder02Icon />, onSelect: () => void navigate({ to: '/workspaces' }) },
     { key: 'library', group: 'Go to', title: 'Library', keywords: ['apps', 'gadgets', 'files'], icon: <LibrariesIcon />, onSelect: () => void navigate({ to: '/library' }) },
     { key: 'automations', group: 'Go to', title: 'Automations', keywords: ['scheduled tasks', 'schedules', 'triggers', 'hooks'], icon: <FlashIcon />, onSelect: () => void navigate({ to: '/automations' }) },
-    // Under Automations, as the sidebar has them.
-    ...apps.map(({ id, title, icon }): SearchEntry => ({
-      key: `app:${id}`,
-      group: 'Go to',
-      title,
-      icon: icon ? <MaskIcon src={icon.url} /> : <AppWindowIcon />,
-      onSelect: () => void navigate({ to: '/apps/$appId', params: { appId: id } }),
-    })),
   ]
   // The first of what is offered before anything is typed, where there is nothing nearer to start one in.
   const newChatPage: SearchEntry = { key: 'new-chat', group: 'Go to', title: 'New chat', keywords: ['home', 'start'], icon: <PencilEdit02Icon />, onSelect: () => void navigate({ to: '/' }) }
@@ -119,6 +117,16 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   const morePages: SearchEntry[] = [
     { key: 'templates', group: 'Go to', title: 'Templates', keywords: ['store', 'discover', 'blueprints'], icon: <Store02Icon />, onSelect: () => void navigate({ to: '/library/templates' }) },
     { key: 'connections', group: 'Go to', title: 'Connections', keywords: ['accounts', 'services'], icon: <PuzzleIcon />, onSelect: () => void navigate({ to: '/connections' }) },
+    // In the settings, as they list them.
+    ...apps.map(({ id, title, icon }): SearchEntry => ({
+      key: `app:${id}`,
+      group: 'Go to',
+      title,
+      detail: 'Settings',
+      keywords: ['settings'],
+      icon: icon ? <MaskIcon src={icon.url} fallback={<AppWindowIcon />} /> : <AppWindowIcon />,
+      onSelect: () => openApp(id),
+    })),
   ]
   // Most recently active first, as the provider keeps them: those the user is in, as the sidebar lists them.
   const listed: SearchEntry[] = workspaces.status === 'ready'

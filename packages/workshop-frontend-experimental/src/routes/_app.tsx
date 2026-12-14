@@ -47,7 +47,7 @@ import { SiteFrame } from '@/rpc/SiteFrame'
 import { siteLogoUrl } from '@/rpc/siteLook'
 import { BillingAccountPrompt } from '@/settings/BillingAccountPrompt'
 import { OnboardingGate } from '@/settings/OnboardingGate'
-import { FIRST_SECTION, isSettingsSection, settingsNavGroups } from '@/settings/settingsSections'
+import { appNavId, appOfNavId, FIRST_SECTION, isSettingsSection, settingsNavGroups } from '@/settings/settingsSections'
 import { useOwnAvatar } from '@/settings/useOwnAvatar'
 import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
@@ -190,7 +190,8 @@ const AppFrame = () => {
   const connectionsPage = useMatch({ from: '/_app/connections', shouldThrow: false })
   const settingsPage = useMatch({ from: '/_app/settings', shouldThrow: false })
   const feedbackPage = useMatch({ from: '/_app/feedback', shouldThrow: false })
-  const inSettings = settingsPage !== undefined
+  // A tool's app is one of the settings, listed with their parts.
+  const inSettings = settingsPage !== undefined || gatekeeperAppPage !== undefined
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
   // The workspace that is open, whose title and the viewer's role in it are kept live.
@@ -567,14 +568,21 @@ const AppFrame = () => {
   // sidebar is beneath the page and the parts are the page itself.
   const settingsSidebar = (collapsed: boolean) => (
     <SettingsSidebar
-      groups={settingsNavGroups((section) => router.buildLocation({ to: '/settings', search: { section } }).href, admin, feedbackShown)}
-      current={settingsPage?.search.section ?? FIRST_SECTION}
+      groups={settingsNavGroups(
+        (section) => router.buildLocation({ to: '/settings', search: { section } }).href,
+        admin,
+        feedbackShown,
+        gatekeeperApps.map(({ id, title, icon }) => ({ id, title, iconUrl: icon?.url, href: router.buildLocation({ to: '/apps/$appId', params: { appId: id } }).href })),
+      )}
+      current={gatekeeperAppPage ? appNavId(gatekeeperAppPage.params.appId) : (settingsPage?.search.section ?? FIRST_SECTION)}
       // In place, so that going back leaves the settings rather than going through their parts.
-      onSelect={(section) => {
+      onSelect={(id) => {
+        const appId = appOfNavId(id)
         // The ids are the parts' own, which the block knows only as strings.
-        if (!isSettingsSection(section)) return
-        atSettingsStart(router.history, router.state.location.state,
-            () => void navigate({ to: '/settings', search: { section }, replace: true, state: true }))
+        if (appId === undefined && !isSettingsSection(id)) return
+        atSettingsStart(router.history, router.state.location.state, () => void navigate(appId === undefined
+          ? { to: '/settings', search: { section: id }, replace: true, state: true }
+          : { to: '/apps/$appId', params: { appId }, replace: true, state: true }))
       }}
       onClose={toggleSettings}
       collapsed={collapsed}
@@ -637,16 +645,6 @@ const AppFrame = () => {
           void navigate({ to: '/automations' })
         },
       }}
-      apps={gatekeeperApps.map(({ id, title, icon }) => ({
-        id,
-        title,
-        iconUrl: icon?.url,
-        current: gatekeeperAppPage?.params.appId === id,
-        onOpen: () => {
-          leaveSidebar()
-          void navigate({ to: '/apps/$appId', params: { appId: id } })
-        },
-      }))}
       connectionsPage={{
         current: connectionsPage !== undefined,
         expired: expiredAccounts.map((a) => a.vendor.displayName || a.vendorId),
@@ -790,7 +788,7 @@ const AppFrame = () => {
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
           // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, gatekeeperAppPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
+          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={pageItem ? undefined : asideElement}

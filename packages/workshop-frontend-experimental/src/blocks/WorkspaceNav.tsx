@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { ContextMenu } from '@/components/ContextMenu'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
@@ -181,14 +181,14 @@ const WorkspaceNavList = ({
     const tile = key ? pinned.find((pin) => tileKey(pin) === key) : undefined
     if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, from, app: tile.app }
     if (!actions?.onPinWorkspace) return undefined
-    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} />, pinned: true, from }
+    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large />, pinned: true, from }
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')
     const chat = chatId ? byId.get(chatId) : undefined
     const workspaceId = chat?.workspaceId ?? element.closest('[data-workspace-id]')?.getAttribute('data-workspace-id')
     if (!workspaceId) return undefined
     const workspace = workspaces.find(({ id }) => id === workspaceId)
     const look = chat ?? workspace
-    return look && { key: workspacePinKey(workspaceId), ghost: <WorkspaceIcon label={look.workspaceLabel} {...look.workspaceLook} />, swipes: chat !== undefined && swipes, from }
+    return look && { key: workspacePinKey(workspaceId), ghost: <WorkspaceIcon label={look.workspaceLabel} {...look.workspaceLook} large />, swipes: chat !== undefined && swipes, from }
   }
   const pinTrigger = usePinTrigger(pinSourceOf)
   const dropRef = useRef<HTMLDivElement>(null)
@@ -217,6 +217,22 @@ const WorkspaceNavList = ({
     tileIcon: (key) => tileIconIn(dropRef.current, key),
   })
   const drag = usePinDrag()
+
+  // Taller than half the sidebar's list, the tiles would leave little room under them, or none, and
+  // push what is pinned out of reach: they scroll with the list then, rather than over it.
+  const [pinsTall, setPinsTall] = useState(false)
+  useLayoutEffect(() => {
+    const area = dropRef.current
+    // The nav, which `ContextMenu` draws as its trigger.
+    const nav = scrollRef.current?.parentElement
+    if (rail || !area || !nav) return
+    const measure = () => setPinsTall(area.offsetHeight > nav.clientHeight / 2)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(area)
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [rail])
 
   // The row the menu is open on, as its chat's key or its workspace's id, or the app's.
   const menuOn = menuOpen ? (menu?.kind === 'chat' ? menu.chat.id : menu?.kind === 'app' ? menu.app.id : menu?.workspace.id) : undefined
@@ -307,9 +323,12 @@ const WorkspaceNavList = ({
         'flex min-h-0 min-w-0 flex-1 flex-col',
         // Held down on a touch screen for its menu, not the browser's own for a link, nor a selection.
         actions && 'select-none [-webkit-touch-callout:none]',
+        // The tiles and the list scroll as one, as the list alone does otherwise (below).
+        pinsTall && '-mx-1 -my-1 overflow-x-hidden overflow-y-auto overscroll-x-none p-1 [scrollbar-width:none]',
+        pinsTall && fades && 'chat-fade sidebar-fade',
       )}
     >
-      {/* Stays put over the list, which scrolls under it. */}
+      {/* Stays put over the list, which scrolls under it, unless they are tall. */}
       {!rail && (
         <PinnedWorkspaces
           tiles={pinned}
@@ -323,7 +342,14 @@ const WorkspaceNavList = ({
         />
       )}
       {/* Scrolled with no scrollbar, expanded or on the rail, with room around it for the rows' focus rings, which scrolling would clip. */}
-      <div ref={scrollRef} className={cn('-mx-1 -my-1 flex min-h-0 flex-1 flex-col gap-0 overflow-x-hidden overflow-y-auto overscroll-x-none p-1 [scrollbar-width:none]', fades && 'chat-fade sidebar-fade')}>
+      <div
+        ref={scrollRef}
+        className={cn(
+          '-mx-1 -my-1 flex flex-col gap-0 p-1',
+          pinsTall ? 'flex-none' : 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none [scrollbar-width:none]',
+          !pinsTall && fades && 'chat-fade sidebar-fade',
+        )}
+      >
         {list}
         {notice && !rail && <p className="px-3 py-2 text-base text-kumo-subtle">{notice}</p>}
       </div>
