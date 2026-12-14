@@ -25,10 +25,11 @@ export const useScrollFadeFallback = (scroller: RefObject<HTMLElement | null>, e
 
     update()
     element.addEventListener('scroll', update, { passive: true })
-    // The messages growing changes how far there is to scroll without a scroll event.
+    // What it holds growing changes how far there is to scroll without a scroll event: the messages,
+    // or any of several things scrolled as one.
     const observer = new ResizeObserver(update)
     observer.observe(element)
-    if (element.firstElementChild) observer.observe(element.firstElementChild)
+    for (const child of element.children) observer.observe(child)
     return () => {
       element.removeEventListener('scroll', update)
       observer.disconnect()

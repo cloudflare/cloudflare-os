@@ -67,6 +67,10 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
     atSettingsStart(router.history, router.state.location.state,
         () => void navigate({ to: '/settings', search: { section }, replace: true, state: true }))
   }
+  const openSettings = () => {
+    if (!inSettings) return void navigate({ to: '/settings', state: { settingsOpenedHere: true } })
+    atSettingsStart(router.history, router.state.location.state, () => void navigate({ to: '/settings', replace: true, state: true }))
+  }
   const openApp = (appId: string) => {
     if (!inSettings) return void navigate({ to: '/apps/$appId', params: { appId }, state: { settingsOpenedHere: true } })
     atSettingsStart(router.history, router.state.location.state,
@@ -112,7 +116,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   // The first of what is offered before anything is typed, where there is nothing nearer to start one in.
   const newChatPage: SearchEntry = { key: 'new-chat', group: 'Go to', title: 'New chat', keywords: ['home', 'start'], icon: <PencilEdit02Icon />, onSelect: () => void navigate({ to: '/' }) }
   // Offered with the settings that are reached for, as the way to the rest of them.
-  const settingsPage: SearchEntry = { key: 'settings', group: 'Go to', title: 'Settings', keywords: ['profile', 'models', 'preferences'], icon: <Settings01Icon />, onSelect: () => void navigate({ to: '/settings' }) }
+  const settingsPage: SearchEntry = { key: 'settings', group: 'Go to', title: 'Settings', keywords: ['profile', 'models', 'preferences'], icon: <Settings01Icon />, onSelect: openSettings }
   // Found by typing.
   const morePages: SearchEntry[] = [
     { key: 'templates', group: 'Go to', title: 'Templates', keywords: ['store', 'discover', 'blueprints'], icon: <Store02Icon />, onSelect: () => void navigate({ to: '/library/templates' }) },
