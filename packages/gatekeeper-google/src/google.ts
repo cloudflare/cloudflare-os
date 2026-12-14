@@ -3445,6 +3445,7 @@ export class GoogleDriveGatekeeperImpl
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
     if (isSimulated(this.ctx.props)) return {};
+    // Legacy tracked reads and the withholding fence remain checks for addObserver(), not preflight.
     return describeDriveAccess(opts => this.#getAccessToken(opts), scopeRoot(this.#scope), subresources);
   }
 }

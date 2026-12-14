@@ -20,7 +20,8 @@ async function readAudience(drive: DriveApi, fileId: string): Promise<ResourceAc
     for (let grant of result.permissions) {
       if (grant.deleted) continue;
       if (grant.type === "anyone") return { kind: "public" };
-      if (grant.type === "domain" && grant.domain) {
+      // Drive encodes Workspace target audiences as synthetic domains, not email domains.
+      if (grant.type === "domain" && grant.domain && !grant.domain.toLowerCase().endsWith(".audience.googledomains.com")) {
         principals.push({ kind: "domain", domain: grant.domain });
       } else if ((grant.type === "user" || grant.type === "group") && grant.emailAddress) {
         principals.push({ kind: grant.type === "user" ? "email" : "group", email: grant.emailAddress });
