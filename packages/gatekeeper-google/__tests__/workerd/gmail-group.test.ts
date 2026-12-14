@@ -251,6 +251,7 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
   return {
     backend,
     session: () => ready.then(() => (hook as unknown as TestHooks).openGmailSession(facetName, id, props, queueId)),
+    preflight: (ids: string[]) => ready.then(() => run(instance => instance.gmailDescribeAccess(facetName, id, props, ids))),
     /** Whether the observer's own account may read `subresources`, as the Workshop asks. */
     admits: (subresources = [GROUP_SUBRESOURCE]) => ready
       .then(() => (hook as unknown as TestHooks).gmailVerifyObserverAccess(
@@ -538,6 +539,19 @@ describe("Gmail group binding", () => {
 });
 
 describe("Gmail group members", () => {
+  it("describes the one group without looking up prospective members", async () => {
+    const gmail = harness();
+    const access = {kind: "principals", principals: [{kind: "group", email: GROUP}]};
+    expect(await gmail.preflight([])).toEqual({bindingAccess: access, subresources: []});
+    using session = await gmail.session();
+    await drain(await session.listThreads() as never);
+    const {identityRequests} = gmail.backend;
+    expect(await gmail.preflight([GROUP_SUBRESOURCE])).toEqual({
+      bindingAccess: access, subresources: [{subresourceId: GROUP_SUBRESOURCE, access}],
+    });
+    expect(gmail.backend.identityRequests).toBe(identityRequests);
+  });
+
   it("reports the group on every read, and admits a direct member to it", async () => {
     const gmail = harness();
     gmail.backend.members.add(MEMBER);

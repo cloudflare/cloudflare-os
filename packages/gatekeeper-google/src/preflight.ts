@@ -1,0 +1,84 @@
+import type { AccessDescription, AccessPrincipal, ResourceAccess } from "@gadgets/workshop-shared/gatekeeper";
+import type { AccessTokenProvider } from "./auth-retry";
+import { UNCREATED_FILE_ID } from "./creation";
+import { DriveApi } from "./drive-api";
+import { parseFileSubresource, type FileSubresource } from "./file-subresources";
+import { nativeFileUrl } from "./resources";
+
+const MAX_FILES = 20;
+const FILE_CONCURRENCY = 5;
+const MAX_PAGES = 5;
+
+// Every Drive role confers read access. Discovery is immaterial for a known ID; like other
+// conditions (e.g. a link requiring a resource key), actual access is checked on open.
+async function readAudience(drive: DriveApi, fileId: string): Promise<ResourceAccess> {
+  let principals: AccessPrincipal[] = [];
+  let incomplete = false;
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let result = await drive.listPermissions(fileId, { pageToken });
+    for (let grant of result.permissions) {
+      if (grant.deleted) continue;
+      if (grant.type === "anyone") return { kind: "public" };
+      if (grant.type === "domain" && grant.domain) {
+        principals.push({ kind: "domain", domain: grant.domain });
+      } else if ((grant.type === "user" || grant.type === "group") && grant.emailAddress) {
+        principals.push({ kind: grant.type === "user" ? "email" : "group", email: grant.emailAddress });
+      } else {
+        incomplete = true;
+      }
+    }
+    pageToken = result.nextPageToken;
+    if (!pageToken) break;
+  }
+  // A viewer may not see a usable permission list at all.
+  if (!principals.length) return { kind: "unknown" };
+  return { kind: "principals", principals, ...(incomplete || pageToken ? { incomplete: true } : {}) };
+}
+
+function fileUrl({ kind, fileId }: FileSubresource): string {
+  switch (kind) {
+    case "document": return nativeFileUrl("doc", fileId);
+    case "spreadsheet": return nativeFileUrl("sheets", fileId);
+    case "presentation": return nativeFileUrl("slides", fileId);
+    case "folder": return nativeFileUrl("driveFolder", fileId);
+    default: return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
+  }
+}
+
+/** Describe a bound file even before its first read, plus each distinct file in the ledger. */
+export async function describeDriveAccess(
+  getToken: AccessTokenProvider, bound: FileSubresource | undefined, ids: string[],
+): Promise<AccessDescription> {
+  if (bound?.fileId === UNCREATED_FILE_ID) return {};
+  let files = new Map<string, FileSubresource>();
+  if (bound) files.set(bound.fileId, bound);
+  let requested = new Map<string, string>();
+  for (let id of ids) {
+    let file: FileSubresource;
+    try { file = parseFileSubresource(id); } catch { continue; }
+    // A read grant alone cannot establish canDownload for the recipient. Missing IDs mean unknown.
+    if (file.kind === "content" || file.fileId === UNCREATED_FILE_ID) continue;
+    if (!files.has(file.fileId)) {
+      if (files.size >= MAX_FILES) continue;
+      files.set(file.fileId, file);
+    }
+    requested.set(id, file.fileId);
+  }
+
+  let drive = new DriveApi(getToken);
+  let results = new Map<string, { access: ResourceAccess; url: string }>();
+  let batch = [...files.values()];
+  for (let i = 0; i < batch.length; i += FILE_CONCURRENCY) {
+    await Promise.all(batch.slice(i, i + FILE_CONCURRENCY).map(async file => {
+      // Lack of permission to enumerate one file (or a transient error) says nothing about others.
+      let access = await readAudience(drive, file.fileId).catch(() => ({ kind: "unknown" as const }));
+      results.set(file.fileId, { access, url: fileUrl(file) });
+    }));
+  }
+  let binding = bound && results.get(bound.fileId);
+  return {
+    ...(binding && { bindingAccess: binding.access, url: binding.url }),
+    subresources: Array.from(requested, ([subresourceId, id]) => ({ subresourceId, ...results.get(id)! })),
+  };
+}

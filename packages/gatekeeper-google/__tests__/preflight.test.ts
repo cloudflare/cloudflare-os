@@ -1,0 +1,52 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { describeDriveAccess } from "../src/preflight";
+import { UNCREATED_FILE_ID } from "../src/creation";
+
+const token = async () => "test";
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it("describes the bound spreadsheet even before a read, retaining groups without expanding them", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ permissions: [
+    { id: "1", role: "reader", type: "user", emailAddress: "ada@example.com" },
+    { id: "2", role: "writer", type: "group", emailAddress: "team@example.com" },
+    { id: "3", role: "reader", type: "domain", domain: "example.org", allowFileDiscovery: false },
+    { id: "4", role: "reader", type: "user", deleted: true },
+  ] }));
+  expect(await describeDriveAccess(token, { kind: "spreadsheet", fileId: "sheet" }, [])).toEqual({
+    bindingAccess: { kind: "principals", principals: [
+      { kind: "email", email: "ada@example.com" }, { kind: "group", email: "team@example.com" },
+      { kind: "domain", domain: "example.org" },
+    ] },
+    url: "https://docs.google.com/spreadsheets/d/sheet/edit", subresources: [],
+  });
+});
+
+it("looks up a file once, isolates a viewer 403 and does not infer download rights", async () => {
+  const fetch = vi.fn(async (url: string) => String(url).includes("/hidden/")
+    ? new Response("Forbidden", { status: 403 })
+    : Response.json({ permissions: [{ id: "1", type: "anyone", role: "reader", allowFileDiscovery: false }] }));
+  vi.stubGlobal("fetch", fetch);
+  const description = await describeDriveAccess(token, { kind: "file", fileId: "file1" }, [
+    "drive/file/file1", "drive/content/file1", "drive/file/hidden", "legacy",
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(description.bindingAccess).toEqual({ kind: "public" });
+  expect(description.subresources).toEqual([
+    { subresourceId: "drive/file/file1", access: { kind: "public" }, url: description.url },
+    { subresourceId: "drive/file/hidden", access: { kind: "unknown" }, url: "https://drive.google.com/file/d/hidden/view" },
+  ]);
+});
+
+it("bounds file fan-out, omits unprocessed IDs and keeps partial permission lists inconclusive", async () => {
+  const fetch = vi.fn(async () => Response.json({ permissions: [
+    { id: "1", type: "user", role: "reader", emailAddress: "ada@example.com" },
+  ], nextPageToken: "more" }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await describeDriveAccess(token, { kind: "file", fileId: UNCREATED_FILE_ID }, [])).toEqual({});
+  expect(fetch).not.toHaveBeenCalled();
+  const result = await describeDriveAccess(token, undefined,
+      Array.from({ length: 21 }, (_, i) => "drive/file/id" + i));
+  expect(result.subresources).toHaveLength(20);
+  expect(result.subresources?.[0]?.access).toMatchObject({ kind: "principals", incomplete: true });
+  expect(fetch).toHaveBeenCalledTimes(20 * 5);
+});
