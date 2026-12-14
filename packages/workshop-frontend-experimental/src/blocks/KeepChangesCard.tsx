@@ -8,6 +8,7 @@ import { Button, ConfirmMenu } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
+import { CardNote } from './CardNote'
 import { sameRequests } from './sameRequests'
 import { usePending, type ActionResult } from './usePending'
 import '@/components/Disclosure.css'
@@ -87,6 +88,11 @@ export type KeepChangesCardProps = {
    * is more than one row. A row that stands for several alike denies them all, as it says how many.
    */
   onDenyRequest?: (ids: number[]) => ActionResult
+  /**
+   * The workspace has read sensitive data: where keeping carries out actions, the card says so
+   * beside its answers, as each action's own card does, since one answer here approves them all.
+   */
+  restricted?: boolean
 }
 
 // A click on the card that is not on something of its own, nor among its answers (a disabled one
@@ -218,7 +224,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
   const leaving = !useIsPresent()
   const working = pending || leaving ? pressed?.which : undefined
   const held = working && pressed ? { ...pressed.asked, open: props.open, onToggle: props.onToggle } : props
-  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests, onDenyRequest, stuck } = held
+  const { changes, reason, onKeep, sending, onDiscard, apps = [], onOpen, open, onToggle, onKeepAlways, automatic, requests = [], onDenyRequests, onDenyRequest, stuck, restricted } = held
   const rows = sameRequests(requests)
   // One row is what the answers are about: its own Deny would say nothing they do not.
   const eachDenied = onDenyRequest && apps.length + rows.length > 1 ? onDenyRequest : undefined
@@ -247,6 +253,9 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
     automatic && required.length === 0 && 'Held back from Auto',
     mixed && `${plural(shared.length, 'gadget')} and ${plural(requests.length, 'action')}`,
   ].filter((note) => typeof note === 'string')
+  // Said whether the card is open or not, as the answer is there either way.
+  const warns = restricted === true && requests.length > 0
+  const describedBy = [warns && `${id}-restricted`, reason && `${id}-reason`].filter(Boolean).join(' ') || undefined
   return (
     // Beside the question where there is room, else under what it opens to, last, halving the width.
     <div className="@container">
@@ -318,7 +327,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                 disabled={waits !== undefined || (working !== undefined && working !== 'keep')}
                 aria-busy={working === 'keep' || undefined}
                 title={waits}
-                aria-describedby={reason ? `${id}-reason` : undefined}
+                aria-describedby={describedBy}
                 onClick={() => answer('keep', onKeep)}
               >
                 <Busy working={working === 'keep'}>{onDeny ? 'Approve' : 'Keep'}</Busy>
@@ -327,7 +336,12 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
             </div>
             {/* Folded, what to know first still describes Keep, unseen. */}
             {reason && !open && <p id={`${id}-reason`} className="sr-only">{reason}</p>}
-            <Collapsible.Panel className="disclosure-panel @md:col-span-2 @md:row-start-2">
+            {warns && (
+              <CardNote id={`${id}-restricted`} tone="warning" className="@md:col-span-2 @md:row-start-2">
+                This workspace has read sensitive data. Read each request in full before approving: you are responsible for making sure none contains that data.
+              </CardNote>
+            )}
+            <Collapsible.Panel className={cn('disclosure-panel @md:col-span-2', warns ? '@md:row-start-3' : '@md:row-start-2')}>
               <div className="-mx-4 flex flex-col gap-3 border-t border-kumo-line px-4 pt-3">
                 {reason && open && <p id={`${id}-reason`} className="text-sm text-kumo-subtle">{reason}</p>}
                 {(apps.length > 0 || requests.length > 0) && (

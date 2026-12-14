@@ -90,10 +90,10 @@ describe('NewChanges', () => {
     expect(queuedNow.take(changes([...since.pinned, queued(3, 8)]), () => draws)?.actionId).toBe(3)
   })
 
-  it('takes a fresh change to what was changed before the chat was opened', () => {
+  it('takes no fresh change to what was changed before the chat was opened, as a gadget made before is not shown again', () => {
     const queuedNow = new NewChanges()
     expect(queuedNow.take(changes([queued(1, 7, { state: 'approved', waitsForKeep: false })]), always)).toBeUndefined()
-    expect(queuedNow.take(changes([queued(1, 7, { state: 'approved', waitsForKeep: false }), queued(2, 7)]), always)?.actionId).toBe(2)
+    expect(queuedNow.take(changes([queued(1, 7, { state: 'approved', waitsForKeep: false }), queued(2, 7)]), always)).toBeUndefined()
   })
 
   it('takes no action the agent waits on, which its own card asks about', () => {
@@ -126,5 +126,12 @@ describe('NewToShow', () => {
     draws = true
     expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5)] }, () => draws)).toBeUndefined()
     expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5), queued(8, 9)] }, () => draws)?.kind).toBe('action')
+  })
+
+  it('shows a thing once, so not for a later change to one that gave way to a gadget made after it', () => {
+    const arrivals = new NewToShow()
+    arrivals.take({ items: [], pinned: [] }, always)
+    expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5)] }, always)?.kind).toBe('output')
+    expect(arrivals.take({ items: [], pinned: [queued(3, 7), output(5), queued(8, 7)] }, always)).toBeUndefined()
   })
 })

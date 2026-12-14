@@ -567,6 +567,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   changes={keepChangeLines({ ...chat.keep, actions: Math.max(0, chat.keep.actions - queued.length) }, (gadgetId) => outputTitle([...chat.items, ...chat.pinned], gadgetId) ?? keepGadgets.get(gadgetId)?.title, (gadgetId, name) => keepBindings.get(bindingKey(gadgetId, name)), false)}
                   reason={keepReason(chat.keep)}
                   automatic={automatic}
+                  restricted={restricted}
                   onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
                   // One file of a folder is said by its own name, which its folder's link would not open.
                   // One that failed is answered on its own card, which says what to check first.

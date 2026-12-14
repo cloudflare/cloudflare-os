@@ -382,7 +382,10 @@ and keeps nothing (`onDenyRequest`, `ChatSession.rejectActions`, the latest firs
 is denied from under one made on top of it). The cards in the conversation ask nothing still.
 What the question lists is every action keeping applies (`keptActions`), one the agent waited on
 among them once it no longer does, left unanswered while the user wrote on instead, so that Deny
-refuses it too rather than keeping apply it unasked.
+refuses it too rather than keeping apply it unasked. In a workspace that has read sensitive data,
+where each action's own card shows its request in full under a warning, the question carries the
+same warning beside its answers, open or folded, wherever keeping carries out an action
+(`restricted`, `CardNote`): one answer there approves them all.
 In a narrow card a row says where it goes under what it does. An action kept while what it changes was still
 to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
 still says Waiting, and no later question lists it or denies it; the creation itself, accepted
@@ -2510,10 +2513,13 @@ works on a document sees what it says without another tab. It is not edited here
 opens it at its service (a file made in the chat at the address its saving gave it, which the
 changes made to it before have none of: the action that made it says it, and so does the
 workspace's connection, `drawnWith`), and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
-library's picker beside the chat, and, once for each thing a chat changes while it is open, by
-itself as the change is queued, on the terms a new gadget opens on, in Auto as in Review, the
-later of the two where both come together, and one that Auto applied before its connection
-said it draws it as any other (`useOpenNewOutputs`, `NewToShow`). Answers stay
+library's picker beside the chat, and by itself, the first time a chat changes a thing while it
+is open, as the change is queued. That is on the terms a new gadget opens on, which is shown when
+it is made and not when it is changed again: once, so not for a later change to the thing, nor to
+one the chat had changed before it was opened, nor to one that gave way to something made after
+it; in Auto as in Review; the later of the two where both come together; and one that Auto applied
+before its connection said it draws it as any other (`useOpenNewOutputs`, `NewToShow`). A file and
+a gadget are to open alike: a change to when one opens is a change to both. Answers stay
 in the chat: the Keep card is the one place a change is approved or denied. What an applied change
 did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
 The `doc-edit` scenario has one.

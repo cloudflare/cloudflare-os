@@ -2,11 +2,12 @@ import { useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { Badge } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
-import { Alert02Icon, SecurityCheckIcon, SecurityWarningIcon } from '@/components/icons'
+import { SecurityCheckIcon } from '@/components/icons'
 import { Button, Markdown, useReducedMotion } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { Disclosure } from '@/components/Disclosure'
 import { ActionFields, type ActionField } from './ActionFields'
+import { CardNote } from './CardNote'
 import { ResourceLink, type ResourceLinkProps } from './ResourceLink'
 import { StatusPill } from './StatusPill'
 import { usePending, type ActionResult } from './usePending'
@@ -59,16 +60,6 @@ export type ActionCardProps = Request & {
       resolution: string
     }
 )
-
-const Note = ({ id, tone, children }: { id: string; tone: 'warning' | 'caution'; children: string }) => {
-  const NoteIcon = tone === 'warning' ? SecurityWarningIcon : Alert02Icon
-  return (
-    <p id={id} role="note" className="flex items-start gap-2 rounded-xl bg-kumo-warning-tint px-3 py-2 text-sm text-kumo-default">
-      <NoteIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-kumo-warning" />
-      {children}
-    </p>
-  )
-}
 
 const RequestBody = ({ description, fields, uncapped }: Pick<Request, 'description' | 'fields'> & { uncapped?: boolean }) => (
   <>
@@ -155,9 +146,9 @@ export const ActionCard = (props: ActionCardProps) => {
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
         <Fold shown={restricted}>
-          <Note id={`${id}-restricted`} tone="warning">
+          <CardNote id={`${id}-restricted`} tone="warning">
             This workspace has read sensitive data. Read the full request before approving: you are responsible for making sure it contains none of that data.
-          </Note>
+          </CardNote>
         </Fold>
         {restricted
           ? (
@@ -167,12 +158,12 @@ export const ActionCard = (props: ActionCardProps) => {
           )
           : request}
         <Fold shown={incomplete}>
-          <Note id={`${id}-incomplete`} tone="caution">
+          <CardNote id={`${id}-incomplete`} tone="caution">
             This description is incomplete: part of what this action will send isn’t shown.
-          </Note>
+          </CardNote>
         </Fold>
         <Fold shown={failure !== undefined}>
-          {failure && <Note id={`${id}-failure`} tone="caution">{failure}</Note>}
+          {failure && <CardNote id={`${id}-failure`} tone="caution">{failure}</CardNote>}
         </Fold>
         <Fold shown={props.state === 'pending'}>
           {props.state === 'pending' && <Answers {...props} pending={pending} run={run} describedBy={describedBy} />}

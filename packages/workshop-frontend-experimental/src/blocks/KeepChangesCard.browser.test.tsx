@@ -66,3 +66,18 @@ it('holds the other answers while one row is being denied', async () => {
   expect(answers.map((button) => [button.textContent, button.disabled])).toEqual([['Deny', true], ['Approve', true]])
   expect(denies()[0].disabled).toBe(true)
 })
+
+it('warns beside its answers that the workspace has read sensitive data, open or folded, where keeping carries out actions', async () => {
+  const note = () => container.querySelector('[role="note"]')
+  const approve = () => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Approve')
+  render({ requests: [{ id: 4, ...EDIT }, EMAIL], onDenyRequests: () => {}, restricted: true, open: false })
+  await vi.waitFor(() => expect(note()?.textContent).toContain('sensitive data'))
+  // The answer that approves them all is described by it.
+  expect(approve()?.getAttribute('aria-describedby')).toBe(note()?.id)
+  render({ requests: [{ id: 4, ...EDIT }, EMAIL], onDenyRequests: () => {}, restricted: true })
+  await vi.waitFor(() => expect(container.querySelectorAll('li')).toHaveLength(2))
+  expect(note()).not.toBeNull()
+  // Changes to gadgets alone carry nothing out, and warn of nothing.
+  render({ apps: [{ gadgetId: 1, title: 'Tip Jar', files: 2 }], restricted: true })
+  await vi.waitFor(() => expect(note()).toBeNull())
+})
