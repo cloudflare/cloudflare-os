@@ -268,6 +268,17 @@ export class CredentialCoordinator<Creds> {
   }
 
   /**
+   * Returns stored credentials only if they have not been recorded as expired. Unlike `stored()`,
+   * which preserves dead credentials for revoke and reconnect intent, this reflects whether the
+   * stored grant is still live without contacting the provider.
+   */
+  liveStored(): Creds | undefined {
+    const current = this.stored();
+    if (current === undefined || this.#isExpired(this.identity())) return undefined;
+    return current;
+  }
+
+  /**
    * @returns The opaque identity of the current credential value, or `""` when never connected.
    * That value is reserved for a never-connected read: it always adjudicates `"superseded"`, so a
    * hand-written `getCredentials` must never serve credentials under it.

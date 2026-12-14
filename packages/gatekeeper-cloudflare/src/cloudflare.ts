@@ -1,8 +1,8 @@
 import { WorkerEntrypoint, DurableObject, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import {
-  GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, GatekeeperUserVerifier, VendorDescription,
-  GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription,
+  GatekeeperVendor as GatekeeperVendorIface, GatekeeperUserVerifier, VendorDescription,
+  Gatekeeper, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, AccountResourceGrants,
   SupportedResource, ResourceConfiguratorFrame, ResourceDescription, ApprovalQueue, ActionKind,
   GitCache, stripTrailingSlashes, workerVersionTag, type ConnectHandoff,
   resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds,
@@ -277,6 +277,11 @@ export class UserAccount extends DurableObject<Env> {
     return this.ctx.storage.kv.get<string[]>("grantedScopes") ?? [...BILLING_SCOPES];
   }
 
+  async getLiveGrantedScopes(): Promise<string[]> {
+    if (!this.hasRefreshToken()) return [];
+    return this.getGrantedScopes();
+  }
+
   /**
    * Verify+consume the initiation nonce; mint a fresh OAuth nonce + PKCE pair. Returns the OAuth
    * nonce (for the `state`) and the PKCE challenge (for the authorize URL), or null if invalid.
@@ -517,21 +522,31 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return this.ctx.exports.UserAccount.get(id);
   }
 
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    const grantedResourceUrlPatterns = grantedObservabilityResourcePatterns(
+      await this.#account().getLiveGrantedScopes(),
+    );
+    return {
+      grantedResourceUrlPatterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns }, OBSERVABILITY_RESOURCES,
+      ),
+    };
+  }
+
   async describe(): Promise<AccountDescription> {
     const account = this.#account();
-    // Both reads start before either is awaited, and settle together so a failure in one cannot
-    // abandon the other as an unhandled rejection.
-    const [token, grantedScopes] = await Promise.all([
-      account.getAccessToken().catch(() => null), account.getGrantedScopes(),
+    const token = await account.getAccessToken().catch(() => null);
+    // Read grants after `getAccessToken()`, since a token refresh can narrow `grantedScopes`.
+    const [identity, grants] = await Promise.all([
+      token ? fetchIdentity(token) : null,
+      this.getResourceGrants(),
     ]);
-    const identity = token ? await fetchIdentity(token) : null;
-    const grantedResourceUrlPatterns = grantedObservabilityResourcePatterns(grantedScopes);
     return {
       displayName: identity?.displayName,
       uniqueName: identity?.email,
       avatar: { url: CLOUDFLARE_LOGO_URL },
-      grantedResourceUrlPatterns,
-      grantedResourceTypeIds: getGrantedResourceTypeIds({ grantedResourceUrlPatterns }, OBSERVABILITY_RESOURCES),
+      ...grants,
     };
   }
 
@@ -545,10 +560,11 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   async ensureResources(resourceUrlPatterns: string[]): Promise<{url?: string}> {
     resourceUrlPatterns = resourceUrlPatterns.map(value => resourceTypeUrlPattern(OBSERVABILITY_RESOURCES, value));
     const account = this.#account();
-    const grantedPatterns = new Set(grantedObservabilityResourcePatterns(await account.getGrantedScopes()));
+    const grantedPatterns = new Set(grantedObservabilityResourcePatterns(await account.getLiveGrantedScopes()));
     if (resourceUrlPatterns.every(pattern => grantedPatterns.has(pattern))) return {};
 
-    const union = [...new Set([...grantedPatterns, ...resourceUrlPatterns])];
+    const reconnectPatterns = grantedObservabilityResourcePatterns(await account.getGrantedScopes());
+    const union = [...new Set([...reconnectPatterns, ...resourceUrlPatterns])];
     const initiationNonce = generateNonce();
     await account.prepareReconnect(initiationNonce, persistentScopesForResources(union));
     return { url: `${getBaseUrl(this.env)}/${this.ctx.props.userObjectId}/${initiationNonce}` };

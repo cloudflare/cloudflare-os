@@ -55,6 +55,7 @@ describe("observer checks with connected credentials", () => {
 it("requests fresh Worker consent without interrupting a legacy account binding", async () => {
   const account = env.USER_ACCOUNT.getByName("legacy-consent");
   await runInDurableObject(account, async (_account, { storage }) => {
+    storage.kv.put("refreshToken", "refresh");
     storage.kv.put("grantedScopes", [...BILLING_SCOPES, "workers-observability.read"]);
   });
   const id = account.id.toString();

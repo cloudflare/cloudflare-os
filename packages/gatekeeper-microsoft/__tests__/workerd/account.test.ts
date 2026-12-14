@@ -90,6 +90,46 @@ describe("first connect", () => {
     expect(unwrap(await hooks().user(id, "describe"))).toMatchObject({
       displayName: "Phillip", uniqueName: PHILLIP.upn, grantedResourceUrlPatterns: ["https://*.sharepoint.com/*"],
     });
+    const requestsBefore = graph.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [SHAREPOINT_RESOURCE.urlPattern],
+      grantedResourceTypeIds: [SHAREPOINT_RESOURCE.id],
+    });
+    expect(graph.requests.length).toBe(requestsBefore);
+  });
+
+  it("reports post-refresh grants from describe when getIdentity refreshes narrowed scopes", async () => {
+    const graph = new FakeGraph().install();
+    const id = await seedAccount(graph, PHILLIP, { expiresInMs: 0, identity: { fetchedAt: 0 } });
+    graph.on("POST", /\/oauth2\/v2\.0\/token$/, () => {
+      const pair = graph.grant(PHILLIP);
+      return json({
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "openid profile offline_access User.Read",
+        access_token: pair.access_token,
+        refresh_token: pair.refresh_token,
+      });
+    });
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [SHAREPOINT_RESOURCE.urlPattern],
+      grantedResourceTypeIds: [SHAREPOINT_RESOURCE.id],
+    });
+    expect(graph.requests).toEqual([]);
+
+    expect(unwrap(await hooks().user(id, "describe"))).toEqual({
+      displayName: "Phillip",
+      uniqueName: PHILLIP.upn,
+      avatar: { url: "" },
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    const requestsAfterDescribe = graph.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(graph.requests.length).toBe(requestsAfterDescribe);
   });
 
   it("connects a user with no SharePoint license, without a host", async () => {
@@ -323,13 +363,43 @@ describe("credentials", () => {
     ["interaction_required", "AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication."],
   ])("treats a refresh refused with %s as the grant's death, and says so once", async (error, description) => {
     const graph = new FakeGraph().install();
-    const id = await seedAccount(graph, PHILLIP, { expiresInMs: 0 });
+    const id = await seedAccount(graph, PHILLIP, {
+      expiresInMs: 0,
+      scopes: [
+        "https://graph.microsoft.com/Files.ReadWrite.All",
+        "https://graph.microsoft.com/Sites.ReadWrite.All",
+        "https://graph.microsoft.com/Mail.Read",
+        "https://graph.microsoft.com/People.Read",
+        "https://graph.microsoft.com/User.Read",
+        "openid",
+        "profile",
+        "email",
+      ],
+    });
+    const scopesBefore = unwrap<string[]>(await hooks().account(id, "getGrantedScopes"));
     await hooks().installCallback(id, generateNonce(), scopesFor({} as Env, [SHAREPOINT_RESOURCE.urlPattern]));
     graph.on("POST", /oauth2\/v2\.0\/token/, () => json({ error, error_description: description }, { status: 400 }));
+
     expect(failure(await hooks().account(id, "getCredentials"))).toBe(RECONNECT);
     expect(failure(await hooks().account(id, "getCredentials"))).toBe(RECONNECT);
     expect(graph.tokenRequests()).toHaveLength(1);
     expect(await hooks().expiredNotices(id)).toBe(1);
+    const requestsBefore = graph.requests.length;
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
+    expect(unwrap(await hooks().user(id, "ensureResources", [SHAREPOINT_RESOURCE.urlPattern]))).toEqual({
+      url: expect.stringContaining(`/${id}/`),
+    });
+    // Stored scopes stay intact for binding policy and reconnect; only live-grant checks go empty.
+    expect(unwrap(await hooks().account(id, "getGrantedScopes"))).toEqual(scopesBefore);
+    expect(unwrap(await hooks().account(id, "getLiveGrantedScopes"))).toEqual([]);
+    expect(unwrap(await hooks().autoApprovable(`expired-outlook-${error}`, {
+      userObjectId: id,
+      scope: { mailbox: { kind: "me" }, access: "read" },
+    }))).toEqual([]);
+    expect(graph.requests.length).toBe(requestsBefore);
   });
 
   it("treats any other refresh failure as passing", async () => {
@@ -487,6 +557,10 @@ describe("disconnecting", () => {
     await hooks().installCallback(id, generateNonce(), scopesFor({} as Env, [SHAREPOINT_RESOURCE.urlPattern]));
     unwrap(await hooks().user(id, "revoke"));
     expect(await storageKeys(id)).toEqual([]);
+    expect(unwrap(await hooks().user(id, "getResourceGrants"))).toEqual({
+      grantedResourceUrlPatterns: [],
+      grantedResourceTypeIds: [],
+    });
     expect(graph.requests).toEqual([]);
     expect(failure(await hooks().user(id, "describe"))).toBe(RECONNECT);
   });
