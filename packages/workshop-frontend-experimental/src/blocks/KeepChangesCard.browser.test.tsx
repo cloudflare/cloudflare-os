@@ -95,3 +95,15 @@ it('takes no answer as it leaves, once what it asked about was answered elsewher
   always()?.click()
   expect(onKeepAlways).not.toHaveBeenCalled()
 })
+
+it('says beside its answers that part of what an action sends is not shown, naming it among several', async () => {
+  const note = () => container.querySelector('[role="note"]')
+  const approve = () => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Approve')
+  render({ requests: [{ id: 4, ...EDIT }, { ...EMAIL, incomplete: true }], onDenyRequests: () => {}, open: false })
+  await vi.waitFor(() => expect(note()?.textContent).toBe('Part of what “Send email: Launch notes” will send isn’t shown.'))
+  expect(approve()?.getAttribute('aria-describedby')).toBe(note()?.id)
+  render({ requests: [{ ...EMAIL, incomplete: true }], onDenyRequests: () => {}, open: false })
+  await vi.waitFor(() => expect(note()?.textContent).toBe('Part of what this action will send isn’t shown.'))
+  render({ requests: [{ id: 4, ...EDIT }, EMAIL], onDenyRequests: () => {}, open: false })
+  await vi.waitFor(() => expect(note()).toBeNull())
+})

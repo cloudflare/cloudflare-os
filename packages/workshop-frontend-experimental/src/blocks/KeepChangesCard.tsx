@@ -40,6 +40,8 @@ export type KeepChangesRequest = {
   service?: { name: string; logoUrl?: string }
   /** The organization requires approval for it: what a chat in Auto asks about. */
   required?: boolean
+  /** Part of what it will send is not in its description, which the card says beside its answers. */
+  incomplete?: boolean
   /** Shows what it changes beside the chat, with the change marked, where its service draws that. */
   onOpen?: () => void
 }
@@ -253,9 +255,11 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
     automatic && required.length === 0 && 'Held back from Auto',
     mixed && `${plural(shared.length, 'gadget')} and ${plural(requests.length, 'action')}`,
   ].filter((note) => typeof note === 'string')
-  // Said whether the card is open or not, as the answer is there either way.
+  // Said whether the card is open or not, as the answer is there either way: what each action's
+  // own card says before it is approved, since one answer here approves them all.
   const warns = restricted === true && requests.length > 0
-  const describedBy = [warns && `${id}-restricted`, reason && `${id}-reason`].filter(Boolean).join(' ') || undefined
+  const unshown = requests.filter(({ incomplete }) => incomplete)
+  const describedBy = [warns && `${id}-restricted`, unshown.length > 0 && `${id}-incomplete`, reason && `${id}-reason`].filter(Boolean).join(' ') || undefined
   return (
     // Beside the question where there is room, else under what it opens to, last, halving the width.
     // Inert as it leaves, so that an answer given elsewhere leaves no button of it live as it goes.
@@ -337,12 +341,23 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
             </div>
             {/* Folded, what to know first still describes Keep, unseen. */}
             {reason && !open && <p id={`${id}-reason`} className="sr-only">{reason}</p>}
-            {warns && (
-              <CardNote id={`${id}-restricted`} tone="warning" className="@md:col-span-2 @md:row-start-2">
-                This workspace has read sensitive data. Read each request in full before approving: you are responsible for making sure none contains that data.
-              </CardNote>
+            {(warns || unshown.length > 0) && (
+              <div className="flex flex-col gap-2 @md:col-span-2 @md:row-start-2">
+                {warns && (
+                  <CardNote id={`${id}-restricted`} tone="warning">
+                    This workspace has read sensitive data. Read each request in full before approving: you are responsible for making sure none contains that data.
+                  </CardNote>
+                )}
+                {unshown.length > 0 && (
+                  <CardNote id={`${id}-incomplete`} tone="caution">
+                    {requests.length === 1 ? 'Part of what this action will send isn’t shown.'
+                      : unshown.length === 1 ? `Part of what “${plainTitle(unshown[0].title)}” will send isn’t shown.`
+                        : `Part of what ${unshown.length} of these actions will send isn’t shown.`}
+                  </CardNote>
+                )}
+              </div>
             )}
-            <Collapsible.Panel className={cn('disclosure-panel @md:col-span-2', warns ? '@md:row-start-3' : '@md:row-start-2')}>
+            <Collapsible.Panel className={cn('disclosure-panel @md:col-span-2', warns || unshown.length > 0 ? '@md:row-start-3' : '@md:row-start-2')}>
               <div className="-mx-4 flex flex-col gap-3 border-t border-kumo-line px-4 pt-3">
                 {reason && open && <p id={`${id}-reason`} className="text-sm text-kumo-subtle">{reason}</p>}
                 {(apps.length > 0 || requests.length > 0) && (

@@ -189,7 +189,7 @@ export const CardBlocksPreview = () => {
           <ActionCard {...request} state="denied" resolution="Denied by Ada Lovelace" {...of('denied')} />
         </Column>
       </Section>
-      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, two apps' code, an app made with an action, a worktree's actions alone (Deny and Approve), and, in Auto, an email the organization requires approval for, with a gadget kept with it; one that waits for an action that failed for good to be denied; and actions in a workspace that has read sensitive data, which it warns of beside its answers; the first open)">
+      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, two apps' code, an app made with an action, a worktree's actions alone (Deny and Approve), one of them a push, whose description never shows all it sends, which the card says, and, in Auto, an email the organization requires approval for, with a gadget kept with it; one that waits for an action that failed for good to be denied; and actions in a workspace that has read sensitive data, which it warns of beside its answers; the first open)">
         <Column>
           <KeepChangesCard
             changes={['Creates “Standup notes”', 'Connects “Standup notes” to “Jira · Platform board”']}
@@ -237,7 +237,7 @@ export const CardBlocksPreview = () => {
             changes={[]}
             apps={[{ gadgetId: 6, title: 'Stratus (staging)', files: 3, worktree: true }]}
             requests={[
-              { id: 4, title: 'Push e3a71e8f4d9b to remove-account-home-site-insights-banner', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
+              { id: 4, title: 'Push e3a71e8f4d9b to remove-account-home-site-insights-banner', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' }, incomplete: true },
               { id: 5, title: 'Create merge request Remove Site Insights Sharing banner from Account Home', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
             ]}
             onOpen={() => {}}

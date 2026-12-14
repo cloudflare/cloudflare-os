@@ -385,7 +385,9 @@ among them once it no longer does, left unanswered while the user wrote on inste
 refuses it too rather than keeping apply it unasked. In a workspace that has read sensitive data,
 where each action's own card shows its request in full under a warning, the question carries the
 same warning beside its answers, open or folded, wherever keeping carries out an action
-(`restricted`, `CardNote`): one answer there approves them all.
+(`restricted`, `CardNote`): one answer there approves them all. So too where an action's
+description leaves out part of what it sends (`ActionDescription.descriptionIsComplete`, as a push
+or an attachment's bytes): the question says so, naming the action where it is one of several.
 In a narrow card a row says where it goes under what it does. An action kept while what it changes was still
 to be created (`ActionLogEntry.accepted`, `ActionItem.kept`) has left the chat's changes: its card
 still says Waiting, and no later question lists it or denies it; the creation itself, accepted
