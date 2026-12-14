@@ -14,11 +14,11 @@ import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
-import { ServiceLogo } from '@/components/ServiceLogo'
+import { ShareWarning } from './ShareWarning'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
-import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, ownerOnlyResources, protectedResources, resourceTree, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type OwnerOnlyResource, type ProtectedResource, type ShareTarget } from './sharingRules'
+import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
 import { useInvite } from './useInvite'
 import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
@@ -77,14 +77,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   // forbade them is kept, and sends nothing until use is chosen, so that a change of policy never
   // makes a view a live share.
   const [inviteAccess, setInviteAccess] = useState<GadgetAccess>('use')
-  // Recipient held for confirmation when live (`use`) sharing would hit statically owner-only connections.
-  const [pendingRecipient, setPendingRecipient] = useState<string>()
-  // Inline confirmation when upgrading a view-only collaborator to live access on a workspace with owner-only connections.
-  const [pendingUpgradeId, setPendingUpgradeId] = useState<string>()
-  // Live invite or upgrade waiting for requirements/vendors to finish loading before checking owner-only connections.
-  const [queuedAction, setQueuedAction] = useState<
+  const [confirmation, setConfirmation] = useState<
     | { kind: 'invite'; userId: string }
-    | { kind: 'upgrade'; person: CollaboratorInfo }
+    | { kind: 'upgrade'; userId: string }
   >()
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
@@ -107,10 +102,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const viewForbidden = gadget !== undefined && inviteAccess === 'view' && !viewsAllowed
   const heldOf = (person: CollaboratorInfo): GadgetAccess => (gadget && holdsOnlyView(person.access, gadget.gadgetId) ? 'view' : 'use')
 
+  const refusal = (userId: string, access = inviteAccess) => standing && inviteRefusal(userId, target, standing.owner, collaborators, access)
   const invite = useInvite({
     session,
     access: gadget ? inviteAccess : undefined,
-    refusal: (userId, access) => standing && inviteRefusal(userId, target, standing.owner, collaborators, access ?? inviteAccess),
+    refusal,
     admitted: (person, access) => {
       const granted = access ?? inviteAccess
       return !gadget
@@ -136,9 +132,18 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     session.setLink(access).catch((error: unknown) => setProblem(messageOf(error))).finally(() => setLinkPending(false))
   }
 
-  const commitChangeAccess = ({ profile }: CollaboratorInfo, access: GadgetAccess) => {
+  const changeAccess = (person: CollaboratorInfo, access: GadgetAccess, confirmed = false) => {
     if (changing !== undefined || connection?.blocked()) return
-    setPendingUpgradeId(undefined)
+    const { profile } = person
+    if (heldOf(person) === 'view' && access === 'use') {
+      if (!checkReady) return
+      if (!confirmed && privateResources.length) {
+        setChanged(undefined)
+        setConfirmation({ kind: 'upgrade', userId: profile.id })
+        return
+      }
+    }
+    setConfirmation(undefined)
     setChanging(profile.id)
     setChanged(undefined)
     session.changeAccess(profile.id, access).then(
@@ -149,83 +154,35 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     ).finally(() => setChanging(undefined))
   }
 
-  const changeAccess = (person: CollaboratorInfo, access: GadgetAccess) => {
-    if (changing !== undefined || connection?.blocked()) return
-    if (gadget && heldOf(person) === 'view' && access === 'use') {
-      if (!ownerOnlyCheckReady) {
-        setChanged(undefined)
-        setQueuedAction({ kind: 'upgrade', person })
-        return
-      }
-      if (ownerOnlyBlocked.length > 0) {
-        setChanged(undefined)
-        setPendingUpgradeId(person.profile.id)
-        return
-      }
-    }
-    commitChangeAccess(person, access)
-  }
-
   const link = ready?.link
   const linkOn = link?.status === 'on'
   const linkAccess = link?.status === 'on' ? link.access : undefined
   const feedbackId = `share-${workspaceId}-feedback`
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
-  const ownerOnlyBlocked = ownerOnlyResources(ready?.requirements, ready?.vendors)
-  const ownerOnlyCheckReady = Boolean(
-    ready
-    && (ready.requirements !== undefined || ready.requirementsFailed)
-    && (ready.vendors !== undefined || ready.vendorsFailed),
-  )
-  const totalResources = Math.max(resources?.length ?? 0, ownerOnlyBlocked.length)
-  const showOwnerOnlyBlocker = Boolean(
-    ready && standing?.canShare && inviteAccess !== 'view'
-    && pendingRecipient !== undefined && ownerOnlyBlocked.length > 0,
-  )
-
-  useEffect(() => {
-    if (!queuedAction || !ownerOnlyCheckReady) return
-    const action = queuedAction
-    setQueuedAction(undefined)
-    if (action.kind === 'invite') {
-      if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0) {
-        const refused = standing && inviteRefusal(action.userId, target, standing.owner, collaborators, inviteAccess)
-        if (!refused) {
-          invite.setValue(action.userId)
-          setPendingRecipient(action.userId)
-          return
-        }
-      }
-      invite.invite(action.userId)
-    } else if (ownerOnlyBlocked.length > 0) {
-      setPendingUpgradeId(action.person.profile.id)
-    } else {
-      commitChangeAccess(action.person, 'use')
-    }
-  }, [queuedAction, ownerOnlyCheckReady, ownerOnlyBlocked.length])
+  const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
+  const checkReady = (ready?.requirements !== undefined || ready?.requirementsFailed) && (ready?.vendors !== undefined || ready?.vendorsFailed)
+  const count = resources?.length ?? 0
+  const warning = privateResources.length > 0 ? `Can’t open ${privateResources.length} of the ${count} ${count === 1 ? 'thing' : 'things'} it reads` : undefined
+  const confirmingInvite = confirmation?.kind === 'invite' && warning !== undefined
 
   const handleInviteSubmit = (userId: string) => {
-    const trimmed = userId.trim()
-    if (!trimmed) return
-    if (inviteAccess !== 'view') {
-      const refused = standing && inviteRefusal(trimmed, target, standing.owner, collaborators, inviteAccess)
-      if (!refused) {
-        if (!ownerOnlyCheckReady) {
-          invite.setValue(trimmed)
-          setQueuedAction({ kind: 'invite', userId: trimmed })
-          return
-        }
-        if (ownerOnlyBlocked.length > 0) {
-          invite.setValue(trimmed)
-          setPendingRecipient(trimmed)
-          return
-        }
-      }
+    if (inviteAccess === 'use' && !checkReady) return
+    if (inviteAccess === 'use' && warning && !refusal(userId)) {
+      invite.setValue(userId)
+      setConfirmation({ kind: 'invite', userId })
+      return
     }
-    setPendingRecipient(undefined)
-    invite.invite(trimmed)
+    invite.invite(userId)
   }
+
+  const confirmInvite = (access: GadgetAccess) => {
+    if (confirmation?.kind !== 'invite') return
+    setConfirmation(undefined)
+    setInviteAccess(access)
+    invite.invite(confirmation.userId, gadget ? access : undefined)
+  }
+
   const linkGives = gadget ? ACCESS_LABELS[linkAccess ?? 'use'] : 'Can join'
   // As people are given it, so that the link reads as one more of them. A view link made before
   // views were forbidden still says what it is.
@@ -313,16 +270,15 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   <InviteField
                     value={invite.value}
                     onValueChange={(next) => {
-                      if (pendingRecipient !== undefined) setPendingRecipient(undefined)
-                      if (queuedAction?.kind === 'invite') setQueuedAction(undefined)
+                      if (confirmation?.kind === 'invite') setConfirmation(undefined)
                       invite.setValue(next)
                     }}
                     onInvite={handleInviteSubmit}
-                    pending={invite.pending || queuedAction?.kind === 'invite'}
+                    pending={invite.pending}
                     suggestions={search}
                     invalid={invite.feedback?.tone === 'error'}
                     describedBy={invite.feedback ? feedbackId : undefined}
-                    disabled={viewForbidden || showOwnerOnlyBlocker}
+                    disabled={viewForbidden || confirmingInvite || (inviteAccess === 'use' && !checkReady)}
                     access={gadget && (viewsAllowed || inviteAccess === 'view') && (
                       <AccessMenu
                         label={ACCESS_LABELS[inviteAccess]}
@@ -332,10 +288,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           options: offered,
                           value: inviteAccess,
                           onChange: (next) => {
-                            if (next === 'view') {
-                              setPendingRecipient(undefined)
-                              if (queuedAction?.kind === 'invite') setQueuedAction(undefined)
-                            }
+                            if (confirmation?.kind === 'invite') setConfirmation(undefined)
                             setInviteAccess(next)
                           },
                         }}
@@ -343,38 +296,26 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     )}
                   />
                   {viewForbidden && <Banner title="View-only sharing is turned off on this deployment. Choose Can use to give live access." />}
-                  {showOwnerOnlyBlocker && pendingRecipient && (
+                  {confirmingInvite && (
                     <section aria-label="Access check" role="alert" className="appears flex flex-col gap-3 rounded-3xl bg-kumo-tint p-3">
                       <div className="flex items-center gap-3 px-1">
-                        <Avatar name={pendingRecipient} className="bg-kumo-base" />
+                        <Avatar name={confirmation.userId} className="bg-kumo-base" />
                         <div className="flex min-w-0 flex-1 flex-col leading-snug">
-                          <span className="truncate text-sm font-medium text-kumo-default">{pendingRecipient}</span>
+                          <span className="truncate text-sm font-medium text-kumo-default">{confirmation.userId}</span>
                           <span className="flex items-center gap-1.5 text-sm text-kumo-default">
                             <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
                             <span className="break-words">
-                              Can’t open {ownerOnlyBlocked.length} of the {totalResources} {totalResources === 1 ? 'thing' : 'things'} it reads
+                              {warning}
                             </span>
                           </span>
                         </div>
                       </div>
-                      <OwnerOnlyCard
-                        items={ownerOnlyBlocked}
-                        pending={invite.pending}
-                        primaryLabel={gadget && viewsAllowed ? 'Share view only' : undefined}
-                        secondaryLabel="Share anyway"
-                        onPrimary={gadget && viewsAllowed ? () => {
-                          const targetUser = pendingRecipient
-                          setPendingRecipient(undefined)
-                          setInviteAccess('view')
-                          invite.invite(targetUser, 'view')
-                        } : undefined}
-                        onSecondary={() => {
-                          const targetUser = pendingRecipient
-                          setPendingRecipient(undefined)
-                          invite.invite(targetUser)
-                        }}
-                        onReviewResources={resources && resources.length > 0 ? () => setSubpage('resources') : undefined}
-                      />
+                      <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                        {gadget && viewsAllowed && (
+                          <Button variant="primary" onClick={() => confirmInvite('view')}>Share view only</Button>
+                        )}
+                        <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} onClick={() => confirmInvite('use')}>Share anyway</Button>
+                      </ShareWarning>
                     </section>
                   )}
                   {invite.feedback && (invite.feedback.tone === 'error'
@@ -418,19 +359,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     const label = changing === id ? 'Changing…' : gadget ? ACCESS_LABELS[held] : 'Member'
                     const mine = removable(person)
                     // Anyone who can share can give its use; narrowing takes their grant away first.
-                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' || (mine && viewsAllowed))
-                    const upgradeBlocked = pendingUpgradeId === id && ownerOnlyBlocked.length > 0
-                    const upgradeChecking = queuedAction?.kind === 'upgrade' && queuedAction.person.profile.id === id
+                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' ? checkReady : mine && viewsAllowed)
+                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && warning !== undefined
                     return (
                       <div key={id} className="flex flex-col">
                         <MemberListItem
                           name={name}
-                          role={upgradeChecking ? 'Checking…' : label}
+                          role={label}
                           you={id === user.id}
                           landed={invite.landed === id}
-                          detail={upgradeBlocked
-                            ? `Can’t open ${ownerOnlyBlocked.length} of the ${totalResources} ${totalResources === 1 ? 'thing' : 'things'} it reads`
-                            : undefined}
+                          detail={upgradeBlocked ? warning : undefined}
                           access={mine || changeable
                             ? (
                                 <AccessMenu
@@ -442,7 +380,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                                     ? { options: mine ? offered : offered.filter(({ value }) => value === 'use'), value: held, onChange: (access) => changeAccess(person, access) }
                                     : undefined}
                                   remove={mine ? { label: gadget ? `Remove from ${gadget.title}` : 'Remove from workspace', onRemove: () => {
-                                    if (upgradeBlocked) setPendingUpgradeId(undefined)
+                                    if (upgradeBlocked) setConfirmation(undefined)
                                     removal.ask({ id, name })
                                   } } : undefined}
                                 />
@@ -451,15 +389,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         />
                         {upgradeBlocked && (
                           <div className="appears px-1.5 pt-1 pb-2">
-                            <OwnerOnlyCard
-                              items={ownerOnlyBlocked}
-                              pending={changing !== undefined}
-                              primaryLabel="Keep view only"
-                              secondaryLabel="Upgrade anyway"
-                              onPrimary={() => setPendingUpgradeId(undefined)}
-                              onSecondary={() => commitChangeAccess(person, 'use')}
-                              onReviewResources={resources && resources.length > 0 ? () => setSubpage('resources') : undefined}
-                            />
+                            <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                              <Button variant="primary" onClick={() => setConfirmation(undefined)}>Keep view only</Button>
+                              <Button variant="secondary" onClick={() => changeAccess(person, 'use', true)}>Upgrade anyway</Button>
+                            </ShareWarning>
                           </div>
                         )}
                       </div>
@@ -627,56 +560,6 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
       <ProtectedResourceList entries={resourceTree(resources)} />
     </div>
   </>
-)
-
-const OwnerOnlyCard = ({
-  items,
-  pending,
-  primaryLabel,
-  secondaryLabel,
-  onPrimary,
-  onSecondary,
-  onReviewResources,
-}: {
-  items: readonly OwnerOnlyResource[]
-  pending?: boolean
-  primaryLabel?: string
-  secondaryLabel: string
-  onPrimary?: () => void
-  onSecondary: () => void
-  onReviewResources?: () => void
-}) => (
-  <div className="flex flex-col rounded-2xl bg-kumo-base shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-kumo-contrast/6">
-    <ul className="divide-y divide-kumo-line/60">
-      {items.map((item) => (
-        <li key={item.gatekeeperId} className="flex items-center gap-3 px-3.5 py-3">
-          <ServiceLogo name={item.service.name} src={item.service.logoUrl} color={item.service.color} small />
-          <div className="flex min-w-0 flex-1 flex-col leading-snug">
-            <span className="break-words text-sm font-medium text-kumo-default">{item.title}</span>
-            <span className="break-words text-xs text-kumo-subtle">Private to your account</span>
-          </div>
-          <span className="shrink-0 rounded-full bg-kumo-tint px-2.5 py-1 text-xs font-medium text-kumo-subtle">
-            Private
-          </span>
-        </li>
-      ))}
-    </ul>
-    <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3.5 py-3">
-      {primaryLabel && onPrimary && (
-        <Button variant="primary" disabled={pending} onClick={onPrimary}>
-          {primaryLabel}
-        </Button>
-      )}
-      <Button variant={primaryLabel && onPrimary ? 'secondary' : 'primary'} disabled={pending} onClick={onSecondary}>
-        {secondaryLabel}
-      </Button>
-      {onReviewResources && (
-        <Button variant="ghost" disabled={pending} onClick={onReviewResources} className="ms-auto">
-          Review resources
-        </Button>
-      )}
-    </div>
-  </div>
 )
 
 /**

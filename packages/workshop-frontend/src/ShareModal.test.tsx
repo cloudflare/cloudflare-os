@@ -237,16 +237,19 @@ function connections(removeFailure?: Error, lookupFailure?: Error) {
 }
 
 type AuthenticatedApiOverrides = {
+  listGatekeeperVendors?: AuthenticatedApi['listGatekeeperVendors']
   searchUsers?: (query: string, excludeIds: string[]) => Promise<UserDirectoryRecord[]>
 }
 
 function fakeAuthenticatedApi({
+  listGatekeeperVendors = async () => [],
   searchUsers = async (query) => query ? [{
     id: `${query}@example.com`,
     name: query === 'ada' ? 'Ada' : query,
   }] : [],
 }: AuthenticatedApiOverrides = {}): RpcStub<AuthenticatedApi> {
   return {
+    listGatekeeperVendors,
     // Like the real stub, return a disposable RpcPromise.
     searchUsers: (query: string, excludeIds: string[]) => new RpcPromise(searchUsers(query, excludeIds)),
   } as unknown as RpcStub<AuthenticatedApi>
@@ -2015,6 +2018,45 @@ describe('ShareModal', () => {
     const VIEWER = collaborator('vi@example.com', 'Vi', { role: 'use', gadgetIds: [0], viewOnly: [0] }, [
       { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'use', gadgetId: 0, mode: 'view' },
     ])
+
+    const mailbox = { ...DOC_REQUIREMENT, resourceTitle: 'Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/' }
+    const google = {
+      id: 'google',
+      description: { displayName: 'Google', color: '#4285f4', url: 'https://google.com', tagline: '', description: '' },
+      supportedResources: [{ id: 'gmail', title: 'Mailbox', description: '', urlPattern: 'https://mail.google.com/*', ownerOnly: true }],
+    }
+
+    it('allows staging while requirements load but never sends the batch on settlement', async () => {
+      const requirements = deferred<ObserverBindingNeed[]>()
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await renderGadget(fakeOverseer({ addCollaborator, listObserverRequirements: () => requirements.promise }))
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(button(rendered, 'Invite').disabled).toBe(true)
+      await pressKey(peopleInput(rendered), 'Enter')
+      await act(async () => requirements.resolve([]))
+      expect(addCollaborator).not.toHaveBeenCalled()
+      expect(button(rendered, 'Invite').disabled).toBe(false)
+    })
+
+    it('waits for vendors and confirms only one live share at a time', async () => {
+      const vendors = deferred<typeof google[]>()
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await renderGadget(fakeOverseer({ collaborators: [VIEWER], requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: () => vendors.promise }))
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(button(rendered, 'Invite').disabled).toBe(true)
+      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      await act(async () => vendors.resolve([google]))
+      expect(button(rendered, 'Share anyway')).toBeDefined()
+      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      expect(rendered.textContent).not.toContain('Share anyway')
+      await click(button(rendered, 'Keep view only'))
+      expect(addCollaborator).not.toHaveBeenCalled()
+      await click(button(rendered, 'Share view only'))
+      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', VIEW_GRANT, undefined)
+    })
 
     it('invites people to view only the snapshot when the composer says Can view', async () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))

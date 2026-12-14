@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, use
 import { createPortal, flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
 import { Checkbox, Dialog, DropdownMenu, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
-import { CaretDown, CaretLeft, CaretRight, Check, Copy, Eye, Link, LockSimple, PencilSimple, ShieldWarning, Trash, UserPlus, UsersThree, WarningCircle, X } from '@phosphor-icons/react'
+import { CaretDown, CaretLeft, CaretRight, Check, Copy, Eye, Link, LockSimple, PencilSimple, ShieldWarning, Trash, UserPlus, UsersThree, X } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
 import {
   Overseer,
@@ -18,7 +18,7 @@ import {
   PermissionEdge,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
-import { resolveRequestedResource } from '@gadgets/workshop-shared/gatekeeper'
+import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
 import { ComposerChip } from './components/ComposerChip'
@@ -26,7 +26,7 @@ import { copyToClipboard } from './clipboard'
 import { isImeComposing } from './keyboardEvent'
 import { useServerConfig } from './ServerConfigContext'
 import { useUserDirectorySearch } from './features/user-directory/useUserDirectorySearch'
-import { GatekeeperIcon } from './components/GatekeeperIcon'
+import { ShareWarning, type WarningResource } from './features/sharing/ShareWarning'
 import { useGatekeeperVendorsStatus } from './useGatekeeperVendors'
 import { useVendorBranding } from './useVendorBranding'
 import { ProtectedResourceList } from './ProtectedResourceList'
@@ -101,6 +101,7 @@ function recipientLabel({ id, name }: StagedRecipient): string {
 // A revocation with `replaceWith` set switches "Anyone with your link" to that access: the new
 // default link is created, then the old one revoked.
 type ConfirmationTarget =
+  | { kind: 'upgrade'; profileId: string }
   | { kind: 'remove'; profileId: string; dependents: AffectedCollaborator[]; previewing: boolean; keepSet: Set<string> }
   | { kind: 'revoke'; linkId: string; dependents: AffectedCollaborator[]; previewing: boolean; keepSet: Set<string>; replaceWith?: GadgetAccess }
 
@@ -706,6 +707,7 @@ export default function ShareModal({
   // Queue a person in the composer and clear the field for the next name. Focus stays in the
   // input so a run of names can be entered without reaching for the mouse.
   const stageRecipient = (recipient: StagedRecipient) => {
+    if (confirmationTarget?.kind === 'upgrade') setConfirmationTarget(null)
     const label = recipientLabel(recipient)
     setComposerNotice(staged.some(entry => entry.id === recipient.id)
       ? `${label} is already listed.`
@@ -727,9 +729,7 @@ export default function ShareModal({
     if (event.key === 'Enter') {
       event.preventDefault()
       if (typedRecipient) stageRecipient(typedRecipient)
-      else if (directoryQuery === '' && staged.length > 0 && !(inviteAccess !== 'view' && ownerOnlyBlocked.length > 0)) {
-        submitInviteChecked(null)
-      }
+      else if (directoryQuery === '' && staged.length > 0 && !inviteDisabled) submitInvite()
       return
     }
     if (event.key === 'Backspace' && addUsername === '' && staged.length > 0 && !adding) {
@@ -758,76 +758,45 @@ export default function ShareModal({
   }
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
-  const [pendingUpgradeProfile, setPendingUpgradeProfile] = useState<AiChatAuthorInfo | null>(null)
-  const [queuedOwnerOnlyAction, setQueuedOwnerOnlyAction] = useState<
-    | { kind: 'invite'; extra: StagedRecipient | null }
-    | { kind: 'upgrade'; profile: AiChatAuthorInfo }
-    | null
-  >(null)
-
-  const { ownerOnlyBlocked, totalProtectedResources } = useMemo(() => {
-    type OwnerOnlyItem = { gatekeeperId: WorkpieceId; title: string; serviceName: string; logoUrl?: string; color?: string }
-    if (!requirements || requirements.length === 0) {
-      return { ownerOnlyBlocked: [] as OwnerOnlyItem[], totalProtectedResources: 0 }
-    }
-    const resourceKey = (need: ObserverBindingNeed) =>
-      `${need.vendorId.toLowerCase()} ${need.resourceUrl ? `url:${need.resourceUrl}` : `title:${need.resourceTitle}`}`
-    const uniqueAll = new Set(requirements.map(resourceKey))
-    if (vendors.length === 0) {
-      return { ownerOnlyBlocked: [], totalProtectedResources: uniqueAll.size }
-    }
+  const checkReady = (requirements !== null || requirementsFailed) && vendorsSettled
+  const { privateResources, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
-    const blocked = new Map<string, OwnerOnlyItem>()
-    for (const need of requirements) {
-      const vendor = byId.get(need.vendorId.toLowerCase())
-      if (!vendor) continue
-      const resolved = resolveRequestedResource(vendor.supportedResources, need.resourceUrl, need.resourceTypeId)
-      if (resolved.ok && resolved.resource.ownerOnly) {
-        const key = resourceKey(need)
-        if (!blocked.has(key)) {
-          blocked.set(key, {
-            gatekeeperId: need.gatekeeperId,
-            title: need.resourceTitle || vendor.description.displayName,
-            serviceName: vendor.description.displayName,
-            logoUrl: resolved.resource.icon?.url ?? vendor.description.logo?.url,
-            color: resolved.resource.icon?.url ? undefined : vendor.description.color,
-          })
-        }
-      }
+    const resources = new Map<string, WarningResource | undefined>()
+    for (const need of requirements ?? []) {
+      const vendorId = need.vendorId.toLowerCase()
+      const key = vendorId + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
+      if (resources.get(key)) continue
+      const vendor = byId.get(vendorId)
+      const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
+      resources.set(key, vendor && resource?.ownerOnly ? {
+        key,
+        title: need.resourceTitle || vendor.description.displayName,
+        serviceName: vendor.description.displayName,
+        logoUrl: resource.icon?.url ?? vendor.description.logo?.url,
+        color: resource.icon ? undefined : vendor.description.color,
+      } : undefined)
     }
-    return { ownerOnlyBlocked: [...blocked.values()], totalProtectedResources: Math.max(uniqueAll.size, blocked.size) }
+    return { privateResources: [...resources.values()].filter(item => item !== undefined), total: resources.size }
   }, [requirements, vendors])
 
-  const ownerOnlyCheckReady = !canInvite || ((requirements !== null || requirementsFailed) && vendorsSettled)
-
-  const submitInviteChecked = (extra: StagedRecipient | null) => {
-    if (inviteAccess !== 'view') {
-      if (!ownerOnlyCheckReady) {
-        if (extra) stageRecipient(extra)
-        setQueuedOwnerOnlyAction({ kind: 'invite', extra: null })
-        return
-      }
-      if (ownerOnlyBlocked.length > 0) {
-        if (extra) stageRecipient(extra)
-        return
-      }
+  // Staged chips already identify the invite; only an upgrade needs a separate target.
+  const confirmation = canInvite && privateResources.length > 0
+    ? confirmationTarget?.kind === 'upgrade' ? confirmationTarget
+      : staged.length > 0 && inviteAccess === 'use' ? { kind: 'invite' as const } : null
+    : null
+  const inviteDisabled = !canSubmitInvite || adding || confirmation?.kind === 'invite' || (inviteAccess === 'use' && !checkReady)
+  const submitInvite = () => {
+    if (inviteAccess === 'use' && privateResources.length) {
+      if (typedRecipient) stageRecipient(typedRecipient)
+      else setConfirmationTarget(null)
+      return
     }
-    void handleInvite(extra)
+    void handleInvite(typedRecipient)
   }
-
-  useEffect(() => {
-    if (!queuedOwnerOnlyAction || !ownerOnlyCheckReady) return
-    const action = queuedOwnerOnlyAction
-    setQueuedOwnerOnlyAction(null)
-    if (action.kind === 'invite') {
-      if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0) return
-      void handleInvite(action.extra)
-    } else if (ownerOnlyBlocked.length > 0) {
-      setPendingUpgradeProfile(action.profile)
-    } else {
-      void handleChangeAccess(action.profile, 'use')
-    }
-  }, [queuedOwnerOnlyAction, ownerOnlyCheckReady, ownerOnlyBlocked.length])
+  // Keep the visible directory result highlighted until the click chooses it.
+  const keepHighlight = (event: React.MouseEvent) => {
+    if (directoryOpen) event.preventDefault()
+  }
 
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
@@ -838,7 +807,7 @@ export default function ShareModal({
   const handleInvite = async (extra: StagedRecipient | null = null, accessOverride?: GadgetAccess) => {
     const effectiveAccess = accessOverride ?? inviteAccess
     const recipients = extra ? withRecipient(staged, extra) : staged
-    if (recipients.length === 0 || addingRef.current || (effectiveAccess === 'view' && !snapshotSharingEnabled)) return
+    if (recipients.length === 0 || addingRef.current || (effectiveAccess === 'view' ? !snapshotSharingEnabled : !checkReady)) return
     if (extra) stageRecipient(extra)
 
     addingRef.current = true
@@ -1204,22 +1173,16 @@ export default function ShareModal({
                 value={held}
                 onValueChange={(value: GadgetAccess) => {
                   if (value === held) return
-                  if (held === 'view' && value === 'use') {
-                    if (!ownerOnlyCheckReady) {
-                      setQueuedOwnerOnlyAction({ kind: 'upgrade', profile })
-                      return
-                    }
-                    if (ownerOnlyBlocked.length > 0) {
-                      setPendingUpgradeProfile(profile)
-                      return
-                    }
+                  if (value === 'use' && !checkReady) return
+                  if (value === 'use' && privateResources.length) {
+                    setConfirmationTarget({ kind: 'upgrade', profileId: profile.id })
+                    return
                   }
-                  if (pendingUpgradeProfile?.id === profile.id) setPendingUpgradeProfile(null)
                   void handleChangeAccess(profile, value)
                 }}
               >
                 {offeredAccess.map(access => (
-                  <DropdownMenu.RadioItem key={access} value={access} disabled={access === 'view' && !removable} closeOnClick>
+                  <DropdownMenu.RadioItem key={access} value={access} disabled={access === 'view' ? !removable : !checkReady} closeOnClick>
                     {ACCESS_LABELS[access]}
                     <DropdownMenu.RadioItemIndicator />
                   </DropdownMenu.RadioItem>
@@ -1266,71 +1229,14 @@ export default function ShareModal({
             />
           </div>
         )}
-        {pendingUpgradeProfile?.id === profile.id && ownerOnlyBlocked.length > 0 && (
-          <div role="alert" className="mt-2.5 share-expand-in flex flex-col gap-2 rounded-xl border border-kumo-line bg-kumo-tint/50 p-2.5 text-[12px]">
-            <div className="flex items-center gap-1.5 px-0.5 text-[12.5px] font-medium text-kumo-default">
-              <WarningCircle size={14} weight="fill" className="shrink-0 text-kumo-warning" />
-              <span className="break-words">
-                Can’t open {ownerOnlyBlocked.length} of the {totalProtectedResources}{' '}
-                {totalProtectedResources === 1 ? 'thing' : 'things'} it reads
-              </span>
-            </div>
-            <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
-              <ul className="divide-y divide-kumo-line/60">
-                {ownerOnlyBlocked.map((item) => (
-                  <li key={item.gatekeeperId} className="flex items-center justify-between gap-2.5 px-3 py-2">
-                    <GatekeeperIcon
-                      logoUrl={item.logoUrl}
-                      color={item.color}
-                      fallbackText={item.serviceName}
-                      size={16}
-                      className="h-7 w-7 rounded-lg"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="break-words text-[12.5px] font-medium text-kumo-default">{item.title}</div>
-                      <div className="break-words text-[11px] text-kumo-subtle">
-                        Private to your account
-                      </div>
-                    </div>
-                    <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
-                      Private
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3 py-2">
-                <WorkshopButton
-                  tone="primary"
-                  size="sm"
-                  disabled={confirmationBusy}
-                  onClick={() => setPendingUpgradeProfile(null)}
-                >
-                  Keep view only
-                </WorkshopButton>
-                <WorkshopButton
-                  tone="secondary"
-                  size="sm"
-                  disabled={confirmationBusy}
-                  onClick={() => {
-                    setPendingUpgradeProfile(null)
-                    void handleChangeAccess(profile, 'use')
-                  }}
-                >
-                  Upgrade anyway
-                </WorkshopButton>
-                {requirements && requirements.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={confirmationBusy}
-                    onClick={() => openSubpage('resources')}
-                    className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
-                  >
-                    Review resources
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+        {changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.profileId === profile.id && (
+          <ShareWarning resources={privateResources} total={total} onReview={() => openSubpage('resources')}>
+            <WorkshopButton tone="primary" size="sm" onClick={() => setConfirmationTarget(null)}>Keep view only</WorkshopButton>
+            <WorkshopButton tone="secondary" size="sm" disabled={confirmationBusy || !checkReady} onClick={() => {
+              setConfirmationTarget(null)
+              void handleChangeAccess(profile, 'use')
+            }}>Upgrade anyway</WorkshopButton>
+          </ShareWarning>
         )}
       </AccessRow>
     )
@@ -1547,14 +1453,11 @@ export default function ShareModal({
             )}
             <WorkshopButton
               className="col-span-2 w-full !h-9 !rounded-xl !bg-kumo-base shadow-xs sm:col-span-1 sm:w-auto sm:min-w-[68px]"
-              onMouseDown={(event) => {
-                // Keep the visible result highlighted until the click handler chooses it.
-                if (directoryOpen) event.preventDefault()
-              }}
-              onClick={() => submitInviteChecked(typedRecipient)}
-              disabled={!canSubmitInvite || adding || queuedOwnerOnlyAction?.kind === 'invite' || (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && staged.length > 0)}
+              onMouseDown={keepHighlight}
+              onClick={submitInvite}
+              disabled={inviteDisabled}
             >
-              {adding ? 'Inviting…' : queuedOwnerOnlyAction?.kind === 'invite' ? 'Checking…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
+              {adding ? 'Inviting…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
             </WorkshopButton>
             {directoryOpen && directoryPortalContainer && createPortal(
               <div
@@ -1654,79 +1557,24 @@ export default function ShareModal({
           </div>
           )}
 
-          {canInvite && staged.length > 0 && inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && (
-            <section aria-label="Access check" role="alert" className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-kumo-line bg-kumo-tint/50 p-3 text-[12px]">
-              <div className="flex items-center gap-1.5 px-0.5 text-[13px] font-medium text-kumo-default">
-                <WarningCircle size={15} weight="fill" className="shrink-0 text-kumo-warning" />
-                <span className="break-words">
-                  Can’t open {ownerOnlyBlocked.length} of the {totalProtectedResources}{' '}
-                  {totalProtectedResources === 1 ? 'thing' : 'things'} it reads
-                </span>
-              </div>
-              <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
-                <ul className="divide-y divide-kumo-line/60">
-                  {ownerOnlyBlocked.map((item) => (
-                    <li key={item.gatekeeperId} className="flex items-center justify-between gap-2.5 px-3 py-2.5">
-                      <GatekeeperIcon
-                        logoUrl={item.logoUrl}
-                        color={item.color}
-                        fallbackText={item.serviceName}
-                        size={16}
-                        className="h-7 w-7 rounded-lg"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="break-words text-[13px] font-medium text-kumo-default">{item.title}</div>
-                        <div className="break-words text-[11.5px] text-kumo-subtle">
-                          Private to your account
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
-                        Private
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3 py-2.5">
-                  {gadgetId !== undefined && snapshotSharingEnabled && (
-                    <WorkshopButton
-                      tone="primary"
-                      size="sm"
-                      disabled={!canSubmitInvite || adding}
-                      onMouseDown={(event) => {
-                        if (directoryOpen) event.preventDefault()
-                      }}
-                      onClick={() => {
-                        setInviteAccess('view')
-                        void handleInvite(typedRecipient, 'view')
-                      }}
-                    >
-                      Share view only
-                    </WorkshopButton>
-                  )}
-                  <WorkshopButton
-                    tone={gadgetId !== undefined && snapshotSharingEnabled ? 'secondary' : 'primary'}
-                    size="sm"
-                    disabled={!canSubmitInvite || adding}
-                    onMouseDown={(event) => {
-                      if (directoryOpen) event.preventDefault()
-                    }}
-                    onClick={() => void handleInvite(typedRecipient)}
-                  >
-                    Share anyway
-                  </WorkshopButton>
-                  {requirements && requirements.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={adding}
-                      onClick={() => openSubpage('resources')}
-                      className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
-                    >
-                      Review resources
-                    </button>
-                  )}
-                </div>
-              </div>
-            </section>
+          {confirmation?.kind === 'invite' && (
+            <ShareWarning resources={privateResources} total={total} onReview={() => openSubpage('resources')}>
+              {gadgetId !== undefined && snapshotSharingEnabled && (
+                <WorkshopButton tone="primary" size="sm" disabled={!canSubmitInvite || adding} onMouseDown={keepHighlight} onClick={() => {
+                  setInviteAccess('view')
+                  void handleInvite(typedRecipient, 'view')
+                }}>Share view only</WorkshopButton>
+              )}
+              <WorkshopButton
+                tone={gadgetId !== undefined && snapshotSharingEnabled ? 'secondary' : 'primary'}
+                size="sm"
+                disabled={!canSubmitInvite || adding || !checkReady}
+                onMouseDown={keepHighlight}
+                onClick={() => void handleInvite(typedRecipient)}
+              >
+                Share anyway
+              </WorkshopButton>
+            </ShareWarning>
           )}
 
           <section aria-labelledby="people-heading" className="mt-3">
@@ -2095,7 +1943,7 @@ export default function ShareModal({
             >
               <LockSimple size={14} weight="bold" className="shrink-0" />
               <span className="truncate">Protected resources</span>
-              {!requirementsFailed && <span className="shrink-0 opacity-70">({requirements?.length})</span>}
+              {!requirementsFailed && <span className="shrink-0 opacity-70">({total})</span>}
               <CaretRight size={12} weight="bold" className="shrink-0 opacity-70" />
             </button>
           ) : <span />}

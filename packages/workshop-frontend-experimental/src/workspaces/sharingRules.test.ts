@@ -19,7 +19,6 @@ import {
   invitedBy,
   inviteRefusal,
   listed,
-  ownerOnlyResources,
   removalOutcome,
   sharedPage,
   type ShareTarget,
@@ -175,7 +174,7 @@ describe('removalOutcome', () => {
 
 const need = (gatekeeperId: number, vendorId: string): ObserverBindingNeed => ({ gatekeeperId, vendorId, resourceTitle: `Connection ${gatekeeperId}` })
 const vendor = (id: string, displayName: string, autoProvisionsAccount = false) =>
-  ({ id, description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
+  ({ id, supportedResources: [], description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
 
 describe('protectedResources', () => {
   const vendors = [vendor('google', 'Google'), vendor('scheduler', 'Scheduled Tasks', true)]
@@ -201,6 +200,22 @@ describe('protectedResources', () => {
   it('tells resources without an address apart by their titles, and waits for the services', () => {
     expect(protectedResources([need(1, 'google'), need(2, 'google'), { ...need(3, 'google'), resourceTitle: 'Connection 1' }], vendors)?.map(({ needs }) => needs.length)).toEqual([2, 1])
     expect(protectedResources([need(5, 'google')], undefined)).toBeUndefined()
+  })
+
+  it('keeps the owner-only hint and product icon when grouping bindings, falling back to vendor branding', () => {
+    const google = {
+      ...vendors[0],
+      description: { ...vendors[0].description, logo: { url: '/google.svg' }, color: '#4285f4' },
+      supportedResources: [
+        { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Mailbox', description: '', ownerOnly: true, icon: { url: '/gmail.svg' } },
+        { id: 'docs', urlPattern: 'https://docs.google.com/*', title: 'Doc', description: '' },
+      ],
+    }
+    const inbox = { ...need(1, 'Google'), resourceTitle: 'Inbox' }
+    const resources = protectedResources([inbox, { ...inbox, gatekeeperId: 2, resourceTypeId: 'gmail' }, doc], [google])
+    expect(resources?.filter(resource => resource.ownerOnly).map(resource => resource.title)).toEqual(['Inbox'])
+    expect(resources?.[0]?.service).toEqual({ name: 'Google', logoUrl: '/gmail.svg' })
+    expect(resources?.[1]?.service).toEqual({ name: 'Google', logoUrl: '/google.svg', color: '#4285f4' })
   })
 
   it('lists names as a sentence does', () => {
@@ -265,57 +280,5 @@ describe('resourceTree', () => {
       ['agentSpawner:20', 'Agent that Launch checklist can start'],
       ['agentSpawner:22', 'Agent that Launch checklist can start'],
     ])
-  })
-})
-
-describe('ownerOnlyResources', () => {
-  const vendors: GatekeeperVendorInfo[] = [{
-    id: 'google',
-    description: { displayName: 'Google', color: '#4285F4', url: 'https://google.com', tagline: '', description: '' },
-    supportedResources: [
-      { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail Mailbox', description: '', ownerOnly: true },
-      { id: 'docs', urlPattern: 'https://docs.google.com/document/*', title: 'Google Doc', description: '' },
-    ],
-  }]
-
-  it('returns only requirements whose resolved SupportedResource has ownerOnly: true', () => {
-    const blocked = ownerOnlyResources([
-      { gatekeeperId: 1, vendorId: 'google', resourceTitle: 'Gmail Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/mail/u/0/' },
-      { gatekeeperId: 2, vendorId: 'google', resourceTitle: 'Q3 Plan', resourceTypeId: 'docs', resourceUrl: 'https://docs.google.com/document/d/abc' },
-    ], vendors)
-    expect(blocked).toEqual([{
-      gatekeeperId: 1,
-      title: 'Gmail Inbox',
-      vendorId: 'google',
-      service: { name: 'Google', logoUrl: undefined, color: '#4285F4' },
-    }])
-  })
-
-  it('deduplicates multiple bindings pointing to the same ownerOnly resource', () => {
-    const blocked = ownerOnlyResources([
-      { gatekeeperId: 1, vendorId: 'google', resourceTitle: 'Gmail Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/mail/u/0/' },
-      { gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Gmail Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/mail/u/0/' },
-    ], vendors)
-    expect(blocked).toHaveLength(1)
-  })
-
-  it('prefers resource-specific icon over vendor logo when defined', () => {
-    const withResourceIcon: GatekeeperVendorInfo[] = [{
-      ...vendors[0],
-      description: { ...vendors[0].description, logo: { url: 'https://example.com/google.svg' }, color: '#4285f4' },
-      supportedResources: [
-        { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail Mailbox', description: 'Mail', ownerOnly: true, icon: { url: 'https://example.com/gmail.svg' } },
-      ],
-    }]
-    const blocked = ownerOnlyResources([
-      { gatekeeperId: 1, vendorId: 'google', resourceTitle: 'Gmail Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/mail/u/0/' },
-    ], withResourceIcon)
-    expect(blocked[0]?.service.logoUrl).toBe('https://example.com/gmail.svg')
-    expect(blocked[0]?.service.color).toBeUndefined()
-  })
-
-  it('returns empty when requirements or vendors are not loaded yet', () => {
-    expect(ownerOnlyResources(undefined, vendors)).toEqual([])
-    expect(ownerOnlyResources([], undefined)).toEqual([])
   })
 })

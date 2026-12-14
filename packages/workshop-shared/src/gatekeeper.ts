@@ -581,6 +581,13 @@ export function resolveRequestedResource(
   };
 }
 
+/** Resolves an existing binding against its vendor's full list, including legacy URL-only bindings. */
+export function resolveBindingResource(
+    supportedResources: SupportedResource[], binding: { resourceUrl?: string; resourceTypeId?: string }): SupportedResource | undefined {
+  const result = resolveRequestedResource(supportedResources, binding.resourceUrl, binding.resourceTypeId);
+  return result.ok ? result.resource : undefined;
+}
+
 /** RPC interface exposed by the resource selection/configuration iframe to Workshop. */
 export interface ResourceConfiguratorIframe extends RpcTarget {
   /**
