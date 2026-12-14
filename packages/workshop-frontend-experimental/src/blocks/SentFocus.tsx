@@ -11,8 +11,8 @@ const aboutOf = (focus: FocusName, unread: boolean | undefined): ChipAbout =>
  * What a sent message told the agent the sender was looking at, as the composer's line said it
  * would: a quiet line over the words, drawn with the gadget's own icon, by the spot, or by the
  * gadget where its page named none. Its card says the whole of it and what the agent was told is
- * there, or will be, for a message it has not read yet (`unread`); with `onOpen`, choosing it
- * shows the gadget there.
+ * there, or only that it was in view, for a message the agent has not read yet or that is still
+ * on its way (`unread`); with `onOpen`, choosing it shows the gadget there.
  */
 export const SentFocus = ({ focus, unread, onOpen }: { focus: FocusName; unread?: boolean; onOpen?: () => void }) => {
   const face = (

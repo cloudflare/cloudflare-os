@@ -41,6 +41,8 @@ export type UserMessageProps = {
   from?: string
   /** Sent while the agent was working, which has not read it yet. It is dimmed until then. */
   unread?: boolean
+  /** On its way, and not known to have gone: what it says was in view is not yet something the agent saw. */
+  pending?: boolean
   onOpenAttachment?: (id: string) => void
   /** Fetches a file's bytes, for a glimpse of it on its tile. */
   loadAttachment?: (id: string) => Promise<Uint8Array>
@@ -105,7 +107,7 @@ const LONG = 600
  * the last. One that runs long is cut short, with "more" right after what is left of it, which
  * shows the rest. Copied, it is what they wrote, whole.
  */
-export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, describe, from, unread, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
+export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, describe, from, unread, pending, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
   const [whole, setWhole] = useState(false)
   const linked = linkedParts(parts)
   // A link's pill is as long as its site, which is what it shows.
@@ -119,7 +121,7 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
       </button>
     </>
   )
-  const viewed = focus && <SentFocus focus={focus} unread={unread} onOpen={onOpenFocus} />
+  const viewed = focus && <SentFocus focus={focus} unread={unread || pending} onOpen={onOpenFocus} />
   // The words' bubble, which the focus is in too, and which has the message's actions where it has either.
   const said = parts.length > 0 || focus !== undefined
   return (

@@ -228,6 +228,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const words = draftWords(draft)
   const pills = draftPills(draft)
   const removalHint = useId()
+  const focusHint = useId()
   // The skill or command the draft goes with, once chosen, the format it starts with, and the
   // connections it gives the chat.
   const command = draftCommand(draft)?.data
@@ -684,6 +685,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
           {[...(including ? [`Agent sees ${focusSpoken(offered)}`] : []), ...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
         </span>
         <span id={removalHint} className="sr-only">Backspace at the start of the message removes what it holds, the last added first.</span>
+        {/* Said apart, as it is taken off another way: only once there is nothing else to delete. */}
+        <span id={focusHint} className="sr-only">Backspace in an empty message takes off what the agent sees.</span>
         <div
           ref={editorRef}
           data-expanded={expanded || undefined}
@@ -706,7 +709,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
               tabIndex={0}
               placeholder="Ask anything…"
               aria-label="Message"
-              aria-describedby={[(pills.length > 0 || including) && removalHint, dictation.shown && dictatedId].filter(Boolean).join(' ') || undefined}
+              aria-describedby={[pills.length > 0 && removalHint, including && focusHint, dictation.shown && dictatedId].filter(Boolean).join(' ') || undefined}
               // A phone's keyboard then labels its return key for sending, which Enter does.
               enterKeyHint="send"
               data-expanded={expanded || undefined}

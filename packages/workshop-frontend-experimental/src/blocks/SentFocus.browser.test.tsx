@@ -34,7 +34,7 @@ it('is named by its spot, and its card says the whole of it and that the agent s
   expect(card()).toContain('Agent saw')
 })
 
-it('says only that it was in view, of a message the agent has not read yet', async () => {
+it('says only that it was in view, of a message the agent has not read yet or that is still on its way', async () => {
   root.render(<SentFocus focus={cell} unread onOpen={() => {}} />)
   await expect.poll(() => container.querySelector('button')).not.toBeNull()
   await userEvent.hover(container.querySelector('button')!)

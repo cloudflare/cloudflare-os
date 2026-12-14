@@ -806,7 +806,7 @@ title, which the pane beside the chat says already, drawn with the gadget's own 
 draws it. Its × takes it off, as a plain Backspace in an empty draft does, and it then stays off:
 there is no way to have it back but another offer. It is beside the draft, not in it: nothing of
 it is written, undone or kept. It is said to a screen reader with what the draft holds, as it
-comes and changes, and as it is taken off. Whoever has the composer offers it (`useViewing`, from
+comes and changes, and as it is taken off, and the draft says how Backspace takes it off. Whoever has the composer offers it (`useViewing`, from
 `aside/PaneFocus`, only what a message there may say: a gadget of the workspace the message goes
 to, and one still to be kept only to the chat that made it), and what the line says is what is
 sent (`onSend`'s `focus`). The rules are the old app's. Each offer goes once, so one taken off

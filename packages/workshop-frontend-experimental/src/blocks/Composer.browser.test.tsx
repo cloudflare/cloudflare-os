@@ -502,6 +502,8 @@ it('says what the agent will see to a screen reader with what the draft holds, a
   await render({ viewing: { ...cell, spot: { anchor: 's9', label: 'Quarterly numbers for the whole of the northern region › B2' } } })
   const status = () => [...container.querySelectorAll('form [role="status"]')].map((each) => each.textContent).filter((text) => text?.startsWith('Agent sees'))
   await expect.poll(status).toEqual(['Agent sees Quarterly numbers for the whole of the northern region › B2, in Budget'])
+  // And how to take it off from the draft, which is not how a pill is.
+  expect((field()?.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent)).toEqual(['Backspace in an empty message takes off what the agent sees.'])
   const remove = container.querySelector<HTMLElement>('form [aria-label^="Don’t let the agent see"]')!
   const edge = remove.getBoundingClientRect().left
   for (const part of remove.previousElementSibling!.querySelectorAll('span')) expect(part.getBoundingClientRect().right).toBeLessThanOrEqual(edge + 0.5)
