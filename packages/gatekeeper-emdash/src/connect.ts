@@ -1,6 +1,7 @@
-import type {
-  GatekeeperUser,
-  GatekeeperConnectCallback,
+import {
+  stripTrailingSlashes,
+  type GatekeeperUser,
+  type GatekeeperConnectCallback,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { createLogger } from "@gadgets/observability/logger";
 import { McpAccountBase, type ConnectedServer } from "@gadgets/mcp-shared/account";
@@ -18,7 +19,7 @@ import { site } from "./resources";
 import { endpoint } from "./wire";
 
 export const baseUrl = (env: Env) =>
-  (env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash").replace(/\/+$/, "");
+  stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
 const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
 
 export class EmDashAccount extends McpAccountBase<Env> {

@@ -23,6 +23,7 @@ export default defineConfig({
         Callback: "WorkerEntrypoint",
       },
       miniflare: {
+        bindings: { BASE_URL: "https://workshop.example.org/gatekeeper/emdash///" },
         compatibilityDate: "2026-09-04",
         compatibilityFlags: ["allow_irrevocable_stub_storage", "global_fetch_strictly_public"],
         modulesRules: [{ type: "Text", include: ["**/*.txt", "**/*.svg"] }],

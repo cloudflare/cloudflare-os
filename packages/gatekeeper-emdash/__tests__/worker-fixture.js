@@ -119,6 +119,8 @@ export class Test extends DurableObject {
     const connect = async (token) => {
       const auth = await vendor.connectAccount(this.ctx.exports.Callback({}));
       const url = new URL(auth.url);
+      if (!url.pathname.startsWith("/gatekeeper/emdash/") || url.pathname.includes("//"))
+        throw Error("Invalid EmDash connect URL");
       const accountObjectId = url.pathname.split("/").at(-2);
       const handoff = await worker.fetch(
         new Request(url, {
