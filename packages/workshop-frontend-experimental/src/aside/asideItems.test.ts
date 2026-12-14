@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseGadgetLinkId, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, gadgetLinkOfPath, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseGadgetLinkId, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -92,6 +92,17 @@ describe('aside refs', () => {
       expect(parseItemPageId(id)).toBeDefined()
     }
     for (const id of [urlId, `-${urlId}`, `3f9a0c2e-${urlId.toUpperCase()}`, `3f9a0c2e-${urlId}0`, `3f9a0c2e-${urlId.slice(1)}`]) expect(parseGadgetLinkId(id)).toBeUndefined()
+  })
+
+  it('finds the gadget a link page opens alone, and only on a link page', () => {
+    const urlId = '0123456789abcdef'
+    expect(gadgetLinkOfPath(`/gadget/ws1-${urlId}`)).toEqual({ workspaceId: 'ws1', urlId })
+    expect(gadgetLinkOfPath('/gadget/ws1')).toBeUndefined()
+    expect(gadgetLinkOfPath('/gadget/ws1-3')).toBeUndefined()
+    expect(gadgetLinkOfPath(`/app/ws1-${urlId}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/library/ws1-${urlId}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/gadget/ws1-${urlId}/more`)).toBeUndefined()
+    expect(gadgetLinkOfPath('/gadget/%')).toBeUndefined()
   })
 })
 

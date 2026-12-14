@@ -9,7 +9,10 @@ import type { AsideOutput } from './asideItems'
 export const overseerFor = (api: RpcStub<AuthenticatedApi>, { workspaceId, urlId }: Pick<AsideOutput, 'workspaceId' | 'urlId'>) =>
   urlId === undefined ? api.openWorkspace(workspaceId) : api.openGadget(workspaceId, urlId)
 
-/** The part of an Overseer a workspace's gadgets are listed through. */
+/**
+ * The part of an Overseer a workspace's gadgets are listed through. Not a `Pick` of `Overseer`:
+ * the subscribe call takes the subscriber object itself, as a call through a stub does.
+ */
 export type ListingOverseer = {
   subscribeToWorkpieces(subscriber: Parameters<RpcStub<Overseer>['subscribeToWorkpieces']>[0]): Promise<Disposable>
 }

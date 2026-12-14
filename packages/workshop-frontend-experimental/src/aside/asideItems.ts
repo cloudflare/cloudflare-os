@@ -165,6 +165,20 @@ export const parseGadgetLinkId = (id: string): GadgetLink | undefined => {
 }
 
 /**
+ * The gadget a link page (`/gadget/<workspaceId>-<urlId>`, the whole path) opens alone, or nothing
+ * where the path is no link page, malformed escapes included.
+ */
+export const gadgetLinkOfPath = (pathname: string) => {
+  const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
+  if (!page) return undefined
+  try {
+    return parseGadgetLinkId(decodeURIComponent(page[1]))
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Whether something made is an app, which has a page of its own apart from everything else
  * (`/app/`): a gadget that was not made as a document or another format.
  */

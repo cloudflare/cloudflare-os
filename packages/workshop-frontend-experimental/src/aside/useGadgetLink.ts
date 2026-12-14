@@ -8,14 +8,13 @@ import { readGadgetLink } from './gadgetLink'
  * What a link to one gadget opens, as far as it has got: the gadget, `shared` with the viewer to
  * use alone, or `owned` by them, who have its whole workspace; or nothing, as the session it
  * opened lists nothing (`missing`: their access does not include the gadget, or the link names
- * none), or it could not be opened at all (`refused` where the workspace does not let them in,
- * `gone` where there is no such workspace).
+ * none), or it could not be opened at all (`gone` where there is no such workspace).
  */
 export type GadgetLinkState =
   | { status: 'opening' }
   | { status: 'shared' | 'owned'; gadget: GadgetSummary }
   | { status: 'missing' }
-  | { status: 'failed'; message: string; reason?: 'refused' | 'gone' }
+  | { status: 'failed'; message: string; gone: boolean }
 
 const OPENING: GadgetLinkState = { status: 'opening' }
 
@@ -53,9 +52,8 @@ export const useGadgetLink = ({ workspaceId, urlId }: GadgetLink) => {
       },
       (error: unknown) => {
         if (left.signal.aborted) return
-        const code = getOpenWorkspaceErrorCode(error)
-        const reason = code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied ? 'refused' : code === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound ? 'gone' : undefined
-        setRead({ key, state: { status: 'failed', message: messageOf(error), ...(reason ? { reason } : {}) } })
+        const gone = getOpenWorkspaceErrorCode(error) === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound
+        setRead({ key, state: { status: 'failed', message: messageOf(error), gone } })
       },
     ).finally(release)
     return () => {

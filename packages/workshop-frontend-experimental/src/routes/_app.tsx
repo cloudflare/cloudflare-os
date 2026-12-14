@@ -364,8 +364,8 @@ const AppFrame = () => {
         onNewChat={(gadgetTitle) => newChatWith(pageWorkspaceId, open, gadgetTitle)}
       />
     )
-  } else if (pageLink) {
-    const linkId = `${pageLink.workspaceId}-${pageLink.urlId}`
+  } else if (linkPage && pageLink) {
+    const { linkId } = linkPage.params
     asideElement = (
       <GadgetLinkPane
         // Keyed, so that one link's gadget is never shown as another's.

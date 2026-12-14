@@ -15,7 +15,6 @@ import type {
 import {
   canChange,
   covers,
-  gadgetLinkOfPath,
   grantOf,
   holdsOnlyView,
   invitedBy,
@@ -140,24 +139,23 @@ describe('links', () => {
     expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' }, undefined)).toBe('https://os.example/workspace/ws1')
   })
 
-  it('finds the workspace a shared page is in', () => {
+  it('finds the workspace a page is in', () => {
     expect(workspaceOfPath('/workspace/ws1')).toBe('ws1')
     expect(workspaceOfPath('/workspace/ws1/chat/2')).toBe('ws1')
     expect(workspaceOfPath('/app/ws1-3')).toBe('ws1')
+    expect(workspaceOfPath('/app/ws1-3/settings')).toBe('ws1')
     expect(workspaceOfPath(`/gadget/ws1-${URL_ID}`)).toBe('ws1')
     expect(workspaceOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
     expect(workspaceOfPath('/gadget/ws1')).toBeUndefined()
     expect(workspaceOfPath('/library/ws1-file-abc')).toBe('ws1')
+    expect(workspaceOfPath('/library/templates/t1')).toBeUndefined()
     expect(workspaceOfPath('/library')).toBeUndefined()
+    expect(workspaceOfPath('/settings')).toBeUndefined()
     expect(workspaceOfPath('/')).toBeUndefined()
-  })
-
-  it('finds the gadget a link page opens alone, and only on a link page', () => {
-    expect(gadgetLinkOfPath(`/gadget/ws1-${URL_ID}`)).toEqual({ workspaceId: 'ws1', urlId: URL_ID })
-    expect(gadgetLinkOfPath('/gadget/ws1')).toBeUndefined()
-    expect(gadgetLinkOfPath('/gadget/ws1-3')).toBeUndefined()
-    expect(gadgetLinkOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
-    expect(gadgetLinkOfPath(`/library/ws1-${URL_ID}`)).toBeUndefined()
+    // Only a whole link page names a linked gadget's workspace; malformed escapes name none.
+    expect(workspaceOfPath(`/gadget/ws1-${URL_ID}/more`)).toBeUndefined()
+    expect(workspaceOfPath('/gadget/%')).toBeUndefined()
+    expect(workspaceOfPath('/workspace/%')).toBeUndefined()
   })
 })
 

@@ -10,11 +10,11 @@ import {
   type ObserverBindingNeed,
   type ObserverConfigCallback,
 } from '@gadgets/workshop-shared/api'
-import { parseItemPageId } from '@/aside/asideItems'
+import { gadgetLinkOfPath } from '@/aside/asideItems'
 import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { ApiContext, useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { gadgetLinkOfPath, protectedResources } from '@/workspaces/sharingRules'
+import { protectedResources, workspaceOfPath } from '@/workspaces/sharingRules'
 import { openConnectWindow } from './connectHandoff'
 import { ConnectedAccounts } from './ConnectedAccounts'
 import { accountLabel, type ConnectedAccount } from './connectionList'
@@ -84,15 +84,6 @@ type Asking = {
 // of the same connections, folded into it would wait unseen while that pane is not there.
 const askingKey = (workspaceId: string, gadgetId: number | undefined, needs: readonly ObserverBindingNeed[]) =>
   `${placeOf(workspaceId, gadgetId)}:${needs.map(({ gatekeeperId, failure }) => `${gatekeeperId}${failure ? '!' : ''}`).toSorted().join(',')}`
-
-/** The workspace a page shows, by its address: its own pages, or one of its items, or a link to one of its gadgets, on a page of its own. */
-export const viewedWorkspace = (pathname: string): string | undefined => {
-  const workspace = /^\/workspace\/([^/]+)/.exec(pathname)
-  if (workspace) return decodeURIComponent(workspace[1])
-  const item = /^\/(?:app|library)\/([^/]+)/.exec(pathname)
-  if (item) return parseItemPageId(decodeURIComponent(item[1]))?.workspaceId
-  return gadgetLinkOfPath(pathname)?.workspaceId
-}
 
 // Forgets what the user cancelled, so that the next open asks them again.
 const AskAgainContext = createContext<() => void>(() => {})
@@ -183,11 +174,11 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   // A new chat in a workspace is home with it chosen (`?workspace=`, as the page has it), which
   // its first message opens.
   const newChatIn = useMatch({ from: '/_app/', shouldThrow: false, select: ({ search }) => search.workspace })
-  const addressed = useRouterState({ select: ({ location }) => viewedWorkspace(location.pathname) }) ?? newChatIn
+  const addressed = useRouterState({ select: ({ location }) => workspaceOfPath(location.pathname) }) ?? newChatIn
   viewing.current = shown ?? addressed
   // A link page opens its gadget alone (`openGadget`): only what getting that gadget asks is asked
-  // there, and what opens the whole workspace in the background is refused as not asked, as it
-  // would be anywhere else, rather than asked over the gadget it was never needed for.
+  // there. A whole-workspace open of it still made there, such as muting one of its chats from the
+  // sidebar, is refused as not asked, rather than asked over the gadget it was never needed for.
   const linked = useRouterState({ select: ({ location }) => gadgetLinkOfPath(location.pathname) !== undefined }) && shown === undefined
   const alone = useRef(false)
   alone.current = linked

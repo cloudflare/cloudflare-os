@@ -64,9 +64,9 @@ const PAGE = 'https://os.example/workspace/ws'
 const URL_ID = '0123456789abcdef'
 const WHOLE: ShareTarget = { kind: 'workspace' }
 const BUDGET: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE, urlId?: string): SharingSource => ({
+const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE): SharingSource => ({
   open: () => overseer,
-  sharing: { target, urlId, viewerId: 'ada', vendors: async () => [] },
+  sharing: { target, viewerId: 'ada', vendors: async () => [] },
 })
 
 const ready = async (session: SharingSession) => {
@@ -259,24 +259,31 @@ describe('SharingSession', () => {
     expect(open).toHaveBeenCalledOnce()
   })
 
-  it('reads no link id that is given, nor one of a workspace', async () => {
-    for (const [target, urlId] of [[BUDGET, URL_ID], [WHOLE, undefined]] as const) {
-      const { overseer } = fakeOverseer()
-      const session = new SharingSession(sharing(overseer, target, urlId))
-      session.start()
-      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'off' } }))
-      expect(overseer.subscribeToWorkpieces).not.toHaveBeenCalled()
-    }
+  it('reads no link id of a workspace', async () => {
+    const { overseer } = fakeOverseer()
+    const session = new SharingSession(sharing(overseer, WHOLE))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'off' } }))
+    expect(overseer.subscribeToWorkpieces).not.toHaveBeenCalled()
   })
 
-  it('says a gadget’s link id could not be read, and reads it again on retry', async () => {
+  it('says a gadget’s link id could not be read, and reads it again on retry over the same session', async () => {
     const { overseer } = fakeOverseer()
     overseer.subscribeToWorkpieces.mockRejectedValueOnce(new Error('No listing'))
-    const session = new SharingSession(sharing(overseer, BUDGET))
+    const open = vi.fn<() => SharingOverseer>(() => overseer)
+    const session = new SharingSession({ ...sharing(overseer, BUDGET), open })
     session.start()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ urlId: { status: 'failed', message: 'No listing' } }))
     session.retryUrlId()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ urlId: { status: 'ready', urlId: URL_ID } }))
+    expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('says a gadget no longer listed has no link to copy', async () => {
+    const { overseer } = fakeOverseer()
+    const session = new SharingSession(sharing(overseer, { kind: 'gadget', gadgetId: 9, title: 'Gone' }))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ urlId: { status: 'failed' } }))
   })
 
   it('leaves the old link as it was when the change is refused', async () => {

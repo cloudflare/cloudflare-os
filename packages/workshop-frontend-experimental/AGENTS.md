@@ -2142,9 +2142,10 @@ without asking, and access is taken away from a person's row, the server first s
 does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
 the page it was copied on (from a gadget, that gadget alone, `/gadget/<workspace>-<urlId>`, by
-its link id, `GadgetSummary.urlId`, which the dialog is given by the gadget's pane or else
-`SharingSession` reads from the listing of the workspace it already holds, and which only Copy link waits for: people and the link's access
-are shown and changed without it. It is the same page in this app and the old one, so that
+its link id, `GadgetSummary.urlId`, which `SharingSession` reads from the listing of the
+workspace it already holds, and which only Copy link waits for: people and the link's access
+are shown and changed without it, and a read that fails says so, with Try again
+(`retryUrlId`). It is the same page in this app and the old one, so that
 whoever is served either UI is let in, `sharedPage`), its key in the fragment, which `ShareLinkGate` sends
 with the one call that opens the workspace (`openWorkspace(id, key)`), or on a link page the
 gadget alone (`openGadget(id, urlId, key)`), before anything is shown, forgetting it from
@@ -2171,8 +2172,8 @@ given a session to use that gadget alone (`role === 'use'`, `isViewOnly` asked o
 the page is an app to use: no settings, code, asks, chats, sharing, templates, pin or storage
 notice (`AsidePane`, for an output with a `urlId`), nothing that would open the rest; the frame
 leaves its workspace unopened (`useLiveWorkspace`), and on that page only what getting the gadget
-asks is asked (`ObserverAccessProvider`, which wraps `openGadget` too, refuses as not asked what
-opens the whole workspace in the background). Its Copy link is its own address, with `?at=` where
+asks is asked (`ObserverAccessProvider`, which wraps `openGadget` too, refuses as not asked a
+whole-workspace open made there, such as muting one of its chats from the sidebar). Its Copy link is its own address, with `?at=` where
 the user is in it. The owner, whom the link gives the whole workspace, is sent to the gadget's own
 page in place, at the same spot. A gadget the session does not list, as their access does not
 include it or the link names none, says it can't be opened, as does a workspace that refuses them
@@ -2212,7 +2213,7 @@ line, with the way to switch it, and a service starts on the account that was re
 its resources (`defaultChoices`). The overseer is still answered with an account for each
 connection. On a phone, a card for each service instead, its account under its name and what is
 to be done about it at its end, the resources chips under it, or lines where there is more than
-one account to show each with. Only the workspace on screen asks (`viewedWorkspace`): those the sidebar and the
+one account to show each with. Only the workspace on screen asks (`workspaceOfPath`): those the sidebar and the
 sweeps open in the background are refused as not asked, as is what the user cancelled, until they ask again, and
 going to another workspace leaves what it asked unanswered, which is asked again on coming back; a
 cancelled question is refused as cancelled (`ACCESS_CONFIRMATION_ERROR_CODES`, which the overseer

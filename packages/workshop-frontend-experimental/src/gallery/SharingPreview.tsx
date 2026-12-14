@@ -52,7 +52,7 @@ const later = <T,>(value: () => T) => new Promise<T>((resolve, reject) => setTim
 }, 500))
 
 const BUILD: CollaboratorAccess = { role: 'build' }
-const CHECKLIST = { id: 7, urlId: '7c0ffee07c0ffee07c0ffee07c0ffee0', title: 'Launch checklist' }
+const CHECKLIST = { id: 7, title: 'Launch checklist' }
 
 // What the workspace reads that whoever it is shared with is asked about.
 const REQUIREMENTS: ObserverBindingNeed[] = [
@@ -147,8 +147,9 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
     }),
-    // Lists nothing: the gadget shared from comes with its link id.
+    // Lists the checklist, whose link id its link names it by.
     subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
+      void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07c0ffee0', type: 'gadget' })
       void subscriber.ready()
       return { [Symbol.dispose]: () => {} }
     }),

@@ -48,6 +48,8 @@ describe('classicRoute', () => {
     expect(classicRoute(page, '?at=%2242%22')).toBe(`${page}?at=%2242%22`)
     // A link id no longer names a gadget on an app's page here.
     expect(classicRoute('/app/ws1-0123456789abcdef', '')).toBe('/')
+    expect(classicRoute('/gadget/ws1-0123456789abcdef/more', '')).toBe('/')
+    expect(classicRoute('/gadget/%', '')).toBe('/')
   })
 
   it('goes to the old UI’s page of the same name', () => {

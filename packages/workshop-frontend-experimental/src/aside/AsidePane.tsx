@@ -249,7 +249,7 @@ export const AsidePane = (props: AsidePaneProps) => {
           workspaceId={builds.output.workspaceId}
           title={builds.workspace.title || 'Workspace'}
           page={page.href}
-          gadget={{ id: builds.output.workpieceId, urlId: snapshot.urlId, title }}
+          gadget={{ id: builds.output.workpieceId, title }}
           open={inviting}
           onOpenChange={setInviting}
         />

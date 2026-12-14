@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { RpcStub, RpcTarget } from 'capnweb'
 import type { AuthenticatedApi, ObserverBindingNeed, ObserverConfigCallback } from '@gadgets/workshop-shared/api'
-import { viewedWorkspace, withObserverAccess } from './ObserverAccessProvider'
+import { withObserverAccess } from './ObserverAccessProvider'
 
 type Given = RpcStub<ObserverConfigCallback> | undefined
 const NEEDS: ObserverBindingNeed[] = [{ gatekeeperId: 4, vendorId: 'google', resourceTitle: 'Plan' }]
@@ -78,17 +78,5 @@ describe('an API that asks the user to confirm their access', () => {
     expect(await fake.given[0]!.configure(NEEDS)).toEqual([{ gatekeeperId: 4, accountId: 9 }])
     expect(asked).toEqual(['this gadget: 1'])
     overseer[Symbol.dispose]()
-  })
-})
-
-describe('the workspace a page shows', () => {
-  it('is the one in its address, or the one its item or linked gadget is in, and none elsewhere', () => {
-    expect(viewedWorkspace('/workspace/abc/chat/4')).toBe('abc')
-    expect(viewedWorkspace('/app/abc-5/settings')).toBe('abc')
-    expect(viewedWorkspace('/gadget/abc-0123456789abcdef')).toBe('abc')
-    expect(viewedWorkspace('/app/abc-0123456789abcdef')).toBeUndefined()
-    expect(viewedWorkspace('/gadget/abc')).toBeUndefined()
-    expect(viewedWorkspace('/settings')).toBeUndefined()
-    expect(viewedWorkspace('/library/templates/t1')).toBeUndefined()
   })
 })

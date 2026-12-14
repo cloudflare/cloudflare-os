@@ -1,5 +1,5 @@
 import { defaultParseSearch, defaultStringifySearch } from '@tanstack/react-router'
-import { parseAsideRef, parseGadgetLinkId, parseItemPageId, validateSpotParam } from '@/aside/asideItems'
+import { gadgetLinkOfPath, parseAsideRef, parseItemPageId, validateSpotParam } from '@/aside/asideItems'
 import { asRouted } from '@/routedSearch'
 import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
 import { openReportOf } from '@/settings/admin/reports/reportFilter'
@@ -80,10 +80,9 @@ export const classicRoute = (pathname: string, search: string): string => {
   if (workspace) return workspacePage(workspace[1]!, undefined, query.open, query.at)
   // A link to one gadget alone is the same page there, which opens it alone too, at the spot the
   // user is at in it, written as a workspace page's is.
-  const link = /^\/gadget\/([^/]+)$/.exec(path)
-  if (link && parseGadgetLinkId(link[1]!)) {
+  if (gadgetLinkOfPath(path)) {
     const spot = validateSpotParam(query.at)
-    return `/gadget/${link[1]}${spot === undefined ? '' : `?${new URLSearchParams({ at: asRouted(spot) })}`}`
+    return `${path}${spot === undefined ? '' : `?${new URLSearchParams({ at: asRouted(spot) })}`}`
   }
   // An item's own page, and its settings. Its id is as it is written in the path, the workspace's too.
   const item = /^\/(?:app|library)\/([^/]+)(?:\/settings)?$/.exec(path)

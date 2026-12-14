@@ -1,5 +1,5 @@
 import { defaultStringifySearch } from '@tanstack/react-router'
-import { parseGadgetLinkId, validateSpotParam } from '@/aside/asideItems'
+import { gadgetLinkOfPath, validateSpotParam } from '@/aside/asideItems'
 import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
 import { openReportOf } from '@/settings/admin/reports/reportFilter'
 
@@ -63,8 +63,7 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
 
   // A link to one gadget alone, `/gadget/<workspace>-<urlId>`, is the same page in this app and
   // the old one (`sharedPage`), and is current: only a `/gadget/` address without a link id is old.
-  const link = /^\/gadget\/([^/]+)$/.exec(path)
-  if (link && parseGadgetLinkId(link[1]!)) return undefined
+  if (gadgetLinkOfPath(path)) return undefined
 
   // A workspace was once at /gadget/<id>, and a chat in it was ?chat=, with ?w= the gadget shown
   // beside it, ?at= where the user was in that gadget, as here, and ?agent= an agent's run shown

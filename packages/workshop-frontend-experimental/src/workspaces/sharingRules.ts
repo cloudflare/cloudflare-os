@@ -11,7 +11,7 @@ import type {
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
-import { parseGadgetLinkId, parseItemPageId } from '@/aside/asideItems'
+import { gadgetLinkOfPath, parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
 export type ShareStanding = {
@@ -141,23 +141,23 @@ export const shareKeyOf = (hash: string) => {
 }
 
 /**
- * The workspace a page's path is in: a workspace's own pages, an item's (`/app/`, `/library/`) and
- * a link's (`/gadget/`), which name it first.
+ * The workspace a page's path is in, which is the one the page shows: a workspace's own pages,
+ * an item's (`/app/`, `/library/`) and a link page (`gadgetLinkOfPath`), which name it first.
+ * Nothing for a path with malformed escapes.
  */
 export const workspaceOfPath = (pathname: string) => {
   const [first, second] = pathname.split('/').filter(Boolean)
+  if (first === 'gadget') return gadgetLinkOfPath(pathname)?.workspaceId
   if (second === undefined) return undefined
-  const id = decodeURIComponent(second)
+  let id: string
+  try {
+    id = decodeURIComponent(second)
+  } catch {
+    return undefined
+  }
   if (first === 'workspace') return id
   if (first === 'app' || first === 'library') return parseItemPageId(id)?.workspaceId
-  if (first === 'gadget') return parseGadgetLinkId(id)?.workspaceId
   return undefined
-}
-
-/** The gadget a link page (`/gadget/<workspaceId>-<urlId>`) opens alone, where the path is one. */
-export const gadgetLinkOfPath = (pathname: string) => {
-  const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
-  return page ? parseGadgetLinkId(decodeURIComponent(page[1])) : undefined
 }
 
 /** What taking someone's access away would do, from the server's preview of it. */

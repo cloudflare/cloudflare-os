@@ -48,10 +48,9 @@ export type ShareWorkspaceDialogProps = {
   onOpenChange: (open: boolean) => void
   /**
    * It is shared from one of its gadgets, which is what it shares to start with: people added can
-   * use that gadget alone. Its link id (`GadgetSummary.urlId`), which its link names it by, is
-   * read from the workspace where it is not given (`SharingSession`).
+   * use that gadget alone.
    */
-  gadget?: { id: number; title: string; urlId?: string }
+  gadget?: { id: number; title: string }
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -60,8 +59,6 @@ const nonAmbientIds = (resource?: ProtectedResource) =>
 
 type ContentProps = Omit<ShareWorkspaceDialogProps, 'open' | 'onOpenChange' | 'gadget'> & {
   target: ShareTarget
-  /** A gadget's link id where the caller has it, which only its link needs: everything else goes on without it. */
-  urlId?: string
   /** Whether the dialog is as wide as the window has room for, which a snapshot looked at closely asks for. */
   expanded: boolean
   onExpandedChange: (expanded: boolean) => void
@@ -76,11 +73,11 @@ const ACCESS_CHOICES: { value: GadgetAccess; label: string; hint: string }[] = [
 
 // What the dialog holds, which is only there while it is open: the workspace is read as it opens,
 // let go of as it closes, and what was typed starts over each time.
-const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, expanded, onExpandedChange, onClose }: ContentProps) => {
+const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, onExpandedChange, onClose }: ContentProps) => {
   const { user } = useApi()
   const connection = useConnectionNotice()
   const config = useServerConfig()
-  const { snapshot, session } = useSharing(workspaceId, true, { target, urlId })
+  const { snapshot, session } = useSharing(workspaceId, true, target)
   // Why the last change to the link did not go through.
   const [problem, setProblem] = useState<string>()
   const [linkPending, setLinkPending] = useState(false)
@@ -112,7 +109,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, exp
   const ready = snapshot.status === 'ready' ? snapshot : undefined
   // A gadget's link is to it as both this app and the old one name it, which is served to whoever
   // has not moved to this one, and is unknown until its link id is read.
-  const linkPage = sharedPage(page, workspaceId, target, urlId ?? (ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined))
+  const linkPage = sharedPage(page, workspaceId, target, ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined)
   const title = ready?.metadata.title || knownTitle
   const gadget = target.kind === 'gadget' ? target : undefined
   const standing = ready && shareStanding(ready.metadata, user)
@@ -383,6 +380,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, exp
             <Banner title="Couldn’t load who has access" description={snapshot.message} action={{ label: 'Try again', onSelect: () => session.start() }} />
           )}
           {ready?.urlId?.status === 'failed' && (
+            // Copy link waits on it; everything else goes on without it.
             <Banner title="Couldn’t read this gadget’s link" description={ready.urlId.message} action={{ label: 'Try again', onSelect: () => session.retryUrlId() }} />
           )}
           {ready && standing && (
@@ -858,7 +856,7 @@ export const ShareWorkspaceDialog = ({ open, onOpenChange, gadget, ...props }: S
   return (
     <Dialog open={open} onOpenChange={onOpenChange} expanded={expanded}>
       {/* Keyed, so that another workspace, or what is shared of it, is read afresh. */}
-      <ShareContent key={`${props.workspaceId} ${props.page} ${gadget?.id ?? ''}`} {...props} target={target} urlId={gadget?.urlId} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
+      <ShareContent key={`${props.workspaceId} ${props.page} ${gadget?.id ?? ''}`} {...props} target={target} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
     </Dialog>
   )
 }

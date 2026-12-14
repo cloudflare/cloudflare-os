@@ -54,12 +54,6 @@ export type LinkState =
   /** `access` is what a gadget's link gives: its use, or only a view of its snapshot. */
   | { status: 'on'; linkId: string; access: GadgetAccess; key?: string }
 
-/** A gadget's link id (`GadgetSummary.urlId`), which a link to it names it by, as far as it is read. */
-export type UrlIdState =
-  | { status: 'loading' }
-  | { status: 'ready'; urlId: string }
-  | { status: 'failed'; message: string }
-
 export type SharingSnapshot =
   | { status: 'loading' }
   | { status: 'failed'; message: string }
@@ -81,8 +75,11 @@ export type SharingSnapshot =
       vendorsFailed?: true
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
-      /** A shared gadget's link id, read from the workspace where the caller does not give it. */
-      urlId?: UrlIdState
+      /**
+       * A shared gadget's link id (`GadgetSummary.urlId`), which its link names it by, once read,
+       * or why it could not be (`retryUrlId`).
+       */
+      urlId?: { status: 'ready'; urlId: string } | { status: 'failed'; message: string }
     }
 
 export type SharingSource = {
@@ -92,10 +89,9 @@ export type SharingSource = {
    * For a dialog that shares it, rather than a page that lists who has it: what is shared (the
    * workspace, or one of its gadgets), and the services there are, for what its connections ask
    * of whoever it is shared with. Without it only the people are read. `viewerId` is the viewer's
-   * profile id, whose own link is the one shown. `urlId` is a shared gadget's link id, where the
-   * caller has it; else it is read from the workspace's listing, over the same session.
+   * profile id, whose own link is the one shown.
    */
-  sharing?: { target: ShareTarget; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]>; urlId?: string }
+  sharing?: { target: ShareTarget; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
 }
 
 const LOADING: SharingSnapshot = { status: 'loading' }
@@ -192,7 +188,6 @@ export class SharingSession {
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
       urlId: before?.urlId,
     })
-    // Whoever only uses the gadget copies its link too.
     if (before?.urlId?.status !== 'ready') this.#loadUrlId(run, overseer)
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
@@ -209,14 +204,14 @@ export class SharingSession {
     void this.#loadLink(run, overseer, sharing)
   }
 
-  // A shared gadget's link id, where it is not given, from the listing of the workspace already
-  // open, rather than opening it again, which would verify the viewer's access all over.
+  // A shared gadget's link id, which Copy link needs, from the listing of the workspace already
+  // open, rather than opening it again, which would verify the viewer's access all over. Whoever
+  // only uses the gadget copies its link too.
   #loadUrlId(run: number, overseer: SharingOverseer) {
-    const sharing = this.source.sharing
-    if (sharing?.target.kind !== 'gadget' || sharing.urlId !== undefined) return
-    const { gadgetId } = sharing.target
-    this.#update({ urlId: { status: 'loading' } })
-    findGadget(overseer, ({ id }) => id === gadgetId, this.#left?.signal).then(
+    const target = this.source.sharing?.target
+    if (target?.kind !== 'gadget') return
+    this.#update({ urlId: undefined })
+    findGadget(overseer, ({ id }) => id === target.gadgetId, this.#left?.signal).then(
       (found) => {
         if (run === this.#run) this.#update({ urlId: found ? { status: 'ready', urlId: found.urlId } : { status: 'failed', message: 'It is no longer one of the workspace’s gadgets.' } })
       },

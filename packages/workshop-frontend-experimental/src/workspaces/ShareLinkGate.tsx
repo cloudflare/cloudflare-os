@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircleIcon, SecurityCheckIcon, Unlink04Icon } from '@/components/icons'
 import { getAccessConfirmationErrorCode, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES } from '@gadgets/workshop-shared/api'
+import { gadgetLinkOfPath } from '@/aside/asideItems'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import { useApi } from '@/rpc/ApiContext'
-import { gadgetLinkOfPath, shareKeyOf, workspaceOfPath } from './sharingRules'
+import { shareKeyOf, workspaceOfPath } from './sharingRules'
 
 type Opening =
   | { status: 'opening' }
@@ -45,9 +46,8 @@ export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
   const [link] = useState(() => {
     const key = shareKeyOf(window.location.hash)
     if (key === undefined) return undefined
-    const gadget = gadgetLinkOfPath(window.location.pathname)
-    const workspaceId = gadget?.workspaceId ?? workspaceOfPath(window.location.pathname)
-    return workspaceId !== undefined ? { key, workspaceId, urlId: gadget?.urlId } : undefined
+    const workspaceId = workspaceOfPath(window.location.pathname)
+    return workspaceId !== undefined ? { key, workspaceId, urlId: gadgetLinkOfPath(window.location.pathname)?.urlId } : undefined
   })
   const [state, setState] = useState<Opening>(link ? { status: 'opening' } : { status: 'done' })
 
