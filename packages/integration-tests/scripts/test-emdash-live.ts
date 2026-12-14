@@ -52,6 +52,7 @@ try {
   `);
   await run(site, ["install", "--ignore-scripts", "--reporter=append-only"]);
   process.chdir(site);
+  const testEnv = { ...process.env, EMDASH_TEST_INSTANCE: instance };
   process.env.ASTRO_TELEMETRY_DISABLED = "1";
   const { dev } = await import(pathToFileURL(createRequire(manifest).resolve("astro")).href);
   const server = await dev({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
@@ -65,9 +66,7 @@ try {
     const { data } = await setup.json() as { data: { token?: string } };
     if (!data.token) throw new Error("EmDash local setup did not issue a test token");
     writeFileSync(instance, JSON.stringify({ port, token: data.token }), { mode: 0o600 });
-    await run(tests, ["exec", "vitest", "run", "__tests__/emdash-live.test.ts"], {
-      ...process.env, EMDASH_TEST_INSTANCE: instance,
-    });
+    await run(tests, ["exec", "vitest", "run", "__tests__/emdash-live.test.ts"], testEnv);
   } finally {
     await server.stop();
   }
