@@ -314,7 +314,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         {gadget && viewsAllowed && (
                           <Button variant="primary" onClick={() => confirmInvite('view')}>Share view only</Button>
                         )}
-                        <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} onClick={() => confirmInvite('use')}>Share anyway</Button>
+                        <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} onClick={() => confirmInvite('use')}>{gadget ? 'Share anyway' : 'Invite anyway'}</Button>
                       </ShareWarning>
                     </section>
                   )}

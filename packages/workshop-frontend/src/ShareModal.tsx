@@ -1572,7 +1572,7 @@ export default function ShareModal({
                 onMouseDown={keepHighlight}
                 onClick={() => void handleInvite(typedRecipient)}
               >
-                Share anyway
+                {gadgetId !== undefined ? 'Share anyway' : 'Invite anyway'}
               </WorkshopButton>
             </ShareWarning>
           )}
