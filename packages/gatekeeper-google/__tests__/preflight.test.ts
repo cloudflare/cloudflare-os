@@ -48,6 +48,19 @@ it("looks up a file once, isolates a viewer 403 and does not infer download righ
   ]);
 });
 
+it("keeps grants from earlier pages when a folder's next page fails", async () => {
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ nextPageToken: "more", permissions: [
+      { id: "1", type: "user", role: "reader", emailAddress: "ada@example.com" },
+    ] }))
+    .mockResolvedValueOnce(new Response(null, { status: 400 })));
+  const result = await describeDriveAccess(token, undefined, ["drive/folder/root1"]);
+  expect(result.subresources).toEqual([{
+    subresourceId: "drive/folder/root1", url: "https://drive.google.com/drive/folders/root1",
+    access: { kind: "principals", principals: [{ kind: "email", email: "ada@example.com" }], incomplete: true },
+  }]);
+});
+
 it("bounds file fan-out, omits unprocessed IDs and keeps partial permission lists inconclusive", async () => {
   const fetch = vi.fn(async () => Response.json({ permissions: [
     { id: "1", type: "user", role: "reader", emailAddress: "ada@example.com" },

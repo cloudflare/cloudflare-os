@@ -4,7 +4,7 @@ import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
 import { parseFileSubresource, type FileSubresource } from "./file-subresources";
 import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
-import { nativeFileUrl } from "./resources";
+import { driveResourceUrl, nativeFileUrl } from "./resources";
 
 const MAX_FILES = 20;
 const MAX_PAGES = 5;
@@ -16,7 +16,9 @@ async function readAudience(drive: DriveApi, fileId: string): Promise<ResourceAc
   let incomplete = false;
   let pageToken: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
-    let result = await drive.listPermissions(fileId, { pageToken });
+    // A failed continuation leaves pageToken set: keep earlier grants as an incomplete list.
+    let result = await drive.listPermissions(fileId, { pageToken }).catch(() => undefined);
+    if (!result) break;
     for (let grant of result.permissions) {
       if (grant.deleted) continue;
       if (grant.type === "anyone") return { kind: "public" };
@@ -42,8 +44,8 @@ function fileUrl({ kind, fileId }: FileSubresource): string {
     case "document": return nativeFileUrl("doc", fileId);
     case "spreadsheet": return nativeFileUrl("sheets", fileId);
     case "presentation": return nativeFileUrl("slides", fileId);
-    case "folder": return nativeFileUrl("driveFolder", fileId);
-    default: return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
+    case "folder": return driveResourceUrl({ kind: "driveFolder", folderId: fileId });
+    default: return driveResourceUrl({ kind: "driveFile", fileId });
   }
 }
 
@@ -70,9 +72,7 @@ export async function describeDriveAccess(
 
   let drive = new DriveApi(getToken);
   let results = new Map(await mapWithConcurrency([...files.values()], DEFAULT_CONCURRENCY, async file => {
-    // Lack of permission to enumerate one file (or a transient error) says nothing about others.
-    let access = await readAudience(drive, file.fileId).catch(() => ({ kind: "unknown" as const }));
-    return [file.fileId, { access, url: fileUrl(file) }] as const;
+    return [file.fileId, { access: await readAudience(drive, file.fileId), url: fileUrl(file) }] as const;
   }));
   let binding = bound && results.get(bound.fileId);
   return {
