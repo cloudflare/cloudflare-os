@@ -50,6 +50,9 @@ export type GatekeeperRecord = {
   resourceTitle?: string,   // denormalized to avoid gatekeeper query
   resourceUrl?: string;     // denormalized to avoid gatekeeper query
   hasSlashCommands?: true;  // denormalized from ResourceDescription
+  // Denormalized from ResourceDescription: false when it is unset. Absent on a record not
+  // described since this was stored, until GatekeeperClient.describe() backfills it.
+  hasGadgetUi?: boolean;
   class: GatekeeperClass,
   hook?: string,  // export name to which the gatekeeper's hook is connected
 
