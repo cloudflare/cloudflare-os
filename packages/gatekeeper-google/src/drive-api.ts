@@ -1217,7 +1217,12 @@ export type DrivePermissionRecord = {
 };
 
 /** One page of a file's permissions. Those that belong to a view of the file are not among them. */
-export type DrivePermissionList = { permissions: DrivePermissionRecord[]; nextPageToken?: string };
+export type DrivePermissionList = {
+  permissions: DrivePermissionRecord[];
+  nextPageToken?: string;
+  /** A filtered grant may let someone see a folder's metadata but not list its contents. */
+  hasMetadataView?: true;
+};
 
 /** Access for {@link DriveApi.createPermission} to give: to whom, and at which role. */
 export type DrivePermissionGrant = {
@@ -2105,11 +2110,16 @@ export class DriveApi {
       supportsAllDrives: "true",
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
+    let hasMetadataView = false;
     let page = parseListPage(
       await this.#getUnknown(`/files/${encodeURIComponent(fileId)}/permissions`, params),
-      "permissions", parsePermission);
+      "permissions", value => {
+        if (isRecord(value) && value.view === "metadata") hasMetadataView = true;
+        return parsePermission(value);
+      });
     return {
       permissions: page.permissions.filter(permission => permission !== undefined),
+      ...(hasMetadataView ? { hasMetadataView: true } : {}),
       ...(page.nextPageToken ? { nextPageToken: page.nextPageToken } : {}),
     };
   }
