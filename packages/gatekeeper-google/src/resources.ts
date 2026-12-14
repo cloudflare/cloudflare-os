@@ -147,7 +147,10 @@ export const GOOGLE_CALENDAR_RESOURCE: SupportedResource = {
   title: "Google Calendar",
   description:
       "Read one selected calendar, a colleague's included, and manage it where your account can " +
-      "edit it; add access=read to the URL's query for a connection that only reads. To find times " +
+      "edit it; add access=read to the URL's query for a connection that only reads. For a colleague's " +
+      "calendar, request their URL-encoded email as calendarId, not primary, e.g. " +
+      "https://calendar.google.com/calendar/alex%40example.com/?access=read. Ask for their " +
+      "email if unclear. Omit access=read for delegated editing. To find times " +
       "across people, request one connection using " +
       "https://calendar.google.com/calendar/primary/?availability=allVisible&access=read (leave " +
       "out access=read if you will also create the event), then call checkAvailability once with " +

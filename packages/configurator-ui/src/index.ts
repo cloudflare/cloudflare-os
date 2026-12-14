@@ -60,6 +60,9 @@ export type ConfiguratorUISpec<
   /** Initial form values shown before the user makes any changes. */
   initial: TValues;
 
+  /** Account-specific defaults applied over initial only when no resource URL was supplied. */
+  initialValuesWithoutResourceUrl?(context: ConfiguratorUIHostContext & { ui: TUI }): Promise<Partial<TValues>>;
+
   /**
    * Optional: derive initial form values from a concrete resource URL, so the form opens
    * pre-filled and editable. This is used when something (e.g. an AI agent's connection request)

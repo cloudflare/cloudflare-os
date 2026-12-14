@@ -20,6 +20,10 @@ export default {
       (values.access === "read" || values.access === "write");
   },
 
+  async initialValuesWithoutResourceUrl({ ui }) {
+    return { calendarId: await ui.getPrimaryCalendarId() };
+  },
+
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
     const parsed = new URL(resourceUrl);
     const availabilityMode = parsed.searchParams.get("availability") === "allVisible"
