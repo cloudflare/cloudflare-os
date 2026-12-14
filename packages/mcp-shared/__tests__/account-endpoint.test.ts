@@ -192,6 +192,44 @@ const server = (endpoint: string): ConnectedServer => ({
   auth: "oauth",
 });
 
+async function startOldRefresh() {
+  const context = fakeContext();
+  const old = { ...server("https://old.example/mcp"), auth: "oauth" as const };
+  context.storage.kv.put("server", old);
+  context.storage.kv.put("tokens", {
+    access_token: "expired",
+    token_type: "Bearer",
+    refresh_token: "old-refresh",
+    issuer: "https://auth.old.example",
+    expiresAt: Date.now() - 1000,
+  });
+  context.storage.kv.put("oauthDiscovery", {
+    authorizationServerUrl: "https://auth.old.example",
+    authorizationServerMetadata: {
+      issuer: "https://auth.old.example",
+      authorization_endpoint: "https://auth.old.example/authorize",
+      token_endpoint: "https://auth.old.example/token",
+    },
+  });
+  context.storage.kv.put("oauthClient", {
+    client_id: "old-client", issuer: "https://auth.old.example",
+  });
+  const account = new InterleavingAccount(context as never, {});
+
+  let answerRefresh: ((response: Response) => void) | undefined;
+  vi.stubGlobal("fetch", () => new Promise<Response>(resolve => { answerRefresh = resolve; }));
+  const refreshing = account.getConnection(old.endpoint);
+  await vi.waitFor(() => expect(answerRefresh).toBeDefined());
+
+  async function finishRefresh() {
+    answerRefresh!(Response.json({
+      access_token: "late-old-access", refresh_token: "late-old-refresh", token_type: "Bearer",
+    }));
+    await expect(refreshing).rejects.toThrow(/previous MCP connection|connection changed/);
+  }
+  return { context, account, old, finishRefresh };
+}
+
 describe("connect initiation nonce", () => {
   it("is claimed before probing can let another completion request interleave", async () => {
     const nonce = "a".repeat(64);
@@ -282,45 +320,28 @@ describe("connect initiation nonce", () => {
     expect(context.storage.kv.get("mcpSessionId")).toBe("first-session");
   });
 
+  it("discards an earlier user's refresh after committing a same-endpoint reconnect", async () => {
+    const { context, account, old, finishRefresh } = await startOldRefresh();
+    const stageId = stageCredentials(context.storage.kv, {
+      tokens: { access_token: "new-user", token_type: "Bearer", expiresAt: Date.now() + 3_600_000 },
+      sessionId: "new-session",
+      server: { ...old, serverId: "new-user" },
+    }, Date.now());
+    await account.commitReconnect(stageId);
+    await finishRefresh();
+    expect(await account.getConnection(old.endpoint)).toMatchObject({
+      authorization: "new-user", sessionId: "new-session",
+    });
+  });
+
   it("does not let an old in-flight refresh restore tokens after repoint", async () => {
-    const context = fakeContext();
-    const old = { ...server("https://old.example/mcp"), auth: "oauth" as const };
-    context.storage.kv.put("server", old);
-    context.storage.kv.put("tokens", {
-      access_token: "expired",
-      token_type: "Bearer",
-      refresh_token: "old-refresh",
-      issuer: "https://auth.old.example",
-      expiresAt: Date.now() - 1000,
-    });
-    context.storage.kv.put("oauthDiscovery", {
-      authorizationServerUrl: "https://auth.old.example",
-      authorizationServerMetadata: {
-        issuer: "https://auth.old.example",
-        authorization_endpoint: "https://auth.old.example/authorize",
-        token_endpoint: "https://auth.old.example/token",
-      },
-    });
-    context.storage.kv.put("oauthClient", {
-      client_id: "old-client", issuer: "https://auth.old.example",
-    });
-    const account = new InterleavingAccount(context as never, {});
-
-    let answerRefresh: ((response: Response) => void) | undefined;
-    vi.stubGlobal("fetch", () => new Promise<Response>(resolve => { answerRefresh = resolve; }));
-    const refreshing = account.getConnection(old.endpoint);
-    await vi.waitFor(() => expect(answerRefresh).toBeDefined());
-
+    const { context, account, finishRefresh } = await startOldRefresh();
     const nonce = "e".repeat(64);
     await account.prepareReconnect(nonce);
     const repoint = account.beginConnect(nonce, {
       ...server("https://new.example/mcp"), provenance: "deployment",
     });
-    answerRefresh!(new Response(JSON.stringify({
-      access_token: "late-old-access", refresh_token: "late-old-refresh",
-    }), { status: 200, headers: { "Content-Type": "application/json" } }));
-
-    await expect(refreshing).rejects.toThrow(/previous MCP connection|connection changed/);
+    await finishRefresh();
     expect(context.storage.kv.get("tokens")).toBeUndefined();
 
     account.failProbe();
@@ -335,6 +356,7 @@ describe("connect initiation nonce", () => {
       access_token: "expired",
       token_type: "Bearer",
       refresh_token: "refresh",
+      scope: "content:read",
       issuer: "https://auth.example",
       expiresAt: Date.now() - 1000,
     });
@@ -363,6 +385,7 @@ describe("connect initiation nonce", () => {
     await expect(account.getConnection(connected.endpoint))
       .resolves.toMatchObject({ authorization: "fresh" });
     expect(refreshes).toBe(1);
+    expect(context.storage.kv.get("tokens")).toMatchObject({ scope: "content:read" });
   });
 
   it("withholds a repointed deployment's token from a facet on the old endpoint", async () => {

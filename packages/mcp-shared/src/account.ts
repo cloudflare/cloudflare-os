@@ -242,7 +242,19 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return this.ctx.storage.kv.get<number>("connectionGeneration") ?? 0;
   }
 
+  // OAuth callbacks and live requests both become stale when a new attempt starts.
+  // Committing a ticket invalidates only live requests: another popup may already
+  // be partway through its own authorization and must still stage its own result.
+  private liveGeneration(): number {
+    return this.ctx.storage.kv.get<number>("liveGeneration") ?? this.connectionGeneration();
+  }
+
+  private advanceLiveGeneration(): void {
+    this.ctx.storage.kv.put("liveGeneration", this.liveGeneration() + 1);
+  }
+
   private advanceConnectionGeneration(): number {
+    this.advanceLiveGeneration();
     const generation = this.connectionGeneration() + 1;
     this.ctx.storage.kv.put("connectionGeneration", generation);
     return generation;
@@ -812,6 +824,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       discovery: kv.get<OAuthDiscoveryState>("oauthDiscovery"),
       client: kv.get<StoredOAuthClientInformation>("oauthClient"),
     };
+    // Live reads can start a refresh after the reconnect began. Invalidate those reads
+    // at the handoff too, even when the new user connects to the same endpoint.
+    this.advanceLiveGeneration();
     if (staged.tokens) kv.put<OAuthTokens>("tokens", staged.tokens);
     else kv.delete("tokens");
     // The live session was opened under the credentials being replaced, so it goes with them, as do
@@ -896,6 +911,11 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return handoff;
   }
 
+  private isCurrentGrant(endpoint: string, generation: number): boolean {
+    const current = this.server();
+    return this.liveGeneration() === generation && current !== undefined &&
+      sameEndpoint(current.endpoint, endpoint);
+  }
 
   /**
    * Everything one operation against the endpoint needs, in a single round trip. Every MCP request
@@ -904,7 +924,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
    */
   async getConnection(endpoint: string): Promise<McpConnection> {
     const server = this.requireServer();
-    const generation = this.connectionGeneration();
+    const generation = this.liveGeneration();
     // Facets are durable and can outlive a deployment repoint. The facet supplies the endpoint it
     // is about to contact; reject before reading or refreshing credentials if the account has since
     // moved. Otherwise a bearer token minted for the new portal would be sent to the old endpoint.
@@ -916,7 +936,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const authorization = await this.#getAuthorization(server, generation);
     // `#getAuthorization` may await a token refresh. A reconnect can interleave there, so recheck
     // before returning the credential to a caller that still intends to contact the old endpoint.
-    if (!this.isCurrentConnection(server, generation)) {
+    if (!this.isCurrentGrant(server.endpoint, generation)) {
       throw new Error("This MCP connection changed while credentials were being prepared. Try again.");
     }
     return {
@@ -928,9 +948,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
 
   /** Fails if credentials captured for `generation` are no longer current for this endpoint. */
   async assertConnectionCurrent(endpoint: string, generation: number): Promise<void> {
-    const server = this.server();
-    if (!server || !sameEndpoint(endpoint, server.endpoint)
-        || generation !== this.connectionGeneration()) {
+    if (!this.isCurrentGrant(endpoint, generation)) {
       throw new Error("This MCP connection changed before the request was sent. Try again.");
     }
   }
@@ -1019,12 +1037,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         resource: new URL(server.endpoint),
         fetchFn: sdkFetch(this.fetchOptions()),
       });
-      if (!this.isCurrentConnection(server, generation)) {
+      if (!this.isCurrentGrant(server.endpoint, generation)) {
         throw new Error("Discarded credentials refreshed for a previous MCP connection.");
       }
       // Servers may or may not rotate the refresh token; keep the old one when they don't.
       this.ctx.storage.kv.put<OAuthTokens>("tokens", {
         ...refreshed,
+        // Omitted scope on refresh retains the original (possibly narrowed) grant.
+        scope: refreshed.scope ?? this.ctx.storage.kv.get<OAuthTokens>("tokens")?.scope,
         refresh_token: refreshed.refresh_token ?? refreshToken,
         issuer: client.issuer,
         expiresAt: Date.now() + (refreshed.expires_in ?? DEFAULT_TOKEN_LIFETIME_S) * 1000,
@@ -1034,7 +1054,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       const safeError = safeOAuthError(err, [refreshToken], client);
       // A rejection from an old refresh says nothing about the new connection. Check before either
       // wrapping it as a transient current failure or notifying the Workshop that credentials died.
-      if (!this.isCurrentConnection(server, generation)) {
+      if (!this.isCurrentGrant(server.endpoint, generation)) {
         // oxlint-disable-next-line eslint/preserve-caught-error -- OAuth errors may contain credentials.
         throw new Error("Ignored a token refresh from a previous MCP connection.", { cause: safeError });
       }
@@ -1068,9 +1088,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     previousSessionId: string | null,
     sessionId: string | null,
   ): Promise<boolean> {
-    const server = this.server();
-    if (!server || !sameEndpoint(endpoint, server.endpoint)
-        || generation !== this.connectionGeneration()) return false;
+    if (!this.isCurrentGrant(endpoint, generation)) return false;
     const currentSessionId = this.ctx.storage.kv.get<string>("mcpSessionId") ?? null;
     if (currentSessionId !== previousSessionId) return currentSessionId === sessionId;
     if (sessionId) this.ctx.storage.kv.put("mcpSessionId", sessionId);
@@ -1083,9 +1101,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
    * arrive after reconnecting, where it belongs to the old generation and must not poison the new.
    */
   async noteCredentialsExpired(endpoint: string, generation: number): Promise<void> {
-    const server = this.server();
-    if (!server || !sameEndpoint(endpoint, server.endpoint)
-        || generation !== this.connectionGeneration()) return;
+    if (!this.isCurrentGrant(endpoint, generation)) return;
     if (this.ctx.storage.kv.get<boolean>("expiredNotified")) return;
     const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
     if (!callback) return;
