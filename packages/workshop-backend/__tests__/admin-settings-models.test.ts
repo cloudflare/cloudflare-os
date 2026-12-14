@@ -444,10 +444,10 @@ describe("AdminSettings.getSettings gateway models", () => {
       builtInCompactionInputBudget: 1000000, maxCompactionInputBudget: 1000000,
       runtimeKnown: true, settings: undefined,
     });
-    // Workers AI charges the response to the window: 262,144 less 32,768.
-    expect(view("@cf/zai-org/glm-5.2")).toStrictEqual({
-      reasoningLevels: ["off", "high", "max"],
-      builtInCompactionInputBudget: 229376, maxCompactionInputBudget: 229376,
+    // Workers AI charges the response to the window: 1,048,576 less 32,768.
+    expect(view("@cf/zai-org/glm-5.3")).toStrictEqual({
+      reasoningLevels: ["low", "high", "max"],
+      builtInCompactionInputBudget: 1015808, maxCompactionInputBudget: 1015808,
       runtimeKnown: true, settings: undefined,
     });
     // An added model's limits are its own, and the runtime takes it for one that does no
@@ -481,7 +481,7 @@ describe("AdminSettings.getSettings gateway models", () => {
     expect(builtIn("claude-plain")).toBeNull();
     expect(builtIn("claude-haiku-4-5")).toBeNull();
     expect(builtIn("gpt-6-sol")).toBe("medium");
-    expect(builtIn("@cf/zai-org/glm-5.2")).toBeNull();
+    expect(builtIn("@cf/zai-org/glm-5.3")).toBeNull();
   });
 
   it("lists the providers in catalog order", async () => {
@@ -606,17 +606,17 @@ describe("AdminSettings gateway model settings", () => {
     const { inDo, settings } = adminSettings();
     await inDo(admin => admin.setGatewayModelSettings(OPUS, { compactionInputBudget: 1 }, ACTOR));
     await inDo(admin => admin.setGatewayModelSettings(
-        "@cf/zai-org/glm-5.2", { compactionInputBudget: 229376 }, ACTOR));
+        "@cf/zai-org/glm-5.3", { compactionInputBudget: 1015808 }, ACTOR));
     expect(await settings()).toStrictEqual({
       [OPUS]: { compactionInputBudget: 1 },
-      "@cf/zai-org/glm-5.2": { compactionInputBudget: 229376 },
+      "@cf/zai-org/glm-5.3": { compactionInputBudget: 1015808 },
     });
   });
 
   it.each([
-    ["one over the room the window leaves", "@cf/zai-org/glm-5.2", 229377,
-      'The compaction budget of the "GLM 5.2 (Workers AI)" model must be a whole number of ' +
-      "tokens from 1 to 229376."],
+    ["one over the room the window leaves", "@cf/zai-org/glm-5.3", 1015809,
+      'The compaction budget of the "GLM 5.3 (Workers AI)" model must be a whole number of ' +
+      "tokens from 1 to 1015808."],
     ["zero", OPUS, 0, 'The compaction budget of the "Claude Opus 5.5" model must be a whole ' +
       "number of tokens from 1 to 1000000."],
     ["a negative one", OPUS, -1, "must be a whole number of tokens from 1 to 1000000."],
@@ -765,7 +765,7 @@ describe("AdminSettings added models that behave like another", () => {
   it.each([
     ["the runtime does not know", "claude-nope"],
     // A Workers AI model, which this gateway also provides.
-    ["of another provider", "@cf/zai-org/glm-5.2"],
+    ["of another provider", "@cf/zai-org/glm-5.3"],
     ["named by an inherited key", "constructor"],
   ])("refuses a model %s", async (_, behavesLike) => {
     const { inDo, stored, put } = adminSettings();
@@ -789,9 +789,9 @@ describe("AdminSettings added models that behave like another", () => {
       async () => {
     const { inDo } = adminSettings();
     await inDo(admin => admin.addGatewayModel(
-        { ...ADDED, id: "claude-sonnet-4-5", behavesLike: "claude-opus-5-5" }, ACTOR));
+        { ...ADDED, id: "claude-opus-4-5", behavesLike: "claude-opus-5-5" }, ACTOR));
     const view = await inDo(admin => admin.getSettings("admin"));
-    expect(view.gatewayModels!.models.find(model => model.id === "claude-sonnet-4-5"))
+    expect(view.gatewayModels!.models.find(model => model.id === "claude-opus-4-5"))
         .toMatchObject({ behavesLike: "claude-opus-5-5", runtimeKnown: true });
   });
 });
@@ -848,11 +848,11 @@ describe("AdminSettings added models with stated capabilities", () => {
     const capabilities: GatewayModelCapabilities = { reasoningLevels: ["max"] };
     await inDo(admin => admin.addGatewayModel({ ...ADDED, capabilities }, ACTOR));
     await inDo(admin =>
-        admin.addGatewayModel({ ...ADDED, id: "claude-sonnet-4-5", capabilities }, ACTOR));
+        admin.addGatewayModel({ ...ADDED, id: "claude-opus-4-5", capabilities }, ACTOR));
     const view = await inDo(admin => admin.getSettings("admin"));
     expect(shownModel(view, "claude-test"))
         .toMatchObject({ runtimeKnown: false, reasoningLevels: ["max"] });
-    expect(shownModel(view, "claude-sonnet-4-5")).toMatchObject({
+    expect(shownModel(view, "claude-opus-4-5")).toMatchObject({
       capabilities, runtimeKnown: true,
       reasoningLevels: ["off", "minimal", "low", "medium", "high"],
     });
@@ -1434,8 +1434,7 @@ const asked = ({ body }: { body: Record<string, unknown> }) => {
 };
 
 describe("AdminSettings.testGatewayModel", () => {
-  const GLM = "@cf/zai-org/glm-5.2";
-  const KIMI = "@cf/moonshotai/kimi-k2.7-code";
+  const GLM = "@cf/zai-org/glm-5.3";
   const OPUS = "claude-opus-5-5";
   const SONNET_5 = "claude-sonnet-5";
   const EVERY_PROVIDER = { CF_AI_GATEWAY_PROVIDERS: "anthropic,openai,cloudflare" };
@@ -1549,17 +1548,18 @@ describe("AdminSettings.testGatewayModel", () => {
     }, ACTOR));
     expect(await sent("@cf/test/short")).toEqual({ cap: 1000 });
     // Workers AI's own models answer with up to 32,768 tokens.
-    expect(await sent(KIMI)).toEqual({ cap: 2048 });
+    expect(await sent(DEEPSEEK_FLASH)).toEqual({ thinking: "disabled", cap: 2048 });
   });
 
   it("tests a model that is hidden or disabled, and leaves it so", async () => {
     const { sent, inDo, stored, put } = answering();
     await inDo(admin => admin.setGatewayModelMode(GLM, "disabled", ACTOR));
-    await inDo(admin => admin.setGatewayModelMode(KIMI, "hidden", ACTOR));
+    await inDo(admin => admin.setGatewayModelMode(DEEPSEEK_FLASH, "hidden", ACTOR));
     put.mockClear();
     expect(await sent(GLM)).toEqual({ cap: 2048 });
-    expect(await sent(KIMI)).toEqual({ cap: 2048 });
-    expect((await stored()).modelModes).toEqual({ [GLM]: "disabled", [KIMI]: "hidden" });
+    expect(await sent(DEEPSEEK_FLASH)).toEqual({ thinking: "disabled", cap: 2048 });
+    expect((await stored()).modelModes)
+        .toEqual({ [GLM]: "disabled", [DEEPSEEK_FLASH]: "hidden" });
     expect(put).not.toHaveBeenCalled();
   });
 

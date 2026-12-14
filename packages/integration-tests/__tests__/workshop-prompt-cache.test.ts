@@ -98,7 +98,7 @@ it.concurrent("a compaction lists the workspace's gadgets afresh, and later turn
     async () => {
   const model = models.script([
     // Over 85% of the scripted model's input budget, so turn 2 compacts first.
-    { text: "First reply.", usage: { prompt_tokens: 195_000, completion_tokens: 1, total_tokens: 195_001 } },
+    { text: "First reply.", usage: { prompt_tokens: 900_000, completion_tokens: 1, total_tokens: 900_001 } },
     { text: "Summary of the first turn." },
     { text: "Second reply." },
     { text: "Third reply." },

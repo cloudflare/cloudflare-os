@@ -5442,23 +5442,8 @@ const SUGGESTED_MODEL_CATALOG = {
       name: "DeepSeek V4.1 Flash (Workers AI)", contextWindow: 1048576,
       outputLimit: WORKERS_AI_OUTPUT_LIMIT,
     },
-    "@cf/moonshotai/kimi-k2.7-code": {
-      name: "Kimi K2.7 Code (Workers AI)", contextWindow: 262144,
-      outputLimit: WORKERS_AI_OUTPUT_LIMIT,
-    },
     "@cf/zai-org/glm-5.3": {
       name: "GLM 5.3 (Workers AI)", contextWindow: 1048576, outputLimit: WORKERS_AI_OUTPUT_LIMIT,
-    },
-    "@cf/zai-org/glm-5.2": {
-      name: "GLM 5.2 (Workers AI)", contextWindow: 262144, outputLimit: WORKERS_AI_OUTPUT_LIMIT,
-    },
-    "@cf/zai-org/glm-5.3-flash": {
-      name: "GLM 5.3 Flash (Workers AI)", contextWindow: 1048576,
-      outputLimit: WORKERS_AI_OUTPUT_LIMIT, hidden: true,
-    },
-    "@cf/deepseek-ai/deepseek-v4-pro-0813": {
-      name: "DeepSeek V4 Pro 0813 (Workers AI)", contextWindow: 1048576,
-      outputLimit: WORKERS_AI_OUTPUT_LIMIT, hidden: true,
     },
     "@cf/cloudflare/clef": {name: "Clef (Workers AI)", contextWindow: 65536, kind: "decision"},
     "@cf/cloudflare/clef-flash": {
@@ -5492,26 +5477,35 @@ const SUGGESTED_MODEL_CATALOG = {
       compactionInputBudget: 272000,
       hidden: true,
     },
+    "gpt-6.1-terra": {
+      name: "GPT-6.1 Terra", contextWindow: 1050000, outputLimit: 128000,
+      compactionInputBudget: 272000,
+    },
     "gpt-6-luna": {
       name: "GPT-6 Luna", contextWindow: 1050000, outputLimit: 128000,
+      compactionInputBudget: 272000,
+    },
+    "gpt-6.3-astra": {
+      name: "GPT-6.3 Astra", contextWindow: 1050000, outputLimit: 128000,
       compactionInputBudget: 272000,
     },
     "gpt-6-astra": {
       name: "GPT-6 Astra", contextWindow: 1050000, outputLimit: 128000,
       compactionInputBudget: 272000,
+      hidden: true,
     },
     "gpt-5.6-sol": {
       name: "GPT 5.6 Sol", contextWindow: 1050000, outputLimit: 128000,
       compactionInputBudget: 272000,
       hidden: true,
     },
-    "gpt-5.6-luna": {
-      name: "GPT 5.6 Luna", contextWindow: 1050000, outputLimit: 128000,
+    "gpt-5.6-terra": {
+      name: "GPT 5.6 Terra", contextWindow: 1050000, outputLimit: 128000,
       compactionInputBudget: 272000,
       hidden: true,
     },
-    "gpt-5.6-terra": {
-      name: "GPT 5.6 Terra", contextWindow: 1050000, outputLimit: 128000,
+    "gpt-5.6-luna": {
+      name: "GPT 5.6 Luna", contextWindow: 1050000, outputLimit: 128000,
       compactionInputBudget: 272000,
       hidden: true,
     },

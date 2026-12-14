@@ -12,13 +12,13 @@ it("leaves an outer margin for setup and cleanup", () => {
 
 it("accepts model and trial overrides", () => {
   expect(evalMatrix("one", {
-    WORKSHOP_EVAL_MODELS: " @cf/zai-org/glm-5.2, claude-sonnet-5 ",
+    WORKSHOP_EVAL_MODELS: " @cf/zai-org/glm-5.3, claude-sonnet-5 ",
     WORKSHOP_EVAL_TRIALS: "3",
-  })).toEqual({ models: ["@cf/zai-org/glm-5.2", "claude-sonnet-5"], trials: 3 });
+  })).toEqual({ models: ["@cf/zai-org/glm-5.3", "claude-sonnet-5"], trials: 3 });
 });
 
 it("rejects a model that is not in the catalog", () => {
-  expect(() => evalMatrix("one", { WORKSHOP_EVAL_MODELS: "@cf/zai-org/glm-5.2, model-b" }))
+  expect(() => evalMatrix("one", { WORKSHOP_EVAL_MODELS: "@cf/zai-org/glm-5.3, model-b" }))
     .toThrow('Unknown eval model "model-b"');
 });
 
@@ -34,22 +34,22 @@ function withOverrides(overrides: unknown): NodeJS.ProcessEnv {
 
 it("replaces only the fields a task override gives", () => {
   const environment = withOverrides({
-    models: { models: ["@cf/zai-org/glm-5.2", "gpt-6-luna"] },
+    models: { models: ["@cf/zai-org/glm-5.3", "gpt-6-luna"] },
     trials: { trials: 7 },
-    both: { models: ["@cf/zai-org/glm-5.2"], trials: 2 },
+    both: { models: ["@cf/zai-org/glm-5.3"], trials: 2 },
   });
   expect(evalMatrix("models", environment))
-    .toEqual({ models: ["@cf/zai-org/glm-5.2", "gpt-6-luna"], trials: 3 });
+    .toEqual({ models: ["@cf/zai-org/glm-5.3", "gpt-6-luna"], trials: 3 });
   expect(evalMatrix("trials", environment)).toEqual({ models: ["claude-sonnet-5"], trials: 7 });
-  expect(evalMatrix("both", environment)).toEqual({ models: ["@cf/zai-org/glm-5.2"], trials: 2 });
+  expect(evalMatrix("both", environment)).toEqual({ models: ["@cf/zai-org/glm-5.3"], trials: 2 });
   expect(evalMatrix("other", environment)).toEqual({ models: ["claude-sonnet-5"], trials: 3 });
 });
 
 it("lists every model the run or an override names", () => {
   expect(evalModels(withOverrides({
-    one: { models: ["@cf/zai-org/glm-5.2", "claude-sonnet-5"] },
+    one: { models: ["@cf/zai-org/glm-5.3", "claude-sonnet-5"] },
     two: { trials: 2 },
-  }))).toEqual(["claude-sonnet-5", "@cf/zai-org/glm-5.2"]);
+  }))).toEqual(["claude-sonnet-5", "@cf/zai-org/glm-5.3"]);
 });
 
 it("rejects an invalid task override, even for another task", () => {
