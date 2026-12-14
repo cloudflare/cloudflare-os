@@ -1288,12 +1288,148 @@ export function describeUnits(editor: Element, units: Element[]): FocusSpot | nu
   return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: unitsText(editor, units) } : null;
 }
 
+const isReorderedDisplay = (v: string) =>
+  v === "contents" || v.startsWith("inline") || v === "table-header-group" || v === "table-footer-group" || v === "table-cell";
+const hasRelativeInset = (st: CSSStyleDeclaration | undefined, checkPending: boolean): boolean => {
+  if (!st) return false;
+  for (const p of ["top", "bottom", "inset", "inset-block", "inset-block-start", "inset-block-end", "inset-inline", "inset-inline-start", "inset-inline-end"]) {
+    const v = st.getPropertyValue(p).trim().toLowerCase();
+    if (v && v !== "auto" && !/^0+(?:\.0+)?(?:[a-z%]+)?$/.test(v)) return true;
+  }
+  if (checkPending) {
+    for (let i = 0; i < st.length; i++) {
+      const p = st[i];
+      if ((p === "top" || p === "bottom" || p === "inset-block-start" || p === "inset-block-end" || p === "inset-inline-start" || p === "inset-inline-end") && !st.getPropertyValue(p)) return true;
+    }
+  }
+  return false;
+};
+const hasReorderStyle = (el: Element, isDirectChild: boolean): boolean => {
+  const st = (el as HTMLElement).style;
+  if (!st || !st.length) return false;
+  for (let i = 0; i < st.length; i++) {
+    const prop = st[i];
+    if (prop === "all" || prop === "grid-row" || prop === "grid-row-start" || prop === "grid-row-end" || prop === "grid-area" || prop === "offset" || prop === "offset-path") return true;
+    if (prop === "position") {
+      const v = st.getPropertyValue(prop).trim().toLowerCase();
+      if (v === "static") continue;
+      if (v === "relative") { if (hasRelativeInset(st, true)) return true; continue; }
+      return true;
+    }
+    if (prop === "float" || prop === "transform" || prop === "translate" || prop === "rotate" || prop === "scale") {
+      if (st.getPropertyValue(prop).trim().toLowerCase() !== "none") return true;
+      continue;
+    }
+    if (prop === "display") {
+      const v = st.getPropertyValue(prop).trim().toLowerCase();
+      if (!v || (isDirectChild ? isReorderedDisplay(v) : v === "contents")) return true;
+      continue;
+    }
+    if (prop === "order") { if (st.getPropertyValue(prop).trim() !== "0") return true; continue; }
+    if (
+      prop === "margin" || prop === "margin-top" || prop === "margin-bottom" ||
+      prop === "margin-block" || prop === "margin-block-start" || prop === "margin-block-end" ||
+      prop === "margin-inline" || prop === "margin-inline-start" || prop === "margin-inline-end"
+    ) {
+      const v = st.getPropertyValue(prop);
+      if (!v || v.includes("-") || v.includes("(")) return true;
+    }
+  }
+  return false;
+};
+const subtreeHasReorderStyle = (el: Element, isDirectChild: boolean): boolean => {
+  if (hasReorderStyle(el, isDirectChild)) return true;
+  if (!el.firstElementChild) return false;
+  for (const child of el.querySelectorAll("[style]")) {
+    if (hasReorderStyle(child, false)) return true;
+  }
+  return false;
+};
+const rootChildOf = (editor: Element, node: Node): Element | null => {
+  let cur: Element | null = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  while (cur && cur.parentElement && cur.parentElement !== editor) cur = cur.parentElement;
+  return cur && cur.parentElement === editor ? cur : null;
+};
+interface LayoutIndex {
+  observer: MutationObserver | null;
+  dirty: boolean;
+  breakpoints: Element[];
+  breakpointSet: Set<Element>;
+  allReordered: boolean;
+}
+const layoutCache = new WeakMap<Element, LayoutIndex>();
+function mutationsAffectLayout(editor: Element, entry: LayoutIndex, records: MutationRecord[]): boolean {
+  for (const rec of records) {
+    if (rec.type === "attributes") {
+      if (rec.target === editor) return true;
+      if (rec.attributeName !== "style") continue;
+      const root = rootChildOf(editor, rec.target);
+      if ((root && entry.breakpointSet.has(root)) || (rec.target.nodeType === Node.ELEMENT_NODE && hasReorderStyle(rec.target as Element, rec.target === root))) return true;
+    } else if (rec.type === "childList") {
+      if (rec.addedNodes.length > 64) return true;
+      if (rec.target !== editor) {
+        const root = rootChildOf(editor, rec.target);
+        if (root && entry.breakpointSet.has(root)) return true;
+      } else if (entry.breakpointSet.size) {
+        for (const n of rec.removedNodes) {
+          if (n.nodeType === Node.ELEMENT_NODE && entry.breakpointSet.has(n as Element)) return true;
+        }
+      }
+      const direct = rec.target === editor;
+      for (const n of rec.addedNodes) {
+        if (n.nodeType === Node.ELEMENT_NODE && subtreeHasReorderStyle(n as Element, direct)) return true;
+      }
+    }
+  }
+  return false;
+}
+function layoutIndex(editor: Element): LayoutIndex {
+  let entry = layoutCache.get(editor);
+  const invalidate = (e: LayoutIndex) => { e.dirty = true; e.breakpoints = []; e.breakpointSet.clear(); };
+  if (!entry) {
+    const created: LayoutIndex = { observer: null, dirty: true, breakpoints: [], breakpointSet: new Set(), allReordered: false };
+    if (typeof MutationObserver === "function") {
+      const obs = new MutationObserver((records) => {
+        if (!created.dirty && mutationsAffectLayout(editor, created, records)) invalidate(created);
+      });
+      obs.observe(editor, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class"] });
+      created.observer = obs;
+    }
+    layoutCache.set(editor, created);
+    entry = created;
+  } else if (entry.observer) {
+    const pending = entry.observer.takeRecords();
+    if (!entry.dirty && pending.length && mutationsAffectLayout(editor, entry, pending)) invalidate(entry);
+  }
+  if (!entry.dirty) return entry;
+  const breakpoints: Element[] = [];
+  const breakpointSet = new Set<Element>();
+  const edCs = editor.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(editor) : null;
+  const edDir = edCs?.flexDirection || (editor as HTMLElement).style?.flexDirection;
+  const allReordered = edDir === "column-reverse" || edDir === "row-reverse";
+  if (!allReordered) {
+    for (const el of editor.querySelectorAll("[style]")) {
+      if (!hasReorderStyle(el, el.parentElement === editor)) continue;
+      const root = rootChildOf(editor, el);
+      if (root && !breakpointSet.has(root)) {
+        breakpointSet.add(root);
+        breakpoints.push(root);
+      }
+    }
+  }
+  entry.breakpoints = breakpoints;
+  entry.breakpointSet = breakpointSet;
+  entry.allReordered = allReordered;
+  entry.dirty = !entry.observer;
+  return entry;
+}
 const isOutOfFlow = (n: Element): boolean => {
   const cs = n.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(n) : null;
   const st = (n as HTMLElement).style;
-  const prop = (k: "position" | "cssFloat" | "transform" | "translate" | "rotate" | "scale") => cs?.[k] || st?.[k];
-  const pos = prop("position"), flt = prop("cssFloat");
-  return (!!pos && pos !== "static") || (!!flt && flt !== "none") ||
+  const prop = (k: "position" | "cssFloat" | "display" | "transform" | "translate" | "rotate" | "scale") => cs?.[k] || st?.[k];
+  const pos = prop("position"), flt = prop("cssFloat"), disp = prop("display");
+  const shiftedPos = !!pos && pos !== "static" && (pos !== "relative" || hasRelativeInset(cs || st, !cs));
+  return shiftedPos || (!!flt && flt !== "none") || (!!disp && isReorderedDisplay(disp)) ||
     (["transform", "translate", "rotate", "scale"] as const).some((k) => { const v = prop(k); return !!v && v !== "none"; });
 };
 const isHeadingHidden = (n: Element): boolean =>
@@ -1306,37 +1442,62 @@ const headingTop = (n: Element): number | null => {
   if (isContentsDisplay(n)) return visibleContentsRect(n)?.top ?? null;
   return r.top;
 };
-/**
- * The heading the reader is under: the last non-empty H1–H3 whose top is at or above `line` (any,
- * when scrolled to the bottom), named by its text. Null above the first heading.
- */
-export function headingInView(editor: Element, line: number, atBottom: boolean): FocusSpot | null {
-  // Walk element siblings directly instead of indexing `editor.children` so Blink does not
-  // materialize the full HTMLCollection on large documents.
-  let cursor: Element | null = editor.lastElementChild;
-  if (!atBottom) {
-    // Stop at the first in-flow heading past `line` (assuming normal-flow document order after it),
-    // skipping hidden, `display: contents`, and out-of-flow headings without measuring boxless
-    // descendants during this cutoff pass.
-    for (let n = editor.firstElementChild; n; n = n.nextElementSibling) {
-      if (!isHeading(n) || isHeadingHidden(n)) continue;
+// Searches half-open sibling range `[start, stopBefore)` for the last valid heading with `top <= line`,
+// stopping early at the first in-flow non-breakpoint heading past `line`.
+function scanHeadingSegment(
+  start: Element | null,
+  stopBefore: Element | null,
+  line: number,
+  bpSet: Set<Element>,
+  allReordered: boolean,
+): FocusSpot | null {
+  if (!start || start === stopBefore) return null;
+  let last: Element | null = null;
+  for (let n: Element | null = start; n && n !== stopBefore; n = n.nextElementSibling) {
+    if (!allReordered && !bpSet.has(n) && isHeading(n) && !isHeadingHidden(n)) {
       const r = n.getBoundingClientRect();
-      if (r.top <= line) continue;
-      if (r.width === 0 && r.height === 0 && (computedDisplay(n) === "none" || isContentsDisplay(n))) continue;
-      if (isOutOfFlow(n)) continue;
-      cursor = n.previousElementSibling;
-      break;
+      if (r.top > line && !(r.width === 0 && r.height === 0 && (computedDisplay(n) === "none" || isContentsDisplay(n))) && !isOutOfFlow(n)) {
+        break;
+      }
     }
+    last = n;
   }
-  for (let n = cursor; n; n = n.previousElementSibling) {
+  for (let n: Element | null = last; n; n = n === start ? null : n.previousElementSibling) {
     if (!isHeading(n)) continue;
     const anchor = anchorOf(n);
     if (!anchor) continue;
     const label = headingLabel(n);
     if (!label) continue;
     const top = headingTop(n);
-    if (top === null || (!atBottom && top > line)) continue;
+    if (top === null || top > line) continue;
     return { anchor, label: fitLabel(label) };
   }
   return null;
+}
+/**
+ * The heading the reader is under: the last non-empty H1–H3 whose top is at or above `line` (any,
+ * when scrolled to the bottom), named by its text. Null above the first heading.
+ */
+export function headingInView(editor: Element, line: number, atBottom: boolean): FocusSpot | null {
+  if (atBottom) {
+    for (let n = editor.lastElementChild; n; n = n.previousElementSibling) {
+      if (!isHeading(n)) continue;
+      const anchor = anchorOf(n);
+      if (!anchor) continue;
+      const label = headingLabel(n);
+      if (!label) continue;
+      if (headingTop(n) === null) continue;
+      return { anchor, label: fitLabel(label) };
+    }
+    return null;
+  }
+  // Partition `editor`'s children at blocks with layout-reordering inline styles and scan segments
+  // from last to first so ordinary documents keep O(1) early exit while out-of-order headings
+  // (including unstyled headings pulled up by a negative-margin sibling) are still found.
+  const { breakpoints, breakpointSet, allReordered } = layoutIndex(editor);
+  for (let i = breakpoints.length - 1; i >= 0; i--) {
+    const found = scanHeadingSegment(breakpoints[i], breakpoints[i + 1] ?? null, line, breakpointSet, allReordered);
+    if (found) return found;
+  }
+  return scanHeadingSegment(editor.firstElementChild, breakpoints[0] ?? null, line, breakpointSet, allReordered);
 }

@@ -1,6 +1,6 @@
 // The anchors and descriptions of lib/focus.ts, over editor markup built here: what the focus chip
 // says, and which spot an anchor leads back to.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeFocus } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { describeImage, describeRange, describeTarget, describeUnits, headingInView, kindLabel, parseAnchor, resolveAnchor, targetAt, textOf } from "../files/lib/focus.ts";
 
@@ -1243,5 +1243,109 @@ describe("the heading being read", () => {
     at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 180, 100, 20);
     at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 125, 100, 20);
     expect(headingInView(ed, 140, false)).toEqual({ anchor: "block/c", label: "C" });
+  });
+
+  it("finds a later heading pulled above the reading line after an ordinary cutoff heading", () => {
+    const ed = editorWith(
+      '<h2 data-block-id="intro">Introduction</h2><h2 data-block-id="next">Next chapter</h2><h2 data-block-id="mid">Offscreen</h2><h2 data-block-id="callout" style="position:relative;top:-120px">Visible callout</h2>',
+    );
+    let midCalls = 0;
+    at(ed, "intro").getBoundingClientRect = () => new DOMRect(0, -100, 100, 20);
+    at(ed, "next").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+    at(ed, "mid").getBoundingClientRect = () => { midCalls++; return new DOMRect(0, 300, 100, 20); };
+    at(ed, "callout").getBoundingClientRect = () => new DOMRect(0, 78, 100, 20);
+    expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/callout", label: "Visible callout" });
+    // The intervening in-flow heading between the cutoff and the callout is not measured.
+    expect(midCalls).toBe(0);
+  });
+
+  it("finds an unstyled heading pulled above the reading line by a negative-margin sibling and picks up synchronous DOM edits", () => {
+    const ed = editorWith(
+      '<h2 data-block-id="a">A</h2><h2 data-block-id="b">B</h2><h2 data-block-id="c">C</h2><h2 data-block-id="d">D</h2>',
+    );
+    at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+    at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 250, 100, 20);
+    at(ed, "d").getBoundingClientRect = () => new DOMRect(0, 400, 100, 20);
+    // Populate the layout cache with no breakpoints first.
+    expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/a", label: "A" });
+    // Synchronously insert a negative-margin paragraph before unstyled C and pull C above the line.
+    const pull = document.createElement("p");
+    pull.setAttribute("style", "margin-top: -200px");
+    ed.insertBefore(pull, at(ed, "c"));
+    at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 78, 100, 20);
+    expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/c", label: "C" });
+  });
+
+  it("classifies parsed CSS declarations (comments, harmless position:static) and skips rescanning on unrelated edits", () => {
+    const ed = editorWith(
+      '<h2 data-block-id="a" style="position: static; color: red">A</h2><h2 data-block-id="b" style="position: static">B</h2><h2 data-block-id="c" style="position: static">C</h2><h2 data-block-id="d" style="position: static">D</h2>',
+    );
+    let cCalls = 0, dCalls = 0;
+    at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+    at(ed, "c").getBoundingClientRect = () => { cCalls++; return new DOMRect(0, 250, 100, 20); };
+    at(ed, "d").getBoundingClientRect = () => { dCalls++; return new DOMRect(0, 400, 100, 20); };
+    // Harmless `position: static` must not create breakpoints or defeat early exit.
+    expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/a", label: "A" });
+    expect(cCalls).toBe(0);
+    expect(dCalls).toBe(0);
+    // Replacing one heading with another benignly styled heading must not rescan `[style]`.
+    const qsa = vi.spyOn(ed, "querySelectorAll");
+    const a2 = document.createElement("h2");
+    a2.setAttribute("data-block-id", "a");
+    a2.setAttribute("style", "color: blue");
+    a2.textContent = "A updated";
+    a2.getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(ed, "a").replaceWith(a2);
+    expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/a", label: "A updated" });
+    expect(qsa).not.toHaveBeenCalled();
+    // Commented negative-margin declaration is parsed by CSSOM and still creates a breakpoint.
+    const pull = document.createElement("p");
+    pull.setAttribute("style", "margin-top/**/: -200px");
+    ed.insertBefore(pull, at(ed, "c"));
+    at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 78, 100, 20);
+    expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/c", label: "C" });
+    expect(qsa).toHaveBeenCalledTimes(1);
+    qsa.mockRestore();
+  });
+
+  it("handles inline-level headings sharing a line and keeps unshifted position:relative headings on the fast path", () => {
+    const shared = editorWith(
+      '<h2 data-block-id="a" style="display:inline-block;vertical-align:bottom">Short</h2><h2 data-block-id="b" style="display:inline-block;vertical-align:top">Tall</h2>',
+    );
+    at(shared, "a").getBoundingClientRect = () => new DOMRect(0, 100, 80, 30);
+    at(shared, "b").getBoundingClientRect = () => new DOMRect(80, 0, 80, 130);
+    expect(headingInView(shared, 40, false)).toEqual({ anchor: "block/b", label: "Tall" });
+
+    const rel = editorWith(
+      '<h2 data-block-id="a" style="position:relative">A</h2><h2 data-block-id="b" style="position:relative">B</h2><h2 data-block-id="c" style="position:relative">C</h2>',
+    );
+    let cCalls = 0;
+    at(rel, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(rel, "b").getBoundingClientRect = () => new DOMRect(0, 120, 100, 20);
+    at(rel, "c").getBoundingClientRect = () => { cCalls++; return new DOMRect(0, 240, 100, 20); };
+    expect(headingInView(rel, 40, false)).toEqual({ anchor: "block/a", label: "A" });
+    expect(cCalls).toBe(0);
+  });
+
+  it("keeps nested inline spans on the fast path while indexing logical inline insets", () => {
+    const nested = editorWith(
+      '<h2 data-block-id="a"><span style="display:inline">A</span></h2><h2 data-block-id="b"><span style="display:inline">B</span></h2><h2 data-block-id="c"><span style="display:inline">C</span></h2>',
+    );
+    let cCalls = 0;
+    at(nested, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(nested, "b").getBoundingClientRect = () => new DOMRect(0, 120, 100, 20);
+    at(nested, "c").getBoundingClientRect = () => { cCalls++; return new DOMRect(0, 240, 100, 20); };
+    expect(headingInView(nested, 40, false)).toEqual({ anchor: "block/a", label: "A" });
+    expect(cCalls).toBe(0);
+
+    const logical = editorWith(
+      '<h2 data-block-id="a">A</h2><h2 data-block-id="b">B</h2><h2 data-block-id="c" style="writing-mode:vertical-rl;position:relative;inset-inline-start:-120px">C</h2>',
+    );
+    at(logical, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(logical, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+    at(logical, "c").getBoundingClientRect = () => new DOMRect(0, 78, 100, 20);
+    expect(headingInView(logical, 88, false)).toEqual({ anchor: "block/c", label: "C" });
   });
 });
