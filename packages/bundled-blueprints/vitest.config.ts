@@ -31,6 +31,7 @@ export default defineConfig({
             "libraries/*/__tests__/**/*.test.ts",
           ],
           environment: "jsdom",
+          setupFiles: [resolve(here, "__tests__/setup/timers.ts")],
         },
         resolve: {
           alias: [
