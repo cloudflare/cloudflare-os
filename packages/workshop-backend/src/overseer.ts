@@ -43,7 +43,7 @@ import {
   type GadgetRecord, type GatekeeperCaller, type PendingUserUpdate,
   type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
-  type WorkpieceRecord, type WorktreeRecord,
+  type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
 import {
@@ -97,7 +97,8 @@ import {
   adminContentRefusal, adminWorkspaceWritesEnabled, assertAdminViewLive, auditOwnerId,
   blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent, chatStateHoldsContent,
   commitHoldsContent, creationHoldsContent, cutAdminAuditText, fileHoldsContent,
-  hookHoldsContent, feedbackReportsEnabled, namedUser, redactAdminAuditArgs,
+  hookHoldsContent, feedbackReportsEnabled, maxAdminWorkspaceAccess, namedUser,
+  redactAdminAuditArgs,
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent,
   withholdChatContent, withholdChatStateContent, withholdCommitContent, withholdCreationContent,
   withholdHookContent, workpieceHoldsContent,
@@ -112,7 +113,7 @@ import {
   newestAdminGrantFirst,
 } from "./admin-grants";
 import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
-import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
+import { isDeploymentAdmin, isSuperAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
@@ -2763,6 +2764,17 @@ class OverseerImpl implements AgentHooks {
     });
 
     this.ctx.blockConcurrencyWhile(async () => {
+      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot). They
+      // go before any migration writes, which an actor over its storage limit refuses while the
+      // copies hold the space (see deleteGadgetSnapshots). The limit sees that space as free only
+      // once this database learns the deletions committed, so a write that grows it in the same
+      // turn is still refused, resetting the actor; awaiting the current bookmark waits for that.
+      let leftoverSnapshots =
+          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+      if (leftoverSnapshots.length > 0) {
+        this.deleteGadgetSnapshots(leftoverSnapshots);
+        await this.ctx.storage.getCurrentBookmark();
+      }
       if (this.storage.version.get() === 1) await migrateToGitStorage(this);
       migrateToActionIndexes(this);
       migrateToWorkpieceTypes(this);
@@ -2773,11 +2785,8 @@ class OverseerImpl implements AgentHooks {
       migrateToBranchIndex(this);
       migrateToRejectedOrphans(this);
       migrateToHeldStaging(this);
-      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot).
-      for (let {facetName} of Array.from(this.storage.gadgetSnapshots.list())) {
-        this.deleteGadgetSnapshot(facetName);
-      }
-      // So does the result of an apply it had in flight, whose actions still carry the mark.
+      // The result of an apply the previous instance had in flight dies with it too, and its
+      // actions still carry the mark.
       this.#recordLostApply(
           Array.from(this.storage.actions.byHistoryFilter.get("pending"))
               .flatMap(record => record.type === "action" && record.applying ? [record.id] : []),
@@ -3524,9 +3533,8 @@ class OverseerImpl implements AgentHooks {
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
-    for (let snapshot of Array.from(this.storage.gadgetSnapshots.list())) {
-      if (snapshot.gadgetId === id) this.deleteGadgetSnapshot(snapshot.facetName);
-    }
+    this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
+        .flatMap(snapshot => snapshot.gadgetId === id ? [snapshot.facetName] : []));
     // An agent spawner may bind the gadget (see GatekeeperRecord.bindings).
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
       affectedChats.add(chatId);
@@ -6770,8 +6778,8 @@ class OverseerImpl implements AgentHooks {
   // was cloned at, and reaching nothing the gadget can: its worker has no env, no network and no
   // tail (see #loadSnapshotWorker), and no stub to it was minted by ctx.restore(), so it can't
   // mint persistent stubs either. Each is recorded in `gadgetSnapshots` before it is cloned, and
-  // deleted when its session disposes it or its gadget is deleted; the next instance deletes any
-  // this one leaves behind.
+  // deleted when its session disposes it or its gadget is deleted, its storage before its record;
+  // the next instance deletes any this one leaves behind.
 
   // Throw unless the deployment allows sharing gadgets to view only (see
   // AdminConfig.snapshotSharingEnabled). Opening or refreshing a snapshot checks it, as does
@@ -6798,9 +6806,12 @@ class OverseerImpl implements AgentHooks {
     return snapshot;
   }
 
-  deleteGadgetSnapshot(facetName: string): void {
-    this.storage.gadgetSnapshots.delete(facetName);
-    this.ctx.facets.delete(facetName);
+  // Every facet goes before any record: deleting a facet frees its storage without committing in
+  // the Overseer's database, while deleting a record is a commit that an actor over its storage
+  // limit refuses. A record left behind is deleted by the next instance.
+  deleteGadgetSnapshots(facetNames: string[]): void {
+    for (let facetName of facetNames) this.ctx.facets.delete(facetName);
+    for (let facetName of facetNames) this.storage.gadgetSnapshots.delete(facetName);
   }
 
   // Throw unless `snapshot` is still recorded: it is gone once disposed, or deleted with its gadget.
@@ -7405,18 +7416,26 @@ class OverseerImpl implements AgentHooks {
     }));
   }
 
-  // The rule `record` may be applied under: the one a user enabled for its kind of action on its
-  // connection (see setAutoApprovedActionKind), while its chat's mode is Review and the workspace
-  // holds no restricted data, which suspends rules.
+  // The rule `record` may be applied under while its chat's mode is Review (see #ruleFor).
   #reviewRule(record: ActionRecord & {type: "action"}): AutoApproveTagRecord | undefined {
     let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
     let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
-    let tag = record.description.actionKind?.tag;
-    if (!meta || tag === undefined || this.chatMode(meta) !== "review" ||
+    if (!meta || this.chatMode(meta) !== "review") return undefined;
+    return this.#ruleFor(record.gatekeeperId, record.description);
+  }
+
+  // The rule a user enabled for `description`'s kind of action on connection `gatekeeperId` (see
+  // setAutoApprovedActionKind), for an action its author judged auto-approvable, unless the
+  // workspace holds restricted data, which suspends rules.
+  #ruleFor(gatekeeperId: number,
+           description: Pick<StoredActionDescription, "actionKind" | "autoApprovable">)
+      : AutoApproveTagRecord | undefined {
+    let tag = description.actionKind?.tag;
+    if (tag === undefined || description.autoApprovable !== true ||
         this.storage.containsRestrictedData.get()) {
       return undefined;
     }
-    return this.storage.autoApproveTags.get(`${record.gatekeeperId}:${tag}`);
+    return this.storage.autoApproveTags.get(`${gatekeeperId}:${tag}`);
   }
 
   // Whether `record` may be applied without a person: a chat's action that its author judged
@@ -7920,7 +7939,7 @@ class OverseerImpl implements AgentHooks {
   // (ActionRecord.heldForReview), until a user decides it, and
   // behind one that failed to apply, which the next apply on the connection retries (see
   // #applyStaged). One a user accepted on the connection's resource while it was unsaved applies
-  // as approved by them (ActionRecord.accepted).
+  // as approved by them (ActionRecord.accepted), and one a rule covers (#ruleFor) as its enabler.
   //
   // On a connection whose resource is unsaved, each is accepted instead, and staging holds it,
   // with what was accepted already, until the save (see applyActionList).
@@ -7936,12 +7955,18 @@ class OverseerImpl implements AgentHooks {
             this.#deciding.has(record.id))) {
       return items;
     }
+    // Whether staging holds `record` (ActionRecord.heldForReview): not once it is accepted.
+    let held = (record: ActionRecord & {type: "action"}) => !record.accepted &&
+        (record.heldForReview === true || (record.heldForReview === "unlessRule" &&
+            !this.#ruleFor(gatekeeperId, record.description)));
     for (let record of this.#branchList(gatekeeperId, null, true)) {
-      if (this.#deciding.has(record.id) || record.heldForReview) break;
+      if (this.#deciding.has(record.id) || held(record)) break;
       if (this.#awaitsSave(record)) continue;
       items.push({
-        record, resolvedBy: record.accepted?.by ?? this.#owner,
-        autoApproved: record.accepted?.autoApproved ?? true, eligible: () => !restricted(),
+        record, resolvedBy: record.accepted?.by ??
+            this.#ruleFor(gatekeeperId, record.description)?.enabledBy ?? this.#owner,
+        autoApproved: record.accepted?.autoApproved ?? true,
+        eligible: () => !restricted() && !held(record),
       });
     }
     return items;
@@ -9190,10 +9215,12 @@ class OverseerImpl implements AgentHooks {
       type: "action",
       description,
       // A mainline gadget's action would apply at once as the owner (see #stagedRun), which a
-      // "use" collaborator using the gadget is not, so it waits for a user who may apply it.
+      // "use" collaborator using the gadget is not, so it waits for a user who may apply it,
+      // unless a rule covers it, for as long as one does.
       ...(caller.from === "gadget" && branchOf(caller) === null &&
           this.#usedByCollaborator(caller.gadgetId ?? this.defaultGadgetId)
-          ? {heldForReview: true as const} : {}),
+          ? {heldForReview: this.#ruleFor(gatekeeperId, description) ? "unlessRule" : true} as const
+          : {}),
     };
 
     // The marking walk stamps the verified push closure "pending push" -- the read grant that
@@ -11971,11 +11998,14 @@ class OverseerImpl implements AgentHooks {
       // This edge is exported, so it can serve as the blueprint binding for its target in spawner
       // env references. Registered here rather than in a pass over all edges, so that a dropped
       // edge (dangling, ambient, or legacy `included: false`) never lends its name to an env entry.
+      // An agent spawner's edge lends none either: instantiation creates spawners only after the
+      // bindings their envs resolve against, so an env entry naming one could never resolve.
       // Take the lexicographically lowest exported name (not the first in `bindings` order), so
       // renaming an alias away and back yields identical metadata. Note a blueprint published
       // while another alias was lowest will be flagged as unpublished once after this change.
       let prevEdgeName = edgeNameByTarget.get(edge.target);
-      if (prevEdgeName === undefined || bindingName < prevEdgeName) {
+      if (spec.type !== "agentSpawner" &&
+          (prevEdgeName === undefined || bindingName < prevEdgeName)) {
         edgeNameByTarget.set(edge.target, bindingName);
       }
 
@@ -12030,20 +12060,15 @@ class OverseerImpl implements AgentHooks {
           env[envName] = {type: "binding", name: edgeName};
           continue;
         }
-        if (this.storage.gadgets.get(target)) {
-          throw new Error(`Cannot create a blueprint: agent spawner binding "${bindingName}" ` +
-              `gives its agents access to another gadget ("${envName}"), which blueprints ` +
-              `cannot express yet.`);
-        }
+        // An entry the blueprint cannot carry is left out, rather than refusing the blueprint over
+        // the publisher's workspace. That is what the gadget's own bindings leave out (above):
+        // another gadget, a removed resource, the admin connection (this deployment's) and an
+        // ambient resource (the publisher's own account). It is also another agent spawner, which
+        // the gadget keeps a binding to but an env cannot name (see edgeNameByTarget). An
+        // installed spawner's agents get none of these until its installer gives them.
         let targetGk = this.storage.gatekeepers.get(target);
-        if (!targetGk) {
-          throw new Error(`Cannot create a blueprint: agent spawner binding "${bindingName}" ` +
-              `gives its agents access to a resource ("${envName}") that no longer exists. ` +
-              `Remove it from the spawner's configuration first.`);
-        }
+        if (!targetGk) continue;
         let targetSpec = targetGk.creationSpec;
-        // Left out as the gadget's own binding to it is (above): an installed spawner gets none.
-        if (targetSpec.type === "admin") continue;
         if (targetSpec.type === "gatekeeper" || targetSpec.type === "aiModel") {
           // Synthesize a spawner-only binding, named after the spawner env name (suffixed if an
           // edge already claims it), described from the target's own creation spec.
@@ -12073,10 +12098,6 @@ class OverseerImpl implements AgentHooks {
           // targeting the same workpiece references it instead of synthesizing a duplicate.
           edgeNameByTarget.set(target, synthName);
           env[envName] = {type: "binding", name: synthName};
-        } else {
-          throw new Error(`Cannot create a blueprint: agent spawner binding "${bindingName}" ` +
-              `gives its agents access to a resource ("${envName}") of a kind that blueprints ` +
-              `cannot express.`);
         }
       }
 
@@ -12380,21 +12401,12 @@ class OverseerImpl implements AgentHooks {
   // Whether the gadget's bindings, as updateBlueprint() would collect them now, differ from the
   // ones the blueprint last published (`published.bindings`, or on a record without it,
   // `metadata.bindings`). Compared as canonical JSON, so the order bindings and
-  // their fields were written in does not count. Bindings that cannot be collected (as a spawner
-  // binding blueprints cannot express) could not be published either, so they count as none,
-  // and are only logged: this runs in the flush that pushes the code flag too.
+  // their fields were written in does not count.
   #hasUnpublishedBindings(record: BlueprintGadgetRecord): boolean {
     let gadgetId = record.gadgetId ?? this.defaultGadgetId;
     if (gadgetId === undefined || this.storage.gadgets.get(gadgetId)?.type !== "gadget") return false;
-    try {
-      return canonicalJson(this.collectBindingMetadata(gadgetId)) !==
-          canonicalJson((record.published ?? record.metadata).bindings);
-    } catch (error) {
-      this.logger.warn("failed to collect blueprint bindings", {
-        event: "blueprint.bindings.collect.failed", gadgetId: this.ctx.id.toString(), error,
-      });
-      return false;
-    }
+    return canonicalJson(this.collectBindingMetadata(gadgetId)) !==
+        canonicalJson((record.published ?? record.metadata).bindings);
   }
 
   // Whether each blueprint published from here has unpublished changes is mirrored into the
@@ -15035,10 +15047,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *     and again once the level, the owner and the approver have been read;
    *   - a blank or over-long reason and a `via` that is not "api" or "cli" (TypeError);
    *   - an approver or a requester who is no longer a deployment admin (`notAdmin`), and an approver
-   *     who is the requester (`secondAdminRequired`, see sameDeploymentAdmin()): AdminSettings
-   *     refused that already, and what was handed over is checked again;
+   *     who is not a super admin (`superAdminRequired`, see isSuperAdmin()): AdminSettings refused
+   *     that already, and what was handed over is checked again against this workspace's own
+   *     environment;
    *   - a request that already gave this workspace its grant (`requestNotPending`), and a level in
-   *     force below "content" (`contentOff`);
+   *     force below "content" (`contentOff`), as AdminSettings holds it when the KV mirror is lower;
    *   - a call whose `workspaceOwner` is not this workspace's owner (`workspaceChanged`): the
    *     approver confirmed a grant on that owner's workspace, and a deleted workspace's id can be
    *     initialised again for someone else. Not `workspaceNotFound`, on which the caller drops the
@@ -15066,16 +15079,22 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!isDeploymentAdmin(impl.env, call.admin) || !isDeploymentAdmin(impl.env, call.requestedBy)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
     }
-    if (sameDeploymentAdmin(call.admin, call.requestedBy)) {
-      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+    if (!isSuperAdmin(impl.env, call.admin)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
     }
     if (grantedByRequest(impl, call.requestId)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
     }
 
     // Resolved before the record, so that nothing but its append is awaited between the record
-    // and the grant.
+    // and the grant. The KV mirror can lag a level just raised, so where it alone is below
+    // "content" the level is read from AdminSettings, which claimed the request at it; the cap is
+    // still this environment's.
     let policy = adminAccessPolicy(await readAdminConfig(impl.env), impl.env);
+    if (policy.access !== "content" && maxAdminWorkspaceAccess(impl.env) === "content") {
+      policy = adminAccessPolicy(
+          await this.ctx.exports.AdminSettings.getByName("").committedAdminConfig(), impl.env);
+    }
     let ownerId = await impl.getOwnerProfileId();
     let admin = await adminProfile(impl, call.admin);
     if (!impl.ownerId) {
@@ -16727,7 +16746,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   // Stores an auto-approval rule for `actionKind` on the given gatekeeper, with the kind's display
-  // label. It covers actions in chats in Review (see #reviewRule).
+  // label. It covers actions in chats in Review (see #reviewRule), and a shared gadget's staged
+  // ones (see submitAction).
   async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind)
       : Promise<void> {
     let gatekeeper = this.impl.storage.gatekeepers.get(gatekeeperId);
@@ -19045,7 +19065,7 @@ class GadgetSnapshotClientImpl extends RpcTarget implements GadgetSnapshotClient
   }
 
   [Symbol.dispose]() {
-    this.impl.deleteGadgetSnapshot(this.#snapshot.facetName);
+    this.impl.deleteGadgetSnapshots([this.#snapshot.facetName]);
   }
 
   #deny(): never {
@@ -19077,7 +19097,7 @@ class GadgetSnapshotClientImpl extends RpcTarget implements GadgetSnapshotClient
     // snapshot still held.
     let previous = this.#current.facetName;
     this.#snapshot = this.impl.createGadgetSnapshot(gadgetId);
-    this.impl.deleteGadgetSnapshot(previous);
+    this.impl.deleteGadgetSnapshots([previous]);
     return this.#snapshot.refreshedAt;
   }
 

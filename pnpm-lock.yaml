@@ -60,7 +60,7 @@ overrides:
   vite@*: 7.3.6
   '@types/node': 26.1.0
   '@lezer/markdown': 1.6.4
-  '@earendil-works/pi-agent-core>@earendil-works/pi-ai': 1.6.0
+  '@earendil-works/pi-agent-core>@earendil-works/pi-ai': 1.10.0
 
 importers:
 
@@ -693,6 +693,9 @@ importers:
         specifier: ^6.2.18
         version: 6.2.18
     devDependencies:
+      '@cloudflare/forge':
+        specifier: 0.4.0
+        version: 0.4.0
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
         version: 1.9.1(@types/node@26.1.0)(vitest@5.1.1)
@@ -714,6 +717,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@opentelemetry/api@1.9.1)(@types/node@26.1.0)(@vitest/browser-playwright@5.1.1)(@vitest/browser-preview@5.1.1)(@vitest/ui@5.1.1)(jsdom@31.0.1(@napi-rs/canvas@1.1.0))(vite@7.3.6(@types/node@26.1.0)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
   packages/gatekeeper-linear:
     dependencies:
@@ -1480,11 +1486,11 @@ importers:
         specifier: ^2.0.1
         version: 2.0.1
       '@earendil-works/pi-agent-core':
-        specifier: 1.6.0
-        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-ai':
-        specifier: 1.6.0
-        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
       '@gadgets/error-reporting':
         specifier: workspace:*
         version: link:../error-reporting
@@ -1992,6 +1998,10 @@ packages:
     resolution: {integrity: sha512-eUtswnXu0+Ii9ieRK+0L7aPFV3Z/dnW2VntJzjBP9xs8s+8p5nBNuymIXtXwZ+5r5+XJP3e32nMkuZ/r0HozEA==}
     engines: {node: '>=20.0.0'}
 
+  '@aws-sdk/credential-provider-node@3.972.82':
+    resolution: {integrity: sha512-znDkEOGXB8W3kG1LJUKP3foBZY/9qLM0eil/DxWXSp37XsdsRLQHE/d/OaCGGVgKpA6znR38h/+INk8do1FjiA==}
+    engines: {node: '>=20.0.0'}
+
   '@aws-sdk/credential-provider-node@3.972.83':
     resolution: {integrity: sha512-jdso7ejzfRnatxMUZK4S/U6KbaDPCvfIV4XL+IQAPFDBt5rj5Fq595euqlK8Le4lNCMFR9oUpt+1l0aMgaayOQ==}
     engines: {node: '>=20.0.0'}
@@ -2185,6 +2195,46 @@ packages:
   '@cloudflare/config@0.32.1':
     resolution: {integrity: sha512-ksIV3OtDJi6CbCWzQjmutFpMGKeALkueX21TyyQOs8NxS2v+DlBYoiYEKVeZOJ4eTDsTLoWyXcyJzOySgImTtg==}
 
+  '@cloudflare/forge-darwin-arm64@0.4.0':
+    resolution: {integrity: sha512-hb7WUla91eZSVkHIJNkGHuGsNd1fd+LBD3eixIVD7/PpTlny0JzpAXyo3hjtJjMZziZIAkpNBgSns97b1NikvQ==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@cloudflare/forge-darwin-x64@0.4.0':
+    resolution: {integrity: sha512-TBA6N4KobNizhdLbC3sXuMdM1RMn43WW6mjX47z2BEkFFT6vPpkw9JBCavwKyv0Oo1e12M5pBl/XEBikpNY7Mg==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@cloudflare/forge-linux-arm64@0.4.0':
+    resolution: {integrity: sha512-AXNcgzjT/mrfiTJTAn97DD7Q+nUpAF/IM8B2FBuWafSDCWsFSFymfCo34luHy3EIxSHzacBsAIaKTtaz2Bx6XQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@cloudflare/forge-linux-x64@0.4.0':
+    resolution: {integrity: sha512-aDgwMELKS3ExGIirihzm6BIwCPis6RHghGyZqHE/vf2Ynm/FygNM3c871gednsynid2OsO1E3TNSfdyVnsE0wA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@cloudflare/forge-win32-arm64@0.4.0':
+    resolution: {integrity: sha512-QEsSNg8jccGlLranE3Fx88NbsXHBRI6DeJjhH4bKUpAAXBp2XyrHWs+vuxy9AlK2HtnxVdl2MH+Z5n6h8fYzHg==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@cloudflare/forge-win32-x64@0.4.0':
+    resolution: {integrity: sha512-0RiULZRnSV1S+huux9CdnsjIYsYP1JnxyoCiZicOUVN7d2HUvYVVYiIrcEWDXSpOlRXECjySOJMAeBVlVd2RNw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@cloudflare/forge@0.4.0':
+    resolution: {integrity: sha512-rqey4MQtGRP2UszSYoduoIA4EpROmorm/yJwuTUWt8r7SzPPz3YerUxdws7Y2nlpXSicumOKvEnGiTnv1nZ+WQ==}
+    engines: {node: '>=18'}
+    hasBin: true
+    peerDependencies:
+      '@bytecodealliance/jco': ^1.37.0
+    peerDependenciesMeta:
+      '@bytecodealliance/jco':
+        optional: true
+
   '@cloudflare/kumo@2.19.1':
     resolution: {integrity: sha512-8Adce7HiGQyYqommArAGdRQZ4ztYf8/VbxekjktHcAAJhQW8qW8zwuTRLZHlBzXUlVptdeKkRaBVhZ7PkXLfsQ==}
     hasBin: true
@@ -2338,21 +2388,21 @@ packages:
   '@date-fns/tz@1.5.0':
     resolution: {integrity: sha512-lwYN/vDPeNRULcepoE/LO2Pgx+7/RV+S9ARfbc9lr2DtGkOD7pAiruHvbR1RX3Qyf6ja47EWJDMsNK5vK08DJg==}
 
-  '@earendil-works/pi-agent-core@1.6.0':
-    resolution: {integrity: sha512-IU/x+2XtE4KIdIkEndZssdLPbIUR38Btj+Q7vjIIXIK7GSamLtDH5jOw/dzBWAvWFAgZ2dslF5sPc6GcGOnS+w==}
+  '@earendil-works/pi-agent-core@1.10.0':
+    resolution: {integrity: sha512-dxsOeeJIWmTJyWPFvQkfCZcQCLlmqcmRRNnxjzJ6RbgedqqPqs1XfxyXgKd1zllgk7oXAk54Iw6tFb+1F6GC5g==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-ai@1.6.0':
-    resolution: {integrity: sha512-9hL+eygFDEiFp//cydeUfmFsKmEqpmvsNPb10Y1W8+m5K9O+sx1hMStfu6nukrBD5sl6mP4RykCYBBNEgsVLfw==}
+  '@earendil-works/pi-ai@1.10.0':
+    resolution: {integrity: sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  '@earendil-works/pi-schema@1.6.0':
-    resolution: {integrity: sha512-jD0VRCUcFzWQ5zN82pOuoHNN42/3pu4E5krtpiKknvPq4g2m+fuO38lj+xnZhuVpYcd2G0qlmr8lE6ZMzkad7Q==}
+  '@earendil-works/pi-schema@1.10.0':
+    resolution: {integrity: sha512-G3moKAoiX9rrv6OXdT4JFyOuzJB7rqbqWE2iYFS+gu0brg+vttdL3iitEoTqztcmPBVMHwtmCSt0fDE1f7WCBQ==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-telemetry@1.6.0':
-    resolution: {integrity: sha512-MNL0TvtpgoSfX7mBLSVgzxTW6yvT8VLEpHvbWnZsIp92FtqVvx+4q9DxWZdX8KvcQqBs0GseAgVnLdVFinjN9Q==}
+  '@earendil-works/pi-telemetry@1.10.0':
+    resolution: {integrity: sha512-70R8gy/oSRns1e58w1JJQiQjOtWcUdd7+uw5JJmtwRXkPZRsQGsJsmrZVs2qzlzadUKv8eNS9H7E4odUTXIqHw==}
     engines: {node: '>=22.19.0'}
 
   '@emnapi/runtime@1.11.3':
@@ -2544,9 +2594,9 @@ packages:
   '@fontsource-variable/inter@5.3.0':
     resolution: {integrity: sha512-OupL48va4JNofb97w6NYeF9S7W/kHNKM0Er8Dem5nqi4jeOLrVJDoE8tZEpnMJmtkvNbB1EIPPwHcdkF6b1oUA==}
 
-  '@google/genai@2.32.0':
-    resolution: {integrity: sha512-60c79uXpR0a47bmGqDxbXEBuQUalNmwo5mx5kqb91jIW4FoqpsLSt86DeVhRhtH5+s/16Wqxt3sXzFQn2U1OHQ==}
-    engines: {node: '>=20.0.0'}
+  '@google/genai@3.6.1':
+    resolution: {integrity: sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg==}
+    engines: {node: '>=22.0.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': ^1.25.2
     peerDependenciesMeta:
@@ -5903,6 +5953,20 @@ snapshots:
       '@smithy/types': 4.18.0
       tslib: 2.9.1
 
+  '@aws-sdk/credential-provider-node@3.972.82':
+    dependencies:
+      '@aws-sdk/credential-provider-env': 3.972.71
+      '@aws-sdk/credential-provider-http': 3.972.73
+      '@aws-sdk/credential-provider-ini': 3.973.16
+      '@aws-sdk/credential-provider-process': 3.972.71
+      '@aws-sdk/credential-provider-sso': 3.973.15
+      '@aws-sdk/credential-provider-web-identity': 3.972.77
+      '@aws-sdk/types': 3.974.5
+      '@smithy/core': 3.34.1
+      '@smithy/credential-provider-imds': 4.4.16
+      '@smithy/types': 4.18.0
+      tslib: 2.9.1
+
   '@aws-sdk/credential-provider-node@3.972.83':
     dependencies:
       '@aws-sdk/credential-provider-env': 3.972.71
@@ -6175,6 +6239,33 @@ snapshots:
     dependencies:
       zod: 4.6.6
 
+  '@cloudflare/forge-darwin-arm64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-darwin-x64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-linux-arm64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-linux-x64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-win32-arm64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-win32-x64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge@0.4.0':
+    optionalDependencies:
+      '@cloudflare/forge-darwin-arm64': 0.4.0
+      '@cloudflare/forge-darwin-x64': 0.4.0
+      '@cloudflare/forge-linux-arm64': 0.4.0
+      '@cloudflare/forge-linux-x64': 0.4.0
+      '@cloudflare/forge-win32-arm64': 0.4.0
+      '@cloudflare/forge-win32-x64': 0.4.0
+
   '@cloudflare/kumo@2.19.1(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.0)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
     dependencies:
       '@base-ui/react': 1.9.0(@date-fns/tz@1.5.0)(@types/react@19.3.0)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -6425,12 +6516,11 @@ snapshots:
 
   '@date-fns/tz@1.5.0': {}
 
-  '@earendil-works/pi-agent-core@1.6.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)':
+  '@earendil-works/pi-agent-core@1.10.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/pi-ai': 1.6.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
-      '@earendil-works/pi-schema': 1.6.0
+      '@earendil-works/pi-ai': 1.10.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
+      '@earendil-works/pi-schema': 1.10.0
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
@@ -6443,20 +6533,20 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-ai@1.6.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)':
+  '@earendil-works/pi-ai@1.10.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
-      '@earendil-works/pi-schema': 1.6.0
-      '@earendil-works/pi-telemetry': 1.6.0
-      '@google/genai': 2.32.0(supports-color@10.2.2)
+      '@aws-sdk/credential-provider-node': 3.972.82
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-telemetry': 1.10.0
+      '@google/genai': 3.6.1(supports-color@10.2.2)
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0(supports-color@10.2.2)
       https-proxy-agent: 9.1.0(supports-color@10.2.2)
-      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
+      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.0)(ws@8.23.0)(zod@4.6.7)
       partial-json: 0.1.7
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
@@ -6469,9 +6559,9 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-schema@1.6.0': {}
+  '@earendil-works/pi-schema@1.10.0': {}
 
-  '@earendil-works/pi-telemetry@1.6.0': {}
+  '@earendil-works/pi-telemetry@1.10.0': {}
 
   '@emnapi/runtime@1.11.3':
     dependencies:
@@ -6579,7 +6669,7 @@ snapshots:
 
   '@fontsource-variable/inter@5.3.0': {}
 
-  '@google/genai@2.32.0(supports-color@10.2.2)':
+  '@google/genai@3.6.1(supports-color@10.2.2)':
     dependencies:
       google-auth-library: 10.9.1(supports-color@10.2.2)
       p-retry: 4.6.2
@@ -8917,9 +9007,9 @@ snapshots:
       regex: 6.1.0
       regex-recursion: 6.0.2
 
-  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.0)(ws@8.23.0)(zod@4.6.7):
+  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.0)(ws@8.23.0)(zod@4.6.7):
     optionalDependencies:
-      '@aws-sdk/credential-provider-node': 3.972.83
+      '@aws-sdk/credential-provider-node': 3.972.82
       '@smithy/signature-v4': 5.6.12
       google-auth-library: 10.9.1(supports-color@10.2.2)
       undici: 8.14.0

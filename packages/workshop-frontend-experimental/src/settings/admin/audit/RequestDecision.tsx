@@ -8,7 +8,7 @@ import type { AdminCapability } from '../AdminContext'
 const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 // Names that differ only by the case of ASCII letters are one admin, as the deployment's list of
-// admins matches them. The server decides: this only spares a requester an approval it refuses.
+// admins matches them. It only names the denial: a requester withdraws their own request.
 const asciiLowerCase = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
 
 type Decision = 'approve' | 'deny'
@@ -23,19 +23,25 @@ export type RequestDecisionProps = {
   userId: string
   /** Whether the level in force is Content, below which an approval is refused. */
   approvable: boolean
+  /** Whether the signed-in admin is a super admin, the only kind the server lets approve;
+   * undefined from a backend older than super admins. */
+  superAdmin: boolean | undefined
   /** Called once a decision settles, whatever came of it, so that the log loads again. */
   onDecided: (outcome: DecisionOutcome) => void
 }
 
 /**
  * Approve and Deny for a pending request to read a workspace's content without its owner, in its
- * audit record's details. An admin other than the requester approves, so the signed-in admin's own
- * request offers only Withdraw, which denies it. Below Content (`approvable` false), where the
- * server refuses an approval, only Deny is offered, so a request left from before the level was
- * lowered can still be cleared. Ported from main's Audit tab, which said each outcome in a toast:
+ * audit record's details. Only a super admin approves, so Approve is offered to one alone, on any
+ * request, their own included; an admin who is not one is told the request waits for one. A
+ * backend older than super admins says neither (`superAdmin` undefined) and lets any admin but the
+ * requester approve, so there Approve is offered on another admin's request. The
+ * signed-in admin's own request offers Withdraw, which denies it, in place of Deny. Below Content
+ * (`approvable` false), where the server refuses an approval, only Deny or Withdraw is offered, so
+ * a request left from before the level was lowered can still be cleared. Ported from main's Audit tab, which said each outcome in a toast:
  * here it goes to `onDecided`, as the row may be gone once the log loads again.
  */
-export const RequestDecision = ({ admin, request, userId, approvable, onDecided }: RequestDecisionProps) => {
+export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, onDecided }: RequestDecisionProps) => {
   const notice = useConnectionNotice()
   const [deciding, setDeciding] = useState<Decision>()
   // Set once a decision went through: its buttons stay disabled until the reload takes them away.
@@ -43,6 +49,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, onDecided 
   const own = asciiLowerCase(request.requestedBy) === asciiLowerCase(userId)
   const title = request.workspaceTitle || 'Untitled'
   const denial = own ? 'Withdraw' : 'Deny'
+  const mayApprove = approvable && (superAdmin ?? !own)
 
   const decide = async (decision: Decision) => {
     if (notice?.blocked()) return
@@ -73,13 +80,15 @@ export const RequestDecision = ({ admin, request, userId, approvable, onDecided 
   return (
     <div className="flex flex-col gap-2 border-t border-kumo-line pt-3">
       <p className="text-sm text-kumo-subtle">
-        {approvable
-          ? own ? 'Your request is waiting for another admin to approve it' : 'Waiting for an admin to approve it'
-          : 'Inspection access is below Content, so it can’t be approved. It can be denied'}
+        {!approvable
+          ? 'Inspection access is below Content, so it can’t be approved. It can be denied'
+          : superAdmin === undefined
+            ? own ? 'Your request is waiting for another admin to approve it' : 'Waiting for an admin to approve it'
+            : superAdmin ? 'Waiting for approval' : 'Waiting for a super admin to approve it'}
         , until <time dateTime={request.expiresAt.toISOString()}>{TIME.format(request.expiresAt)}</time>.
       </p>
       <div className="flex flex-wrap items-center gap-2">
-        {approvable && !own && (
+        {mayApprove && (
           <Button variant="primary" disabled={busy} onClick={() => void decide('approve')}>
             {deciding === 'approve' ? 'Approving…' : 'Approve'}
           </Button>

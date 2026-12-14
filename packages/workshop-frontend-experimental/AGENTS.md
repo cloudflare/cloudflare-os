@@ -1237,7 +1237,8 @@ address, so in development it only finishes when that is this app's.
 out, done at once) is one route, with `?section=` naming the part
 that is showing (`settings/settingsSections.ts` has them, in order, with their names and icons).
 The user's own parts are one list with no heading over it (`SETTINGS_GROUP`: Profile, Preferences,
-Notifications, Models, Usage & billing), and an admin's come after it under Admin.
+Notifications, Models, Usage & billing, then the apps of the user's tools, see Gatekeeper apps),
+and an admin's come after it under Admin.
 Where there is room for a sidebar, the parts are listed there in place of the app's own
 (`SettingsSidebar`, which `_app.tsx` swaps in for as long as the page is a settings one), and
 choosing one replaces the address, so that going back leaves the settings rather than going
@@ -1291,8 +1292,7 @@ leave nothing.
 
 Before anything is typed it offers, in this order, with no heading over the first: a new chat, and
 what else is done where the user is (`routes/-appSearchSuggestions.ts`, plain and tested); three
-recent workspaces; Workspaces, Library and Automations, which the sidebar also has, and each of the
-user's gatekeeper apps (`useGatekeeperApps()`, under Go to, as the sidebar has them too); and a few
+recent workspaces; Workspaces, Library and Automations, which the sidebar also has; and a few
 settings reached for under one Settings heading: the default model, the theme, the animations, and
 the way to Settings itself. The first is a new chat of its own, which starts a workspace, and is not
 offered on the page that starts one (home, in a workspace or not). In a workspace's chat it is a
@@ -1505,7 +1505,8 @@ chat alone, as it is for anyone.
 
 Skills are not the Workshop's. They are the Context Library's (`gatekeeper-context`, see its
 `AGENTS.md` and `app/skills/README.md`), kept and shared in its own app, which is opened as any
-gatekeeper app is (below): there is no Skills part in the settings and no skill page here.
+gatekeeper app is (below), among the settings: there is no Skills part of the
+Workshop's own and no skill page here.
 
 A new chat's composer offers the commands of the workspace it will start in (`listSlashCommands`,
 through `useChatCommands`): the one chosen, or the provisional one made as they are first looked
@@ -1517,10 +1518,16 @@ where it no longer offers it.
 `gatekeeperApps/` holds the management apps of the user's gatekeepers. The list
 (`GatekeeperAppsProvider`, `useGatekeeperApps()`) is read on each connection and again whenever
 the user's accounts change, so turning a tool on or off shows without a refresh. Scheduled Tasks'
-app is left out of it, as Automations does what it does here. Each app gets a
-sidebar row under Automations with its own icon (`MaskIcon`, or a window), a ⌘K Go to entry, and a
-page at `/apps/$appId` (`GatekeeperAppPane`). Old `/gatekeepers/<id>` links redirect there, and
-`/gatekeepers/<id>/<path>` to `/apps/<id>/<path>`, the place in the app (`routes/-legacy.ts`).
+app is left out of it, as Automations does what it does here. Each app is one
+of the settings, not a row of the app's sidebar: listed after the user's own parts, in their list
+(`settingsNavGroups`' `apps`, each by `appNavId`) with its own icon (`MaskIcon`, or a window where
+it has none or it cannot be drawn, as a mask from another site that does not allow it is not), with
+a page at `/apps/$appId` (`GatekeeperAppPane`) that the settings' sidebar stays beside as for a
+part, and found by typing in ⌘K, under Go to. It is chosen in place as a part is, gone into from
+the list on a narrow screen, with Back to Settings over it, and a step the app takes within itself
+is one further into the settings (`furtherIntoSettings`), which their way out goes back past.
+Old `/gatekeepers/<id>` links redirect there, and `/gatekeepers/<id>/<path>` to
+`/apps/<id>/<path>`, the place in the app (`routes/-legacy.ts`).
 
 The app runs in a frame sandboxed with no origin (`allow-scripts allow-modals`, as the old app had
 it). Its handshake and the frame's error reports are handled by `GatekeeperAppSession`; what the
@@ -1722,7 +1729,9 @@ and the gallery has each block in each state (`AgentsPreview`, over `exampleAgen
 
 The sidebar is flat: the pinned workspaces and apps, as tiles in an area of their own over the rest
 (`PinnedWorkspaces`: each its icon over its title, up to three to a line, four where it is 20rem wide (a container query), 2px between lines, with
-the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`),
+the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`;
+as many as are pinned, and once they are taller than half the list they scroll with it rather
+than staying over it, so that none is out of reach),
 then the viewer's recent chats
 across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
 the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots

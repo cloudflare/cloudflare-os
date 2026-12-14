@@ -107,13 +107,6 @@ const manyCommands: ComposerCommand[] = [
   { key: 'compact', name: 'compact', title: 'Compact', description: 'Sum up the chat so far, to make room for more', kind: 'builtin' },
 ]
 
-// A made-up icon, a book's outline, as a gatekeeper's app may have one.
-const PREVIEW_APP_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="none" stroke="black" stroke-width="16" d="M40 48h72a32 32 0 0 1 32 32v128a24 24 0 0 0-24-24H40ZM216 48h-72a32 32 0 0 0-32 32v128a24 24 0 0 1 24-24h80Z"/></svg>')}`
-const PREVIEW_APPS = [
-  { id: 'example-library', title: 'Example Library', iconUrl: PREVIEW_APP_ICON },
-  { id: 'example-tool', title: 'Example Tool' },
-]
-
 const previewWorkspaces: SidebarWorkspace[] = [
   { id: 'greeting', workspaceLabel: 'CG', title: 'Casual Greeting', subtitle: '4 hours ago' },
   { id: 'assistant', workspaceLabel: 'AA', title: 'Assistant Availability Check', subtitle: 'Oct 28' },
@@ -492,6 +485,8 @@ const SidebarPage = () => {
           <div className="flex items-center gap-3">
             <Button onClick={arrive}>A message arrives in the last chat</Button>
             <Button onClick={() => setHidden([])} disabled={hidden.length === 0}>Put back hidden chats</Button>
+            {/* Tiles taller than half the list, which then scroll with it. */}
+            <Button onClick={() => setPinned([...previewWorkspaces.map(({ id }) => workspacePinKey(id)), ...previewLibraryApps.map(appPinKey)])}>Pin everything</Button>
             <Button
               onClick={() => {
                 setSelectedChat(unlistedChat.id)
@@ -549,8 +544,6 @@ const SidebarPage = () => {
                     library={{ current: sidebarPage === 'library', onOpen: () => setSidebarPage('library'), waiting: 3 }}
                     workspacesPage={{ current: sidebarPage === 'workspaces', onOpen: () => setSidebarPage('workspaces') }}
                     automationsPage={{ current: sidebarPage === 'automations', onOpen: () => setSidebarPage('automations') }}
-                    // Made up: one with an icon of its own, and one with none, which has a window's.
-                    apps={PREVIEW_APPS.map((app) => ({ ...app, current: sidebarPage === `app:${app.id}`, onOpen: () => setSidebarPage(`app:${app.id}`) }))}
                     connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
                     // The user's own menu has the settings, reporting feedback and signing out.
                     settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}

@@ -9,9 +9,9 @@ describe('modelOptionsOf', () => {
   })
 
   it('offers no reasoning for a model whose provider’s models are not known to reason', () => {
-    const options = modelOptionsOf('@cf/moonshotai/kimi-k2.7-code')
+    const options = modelOptionsOf('@cf/zai-org/glm-5.3')
     expect(options.reasoningLevels).toEqual([])
-    expect(options.contextWindow).toBe(262144)
+    expect(options.contextWindow).toBe(1048576)
   })
 
   it('offers nothing for a model it does not know', () => {

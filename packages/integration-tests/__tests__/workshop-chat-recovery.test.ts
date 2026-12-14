@@ -285,8 +285,8 @@ it.concurrent("a chat over its context budget compacts, and history pages across
   // Long enough to fill the retained tail alone, so the compaction cut lands exactly on it.
   const secondPrompt = "Second question. " + "Keep this turn verbatim. ".repeat(80);
   const model = models.script([
-    // Over 85% of the scripted model's 229,376-token input budget, so turn 2 compacts first.
-    { text: "First reply.", usage: { prompt_tokens: 195_000, completion_tokens: 1, total_tokens: 195_001 } },
+    // Over 85% of the scripted model's 1,015,808-token input budget, so turn 2 compacts first.
+    { text: "First reply.", usage: { prompt_tokens: 900_000, completion_tokens: 1, total_tokens: 900_001 } },
     { text: "Summary of the first turn." },
     { text: "Second reply." },
   ]);
@@ -334,7 +334,7 @@ it.concurrent("discarding a compacted chat's changes keeps its summary", async (
                   arguments: { title: "Notes", bindingName: "NOTES" } } },
     { toolCall: { id: "write", name: "writeFile",
                   arguments: { workpiece: "NOTES", filename: "notes.txt", content: "draft\n" } } },
-    { text: "First reply.", usage: { prompt_tokens: 195_000, completion_tokens: 1, total_tokens: 195_001 } },
+    { text: "First reply.", usage: { prompt_tokens: 900_000, completion_tokens: 1, total_tokens: 900_001 } },
     { text: "Summary of the first turn." },
     { text: "Second reply." },
     { text: "Third reply." },

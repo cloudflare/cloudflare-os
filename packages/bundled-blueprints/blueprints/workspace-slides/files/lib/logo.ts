@@ -13,6 +13,8 @@ export const DEFAULT_LOGO_POSITION: LogoPosition = "top-right";
 const LOGO_ALT = "Logo";
 /** The image types a logo may be: the ones PowerPoint embeds (SVG with a PNG fallback). */
 export const LOGO_IMAGE_TYPES = ["image/png", "image/jpeg", "image/svg+xml"];
+/** The name a wordmark logo saved without one shows. */
+export const LOGO_DEFAULT_TEXT = "Workspace";
 
 // The deck logo is fitted (aspect kept) into a 140 × 40 box inset 36px from
 // the side, on the content margin, and 28px from the top or bottom edge, and
@@ -95,5 +97,5 @@ export function newLogoBlockBox(deckLogo?: LogoPosition | null): { x: number; y:
  * unnamed wordmark, which shows the default name.)
  */
 export function isEmptyLogoSlot(props: Block["props"] | null | undefined): boolean {
-  return !props?.src && props?.text != null && !String(props.text).trim();
+  return !props?.src && typeof props?.text === "string" && !props.text.trim();
 }

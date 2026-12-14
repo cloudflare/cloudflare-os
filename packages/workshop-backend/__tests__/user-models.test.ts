@@ -462,7 +462,7 @@ describe("UserDurableObject gateway model modes", () => {
     const decisionIds = ["@cf/cloudflare/clef", "@cf/cloudflare/clef-flash", "my-clef"];
     expect((await user.listModels("decision")).map(model => model.id)).toEqual(decisionIds);
     const languageIds = await listedIds(user);
-    expect(languageIds).toContain("@cf/zai-org/glm-5.2");
+    expect(languageIds).toContain("@cf/zai-org/glm-5.3");
     expect(languageIds.filter(id => decisionIds.includes(id))).toEqual([]);
   }, { addedProviders: ["cloudflare"] }));
 });

@@ -94,8 +94,8 @@ describe("compaction trigger", () => {
   it("reserves output capacity only where the model counts it against its own window", () => {
     // Workers AI charges the response to the window, so it has to be withheld.
     expect(getModelTokenLimits({
-      provider: "cloudflare", model: "@cf/moonshotai/kimi-k2.7-code", apiToken: "",
-    })).toEqual({inputBudget: 229_376, maxOutputTokens: 32_768});
+      provider: "cloudflare", model: "@cf/zai-org/glm-5.3", apiToken: "",
+    })).toEqual({inputBudget: 1_015_808, maxOutputTokens: 32_768});
 
     // Anthropic publishes an input-only window, so withholding anything would waste it.
     expect(getModelTokenLimits({
@@ -108,7 +108,9 @@ describe("compaction trigger", () => {
       expect(getModelTokenLimits({provider: "openai", model, apiToken: ""}))
           .toEqual({inputBudget: 272_000, maxOutputTokens: 128_000});
     }
-    for (let model of ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra"]) {
+    for (let model of [
+        "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.3-astra",
+        "gpt-6-astra"]) {
       expect(getModelTokenLimits({provider: "openai", model, apiToken: ""}))
           .toEqual({inputBudget: 272_000, maxOutputTokens: 128_000});
     }
@@ -133,9 +135,9 @@ describe("compaction trigger", () => {
 
     // An override beats the model table, too.
     expect(getModelTokenLimits({
-      provider: "cloudflare", model: "@cf/moonshotai/kimi-k2.7-code", apiToken: "",
+      provider: "cloudflare", model: "@cf/zai-org/glm-5.3", apiToken: "",
       outputLimit: 16_384,
-    })).toEqual({inputBudget: 245_760, maxOutputTokens: 16_384});
+    })).toEqual({inputBudget: 1_032_192, maxOutputTokens: 16_384});
   });
 
   it("takes the config's compaction budget ahead of the model's own", () => {
@@ -171,9 +173,9 @@ describe("compaction trigger", () => {
       compactionInputBudget: 2_000_000,
     }).inputBudget).toBe(1_000_000);
     expect(getModelTokenLimits({
-      provider: "cloudflare", model: "@cf/moonshotai/kimi-k2.7-code", apiToken: "",
-      compactionInputBudget: 262_144,
-    })).toEqual({inputBudget: 229_376, maxOutputTokens: 32_768});
+      provider: "cloudflare", model: "@cf/zai-org/glm-5.3", apiToken: "",
+      compactionInputBudget: 1_048_576,
+    })).toEqual({inputBudget: 1_015_808, maxOutputTokens: 32_768});
 
     // The config's own window and output limit decide the room.
     expect(getModelTokenLimits({

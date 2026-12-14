@@ -17,6 +17,17 @@ describe("textToHtml", () => {
     );
   });
 
+  it("parses and sanitizes a 140,000-row Markdown table without overflowing the call stack", () => {
+    const md = "| A | B |\n| --- | --- |\n" + "| 1 | 2 |\n".repeat(140_000);
+    const html = textToHtml(md);
+    expect(html.startsWith("<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr>")).toBe(true);
+    expect(html.endsWith("<tr><td>1</td><td>2</td></tr></tbody></table>")).toBe(true);
+    // Exercise cleanTable() in sanitizePastedHtml() with >125k rows as well.
+    const sanitized = paste(html);
+    expect(sanitized.startsWith("<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr>")).toBe(true);
+    expect(sanitized.endsWith("<tr><td>1</td><td>2</td></tr></tbody></table>")).toBe(true);
+  }, 120_000);
+
   // An image's alt is its file name, brackets and all; the export escapes them.
   it("pastes the editor's exported Markdown back with its images", () => {
     const image = `<img class="doc-image" src="data:image/png;base64,iVBORw0KGgo=" alt="Screenshot [1] \\ a">`;

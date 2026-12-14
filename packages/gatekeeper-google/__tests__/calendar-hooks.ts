@@ -106,7 +106,8 @@ export class CalendarTestHooks extends DurableObject<Env> {
       await body(session);
       return { actionId: queue.actionId, action: queue.action };
     } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error) };
+      // With anything submitted before the failure, which a caller's toEqual then catches.
+      return { error: error instanceof Error ? error.message : String(error), action: queue.action };
     }
   }
 

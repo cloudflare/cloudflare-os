@@ -14,9 +14,9 @@
     "name": "Cloudflare",
     "id": "agent@cloudflare.com"
   },
-  "revision": 11,
+  "revision": 12,
   "created": "2026-06-24T04:19:41.881Z",
-  "version": 10,
-  "lastUpdated": "2026-11-05T00:58:02.000Z",
+  "version": 11,
+  "lastUpdated": "2026-12-05T00:00:00.000Z",
   "bindings": {}
 }

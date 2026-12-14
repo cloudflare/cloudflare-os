@@ -1009,7 +1009,7 @@ test("--dry-run decodes a feedback report, its image as a file and then its leng
   assert.equal(real.server.opened, 0);
 });
 
-test("--dry-run decodes an admin's content reads on a view opened for content, and the request for a second admin's approval", async (t) => {
+test("--dry-run decodes an admin's content reads on a view opened for content, and the request for a super admin's approval", async (t) => {
   const real = harness(t, { table: realTable });
   const view = ["get-admin-api", "inspect-workspace", "w1", "The owner asked for help", "--options", '{"access": "content"}'];
   const opened = [

@@ -1,13 +1,12 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, Button, DropdownMenu, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
 import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectButton'
 import { LogoIcon } from '@/components/LogoIcon'
-import { MaskIcon } from '@/components/MaskIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { FOCUS_RING } from '@/components/focusRing'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
@@ -21,16 +20,6 @@ export type { SidebarActions, SidebarChat, SidebarPin, SidebarWorkspace }
 export type SidebarConnection = {
   name: string
   logoUrl?: string
-}
-
-/** A page of its own a tool the user has turned on brings, such as a gatekeeper's management app. */
-export type SidebarApp = {
-  id: string
-  title: string
-  /** A one-colour icon's address, drawn in the colour of the text; without one, a window's. */
-  iconUrl?: string
-  current: boolean
-  onOpen: () => void
 }
 
 export type SidebarProps = {
@@ -77,8 +66,6 @@ export type SidebarProps = {
   workspacesPage?: { current: boolean; onOpen: () => void }
   /** The page listing everything that runs by itself, across workspaces, and whether it is the one showing. */
   automationsPage?: { current: boolean; onOpen: () => void }
-  /** The pages of their own the user's tools bring, under Automations, in the order given. */
-  apps?: SidebarApp[]
   /** The page listing what is connected and what could be, and whether it is the one showing. */
   connectionsPage?: { current: boolean; onOpen: () => void; expired?: string[] }
   /**
@@ -182,9 +169,6 @@ const NavRows = ({ children }: { children: ReactNode }) => {
   )
 }
 
-/** An app's own icon, or a window where it has none. */
-const appIcon = (app: SidebarApp) => (app.iconUrl ? <MaskIcon src={app.iconUrl} /> : <AppWindowIcon />)
-
 /**
  * The sidebar: the logo and the global buttons, the workspaces, and the user and connections. The
  * user's own button opens a menu of the settings and signing out.
@@ -211,7 +195,6 @@ export const Sidebar = ({
   library,
   workspacesPage,
   automationsPage,
-  apps = [],
   connectionsPage,
   settingsPage,
   feedbackPage,
@@ -268,16 +251,6 @@ export const Sidebar = ({
       className="aria-[current=page]:bg-kumo-tint"
     />
   )
-  const appButtons = apps.map((app) => (
-    <Button
-      key={app.id}
-      icon={appIcon(app)}
-      aria-label={app.title}
-      aria-current={app.current ? 'page' : undefined}
-      onClick={app.onOpen}
-      className="aria-[current=page]:bg-kumo-tint"
-    />
-  ))
   const search = <Button icon={Search01Icon} aria-label="Search" onClick={onSearch} />
   const unseen = feedbackPage?.unseen ?? 0
   const account = (
@@ -354,7 +327,6 @@ export const Sidebar = ({
           {workspacesButton}
           {libraryButton}
           {automationsButton}
-          {appButtons}
           <span className="relative flex">
             <Tooltip
               content={expiredConnections.length > 0 ? expiredConnectionsSummary(expiredConnections) : 'Connections'}
@@ -407,7 +379,6 @@ export const Sidebar = ({
               waiting={waiting}
             />
             <NavRow icon={<FlashIcon />} label="Automations" current={automationsPage?.current} onClick={automationsPage?.onOpen} />
-            {apps.map((app) => <NavRow key={app.id} icon={appIcon(app)} label={app.title} current={app.current} onClick={app.onOpen} />)}
           </NavRows>
           {/* The account is in from the edge as a row's circle is (`p-2`), so that it lines up with them; the connect button ends where the search button does, over it. */}
           <div className="flex items-center justify-between pt-2 pl-2">
@@ -430,7 +401,6 @@ export const Sidebar = ({
             {search}
             {libraryButton}
             {automationsButton}
-            {appButtons}
             {workspacesButton}
           </div>
           <RailDivider />
@@ -455,7 +425,6 @@ export const Sidebar = ({
         {workspacesButton}
         {libraryButton}
         {automationsButton}
-        {appButtons}
         {search}
       </header>
       {said}

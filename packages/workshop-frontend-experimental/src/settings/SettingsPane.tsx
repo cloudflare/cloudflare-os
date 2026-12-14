@@ -19,7 +19,8 @@ import { ModelSettings } from './ModelSettings'
 import { NotificationSettings } from './NotificationSettings'
 import { PreferenceSettings } from './PreferenceSettings'
 import { ProfileSettings } from './ProfileSettings'
-import { FIRST_SECTION, isAdminSection, sectionInfo, settingsNavGroups, type SettingsSection } from './settingsSections'
+import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
+import { appOfNavId, FIRST_SECTION, isAdminSection, isSettingsSection, sectionInfo, settingsNavGroups, type SettingsSection } from './settingsSections'
 import { UsageSettings } from './UsageSettings'
 import { useOwnAvatar } from './useOwnAvatar'
 import { signOut } from '@/rpc/signOut'
@@ -34,6 +35,13 @@ export type SettingsPaneProps = {
   onSectionChange: (section: SettingsSection | undefined) => void
   /** A part's address, so that it can be opened in another tab. */
   sectionHref?: (section: SettingsSection) => string
+  /**
+   * Goes into a tool's app (`useGatekeeperApps()`), which the list of the parts has after the user's own.
+   * Only on a narrow screen, as `onSectionChange`.
+   */
+  onOpenApp: (appId: string) => void
+  /** A tool's app's address, so that it can be opened in another tab. */
+  appHref?: (appId: string) => string
   /** What the admin's audit log is narrowed to, which the address holds beside its part, and the way to narrow it. */
   audit: AdminAuditSettingsProps
   /** The feedback report open in the Reports part, from the address. */
@@ -55,12 +63,13 @@ export type SettingsPaneProps = {
  * for one thing at a time: the list of the parts is the page, and a part is gone into from it,
  * with the way back at the start of its header.
  */
-export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, report, onOpenReport = () => {}, reportHref, onShowWorkspaceAudit, workspaceAuditHref }: SettingsPaneProps) => {
+export const SettingsPane = ({ section, onSectionChange, sectionHref, onOpenApp, appHref, audit, report, onOpenReport = () => {}, reportHref, onShowWorkspaceAudit, workspaceAuditHref }: SettingsPaneProps) => {
   const { user } = useApi()
   const avatarUrl = useOwnAvatar()
   const narrow = useNarrowScreen()
   const admin = useIsAdmin()
   const feedbackShown = useFeedbackReportsShown()
+  const apps = useGatekeeperApps().map(({ id, title, icon }) => ({ id, title, iconUrl: icon?.url, href: appHref?.(id) }))
   // The deployment's parts are only an admin's: anyone else named one is shown the first of their
   // own, once the server has said which they are.
   const named = section && isAdminSection(section) && admin === false ? undefined : section
@@ -125,9 +134,13 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, rep
           : (
               <SettingsMenu
                 user={{ name: user.name, detail: user.id === user.name ? undefined : user.id, avatarUrl }}
-                groups={settingsNavGroups(sectionHref, admin, feedbackShown)}
-                // The ids are the parts' own, which the block knows only as strings.
-                onSelect={(id) => onSectionChange(id as SettingsSection)}
+                groups={settingsNavGroups(sectionHref, admin, feedbackShown, apps)}
+                onSelect={(id) => {
+                  const app = appOfNavId(id)
+                  if (app !== undefined) return onOpenApp(app)
+                  // The ids are the parts' own, which the block knows only as strings.
+                  if (isSettingsSection(id)) onSectionChange(id)
+                }}
                 onSignOut={signOut}
               />
             )}

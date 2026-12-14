@@ -43,7 +43,9 @@ through logs and errors, then everything else.
   view at it, a content view included; the audit log's retention in `listAdminAudit()` and
   `getAdminAuditStats()`; `requestContentAccess()`, and `AdminSettings.claimContentAccess()` for
   an approval, so that content is never requested or approved at a level the mirror alone still
-  shows; and
+  shows; `OverseerDurableObject.grantAdminContent()`, only where the mirror alone is below
+  `"content"`, so that a mirror lagging a level just raised does not fail an approval that claim
+  made; and
   `FeedbackReportsDurableObject` (`#dueBefore()`), in `alarm()` and when an image upload is
   accepted, so that reports are never deleted, and no upload refused or let through, by a retention
   that may be stale. The admin-settings conventions are in `packages/workshop-backend/AGENTS.md`.
@@ -84,10 +86,11 @@ through logs and errors, then everything else.
   than through `adminWorkspaceWritesEnabled()`.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
-  pending content access request for an admin other than its requester. It checks again that the
-  two are admins and not one admin, the level and the owner, appends its record before it stores
-  the grant, and enters nothing in the workspace's action log. Flag an approver compared with the
-  requester other than through `sameDeploymentAdmin()`; a content access request gated on
+  pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own
+  environment, that the requester is an admin and the approver a super admin, the level and the
+  owner, appends its record before it stores the grant, and enters nothing in the workspace's
+  action log. Flag a super admin check other than through `isSuperAdmin()`, and any super admin
+  list kept in `AdminConfig` rather than the environment; a content access request gated on
   `ADMIN_WORKSPACE_WRITES`; a member-facing path that writes, deletes or returns a grant with
   source `"admins"`, or that asks the owner's account for the account-wide grant; and an owner's
   grant call that appends to the admin audit log.
@@ -119,8 +122,8 @@ through logs and errors, then everything else.
   store keeps without a bound (a `grants` row no report names); and a listing that returns every
   report or every grant.
 - `ADMIN_WORKSPACE_ACCESS_MAX`, `ADMIN_AUDIT_RETENTION_MIN_DAYS`,
-  `FEEDBACK_REPORT_RETENTION_MIN_DAYS` and `ADMIN_WORKSPACE_WRITES` are env-driven, like auth
-  config, and the cap and the writes switch fail closed. Flag code that enforces
+  `FEEDBACK_REPORT_RETENTION_MIN_DAYS`, `ADMIN_WORKSPACE_WRITES` and `SUPER_ADMINS` are env-driven,
+  like auth config, and the cap, the writes switch and the super admins fail closed. Flag code that enforces
   `adminWorkspaceAccess`, or enforces or prunes with `adminAuditRetentionDays` or
   `feedbackReportRetentionDays`, without `adminAccessPolicy()`.
 - A new `AdminSettings` mutator takes an `AdminSettingActor` and records through
