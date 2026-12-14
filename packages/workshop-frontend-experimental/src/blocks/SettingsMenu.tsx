@@ -1,5 +1,6 @@
 import { ArrowRight01Icon, Logout05Icon } from '@/components/icons'
 import { Avatar, ConfirmMenu, LinkButton } from '@gadgets/ui'
+import { SettingsItemIcon } from './SettingsItemIcon'
 import type { SettingsNavGroup } from './SettingsSidebar'
 
 export type SettingsMenuProps = {
@@ -27,14 +28,14 @@ export const SettingsMenu = ({ user, groups, onSelect, onSignOut }: SettingsMenu
     </div>
     {groups.map((group, index) => (
       <section key={group.label ?? index} aria-label={group.label} className="flex flex-col rounded-3xl bg-kumo-tint p-1.5">
-        {group.items.map(({ id, label, icon: Glyph, summary, href }) => (
+        {group.items.map(({ id, label, icon, iconUrl, summary, href }) => (
           <LinkButton
             key={id}
             href={href}
             onClick={() => onSelect(id)}
             className="flex w-full cursor-pointer items-center gap-3 rounded-2xl p-3 text-left text-base hover:bg-kumo-contrast/5"
           >
-            <Glyph aria-hidden="true" className="size-5 shrink-0 text-kumo-default" />
+            <SettingsItemIcon icon={icon} iconUrl={iconUrl} className="size-5 shrink-0 text-kumo-default" />
             <span className="flex min-w-0 flex-1 flex-col leading-snug">
               <span className="truncate font-medium text-kumo-default">{label}</span>
               {summary && <span className="truncate text-kumo-subtle">{summary}</span>}

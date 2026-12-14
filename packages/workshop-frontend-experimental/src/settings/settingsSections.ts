@@ -1,5 +1,5 @@
 import {
-  Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
+  AppWindowIcon, Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
   RefreshCwIcon, SearchList01Icon, Settings02Icon, UserAdd01Icon, UserIcon, type Icon,
 } from '@/components/icons'
 
@@ -75,16 +75,33 @@ export const ADMIN_GROUP: SectionGroup = {
 }
 
 /**
- * The parts as the ways to them list them (`SettingsSidebar`, `SettingsMenu`), each with its
- * address where `href` gives one. Reports is left out unless `reports` (see useFeedbackReportsShown).
+ * A page of its own that a tool the user has turned on brings (`listGatekeeperApps()`), listed
+ * among the settings after the user's own parts, with its address where there is one.
  */
-export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false, reports = true) =>
-  (admin ? [SETTINGS_GROUP, ADMIN_GROUP] : [SETTINGS_GROUP]).map(({ label, sections }) => ({
-    label,
-    items: sections
+export type SettingsApp = { id: string; title: string; iconUrl?: string; href?: string }
+
+/** How the ways to the settings name a tool's app among the parts, which none of theirs can be. */
+export const appNavId = (appId: string) => `app:${appId}`
+
+/** The tool's app a way to the settings names (`appNavId`), or undefined for one of the parts. */
+export const appOfNavId = (id: string) => (id.startsWith('app:') ? id.slice('app:'.length) : undefined)
+
+/**
+ * The parts as the ways to them list them (`SettingsSidebar`, `SettingsMenu`), each with its
+ * address where `href` gives one, and the tools' apps after the user's own parts, in their list. Reports is left out
+ * unless `reports` (see useFeedbackReportsShown).
+ */
+export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false, reports = true, apps: SettingsApp[] = []) => {
+  const parts = (group: SectionGroup) => ({
+    label: group.label,
+    items: group.sections
       .filter((section) => reports || section.id !== 'admin-reports')
       .map((section) => ({ ...section, href: href?.(section.id) })),
-  }))
+  })
+  const own = parts(SETTINGS_GROUP)
+  const appItems = apps.map(({ id, title, iconUrl, href: appHref }) => ({ id: appNavId(id), label: title, icon: AppWindowIcon, iconUrl, href: appHref }))
+  return [{ ...own, items: [...own.items, ...appItems] }, ...(admin ? [parts(ADMIN_GROUP)] : [])]
+}
 
 export const sectionInfo = (id: SettingsSection): SectionInfo =>
   [SETTINGS_GROUP, ADMIN_GROUP].flatMap(({ sections }) => sections).find((section) => section.id === id)!
