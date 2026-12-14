@@ -162,7 +162,7 @@ export const AsidePane = (props: AsidePaneProps) => {
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
   useGadgetFocus({
     connection,
-    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId },
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, icon: gadget.format?.icon },
     spot: props.spot,
     frame,
     narrow: narrow === true,

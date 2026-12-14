@@ -18,19 +18,21 @@ export type DraftLink = { url: string }
  * What someone is looking at, as it is said to people: a gadget, by its title, and where its page
  * said one, the spot in it, by its label, with what is there as the agent is told.
  */
-export type FocusName = { title: string; spot?: { label: string; context?: string } }
+export type FocusName = { title: string; spot?: { label: string; context?: string }; icon?: FormatIconName }
 
 /**
  * What the viewer is looking at beside a draft, which its message can say, so that "this" means
  * something: a gadget and, where its page said one, the spot in it. Whoever has the composer
- * offers it (`Composer`'s `viewing`), and what the draft's pill holds is what is sent.
+ * offers it (`Composer`'s `viewing`), and the line over the draft says it will be sent.
  */
 export type DraftFocus = {
-  /** Tells one offer of it from the next: the draft is given a pill for each once, and one taken off stays off until another. */
+  /** Tells one offer of it from the next: each goes once, and one taken off stays off until another. */
   offer: number
   gadgetId: number
   /** The gadget's title. */
   title: string
+  /** What it was made as, which the pane draws it with (`FormatIcon`): nothing for an app. */
+  icon?: FormatIconName
   /** Where in it: what names the spot to the gadget, what names it to people, and what is there, as the agent is told. */
   spot?: { anchor: string; label: string; context?: string }
 }
@@ -38,17 +40,29 @@ export type DraftFocus = {
 /** What a focus is called: "Budget", or "Budget › Q3 › cell B7" where its gadget's page said a spot. */
 export const focusLabel = ({ title, spot }: FocusName) => (spot ? `${title} › ${spot.label}` : title)
 
+/** A focus said in a sentence: "Q3 › cell B7, in Budget", the spot first, as it is what is looked at; or "Budget". */
+export const focusSpoken = ({ title, spot }: FocusName) => (spot ? `${spot.label}, in ${title}` : title)
+
+/**
+ * A spot's label in two: where it is, which tells it from the others ("Slide 2"), and what is
+ * there ("“Q3 Revenue Up 12%”"), which is what to cut short where there is no room for both.
+ * Where the label says only one thing, that is where it is.
+ */
+export const spotParts = (label: string): { where: string; what?: string } => {
+  const at = label.indexOf(' › ')
+  return at < 0 ? { where: label } : { where: label.slice(0, at), what: label.slice(at + 3) }
+}
+
 /**
  * What a draft holds besides its words, each a pill at its start, ahead of them, that is deleted
  * as one character is: the skill or command it goes with, the format or template it starts with,
- * the connections it gives the chat, and what the viewer is looking at beside it. And among its
- * words, the links written in it, each a pill where it was written, which is one of its words.
+ * and the connections it gives the chat. And among its words, the links written in it, each a
+ * pill where it was written, which is one of its words.
  */
 export type DraftRegistry = {
   command: ItemDefinition<ComposerCommand, { key: string }>
   format: ItemDefinition<DraftFormat, null>
   connection: ItemDefinition<ComposerConnection, { key: string }>
-  focus: ItemDefinition<DraftFocus, null>
   link: ItemDefinition<DraftLink, DraftLink>
 }
 
@@ -95,18 +109,10 @@ export const draftFormat = (draft: DraftDocument) => draftPills(draft).find((pil
 export const draftConnections = (draft: DraftDocument): ComposerConnection[] =>
   draftPills(draft).flatMap((pill) => (pill.itemType === 'connection' ? [pill.data] : []))
 
-/** What the viewer is looking at beside the draft, where its message is to say so. */
-export const draftFocus = (draft: DraftDocument) => draftPills(draft).find((pill) => pill.itemType === 'focus')
-
-/** Whether two focuses say the same thing, to the message and on their pill. */
-export const sameFocus = (a: DraftFocus, b: DraftFocus) =>
-  a.offer === b.offer && a.gadgetId === b.gadgetId && a.title === b.title &&
-  a.spot?.anchor === b.spot?.anchor && a.spot?.label === b.spot?.label && a.spot?.context === b.spot?.context
-
 /**
  * Whether a draft may be as it is: its pills all at its start, ahead of its words, as a message
  * is sent with what it holds named apart from what it says, not where it was written; and among
- * them one skill or command at most, one format at most, one focus at most, and each connection
+ * them one skill or command at most, one format at most, and each connection
  * once. What would make it otherwise, such as words typed ahead of a pill or a pill pasted among
  * the words, is not taken.
  */
@@ -116,7 +122,6 @@ export const draftAllowed = (draft: DraftDocument) => {
   return draft.slice(0, pills.length).every(isPill) &&
     pills.filter((pill) => pill.itemType === 'command').length <= 1 &&
     pills.filter((pill) => pill.itemType === 'format').length <= 1 &&
-    pills.filter((pill) => pill.itemType === 'focus').length <= 1 &&
     new Set(keys).size === keys.length
 }
 
@@ -134,11 +139,8 @@ const textOf = (draft: DraftDocument) => draft.map((node, index) => {
   return after && linksIn(url + after)[0] !== url ? `${url} ` : url
 }).join('')
 
-/**
- * Whether there is nothing in the draft that was put there, a pill or a word. What the viewer is
- * looking at beside it is offered to it, not put in it: a draft with that alone is still empty.
- */
-export const draftIsEmpty = (draft: DraftDocument) => draftPills(draft).every((pill) => pill.itemType === 'focus') && draftWords(draft) === ''
+/** Whether there is nothing in the draft that was put there, a pill or a word. */
+export const draftIsEmpty = (draft: DraftDocument) => draftPills(draft).length === 0 && draftWords(draft) === ''
 
 /**
  * A change to a draft that was not typed in it: what the draft then is, and where a place in it
@@ -295,7 +297,6 @@ const keptPillOf = (pill: DraftPill): KeptPill | undefined => {
     case 'format': return { type: 'format', data: pill.data }
     case 'link': return { type: 'link', data: pill.data }
     case 'connection': return undefined
-    case 'focus': return undefined
   }
 }
 
@@ -389,7 +390,7 @@ export const pillText = (pill: NewDraftPill) => {
   if (pill.itemType === 'command') return `/${pill.data.name}`
   if (pill.itemType === 'format') return pill.data.noun
   if (pill.itemType === 'link') return pill.data.url
-  return pill.itemType === 'focus' ? focusLabel(pill.data) : pill.data.title
+  return pill.data.title
 }
 
 /** The site a link is on, which its pill is called by: its host, without a leading `www.`. */
@@ -406,6 +407,5 @@ export const pillLabel = (pill: NewDraftPill) => {
   if (pill.itemType === 'command') return `${pill.data.kind === 'skill' ? 'Skill' : 'Command'}: ${pill.data.title}`
   if (pill.itemType === 'format') return pill.data.template ? `Start with the ${pill.data.noun} blueprint` : `Start with ${pill.data.noun}`
   if (pill.itemType === 'link') return `Link: ${pill.data.url}`
-  if (pill.itemType === 'focus') return `Viewing: ${focusLabel(pill.data)}`
   return `Connection: ${pill.data.title}`
 }

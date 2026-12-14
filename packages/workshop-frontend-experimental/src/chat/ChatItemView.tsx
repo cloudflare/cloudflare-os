@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
+import type { FormatIconName } from '@/components/FormatIcon'
 import type { PinSource } from '@/blocks/pinDrag'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { CompactionSummary } from '@/blocks/CompactionSummary'
@@ -39,6 +40,8 @@ export type ChatItemHandlers = {
   onOpenOutput: (output: OutputItem) => void
   /** Shows what a message says its sender was looking at: the gadget, at the spot in it. Left out, its focus only says so. */
   onOpenFocus?: (focus: ItemFocus) => void
+  /** What the gadgets the messages' focuses name were made as, by gadget, for each to be drawn as the pane draws it (`focusIconsOf`). */
+  focusIcons?: Readonly<Record<number, FormatIconName>>
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
   /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
@@ -131,7 +134,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           parts={item.parts}
           describe={handlers.describeMention}
           attachments={item.attachments}
-          focus={focus}
+          focus={focus && { ...focus, icon: handlers.focusIcons?.[focus.gadgetId] }}
           onOpenFocus={focus && handlers.onOpenFocus && (() => handlers.onOpenFocus?.(focus))}
           from={item.from}
           unread={item.unread}
