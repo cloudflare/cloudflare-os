@@ -1616,6 +1616,7 @@ describe("focus", () => {
       select(block("fp1").firstChild!, 0);
       await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
       img.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      img.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
       img.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
 
@@ -1801,6 +1802,50 @@ describe("focus", () => {
     await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(false));
     select(block("fp2").firstChild!, 3);
     await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+  });
+
+  it("refreshes focus when a settings width change and its transition push a picked image offscreen", async () => {
+    const img = block("fi").querySelector("img")!;
+    const canvas = document.querySelector(".canvas")!;
+    const bar = document.querySelector(".bar")!;
+    const page = document.querySelector<HTMLElement>(".page")!;
+    let imgRect = new DOMRect(40, 641, 320, 200);
+    const h1Rect = new DOMRect(40, 60, 400, 32);
+    const h2Rect = new DOMRect(40, 920, 400, 32);
+    const spies: Array<{ mockRestore(): void }> = [];
+    try {
+      spies.push(
+        vi.spyOn(canvas, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, 690)),
+        vi.spyOn(bar, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, 44)),
+        vi.spyOn(img, "getBoundingClientRect").mockImplementation(() => imgRect),
+        vi.spyOn(block("fh"), "getBoundingClientRect").mockImplementation(() => h1Rect),
+        vi.spyOn(block("fh2"), "getBoundingClientRect").mockImplementation(() => h2Rect),
+      );
+      // Start in full-width mode, pick the image while it is near the bottom edge (y=641).
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: true, revision: 15 } });
+      expect(page.classList.contains("wide")).toBe(true);
+      img.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+
+      // Collaborator switches from full to normal width; the image stays barely in view while the
+      // max-width transition starts, then reflows below the viewport (y=878) when it settles.
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: false, revision: 16 } });
+      expect(page.classList.contains("wide")).toBe(false);
+      await settle();
+      imgRect = new DOMRect(40, 878, 320, 200);
+      transitionEnded(page, "max-width");
+      await reported({ anchor: "block/fh", label: "Section" });
+
+      // A settings change without a CSS transition (e.g. font change) reflows the image back in view.
+      imgRect = new DOMRect(40, 520, 320, 200);
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "serif", wide: false, revision: 17 } });
+      expect(page.dataset.font).toBe("serif");
+      await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+    } finally {
+      for (const s of spies) s.mockRestore();
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: false, revision: 18 } });
+      block("fp1").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    }
   });
 
   it("clears the focus ring when a collaborator deletes the navigated block", async () => {

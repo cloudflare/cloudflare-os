@@ -1990,8 +1990,8 @@ function applySettings(next: Partial<DocSettings> | null | undefined) {
   page.dataset.font = settings.font;
   page.classList.toggle("wide", settings.wide);
   btn.aa.style.fontFamily = FONTS.find((f) => f.key === settings.font)!.stack;
-  // The page's width and type move the blocks: the outline and the focus frame follow.
-  requestAnimationFrame(() => { scheduleOutline(); queueFocusRing(); });
+  // The page's width and type move the blocks: the outline, overlays and focus report follow.
+  requestAnimationFrame(() => { scheduleOutline(); onLayoutReflow(); });
 }
 // The page shows the server's settings with this page's unsaved changes on
 // top, in order. A change that fails to save drops out, so the page never
@@ -5535,14 +5535,19 @@ window.addEventListener("lostpointercapture", (e) => {
 window.addEventListener("blur", released);
 document.addEventListener("visibilitychange", () => { if (document.hidden) released(); });
 for (const type of ["blur", "focus"]) window.addEventListener(type, queueFocusRing);
+const onLayoutReflow = () => {
+  queueFocusRing();
+  if (selectedImage) positionImageControls();
+  focusReporter?.schedule();
+};
 // An image loading above the spot moves it (a load doesn't bubble).
-editor.addEventListener("load", queueFocusRing, true);
+editor.addEventListener("load", onLayoutReflow, true);
 // Full width eases the page's width in: the spot settles where the transition ends.
 page.addEventListener("transitionend", (e) => {
-  if (e.target === page && e.propertyName === "max-width") queueFocusRing();
+  if (e.target === page && e.propertyName === "max-width") { scheduleOutline(); onLayoutReflow(); }
 });
 window.addEventListener("resize", () => {
-  if (selectedImage) { positionImageControls(); focusReporter?.schedule(); }
+  onLayoutReflow();
   scheduleOutline();
   scheduleUi();
 });
