@@ -1389,7 +1389,8 @@ export interface Gatekeeper<Session> extends DurableObject {
    * Describe the read audience independently of any prospective observer. Mirror addObserver()
    * for binding-wide requirements and verifyObserverAccess() for the requested subresources;
    * report only the requirements that apply. An empty list still asks about the binding.
-   * Advisory only: does not replace observer verification.
+   * Advisory only: grants can retain old email addresses or outlive effective access (e.g.
+   * trashed folders or shared-drive restrictions). Never substitute this for observer verification.
    */
   describeAccess?(subresources: string[]): Promise<AccessDescription>;
 

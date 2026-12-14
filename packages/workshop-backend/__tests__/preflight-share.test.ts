@@ -96,6 +96,7 @@ it("checks each supported connection once for its creator, including a legacy bi
     });
     impl.getGatekeeperFacet = getFacet as unknown as typeof impl.getGatekeeperFacet;
     expect(await impl.preflightShare([alice], { gadgetId: 10, mode: "view" }, "owner")).toEqual({ connections: [] });
+    await expect(impl.preflightShare(["a".repeat(255)], "workspace", "owner")).rejects.toThrow("254");
     await impl.preflightShare(["username"], "workspace", "owner");
     expect(getFacet).not.toHaveBeenCalled();
     const batch = Array.from({ length: 96 }, (_, i) => "user" + i + "@example.com");
@@ -104,14 +105,17 @@ it("checks each supported connection once for its creator, including a legacy bi
     const report = await impl.preflightShare(batch, "workspace", "owner");
     expect(getFacet.mock.calls).toEqual([[3], [5]]);
     expect(describeAccess).toHaveBeenCalledExactlyOnceWith([]);
-    const byId = new Map(report.connections.map(c => [c.gatekeeperId, c.byRecipient]));
-    expect(byId.get(1)?.[alice]).toEqual({ status: "denied" });
-    for (const id of [2, 4, 5, 6]) expect(byId.get(id)?.[alice]).toEqual({ status: "unknown" });
-    expect(Object.keys(byId.get(3)!)).toHaveLength(99);
-    expect(byId.get(3)).toMatchObject({
-      [alice]: { status: "allowed" }, [bob]: { status: "denied", resources: [{ url: file }] },
-      username: { status: "unknown" },
-    });
+    const byId = new Map(report.connections.map(c => [c.gatekeeperId, c.recipients]));
+    expect(byId.get(1)).toContainEqual({ recipient: alice, result: { status: "denied" } });
+    for (const id of [2, 4, 5, 6]) {
+      expect(byId.get(id)).toContainEqual({ recipient: alice, result: { status: "unknown" } });
+    }
+    expect(byId.get(3)).toHaveLength(99);
+    expect(byId.get(3)?.slice(-3)).toEqual([
+      { recipient: alice, result: { status: "allowed" } },
+      { recipient: bob, result: { status: "denied", resources: [{ url: file }] } },
+      { recipient: "username", result: { status: "unknown" } },
+    ]);
     getFacet.mockClear();
     await impl.preflightShare([alice], "workspace", "collaborator");
     expect(getFacet).toHaveBeenCalledExactlyOnceWith(4);
@@ -124,7 +128,9 @@ it("checks each supported connection once for its creator, including a legacy bi
       return { describeAccess };
     });
     const late = await impl.preflightShare([alice], "workspace", "collaborator");
-    expect(late.connections.find(c => c.gatekeeperId === 4)?.byRecipient[alice]).toEqual({ status: "unknown" });
+    expect(late.connections.find(c => c.gatekeeperId === 4)?.recipients).toEqual([
+      { recipient: alice, result: { status: "unknown" } },
+    ]);
     expect(describeAccess).not.toHaveBeenCalled();
   });
 });

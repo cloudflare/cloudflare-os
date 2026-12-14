@@ -14355,6 +14355,7 @@ class OverseerImpl implements AgentHooks {
     if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
     // Bound the result matrix without silently skipping recipients.
     if (recipientEmails.length > 100) throw new Error("Preflight accepts at most 100 recipients per call.");
+    if (recipientEmails.some(e => e.length > 254)) throw new Error("Preflight recipients may be at most 254 characters.");
     let emails = [...new Set(recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean))];
     let scope = this.#observerScope(grant);
     if (!emails.length || !scope.gatekeepers.length) return { connections: [] };
@@ -14369,11 +14370,11 @@ class OverseerImpl implements AgentHooks {
       return [];
     });
     let resources = new Map(vendors.map(v => [v.id, v.supportedResources]));
-    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@\s,;:]+\.[^@\s,;:]+$/.test(e)));
+    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
     let connections = await Promise.all(scope.gatekeepers.map(async (gk): Promise<PreflightConnectionReport> => {
       let report = (evaluate: (email: string) => PreflightResult) => ({
         gatekeeperId: gk.id,
-        byRecipient: Object.fromEntries(emails.map(email => [email, evaluate(email)])),
+        recipients: emails.map(recipient => ({ recipient, result: evaluate(recipient) })),
       });
       let spec = gk.creationSpec;
       let resource = spec.type === "gatekeeper"
