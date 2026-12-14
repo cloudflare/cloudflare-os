@@ -100,6 +100,19 @@ export class Test extends DurableObject {
       }
       if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
         throw Error("missing read approval for " + spec.id);
+      if (kind === "Layout") {
+        let refused = false;
+        try {
+          using _ambiguous = await session.getMenu("one");
+        } catch {
+          refused = true;
+        }
+        if (!refused) throw Error("unqualified menu handle");
+        using menu = await session.getMenu("one", "en");
+        if ((await menu.read()).locale !== "en") throw Error("menu locale lost");
+        await menu.rename("New label");
+        await approve(facet, queue.actions[0].id);
+      }
       if (kind === "PluginTools") {
         let callId;
         {

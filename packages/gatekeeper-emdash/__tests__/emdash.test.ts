@@ -479,7 +479,9 @@ describe("queued changes", () => {
     expect(queue.submitAction).not.toHaveBeenCalled();
     get.mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" });
     await schedule();
-    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow();
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "shared field",
+    );
     expect(send).not.toHaveBeenCalled();
   });
   it("rechecks grant and publication effects", async () => {
@@ -708,7 +710,10 @@ describe("domain behavior and observer coverage", () => {
         ],
         references: {
           related: {
-            children: [{ id: "b", title: "Other title" }, { id: "a" }],
+            children: [
+              { id: "b", collection: "pages", title: "Other title" },
+              { id: "a", collection: "posts" },
+            ],
             nextCursor: "more",
           },
         },
@@ -727,6 +732,84 @@ describe("domain behavior and observer coverage", () => {
         changes: { references: { related: { expected: ["b", "a"], replacement: [] } } },
       }),
     ).rejects.toThrow("incomplete");
+  });
+  it("rechecks a linked entry that was unpublished after reading the source", async () => {
+    const { session, get, queue, api } = setup();
+    const sourceItem = {
+      ...story,
+      status: "published",
+      references: { related: { children: [{ id: "other", collection: "pages" }] } },
+    };
+    get.mockResolvedValueOnce({ item: sourceItem });
+    const entry = await session(article);
+    await entry.read("references");
+    const ids = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    const target = { id: "other", type: "pages", status: "draft" };
+    get.mockResolvedValueOnce({ item: sourceItem }).mockResolvedValueOnce({ item: target });
+    expect(await canRead(api, ids)).toEqual([true, false]);
+    expect(get.mock.calls.at(-1)?.[0]).toBe("content/pages/other");
+    get
+      .mockResolvedValueOnce({ item: sourceItem })
+      .mockResolvedValueOnce({ item: target, _rev: "1" });
+    expect(await canRead(api, ids)).toEqual([true, true]);
+  });
+  it("keeps relation selections on the collection even for translatable reference fields", async () => {
+    const { api, get } = setup();
+    const relation = {
+      slug: "related",
+      type: "reference",
+      translatable: true,
+      validation: { relation: "topics" },
+    };
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? { item: { ...model, fields: [relation] } }
+        : { item: { ...story, references: { related: { children: [] } } }, _rev: "1" },
+    );
+    const edit = { changes: { references: { related: { expected: [], replacement: ["other"] } } } };
+    for (const method of ["update", "publish", "schedule", "restoreRevision"]) {
+      const args = method === "update" ? edit : {};
+      await expect(checkEdit(api, article, method, args)).rejects.toThrow("shared field");
+      await expect(checkEdit(api, { ...article, single: false }, method, args)).resolves.toBe(
+        false,
+      );
+    }
+    await expect(
+      checkEdit(api, article, "update", { changes: { fields: { title: "Local" } } }),
+    ).resolves.toBe(false);
+  });
+  it("refuses slug changes on pinned sections but allows renaming through Layout", async () => {
+    const { session, queue, actions, send } = setup();
+    const section = await session({ kind: "Section", id: "hero", pin: "stable" });
+    const change = { patch: { slug: "intro" } };
+    await expect(section.write("update", change)).rejects.toThrow("Layout");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const layout = await session({ kind: "Layout" });
+    await layout.child("Section", "hero").write("update", change);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send.mock.calls[0].slice(0, 3)).toEqual(["PUT", "sections/hero", change.patch]);
+  });
+  it("records refusal when EmDash responded but did not grant the edit lock", async () => {
+    const { session, queue, actions, send } = setup();
+    const entry = await session(article);
+    await entry.write("acquireLock");
+    send.mockResolvedValueOnce({ heldByCaller: false, enabled: true });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "not acquired",
+    );
+    await entry.write("acquireLock");
+    send.mockResolvedValueOnce({ heldByCaller: true, enabled: true });
+    const id = queue.submitAction.mock.calls[1][0];
+    expect(await actions.apply(id)).toEqual([id]);
+  });
+  it("preserves comment parent IDs across pages", async () => {
+    const { session, get } = setup();
+    get
+      .mockResolvedValueOnce({ items: [{ id: "root", parentId: null }], nextCursor: "more" })
+      .mockResolvedValueOnce({ items: [{ id: "reply", parentId: "root" }] });
+    const page = (await session(article)).pages("comments", {});
+    expect(await page.next()).toMatchObject([{ id: "root", parentId: null }]);
+    expect(await page.next()).toMatchObject([{ id: "reply", parentId: "root" }]);
   });
   it("preserves the original term selection when replacing assignments", async () => {
     const { session, send, queue, actions, get } = setup();

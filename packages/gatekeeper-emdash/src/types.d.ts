@@ -145,7 +145,7 @@ export interface EmDashEntry {
   /** Restores a draft from one of the recent revisions returned by revisions(). */
   restoreRevision(revisionId: string): Promise<void>;
 
-  /** Reads up to 50 linked IDs per field. Only complete selections can be replaced. */
+  /** Reads up to 50 linked IDs per field. Replace complete selections through the collection, as translations share them. */
   references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
 
   /** Reads terms in this entry's locale and identifies assignments awaiting translation. */
@@ -906,8 +906,8 @@ export interface EmDashLayout {
   /** Lists navigation menus and their locale variants. */
   listMenus(locale?: string): Promise<EmDashMenuInfo[]>;
 
-  /** Opens one localized menu. */
-  getMenu(name: string, locale?: string): Promise<EmDashMenu>;
+  /** Opens one localized menu using the name and locale from listMenus(). */
+  getMenu(name: string, locale: string): Promise<EmDashMenu>;
 
   /** Lists the locale variants of a menu accessible through this layout. */
   menuTranslations(id: string): Promise<EmDashMenuInfo[]>;
@@ -916,7 +916,7 @@ export interface EmDashLayout {
   createMenu(input: {
     name: string;
     label: string;
-    locale?: string;
+    locale: string;
     translationOf?: string;
   }): Promise<EmDashMenu>;
 
@@ -1018,7 +1018,7 @@ export interface EmDashSection {
   /** Reads the section and its block contents. */
   read(): Promise<EmDashSectionInfo>;
 
-  /** Updates its definition. */
+  /** Updates its definition. Only a section opened through Layout can change its slug. Reopen it by the new slug. */
   update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
 
   /** Deletes the section. */
@@ -1059,6 +1059,8 @@ export interface EmDashWidgetArea {
 /** Visitor comment visible on an entry. */
 export interface EmDashPublicComment {
   id: string;
+  /** The parent may be on another page. Top-level comments have no parent. */
+  parentId: string | null;
   authorName: string;
   body: string;
   createdAt: string;

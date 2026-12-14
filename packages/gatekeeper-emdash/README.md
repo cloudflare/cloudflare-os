@@ -34,6 +34,8 @@ await article.update(before.revision, { fields: { title: "An editor's guide" } }
 const preview = await article.compare();
 ```
 
+To edit shared reference links, publish or schedule an entry with shared fields, open it through its collection. Use the name and locale returned by listMenus() when opening a menu. To rename a section’s slug, open the section through Layout and rebind any direct section links afterward.
+
 Search returns only published entries. Use `collection.listEntries({ status: "draft" })` for drafts.
 
 Use `compare()` on collections that support revisions. Publishing and scheduling are separate operations. A review chat previews its own pending drafts, edits and list changes. Other chats see the stored content until the change is staged for the workspace or approved. Search indexing, generated values, plugin output and transfer progress require a response from the site. Rejection discards the pending change. EmDash has no universal undo operation.

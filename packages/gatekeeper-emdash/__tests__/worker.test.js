@@ -137,6 +137,11 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       drafts.push(item);
       return Response.json({ success: true, data: { item, _rev: "1" } });
     }
+    if (path === "menus/one") {
+      assert.equal(new URL(req.url).searchParams.get("locale"), "en");
+      if (req.method === "PUT")
+        return Response.json({ success: true, data: { label: "New label" } });
+    }
     if (req.method === "PUT") {
       assert.equal(mode, "REST");
       const body = await req.json();

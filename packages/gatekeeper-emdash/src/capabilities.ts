@@ -801,7 +801,8 @@ class Layout extends RpcTarget implements T.EmDashLayout {
     return this.#s.read("listMenus", { locale });
   }
 
-  async getMenu(name: string, locale?: string): Promise<T.EmDashMenu> {
+  async getMenu(name: string, locale: string): Promise<T.EmDashMenu> {
+    if (!locale.trim()) throw new Error("Choose a locale from listMenus().");
     return new Menu(this.#s.child("Menu", name, locale));
   }
 
@@ -812,9 +813,10 @@ class Layout extends RpcTarget implements T.EmDashLayout {
   async createMenu(input: {
     name: string;
     label: string;
-    locale?: string;
+    locale: string;
     translationOf?: string;
   }): Promise<T.EmDashMenu> {
+    if (!input.locale.trim()) throw new Error("Choose a menu locale.");
     const idCreated = await this.#s.write("createMenu", { input });
     return new Menu(this.#s.child("Menu", idCreated, input.locale));
   }

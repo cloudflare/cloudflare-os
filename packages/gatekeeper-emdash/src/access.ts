@@ -127,15 +127,16 @@ async function probe(
       }
       return false;
     }
+    case "reference-target":
     case "published":
     case "draft": {
       const data = await api.get(collectionPath(a) + "/" + seg(b));
       const item = obj(data.item);
-      return (
-        item.id === b &&
-        item.type === a &&
-        (kind === "draft" ? !!data._rev : item.status === "published")
-      );
+      if (item.id !== b || item.type !== a) return false;
+      if (kind === "draft") return !!data._rev;
+      if (kind === "published") return item.status === "published";
+      // The target ID alone is visible with either published or draft access.
+      return item.status === "published" || !!data._rev;
     }
     case "comparison":
       return read(collectionPath(a) + "/" + seg(b) + "/compare");

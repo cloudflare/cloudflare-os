@@ -365,8 +365,17 @@ export async function sendChange(
         termIds: a.termIds,
         expected: a.expectedTermIds,
       });
-    case "Entry.acquireLock":
-      return post(path() + "/lock", { takeover: options.takeover, token: change.lease });
+    case "Entry.acquireLock": {
+      const lock = await post(path() + "/lock", {
+        takeover: options.takeover,
+        token: change.lease,
+      });
+      if (lock.heldByCaller !== true)
+        throw new ActionApplyError(
+          "The edit lock was not acquired. Check lockStatus() before editing.",
+        );
+      return lock;
+    }
     case "Entry.releaseLock":
       return del(path() + "/lock", { token: change.lease });
     case "Entry.postComment":
@@ -666,6 +675,13 @@ async function transferStep(api: Source, name: string, args: Data, rest: () => P
 
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
+  if (r.kind === "Section" && r.pin && method === "update") {
+    const { slug } = obj(a.patch);
+    if (slug !== undefined && slug !== r.id)
+      throw new ActionApplyError(
+        "Rename this section through Layout and reopen it by the new slug.",
+      );
+  }
   await ensureParent(api, r);
   if (r.kind === "Asset") await asset(api, r);
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
@@ -696,19 +712,24 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
-    if (
-      r.single &&
-      item.translationGroup &&
-      fields.some(
+    if (r.single && item.translationGroup) {
+      // Publish (including a later scheduled publish) and restore can promote
+      // a selection staged outside this binding. Relations always belong to
+      // the group, even on a field marked translatable.
+      const promote = ["publish", "schedule", "restoreRevision"].includes(method);
+      const shared = fields.some(
         (f) =>
-          f.translatable === false &&
-          (method === "publish" ||
-            method === "schedule" ||
-            method === "restoreRevision" ||
-            Object.hasOwn(touched, str(f.slug))),
+          (f.translatable === false ||
+            (f.type === "reference" && !!obj(f.validation ?? {}).relation)) &&
+          (promote || Object.hasOwn(touched, str(f.slug))),
+      );
+      if (
+        shared ||
+        Object.keys(obj(changes.references ?? {})).length ||
+        (promote && Object.keys(obj(item.references ?? {})).length)
       )
-    )
-      throw new Error("A shared field requires access through the collection.");
+        throw new ActionApplyError("A shared field requires access through the collection.");
+    }
     if (changes.bylines && revisions && Object.keys(touched).length)
       throw new Error("Save bylines separately from draft fields.");
     live =

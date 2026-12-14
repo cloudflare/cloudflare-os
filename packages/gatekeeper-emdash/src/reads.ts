@@ -53,14 +53,16 @@ const summary = (x: Data) => {
   };
 };
 const person = (x: Data) => pick(x, "id name");
-export function references(item: Data) {
+export function references(item: Data, needs?: Need[]) {
   return Object.fromEntries(
     Object.entries(obj(item.references ?? {})).map(([key, value]) => {
       const selection = obj(value);
-      return [
-        key,
-        { ids: rows(selection.children).map((x) => str(x.id)), complete: !selection.nextCursor },
-      ];
+      const ids = rows(selection.children).map((target) => {
+        const id = str(target.id);
+        needs?.push(["reference-target", str(target.collection), id]);
+        return id;
+      });
+      return [key, { ids, complete: !selection.nextCursor }];
     }),
   );
 }
@@ -314,7 +316,7 @@ export async function lookup(
     case "Entry.references": {
       const { item, revision } = await entry(api, r, options.richText === "markdown");
       add(revision ? "draft" : "published", r.collection, r.id);
-      return result(method === "read" ? details(item, revision) : references(item));
+      return result(method === "read" ? details(item, revision) : references(item, needs));
     }
     case "Entry.compare": {
       editorial();
@@ -387,7 +389,7 @@ export async function lookup(
     }
     case "Entry.comments": {
       const project = (x: Data): Data => ({
-        ...pick(x, "id authorName body createdAt"),
+        ...pick(x, "id parentId authorName body createdAt"),
         replies: rows(x.replies ?? []).map(project),
       });
       return page(await api.get("comments/" + seg(r.collection) + "/" + id(), query), project);
