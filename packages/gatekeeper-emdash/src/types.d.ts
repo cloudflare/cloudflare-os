@@ -148,10 +148,11 @@ export interface EmDashEntry {
   /** Reads up to 50 linked IDs per field. Replace complete selections through the collection, as translations share them. */
   references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
 
-  /** Reads terms in this entry's locale and identifies assignments awaiting translation. */
+  /** Reads local terms and untranslated assignments. Pass expectedTermIds to setTerms() and retain those IDs in termIds for assignments to keep. */
   terms(taxonomy: string): Promise<{
     terms: EmDashTermSummary[];
     unresolved: { translationGroup: string; availableLocales: string[] }[];
+    expectedTermIds: string[];
   }>;
 
   /** Changes assigned terms after checking the selection the caller reviewed. For translated entries, open through the collection. */
@@ -797,7 +798,7 @@ export interface EmDashByline {
   /** Reads this author's display details. */
   read(): Promise<EmDashBylineInfo>;
 
-  /** Edits this credit. */
+  /** Edits this credit. For custom fields, which can affect other locales, open the credit through Bylines. */
   update(patch: Partial<Omit<EmDashBylineInput, "locale">>): Promise<void>;
 
   /** Removes this credit. */
@@ -1316,7 +1317,7 @@ export interface EmDashTransfers {
   /** Opens the export history for this site. */
   listExports(): Promise<EmDashCursor<EmDashTransferStatus>>;
 
-  /** Opens an existing export by its operation ID. */
+  /** Reopens an export by the saved request ID or its EmDash operation ID. */
   getExport(id: string): Promise<EmDashExport>;
 
   /** Starts a site export. Set comments to false to omit comments and reactions. */
@@ -1325,7 +1326,7 @@ export interface EmDashTransfers {
   /** Lists existing imports, including interrupted operations. */
   listImports(): Promise<EmDashCursor<EmDashTransferStatus>>;
 
-  /** Opens an existing import by its operation ID. */
+  /** Reopens an import by the saved request ID or its EmDash operation ID. */
   getImport(id: string): Promise<EmDashImport>;
 
   /** Stages an import using the original manifest.json bytes. */
@@ -1337,7 +1338,7 @@ export interface EmDashTransfers {
  * follow the supplied link and call resumeAfterReview() on the same operation afterwards.
  */
 export type EmDashTransferStatus =
-  | { state: "awaitingReview"; adminUrl: string; expiresAt: string }
+  | { state: "awaitingReview"; id: string; adminUrl: string; expiresAt: string }
   | {
       state:
         | "pending"
@@ -1363,6 +1364,9 @@ export type EmDashTransferStatus =
 
 /** One export. Reading progress leaves the operation at its current step. */
 export interface EmDashExport {
+  /** Save this ID before yielding. Use getExport(id) on this binding to resume on the next turn. */
+  getId(): Promise<string>;
+
   /** Checks the current export state. */
   status(): Promise<EmDashTransferStatus>;
 
@@ -1404,6 +1408,9 @@ export interface EmDashImportPlan {
 
 /** One import. Analysis and execution use separate steps. */
 export interface EmDashImport {
+  /** Save this ID before yielding. Use getImport(id) on this binding to resume on the next turn. */
+  getId(): Promise<string>;
+
   /** Checks the current import state. */
   status(): Promise<EmDashTransferStatus>;
 

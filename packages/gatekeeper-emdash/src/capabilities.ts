@@ -223,6 +223,7 @@ class Entry extends RpcTarget implements T.EmDashEntry {
   async terms(taxonomy: string): Promise<{
     terms: T.EmDashTermSummary[];
     unresolved: { translationGroup: string; availableLocales: string[] }[];
+    expectedTermIds: string[];
   }> {
     return this.#s.read("terms", { taxonomy });
   }
@@ -1297,6 +1298,10 @@ class Export extends RpcTarget implements T.EmDashExport {
     this.#s.close();
   }
 
+  async getId(): Promise<string> {
+    return this.#s.ref.id!;
+  }
+
   async status(): Promise<T.EmDashTransferStatus> {
     return this.#s.read("status");
   }
@@ -1331,6 +1336,10 @@ class Import extends RpcTarget implements T.EmDashImport {
   }
   [Symbol.dispose]() {
     this.#s.close();
+  }
+
+  async getId(): Promise<string> {
+    return this.#s.ref.id!;
   }
 
   async status(): Promise<T.EmDashTransferStatus> {

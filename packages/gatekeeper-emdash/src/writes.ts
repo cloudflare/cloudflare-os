@@ -539,7 +539,7 @@ export async function sendChange(
     case "Moderation.delete":
       return del("admin/comments/" + argId());
     case "Administration.updateSettings":
-      return put("settings", patch);
+      return post("settings", patch);
     case "Administration.invalidateCache":
       return post("settings/cache/invalidate", obj(a.target));
     case "Redirects.create":
@@ -675,6 +675,15 @@ async function transferStep(api: Source, name: string, args: Data, rest: () => P
 
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
+  if (
+    r.kind === "Byline" &&
+    r.single &&
+    method === "update" &&
+    obj(a.patch).customFields !== undefined
+  )
+    throw new ActionApplyError(
+      "Custom fields may affect other translations. Open this credit through Bylines.",
+    );
   if (r.kind === "Section" && r.pin && method === "update") {
     const { slug } = obj(a.patch);
     if (slug !== undefined && slug !== r.id)
@@ -702,33 +711,30 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     }
   }
   let live = !!item.scheduledAt || item.status === "scheduled";
-  if (method === "setTerms" && r.single && item.translationGroup) {
-    const d = await api.get(entryPath(r) + "/translations");
-    if (rows(d.translations).some((x) => x.id !== r.id))
-      throw new Error("A shared term assignment requires access through the collection.");
-  }
+  let writesGroup = method === "setTerms";
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
     const model = record(await api.get(modelPath(r.collection), { includeFields: true }));
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
-    if (r.single && item.translationGroup) {
+    if (item.translationGroup) {
       // Publish (including a later scheduled publish) and restore can promote
       // a selection staged outside this binding. Relations always belong to
       // the group, even on a field marked translatable.
       const promote = ["publish", "schedule", "restoreRevision"].includes(method);
-      const shared = fields.some(
-        (f) =>
-          (f.translatable === false ||
-            (f.type === "reference" && !!obj(f.validation ?? {}).relation)) &&
-          (promote || Object.hasOwn(touched, str(f.slug))),
-      );
-      if (
-        shared ||
-        Object.keys(obj(changes.references ?? {})).length ||
-        (promote && Object.keys(obj(item.references ?? {})).length)
-      )
+      const shared =
+        fields.some(
+          (f) =>
+            (f.translatable === false ||
+              (f.type === "reference" && !!obj(f.validation ?? {}).relation)) &&
+            (promote || Object.hasOwn(touched, str(f.slug))),
+        ) ||
+        Object.keys(obj(changes.references ?? {})).length > 0 ||
+        (promote && Object.keys(obj(item.references ?? {})).length > 0);
+      if (r.single && shared)
         throw new ActionApplyError("A shared field requires access through the collection.");
+      // Without revisions, EmDash writes shared fields to siblings immediately.
+      if (method === "update" && !revisions && shared) writesGroup = true;
     }
     if (changes.bylines && revisions && Object.keys(touched).length)
       throw new Error("Save bylines separately from draft fields.");
@@ -737,8 +743,18 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
       (item.status === "published" &&
         (!revisions || !!changes.bylines || !!changes.seo || method === "setTerms"));
   } else live = live || item.status === "published";
+  if (item.translationGroup && writesGroup) {
+    const data = await api.get(entryPath(r) + "/translations");
+    const siblings = rows(data.translations).filter((t) => t.id !== r.id);
+    if (r.single && siblings.length)
+      throw new ActionApplyError(
+        "A shared term assignment requires access through the collection.",
+      );
+    if (siblings.some((t) => t.status === "published" || t.status === "scheduled" || t.scheduledAt))
+      live = true;
+  }
   if (live && method === "update" && !changes.allowLiveChanges)
-    throw new Error(
+    throw new ActionApplyError(
       "This edit can change live or scheduled content. Set allowLiveChanges explicitly.",
     );
   return live;

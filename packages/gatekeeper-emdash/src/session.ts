@@ -217,7 +217,8 @@ export class Actions {
     }
     if (method === "status") {
       const review = this.storage.kv.get<Data>(reviewKey(r));
-      if (review?.epoch === epoch) return privateResult(pick(review, "state adminUrl expiresAt"));
+      if (review?.epoch === epoch)
+        return privateResult({ id: r.id, ...pick(review, "state adminUrl expiresAt") });
     }
     let base: Result;
     if (temporary(r.id)) {
@@ -411,6 +412,15 @@ export class Actions {
         });
         return;
       }
+      if (
+        x.method === "setTerms" &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "LIST_CONFLICT"
+      )
+        throw new ActionApplyError(
+          "The term selection changed. Read terms() again and reconcile the current assignments.",
+        );
       if (
         x.method === "postComment" &&
         e instanceof ProviderError &&

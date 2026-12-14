@@ -213,6 +213,16 @@ describe("observations", () => {
     await expect((await session(grant.ref)).read("listCollections")).rejects.toThrow("denied");
     expect(get).toHaveBeenCalledTimes(1);
   });
+  it("discards observer checks split across two connections to the same site", async () => {
+    const { api, get, epoch } = setup();
+    const ids = requirements(origin, [["catalog"], ["library"]]);
+    get.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
+      epoch.mockResolvedValue("new-connection");
+      return {};
+    });
+    expect(await canRead(api, ids)).toEqual([false, false]);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
   it("distinguishes published, draft, private, unknown and wrong-site reads", async () => {
     const { api, get } = setup();
     get.mockResolvedValue({ item: { ...story, status: "published" } });
@@ -470,6 +480,17 @@ describe("queued changes", () => {
         false,
       ),
     ).toBe(false);
+    expect(
+      verdict(
+        collection,
+        "createTranslation",
+        { input: { ...input, references: { related: [] } } },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      verdict(collection, "createTranslation", { input: { ...input, references: {} } }, false),
+    ).toBe(true);
     expect(verdict(article, "restoreRevision", {}, false)).toBe(false);
     expect(allowedKinds({ ...grant, ref: article }).map((k) => k.tag)).not.toContain(
       "emdash-entry-restorerevision",
@@ -557,6 +578,7 @@ describe("MCP and REST adapters", () => {
     const exp = t.child("Export", id);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(await exp.read("status")).toEqual({
+      id,
       state: "awaitingReview",
       adminUrl: base + "/settings/transfer",
       expiresAt: "tomorrow",
@@ -835,6 +857,76 @@ describe("domain behavior and observer coverage", () => {
     const page = (await session(article)).pages("comments", {});
     expect(await page.next()).toMatchObject([{ id: "root", parentId: null }]);
     expect(await page.next()).toMatchObject([{ id: "reply", parentId: "root" }]);
+  });
+  it("requires Bylines to edit potentially shared custom fields", async () => {
+    const { session, queue, actions, tool } = setup();
+    const direct = await session(parseGrant(base + "/bylines/person", origin).ref);
+    const change = { patch: { customFields: { region: null } } };
+    await expect(direct.write("update", change)).rejects.toThrow("Bylines");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const directory = await session({ kind: "Bylines" });
+    await directory.child("Byline", "person").write("update", change);
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    await actions.apply(id);
+    expect(tool).toHaveBeenCalledWith("byline_update", { id: "person", ...change.patch }, true);
+    await direct.write("update", { patch: { displayName: "Local" } });
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(true);
+  });
+  it("checks live siblings when saving a shared field directly and rechecks at apply", async () => {
+    const { session, get, queue, actions, send } = setup();
+    let status = "published";
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/translations")) return { translations: [story, { id: "de1", status }] };
+      if (path.startsWith("schema/")) return { item: { ...model, supports: [] } };
+      return { item: story, _rev: "1" };
+    });
+    const entry = await session({ ...article, single: false });
+    const edit = (allowLiveChanges: boolean) =>
+      entry.write("update", {
+        revision: "1",
+        changes: { fields: { slugShared: "new" }, allowLiveChanges },
+      });
+    await expect(edit(false)).rejects.toThrow("allowLiveChanges");
+    await edit(true);
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+    status = "draft";
+    await edit(false);
+    const [id, description] = queue.submitAction.mock.calls[1];
+    expect(description.autoApprovable).toBe(true);
+    status = "scheduled";
+    await expect(actions.apply(id)).rejects.toThrow("allowLiveChanges");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("returns the term IDs required for unresolved assignments, including the first available translation", async () => {
+    const { session, get } = setup();
+    get.mockResolvedValueOnce({ item: story, _rev: "1" }).mockResolvedValueOnce({
+      terms: [{ id: "local" }],
+      unresolved: [
+        {
+          translationGroup: "translation",
+          availableLocales: ["fr", "de"],
+          translations: [{ id: "fr1" }, { id: "de1" }],
+        },
+      ],
+    });
+    const entry = await session({ ...article, single: false });
+    expect(await entry.read("terms", { taxonomy: "topics" })).toMatchObject({
+      expectedTermIds: ["local", "fr1"],
+      unresolved: [{ translationGroup: "translation", availableLocales: ["fr", "de"] }],
+    });
+  });
+  it("marks a rejected term precondition as a definite conflict", async () => {
+    const { session, get, queue, send, actions } = setup();
+    get.mockResolvedValue({ item: { ...story, translationGroup: null }, _rev: "1" });
+    const entry = await session(article);
+    await entry.write("setTerms", {
+      taxonomy: "topics",
+      termIds: ["1", "2"],
+      expectedTermIds: ["1"],
+    });
+    send.mockRejectedValueOnce(new ProviderError(409, "LIST_CONFLICT"));
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("reconcile");
   });
   it("preserves the original term selection when replacing assignments", async () => {
     const { session, send, queue, actions, get } = setup();

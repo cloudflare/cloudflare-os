@@ -217,6 +217,9 @@ async function probe(
 }
 
 export async function canRead(api: Source, ids: string[]) {
+  // A reconnect installs a fresh server ID even if the site is unchanged.
+  // Never combine the old user's permissions with the new user's.
+  const epoch = await api.epoch();
   const results: boolean[] = [];
   const menus = new Map<string, Set<string>>();
   for (const id of ids) {
@@ -246,5 +249,5 @@ export async function canRead(api: Source, ids: string[]) {
       else throw e;
     }
   }
-  return results;
+  return (await api.epoch()) === epoch ? results : ids.map(() => false);
 }

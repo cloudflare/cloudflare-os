@@ -44,7 +44,7 @@ Use `compare()` on collections that support revisions. Publishing and scheduling
 
 - Posting a visitor comment requires review. The author name, email, and text are supplied by the caller. A site can publish the comment immediately. If it requires a browser submission, use the site's own form.
 - Publishing, changing deployed redirects, replacing menus and executing imports require review. Restoring a trashed entry returns it to an unscheduled draft.
-- A plugin call or transfer step needs a response before work can continue. For a plugin call, save `await call.getId()` before yielding. On the next turn, use `await tools.getCall(id).result()`. For a transfer, submit one step, yield, then read `status()`. A pending response is a reason to wait. Repeating the call would create another action.
+- A plugin call or transfer step needs a response before work can continue. For a plugin call, save `await call.getId()` before yielding. On the next turn, use `await tools.getCall(id).result()`. For a transfer, save its `getId()` result before yielding. On the next turn, reopen it with `getExport(id)` or `getImport(id)` and read `status()`. A pending response is a reason to wait. Repeating the call would create another action.
 - Duplicate entries have no history or terms to read until EmDash creates them. After replacing a menu, wait for EmDash to assign item IDs before addressing individual items.
 
 ## Provider behavior

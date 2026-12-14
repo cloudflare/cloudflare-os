@@ -140,10 +140,23 @@ export function verdict(ref: Ref, method: string, args: Data, live: boolean) {
     )
   )
     return false;
-  // Rule 1 covers whole-section replacements and term assignments shared by translations.
+  // Rule 1 covers whole-section replacements and assignments shared by translations.
   if (ref.kind === "Section" && method === "update" && Object.hasOwn(obj(args.patch), "content"))
     return false;
-  if (method === "createTranslation" && Object.keys(obj(obj(args.input).taxonomies ?? {})).length)
+  if (method === "createTranslation") {
+    const input = obj(args.input);
+    if ([input.taxonomies, input.references].some((value) => Object.keys(obj(value ?? {})).length))
+      return false;
+  }
+  // Rules 1 and 5 cover changing or removing custom fields shared across public bylines.
+  if (ref.kind === "Byline" && method === "update" && obj(args.patch).customFields !== undefined)
+    return false;
+  if (
+    ref.kind === "Bylines" &&
+    method === "create" &&
+    obj(args.input).translationOf &&
+    obj(args.input).customFields !== undefined
+  )
     return false;
   if (
     method === "setTerms" &&

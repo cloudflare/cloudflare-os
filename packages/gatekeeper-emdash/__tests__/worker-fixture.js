@@ -100,6 +100,29 @@ export class Test extends DurableObject {
       }
       if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
         throw Error("missing read approval for " + spec.id);
+      if (kind === "Administration") {
+        await session.updateSettings({ title: "New title" });
+        await approve(facet, queue.actions[0].id);
+      }
+      if (kind === "Transfers") {
+        let requestId;
+        {
+          using operation = await session.startExport({ comments: false });
+          requestId = await operation.getId();
+        }
+        await approve(facet, queue.actions[0].id);
+        const after = new Queue();
+        using transfers = await facet.startSession(after);
+        using review = await transfers.getExport(requestId);
+        const waiting = await review.status();
+        if (waiting.state !== "awaitingReview" || waiting.id !== requestId)
+          throw Error("export review lost across turns");
+        await review.resumeAfterReview();
+        await approve(facet, after.actions[0].id);
+        using finalSession = await facet.startSession(new Queue());
+        using completed = await finalSession.getExport(requestId);
+        if ((await completed.status()).id !== "one") throw Error("approved export ID lost");
+      }
       if (kind === "Layout") {
         let refused = false;
         try {

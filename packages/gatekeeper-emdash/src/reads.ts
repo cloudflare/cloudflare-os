@@ -357,9 +357,21 @@ export async function lookup(
     case "Entry.terms": {
       add("terms", r.collection, r.id, a.taxonomy);
       const d = await api.get(current() + "/terms/" + seg(a.taxonomy));
+      const terms = rows(d.terms);
+      const unresolved = rows(d.unresolved);
+      // The provider compares assignments by the first variant when the
+      // entry locale has no term. Group IDs cannot be used as term IDs.
+      const expectedTermIds = [
+        ...terms.map((t) => str(t.id)),
+        ...unresolved.flatMap((x) => {
+          const [first] = rows(x.translations);
+          return first ? [str(first.id)] : [];
+        }),
+      ];
       return result({
-        terms: rows(d.terms).map((x) => pick(x, termKeys)),
-        unresolved: rows(d.unresolved).map((x) => pick(x, "translationGroup availableLocales")),
+        terms: terms.map((x) => pick(x, termKeys)),
+        unresolved: unresolved.map((x) => pick(x, "translationGroup availableLocales")),
+        expectedTermIds,
       });
     }
     case "Entry.lockStatus": {

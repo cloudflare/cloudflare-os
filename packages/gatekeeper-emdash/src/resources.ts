@@ -206,7 +206,7 @@ export function parseGrant(input: string, origin: string) {
       ref.id = ref.collection;
       delete ref.collection;
     }
-    if (kind === "Entry") ref.single = true;
+    if (kind === "Entry" || kind === "Byline") ref.single = true;
     if (kind !== "PluginTools" && url.hash) throw new Error("Unexpected resource fragment.");
     const names = new URLSearchParams(url.hash.slice(1)).getAll("tool");
     if (

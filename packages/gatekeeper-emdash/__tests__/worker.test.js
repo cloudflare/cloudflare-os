@@ -91,6 +91,24 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         if (msg.params.name === "byline_get")
           return result({ id: "one", displayName: "Alex", slug: "alex" });
         if (msg.params.name === "byline_list") return result({ items: [] });
+        if (msg.params.name === "site_export_start") {
+          assert.equal(msg.params.arguments.comments, false);
+          if (!msg.params.arguments.approvalId)
+            return Response.json({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [],
+                isError: true,
+                _meta: {
+                  code: "TRANSFER_APPROVAL_REQUIRED",
+                  details: { approvalId: "decision", expiresAt: "tomorrow" },
+                },
+              },
+            });
+          assert.equal(msg.params.arguments.approvalId, "decision");
+          return result({ operation: { id: "one", state: "running" } });
+        }
         if (msg.params.name === "extra__check") return result({ ok: true });
         if (
           msg.params.name !== "content_update" ||
@@ -130,9 +148,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
                 tools:
                   mode === "REST"
                     ? []
-                    : ["content_update", "byline_get", "byline_list", "extra__check"].map(
-                        (name) => ({ name, inputSchema: { type: "object" } }),
-                      ),
+                    : [
+                        "content_update",
+                        "byline_get",
+                        "byline_list",
+                        "extra__check",
+                        "site_export_start",
+                      ].map((name) => ({ name, inputSchema: { type: "object" } })),
               },
       });
     }
@@ -141,6 +163,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       const item = { id: crypto.randomUUID(), type: "posts", status: "draft", data };
       drafts.push(item);
       return Response.json({ success: true, data: { item, _rev: "1" } });
+    }
+    if (path === "settings" && req.method !== "GET") {
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      const patch = await req.json();
+      assert.deepEqual(patch, { title: "New title" });
+      return Response.json({ success: true, data: patch });
     }
     if (path === "menus/one") {
       assert.equal(new URL(req.url).searchParams.get("locale"), "en");
