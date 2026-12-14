@@ -128,7 +128,10 @@ export function allowedKinds(grant: Grant) {
   const actions: ActionKind[] = [];
   for (const k of seen) {
     for (const child of children[k] ?? []) seen.add(child);
-    for (const m of eligible[k]?.split(" ") ?? []) actions.push(kindFor(k, m));
+    for (const m of eligible[k]?.split(" ") ?? []) {
+      if (m === "setTerms" && grant.ref.kind === "Entry") continue;
+      actions.push(kindFor(k, m));
+    }
   }
   return actions;
 }

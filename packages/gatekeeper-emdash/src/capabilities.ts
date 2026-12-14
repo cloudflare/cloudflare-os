@@ -103,11 +103,11 @@ class Collection extends RpcTarget implements T.EmDashCollection {
     return new Pages(this.#s.pages("listEntries", { options }));
   }
 
-  async getEntry(id: string): Promise<T.EmDashEntry> {
+  async getEntry(id: string): Promise<T.EmDashCollectionEntry> {
     return new Entry(this.#s.child("Entry", id));
   }
 
-  async createDraft(input: T.EmDashNewEntry): Promise<T.EmDashEntry> {
+  async createDraft(input: T.EmDashNewEntry): Promise<T.EmDashCollectionEntry> {
     const idCreated = await this.#s.write("createDraft", { input });
     return new Entry(this.#s.child("Entry", idCreated));
   }
@@ -123,7 +123,7 @@ class Collection extends RpcTarget implements T.EmDashCollection {
     return this.#s.read("listAuthors");
   }
 
-  async duplicate(entryId: string): Promise<T.EmDashEntry> {
+  async duplicate(entryId: string): Promise<T.EmDashCollectionEntry> {
     const idCreated = await this.#s.write("duplicate", { entryId });
     return new Entry(this.#s.child("Entry", idCreated));
   }
@@ -135,7 +135,7 @@ class Collection extends RpcTarget implements T.EmDashCollection {
   async createTranslation(
     entryId: string,
     input: T.EmDashNewEntry & { locale: string },
-  ): Promise<T.EmDashEntry> {
+  ): Promise<T.EmDashCollectionEntry> {
     const idCreated = await this.#s.write("createTranslation", { entryId, input });
     return new Entry(this.#s.child("Entry", idCreated));
   }
@@ -152,7 +152,7 @@ class Collection extends RpcTarget implements T.EmDashCollection {
 }
 
 @validateRpc()
-class Entry extends RpcTarget implements T.EmDashEntry {
+class Entry extends RpcTarget implements T.EmDashCollectionEntry {
   #s: Session;
   constructor(session: Session) {
     super();

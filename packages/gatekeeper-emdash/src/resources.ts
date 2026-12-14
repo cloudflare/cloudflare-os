@@ -7,7 +7,7 @@ const definitions = {
   Collection: [
     "content/:collection",
     "Collection",
-    "Edit and translate entries in one collection.",
+    "Edit entries, translations and term assignments in one collection.",
   ],
   Entry: ["content/:collection/:id", "Entry", "Edit one article or page in one language."],
   MediaLibrary: ["media", "Media library", "Organize assets, folders and usage."],

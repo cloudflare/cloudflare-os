@@ -158,10 +158,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
               },
       });
     }
-    if (
-      path === "content/posts" &&
-      new URL(req.url).searchParams.get("q") === "Unpublished story"
-    ) {
+    if (path === "content/posts" && new URL(req.url).searchParams.get("cursor") === "more-drafts") {
       return Response.json({
         success: true,
         data: { items: [{ id: "late", status: "draft", data: { title: "Unpublished story" } }] },
@@ -257,7 +254,14 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         : path === "content/posts/one"
           ? { item, _rev: title }
           : path === "content/posts"
-            ? { items: [item, ...drafts] }
+            ? {
+                items: [item, ...drafts],
+                nextCursor:
+                  new URL(req.url).searchParams.get("limit") === "100" &&
+                  !new URL(req.url).searchParams.has("q")
+                    ? "more-drafts"
+                    : undefined,
+              }
             : path === "content/posts/trash"
               ? { items: [] }
               : null;

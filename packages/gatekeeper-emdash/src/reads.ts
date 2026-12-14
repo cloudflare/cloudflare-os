@@ -8,7 +8,6 @@ import {
   entry,
   entryPath,
   modelPath,
-  menuLink,
   privateNeed,
   type Need,
 } from "./access";
@@ -564,7 +563,17 @@ export async function lookup(
       const d = await api.get("menus/" + id(), { locale });
       add("menu", r.id, d.id, d.locale);
       const items = rows(d.items);
-      for (const item of items) add("menu-link", r.id, d.id, menuLink(item), d.locale);
+      // One observation discloses the whole flat list, including the
+      // ancestors that determine whether a nested item is visible. Record
+      // their original targets independently of later moves or retargets.
+      for (const item of items) {
+        if (item.type === "custom" || item.type === "taxonomy" || !item.referenceId) continue;
+        const collection =
+          item.referenceCollection ||
+          (item.type === "post" || item.type === "page" ? item.type + "s" : undefined);
+        if (collection) add("menu-target", collection, item.referenceId);
+        else protect();
+      }
       return result({
         ...pick(d, menuKeys),
         items: items.map((x) => ({

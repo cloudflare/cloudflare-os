@@ -52,10 +52,10 @@ export interface EmDashCollection {
   }): Promise<EmDashCursor<EmDashEntrySummary>>;
 
   /** Opens one entry by the ID returned by listEntries(). Each translation has its own ID. */
-  getEntry(id: string): Promise<EmDashEntry>;
+  getEntry(id: string): Promise<EmDashCollectionEntry>;
 
   /** Creates an unpublished entry. Omit locale to use the site's default locale. */
-  createDraft(input: EmDashNewEntry): Promise<EmDashEntry>;
+  createDraft(input: EmDashNewEntry): Promise<EmDashCollectionEntry>;
 
   /** Searches published entries within this collection. Use listEntries() for other statuses. */
   search(query: string, options?: EmDashSearchOptions): Promise<EmDashCursor<EmDashSearchHit>>;
@@ -64,7 +64,7 @@ export interface EmDashCollection {
   listAuthors(): Promise<EmDashPerson[]>;
 
   /** Creates a draft copy inside this collection. */
-  duplicate(entryId: string): Promise<EmDashEntry>;
+  duplicate(entryId: string): Promise<EmDashCollectionEntry>;
 
   /** Lists the locale variants of a member of this collection. Open a result with getEntry(). */
   translations(entryId: string): Promise<EmDashEntrySummary[]>;
@@ -73,7 +73,7 @@ export interface EmDashCollection {
   createTranslation(
     entryId: string,
     input: EmDashNewEntry & { locale: string },
-  ): Promise<EmDashEntry>;
+  ): Promise<EmDashCollectionEntry>;
 
   /** Lists deleted entries. Open a result with getTrashedEntry(). */
   listTrash(options?: {
@@ -82,6 +82,12 @@ export interface EmDashCollection {
 
   /** Opens a deleted entry to restore or permanently delete it. */
   getTrashedEntry(id: string): Promise<EmDashTrashedEntry>;
+}
+
+/** An entry opened through a collection, with access to shared term assignments. */
+export interface EmDashCollectionEntry extends EmDashEntry {
+  /** Replaces terms across the translation group. Pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
+  setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 }
 
 /** Editorial access to one entry in one locale. */
@@ -148,15 +154,12 @@ export interface EmDashEntry {
   /** Reads up to 50 linked IDs per field. Replace complete selections through the collection, as translations share them. */
   references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
 
-  /** Reads local terms and untranslated assignments. Pass expectedTermIds to setTerms() and retain those IDs in termIds for assignments to keep. */
+  /** Reads local terms and untranslated assignments. To edit them, open this entry through its collection, even on a single-language site. */
   terms(taxonomy: string): Promise<{
     terms: EmDashTermSummary[];
     unresolved: { translationGroup: string; availableLocales: string[] }[];
     expectedTermIds: string[];
   }>;
-
-  /** Changes assigned terms after checking the selection the caller reviewed. For translated entries, open through the collection. */
-  setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 
   /** Reports who holds the edit lock, including a co-editing room. */
   lockStatus(): Promise<EmDashLock>;

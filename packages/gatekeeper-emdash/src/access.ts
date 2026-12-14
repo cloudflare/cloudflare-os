@@ -91,18 +91,40 @@ export async function ensureParent(api: Source, r: Ref) {
   if (r.folder) assertId(obj((await api.get("media/folders/" + seg(r.folder))).item), r.folder);
 }
 
-/**
- * A menu item can keep its ID when retargeted. Each observed item, including
- * every ancestor, must still be visible with the same parent and target.
- */
-export function menuLink(item: Data) {
-  return JSON.stringify([
-    str(item.id),
-    item.parentId,
-    item.type,
-    item.referenceCollection,
-    item.referenceId,
-  ]);
+/** Walk an authorized collection without retaining entire entry bodies between pages. */
+export async function* contentPages(api: Source, collection: string, options: Data) {
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await api.get(collectionPath(collection), { ...options, cursor });
+    yield rows(page.items);
+    if (!page.nextCursor) return;
+    cursor = str(page.nextCursor);
+    if (seen.has(cursor) || seen.size >= 100)
+      throw new Error("EmDash did not return a complete collection within the request limit.");
+    seen.add(cursor);
+  } while (cursor);
+}
+
+// EmDash shows all menu links to draft readers. Other readers can see
+// links to a published row or translation group. Remember the IDs seen so
+// far so several links in one collection can share a single paged scan.
+async function menuAccess(api: Source, collection: string) {
+  if (await drafts(api, collection)) return async () => true;
+  const visible = new Set<string>();
+  const pages = contentPages(api, collection, { status: "published", limit: 100 });
+  return async (id: string) => {
+    while (!visible.has(id)) {
+      const page = await pages.next();
+      if (page.done) return false;
+      for (const row of page.value) {
+        if (row.status !== "published") continue;
+        visible.add(str(row.id));
+        if (row.translationGroup) visible.add(str(row.translationGroup));
+      }
+    }
+    return true;
+  };
 }
 
 // Observer credentials never receive a URL from another account. Only these known
@@ -111,7 +133,7 @@ async function probe(
   api: Source,
   kind: string,
   ids: string[],
-  menus: Map<string, Set<string>>,
+  targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -194,19 +216,15 @@ async function probe(
     case "taxonomies":
       return read(kind, { locale: a });
     case "menu":
-    case "menu-link": {
-      // EmDash omits unpublished targets and their descendants for some readers.
-      // Check the original links against the observer's view, fetched once per menu.
-      const locale = kind === "menu" ? c : ids[3];
-      const key = JSON.stringify([a, b, locale]);
-      let visible = menus.get(key);
-      if (!visible) {
-        const menu = await api.get("menus/" + seg(a), { locale });
-        if (menu.id !== b) return false;
-        visible = new Set(rows(menu.items).map(menuLink));
-        menus.set(key, visible);
+      return (await api.get("menus/" + seg(a), { locale: c })).id === b;
+    case "menu-target": {
+      if (ids.length !== 2) return false;
+      let allowed = targets.get(a);
+      if (!allowed) {
+        allowed = await menuAccess(api, a);
+        targets.set(a, allowed);
       }
-      return kind === "menu" || visible.has(c);
+      return allowed(b);
     }
     case "section":
     case "area":
@@ -235,7 +253,7 @@ export async function canRead(api: Source, ids: string[]) {
   // Never combine the old user's permissions with the new user's.
   const epoch = await api.epoch();
   const results: boolean[] = [];
-  const menus = new Map<string, Set<string>>();
+  const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;
     try {
@@ -255,7 +273,7 @@ export async function canRead(api: Source, ids: string[]) {
           api,
           root.name,
           args.map((a) => a.id),
-          menus,
+          targets,
         ),
       );
     } catch (e) {

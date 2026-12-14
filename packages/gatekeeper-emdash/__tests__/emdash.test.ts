@@ -706,20 +706,44 @@ describe("domain behavior and observer coverage", () => {
   it("sanitizes invalid provider JSON before logging", () => {
     expect(() => parseJson("private response")).toThrow(/^EmDash returned invalid JSON\.$/);
   });
-  it("verifies each visible menu item with the observer's filtered menu", async () => {
+  it("keeps access after menu moves and retargets when the original targets are still public", async () => {
     const { api, get, session, queue } = setup();
     const menu = { id: "nav", name: "main", locale: "en" };
-    get.mockResolvedValueOnce({
-      ...menu,
-      items: [{ id: "home" }, { id: "draft" }, { id: "child" }],
-    });
+    const parent = { id: "p", type: "post", referenceId: "group" };
+    const child = {
+      id: "c",
+      type: "content",
+      referenceCollection: "posts",
+      referenceId: "other",
+      parentId: "p",
+    };
+    get.mockResolvedValueOnce({ ...menu, items: [parent, child, { id: "home", type: "custom" }] });
     await (await session({ kind: "Menu", id: "main", locale: "en" })).read("read");
     const ids = queue.authorizeObservation.mock.calls[0][0].subresources!;
-    get.mockResolvedValueOnce({ ...menu, items: [{ id: "home" }] });
-    expect(await canRead(api, ids)).toEqual([true, true, false, false]);
-    expect(get).toHaveBeenCalledTimes(2);
+    get
+      .mockResolvedValueOnce({
+        ...menu,
+        items: [
+          { ...parent, referenceId: "new" },
+          { ...child, parentId: null },
+        ],
+      })
+      .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"))
+      .mockResolvedValueOnce({ items: [{ id: "other", status: "published" }], nextCursor: "more" })
+      .mockResolvedValueOnce({
+        items: [{ id: "translation", translationGroup: "group", status: "published" }],
+      });
+    expect(await canRead(api, ids)).toEqual([true, true, true]);
+    expect(get).toHaveBeenCalledTimes(5);
+    expect(get).toHaveBeenLastCalledWith("content/posts", {
+      cursor: "more",
+      status: "published",
+      limit: 100,
+    });
+    get.mockResolvedValueOnce({ ...menu, id: "different", items: [] });
+    expect(await canRead(api, ids)).toEqual([false, true, true]);
   });
-  it("does not substitute a public target for an observed draft link with the same menu item ID", async () => {
+  it("still checks a draft ancestor after a public link replaces it and the child moves", async () => {
     const { api, get, session, queue } = setup();
     const menu = { id: "nav", name: "main", locale: "en" };
     const parent = { id: "parent", type: "post", referenceId: "draft" };
@@ -727,10 +751,21 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValueOnce({ ...menu, items: [parent, child] });
     await (await session({ kind: "Menu", id: "main", locale: "en" })).read("read");
     const ids = queue.authorizeObservation.mock.calls[0][0].subresources!;
-    get.mockResolvedValueOnce({ ...menu, items: [{ ...parent, referenceId: "public" }, child] });
-    expect(await canRead(api, ids)).toEqual([true, false, true]);
-    get.mockResolvedValueOnce({ ...menu, items: [parent, { ...child, parentId: null }] });
-    expect(await canRead(api, ids)).toEqual([true, true, false]);
+    const changed = {
+      ...menu,
+      items: [
+        { ...parent, referenceId: "public" },
+        { ...child, parentId: null },
+      ],
+    };
+    get
+      .mockResolvedValueOnce(changed)
+      .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"))
+      .mockResolvedValueOnce({ items: [{ id: "public", status: "published" }] });
+    expect(await canRead(api, ids)).toEqual([true, false]);
+    get.mockResolvedValueOnce(changed);
+    expect(await canRead(api, ids)).toEqual([true, true]);
+    expect(get).toHaveBeenLastCalledWith("content/posts/trash", { limit: 1 });
   });
   it("does not silently return published search hits for a draft query", async () => {
     const { session, get } = setup();
@@ -929,22 +964,26 @@ describe("domain behavior and observer coverage", () => {
       unresolved: [{ translationGroup: "translation", availableLocales: ["fr", "de"] }],
     });
   });
-  it("does not infer sole membership from a list that omits trashed translations", async () => {
+  it("offers setTerms only through a collection and never infers sole ownership from visible translations", async () => {
+    for (const ref of [article, grant.ref, { kind: "Collection", id: "posts" } as const]) {
+      const allowed = ref.kind !== "Entry";
+      expect(sessionTypes(source, ref.kind).includes("setTerms(")).toBe(allowed);
+      expect(allowedKinds({ ...grant, ref }).some((k) => k.tag === "emdash-entry-setterms")).toBe(
+        allowed,
+      );
+    }
     const { session, queue, get } = setup();
-    get
-      .mockResolvedValueOnce({ item: story, _rev: "1" })
-      .mockResolvedValueOnce({ translations: [story] });
     const entry = await session(article);
     await expect(
       entry.write("setTerms", { taxonomy: "topics", termIds: [], expectedTermIds: [] }),
     ).rejects.toThrow("collection");
     expect(queue.submitAction).not.toHaveBeenCalled();
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
   });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
     get.mockResolvedValue({ item: { ...story, translationGroup: null }, _rev: "1" });
-    const entry = await session(article);
+    const entry = await session({ ...article, single: false });
     await entry.write("setTerms", {
       taxonomy: "topics",
       termIds: ["1", "2"],
@@ -959,7 +998,7 @@ describe("domain behavior and observer coverage", () => {
       .mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" })
       .mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" });
     await (
-      await session(article)
+      await session({ ...article, single: false })
     ).write("setTerms", {
       taxonomy: "topics",
       termIds: ["2"],

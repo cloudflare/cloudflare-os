@@ -739,17 +739,11 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     if (changes.bylines && revisions && Object.keys(touched).length)
       throw new Error("Save bylines separately from draft fields.");
     live =
-      live ||
-      (item.status === "published" &&
-        (!revisions || !!changes.bylines || !!changes.seo || method === "setTerms"));
+      live || (item.status === "published" && (!revisions || !!changes.bylines || !!changes.seo));
   } else live = live || item.status === "published";
   if (item.translationGroup && writesGroup) {
-    // The translations list excludes trashed siblings, which keep their
-    // group assignments after restoration. It cannot prove sole membership.
     if (r.single)
-      throw new ActionApplyError(
-        "A shared term assignment requires access through the collection.",
-      );
+      throw new ActionApplyError("A shared assignment requires access through the collection.");
     const data = await api.get(entryPath(r) + "/translations");
     const siblings = rows(data.translations).filter((t) => t.id !== r.id);
     if (siblings.some((t) => t.status === "published" || t.status === "scheduled" || t.scheduledAt))

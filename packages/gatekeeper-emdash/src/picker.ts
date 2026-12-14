@@ -1,7 +1,7 @@
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, modelPath, asset, collectionPath } from "./access";
+import { entry, modelPath, asset, contentPages } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
@@ -167,38 +167,30 @@ export class Picker extends RpcTarget implements PickerApi {
         options.push({ value, title, subtitle });
     };
     if (kind === "Entry") {
-      // Public search ignores bearer credentials. Search inside collections
-      // so EmDash applies the editor's draft permissions. Limit concurrency
-      // and stop once the autocomplete has enough matches.
+      // EmDash applies q before overlaying unpublished revisions. Match
+      // the actual display title and ID on the authorized collection pages.
       const catalog = rows((await api.get("schema/collections")).items);
       const collections = query ? catalog : catalog.slice(0, 6);
       for (let i = 0; i < collections.length && options.length < 40; i += 4) {
-        const batch = await Promise.all(
+        await Promise.all(
           collections.slice(i, i + 4).map(async (model) => {
             const collection = str(model.slug);
-            const page = await api
-              .get(collectionPath(collection), {
-                q: query || undefined,
-                limit: query ? 40 : 8,
-              })
-              .catch((error) => {
-                if (error instanceof ProviderError && [403, 404].includes(error.status))
-                  return { items: [] };
-                throw error;
-              });
-            return {
-              collection,
-              items: rows(page.items),
-              titleField: str(model.titleField || "title"),
-            };
+            const titleField = str(model.titleField || "title");
+            try {
+              for await (const items of contentPages(api, collection, { limit: query ? 100 : 8 })) {
+                for (const item of items) {
+                  if (options.length >= 40) return;
+                  const data = obj(item.data);
+                  add(item.id, { ...item, title: data[titleField] ?? data.title }, collection);
+                }
+                if (!query || options.length >= 40) return;
+              }
+            } catch (error) {
+              if (error instanceof ProviderError && [403, 404].includes(error.status)) return;
+              throw error;
+            }
           }),
         );
-        for (const { collection, items, titleField } of batch) {
-          for (const item of items) {
-            const data = obj(item.data);
-            add(item.id, { ...item, title: data[titleField] ?? data.title }, collection);
-          }
-        }
       }
       return options.slice(0, 40);
     }

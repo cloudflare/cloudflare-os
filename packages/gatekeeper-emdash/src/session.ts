@@ -266,6 +266,10 @@ export class Actions {
     return overlay(base, r, method, args, relevant, !cursor);
   }
   async stage(view: View, ref: Ref, method: string, args: Data) {
+    // Even a new entry has a translation group. Trashed translations keep
+    // their assignments and are omitted from the list of live siblings.
+    if (ref.single && method === "setTerms")
+      throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.api.epoch();
     const r = this.#ref(ref, epoch);
     const key = "pending:" + crypto.randomUUID();

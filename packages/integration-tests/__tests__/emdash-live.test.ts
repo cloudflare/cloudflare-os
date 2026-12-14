@@ -214,6 +214,13 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   expect(saved.item.data.title).toBe("Approved");
   expect(saved.item.status).toBe("draft");
   expect(saved._rev).not.toBe(initial._rev);
+  // EmDash filters q against the original title before it overlays this saved revision.
+  const renamed = await picker.choices("Approved", [entryPattern]);
+  expect(renamed).toContainEqual(expect.objectContaining({
+    value: site + "/_emdash/admin/content/posts/" + id, title: "Approved",
+  }));
+  expect((await picker.choices("Original", [entryPattern])).map(d => d.value))
+    .not.toContain(site + "/_emdash/admin/content/posts/" + id);
   desk = await openDesk();
   expect((await desk.read(id)).revision).toBe(saved._rev);
 
