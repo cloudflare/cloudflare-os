@@ -2371,11 +2371,12 @@ function positionImageControls() {
   Object.assign(imageControls.style, { display: "block", left: Math.round(r.left) + "px", top: Math.round(r.top) + "px", width: Math.round(r.width) + "px", height: Math.round(r.height) + "px" });
 }
 function selectImage(img: HTMLElement) {
+  caretFocus = false;
+  navigated = pickedItem = null;
   if (selectedImage !== img) {
     selectedImage?.classList.remove("image-selected");
     selectedImage = img;
     img.classList.add("image-selected");
-    navigated = pickedItem = null;
     focusReporter?.schedule();
   }
   positionImageControls();
@@ -5541,7 +5542,7 @@ page.addEventListener("transitionend", (e) => {
   if (e.target === page && e.propertyName === "max-width") queueFocusRing();
 });
 window.addEventListener("resize", () => {
-  if (selectedImage) positionImageControls();
+  if (selectedImage) { positionImageControls(); focusReporter?.schedule(); }
   scheduleOutline();
   scheduleUi();
 });
@@ -5575,11 +5576,22 @@ const activeRange = () =>
 // The spot navigated to, until the user acts elsewhere; while its scroll runs, scrolling isn't theirs.
 let navigated: Anchor | null = null, navScrolling = false, navScrollTimer: number | null = null;
 
+function imageInView(img: Element): boolean {
+  const r = img.getBoundingClientRect();
+  const view = canvas.getBoundingClientRect();
+  if (view.width === 0 && view.height === 0 && r.width === 0 && r.height === 0) return true;
+  const top = Math.max(view.top, bar.getBoundingClientRect().bottom);
+  const bottom = view.height > 0 ? view.bottom : innerHeight;
+  const right = view.width > 0 ? view.right : innerWidth;
+  return r.width > 0 && r.height > 0 && r.bottom > top && r.top < bottom && r.right > view.left && r.left < right;
+}
 function focusSpot(): FocusSpot | null | false {
   if (!connectedOnce || isExport) return false;
   const target = navigated && resolveAnchor(editor, navigated);
   if (target) return describeTarget(target);
-  if (selectedImage && editor.contains(selectedImage)) return describeImage(editor, selectedImage);
+  if (selectedImage && editor.contains(selectedImage) && (resizingImage || imageInView(selectedImage))) {
+    return describeImage(editor, selectedImage);
+  }
   const units = selectedUnits();
   if (units.length) return describeUnits(editor, units);
   if (pickedItem && !editor.contains(pickedItem)) pickedItem = null;

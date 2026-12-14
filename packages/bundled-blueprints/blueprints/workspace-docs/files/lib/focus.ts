@@ -1288,35 +1288,51 @@ export function describeUnits(editor: Element, units: Element[]): FocusSpot | nu
   return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: unitsText(editor, units) } : null;
 }
 
+const ZERO_LEN_RE = /^0+(?:\.0+)?(?:[a-z%]+)?$/;
+const INSET_PROPS = new Set([
+  "top", "bottom", "inset",
+  "inset-block", "inset-block-start", "inset-block-end",
+  "inset-inline", "inset-inline-start", "inset-inline-end",
+]);
+const MARGIN_PROPS = new Set([
+  "margin", "margin-top", "margin-bottom",
+  "margin-block", "margin-block-start", "margin-block-end",
+  "margin-inline", "margin-inline-start", "margin-inline-end",
+]);
+const ALWAYS_REORDER_PROPS = new Set(["all", "grid-row", "grid-row-start", "grid-row-end", "grid-area", "offset", "offset-path"]);
+const NON_NONE_REORDER_PROPS = new Set(["float", "transform", "translate", "rotate", "scale"]);
+const BROAD_NON_LOCAL_RE = /~|:(?:has|nth-|first-|last-|only-|empty)\b/i;
 const isReorderedDisplay = (v: string) =>
   v === "contents" || v.startsWith("inline") || v === "table-header-group" || v === "table-footer-group" || v === "table-cell";
-const hasRelativeInset = (st: CSSStyleDeclaration | undefined, checkPending: boolean): boolean => {
+const hasComputedRelativeInset = (st: CSSStyleDeclaration | undefined): boolean => {
   if (!st) return false;
-  for (const p of ["top", "bottom", "inset", "inset-block", "inset-block-start", "inset-block-end", "inset-inline", "inset-inline-start", "inset-inline-end"]) {
+  for (const p of INSET_PROPS) {
     const v = st.getPropertyValue(p).trim().toLowerCase();
-    if (v && v !== "auto" && !/^0+(?:\.0+)?(?:[a-z%]+)?$/.test(v)) return true;
-  }
-  if (checkPending) {
-    for (let i = 0; i < st.length; i++) {
-      const p = st[i];
-      if ((p === "top" || p === "bottom" || p === "inset-block-start" || p === "inset-block-end" || p === "inset-inline-start" || p === "inset-inline-end") && !st.getPropertyValue(p)) return true;
-    }
+    if (v && v !== "auto" && !ZERO_LEN_RE.test(v)) return true;
   }
   return false;
 };
-const hasReorderStyle = (el: Element, isDirectChild: boolean): boolean => {
-  const st = (el as HTMLElement).style;
+const hasReorderDecl = (
+  st: CSSStyleDeclaration | undefined,
+  isDirectChild: boolean,
+  insetActive?: (inlinePos: string) => boolean,
+): boolean => {
   if (!st || !st.length) return false;
+  let sawInset = false;
   for (let i = 0; i < st.length; i++) {
     const prop = st[i];
-    if (prop === "all" || prop === "grid-row" || prop === "grid-row-start" || prop === "grid-row-end" || prop === "grid-area" || prop === "offset" || prop === "offset-path") return true;
+    if (ALWAYS_REORDER_PROPS.has(prop)) return true;
     if (prop === "position") {
       const v = st.getPropertyValue(prop).trim().toLowerCase();
-      if (v === "static") continue;
-      if (v === "relative") { if (hasRelativeInset(st, true)) return true; continue; }
-      return true;
+      if (v !== "static" && v !== "relative") return true;
+      continue;
     }
-    if (prop === "float" || prop === "transform" || prop === "translate" || prop === "rotate" || prop === "scale") {
+    if (INSET_PROPS.has(prop)) {
+      const v = st.getPropertyValue(prop).trim().toLowerCase();
+      if (!v || (v !== "auto" && !ZERO_LEN_RE.test(v))) sawInset = true;
+      continue;
+    }
+    if (NON_NONE_REORDER_PROPS.has(prop)) {
       if (st.getPropertyValue(prop).trim().toLowerCase() !== "none") return true;
       continue;
     }
@@ -1326,22 +1342,121 @@ const hasReorderStyle = (el: Element, isDirectChild: boolean): boolean => {
       continue;
     }
     if (prop === "order") { if (st.getPropertyValue(prop).trim() !== "0") return true; continue; }
-    if (
-      prop === "margin" || prop === "margin-top" || prop === "margin-bottom" ||
-      prop === "margin-block" || prop === "margin-block-start" || prop === "margin-block-end" ||
-      prop === "margin-inline" || prop === "margin-inline-start" || prop === "margin-inline-end"
-    ) {
+    if (MARGIN_PROPS.has(prop)) {
       const v = st.getPropertyValue(prop);
       if (!v || v.includes("-") || v.includes("(")) return true;
     }
   }
+  if (!sawInset) return false;
+  if (insetActive) return insetActive(st.getPropertyValue("position").trim().toLowerCase());
+  return true;
+};
+const hasElementReorderStyle = (el: Element, isDirectChild: boolean, hasImportantPos = false): boolean =>
+  hasReorderDecl((el as HTMLElement).style, isDirectChild, (inlinePos) => inlinePos !== "static" || hasImportantPos);
+const splitSelectorList = (raw: string): string[] => {
+  const out: string[] = [];
+  let start = 0, depth = 0, quote = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\") { i++; continue; }
+    if (quote) { if (ch === quote) quote = ""; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === "(" || ch === "[") depth++;
+    else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+    else if (ch === "," && depth === 0) { out.push(raw.slice(start, i).trim()); start = i + 1; }
+  }
+  out.push(raw.slice(start).trim());
+  return out;
+};
+type SiblingScope = "none" | "adjacent" | "broad";
+const analyzeSelector = (sel: string, attrs: Set<string>): SiblingScope => {
+  let quote = "", stripped = "", bracketDepth = 0;
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === "\\") { i++; continue; }
+    if (quote) { if (ch === quote) quote = ""; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === "[") {
+      if (bracketDepth++ === 0) {
+        const m = /^\s*([a-zA-Z_][\w-]*)/.exec(sel.slice(i + 1));
+        if (m) attrs.add(m[1].toLowerCase());
+      }
+      continue;
+    }
+    if (ch === "]" && bracketDepth > 0) { bracketDepth--; continue; }
+    if (bracketDepth === 0) stripped += ch;
+  }
+  if (BROAD_NON_LOCAL_RE.test(stripped)) return "broad";
+  const pluses = stripped.match(/\+/g)?.length ?? 0;
+  if (pluses > 1) return "broad";
+  return pluses === 1 ? "adjacent" : "none";
+};
+const scanReorderRules = (
+  doc: Document | null,
+): { rawAny: string[]; rawDirect: string[]; hasImportantPos: boolean; key: string } => {
+  const rawAny: string[] = [], rawDirect: string[] = [];
+  let hasImportantPos = false;
+  if (!doc?.styleSheets?.length) return { rawAny, rawDirect, hasImportantPos, key: "" };
+  const visit = (rules: CSSRuleList) => {
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if ("selectorText" in rule && "style" in rule) {
+        const sr = rule as CSSStyleRule;
+        if (sr.selectorText) {
+          if (hasReorderDecl(sr.style, false)) rawAny.push(sr.selectorText);
+          else if (hasReorderDecl(sr.style, true)) rawDirect.push(sr.selectorText);
+          if (!hasImportantPos && sr.style.getPropertyPriority("position")) {
+            const pos = sr.style.getPropertyValue("position").trim().toLowerCase();
+            if (pos && pos !== "static") hasImportantPos = true;
+          }
+        }
+      }
+      if ("cssRules" in rule) {
+        try { visit((rule as CSSGroupingRule).cssRules); } catch {}
+      }
+    }
+  };
+  for (let i = 0; i < doc.styleSheets.length; i++) {
+    const sheet = doc.styleSheets[i];
+    if (sheet.disabled) continue;
+    try { visit(sheet.cssRules); } catch {}
+  }
+  return { rawAny, rawDirect, hasImportantPos, key: `${hasImportantPos ? "1" : "0"}\x01${rawAny.join("\0")}\x02${rawDirect.join("\0")}` };
+};
+const compileReorderSelectors = (
+  editor: Element,
+  rawAny: string[],
+  rawDirect: string[],
+): { anySelector: string; directSelector: string; siblingScope: SiblingScope; attrs: string[] } => {
+  const any = new Set<string>(), direct = new Set<string>(), attrs = new Set<string>(["style", "class"]);
+  let siblingScope: SiblingScope = "none";
+  const bumpScope = (s: SiblingScope) => {
+    if (s === "broad" || (s === "adjacent" && siblingScope === "none")) siblingScope = s;
+  };
+  const addValid = (raw: string, bucket: Set<string>, supersedes?: Set<string>) => {
+    for (const part of splitSelectorList(raw)) {
+      if (!part || any.has(part) || bucket.has(part)) continue;
+      try { editor.matches(part); } catch { continue; }
+      supersedes?.delete(part);
+      bucket.add(part);
+      bumpScope(analyzeSelector(part, attrs));
+    }
+  };
+  for (const sel of rawAny) addValid(sel, any, direct);
+  for (const sel of rawDirect) addValid(sel, direct);
+  return { anySelector: [...any].join(","), directSelector: [...direct].join(","), siblingScope, attrs: [...attrs].sort() };
+};
+const matchesReorderRules = (el: Element, isDirectChild: boolean, anySel: string, directSel: string): boolean => {
+  if (anySel && (el.matches(anySel) || (el.firstElementChild !== null && el.querySelector(anySel) !== null))) return true;
+  if (isDirectChild && directSel && el.matches(directSel)) return true;
   return false;
 };
-const subtreeHasReorderStyle = (el: Element, isDirectChild: boolean): boolean => {
-  if (hasReorderStyle(el, isDirectChild)) return true;
+const subtreeHasReorder = (el: Element, isDirectChild: boolean, entry: LayoutIndex): boolean => {
+  if (hasElementReorderStyle(el, isDirectChild, entry.hasImportantPos)) return true;
+  if (matchesReorderRules(el, isDirectChild, entry.anySelector, entry.directSelector)) return true;
   if (!el.firstElementChild) return false;
   for (const child of el.querySelectorAll("[style]")) {
-    if (hasReorderStyle(child, false)) return true;
+    if (hasElementReorderStyle(child, false, entry.hasImportantPos)) return true;
   }
   return false;
 };
@@ -1350,34 +1465,51 @@ const rootChildOf = (editor: Element, node: Node): Element | null => {
   while (cur && cur.parentElement && cur.parentElement !== editor) cur = cur.parentElement;
   return cur && cur.parentElement === editor ? cur : null;
 };
+const nextElementFrom = (node: Node | null): Element | null => {
+  for (let cur = node; cur; cur = cur.nextSibling) {
+    if (cur.nodeType === Node.ELEMENT_NODE) return cur as Element;
+  }
+  return null;
+};
 interface LayoutIndex {
   observer: MutationObserver | null;
+  attrsKey: string;
   dirty: boolean;
+  ruleKey: string;
+  anySelector: string;
+  directSelector: string;
+  siblingScope: SiblingScope;
+  hasImportantPos: boolean;
   breakpoints: Element[];
   breakpointSet: Set<Element>;
   allReordered: boolean;
 }
 const layoutCache = new WeakMap<Element, LayoutIndex>();
+const rootStatusChanged = (entry: LayoutIndex, root: Element | null): boolean =>
+  root !== null && entry.breakpointSet.has(root) !== subtreeHasReorder(root, true, entry);
 function mutationsAffectLayout(editor: Element, entry: LayoutIndex, records: MutationRecord[]): boolean {
   for (const rec of records) {
     if (rec.type === "attributes") {
-      if (rec.target === editor) return true;
-      if (rec.attributeName !== "style") continue;
+      if (rec.target === editor || entry.siblingScope === "broad") return true;
       const root = rootChildOf(editor, rec.target);
-      if ((root && entry.breakpointSet.has(root)) || (rec.target.nodeType === Node.ELEMENT_NODE && hasReorderStyle(rec.target as Element, rec.target === root))) return true;
+      if (!root) continue;
+      if (rootStatusChanged(entry, root)) return true;
+      if (entry.siblingScope === "adjacent" && rootStatusChanged(entry, root.nextElementSibling)) return true;
     } else if (rec.type === "childList") {
-      if (rec.addedNodes.length > 64) return true;
+      if (entry.siblingScope === "broad" || rec.addedNodes.length > 64) return true;
       if (rec.target !== editor) {
         const root = rootChildOf(editor, rec.target);
-        if (root && entry.breakpointSet.has(root)) return true;
-      } else if (entry.breakpointSet.size) {
-        for (const n of rec.removedNodes) {
-          if (n.nodeType === Node.ELEMENT_NODE && entry.breakpointSet.has(n as Element)) return true;
+        if (rootStatusChanged(entry, root)) return true;
+      } else {
+        if (entry.breakpointSet.size) {
+          for (const n of rec.removedNodes) {
+            if (n.nodeType === Node.ELEMENT_NODE && entry.breakpointSet.has(n as Element)) return true;
+          }
         }
-      }
-      const direct = rec.target === editor;
-      for (const n of rec.addedNodes) {
-        if (n.nodeType === Node.ELEMENT_NODE && subtreeHasReorderStyle(n as Element, direct)) return true;
+        for (const n of rec.addedNodes) {
+          if (n.nodeType === Node.ELEMENT_NODE && subtreeHasReorder(n as Element, true, entry)) return true;
+        }
+        if (entry.siblingScope === "adjacent" && rootStatusChanged(entry, nextElementFrom(rec.nextSibling))) return true;
       }
     }
   }
@@ -1387,12 +1519,15 @@ function layoutIndex(editor: Element): LayoutIndex {
   let entry = layoutCache.get(editor);
   const invalidate = (e: LayoutIndex) => { e.dirty = true; e.breakpoints = []; e.breakpointSet.clear(); };
   if (!entry) {
-    const created: LayoutIndex = { observer: null, dirty: true, breakpoints: [], breakpointSet: new Set(), allReordered: false };
+    const created: LayoutIndex = {
+      observer: null, attrsKey: "class,style", dirty: true, ruleKey: "", anySelector: "", directSelector: "",
+      siblingScope: "none", hasImportantPos: false, breakpoints: [], breakpointSet: new Set(), allReordered: false,
+    };
     if (typeof MutationObserver === "function") {
       const obs = new MutationObserver((records) => {
         if (!created.dirty && mutationsAffectLayout(editor, created, records)) invalidate(created);
       });
-      obs.observe(editor, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class"] });
+      obs.observe(editor, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
       created.observer = obs;
     }
     layoutCache.set(editor, created);
@@ -1401,15 +1536,32 @@ function layoutIndex(editor: Element): LayoutIndex {
     const pending = entry.observer.takeRecords();
     if (!entry.dirty && pending.length && mutationsAffectLayout(editor, entry, pending)) invalidate(entry);
   }
-  if (!entry.dirty) return entry;
-  const breakpoints: Element[] = [];
-  const breakpointSet = new Set<Element>();
   const edCs = editor.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(editor) : null;
   const edDir = edCs?.flexDirection || (editor as HTMLElement).style?.flexDirection;
   const allReordered = edDir === "column-reverse" || edDir === "row-reverse";
+  const rules = allReordered ? { rawAny: [], rawDirect: [], hasImportantPos: false, key: "" } : scanReorderRules(editor.ownerDocument);
+  if (!entry.dirty && (allReordered !== entry.allReordered || rules.key !== entry.ruleKey)) invalidate(entry);
+  if (!entry.dirty) return entry;
+  const breakpoints: Element[] = [];
+  const breakpointSet = new Set<Element>();
+  const { anySelector, directSelector, siblingScope, attrs } = allReordered
+    ? { anySelector: "", directSelector: "", siblingScope: "none" as SiblingScope, attrs: ["class", "style"] }
+    : compileReorderSelectors(editor, rules.rawAny, rules.rawDirect);
+  const attrsKey = attrs.join(",");
+  if (entry.observer && attrsKey !== entry.attrsKey) {
+    entry.observer.disconnect();
+    entry.observer.observe(editor, { childList: true, subtree: true, attributes: true, attributeFilter: attrs });
+    entry.attrsKey = attrsKey;
+  }
   if (!allReordered) {
-    for (const el of editor.querySelectorAll("[style]")) {
-      if (!hasReorderStyle(el, el.parentElement === editor)) continue;
+    const combined = ["[style]", anySelector, directSelector].filter(Boolean).join(",");
+    for (const el of editor.querySelectorAll(combined)) {
+      const direct = el.parentElement === editor;
+      const reordered =
+        hasElementReorderStyle(el, direct, rules.hasImportantPos) ||
+        (anySelector !== "" && el.matches(anySelector)) ||
+        (direct && directSelector !== "" && el.matches(directSelector));
+      if (!reordered) continue;
       const root = rootChildOf(editor, el);
       if (root && !breakpointSet.has(root)) {
         breakpointSet.add(root);
@@ -1417,6 +1569,11 @@ function layoutIndex(editor: Element): LayoutIndex {
       }
     }
   }
+  entry.ruleKey = rules.key;
+  entry.anySelector = anySelector;
+  entry.directSelector = directSelector;
+  entry.siblingScope = siblingScope;
+  entry.hasImportantPos = rules.hasImportantPos;
   entry.breakpoints = breakpoints;
   entry.breakpointSet = breakpointSet;
   entry.allReordered = allReordered;
@@ -1428,7 +1585,7 @@ const isOutOfFlow = (n: Element): boolean => {
   const st = (n as HTMLElement).style;
   const prop = (k: "position" | "cssFloat" | "display" | "transform" | "translate" | "rotate" | "scale") => cs?.[k] || st?.[k];
   const pos = prop("position"), flt = prop("cssFloat"), disp = prop("display");
-  const shiftedPos = !!pos && pos !== "static" && (pos !== "relative" || hasRelativeInset(cs || st, !cs));
+  const shiftedPos = !!pos && pos !== "static" && (pos !== "relative" || (cs ? hasComputedRelativeInset(cs) : hasElementReorderStyle(n, true)));
   return shiftedPos || (!!flt && flt !== "none") || (!!disp && isReorderedDisplay(disp)) ||
     (["transform", "translate", "rotate", "scale"] as const).some((k) => { const v = prop(k); return !!v && v !== "none"; });
 };

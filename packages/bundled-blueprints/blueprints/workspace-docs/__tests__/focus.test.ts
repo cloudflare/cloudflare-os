@@ -1348,4 +1348,188 @@ describe("the heading being read", () => {
     at(logical, "c").getBoundingClientRect = () => new DOMRect(0, 78, 100, 20);
     expect(headingInView(logical, 88, false)).toEqual({ anchor: "block/c", label: "C" });
   });
+
+  it("tracks stylesheet-driven reordering, CSSOM rule edits, sibling combinators, attribute selectors, and skips inert insets", () => {
+    const style = document.createElement("style");
+    style.textContent = '.canvas { position: fixed; inset: 0; } .benign { color: blue; } .pin + h2 { position: fixed; top: 0; } .pin\\,now, [data-label="::"] { position: fixed; top: 0; } .dynamic { color: red; } .shift { color: green; }';
+    document.head.append(style);
+    try {
+      const ed = editorWith(
+        '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c" class="canvas">Pinned</h2>',
+      );
+      at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+      at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+      at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/c", label: "Pinned" });
+
+      // Sibling combinator (+): benign class edits skip full rebuilds while adding .pin to the preceding sibling indexes the following h2.
+      const sib = editorWith(
+        '<h2 data-block-id="a">Intro</h2><p data-block-id="p">Trigger</p><h2 data-block-id="b">Next</h2><h2 data-block-id="c">Target</h2>',
+      );
+      at(sib, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+      at(sib, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+      at(sib, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+      expect(headingInView(sib, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+      const sibQsa = vi.spyOn(sib, "querySelectorAll");
+      at(sib, "b").classList.add("benign");
+      expect(headingInView(sib, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+      expect(sibQsa).toHaveBeenCalledTimes(0);
+      at(sib, "b").classList.add("pin");
+      at(sib, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      expect(headingInView(sib, 88, false)).toEqual({ anchor: "block/c", label: "Target" });
+      expect(sibQsa).toHaveBeenCalledTimes(1);
+      sibQsa.mockRestore();
+
+      // Escaped comma and quoted "::" in attribute selectors are preserved and observed after warmup.
+      const esc = editorWith(
+        '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c">Quoted</h2>',
+      );
+      at(esc, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+      at(esc, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+      at(esc, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+      expect(headingInView(esc, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+      at(esc, "c").setAttribute("data-label", "::");
+      at(esc, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      expect(headingInView(esc, 88, false)).toEqual({ anchor: "block/c", label: "Quoted" });
+
+      // In-place CSSOM rule mutations (fixed position, or position:relative activating an inline inset) invalidate the cache.
+      const dyn = editorWith(
+        '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c" class="dynamic">Late</h2>',
+      );
+      at(dyn, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+      at(dyn, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+      at(dyn, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+      expect(headingInView(dyn, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+      const rules = Array.from(style.sheet!.cssRules) as CSSStyleRule[];
+      const dynRule = rules.find((r) => r.selectorText === ".dynamic");
+      expect(dynRule).toBeDefined();
+      dynRule!.style.position = "fixed";
+      dynRule!.style.top = "0";
+      at(dyn, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      expect(headingInView(dyn, 88, false)).toEqual({ anchor: "block/c", label: "Late" });
+
+      const relEd = editorWith(
+        '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c" class="shift" style="top:-250px">Shifted</h2>',
+      );
+      document.body.append(relEd);
+      try {
+        at(relEd, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+        at(relEd, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+        at(relEd, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+        expect(headingInView(relEd, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+        const shiftRule = rules.find((r) => r.selectorText === ".shift");
+        expect(shiftRule).toBeDefined();
+        shiftRule!.style.position = "relative";
+        at(relEd, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+        expect(headingInView(relEd, 88, false)).toEqual({ anchor: "block/c", label: "Shifted" });
+
+        // Overriding position:static rule deletion and !important relative override both invalidate/index.
+        const idx = style.sheet!.insertRule(".shift { position: static; }", style.sheet!.cssRules.length);
+        at(relEd, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+        expect(headingInView(relEd, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+        style.sheet!.deleteRule(idx);
+        at(relEd, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+        expect(headingInView(relEd, 88, false)).toEqual({ anchor: "block/c", label: "Shifted" });
+
+        const impIdx = style.sheet!.insertRule(".imp { position: relative !important; }", style.sheet!.cssRules.length);
+        const impEd = editorWith(
+          '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c" class="imp" style="position:static;top:-250px">Imp</h2>',
+        );
+        document.body.append(impEd);
+        try {
+          at(impEd, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+          at(impEd, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+          at(impEd, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+          expect(headingInView(impEd, 88, false)).toEqual({ anchor: "block/c", label: "Imp" });
+        } finally {
+          impEd.remove();
+          style.sheet!.deleteRule(impIdx);
+        }
+
+        // Changing @media match state invalidates cached inset candidates.
+        let narrow = false;
+        const origMatchMedia = window.matchMedia;
+        window.matchMedia = ((q: string) => ({ matches: q.includes("600px") ? narrow : true })) as typeof window.matchMedia;
+        const mqStyle = document.createElement("style");
+        mqStyle.textContent = "@media (max-width: 600px) { .mq-shift { position: relative; } }";
+        document.head.append(mqStyle);
+        const mqEd = editorWith(
+          '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c" class="mq-shift" style="top:-250px">Narrow</h2>',
+        );
+        document.body.append(mqEd);
+        const origGcs = window.getComputedStyle;
+        const gcsSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+          if (el === at(mqEd, "c")) return { position: narrow ? "relative" : "static", float: "none", display: "block", transform: "none", translate: "none", rotate: "none", scale: "none", getPropertyValue: () => "" } as unknown as CSSStyleDeclaration;
+          return origGcs(el);
+        });
+        try {
+          at(mqEd, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+          at(mqEd, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+          at(mqEd, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+          expect(headingInView(mqEd, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+          narrow = true;
+          at(mqEd, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+          expect(headingInView(mqEd, 88, false)).toEqual({ anchor: "block/c", label: "Narrow" });
+        } finally {
+          gcsSpy.mockRestore();
+          mqEd.remove();
+          mqStyle.remove();
+          window.matchMedia = origMatchMedia;
+        }
+      } finally {
+        relEd.remove();
+      }
+    } finally {
+      style.remove();
+    }
+
+    // Local-only stylesheet: benign class toggles on both ordinary and breakpoint blocks skip full rebuilds.
+    const localStyle = document.createElement("style");
+    localStyle.textContent = ".canvas { position: fixed; inset: 0; } .benign { color: blue; }";
+    document.head.append(localStyle);
+    try {
+      const ed = editorWith(
+        '<h2 data-block-id="a">Intro</h2><h2 data-block-id="b">Next</h2><h2 data-block-id="c" class="canvas">Pinned</h2>',
+      );
+      at(ed, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+      at(ed, "b").getBoundingClientRect = () => new DOMRect(0, 136, 100, 20);
+      at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/c", label: "Pinned" });
+
+      const qsa = vi.spyOn(ed, "querySelectorAll");
+      // Adding a benign class to the already-indexed breakpoint leaves it unchanged (no rebuild).
+      at(ed, "c").classList.add("benign");
+      expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/c", label: "Pinned" });
+      expect(qsa).toHaveBeenCalledTimes(0);
+
+      // Removing .canvas drops the breakpoint; adding it back re-indexes.
+      at(ed, "c").classList.remove("canvas");
+      at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 240, 100, 20);
+      expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+      expect(qsa).toHaveBeenCalledTimes(1);
+
+      at(ed, "b").classList.add("benign");
+      expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/a", label: "Intro" });
+      expect(qsa).toHaveBeenCalledTimes(1);
+
+      at(ed, "c").classList.add("canvas");
+      at(ed, "c").getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      expect(headingInView(ed, 88, false)).toEqual({ anchor: "block/c", label: "Pinned" });
+      expect(qsa).toHaveBeenCalledTimes(2);
+      qsa.mockRestore();
+    } finally {
+      localStyle.remove();
+    }
+
+    // Inert inset on static positioning stays off the breakpoint list.
+    const inert = editorWith(
+      '<h2 data-block-id="a" style="position:static;top:1px">A</h2><h2 data-block-id="b" style="position:static;top:1px">B</h2><h2 data-block-id="c" style="position:static;top:1px">C</h2>',
+    );
+    let cCalls = 0;
+    at(inert, "a").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(inert, "b").getBoundingClientRect = () => new DOMRect(0, 120, 100, 20);
+    at(inert, "c").getBoundingClientRect = () => { cCalls++; return new DOMRect(0, 240, 100, 20); };
+    expect(headingInView(inert, 40, false)).toEqual({ anchor: "block/a", label: "A" });
+    expect(cCalls).toBe(0);
+  });
 });

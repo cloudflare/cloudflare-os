@@ -1596,6 +1596,48 @@ describe("focus", () => {
     await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
   });
 
+  it("falls through to the heading being read when a picked image scrolls out of view", async () => {
+    const img = block("fi").querySelector("img")!;
+    const canvas = document.querySelector(".canvas")!;
+    const bar = document.querySelector(".bar")!;
+    let imgRect = new DOMRect(40, 120, 320, 200);
+    let h1Rect = new DOMRect(40, 60, 400, 32);
+    let h2Rect = new DOMRect(40, 420, 400, 32);
+    const spies: Array<{ mockRestore(): void }> = [];
+    try {
+      spies.push(
+        vi.spyOn(canvas, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, 600)),
+        vi.spyOn(bar, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, 44)),
+        vi.spyOn(img, "getBoundingClientRect").mockImplementation(() => imgRect),
+        vi.spyOn(block("fh"), "getBoundingClientRect").mockImplementation(() => h1Rect),
+        vi.spyOn(block("fh2"), "getBoundingClientRect").mockImplementation(() => h2Rect),
+      );
+      // Move focus away from `fi` (picked in the previous test) so picking `fi` emits a fresh report.
+      select(block("fp1").firstChild!, 0);
+      await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+      img.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      img.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+
+      // Scroll the picked image above the viewport while heading fh2 ("Later") is at the reading line.
+      imgRect = new DOMRect(40, -1300, 320, 200);
+      h1Rect = new DOMRect(40, -1400, 400, 32);
+      h2Rect = new DOMRect(40, 50, 400, 32);
+      canvas.dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh2", label: "Later" });
+
+      // Scrolling back so the picked image overlaps the viewport reports the image again.
+      imgRect = new DOMRect(40, 120, 320, 200);
+      h1Rect = new DOMRect(40, 60, 400, 32);
+      h2Rect = new DOMRect(40, 420, 400, 32);
+      canvas.dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+    } finally {
+      for (const s of spies) s.mockRestore();
+      block("fp1").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    }
+  });
+
   // Each image of a paragraph is a spot of its own: its anchor leads back to it, and it is reported
   // again as it was picked.
   it("reports which image of a paragraph was picked, and navigates back to it", async () => {
