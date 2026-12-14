@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
-  ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
+  Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
   UserGroupIcon, ViewIcon,
 } from '@/components/icons'
 import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
-import { AccessMenu, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
+import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
@@ -14,6 +14,7 @@ import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
+import { ShareWarning } from './ShareWarning'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
@@ -76,6 +77,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   // forbade them is kept, and sends nothing until use is chosen, so that a change of policy never
   // makes a view a live share.
   const [inviteAccess, setInviteAccess] = useState<GadgetAccess>('use')
+  const [confirmation, setConfirmation] = useState<
+    | { kind: 'invite'; userId: string }
+    | { kind: 'upgrade'; userId: string }
+  >()
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
@@ -97,16 +102,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const viewForbidden = gadget !== undefined && inviteAccess === 'view' && !viewsAllowed
   const heldOf = (person: CollaboratorInfo): GadgetAccess => (gadget && holdsOnlyView(person.access, gadget.gadgetId) ? 'view' : 'use')
 
+  const refusal = (userId: string, access = inviteAccess) => standing && inviteRefusal(userId, target, standing.owner, collaborators, access)
   const invite = useInvite({
     session,
     access: gadget ? inviteAccess : undefined,
-    refusal: (userId) => standing && inviteRefusal(userId, target, standing.owner, collaborators, inviteAccess),
-    admitted: (person) => !gadget
-      ? `${person.profile.name} is now a member of ${title}.`
-      // Given a view while holding its use, which a share never narrows.
-      : inviteAccess === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
-        ? `${person.profile.name} can still use this gadget through someone else’s share.`
-        : `${person.profile.name} ${ACCESS_LABELS[inviteAccess].toLowerCase()} this gadget.`,
+    refusal,
+    admitted: (person, access) => {
+      const granted = access ?? inviteAccess
+      return !gadget
+        ? `${person.profile.name} is now a member of ${title}.`
+        // Given a view while holding its use, which a share never narrows.
+        : granted === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
+          ? `${person.profile.name} can still use this gadget through someone else’s share.`
+          : `${person.profile.name} ${ACCESS_LABELS[granted].toLowerCase()} this gadget.`
+    },
   })
   const search = useUserSearch(invite.value, config?.userSearchEnabled === true, [
     ...(standing ? [standing.owner.id] : []),
@@ -123,8 +132,18 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     session.setLink(access).catch((error: unknown) => setProblem(messageOf(error))).finally(() => setLinkPending(false))
   }
 
-  const changeAccess = ({ profile }: CollaboratorInfo, access: GadgetAccess) => {
+  const changeAccess = (person: CollaboratorInfo, access: GadgetAccess, confirmed = false) => {
     if (changing !== undefined || connection?.blocked()) return
+    const { profile } = person
+    if (heldOf(person) === 'view' && access === 'use') {
+      if (!checkReady) return
+      if (!confirmed && privateResources.length) {
+        setChanged(undefined)
+        setConfirmation({ kind: 'upgrade', userId: profile.id })
+        return
+      }
+    }
+    setConfirmation(undefined)
     setChanging(profile.id)
     setChanged(undefined)
     session.changeAccess(profile.id, access).then(
@@ -141,6 +160,29 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const feedbackId = `share-${workspaceId}-feedback`
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
+  const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
+  const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
+  const warning = privateResources.length === 1 ? 'Can’t open it without access to this'
+    : privateResources.length > 1 ? 'Can’t open it without access to these' : undefined
+  const confirmingInvite = confirmation?.kind === 'invite' && warning !== undefined
+
+  const handleInviteSubmit = (userId: string) => {
+    if (inviteAccess === 'use' && !checkReady) return
+    if (inviteAccess === 'use' && warning && !refusal(userId)) {
+      invite.setValue(userId)
+      setConfirmation({ kind: 'invite', userId })
+      return
+    }
+    invite.invite(userId)
+  }
+
+  const confirmInvite = (access: GadgetAccess) => {
+    if (confirmation?.kind !== 'invite' || connection?.blocked() || (access === 'use' && !checkReady)) return
+    setConfirmation(undefined)
+    setInviteAccess(access)
+    invite.invite(confirmation.userId, gadget ? access : undefined)
+  }
+
   const linkGives = gadget ? ACCESS_LABELS[linkAccess ?? 'use'] : 'Can join'
   // As people are given it, so that the link reads as one more of them. A view link made before
   // views were forbidden still says what it is.
@@ -227,23 +269,55 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                 <div className="flex flex-col gap-2">
                   <InviteField
                     value={invite.value}
-                    onValueChange={invite.setValue}
-                    onInvite={(userId) => invite.invite(userId)}
+                    onValueChange={(next) => {
+                      if (confirmation?.kind === 'invite') setConfirmation(undefined)
+                      invite.setValue(next)
+                    }}
+                    onInvite={handleInviteSubmit}
                     pending={invite.pending}
                     suggestions={search}
                     invalid={invite.feedback?.tone === 'error'}
                     describedBy={invite.feedback ? feedbackId : undefined}
-                    disabled={viewForbidden}
+                    disabled={viewForbidden || confirmingInvite || (inviteAccess === 'use' && !checkReady)}
                     access={gadget && (viewsAllowed || inviteAccess === 'view') && (
                       <AccessMenu
                         label={ACCESS_LABELS[inviteAccess]}
                         of="whoever you invite"
                         disabled={invite.pending}
-                        choices={{ options: offered, value: inviteAccess, onChange: setInviteAccess }}
+                        choices={{
+                          options: offered,
+                          value: inviteAccess,
+                          onChange: (next) => {
+                            if (confirmation?.kind === 'invite') setConfirmation(undefined)
+                            setInviteAccess(next)
+                          },
+                        }}
                       />
                     )}
                   />
                   {viewForbidden && <Banner title="View-only sharing is turned off on this deployment. Choose Can use to give live access." />}
+                  {confirmingInvite && (
+                    <section aria-label="Access check" role="alert" className="appears flex flex-col gap-3 rounded-3xl bg-kumo-tint p-3">
+                      <div className="flex items-center gap-3 px-1">
+                        <Avatar name={confirmation.userId} className="bg-kumo-base" />
+                        <div className="flex min-w-0 flex-1 flex-col leading-snug">
+                          <span className="truncate text-sm font-medium text-kumo-default">{confirmation.userId}</span>
+                          <span className="flex items-center gap-1.5 text-sm text-kumo-default">
+                            <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
+                            <span className="break-words">
+                              {warning}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                      <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                        {gadget && viewsAllowed && (
+                          <Button variant="primary" onClick={() => confirmInvite('view')}>Share view only</Button>
+                        )}
+                        <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share anyway' : 'Invite anyway'}</Button>
+                      </ShareWarning>
+                    </section>
+                  )}
                   {invite.feedback && (invite.feedback.tone === 'error'
                     ? <div id={feedbackId}><Banner title={invite.feedback.message} /></div>
                     : <ShareNote id={feedbackId} tone={invite.feedback.tone}>{invite.feedback.message}</ShareNote>)}
@@ -285,29 +359,43 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     const label = changing === id ? 'Changing…' : gadget ? ACCESS_LABELS[held] : 'Member'
                     const mine = removable(person)
                     // Anyone who can share can give its use; narrowing takes their grant away first.
-                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' || (mine && viewsAllowed))
+                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' ? checkReady : mine && viewsAllowed)
+                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && warning !== undefined
                     return (
-                      <MemberListItem
-                        key={id}
-                        name={name}
-                        role={label}
-                        you={id === user.id}
-                        landed={invite.landed === id}
-                        access={mine || changeable
-                          ? (
-                              <AccessMenu
-                                label={label}
-                                of={name}
-                                disabled={changing !== undefined}
-                                choices={changeable
-                                  // Down to a view only by whoever could take it away.
-                                  ? { options: mine ? offered : offered.filter(({ value }) => value === 'use'), value: held, onChange: (access) => changeAccess(person, access) }
-                                  : undefined}
-                                remove={mine ? { label: gadget ? `Remove from ${gadget.title}` : 'Remove from workspace', onRemove: () => removal.ask({ id, name }) } : undefined}
-                              />
-                            )
-                          : undefined}
-                      />
+                      <div key={id} className="flex flex-col">
+                        <MemberListItem
+                          name={name}
+                          role={label}
+                          you={id === user.id}
+                          landed={invite.landed === id}
+                          detail={upgradeBlocked ? warning : undefined}
+                          access={mine || changeable
+                            ? (
+                                <AccessMenu
+                                  label={label}
+                                  of={name}
+                                  disabled={changing !== undefined}
+                                  choices={changeable
+                                    // Down to a view only by whoever could take it away.
+                                    ? { options: mine ? offered : offered.filter(({ value }) => value === 'use'), value: held, onChange: (access) => changeAccess(person, access) }
+                                    : undefined}
+                                  remove={mine ? { label: gadget ? `Remove from ${gadget.title}` : 'Remove from workspace', onRemove: () => {
+                                    if (upgradeBlocked) setConfirmation(undefined)
+                                    removal.ask({ id, name })
+                                  } } : undefined}
+                                />
+                              )
+                            : undefined}
+                        />
+                        {upgradeBlocked && (
+                          <div className="appears px-1.5 pt-1 pb-2">
+                            <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                              <Button variant="primary" onClick={() => setConfirmation(undefined)}>Keep view only</Button>
+                              <Button variant="secondary" onClick={() => changeAccess(person, 'use', true)}>Upgrade anyway</Button>
+                            </ShareWarning>
+                          </div>
+                        )}
+                      </div>
                     )
                   })}
                   {link && (

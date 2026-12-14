@@ -8,6 +8,7 @@ const HTTPS_RESOURCE: SupportedResource = {
   urlPattern: "https://*",
   title: "Any MCP server",
   description: DESCRIPTION,
+  ownerOnly: true,
 };
 
 const HTTP_RESOURCE: SupportedResource = { ...HTTPS_RESOURCE, id: "http-server", urlPattern: "http://*" };
