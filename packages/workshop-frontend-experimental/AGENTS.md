@@ -799,32 +799,36 @@ not when the menu has finished going, so nothing typed straight through is lost:
 that. A command typed out in full after such a slash is still sent as one.
 
 What the viewer is looking at in a gadget beside the composer (Beside the page) is offered to the
-next message, so that "this" means something to the agent (`ChatMessageOptions.focus`): a pill at
-the start of the draft with the others (`Composer`'s `viewing`, a `DraftFocus`: the gadget's title
-and, where its page said one, the spot's label, `Budget › Q3 › cell B7`), with what is at the spot
-in its card, and taken off as any pill is. Whoever has the composer offers it (`useViewing`, from
+next message, so that "this" means something to the agent (`ChatMessageOptions.focus`): a line
+over the draft (`ComposerFocusLine`, from `Composer`'s `viewing`, a `DraftFocus`) that says "Agent
+sees" and the spot's label where the gadget's page said one, `Q3 › cell B7`, or the gadget's
+title, which the pane beside the chat says already, drawn with the gadget's own icon as the pane
+draws it. Its × takes it off, as a plain Backspace in an empty draft does, and it then stays off:
+there is no way to have it back but another offer. It is beside the draft, not in it: nothing of
+it is written, undone or kept. It is said to a screen reader with what the draft holds, as it
+comes and changes, and as it is taken off, and the draft says how Backspace takes it off. Whoever has the composer offers it (`useViewing`, from
 `aside/PaneFocus`, only what a message there may say: a gadget of the workspace the message goes
-to, and one still to be kept only to the chat that made it), and what the draft's pill holds is
-what is sent (`onSend`'s `focus`). The rules are the old app's. Each offer is given a pill once,
-so one taken off stays off until the next: the gadget shown, even again, another spot, the viewer
-going into the gadget's page, a sent message's focus opened. A first message that could not be
-sent is given back to a new composer, which is told the offer it had turned down
-(`initialDraft.declinedOffer`), so that it does not take it up again. What the spot's page said is
-there (`spot.context`) is all sent, and the pill's card shows it only to a mouse, cut short, so a
-line over the draft opens to the whole of it, scrolled, from a tap or the keyboard too
-(`ComposerFocusContext`). The same gadget through another connection, as in another chat, is
-another version of it: what the last one's page said of the spot is dropped
-(`useGadgetFocus`), and its link is copied with the spot it is shown at (`?at=`). The same spot said again, or the
-gadget's page starting over where it was, is the same offer, whose pill only says what it says
-now, in place, so that undoing what was written since does not bring an older one back. An offer
-goes with one message at most: a message sent, with the pill or without, turns down every offer
-made by then (`offersUpToNow`), in whichever composer, as a new chat's first message is sent from
-another; the next is likely about the same thing, and need not say so again. The pill is no reason
-to send by itself and holds nothing a reload would lose; it goes with words that steer the agent;
-and it steps aside while the draft goes with a skill, which the workspace refuses with one, and
-comes back with the skill gone. It is not kept with the draft (above). On a narrow screen, where
-the gadget is over the chat, putting the gadget away keeps what it showed on offer. The gallery's
-composer page has it beside a made-up gadget, and the `output` scenario beside a real one.
+to, and one still to be kept only to the chat that made it), and what the line says is what is
+sent (`onSend`'s `focus`). The rules are the old app's. Each offer goes once, so one taken off
+stays off until the next: the gadget shown, even again, another spot, the viewer going into the
+gadget's page, a sent message's focus opened. A first message that could not be sent is given back
+to a new composer, which is told the offer it had turned down (`initialDraft.declinedOffer`), so
+that it does not take it up again. What the spot's page said is there (`spot.context`) is sent
+with it and not said on the line: it is what is on screen at the spot. A sent message says its
+focus the same way, a line over its words (`SentFocus`), whose card has what the agent was told
+was there, and with the icon of what its gadget was made as (`focusIconsOf`). The same gadget
+through another connection, as in another chat, is another version of it: what the last one's
+page said of the spot is dropped (`useGadgetFocus`), and its link is copied with the spot it is
+shown at (`?at=`). The same spot said again, or the gadget's page starting over where it was, is
+the same offer, whose line only says what it says now. An offer goes with one message at most: a
+message sent, with it or without, turns down every offer made by then (`offersUpToNow`), in
+whichever composer, as a new chat's first message is sent from another; the next is likely about
+the same thing, and need not say so again. The line is no reason to send by itself; it goes with
+words that steer the agent; and it steps aside while the draft goes with a skill, which the
+workspace refuses with one, and comes back with the skill gone. It is not kept with the draft
+(above). On a narrow screen, where the gadget is over the chat, putting the gadget away keeps what
+it showed on offer. The gallery's composer page has it beside a made-up gadget, and the `output`
+scenario beside a real one.
 
 A chat's notifications, read state and deletion are in its settings (`ChatOptionsTab`), for whoever
 may build in the workspace: someone who can only use it has no chats of it. Its row in the

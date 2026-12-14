@@ -259,7 +259,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
     <ChatLayout header={sendingHeader} composer={<>{storage}<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={greeting === undefined ? uploads?.composer : undefined} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} /></>}>
       {/* In the conversation's own list, so it is where the conversation this becomes will be. */}
       <MessageList messages={[]}>
-        {pending && <UserMessage {...shownOf(pending)} />}
+        {pending && <UserMessage {...shownOf(pending)} pending />}
         <AssistantPresence working={Boolean(pending)} status={THINKING} />
       </MessageList>
       {greeting === undefined && linkForm}

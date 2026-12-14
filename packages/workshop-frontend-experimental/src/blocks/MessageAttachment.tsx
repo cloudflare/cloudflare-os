@@ -1,32 +1,49 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { attachmentKind } from '@/files/attachmentKind'
 import { previewFormat } from '@/files/previewFormat'
+import { isRasterImage } from '@/files/rasterImage'
+import { isSvgImage } from '@/files/svgImage'
 import { useImageUrl } from '@/hooks/useImageUrl'
 import { AttachmentTileFace } from './AttachmentTileFace'
+import { useBytesInView } from './file-preview/useBytesInView'
 import { useFileThumbnail } from './file-preview/useFileThumbnail'
 
 export type MessageAttachmentProps = {
   name: string
   mimeType: string
-  /** The file's bytes, when it is an image small enough to have been sent along. */
+  /**
+   * The file's bytes, where an image's came with the message: those up to 4 MiB do, but not in a
+   * page of history, which is read without them.
+   */
   content?: Uint8Array
-  /** Fetches the file's bytes, for a glimpse of a document, deck, sheet, PDF or text. */
+  /** Fetches the file's bytes: an image's that did not come with it, or for a glimpse of a document, deck, sheet, PDF or text. */
   load?: () => Promise<Uint8Array>
   onOpen: () => void
 }
 
 /**
- * A file sent with a message: its picture when there is one, a glimpse of its first page, slide or
- * sheet once that is drawn, otherwise a tile naming its kind.
+ * A file sent with a message: its picture when there is one, read as it nears the screen where it
+ * did not come with the message, a glimpse of its first page, slide or sheet once that is drawn,
+ * otherwise a tile naming its kind.
  */
 export const MessageAttachment = ({ name, mimeType, content, load, onOpen }: MessageAttachmentProps) => {
-  const url = useImageUrl(content, { name, type: mimeType })
+  const file = { name, type: mimeType }
+  const image = isRasterImage(mimeType) || isSvgImage(file)
+  const read = useBytesInView<HTMLButtonElement>(image && content === undefined, load)
+  const url = useImageUrl(content ?? read.bytes, file)
   // What says it is an image may not draw as one, and is then a tile.
   const [failed, setFailed] = useState<string>()
   const preview = url !== failed ? url : undefined
-  const file = { name, type: mimeType }
-  const { ref, thumbnail } = useFileThumbnail<HTMLButtonElement>(preview ? undefined : previewFormat(file), load)
+  const glimpse = useFileThumbnail<HTMLButtonElement>(preview ? undefined : previewFormat(file), load)
+  // One button, which both watch for nearing the screen.
+  const thumbnailRef = glimpse.ref
+  const bytesRef = read.ref
+  const ref = useCallback((element: HTMLButtonElement | null) => {
+    thumbnailRef.current = element
+    bytesRef.current = element
+  }, [thumbnailRef, bytesRef])
+  const { thumbnail } = glimpse
 
   return (
     <button
