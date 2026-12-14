@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useRef } from "react";
 import { Radio } from "@cloudflare/kumo/components/radio";
 import { Field } from "@cloudflare/kumo/primitives/field";
 import { Radio as RadioPrimitive } from "@cloudflare/kumo/primitives/radio";
@@ -6,6 +6,7 @@ import { RadioGroup } from "@cloudflare/kumo/primitives/radio-group";
 import type { RadioCardsProps } from "../index.ts";
 import { useFieldLabel } from "./Field.tsx";
 import { radioMark } from "./radioMark.ts";
+import { useRestoreLostFocus } from "./useKeepFocusInForm.ts";
 
 /**
  * Named after the enclosing `Field`. Base UI attaches the field's label to the compact radio group,
@@ -16,21 +17,10 @@ import { radioMark } from "./radioMark.ts";
 export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProps) => {
   const fieldLabel = useFieldLabel();
   const groupRef = useRef<HTMLDivElement>(null);
-  // Capture what owned focus in this group immediately before commit, before a remounted option
-  // can drop document.activeElement to document.body.
-  const activeBeforeRender = groupRef.current?.contains(document.activeElement)
-    ? document.activeElement
-    : null;
 
-  // Runs before ConfiguratorRoot's useKeepFocusInForm: when disabling an option unmounts the
-  // focused radio, move focus to the checked (or first) enabled radio rather than jumping to the
-  // top of the form.
-  useLayoutEffect(() => {
-    if (!activeBeforeRender || activeBeforeRender.isConnected || document.activeElement !== document.body || !document.hasFocus()) {
-      return;
-    }
-    const group = groupRef.current;
-    if (!group) return;
+  // When disabling an option remounts the group and unmounts the focused radio, move focus to the
+  // checked (or first) enabled radio once Base UI registers its items and before useKeepFocusInForm.
+  useRestoreLostFocus(groupRef, group => {
     const target =
       group.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([aria-disabled="true"])') ??
       group.querySelector<HTMLElement>('[role="radio"]:not([aria-disabled="true"])');

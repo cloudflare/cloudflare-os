@@ -12,7 +12,7 @@ const WRITABLE_ROLES: Record<string, true> = {
 
 /**
  * Latest known writability per calendar ID from the current search or pre-fill, used when
- * snapshotting `calendarReadOnly` into form values and to avoid redundant lookups.
+ * snapshotting `writeRestriction` into form values and to avoid redundant lookups.
  */
 const knownWritability = new Map<string, boolean>();
 let searchRequest = 0;

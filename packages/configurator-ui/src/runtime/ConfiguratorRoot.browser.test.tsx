@@ -413,11 +413,13 @@ describe("RadioCards", () => {
                 ]}
               />
             </Field>
+            <button type="button">Later control</button>
           </div>
         );
       },
     });
     const earlier = page.getByRole("button", { name: "Earlier control" });
+    const later = page.getByRole("button", { name: "Later control" });
     const read = page.getByRole("radio", { name: /^Read only/ });
     const write = page.getByRole("radio", { name: /^Read and change events/ });
     await userEvent.click(page.getByText("Read and change events"));
@@ -427,7 +429,14 @@ describe("RadioCards", () => {
     await expect.element(read).toBeChecked();
     await expect.element(write).toBeDisabled();
     await expect.element(read).toHaveFocus();
+    await expect.element(read).toHaveAttribute("tabindex", "0");
+    await expect.element(write).toHaveAttribute("tabindex", "-1");
     await expect.element(earlier).not.toHaveFocus();
+
+    await userEvent.tab();
+    await expect.element(later).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    await expect.element(read).toHaveFocus();
   });
 
   it.each([false, true])("does not steal focus back into a group the user has left (compact: %s)", async compact => {
