@@ -410,8 +410,8 @@ export type SupportedResource = {
    */
   ownerOnly?: boolean;
 
-  /** Bindings of this type implement Gatekeeper.describeAccess() for advisory sharing checks. */
-  supportsAccessDescription?: boolean;
+  /** Indicates that describeAccess() is available. */
+  hasAccessDescription?: true;
 
   /**
    * If true, this resource type is independently grantable. The user can enable or disable it at

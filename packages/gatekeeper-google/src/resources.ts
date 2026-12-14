@@ -56,7 +56,7 @@ export const GMAIL_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_GROUP_RESOURCE: SupportedResource = {
   id: "group",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: "https://groups.google.com/a/:domain/g/:name",
   title: "Google Group",
   description:
@@ -91,7 +91,7 @@ const fileIcon = (color: string, mark: string): AvatarImage => ({
  */
 export const GOOGLE_DOC_RESOURCE: SupportedResource = {
   id: "document",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: "https://docs.google.com/document/d/:docId/*",
   title: "Google Doc",
   icon: fileIcon("#4285f4", "M8 11h8v1.5H8zm0 3h8v1.5H8zm0 3h5v1.5H8z"),
@@ -110,7 +110,7 @@ export const GOOGLE_DOC_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_SHEETS_RESOURCE: SupportedResource = {
   id: "spreadsheet",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: "https://docs.google.com/spreadsheets/d/:spreadsheetId/*",
   title: "Google Spreadsheet",
   icon: fileIcon("#0f9d58", "M8 11h3.25v2.5H8zm4.75 0H16v2.5h-3.25zM8 15h3.25v2.5H8zm4.75 0H16v2.5h-3.25z"),
@@ -128,7 +128,7 @@ export const GOOGLE_SHEETS_RESOURCE: SupportedResource = {
 /** A single Google Slides presentation. */
 export const GOOGLE_SLIDES_RESOURCE: SupportedResource = {
   id: "presentation",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: "https://docs.google.com/presentation/d/:presentationId/*",
   title: "Google Slides Presentation",
   icon: fileIcon("#f4b400", "M8 11.5h8V17H8z"),
@@ -254,7 +254,7 @@ export const BIGQUERY_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_DRIVE_RESOURCE: SupportedResource = {
   id: "drive",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: DRIVE_CARD,
   title: "Google Drive",
   description:
@@ -278,7 +278,7 @@ export const GOOGLE_DRIVE_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
   id: "drive-folder",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: "https://drive.google.com/drive/folders/:folderId",
   title: "Google Drive Folder",
   description:
@@ -302,7 +302,7 @@ export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_DRIVE_FILE_RESOURCE: SupportedResource = {
   id: "drive-file",
-  supportsAccessDescription: true,
+  hasAccessDescription: true,
   urlPattern: "https://drive.google.com/file/d/:fileId/view",
   title: "Google Drive File",
   description:

@@ -14385,7 +14385,7 @@ class OverseerImpl implements AgentHooks {
           : undefined;
       if (resource?.ownerOnly) return report(() => ({ status: "denied" }));
       // A build collaborator may invite people but cannot inspect someone else's provider grants.
-      if (!resource?.supportsAccessDescription || !candidates.size ||
+      if (!resource?.hasAccessDescription || !candidates.size ||
           callerUserId !== gk.creatorUserId || Date.now() >= deadline) {
         return report(() => ({ status: "unknown" }));
       }
