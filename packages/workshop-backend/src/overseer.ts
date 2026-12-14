@@ -149,6 +149,7 @@ import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
@@ -14371,7 +14372,9 @@ class OverseerImpl implements AgentHooks {
     });
     let resources = new Map(vendors.map(v => [v.id, v.supportedResources]));
     let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
-    let connections = await Promise.all(scope.gatekeepers.map(async (gk): Promise<PreflightConnectionReport> => {
+    // Each connection can fan out into several provider requests. Limit concurrent probes;
+    // queued connections still share the same deadline.
+    let connections = await mapLimit(scope.gatekeepers, 4, async (gk): Promise<PreflightConnectionReport> => {
       let report = (evaluate: (email: string) => PreflightResult) => ({
         gatekeeperId: gk.id,
         recipients: emails.map(recipient => ({ recipient, result: evaluate(recipient) })),
@@ -14400,7 +14403,7 @@ class OverseerImpl implements AgentHooks {
         });
         return report(() => ({ status: "unknown" }));
       }
-    }));
+    });
     return { connections };
   }
 

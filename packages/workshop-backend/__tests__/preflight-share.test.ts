@@ -48,6 +48,13 @@ describe("preflightMatcher", () => {
     expect(evaluate(bob)).toEqual({ status: "denied", resources: [{ url: file }] });
   });
 
+  it("omits invalid and non-HTTPS links without losing the denial", () => {
+    const evaluate = preflightMatcher({ bindingAccess: { kind: "private" }, url: "not a URL",
+      subresources: [{ subresourceId: "a", access: { kind: "private" }, url: "http://example.com" }],
+    }, ["a"]);
+    expect(evaluate(bob)).toEqual({ status: "denied" });
+  });
+
   it("requires every read, returning distinct denied URLs only, even alongside unknowns", () => {
     const evaluate = preflightMatcher({ ...doc, subresources: [
       { subresourceId: "a", access: { kind: "private" }, url: file },
