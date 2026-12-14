@@ -21,6 +21,17 @@ it("describes the bound spreadsheet even before a read, retaining groups without
   });
 });
 
+it("keeps explicit grants but cannot rule out members of a Workspace target audience", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ permissions: [
+    { id: "1", role: "reader", type: "domain", domain: "team.Audience.GoogleDomains.com" },
+    { id: "2", role: "reader", type: "user", emailAddress: "ada@example.com" },
+  ] }));
+  const result = await describeDriveAccess(token, { kind: "file", fileId: "file1" }, []);
+  expect(result.bindingAccess).toEqual({
+    kind: "principals", principals: [{ kind: "email", email: "ada@example.com" }], incomplete: true,
+  });
+});
+
 it("looks up a file once, isolates a viewer 403 and does not infer download rights", async () => {
   const fetch = vi.fn(async (url: string) => String(url).includes("/hidden/")
     ? new Response("Forbidden", { status: 403 })

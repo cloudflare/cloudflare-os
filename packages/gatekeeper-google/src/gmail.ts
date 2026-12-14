@@ -2,7 +2,7 @@ import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
   ActionDescription, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
-  AccessDescription, GitCache, ResourceAccess, ResourceDescription,
+  AccessDescription, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
@@ -6161,14 +6161,12 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
     // Use the pinned group, not a new directory lookup or a list of its members.
     let state = new GmailGroupState(this.ctx.storage);
     let group = state.pinnedGroup;
-    if (state.gone) return {};
-    let bindingAccess: ResourceAccess = {
-      kind: "principals", principals: [{ kind: "group", email: group?.address ?? this.ctx.props.groupAddress }],
-    };
-    let id = group && gmailGroupSubresourceId(group);
-    return {
-      bindingAccess,
-      subresources: id && subresources.includes(id) ? [{ subresourceId: id, access: bindingAccess }] : [],
-    };
+    if (!group || state.gone) return {};
+    let subresourceId = gmailGroupSubresourceId(group);
+    if (!subresources.includes(subresourceId)) return {};
+    return { subresources: [{
+      subresourceId,
+      access: { kind: "principals", principals: [{ kind: "group", email: group.address }] },
+    }] };
   }
 }

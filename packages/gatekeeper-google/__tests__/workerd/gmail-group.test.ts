@@ -542,12 +542,14 @@ describe("Gmail group members", () => {
   it("describes the one group without looking up prospective members", async () => {
     const gmail = harness();
     const access = {kind: "principals", principals: [{kind: "group", email: GROUP}]};
-    expect(await gmail.preflight([])).toEqual({bindingAccess: access, subresources: []});
+    expect(await gmail.preflight([])).toEqual({});
     using session = await gmail.session();
     await drain(await session.listThreads() as never);
     const {identityRequests} = gmail.backend;
+    expect(await gmail.preflight([])).toEqual({});
+    expect(await gmail.preflight(["gmail/group/other"])).toEqual({});
     expect(await gmail.preflight([GROUP_SUBRESOURCE])).toEqual({
-      bindingAccess: access, subresources: [{subresourceId: GROUP_SUBRESOURCE, access}],
+      subresources: [{subresourceId: GROUP_SUBRESOURCE, access}],
     });
     expect(gmail.backend.identityRequests).toBe(identityRequests);
   });
