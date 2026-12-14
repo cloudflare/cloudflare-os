@@ -14353,6 +14353,8 @@ class OverseerImpl implements AgentHooks {
   async preflightShare(recipientEmails: string[], grant: CollaboratorGrant, callerUserId: string)
       : Promise<PreflightShareResult> {
     if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
+    // Bound the result matrix without silently skipping recipients.
+    if (recipientEmails.length > 100) throw new Error("Preflight accepts at most 100 recipients per call.");
     let emails = [...new Set(recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean))];
     let scope = this.#observerScope(grant);
     if (!emails.length || !scope.gatekeepers.length) return { connections: [] };
@@ -14367,8 +14369,7 @@ class OverseerImpl implements AgentHooks {
       return [];
     });
     let resources = new Map(vendors.map(v => [v.id, v.supportedResources]));
-    // Bound local matching too. Preserve usernames and excess recipients as unknown in the report.
-    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@\s,;:]+\.[^@\s,;:]+$/.test(e)).slice(0, 20));
+    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@\s,;:]+\.[^@\s,;:]+$/.test(e)));
     let connections = await Promise.all(scope.gatekeepers.map(async (gk): Promise<PreflightConnectionReport> => {
       let report = (evaluate: (email: string) => PreflightResult) => ({
         gatekeeperId: gk.id,
