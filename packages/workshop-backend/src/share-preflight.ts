@@ -21,11 +21,15 @@ function matcher(access: ResourceAccess): (email: string, domain: string) => Pre
 
 /** Compile just the requested requirements once, then match each normalized recipient locally. */
 export function preflightMatcher(description: AccessDescription, requested: readonly string[]) {
+  function requirement(access: ResourceAccess, url?: string) {
+    let page = url ? URL.parse(url) : null;
+    return { match: matcher(access), url: page?.protocol === "https:" ? page.href : undefined };
+  }
   let missing = new Set(requested);
   let requirements = [];
-  if (description.bindingAccess) requirements.push({ match: matcher(description.bindingAccess), url: description.url });
+  if (description.bindingAccess) requirements.push(requirement(description.bindingAccess, description.url));
   for (let { subresourceId, access, url } of description.subresources ?? []) {
-    if (missing.delete(subresourceId)) requirements.push({ match: matcher(access), url });
+    if (missing.delete(subresourceId)) requirements.push(requirement(access, url));
   }
   return (email: string): PreflightResult => {
     let domain = email.slice(email.indexOf("@") + 1);
@@ -37,7 +41,7 @@ export function preflightMatcher(description: AccessDescription, requested: read
       if (status === "unknown") unknown = true;
       if (status === "denied") {
         denied = true;
-        if (url && URL.canParse(url) && new URL(url).protocol === "https:") urls.add(url);
+        if (url) urls.add(url);
       }
     }
     if (!denied) return { status: unknown ? "unknown" : "allowed" };
