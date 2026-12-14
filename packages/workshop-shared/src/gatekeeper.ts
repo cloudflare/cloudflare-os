@@ -341,6 +341,43 @@ export type ResourceDescription = {
   hookTsType?: string;
 }
 
+/** A person, domain or unexpanded group named by a provider's read grants. */
+export type AccessPrincipal =
+  | { kind: "email"; email: string }
+  | { kind: "domain"; domain: string }
+  | { kind: "group"; email: string };
+
+/** Who can read the data, not who can modify it. Private means the bound account alone. */
+export type ResourceAccess =
+  | { kind: "private" }
+  | { kind: "public" }
+  | { kind: "unknown" }
+  | {
+      kind: "principals";
+      /** Any one grant suffices. */
+      principals: AccessPrincipal[];
+      /** Other grants may exist. A group named but not expanded is itself a complete grant. */
+      incomplete?: boolean;
+    };
+
+/** The audience of an observed subresource, optionally with a provider page to review access. */
+export type SubresourceAccess = {
+  subresourceId: string;
+  access: ResourceAccess;
+  /** Optional page for the sharer to review access, not the resource's identity. Omit if not readily available. */
+  url?: string;
+};
+
+/** Binding and subresource requirements are cumulative. An empty description is inconclusive. */
+export type AccessDescription = {
+  /** Additional requirement independent of reads. Omit if none; use unknown if indeterminate. */
+  bindingAccess?: ResourceAccess;
+  /** Optional page for the sharer to review access to the binding itself. */
+  url?: string;
+  /** Requested IDs omitted here have unknown access. */
+  subresources?: SubresourceAccess[];
+};
+
 /**
  * Describes a kind of resource that a vendor can provide access to (e.g. "Jira Issue", "Gmail
  * Mailbox") rather than a specific instance.
@@ -372,6 +409,9 @@ export type SupportedResource = {
    * servers). Never used for access control — runtime observer verification remains authoritative.
    */
   ownerOnly?: boolean;
+
+  /** Bindings of this type implement Gatekeeper.describeAccess() for advisory sharing checks. */
+  supportsAccessDescription?: boolean;
 
   /**
    * If true, this resource type is independently grantable. The user can enable or disable it at
@@ -1344,6 +1384,12 @@ export interface Gatekeeper<Session> extends DurableObject {
     observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],
     subresources: string[],
   ): Promise<{allowedObserverIds: string[]}>;
+
+  /**
+   * Describe the read audience independently of any prospective observer. Even an empty list
+   * asks about the binding itself. Advisory only: does not replace observer verification.
+   */
+  describeAccess?(subresources: string[]): Promise<AccessDescription>;
 
   /** Returns the provider for describe().hasSlashCommands, if supported. */
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;
