@@ -77,7 +77,7 @@ it("checks each supported connection once for its creator, including a legacy bi
     const supportedResources: SupportedResource[] = [
       { id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true },
       { id: "other", urlPattern: "https://crm.example/*", title: "CRM", description: "" },
-      { id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", supportsAccessDescription: true },
+      { id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", hasAccessDescription: true },
     ];
     impl.users = {
       idFromString: (id: string) => id,
