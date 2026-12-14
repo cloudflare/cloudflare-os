@@ -53,8 +53,12 @@ export type SharingSnapshot =
       collaborators: CollaboratorInfo[]
       /** What someone it is shared with must have their own access to before they can open it, once read. */
       requirements?: ObserverBindingNeed[]
+      /** True when reading requirements failed (distinguishes settled-failed from still-loading). */
+      requirementsFailed?: true
       /** The services there are, to say which of those asks for a sign-in. Unknown until read. */
       vendors?: GatekeeperVendorInfo[]
+      /** True when reading vendors failed (distinguishes settled-failed from still-loading). */
+      vendorsFailed?: true
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
     }
@@ -158,10 +162,15 @@ export class SharingSession {
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
-      (requirements) => { if (run === this.#run) this.#update({ requirements }) },
-      () => {},
+      (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsFailed: undefined }) },
+      () => { if (run === this.#run) this.#update({ requirementsFailed: true }) },
     )
-    if (!before?.vendors) sharing.vendors().then((vendors) => { if (run === this.#run) this.#update({ vendors }) }, () => {})
+    if (!before?.vendors) {
+      sharing.vendors().then(
+        (vendors) => { if (run === this.#run) this.#update({ vendors, vendorsFailed: undefined }) },
+        () => { if (run === this.#run) this.#update({ vendorsFailed: true }) },
+      )
+    }
     void this.#loadLink(run, overseer, sharing)
   }
 

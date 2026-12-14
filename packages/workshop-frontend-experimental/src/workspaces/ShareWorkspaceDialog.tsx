@@ -81,6 +81,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const [pendingRecipient, setPendingRecipient] = useState<string>()
   // Inline confirmation when upgrading a view-only collaborator to live access on a workspace with owner-only connections.
   const [pendingUpgradeId, setPendingUpgradeId] = useState<string>()
+  // Live invite or upgrade waiting for requirements/vendors to finish loading before checking owner-only connections.
+  const [queuedAction, setQueuedAction] = useState<
+    | { kind: 'invite'; userId: string }
+    | { kind: 'upgrade'; person: CollaboratorInfo }
+  >()
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
@@ -146,10 +151,17 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
 
   const changeAccess = (person: CollaboratorInfo, access: GadgetAccess) => {
     if (changing !== undefined || connection?.blocked()) return
-    if (gadget && heldOf(person) === 'view' && access === 'use' && ownerOnlyBlocked.length > 0) {
-      setChanged(undefined)
-      setPendingUpgradeId(person.profile.id)
-      return
+    if (gadget && heldOf(person) === 'view' && access === 'use') {
+      if (!ownerOnlyCheckReady) {
+        setChanged(undefined)
+        setQueuedAction({ kind: 'upgrade', person })
+        return
+      }
+      if (ownerOnlyBlocked.length > 0) {
+        setChanged(undefined)
+        setPendingUpgradeId(person.profile.id)
+        return
+      }
     }
     commitChangeAccess(person, access)
   }
@@ -161,21 +173,54 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
   const ownerOnlyBlocked = ownerOnlyResources(ready?.requirements, ready?.vendors)
-  const totalRequirements = ready?.requirements?.length ?? 0
+  const ownerOnlyCheckReady = Boolean(
+    ready
+    && (ready.requirements !== undefined || ready.requirementsFailed)
+    && (ready.vendors !== undefined || ready.vendorsFailed),
+  )
+  const totalResources = Math.max(resources?.length ?? 0, ownerOnlyBlocked.length)
   const showOwnerOnlyBlocker = Boolean(
     ready && standing?.canShare && inviteAccess !== 'view'
     && pendingRecipient !== undefined && ownerOnlyBlocked.length > 0,
   )
 
+  useEffect(() => {
+    if (!queuedAction || !ownerOnlyCheckReady) return
+    const action = queuedAction
+    setQueuedAction(undefined)
+    if (action.kind === 'invite') {
+      if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0) {
+        const refused = standing && inviteRefusal(action.userId, target, standing.owner, collaborators, inviteAccess)
+        if (!refused) {
+          invite.setValue(action.userId)
+          setPendingRecipient(action.userId)
+          return
+        }
+      }
+      invite.invite(action.userId)
+    } else if (ownerOnlyBlocked.length > 0) {
+      setPendingUpgradeId(action.person.profile.id)
+    } else {
+      commitChangeAccess(action.person, 'use')
+    }
+  }, [queuedAction, ownerOnlyCheckReady, ownerOnlyBlocked.length])
+
   const handleInviteSubmit = (userId: string) => {
     const trimmed = userId.trim()
     if (!trimmed) return
-    if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0) {
+    if (inviteAccess !== 'view') {
       const refused = standing && inviteRefusal(trimmed, target, standing.owner, collaborators, inviteAccess)
       if (!refused) {
-        invite.setValue(trimmed)
-        setPendingRecipient(trimmed)
-        return
+        if (!ownerOnlyCheckReady) {
+          invite.setValue(trimmed)
+          setQueuedAction({ kind: 'invite', userId: trimmed })
+          return
+        }
+        if (ownerOnlyBlocked.length > 0) {
+          invite.setValue(trimmed)
+          setPendingRecipient(trimmed)
+          return
+        }
       }
     }
     setPendingRecipient(undefined)
@@ -269,10 +314,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     value={invite.value}
                     onValueChange={(next) => {
                       if (pendingRecipient !== undefined) setPendingRecipient(undefined)
+                      if (queuedAction?.kind === 'invite') setQueuedAction(undefined)
                       invite.setValue(next)
                     }}
                     onInvite={handleInviteSubmit}
-                    pending={invite.pending}
+                    pending={invite.pending || queuedAction?.kind === 'invite'}
                     suggestions={search}
                     invalid={invite.feedback?.tone === 'error'}
                     describedBy={invite.feedback ? feedbackId : undefined}
@@ -286,7 +332,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           options: offered,
                           value: inviteAccess,
                           onChange: (next) => {
-                            if (next === 'view') setPendingRecipient(undefined)
+                            if (next === 'view') {
+                              setPendingRecipient(undefined)
+                              if (queuedAction?.kind === 'invite') setQueuedAction(undefined)
+                            }
                             setInviteAccess(next)
                           },
                         }}
@@ -303,7 +352,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           <span className="flex items-center gap-1.5 text-sm text-kumo-default">
                             <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
                             <span className="break-words">
-                              Can’t open {ownerOnlyBlocked.length} of the {totalRequirements} {totalRequirements === 1 ? 'thing' : 'things'} it reads
+                              Can’t open {ownerOnlyBlocked.length} of the {totalResources} {totalResources === 1 ? 'thing' : 'things'} it reads
                             </span>
                           </span>
                         </div>
@@ -371,15 +420,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     // Anyone who can share can give its use; narrowing takes their grant away first.
                     const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' || (mine && viewsAllowed))
                     const upgradeBlocked = pendingUpgradeId === id && ownerOnlyBlocked.length > 0
+                    const upgradeChecking = queuedAction?.kind === 'upgrade' && queuedAction.person.profile.id === id
                     return (
                       <div key={id} className="flex flex-col">
                         <MemberListItem
                           name={name}
-                          role={label}
+                          role={upgradeChecking ? 'Checking…' : label}
                           you={id === user.id}
                           landed={invite.landed === id}
                           detail={upgradeBlocked
-                            ? `Can’t open ${ownerOnlyBlocked.length} of the ${totalRequirements} ${totalRequirements === 1 ? 'thing' : 'things'} it reads`
+                            ? `Can’t open ${ownerOnlyBlocked.length} of the ${totalResources} ${totalResources === 1 ? 'thing' : 'things'} it reads`
                             : undefined}
                           access={mine || changeable
                             ? (
@@ -603,7 +653,7 @@ const OwnerOnlyCard = ({
           <ServiceLogo name={item.service.name} src={item.service.logoUrl} color={item.service.color} small />
           <div className="flex min-w-0 flex-1 flex-col leading-snug">
             <span className="break-words text-sm font-medium text-kumo-default">{item.title}</span>
-            <span className="break-words text-xs text-kumo-subtle">{item.service.name} · Private to your account</span>
+            <span className="break-words text-xs text-kumo-subtle">Private to your account</span>
           </div>
           <span className="shrink-0 rounded-full bg-kumo-tint px-2.5 py-1 text-xs font-medium text-kumo-subtle">
             Private

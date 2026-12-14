@@ -26,7 +26,8 @@ import { copyToClipboard } from './clipboard'
 import { isImeComposing } from './keyboardEvent'
 import { useServerConfig } from './ServerConfigContext'
 import { useUserDirectorySearch } from './features/user-directory/useUserDirectorySearch'
-import { useGatekeeperVendors } from './useGatekeeperVendors'
+import { GatekeeperIcon } from './components/GatekeeperIcon'
+import { useGatekeeperVendorsStatus } from './useGatekeeperVendors'
 import { useVendorBranding } from './useVendorBranding'
 import { ProtectedResourceList } from './ProtectedResourceList'
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
@@ -727,7 +728,7 @@ export default function ShareModal({
       event.preventDefault()
       if (typedRecipient) stageRecipient(typedRecipient)
       else if (directoryQuery === '' && staged.length > 0 && !(inviteAccess !== 'view' && ownerOnlyBlocked.length > 0)) {
-        void handleInvite()
+        submitInviteChecked(null)
       }
       return
     }
@@ -756,25 +757,77 @@ export default function ShareModal({
     }
   }
 
-  const vendors = useGatekeeperVendors(open ? authenticatedApi : null)
-  const ownerOnlyBlocked = useMemo(() => {
-    if (!requirements || requirements.length === 0 || vendors.length === 0) return []
+  const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
+  const [pendingUpgradeProfile, setPendingUpgradeProfile] = useState<AiChatAuthorInfo | null>(null)
+  const [queuedOwnerOnlyAction, setQueuedOwnerOnlyAction] = useState<
+    | { kind: 'invite'; extra: StagedRecipient | null }
+    | { kind: 'upgrade'; profile: AiChatAuthorInfo }
+    | null
+  >(null)
+
+  const { ownerOnlyBlocked, totalProtectedResources } = useMemo(() => {
+    type OwnerOnlyItem = { gatekeeperId: WorkpieceId; title: string; serviceName: string; logoUrl?: string; color?: string }
+    if (!requirements || requirements.length === 0) {
+      return { ownerOnlyBlocked: [] as OwnerOnlyItem[], totalProtectedResources: 0 }
+    }
+    const resourceKey = (need: ObserverBindingNeed) =>
+      `${need.vendorId.toLowerCase()} ${need.resourceUrl ? `url:${need.resourceUrl}` : `title:${need.resourceTitle}`}`
+    const uniqueAll = new Set(requirements.map(resourceKey))
+    if (vendors.length === 0) {
+      return { ownerOnlyBlocked: [], totalProtectedResources: uniqueAll.size }
+    }
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
-    const blocked: Array<{ gatekeeperId: WorkpieceId; title: string; serviceName: string }> = []
+    const blocked = new Map<string, OwnerOnlyItem>()
     for (const need of requirements) {
       const vendor = byId.get(need.vendorId.toLowerCase())
       if (!vendor) continue
       const resolved = resolveRequestedResource(vendor.supportedResources, need.resourceUrl, need.resourceTypeId)
       if (resolved.ok && resolved.resource.ownerOnly) {
-        blocked.push({
-          gatekeeperId: need.gatekeeperId,
-          title: need.resourceTitle || vendor.description.displayName,
-          serviceName: vendor.description.displayName,
-        })
+        const key = resourceKey(need)
+        if (!blocked.has(key)) {
+          blocked.set(key, {
+            gatekeeperId: need.gatekeeperId,
+            title: need.resourceTitle || vendor.description.displayName,
+            serviceName: vendor.description.displayName,
+            logoUrl: resolved.resource.icon?.url ?? vendor.description.logo?.url,
+            color: resolved.resource.icon?.url ? undefined : vendor.description.color,
+          })
+        }
       }
     }
-    return blocked
+    return { ownerOnlyBlocked: [...blocked.values()], totalProtectedResources: Math.max(uniqueAll.size, blocked.size) }
   }, [requirements, vendors])
+
+  const ownerOnlyCheckReady = !canInvite || ((requirements !== null || requirementsFailed) && vendorsSettled)
+
+  const submitInviteChecked = (extra: StagedRecipient | null) => {
+    if (inviteAccess !== 'view') {
+      if (!ownerOnlyCheckReady) {
+        if (extra) stageRecipient(extra)
+        setQueuedOwnerOnlyAction({ kind: 'invite', extra: null })
+        return
+      }
+      if (ownerOnlyBlocked.length > 0) {
+        if (extra) stageRecipient(extra)
+        return
+      }
+    }
+    void handleInvite(extra)
+  }
+
+  useEffect(() => {
+    if (!queuedOwnerOnlyAction || !ownerOnlyCheckReady) return
+    const action = queuedOwnerOnlyAction
+    setQueuedOwnerOnlyAction(null)
+    if (action.kind === 'invite') {
+      if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0) return
+      void handleInvite(action.extra)
+    } else if (ownerOnlyBlocked.length > 0) {
+      setPendingUpgradeProfile(action.profile)
+    } else {
+      void handleChangeAccess(action.profile, 'use')
+    }
+  }, [queuedOwnerOnlyAction, ownerOnlyCheckReady, ownerOnlyBlocked.length])
 
   // Invite everyone staged, plus whatever the composer still holds. Each addCollaborator() call is
   // independently atomic and idempotent on the server, so they are all issued up front (pipelined
@@ -1150,7 +1203,19 @@ export default function ShareModal({
               <DropdownMenu.RadioGroup
                 value={held}
                 onValueChange={(value: GadgetAccess) => {
-                  if (value !== held) void handleChangeAccess(profile, value)
+                  if (value === held) return
+                  if (held === 'view' && value === 'use') {
+                    if (!ownerOnlyCheckReady) {
+                      setQueuedOwnerOnlyAction({ kind: 'upgrade', profile })
+                      return
+                    }
+                    if (ownerOnlyBlocked.length > 0) {
+                      setPendingUpgradeProfile(profile)
+                      return
+                    }
+                  }
+                  if (pendingUpgradeProfile?.id === profile.id) setPendingUpgradeProfile(null)
+                  void handleChangeAccess(profile, value)
                 }}
               >
                 {offeredAccess.map(access => (
@@ -1199,6 +1264,72 @@ export default function ShareModal({
                   : current
               )}
             />
+          </div>
+        )}
+        {pendingUpgradeProfile?.id === profile.id && ownerOnlyBlocked.length > 0 && (
+          <div role="alert" className="mt-2.5 share-expand-in flex flex-col gap-2 rounded-xl border border-kumo-line bg-kumo-tint/50 p-2.5 text-[12px]">
+            <div className="flex items-center gap-1.5 px-0.5 text-[12.5px] font-medium text-kumo-default">
+              <WarningCircle size={14} weight="fill" className="shrink-0 text-kumo-warning" />
+              <span className="break-words">
+                Can’t open {ownerOnlyBlocked.length} of the {totalProtectedResources}{' '}
+                {totalProtectedResources === 1 ? 'thing' : 'things'} it reads
+              </span>
+            </div>
+            <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
+              <ul className="divide-y divide-kumo-line/60">
+                {ownerOnlyBlocked.map((item) => (
+                  <li key={item.gatekeeperId} className="flex items-center justify-between gap-2.5 px-3 py-2">
+                    <GatekeeperIcon
+                      logoUrl={item.logoUrl}
+                      color={item.color}
+                      fallbackText={item.serviceName}
+                      size={16}
+                      className="h-7 w-7 rounded-lg"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="break-words text-[12.5px] font-medium text-kumo-default">{item.title}</div>
+                      <div className="break-words text-[11px] text-kumo-subtle">
+                        Private to your account
+                      </div>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
+                      Private
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center gap-2 border-t border-kumo-line/60 px-3 py-2">
+                <WorkshopButton
+                  tone="primary"
+                  size="sm"
+                  disabled={confirmationBusy}
+                  onClick={() => setPendingUpgradeProfile(null)}
+                >
+                  Keep view only
+                </WorkshopButton>
+                <WorkshopButton
+                  tone="secondary"
+                  size="sm"
+                  disabled={confirmationBusy}
+                  onClick={() => {
+                    setPendingUpgradeProfile(null)
+                    void handleChangeAccess(profile, 'use')
+                  }}
+                >
+                  Upgrade anyway
+                </WorkshopButton>
+                {requirements && requirements.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={confirmationBusy}
+                    onClick={() => openSubpage('resources')}
+                    className="ml-auto shrink-0 cursor-pointer text-[11.5px] font-medium text-kumo-subtle hover:text-kumo-default disabled:opacity-50"
+                  >
+                    Review resources
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </AccessRow>
@@ -1420,16 +1551,10 @@ export default function ShareModal({
                 // Keep the visible result highlighted until the click handler chooses it.
                 if (directoryOpen) event.preventDefault()
               }}
-              onClick={() => {
-                if (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && typedRecipient) {
-                  stageRecipient(typedRecipient)
-                  return
-                }
-                void handleInvite(typedRecipient)
-              }}
-              disabled={!canSubmitInvite || adding || (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && staged.length > 0)}
+              onClick={() => submitInviteChecked(typedRecipient)}
+              disabled={!canSubmitInvite || adding || queuedOwnerOnlyAction?.kind === 'invite' || (inviteAccess !== 'view' && ownerOnlyBlocked.length > 0 && staged.length > 0)}
             >
-              {adding ? 'Inviting…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
+              {adding ? 'Inviting…' : queuedOwnerOnlyAction?.kind === 'invite' ? 'Checking…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
             </WorkshopButton>
             {directoryOpen && directoryPortalContainer && createPortal(
               <div
@@ -1534,18 +1659,25 @@ export default function ShareModal({
               <div className="flex items-center gap-1.5 px-0.5 text-[13px] font-medium text-kumo-default">
                 <WarningCircle size={15} weight="fill" className="shrink-0 text-kumo-warning" />
                 <span className="break-words">
-                  Can’t open {ownerOnlyBlocked.length} of the {requirements?.length ?? ownerOnlyBlocked.length}{' '}
-                  {(requirements?.length ?? ownerOnlyBlocked.length) === 1 ? 'thing' : 'things'} it reads
+                  Can’t open {ownerOnlyBlocked.length} of the {totalProtectedResources}{' '}
+                  {totalProtectedResources === 1 ? 'thing' : 'things'} it reads
                 </span>
               </div>
               <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
                 <ul className="divide-y divide-kumo-line/60">
                   {ownerOnlyBlocked.map((item) => (
                     <li key={item.gatekeeperId} className="flex items-center justify-between gap-2.5 px-3 py-2.5">
+                      <GatekeeperIcon
+                        logoUrl={item.logoUrl}
+                        color={item.color}
+                        fallbackText={item.serviceName}
+                        size={16}
+                        className="h-7 w-7 rounded-lg"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="break-words text-[13px] font-medium text-kumo-default">{item.title}</div>
                         <div className="break-words text-[11.5px] text-kumo-subtle">
-                          {item.serviceName} · Private to your account
+                          Private to your account
                         </div>
                       </div>
                       <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
@@ -1559,7 +1691,10 @@ export default function ShareModal({
                     <WorkshopButton
                       tone="primary"
                       size="sm"
-                      disabled={adding}
+                      disabled={!canSubmitInvite || adding}
+                      onMouseDown={(event) => {
+                        if (directoryOpen) event.preventDefault()
+                      }}
                       onClick={() => {
                         setInviteAccess('view')
                         void handleInvite(typedRecipient, 'view')
@@ -1571,7 +1706,10 @@ export default function ShareModal({
                   <WorkshopButton
                     tone={gadgetId !== undefined && snapshotSharingEnabled ? 'secondary' : 'primary'}
                     size="sm"
-                    disabled={adding}
+                    disabled={!canSubmitInvite || adding}
+                    onMouseDown={(event) => {
+                      if (directoryOpen) event.preventDefault()
+                    }}
                     onClick={() => void handleInvite(typedRecipient)}
                   >
                     Share anyway

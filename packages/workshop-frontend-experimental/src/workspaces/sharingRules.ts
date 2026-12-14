@@ -335,25 +335,27 @@ export const ownerOnlyResources = (
 ): OwnerOnlyResource[] => {
   if (!requirements || !vendors) return []
   const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor]))
-  const blocked: OwnerOnlyResource[] = []
+  const blocked = new Map<string, OwnerOnlyResource>()
   for (const need of requirements) {
     const vendor = byId.get(need.vendorId.toLowerCase())
     if (!vendor) continue
     const resolved = resolveRequestedResource(vendor.supportedResources, need.resourceUrl, need.resourceTypeId)
     if (resolved.ok && resolved.resource.ownerOnly) {
-      blocked.push({
+      const key = resourceIdentity(need)
+      if (blocked.has(key)) continue
+      blocked.set(key, {
         gatekeeperId: need.gatekeeperId,
         title: need.resourceTitle || vendor.description.displayName,
         vendorId: need.vendorId,
         service: {
           name: vendor.description.displayName,
-          logoUrl: vendor.description.logo?.url,
-          color: vendor.description.color,
+          logoUrl: resolved.resource.icon?.url ?? vendor.description.logo?.url,
+          color: resolved.resource.icon?.url ? undefined : vendor.description.color,
         },
       })
     }
   }
-  return blocked
+  return [...blocked.values()]
 }
 
 /** Names as a sentence lists them: "Google", "Google and Slack", "Google, Slack and GitHub". */
