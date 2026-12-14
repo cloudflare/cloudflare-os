@@ -8,7 +8,15 @@ import {
   type Grant,
   type Ref,
 } from "../src/resources";
-import { parseJson, EmDashApi, ProviderError, type Data, type Source, segment } from "../src/wire";
+import {
+  obj,
+  parseJson,
+  EmDashApi,
+  ProviderError,
+  type Data,
+  type Source,
+  segment,
+} from "../src/wire";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { canRead, requirements } from "../src/access";
@@ -98,8 +106,8 @@ function setup() {
   const session = (ref: Ref, branch: string | null = null) =>
     Session.open(host, ref, queue as never, { branch });
   const actions = {
-    apply: async (id: number) => {
-      const result = await host.bound.applyList({ branch: null }, [id], {
+    apply: async (id: number, branch: string | null = null) => {
+      const result = await host.bound.applyList({ branch }, [id], {
         generation: await epoch(),
       });
       if (result.failed) throw new Error(result.failed.message);
@@ -788,6 +796,23 @@ describe("domain behavior and observer coverage", () => {
     await layout.child("Section", "hero").write("update", change);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(send.mock.calls[0].slice(0, 3)).toEqual(["PUT", "sections/hero", change.patch]);
+  });
+  it("keeps edit leases stable across turns and separate across branches", async () => {
+    const { session, queue, actions, send } = setup();
+    send.mockResolvedValue({ heldByCaller: true });
+    const edit = async (method: string, branch: string) => {
+      const turn = await session(article, branch);
+      await turn.write(method);
+      turn.close();
+      await actions.apply(queue.submitAction.mock.calls.at(-1)![0], branch);
+    };
+    await edit("acquireLock", "chat:1");
+    await edit("releaseLock", "chat:2");
+    await edit("releaseLock", "chat:1");
+    const [acquire, other, release] = send.mock.calls;
+    expect(obj(acquire[2]).token).toEqual(expect.any(String));
+    expect(other[3]?.token).not.toBe(obj(acquire[2]).token);
+    expect(release[3]?.token).toBe(obj(acquire[2]).token);
   });
   it("records refusal when EmDash responded but did not grant the edit lock", async () => {
     const { session, queue, actions, send } = setup();

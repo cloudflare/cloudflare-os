@@ -267,39 +267,70 @@ export class Test extends DurableObject {
     using newSession = await rebound.startSession(new Queue());
     using current = await newSession.getEntry("one");
     await current.read();
-    const o = await vendor.connectAccount(this.ctx.exports.Callback({}), {
-      resourceTypeIds: ["asset", "users"],
-    });
-    const redirect = await worker.fetch(
-      new Request(o.url, {
-        method: "POST",
-        headers: { Origin: url.origin },
-        body: new URLSearchParams({ site: "https://login.example.org", scope: "settings:read" }),
-      }),
-      this.env,
-      this.ctx,
+    const oauthAccount = async (resourceTypeIds, scopes, code) => {
+      const o = await vendor.connectAccount(this.ctx.exports.Callback({}), {
+        resourceTypeIds,
+      });
+      const redirect = await worker.fetch(
+        new Request(o.url, {
+          method: "POST",
+          headers: { Origin: url.origin },
+          body: new URLSearchParams({ site: "https://login.example.org", scope: "settings:read" }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      if (redirect.status !== 302) throw Error("OAuth initiation failed " + redirect.status);
+      const location = new URL(redirect.headers.get("Location"));
+      const qargs = location.searchParams;
+      if (
+        !qargs.get("code_challenge") ||
+        qargs.get("code_challenge_method") !== "S256" ||
+        qargs.get("scope") !== scopes + " settings:read"
+      )
+        throw Error("unexpected scopes or PKCE");
+      const finish = new URL(qargs.get("redirect_uri"));
+      finish.searchParams.set("state", qargs.get("state"));
+      finish.searchParams.set("code", code);
+      const oauth = await worker.fetch(new Request(finish), this.env, this.ctx);
+      if (oauth.status !== 200 || !(await oauth.text()).includes("/connect/handoff"))
+        throw Error("OAuth handoff failed " + oauth.status);
+      const replay = await worker.fetch(new Request(finish), this.env, this.ctx);
+      if (replay.status === 200 && (await replay.text()).includes("/connect/handoff"))
+        throw Error("code replayed");
+      return this.ctx.exports.GatekeeperUserImpl({
+        props: { accountObjectId: new URL(o.url).pathname.split("/").at(-2) },
+      });
+    };
+    const oauthUser = await oauthAccount(
+      ["asset", "users"],
+      "media:read media:write admin",
+      "asset-only",
     );
-    if (redirect.status !== 302) throw Error("OAuth initiation failed " + redirect.status);
-    const location = new URL(redirect.headers.get("Location"));
-    const qargs = location.searchParams;
+    // The Workshop opens the lead type even when only a sibling is granted.
+    const media = await oauthUser.startResourceConfigurator("media-library");
+    using mediaPicker = media.ui;
+    await mediaPicker.selected("https://login.example.org/_emdash/admin/media/assets/one");
+    let rejectedLibrary = false;
+    try {
+      await mediaPicker.selected("https://login.example.org/_emdash/admin/media");
+    } catch {
+      rejectedLibrary = true;
+    }
+    if (!rejectedLibrary) throw Error("asset-only account allowed the whole media library");
+    const admin = await oauthAccount(["users", "plugin-tools"], "admin mcp:tools", "admin-only");
     if (
-      !qargs.get("code_challenge") ||
-      qargs.get("code_challenge_method") !== "S256" ||
-      qargs.get("scope") !== "media:read media:write admin settings:read"
+      (await admin.describe()).grantedResourceTypeIds.join() !== "users" ||
+      !(await admin.ensureResources(["plugin-tools"])).url
     )
-      throw Error("unexpected scopes or PKCE");
-    const finish = new URL(qargs.get("redirect_uri"));
-    finish.searchParams.set("state", qargs.get("state"));
-    finish.searchParams.set("code", "fake-authorization-code");
-    const oauth = await worker.fetch(new Request(finish), this.env, this.ctx);
-    if (oauth.status !== 200 || !(await oauth.text()).includes("/connect/handoff"))
-      throw Error("OAuth handoff failed " + oauth.status);
-    const replay = await worker.fetch(new Request(finish), this.env, this.ctx);
-    if (replay.status === 200 && (await replay.text()).includes("/connect/handoff"))
-      throw Error("code replayed");
-    const oauthUser = this.ctx.exports.GatekeeperUserImpl({
-      props: { accountObjectId: new URL(o.url).pathname.split("/").at(-2) },
-    });
+      throw Error("admin implied plugin access");
+    const editor = await oauthAccount(
+      ["menu", "taxonomies", "layout"],
+      "content:read taxonomies:manage content:write menus:manage",
+      "writer",
+    );
+    if ((await editor.ensureResources(["menu", "taxonomies"])).url)
+      throw Error("lost implicit editor permissions");
     if ((await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
       throw Error("reported scopes withheld by provider");
     if ((await oauthUser.ensureResources(["asset"])).url) throw Error("already granted");

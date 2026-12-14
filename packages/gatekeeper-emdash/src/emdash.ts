@@ -113,9 +113,10 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
     if (!(await this.#account().expand(nonce, ids))) return {};
     return { url: baseUrl(this.env) + "/" + this.ctx.props.accountObjectId + "/" + nonce };
   }
-  async #requireGrant(id: string) {
+  async #requireGrant(ids: string[]) {
     const granted = await this.#account().grants();
-    if (!granted.includes(id)) throw new Error("Grant access to this EmDash resource type first.");
+    if (!ids.some((id) => granted.includes(id)))
+      throw new Error("Grant access to this EmDash resource type first.");
     return granted;
   }
   async #api() {
@@ -128,7 +129,7 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
     const identity = await this.#account().identity();
     const api = await this.#api();
     const parsed = parseGrant(url, api.origin);
-    await this.#requireGrant(parsed.resource.id);
+    await this.#requireGrant([parsed.resource.id]);
     const grant = await pinGrant(api, parsed);
     await this.#account().epoch(identity);
     const props = { ...this.ctx.props, grant, identity };
@@ -138,7 +139,8 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
     const pattern = resourceTypeUrlPattern(supported(), resourceTypeId);
     const selected = resources.find((r) => r.resource.urlPattern === pattern);
     if (!selected) throw new Error("Unknown EmDash resource type.");
-    const granted = await this.#requireGrant(selected.resource.id);
+    const card = resources.filter((r) => r.card === selected.card).map((r) => r.resource.id);
+    const granted = await this.#requireGrant(card);
     return {
       iframeHtml: selected.kind === "PluginTools" ? pluginsHtml : resourceHtml,
       ui: new RpcStub(new Picker(await this.#api(), selected, granted)),

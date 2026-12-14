@@ -22,7 +22,7 @@ import { privateNeed, requirements, entry } from "./access";
 import { lookup, record, type Result } from "./reads";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import { checkEdit, projectChange, sendChange, type Change } from "./writes";
-import { obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
+import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
 import { temporary, localRead, overlay, revisionFor } from "./simulation";
 export { allowedKinds } from "./policy";
 
@@ -98,7 +98,7 @@ type Changes = Record<string, Change>;
 type View = {
   queue: Queue;
   handle: ActionSession<Changes>;
-  lease: string;
+  branch: BranchView["branch"];
   users: number;
 };
 
@@ -302,7 +302,16 @@ export class Actions {
       auto,
       createdAt: new Date().toISOString(),
     };
-    if (method === "acquireLock" || method === "releaseLock") change.lease = view.lease;
+    if (method === "acquireLock" || method === "releaseLock") {
+      // One editor per binding, connection and chat. A later turn can release
+      // its own lease without sending Workshop branch IDs to the site.
+      let seed = this.storage.kv.get<string>("leaseSeed");
+      if (!seed) {
+        seed = crypto.randomUUID();
+        this.storage.kv.put("leaseSeed", seed);
+      }
+      change.lease = await digest([seed, epoch, view.branch]);
+    }
     if (method === "resumeAfterReview") {
       const review = this.storage.kv.get<Data>(reviewKey(r));
       if (!review || review.epoch !== epoch) throw new Error("No review on this account.");
@@ -440,7 +449,7 @@ export class Session {
       return new Session(actions, ref, {
         queue: kept,
         handle,
-        lease: crypto.randomUUID(),
+        branch: branch?.branch ?? null,
         users: 0,
       });
     } catch (error) {

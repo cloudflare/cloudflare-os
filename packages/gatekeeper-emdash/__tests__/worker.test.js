@@ -38,12 +38,17 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         );
       if (pathname === "/token") {
         const form = new URLSearchParams(await req.text());
-        if (!form.has("code_verifier") || form.get("code") !== "fake-authorization-code")
-          throw Error("missing PKCE verifier");
+        const granted = new Map([
+          ["asset-only", "media:read media:write"],
+          ["admin-only", "admin"],
+          ["writer", "content:read content:write"],
+        ]).get(form.get("code"));
+        if (!form.has("code_verifier") || !granted)
+          throw Error("missing PKCE verifier or unknown code");
         return Response.json({
           access_token: "fake-access-token",
           token_type: "Bearer",
-          scope: "media:read media:write",
+          scope: granted,
           expires_in: 3600,
         });
       }

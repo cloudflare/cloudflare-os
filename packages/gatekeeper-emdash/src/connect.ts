@@ -50,8 +50,16 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const scope = this.grantedOAuthScope();
     if (scope === undefined) return types;
     const granted = new Set(scope.split(" "));
+    // EmDash keeps plugin calls separate from admin. Older content writers
+    // already hold the two granular permissions for menus and taxonomies.
+    if (granted.has("content:write")) {
+      granted.add("menus:manage");
+      granted.add("taxonomies:manage");
+    }
     return types.filter((id) =>
-      requestedScopes([id]).every((s) => granted.has(s) || granted.has("admin")),
+      requestedScopes([id]).every(
+        (s) => granted.has(s) || (s !== "mcp:tools" && granted.has("admin")),
+      ),
     );
   }
   async expand(nonce: string, ids: string[]) {

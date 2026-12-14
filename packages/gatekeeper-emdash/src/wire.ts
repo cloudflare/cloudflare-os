@@ -63,10 +63,11 @@ export class ProviderError extends Error {
     );
   }
 }
-export async function fingerprint(tool: McpTool) {
-  const bytes = new TextEncoder().encode(
-    JSON.stringify([tool.name, tool.inputSchema ?? {}, tool.description ?? ""]),
-  );
+export function fingerprint(tool: McpTool) {
+  return digest([tool.name, tool.inputSchema ?? {}, tool.description ?? ""]);
+}
+export async function digest(parts: unknown[]) {
+  const bytes = new TextEncoder().encode(JSON.stringify(parts));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (n) =>
     n.toString(16).padStart(2, "0"),
   ).join("");

@@ -160,10 +160,10 @@ export interface EmDashEntry {
   /** Reports who holds the edit lock, including a co-editing room. */
   lockStatus(): Promise<EmDashLock>;
 
-  /** Takes or refreshes this editing session's lease. An explicit takeover replaces the holder. */
+  /** Takes or refreshes this chat's lease on this binding. An explicit takeover replaces the holder. */
   acquireLock(options?: { takeover?: boolean }): Promise<void>;
 
-  /** Releases the lease obtained by this editing session. */
+  /** Releases this chat's lease, including one acquired on a previous turn. */
   releaseLock(): Promise<void>;
 
   /** Opens private editorial review threads on this entry. */
