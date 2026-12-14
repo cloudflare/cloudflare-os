@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AiChatAuthorInfo, CollaboratorInfo, Overseer, WorkspaceMetadata } from '@gadgets/workshop-shared/api'
+import type { AiChatAuthorInfo, CollaboratorInfo, Overseer, WorkpiecesSubscriber, WorkspaceMetadata } from '@gadgets/workshop-shared/api'
 import { SharingSession, type SharingGatekeeper, type SharingOverseer, type SharingSource } from './SharingSession'
 import type { ShareTarget } from './sharingRules'
 
@@ -47,6 +47,13 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
     revokeShareLink: vi.fn<Overseer['revokeShareLink']>(async () => []),
     previewRevokeShareLink: vi.fn<Overseer['previewRevokeShareLink']>(async () => lost),
     changeDefaultShareLink: vi.fn<Overseer['changeDefaultShareLink']>(async () => ({ key: 'swapped', linkId: 'new', affected: [] })),
+    // Lists the budget, with its link id.
+    subscribeToWorkpieces: vi.fn<SharingOverseer['subscribeToWorkpieces']>(async (subscriber) => {
+      const listener = subscriber as unknown as WorkpiecesSubscriber
+      listener.entry({ type: 'gadget', id: 3, urlId: URL_ID, title: 'Budget', commitId: 'c' })
+      listener.ready()
+      return { [Symbol.dispose]: () => {} }
+    }),
     onRpcBroken: (callback: (error: unknown) => void) => { broken = callback },
     [Symbol.dispose]: vi.fn<() => void>(),
   } satisfies SharingOverseer
@@ -54,11 +61,12 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
 }
 
 const PAGE = 'https://os.example/workspace/ws'
+const URL_ID = '0123456789abcdef'
 const WHOLE: ShareTarget = { kind: 'workspace' }
 const BUDGET: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE, page = (): string | undefined => PAGE): SharingSource => ({
+const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE, urlId?: string): SharingSource => ({
   open: () => overseer,
-  sharing: { target, page, viewerId: 'ada', vendors: async () => [] },
+  sharing: { target, urlId, viewerId: 'ada', vendors: async () => [] },
 })
 
 const ready = async (session: SharingSession) => {
@@ -190,7 +198,7 @@ describe('SharingSession', () => {
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'own' } }))
     expect(overseer.listShareLinks).toHaveBeenCalledOnce()
     expect(overseer.newShareLinkKey).not.toHaveBeenCalled()
-    expect(await session.linkToCopy()).toBe(`${PAGE}#share=again`)
+    expect(await session.linkToCopy(PAGE)).toBe(`${PAGE}#share=again`)
     expect(overseer.newShareLinkKey).toHaveBeenCalledExactlyOnceWith('own')
   })
 
@@ -199,7 +207,7 @@ describe('SharingSession', () => {
     const session = new SharingSession(sharing(overseer))
     session.start()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'off' } }))
-    expect(await session.linkToCopy()).toBe(PAGE)
+    expect(await session.linkToCopy(PAGE)).toBe(PAGE)
     expect(overseer.newShareLinkKey).not.toHaveBeenCalled()
   })
 
@@ -214,7 +222,7 @@ describe('SharingSession', () => {
     await session.setLink('use')
     expect(overseer.createShareLink).toHaveBeenCalledWith({ gadgetId: 3 }, undefined, { default: true })
     expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', key: 'fresh' } })
-    expect(await session.linkToCopy()).toBe(`${PAGE}#share=fresh`)
+    expect(await session.linkToCopy(PAGE)).toBe(`${PAGE}#share=fresh`)
     expect(overseer.newShareLinkKey).not.toHaveBeenCalled()
   })
 
@@ -232,16 +240,43 @@ describe('SharingSession', () => {
 
   it('shares, and sets the link, while the page is unknown, and copies the link once it is known', async () => {
     const { overseer } = fakeOverseer({ own: 'old' })
-    let page: string | undefined
-    const session = new SharingSession(sharing(overseer, BUDGET, () => page))
+    const session = new SharingSession(sharing(overseer, BUDGET))
     session.start()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'old' } }))
     await session.invite('grace')
     expect(overseer.addCollaborator).toHaveBeenCalledWith('grace', { gadgetId: 3 })
     await session.setLink('view')
-    await expect(session.linkToCopy()).rejects.toThrow('not known yet')
-    page = PAGE
-    expect(await session.linkToCopy()).toBe(`${PAGE}#share=swapped`)
+    await expect(session.linkToCopy(undefined)).rejects.toThrow('not known yet')
+    expect(await session.linkToCopy(PAGE)).toBe(`${PAGE}#share=swapped`)
+  })
+
+  it('reads a shared gadget’s link id over the workspace it already has open', async () => {
+    const { overseer } = fakeOverseer()
+    const open = vi.fn<() => SharingOverseer>(() => overseer)
+    const session = new SharingSession({ ...sharing(overseer, BUDGET), open })
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ urlId: { status: 'ready', urlId: URL_ID } }))
+    expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('reads no link id that is given, nor one of a workspace', async () => {
+    for (const [target, urlId] of [[BUDGET, URL_ID], [WHOLE, undefined]] as const) {
+      const { overseer } = fakeOverseer()
+      const session = new SharingSession(sharing(overseer, target, urlId))
+      session.start()
+      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'off' } }))
+      expect(overseer.subscribeToWorkpieces).not.toHaveBeenCalled()
+    }
+  })
+
+  it('says a gadget’s link id could not be read, and reads it again on retry', async () => {
+    const { overseer } = fakeOverseer()
+    overseer.subscribeToWorkpieces.mockRejectedValueOnce(new Error('No listing'))
+    const session = new SharingSession(sharing(overseer, BUDGET))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ urlId: { status: 'failed', message: 'No listing' } }))
+    session.retryUrlId()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ urlId: { status: 'ready', urlId: URL_ID } }))
   })
 
   it('leaves the old link as it was when the change is refused', async () => {

@@ -2017,13 +2017,29 @@ export default function GadgetEditor() {
   }
 
   // Only the owner opens a gadget link as "build", and theirs is the editor, opened on the gadget
-  // once this workspace's listing says which the link names (or on none, for a link to no gadget
-  // here), where in it the link was. Until the workspace reset has run, what is loaded may be the
-  // previous workspace's.
+  // once this workspace's listing says which the link names, where in it the link was. A link to
+  // no gadget here says so, rather than opening whichever gadget the workspace would show. Until
+  // the workspace reset has run, what is loaded may be the previous workspace's.
   const ownerOnGadgetLink = linkedUrlId !== null && metadata !== null && !isUseOnly
   if (ownerOnGadgetLink && workpiecesReady && resetWorkspaceId === id && metadata) {
-    return <Navigate to="/workspace/$id" params={{ id: metadata.id }}
-      search={linkedGadgetId === null ? {} : { w: linkedGadgetId, at: atParam }} replace />
+    if (linkedGadgetId === null) {
+      return (
+        <div className="flex min-h-full items-center justify-center flex-col gap-4 bg-kumo-base">
+          <p className="text-sm text-kumo-subtle text-center max-w-lg">
+            This gadget isn’t in the workspace anymore. It may have been deleted.
+          </p>
+          <div className="flex items-center gap-2">
+            <WorkshopButton tone="secondary" onClick={handleGoToWorkspaces}>
+              Go to workspaces
+            </WorkshopButton>
+            <WorkshopButton tone="primary" onClick={() => void navigate({ to: '/workspace/$id', params: { id: metadata.id } })}>
+              Open workspace
+            </WorkshopButton>
+          </div>
+        </div>
+      )
+    }
+    return <Navigate to="/workspace/$id" params={{ id: metadata.id }} search={{ w: linkedGadgetId, at: atParam }} replace />
   }
 
   if (workspaceLoading || ownerOnGadgetLink) {

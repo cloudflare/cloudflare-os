@@ -2142,8 +2142,8 @@ without asking, and access is taken away from a person's row, the server first s
 does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
 the page it was copied on (from a gadget, that gadget alone, `/gadget/<workspace>-<urlId>`, by
-its link id, `GadgetSummary.urlId`, which the dialog is given by the gadget's pane or reads from
-the workspace, `useGadgetUrlId`, and which only Copy link waits for: people and the link's access
+its link id, `GadgetSummary.urlId`, which the dialog is given by the gadget's pane or else
+`SharingSession` reads from the listing of the workspace it already holds, and which only Copy link waits for: people and the link's access
 are shown and changed without it. It is the same page in this app and the old one, so that
 whoever is served either UI is let in, `sharedPage`), its key in the fragment, which `ShareLinkGate` sends
 with the one call that opens the workspace (`openWorkspace(id, key)`), or on a link page the
@@ -2176,7 +2176,8 @@ opens the whole workspace in the background). Its Copy link is its own address, 
 the user is in it. The owner, whom the link gives the whole workspace, is sent to the gadget's own
 page in place, at the same spot. A gadget the session does not list, as their access does not
 include it or the link names none, says it can't be opened, as does a workspace that refuses them
-or is gone. Switching to the classic design from it stays on the same page, `?at=` and all
+or is gone; all but a workspace that is gone offer Try again, which opens the link afresh, as
+access may be given meanwhile. Switching to the classic design from it stays on the same page, `?at=` and all
 (`classicRoute`).
 
 What it reads at other services is said at the dialog's foot (Protected resources, and how many),

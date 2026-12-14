@@ -9,6 +9,7 @@ import type {
   ObserverBindingPathStep,
   ShareLinkInfo,
   UserDirectoryRecord,
+  WorkpiecesSubscriber,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
@@ -145,6 +146,11 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     changeDefaultShareLink: (_linkId: string, grant: CollaboratorGrant) => later(() => {
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
+    }),
+    // Lists nothing: the gadget shared from comes with its link id.
+    subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
+      void subscriber.ready()
+      return { [Symbol.dispose]: () => {} }
     }),
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},

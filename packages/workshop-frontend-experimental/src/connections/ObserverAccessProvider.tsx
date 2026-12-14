@@ -80,8 +80,10 @@ type Asking = {
   waiting: { resolve: (choices: ObserverAccountChoice[]) => void; reject: (error: Error) => void }[]
 }
 
-const askingKey = (workspaceId: string, needs: readonly ObserverBindingNeed[]) =>
-  `${workspaceId}:${needs.map(({ gatekeeperId, failure }) => `${gatekeeperId}${failure ? '!' : ''}`).toSorted().join(',')}`
+// By where it is asked too: a gadget's question is asked only in its own pane, so another gadget's,
+// of the same connections, folded into it would wait unseen while that pane is not there.
+const askingKey = (workspaceId: string, gadgetId: number | undefined, needs: readonly ObserverBindingNeed[]) =>
+  `${placeOf(workspaceId, gadgetId)}:${needs.map(({ gatekeeperId, failure }) => `${gatekeeperId}${failure ? '!' : ''}`).toSorted().join(',')}`
 
 /** The workspace a page shows, by its address: its own pages, or one of its items, or a link to one of its gadgets, on a page of its own. */
 export const viewedWorkspace = (pathname: string): string | undefined => {
@@ -190,7 +192,7 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   const alone = useRef(false)
   alone.current = linked
   const ask = useCallback((what: string, workspaceId: string, gadgetId: number | undefined, needs: ObserverBindingNeed[]) => new Promise<ObserverAccountChoice[]>((resolve, reject) => {
-    const key = askingKey(workspaceId, needs)
+    const key = askingKey(workspaceId, gadgetId, needs)
     if (workspaceId !== viewing.current || (gadgetId === undefined && alone.current) || declined.current.has(key)) {
       return reject(createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.notAsked))
     }

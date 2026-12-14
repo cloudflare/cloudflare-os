@@ -67,10 +67,12 @@ export const GadgetLinkPane = ({ link, address, spot, fullScreen, onFullScreenCh
     )
   }
 
+  // Access granted later is found by trying again; a workspace that is gone stays gone.
+  const tryAgain = { label: 'Try again', onClick: retry }
   const notice = state.status === 'missing'
-    ? { title: 'Couldn’t open this app', description: 'It isn’t shared with you, or it was deleted. Ask whoever sent you the link to share it with you.' }
+    ? { title: 'Couldn’t open this app', description: 'It isn’t shared with you, or it was deleted. Ask whoever sent you the link to share it with you, then try again.', action: tryAgain }
     : state.status === 'failed'
-      ? { title: 'Couldn’t open this app', description: state.message, action: state.reason ? undefined : { label: 'Try again', onClick: retry } }
+      ? { title: 'Couldn’t open this app', description: state.message, action: state.reason === 'gone' ? undefined : tryAgain }
       : undefined
   return (
     <SidePane placement="page" narrow={narrow} onBack={onBack}>
