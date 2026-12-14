@@ -78,12 +78,14 @@ export const InviteField = ({ value, onValueChange, onInvite, pending, suggestio
   }, [open])
   const invite = (userId: string) => {
     setDismissed(true)
-    onInvite(userId)
+    // A directory choice can fill the field while sending is unavailable.
+    if (disabled) onValueChange(userId)
+    else onInvite(userId)
   }
   const submit = () => {
-    if (pending || disabled) return
+    if (pending) return
     if (chosen) invite(chosen.id)
-    else if (query) invite(query)
+    else if (!disabled && query) invite(query)
   }
 
   return (

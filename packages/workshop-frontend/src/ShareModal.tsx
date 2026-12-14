@@ -356,7 +356,8 @@ export default function ShareModal({
   const [adding, setAdding] = useState(false)
   const [newLinkNote, setNewLinkNote] = useState('')
   const [requirements, setRequirements] = useState<ObserverBindingNeed[] | null>(null)
-  const [requirementsFailed, setRequirementsFailed] = useState(false)
+  const [requirementsStatus, setRequirementsStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const requirementsFailed = requirementsStatus === 'failed'
   // A page of the dialog that stands in for the sharing view until its back button.
   const [subpage, setSubpage] = useState<'resources' | 'advanced' | 'snapshot' | null>(null)
   const [previewFullscreenRequested, setPreviewFullscreen] = useState(false)
@@ -519,14 +520,16 @@ export default function ShareModal({
     setRequirements(null)
     const refresh = () => {
       const thisRequest = ++requestId
-      setRequirementsFailed(false)
+      setRequirementsStatus('loading')
       overseer.listObserverRequirements(grantFor(gadgetId, 'use'))
         .then(next => {
-          if (!cancelled && thisRequest === requestId) setRequirements(next)
+          if (cancelled || thisRequest !== requestId) return
+          setRequirements(next)
+          setRequirementsStatus('ready')
         })
         .catch(err => {
           console.error('Failed to load observer requirements:', err)
-          if (!cancelled && thisRequest === requestId) setRequirementsFailed(true)
+          if (!cancelled && thisRequest === requestId) setRequirementsStatus('failed')
         })
     }
     refresh()
@@ -758,7 +761,7 @@ export default function ShareModal({
   }
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
-  const checkReady = (requirements !== null || requirementsFailed) && vendorsSettled
+  const checkReady = requirementsStatus !== 'loading' && vendorsSettled
   const { privateResources, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
     const resources = new Map<string, WarningResource | undefined>()
