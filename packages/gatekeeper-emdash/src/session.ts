@@ -1,0 +1,526 @@
+import type { RpcStub } from "cloudflare:workers";
+import type {
+  ApprovalQueue,
+  BranchView,
+  ObservationDescription,
+} from "@gadgets/workshop-shared/gatekeeper";
+import {
+  ActionApplyError,
+  ActionJournal,
+  ActionOutcomeUnknownError,
+  APPLY_OUTCOME_UNKNOWN_MESSAGE,
+  defineActions,
+  type ActionDefinition,
+  type ActionSession,
+  type BoundActionSet,
+  type TaggedAction,
+} from "@gadgets/gatekeeper-kit/actions";
+import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
+import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import type { Grant, Kind, Ref } from "./resources";
+import { privateNeed, requirements, entry } from "./access";
+import { lookup, record, type Result } from "./reads";
+import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
+import { checkEdit, projectChange, sendChange, type Change } from "./writes";
+import { obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
+import { temporary, localRead, overlay, revisionFor } from "./simulation";
+export { allowedKinds } from "./policy";
+
+type Queue = RpcStub<ApprovalQueue>;
+type Observation = ObservationDescription & { subresources: string[] };
+function authorize(queue: Queue, description: Observation) {
+  return queue.authorizeObservation(description);
+}
+const maxBytes = 16 * 1024 * 1024;
+async function readFile(input: unknown) {
+  if (input instanceof Uint8Array) {
+    if (input.byteLength > maxBytes) throw new Error("EmDash attachments are limited to 16 MiB.");
+    return input;
+  }
+  if (!(input instanceof ReadableStream)) throw new Error("Expected file bytes.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of input) {
+    if (!(chunk instanceof Uint8Array) || (size += chunk.length) > maxBytes)
+      throw new Error("Expected a byte stream of at most 16 MiB.");
+    chunks.push(chunk);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+
+type Answer = { epoch: string; id?: string; revision?: string; result?: Data };
+function reviewKey(r: Ref) {
+  return "review:" + r.kind + ":" + str(r.id);
+}
+function keyFor(method: string, response: Data, a: Data) {
+  const item = obj(
+    response.term ??
+      response.item ??
+      response.operation ??
+      (typeof response.taxonomy === "object" ? response.taxonomy : response),
+  );
+  switch (method) {
+    case "registerOrphan":
+    case "createCollection":
+    case "createBlockType":
+      return str(item.slug ?? a.slug);
+    case "createSection":
+      return str(item.slug);
+    case "createMenu":
+    case "createWidgetArea":
+      return str(item.name);
+    case "create":
+      return str(item.name ?? item.id);
+    case "start":
+    case "createTerm":
+    case "addItem":
+    case "addWidget":
+    case "createFolder":
+    case "upload":
+    case "startExport":
+    case "createImport":
+    case "duplicate":
+    case "createDraft":
+    case "createTranslation":
+      return str(item.id);
+    default:
+      return undefined;
+  }
+}
+
+type Changes = Record<string, Change>;
+type View = {
+  queue: Queue;
+  handle: ActionSession<Changes>;
+  lease: string;
+  users: number;
+};
+
+// The kit checks these references against the submitting view, and withdraws
+// dependent changes when a provisional ID or revision loses its creator.
+function dependencies(change: Change) {
+  const refs = new Set<string>();
+  function visit(value: unknown) {
+    if (typeof value === "string" && temporary(value.replace(/^revision:/, ""))) refs.add(value);
+    else if (value && typeof value === "object") Object.values(value).forEach(visit);
+  }
+  // Resuming a transfer uses a saved review record, not a pending creation.
+  if (change.method !== "resumeAfterReview") visit(change.ref);
+  if (change.method !== "call") visit(change.args);
+  return [...refs];
+}
+
+export class Actions {
+  static readonly #definitions = defineActions<Actions, Changes>(
+    Object.fromEntries(
+      Array.from(actionPolicies(), ({ name, kind, autoApprovable, delivery }) => [
+        name,
+        {
+          kind,
+          autoApprovable,
+          delivery,
+          claimBeforeApply: true,
+          describe: (x, host) => describeAction(host.grant, x),
+          provides: (x) => [x.key, revisionFor(x)],
+          dependsOn: dependencies,
+          apply: (x, host) => host.#execute(x),
+          reject: async (x, host) => host.#files.delete(x.file),
+        } satisfies ActionDefinition<Change, Actions>,
+      ]),
+    ),
+    {
+      fence: "authority",
+      vendorId: "emdash",
+      afterResolve: (host) => host.#cache.invalidateAll(),
+      isResolvedReference: (host, ref) => {
+        const answer = host.storage.kv.get<Answer>("answer:" + ref.replace(/^revision:/, ""));
+        return !!(ref.startsWith("revision:") ? answer?.revision : answer?.id);
+      },
+    },
+  );
+  readonly #journal: ActionJournal<TaggedAction<Changes>>;
+  readonly bound: BoundActionSet<Changes>;
+  readonly #files: ActionFileStore;
+  readonly #cache: KvTtlCache;
+  constructor(
+    readonly storage: DurableObjectStorage,
+    readonly api: Source,
+    readonly grant: Grant,
+  ) {
+    this.#journal = new ActionJournal(storage.kv, { namespace: "emdash", maxPending: 128 });
+    this.bound = Actions.#definitions.bind(this.#journal, this);
+    this.#files = new ActionFileStore(storage, {
+      filePrefix: "blob:",
+      allocationPrefix: "allocation:",
+      maxFileBytes: maxBytes,
+      maxTotalBytes: 64 * 1024 * 1024,
+    });
+    this.#cache = new KvTtlCache(storage.kv, () => api.epoch(), { name: "emdash" });
+  }
+  #answer(key: string, epoch: string) {
+    const answer = this.storage.kv.get<Answer>("answer:" + key);
+    if (answer && answer.epoch !== epoch)
+      throw new Error("Reopen this resource after reconnecting EmDash.");
+    return answer;
+  }
+  #resolve(value: unknown, epoch: string, required: boolean): unknown {
+    if (typeof value === "string" && temporary(value.replace(/^revision:/, ""))) {
+      const rev = value.startsWith("revision:");
+      const stored = this.#answer(rev ? value.slice(9) : value, epoch);
+      const resolved = rev ? stored?.revision : stored?.id;
+      if (resolved) return resolved;
+      if (required)
+        throw new Error("A prerequisite EmDash action has not completed. Read the resource again.");
+    }
+    return value;
+  }
+  #ref(ref: Ref, epoch: string, required = false) {
+    const r = { ...ref };
+    for (const key of ["id", "folder", "entry", "collection"] as const)
+      if (r[key]) r[key] = str(this.#resolve(r[key], epoch, required));
+    return r;
+  }
+  #arguments(args: Data, epoch: string, required: boolean): Data {
+    const map = (x: unknown): unknown => {
+      if (Array.isArray(x)) return x.map(map);
+      if (x && typeof x === "object")
+        return Object.fromEntries(Object.entries(x).map(([key, v]) => [key, map(v)]));
+      return this.#resolve(x, epoch, required);
+    };
+    return obj(map(args));
+  }
+  async read(view: View, ref: Ref, method: string, args: Data, cursor?: string): Promise<Result> {
+    const epoch = await this.api.epoch();
+    const r = this.#ref(ref, epoch);
+    args = this.#arguments(args, epoch, false);
+    const relevant = view.handle
+      .pending()
+      .map((x) => x.action.payload)
+      .filter((x) => x.epoch === epoch && !this.#answer(x.key, epoch)?.id)
+      .map((x) => ({ ...x, ref: this.#ref(x.ref, epoch) }));
+    const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
+    if (r.kind === "PluginCall") {
+      const answer = this.#answer(str(r.id), epoch);
+      if (answer?.result) return privateResult(answer.result);
+      if (relevant.some((x) => x.key === r.id && x.method === "call"))
+        return privateResult({ state: "pending" });
+      return privateResult({
+        state: "failed",
+        message: "This plugin call is no longer available.",
+      });
+    }
+    if (method === "status") {
+      const review = this.storage.kv.get<Data>(reviewKey(r));
+      if (review?.epoch === epoch) return privateResult(pick(review, "state adminUrl expiresAt"));
+    }
+    let base: Result;
+    if (temporary(r.id)) {
+      const create = relevant.find((x) => x.key === r.id);
+      if (!create)
+        throw new Error("The creating action is no longer pending. Reopen the resource.");
+      if (create.method === "duplicate") {
+        // Only the copied content is known. The new entry has its own history and relationships.
+        if (r.kind !== "Entry" || !["read", "compare"].includes(method))
+          throw new Error("Wait for the duplicate to be created before reading related data.");
+        const source: Ref = {
+          kind: "Entry",
+          collection: r.collection,
+          id: str(create.args.entryId),
+        };
+        base = await lookup(this.api, this.grant, source, "read", args);
+        base.needs.push(["editorial", str(r.collection)]);
+        if (method === "read")
+          Object.assign(obj(base.value), {
+            id: r.id,
+            status: "draft",
+            revision: revisionFor(create),
+            publishedAt: undefined,
+            scheduledAt: undefined,
+          });
+        else
+          base.value = {
+            hasChanges: true,
+            published: null,
+            draft: obj(base.value).fields,
+            revision: revisionFor(create),
+          };
+      } else base = localRead(r, method, create);
+    } else {
+      const load = () => lookup(this.api, this.grant, r, method, args, cursor);
+      // Only stable, small catalogs are cached. ACL-sensitive members and binary
+      // streams are resolved at the time of each read, including folder membership.
+      base =
+        method === "listCollections" || method === "listBlockTypes"
+          ? await this.#cache.cached(r.kind + "-" + method, 15000, load)
+          : await load();
+    }
+    if ((await this.api.epoch()) !== epoch)
+      throw new Error("Your EmDash account changed during this read.");
+    return overlay(base, r, method, args, relevant, !cursor);
+  }
+  async stage(view: View, ref: Ref, method: string, args: Data) {
+    const epoch = await this.api.epoch();
+    const r = this.#ref(ref, epoch);
+    const key = "pending:" + crypto.randomUUID();
+    const a = { ...args };
+    const file = a.file ? obj(a.file) : undefined;
+    const raw = file?.bytes ?? a.bytes ?? a.manifest;
+    if (file) a.file = pick(file, "filename contentType size");
+    delete a.bytes;
+    delete a.manifest;
+    const input =
+      method === "call" ? a : projectChange(r, method, this.#arguments(a, epoch, false));
+    if (
+      method === "call" &&
+      (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
+    )
+      throw new Error("Choose a granted plugin tool.");
+    let live = false;
+    if (
+      !temporary(r.id) &&
+      !temporary(r.entry) &&
+      !temporary(r.collection) &&
+      !temporary(r.folder) &&
+      !temporary(String(input.revision).replace(/^revision:/, ""))
+    ) {
+      live = await checkEdit(this.api, r, method, input);
+    } else if (method === "update" && r.kind === "Entry")
+      live = !!obj(input.changes).allowLiveChanges;
+    const auto = verdict(r, method, input, live);
+    const change: Change = {
+      ref: r,
+      method,
+      args: input,
+      key,
+      epoch,
+      auto,
+      createdAt: new Date().toISOString(),
+    };
+    if (method === "acquireLock" || method === "releaseLock") change.lease = view.lease;
+    if (method === "resumeAfterReview") {
+      const review = this.storage.kv.get<Data>(reviewKey(r));
+      if (!review || review.epoch !== epoch) throw new Error("No review on this account.");
+      change.review = review;
+    }
+    if (raw !== undefined) {
+      this.#files.pruneUnreferenced(
+        new Set(
+          this.#journal
+            .listUnsettled()
+            .flatMap(({ action: { payload } }) => (payload.file ? [payload.file.handle] : [])),
+        ),
+        Date.now() - 3600000,
+      );
+      const bytes = await readFile(raw);
+      if (file && file.size !== bytes.length)
+        throw new Error("The declared size differs from the supplied file.");
+      change.file = await this.#files.capture(bytes);
+    }
+    try {
+      await view.handle.submit(definitionName(r.kind, method, auto), change, {
+        fence: { generation: epoch },
+      });
+    } catch (error) {
+      // An unanswered holdsAction leaves an unconfirmed record. Keep its bytes
+      // until recovery confirms the action or calls the definition's reject hook.
+      if (
+        change.file &&
+        !this.#journal.listUnsettled().some(({ action }) => action.payload.key === key)
+      )
+        this.#files.delete(change.file);
+      throw error;
+    }
+    return method === "trash" || method === "restore" ? str(r.id) : key;
+  }
+  async #execute(x: Change) {
+    let dispatched = false;
+    let releaseFile = false;
+    try {
+      if (x.epoch !== (await this.api.epoch()))
+        throw new Error("EmDash reconnected. Review this change again.");
+      const resume = x.method === "resumeAfterReview";
+      const ref = this.#ref(x.ref, x.epoch, !resume);
+      const args = x.method === "call" ? x.args : this.#arguments(x.args, x.epoch, true);
+      const api = this.api.forAction(x.epoch, () => {
+        dispatched = true;
+      });
+      // A create can return an ID without a revision. If fetching the revision
+      // was interrupted, retry only that read, never the creation.
+      const prior = this.#answer(x.key, x.epoch);
+      if (prior?.id) {
+        await this.#finishCreation(api, x.key, ref.id, prior);
+        return;
+      }
+      const live = await checkEdit(api, ref, x.method, args);
+      if (x.auto && !verdict(ref, x.method, args, live))
+        throw new ActionApplyError("This change now requires manual review. Submit it again.");
+      const bytes = x.file ? await this.#files.read(x.file) : undefined;
+      if (x.epoch !== (await this.api.epoch())) throw new Error("EmDash account changed.");
+      const d = await sendChange(api, this.grant, { ...x, ref, args }, bytes);
+      releaseFile = true;
+      const answer: Answer = { epoch: x.epoch };
+      if (x.method === "call") answer.result = { state: "complete", ...d };
+      else {
+        answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
+        if (typeof d._rev === "string") answer.revision = d._rev;
+        else if (["createDraft", "createTranslation", "duplicate"].includes(x.method)) {
+          this.storage.kv.put("answer:" + x.key, answer);
+          dispatched = false;
+          await this.#finishCreation(api, x.key, ref.id, answer);
+          return;
+        }
+      }
+      this.storage.transactionSync(() => {
+        if (resume) this.storage.kv.delete(reviewKey(ref));
+        if (answer.id || answer.result || answer.revision)
+          this.storage.kv.put("answer:" + (resume ? str(ref.id) : x.key), answer);
+      });
+    } catch (e) {
+      if (
+        e instanceof ProviderError &&
+        e.code === "TRANSFER_APPROVAL_REQUIRED" &&
+        e.details?.approvalId &&
+        ["startExport", "execute"].includes(x.method)
+      ) {
+        const isExport = x.method === "startExport";
+        const target: Ref = isExport ? { kind: "Export", id: x.key } : this.#ref(x.ref, x.epoch);
+        this.storage.kv.put(reviewKey(target), {
+          epoch: x.epoch,
+          state: "awaitingReview",
+          adminUrl: this.api.origin + "/_emdash/admin/settings/transfer",
+          expiresAt: e.details.expiresAt,
+          params: {
+            ...(isExport ? obj(x.args.options ?? {}) : { ...x.args, operationId: target.id }),
+            approvalId: e.details.approvalId,
+          },
+        });
+        return;
+      }
+      if (
+        x.method === "postComment" &&
+        e instanceof ProviderError &&
+        e.code === "USE_SITE_COMMENT_FORM"
+      )
+        throw new ActionApplyError("The site declined this visitor comment. Use its comment form.");
+      if (!dispatched && !(e instanceof ActionApplyError)) throw e;
+      releaseFile = true;
+      if (x.method === "call")
+        this.storage.kv.put("answer:" + x.key, {
+          epoch: x.epoch,
+          result: { state: "failed", message: "EmDash could not complete this plugin call." },
+        });
+      if (e instanceof ActionApplyError) throw e;
+      throw new ActionOutcomeUnknownError(APPLY_OUTCOME_UNKNOWN_MESSAGE);
+    } finally {
+      if (releaseFile || dispatched) this.#files.delete(x.file);
+    }
+  }
+  async #finishCreation(api: Source, key: string, collection: string | undefined, answer: Answer) {
+    const { revision } = await entry(api, { kind: "Entry", collection, id: answer.id });
+    if (!revision) throw new Error("Cannot read the created draft's revision.");
+    this.storage.kv.put("answer:" + key, { ...answer, revision });
+  }
+}
+
+export interface Pager<T> {
+  next(): Promise<T | null>;
+  close(): void;
+}
+export class Session {
+  static async open(actions: Actions, ref: Ref, queue: Queue, branch?: BranchView) {
+    const kept = queue.dup();
+    try {
+      const handle = await actions.bound.session(kept, branch);
+      return new Session(actions, ref, {
+        queue: kept,
+        handle,
+        lease: crypto.randomUUID(),
+        users: 0,
+      });
+    } catch (error) {
+      kept[Symbol.dispose]();
+      throw error;
+    }
+  }
+
+  // The handle submits through the same retained queue for every child and cursor.
+  // A parent RPC stub can be disposed before its descendants.
+  #closed = false;
+  private constructor(
+    readonly actions: Actions,
+    readonly ref: Ref,
+    readonly view: View,
+  ) {
+    view.users++;
+  }
+  close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    if (--this.view.users === 0) this.view.queue[Symbol.dispose]();
+  }
+  child(kind: Kind, id?: string, locale?: string) {
+    const parent = this.ref;
+    if (id !== undefined) segment(id);
+    const ref: Ref = { kind, id, locale };
+    if (kind === "Entry" || kind === "TrashedEntry" || kind === "Discussion" || kind === "Thread") {
+      ref.collection = parent.kind === "Collection" ? parent.id : parent.collection;
+      ref.collectionId = parent.collectionId;
+      ref.single = parent.single;
+      ref.locale = parent.locale;
+      if (kind === "Discussion") ref.id = parent.id;
+      if (kind === "Thread") ref.entry = parent.id;
+    }
+    if (kind === "Asset" && parent.kind === "MediaFolder") ref.folder = parent.id;
+    return new Session(this.actions, ref, this.view);
+  }
+  write(method: string, args: Data = {}) {
+    return this.actions.stage(this.view, this.ref, method, args);
+  }
+  async #deliver<T>(result: Result, method: string): Promise<T> {
+    const subresources = requirements(this.actions.grant.origin, result.needs);
+    try {
+      await authorize(this.view.queue, {
+        title: "Read EmDash " + this.ref.kind,
+        description: "EmDash " + this.ref.kind + "." + method,
+        subresources,
+        containsRestrictedData: result.needs.some(([kind]) => kind.startsWith("restricted-")),
+      });
+    } catch (error) {
+      if (result.value instanceof ReadableStream) await result.value.cancel().catch(() => {});
+      throw error;
+    }
+    return result.value as T;
+  }
+  async read<T>(method: string, args: Data = {}): Promise<T> {
+    return this.#deliver(await this.actions.read(this.view, this.ref, method, args), method);
+  }
+  pages<T extends object>(method: string, args: Data = {}): Pager<T> {
+    const reader = new Session(this.actions, this.ref, this.view);
+    let cursor: string | undefined,
+      terminal: Result | undefined,
+      busy = false;
+    return {
+      close: () => reader.close(),
+      next: async () => {
+        if (busy) throw new Error("Wait for the previous page.");
+        busy = true;
+        try {
+          const result =
+            terminal ?? (await reader.actions.read(reader.view, reader.ref, method, args, cursor));
+          const value = await reader.#deliver<T | null>(result, method);
+          cursor = result.cursor;
+          if (!cursor) terminal = { needs: result.needs, value: null };
+          return value;
+        } finally {
+          busy = false;
+        }
+      },
+    };
+  }
+}

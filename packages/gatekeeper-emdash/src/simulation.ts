@@ -1,0 +1,390 @@
+import type { Ref } from "./resources";
+import { privateNeed, type Need } from "./access";
+import type { Change } from "./writes";
+import { obj, rows, type Data } from "./wire";
+import type { Result } from "./reads";
+
+export function temporary(value: unknown): value is string {
+  return typeof value === "string" && /^pending:[a-f0-9-]{36}$/.test(value);
+}
+export const revisionFor = (x: Change) => "revision:" + x.key;
+function same(r: Ref, x: Change) {
+  return (
+    r.kind === x.ref.kind &&
+    r.id === x.ref.id &&
+    r.collection === x.ref.collection &&
+    r.locale === x.ref.locale
+  );
+}
+
+function draft(x: Change): Data {
+  const input = obj(x.args.input ?? {});
+  const title = obj(input.fields ?? {}).title;
+  return {
+    ...input,
+    id: x.key,
+    fields: input.fields ?? {},
+    title: typeof title === "string" ? title : undefined,
+    revision: revisionFor(x),
+    status: "draft",
+    locale: input.locale ?? null,
+    slug: input.slug ?? null,
+    authorId: null,
+    createdAt: x.createdAt,
+    updatedAt: x.createdAt,
+    bylines: input.bylines ?? [],
+  };
+}
+function edit(value: Data, x: Change) {
+  const changes = obj(x.args.changes ?? {});
+  if (x.method === "update") {
+    const fields = obj(changes.fields ?? {});
+    value.fields = { ...obj(value.fields ?? {}), ...fields };
+    if (Object.hasOwn(fields, "title"))
+      value.title = typeof fields.title === "string" ? fields.title : undefined;
+    if (changes.slug !== undefined) value.slug = changes.slug;
+    if (changes.seo) value.seo = { ...obj(value.seo ?? {}), ...obj(changes.seo) };
+    if (changes.bylines) value.bylines = obj(changes.bylines).replacement;
+  } else if (
+    x.method === "publish" ||
+    x.method === "unpublish" ||
+    x.method === "unschedule" ||
+    x.method === "schedule"
+  ) {
+    value.scheduledAt = x.args.at;
+    value.status =
+      x.method === "publish" ? "published" : x.method === "schedule" ? "scheduled" : "draft";
+  } else if (x.method === "trash") throw new Error("The entry is in trash.");
+  else return;
+  value.updatedAt = x.createdAt;
+  value.revision = revisionFor(x);
+}
+
+export function localRead(r: Ref, method: string, change: Change): Result {
+  const needs: Need[] =
+    r.kind === "Entry" ? [["editorial", String(r.collection)]] : [privateNeed(r)];
+  const a = change.args;
+  if (method === "status")
+    return { needs, value: { state: "pending", id: change.key, stage: null, progress: null } };
+  if (method === "result") return { needs, value: { state: "pending" } };
+  if (r.kind === "Entry") {
+    if (method === "read") return { needs, value: draft(change) };
+    if (method === "compare")
+      return {
+        needs,
+        value: {
+          hasChanges: true,
+          published: null,
+          draft: draft(change).fields,
+          revision: revisionFor(change),
+        },
+      };
+    if (method === "references")
+      return {
+        needs,
+        value: Object.fromEntries(
+          Object.entries(obj(obj(a.input ?? {}).references ?? {})).map(([name, ids]) => [
+            name,
+            { ids, complete: true },
+          ]),
+        ),
+      };
+  }
+  if (r.kind === "MediaFolder" && method === "list") return { needs, value: [] };
+  if (method === "read") {
+    if (r.kind === "Asset") {
+      return { needs, value: provisionalAsset(change, r.folder) };
+    }
+    if (r.kind === "MediaFolder") return { needs, value: { id: change.key, name: a.name } };
+    if (a.input)
+      return { needs, value: { ...obj(a.input), id: change.key, items: [], widgets: [] } };
+  }
+  throw new Error("This EmDash operation has not finished yet.");
+}
+
+function provisionalAsset(change: Change, folder?: string) {
+  const f = obj(change.args.file),
+    o = obj(change.args.options ?? {});
+  return {
+    ...f,
+    id: change.key,
+    url: null,
+    alt: o.alt ?? null,
+    caption: o.caption ?? null,
+    folderId: folder ?? o.folderId ?? null,
+  };
+}
+
+function simulateMedia(
+  items: Data[],
+  r: Ref,
+  method: string,
+  args: Data,
+  changes: Change[],
+  first: boolean,
+) {
+  const folders = method === "listFolders";
+  const options = obj(args.options ?? {});
+  const query = String(args.query ?? options.query ?? "").toLowerCase();
+  const folder = r.kind === "MediaFolder" ? r.id : undefined;
+  for (const x of changes) {
+    if (folders) {
+      if (
+        first &&
+        x.method === "createFolder" &&
+        String(x.args.name).toLowerCase().includes(query)
+      ) {
+        items.unshift({ id: x.key, name: x.args.name });
+      }
+      if (x.ref.kind === "MediaFolder") {
+        const i = items.findIndex((item) => item.id === x.ref.id);
+        if (i >= 0 && x.method === "delete") items.splice(i, 1);
+        if (i >= 0 && x.method === "rename") items[i].name = x.args.name;
+      }
+      continue;
+    }
+    if (first && x.method === "upload") {
+      const data = provisionalAsset(x, x.ref.kind === "MediaFolder" ? x.ref.id : undefined);
+      if ((folder && data.folderId !== folder) || (options.unfiledOnly && data.folderId)) continue;
+      if (options.mimeType && obj(data).contentType !== options.mimeType) continue;
+      if (String(obj(data).filename).toLowerCase().includes(query)) items.unshift(data);
+    }
+    const i = items.findIndex((item) => item.id === (x.method === "move" ? x.args.id : x.ref.id));
+    if (i < 0) continue;
+    if (x.ref.kind === "Asset" && x.method === "delete") items.splice(i, 1);
+    if (x.ref.kind === "Asset" && x.method === "update")
+      Object.assign(items[i], obj(x.args.changes));
+    if (x.ref.kind === "MediaLibrary" && x.method === "move") {
+      if ((folder && folder !== x.args.folderId) || (options.unfiledOnly && x.args.folderId))
+        items.splice(i, 1);
+      else items[i].folderId = x.args.folderId;
+    }
+  }
+}
+
+/** Only overlay values supplied by the caller. Search rankings, computed defaults,
+ * translation fallbacks and other provider-only values wait for the real response. */
+function simulateList(
+  items: Data[],
+  r: Ref,
+  method: string,
+  args: Data,
+  changes: Change[],
+  first: boolean,
+) {
+  if (
+    ["MediaLibrary", "MediaFolder"].includes(r.kind) &&
+    ["listFolders", "list"].includes(method)
+  ) {
+    simulateMedia(items, r, method, args, changes, first);
+    return;
+  }
+  const op = r.kind + "." + method;
+  const options = obj(args.options ?? {});
+  for (const x of changes) {
+    const a = x.args;
+    const input = obj(a.input ?? {});
+    const owned = same(r, x);
+    if (first && owned) {
+      if (op === "Schema.listCollections" && x.method === "createCollection")
+        items.push({ slug: a.slug, label: obj(a.options).label });
+      if (op === "Schema.listBlockTypes" && x.method === "createBlockType")
+        items.push({ slug: a.slug, label: obj(a.definition).label });
+      if (op === "CollectionModel.listFields" && x.method === "addField")
+        items.push({ ...obj(a.field), id: x.key });
+      if (op === "Redirects.list" && x.method === "create" && !Object.keys(options).length)
+        items.unshift({ ...obj(a.rule), id: x.key, hits: 0 });
+      if (
+        op === "Bylines.list" &&
+        x.method === "create" &&
+        input.slug &&
+        (!options.locale || input.locale === options.locale) &&
+        (!options.search ||
+          String(input.displayName).toLowerCase().includes(String(options.search).toLowerCase())) &&
+        (options.isGuest === undefined || input.isGuest === options.isGuest) &&
+        (!options.userId || input.userId === options.userId)
+      )
+        items.unshift({ ...input, id: x.key });
+      if (
+        op === "Taxonomy.listTerms" &&
+        x.method === "createTerm" &&
+        input.slug &&
+        input.locale &&
+        !options.search &&
+        (!options.parentId || input.parentId === options.parentId) &&
+        (!options.locale || options.locale === input.locale)
+      )
+        items.push({ ...input, id: x.key });
+    }
+    if (
+      (op === "Schema.listCollections" && x.ref.kind === "CollectionModel") ||
+      (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType")
+    ) {
+      const i = items.findIndex((y) => y.slug === x.ref.id);
+      if (i >= 0 && x.method === "delete") items.splice(i, 1);
+      if (i >= 0 && x.method === "update") {
+        const label = obj(a.settings ?? a.patch).label;
+        if (label) items[i].label = label;
+      }
+    }
+    if (op === "CollectionModel.listFields" && owned) {
+      const i = items.findIndex((y) => y.slug === a.slug);
+      if (i >= 0 && x.method === "deleteField") items.splice(i, 1);
+      if (i >= 0 && x.method === "updateField") Object.assign(items[i], obj(a.patch));
+    }
+    if (
+      (op === "Bylines.list" && x.ref.kind === "Byline") ||
+      (owned &&
+        ["Redirects.list", "Taxonomy.listTerms", "Users.list", "Moderation.list"].includes(op))
+    ) {
+      const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
+      if (i < 0) continue;
+      if (x.method === "delete" || x.method === "deleteTerm") items.splice(i, 1);
+      else if (x.method === "update" || x.method === "updateTerm")
+        Object.assign(items[i], obj(a.patch));
+      else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
+      else if (x.method === "setStatus") items[i].status = a.status;
+    }
+  }
+}
+
+/** Fold pending changes over a fresh copy, retaining all real source permissions. */
+export function overlay(
+  base: Result,
+  r: Ref,
+  method: string,
+  args: Data,
+  changes: Change[],
+  first: boolean,
+): Result {
+  if (!changes.length || base.value instanceof ReadableStream || base.value instanceof Uint8Array)
+    return base;
+  const result = structuredClone(base);
+  if (r.kind === "Collection" && method === "listEntries" && Array.isArray(result.value)) {
+    const items = rows(result.value);
+    const options = obj(args.options ?? {});
+    for (const change of changes) {
+      if (
+        first &&
+        same(r, change) &&
+        ["createDraft", "createTranslation"].includes(change.method)
+      ) {
+        const item = draft(change);
+        if (options.locale && options.locale !== item.locale) continue;
+        if (
+          options.query &&
+          !JSON.stringify(item.fields).toLowerCase().includes(String(options.query).toLowerCase())
+        )
+          continue;
+        if (options.date || options.fieldFilters || options.authorId || options.bylines) continue;
+        result.needs.push(["editorial", String(r.id)]);
+        items.unshift({
+          id: item.id,
+          locale: item.locale,
+          slug: item.slug,
+          status: item.status,
+          title: item.title,
+        });
+      }
+      if (change.ref.kind === "Entry" && change.ref.collection === r.id) {
+        const i = items.findIndex((x) => x.id === change.ref.id);
+        if (i < 0) continue;
+        if (change.method === "trash") {
+          items.splice(i, 1);
+          continue;
+        }
+        const item = { ...items[i] };
+        edit(item, change);
+        Object.assign(items[i], {
+          status: item.status,
+          slug: item.slug,
+          title: item.title,
+        });
+      }
+    }
+    result.value = items.filter((item) => !options.status || item.status === options.status);
+  }
+  if (Array.isArray(result.value)) simulateList(result.value, r, method, args, changes, first);
+  for (const x of changes) {
+    if (
+      r.kind === "Asset" &&
+      x.method === "move" &&
+      r.id === x.args.id &&
+      x.ref.kind === "MediaLibrary"
+    ) {
+      if (r.folder && r.folder !== x.args.folderId)
+        throw new Error("The asset is moving out of this folder.");
+      if (method === "read") obj(result.value).folderId = x.args.folderId;
+    }
+    if (!same(r, x)) continue;
+    if (r.kind === "Entry") {
+      if (method === "read") edit(obj(result.value), x);
+      if (method === "references" && x.method === "update") {
+        for (const [key, list] of Object.entries(obj(obj(x.args.changes).references ?? {})))
+          Object.defineProperty(obj(result.value), key, {
+            value: { ids: obj(list).replacement, complete: true },
+            enumerable: true,
+            configurable: true,
+          });
+      }
+      if (method === "compare") {
+        const v = obj(result.value);
+        if (x.method === "update") {
+          v.draft = {
+            ...obj(v.draft ?? v.published ?? {}),
+            ...obj(obj(x.args.changes).fields ?? {}),
+          };
+          v.hasChanges = true;
+          v.revision = revisionFor(x);
+        }
+        if (x.method === "publish") {
+          v.published = v.draft ?? v.published;
+          v.draft = null;
+          v.hasChanges = false;
+          v.revision = revisionFor(x);
+        }
+        if (x.method === "discardDraft") {
+          v.draft = null;
+          v.hasChanges = false;
+        }
+      }
+    } else if (method === "get" && args.id === x.args.id) {
+      if (x.method === "delete") throw new Error("This resource was deleted.");
+      if (x.method === "update") Object.assign(obj(result.value), obj(x.args.patch));
+      if (x.method === "setStatus") obj(result.value).status = x.args.status;
+      if (x.method === "setEnabled") obj(result.value).disabled = !x.args.enabled;
+    } else if (method === "read" || method === "settings") {
+      if (x.method === "delete") throw new Error("This resource was deleted.");
+      const value = obj(result.value);
+      if (x.method === "update" || x.method === "updateSettings")
+        Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));
+      if (x.method === "rename") Object.assign(value, x.args);
+      if (x.method === "replaceItems")
+        throw new Error(
+          "Wait for EmDash to assign the replacement menu item IDs before reading the menu.",
+        );
+      if (r.kind === "Menu" || r.kind === "WidgetArea") {
+        const key = r.kind === "Menu" ? "items" : "widgets";
+        const list = rows(value[key] ?? []);
+        if (x.method === "addItem" || x.method === "addWidget")
+          list.push({
+            ...obj(x.args.item ?? x.args.widget),
+            id: x.key,
+            parentId: x.args.parentId ?? null,
+          });
+        if (x.method.startsWith("update")) {
+          const item = list.find((y) => y.id === x.args.id);
+          if (item) Object.assign(item, obj(x.args.patch));
+        }
+        if (x.method === "reorder") {
+          const ids = Array.isArray(x.args.ids)
+            ? x.args.ids
+            : rows(x.args.items).map((item) => item.id);
+          list.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+        }
+        value[key] = list.filter((y) => !x.method.startsWith("delete") || y.id !== x.args.id);
+      }
+    }
+  }
+  return result;
+}

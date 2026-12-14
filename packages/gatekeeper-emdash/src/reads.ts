@@ -1,0 +1,748 @@
+import {
+  asset,
+  deliveryUrl,
+  assertId,
+  collectionPath,
+  drafts,
+  ensureParent,
+  entry,
+  entryPath,
+  modelPath,
+  privateNeed,
+  type Need,
+} from "./access";
+import type { Grant, Ref } from "./resources";
+import {
+  filePath,
+  obj,
+  pick,
+  plugins,
+  route,
+  rows,
+  segment as seg,
+  str,
+  type Data,
+  type Source,
+} from "./wire";
+
+export type Result = { value: unknown; needs: Need[]; cursor?: string };
+export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
+export const transfer = "admin/transfer/";
+export const usage = "admin/media-usage/";
+export const record = (d: Data) => obj(d.item ?? d.operation ?? d.taxonomy ?? d);
+export const assetKeys = "id filename size alt caption folderId";
+function media(x: Data) {
+  return {
+    ...pick(x, assetKeys),
+    contentType: x.mimeType,
+    width: x.width ?? undefined,
+    height: x.height ?? undefined,
+    url: typeof x.url === "string" && !x.url.includes("?") ? x.url : null,
+  };
+}
+export const termKeys = "id slug label locale parentId description";
+export const menuKeys = "id name label locale";
+export const taxonomyKeys = "id name label labelSingular locale hierarchical collections";
+const bylineKeys =
+  "id displayName slug locale userId isGuest bio avatarMediaId websiteUrl customFields";
+const summary = (x: Data) => {
+  const title = obj(x.data ?? {}).title;
+  return {
+    ...pick(x, "id slug locale status deletedAt"),
+    title: typeof title === "string" ? title : undefined,
+  };
+};
+const person = (x: Data) => pick(x, "id name");
+export function references(item: Data) {
+  return Object.fromEntries(
+    Object.entries(obj(item.references ?? {})).map(([key, value]) => {
+      const selection = obj(value);
+      return [
+        key,
+        { ids: rows(selection.children).map((x) => str(x.id)), complete: !selection.nextCursor },
+      ];
+    }),
+  );
+}
+export function details(item: Data, revision?: string) {
+  return {
+    ...summary(item),
+    ...pick(item, "authorId createdAt updatedAt"),
+    scheduledAt: item.scheduledAt ?? undefined,
+    publishedAt: item.publishedAt ?? undefined,
+    seo: item.seo ?? undefined,
+    fields: item.data,
+    revision, // Inferred author credits are display defaults, never part of the stored list precondition.
+    bylines: rows(item.bylines ?? [])
+      .filter((b) => b.source !== "inferred")
+      .map((b) => ({ bylineId: str(obj(b.byline).id), roleLabel: b.roleLabel ?? null })),
+  };
+}
+function block(b: Data) {
+  const versions = rows(b.versions);
+  const current =
+    versions.find((v) => v.active) ?? versions.find((v) => v.version === b.currentVersion);
+  if (!current) throw new Error("EmDash returned no active block version.");
+  return {
+    ...pick(b, "slug label description icon category"),
+    fields: current.fields,
+    activeVersion: current.version,
+    fingerprint: current.fingerprint,
+    versions: versions.map((v) => pick(v, "version fields fingerprint")),
+  };
+}
+function field(f: Data) {
+  return {
+    ...pick(
+      f,
+      "id slug label type required unique defaultValue validation widget options sortOrder searchable indexed translatable",
+    ),
+    blockTypes: f.blockTypes ? rows(f.blockTypes).map(block) : undefined,
+  };
+}
+export function flattenTerms(items: Data[]): Data[] {
+  return items.flatMap((item) => [item, ...flattenTerms(rows(item.children ?? []))]);
+}
+export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
+  const variants = rows(
+    (await api.get("taxonomies/" + seg(taxonomy) + "/translations")).translations,
+  );
+  for (const { locale } of variants) {
+    const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale });
+    const found = flattenTerms(rows(data.terms)).find((t) => t.id === id);
+    if (found) return found;
+  }
+  throw new Error("The term is outside the selected taxonomy.");
+}
+export function status(d: Data) {
+  const op = record(d);
+  return {
+    ...pick(op, "state stage progress"),
+    id: op.id ?? op.operationId,
+    errorCode: op.errorCode ?? obj(op.error ?? {}).code,
+    packageDigest: op.packageDigest ?? undefined,
+    planDigest: op.planDigest ?? undefined,
+    nextRequestInMs: d.nextRequestInMs ?? op.nextRequestInMs ?? null,
+  };
+}
+const clean = (x: unknown) =>
+  x ? Object.fromEntries(Object.entries(obj(x)).filter(([key]) => !key.startsWith("_"))) : null;
+const redirect = (x: Data) => pick(x, "id source destination type enabled groupName hits");
+const user = (x: Data) => ({
+  ...pick(x, "id name email disabled lastLogin"),
+  role: roles[Number(x.role) / 10],
+});
+const job = (x: Data) => ({ ...pick(x, "collectionId contentId state"), attempts: x.attemptCount });
+const comment = (x: Data) =>
+  pick(x, "id collection contentId body authorName authorEmail status createdAt");
+// Methods returning arrays must authorize the full list. Keep cursor-returning
+// methods lazy, and leave deliberately bounded queries (e.g. revisions) bounded.
+async function collectRows(load: (cursor?: string) => Promise<Data>, key = "items") {
+  const items: Data[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await load(cursor);
+    items.push(...rows(page[key] ?? page.items));
+    if (!page.nextCursor) break;
+    cursor = str(page.nextCursor);
+    if (seen.has(cursor) || seen.size >= 100 || items.length > 10000)
+      throw new Error("EmDash did not return a complete list within the request limit.");
+    seen.add(cursor);
+  } while (cursor);
+  return { items };
+}
+
+export async function lookup(
+  api: Source,
+  grant: Grant,
+  r: Ref,
+  method: string,
+  a: Data = {},
+  cursor?: string,
+): Promise<Result> {
+  await ensureParent(api, r);
+  const action = r.kind + "." + method;
+  const needs: Need[] = [];
+  if (r.collectionId) needs.push(["model", str(r.collection ?? r.id), r.collectionId]);
+  const add = (kind: string, ...ids: unknown[]) =>
+    needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
+  const protect = () => needs.push(privateNeed(r));
+  const result = (value: unknown, d?: Data): Result => {
+    if (!needs.length && action !== "Entry.comments")
+      throw new Error("Missing EmDash read permissions.");
+    return { value, needs, cursor: d?.nextCursor ? str(d.nextCursor) : undefined };
+  };
+  const page = (data: Data, project: (x: Data) => unknown) =>
+    result(rows(data.items).map(project), data);
+  const options = obj(a.options ?? {});
+  const current = () => entryPath(r);
+  const collectionSlug = () => str(r.collection ?? r.id);
+  const id = () => seg(r.id);
+  const query = { cursor, limit: 40 };
+  const all = (path: string, params?: Data, key?: string) =>
+    collectRows((next) => api.get(path, next ? { ...params, cursor: next } : params), key);
+  const locale = a.locale ?? r.locale;
+  const editorial = () => add("draft", r.collection, r.id);
+  if (
+    r.kind === "Discussion" ||
+    (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
+  ) {
+    const { revision } = await entry(api, r);
+    add(revision ? "draft" : "published", r.collection, r.id);
+  }
+  switch (action) {
+    case "Site.listCollections":
+    case "Schema.listCollections": {
+      add("catalog");
+      return page(await all("schema/collections"), (x) => {
+        add("model", x.slug, x.id);
+        return pick(x, "slug label");
+      });
+    }
+    case "Collection.getSchema":
+    case "Entry.getSchema":
+    case "CollectionModel.read": {
+      const x = record(await api.get(modelPath(collectionSlug()), { includeFields: true }));
+      add("model", collectionSlug(), x.id);
+      const model =
+        r.kind === "CollectionModel"
+          ? pick(
+              x,
+              "labelSingular description icon group supports urlPattern routable hasSeo hidden admin sortOrder editLocking commentsEnabled commentsModeration commentsClosedAfterDays commentsAutoApproveUsers titleField dateField",
+            )
+          : {};
+      return result({
+        ...model,
+        ...pick(x, "slug label"),
+        supportsRevisions: Array.isArray(x.supports) && x.supports.includes("revisions"),
+        fields: rows(x.fields).map(field),
+      });
+    }
+    case "CollectionModel.listFields":
+    case "CollectionModel.getField": {
+      const path = modelPath(r.id);
+      add("model", r.id, record(await api.get(path)).id);
+      if (method === "listFields") return page(await all(path + "/fields"), field);
+      return result(field(record(await api.get(path + "/fields/" + seg(a.slug)))));
+    }
+    case "Schema.listOrphans": {
+      protect();
+      const d = await all("schema/orphans", undefined, "tables");
+      return result(d.items.map((x) => x.slug ?? x.name));
+    }
+    case "Schema.listBlockTypes": {
+      add("blocks");
+      return page(await all("schema/block-types"), (x) => {
+        add("block", x.slug, x.id);
+        return pick(x, "slug label");
+      });
+    }
+    case "BlockType.read": {
+      const x = record(await api.get("schema/block-types/" + id()));
+      add("block", r.id, x.id);
+      return result(block(x));
+    }
+    case "Site.search":
+    case "Site.suggest":
+    case "Collection.search": {
+      const collection = r.kind === "Collection" ? r.id : undefined;
+      const draft = options.status !== undefined && options.status !== "published";
+      add("search", collection);
+      if (draft) {
+        if (collection) {
+          if (!(await drafts(api, collection))) throw new Error("Draft access is required.");
+          add("editorial", collection);
+        } else protect();
+      }
+      const suggest = method === "suggest";
+      const d = await api.get(suggest ? "search/suggest" : "search", {
+        ...query,
+        limit: suggest ? 20 : 40,
+        q: a.query,
+        collections: collection,
+        scope: options.scope,
+        status: options.status ?? "published",
+        locale: options.locale ?? locale,
+      });
+      return page(d, (x) => {
+        if (collection && x.collection !== collection)
+          throw new Error("Search returned an unrelated collection.");
+        add(draft ? "draft" : "published", x.collection, x.id);
+        return suggest
+          ? pick(x, "id collection title url")
+          : { ...pick(x, "id collection slug locale title url score"), excerpt: x.snippet };
+      });
+    }
+    case "Collection.listEntries":
+    case "Collection.listTrash":
+    case "Collection.translations": {
+      const trash = method === "listTrash",
+        translations = method === "translations";
+      const draft = trash || (await drafts(api, collectionSlug()));
+      if (!draft && options.status && options.status !== "published")
+        throw new Error("Draft access is required.");
+      add(draft ? "editorial" : "list", collectionSlug());
+      const date = obj(options.date ?? {});
+      const path =
+        collectionPath(collectionSlug()) +
+        (trash ? "/trash" : translations ? "/" + seg(a.entryId) + "/translations" : "");
+      if (translations) add(draft ? "draft" : "published", collectionSlug(), a.entryId);
+      const params = {
+        ...query,
+        ...pick(
+          options,
+          "status locale order orderBy authorId fieldFilters includeInferredBylines",
+        ),
+        q: options.query,
+        bylines: Array.isArray(options.bylines) ? options.bylines.join(",") : options.bylines,
+        dateField: date.field,
+        dateFrom: date.from,
+        dateTo: date.to,
+      };
+      const d = translations
+        ? await all(path, params, "translations")
+        : await api.get(path, params);
+      return page(d, (x) => {
+        if (!draft && x.status !== "published") throw new Error("Draft access is required.");
+        add(trash ? "trashed" : draft ? "draft" : "published", collectionSlug(), x.id);
+        return summary(x);
+      });
+    }
+    case "Collection.listAuthors":
+      add("authors", r.id);
+      return page(await all(collectionPath(r.id) + "/authors"), person);
+    case "Entry.read":
+    case "Entry.references": {
+      const { item, revision } = await entry(api, r, options.richText === "markdown");
+      add(revision ? "draft" : "published", r.collection, r.id);
+      return result(method === "read" ? details(item, revision) : references(item));
+    }
+    case "Entry.compare": {
+      editorial();
+      add("comparison", r.collection, r.id);
+      const { revision } = await entry(api, r);
+      const d = await api.get(current() + "/compare");
+      if (!revision || revision !== (await entry(api, r)).revision)
+        throw new Error("The entry changed during comparison.");
+      return result({
+        published: clean(d.live),
+        draft: clean(d.draft),
+        revision,
+        hasChanges: d.hasChanges,
+      });
+    }
+    case "Entry.revisions": {
+      if (
+        a.limit !== undefined &&
+        (!Number.isInteger(a.limit) || Number(a.limit) < 1 || Number(a.limit) > 50)
+      )
+        throw new Error("Request between 1 and 50 recent revisions.");
+      editorial();
+      add("history", r.collection, r.id);
+      return page(
+        await api.tool("revision_list", {
+          collection: r.collection,
+          id: r.id,
+          limit: a.limit ?? 50,
+        }),
+        (x) => ({
+          id: x.id,
+          createdAt: x.createdAt,
+          fields: x.data,
+          author: x.author ? person(obj(x.author)) : null,
+        }),
+      );
+    }
+    case "Entry.terms": {
+      add("terms", r.collection, r.id, a.taxonomy);
+      const d = await api.get(current() + "/terms/" + seg(a.taxonomy));
+      return result({
+        terms: rows(d.terms).map((x) => pick(x, termKeys)),
+        unresolved: rows(d.unresolved).map((x) => pick(x, "translationGroup availableLocales")),
+      });
+    }
+    case "Entry.lockStatus": {
+      protect();
+      const d = await api.get(current() + "/lock");
+      return result({
+        ...pick(d, "enabled room heldByCaller"),
+        holder: d.holder
+          ? { ...pick(obj(d.holder), "userId acquiredAt expiresAt"), name: obj(d.holder).userName }
+          : null,
+      });
+    }
+    case "Discussion.findPeople":
+      protect();
+      return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
+    case "Discussion.list": {
+      editorial();
+      add("discussion", r.collection, r.id);
+      return page(await api.get(current() + "/threads", { ...query, status: a.status }), (x) => ({
+        ...pick(x, "id status anchor anchorState"),
+        mentions: rows(x.mentions).map(person),
+        comments: rows(x.comments).map((c) => ({
+          ...pick(c, "id body createdAt editedAt deletedAt"),
+          author: c.author ? person(obj(c.author)) : null,
+        })),
+      }));
+    }
+    case "Entry.comments": {
+      const project = (x: Data): Data => ({
+        ...pick(x, "id authorName body createdAt"),
+        replies: rows(x.replies ?? []).map(project),
+      });
+      return page(await api.get("comments/" + seg(r.collection) + "/" + id(), query), project);
+    }
+    case "MediaLibrary.list":
+    case "MediaFolder.list": {
+      const folder = r.kind === "MediaFolder" ? r.id : undefined;
+      if (folder) add("folder", folder);
+      else add("library");
+      const d = await api.get("media", {
+        ...query,
+        q: options.query,
+        mimeType: options.mimeType,
+        folderId: folder ?? (options.unfiledOnly ? "unfiled" : undefined),
+      });
+      return page(d, (x) => {
+        if (folder && x.folderId !== folder) throw new Error("Asset has moved.");
+        add("asset", x.id, folder);
+        return media(x);
+      });
+    }
+    case "MediaLibrary.listFolders":
+      add("folders");
+      return page(await api.get("media/folders", { ...query, q: a.query }), (x) => {
+        add("folder", x.id);
+        return pick(x, "id name");
+      });
+    case "MediaFolder.read":
+      add("folder", r.id);
+      return result(
+        pick(assertId(record(await api.get("media/folders/" + id())), r.id), "id name"),
+      );
+    case "Asset.read":
+    case "Asset.download": {
+      if (r.folder) add("folder", r.folder);
+      add("asset", r.id, r.folder);
+      const x = await asset(api, r);
+      if (method === "read") return result(media(x));
+      add("file", r.id, r.folder);
+      return result((await api.binary(deliveryUrl(api, x))).body);
+    }
+    case "MediaLibrary.usage": {
+      protect();
+      add("asset", a.id);
+      const d = await api.get("media/" + seg(a.id) + "/usage", query);
+      return result(
+        {
+          coverage: obj(d.coverage).status,
+          settings: rows(d.siteSettings).map((x) => x.setting),
+          entries: rows(d.items).map((x) => ({
+            id: x.contentId,
+            collection: x.collection,
+            locale: x.locale,
+            occurrences: rows(x.sources).flatMap((s) =>
+              rows(s.occurrences).map((o) => ({
+                field: o.fieldSlug,
+                path: o.fieldPath,
+                index: o.occurrenceIndex,
+                draft: s.variant === "draft_overlay",
+              })),
+            ),
+          })),
+        },
+        d,
+      );
+    }
+    case "Bylines.list":
+    case "Bylines.translations": {
+      add("bylines");
+      if (a.id) add("byline", a.id);
+      return page(
+        await api.tool(
+          method === "list" ? "byline_list" : "byline_translations",
+          method === "list"
+            ? { ...pick(options, "search locale isGuest userId"), ...query }
+            : { id: a.id },
+        ),
+        (x) => {
+          add("byline", x.id);
+          return pick(x, bylineKeys);
+        },
+      );
+    }
+    case "Byline.read":
+      add("byline", r.id);
+      return result(
+        pick(assertId(record(await api.tool("byline_get", { id: r.id })), r.id), bylineKeys),
+      );
+    case "Taxonomies.list":
+    case "Taxonomy.translations": {
+      add("taxonomies", locale);
+      const { items: variants } = await all(
+        method === "list" ? "taxonomies" : "taxonomies/" + id() + "/translations",
+        { locale },
+        method === "list" ? "taxonomies" : "translations",
+      );
+      const items = [];
+      for (const x of variants) {
+        add("taxonomy", x.name, x.id, x.locale);
+        const value =
+          method === "list"
+            ? x
+            : record(await api.get("taxonomies/" + seg(x.name), { locale: x.locale }));
+        items.push(pick(value, taxonomyKeys));
+      }
+      return result(items);
+    }
+    case "Taxonomy.read": {
+      const x = record(await api.get("taxonomies/" + id(), { locale }));
+      add("taxonomy", r.id, x.id, x.locale);
+      return result(pick(x, taxonomyKeys));
+    }
+    case "Taxonomy.listTerms":
+    case "Taxonomy.getTerm":
+    case "Taxonomy.termTranslations": {
+      const path = "taxonomies/" + id() + "/terms";
+      add("term-list", r.id, options.locale ?? locale);
+      const project = (x: Data) => {
+        add("term", r.id, x.slug, x.id, x.locale);
+        return pick(x, termKeys);
+      };
+      if (method === "getTerm")
+        return result(project(obj((await api.get(path + "/" + seg(a.slug), { locale })).term)));
+      if (method === "termTranslations") {
+        project(await memberTerm(api, str(r.id), a.id));
+        return result(
+          rows((await api.tool("taxonomy_term_translations", { id: a.id })).translations).map(
+            project,
+          ),
+        );
+      }
+      const d = await api.get(path, { locale: options.locale });
+      return result(
+        flattenTerms(rows(d.terms))
+          .filter(
+            (t) =>
+              (!options.parentId || t.parentId === options.parentId) &&
+              (!options.search ||
+                str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
+          )
+          .map(project),
+      );
+    }
+    case "Layout.listMenus":
+    case "Layout.menuTranslations": {
+      add("menus", locale);
+      const d: Data =
+        method === "listMenus"
+          ? await all("menus", { locale })
+          : await api.tool("menu_translations", { id: a.id });
+      return result(
+        rows(d.translations ?? d.items).map((m) => {
+          add("menu", m.name, m.id, m.locale);
+          return pick(m, menuKeys);
+        }),
+      );
+    }
+    case "Menu.read": {
+      const d = await api.get("menus/" + id(), { locale });
+      add("menu", r.id, d.id, d.locale);
+      return result({
+        ...pick(d, menuKeys),
+        items: rows(d.items).map((x) => ({
+          ...pick(
+            x,
+            "id parentId label type referenceCollection referenceId target titleAttr cssClasses",
+          ),
+          url: x.customUrl,
+        })),
+      });
+    }
+    case "Layout.listSections":
+    case "Layout.listWidgetAreas": {
+      const sections = method === "listSections";
+      const path = sections ? "sections" : "widget-areas";
+      add(path);
+      return page(
+        sections
+          ? await api.get(path, { ...pick(options, "search source"), ...query })
+          : await all(path),
+        (x) => {
+          add(sections ? "section" : "area", sections ? x.slug : x.name, x.id);
+          return pick(
+            x,
+            sections
+              ? "id slug title content keywords description previewMediaId source themeId"
+              : "name label",
+          );
+        },
+      );
+    }
+    case "Section.read":
+    case "WidgetArea.read": {
+      const section = r.kind === "Section";
+      const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
+      add(section ? "section" : "area", r.id, x.id);
+      return result(
+        pick(
+          x,
+          section
+            ? "id slug title content keywords description previewMediaId source themeId"
+            : "name label widgets",
+        ),
+      );
+    }
+    case "PluginTools.list": {
+      protect();
+      const list = await plugins(api, Object.keys(grant.tools ?? {}));
+      return result(
+        list.map((tool) => {
+          if (grant.tools?.[tool.name] !== tool.hash)
+            throw new Error("Reselect changed plugin tools.");
+          return pick(tool, "name description inputSchema");
+        }),
+      );
+    }
+  }
+
+  // These routes disclose administrative information or a full portable site.
+  protect();
+  const operation = () => transfer + (r.kind === "Export" ? "exports/" : "imports/") + id();
+  switch (action) {
+    case "Moderation.list":
+      return page(
+        await api.get("admin/comments", { ...pick(options, "status collection search"), ...query }),
+        comment,
+      );
+    case "Moderation.counts":
+      return result(pick(await api.get("admin/comments/counts"), "pending approved spam trash"));
+    case "Moderation.get":
+      return result(comment(record(await api.get("admin/comments/" + seg(a.id)))));
+    case "Administration.settings":
+      return result(
+        pick(
+          await api.get("settings"),
+          "title tagline url staging postsPerPage dateFormat timezone logo favicon social seo",
+        ),
+      );
+    case "Redirects.list":
+      return page(
+        await api.get("redirects", { ...pick(options, "search group enabled auto"), ...query }),
+        redirect,
+      );
+    case "Redirects.get":
+      return result(redirect(record(await api.get("redirects/" + seg(a.id)))));
+    case "Redirects.missingPages":
+      return page(await api.get("redirects/404s", { ...query, search: a.search }), (x) =>
+        pick(x, "path createdAt referrer userAgent ip"),
+      );
+    case "Redirects.missingPageCounts":
+      return page(await api.get("redirects/404s/summary", { limit: a.limit }), (x) =>
+        pick(x, "path count"),
+      );
+    case "Users.list":
+      return page(
+        await api.get("admin/users", {
+          ...pick(options, "search"),
+          ...query,
+          role: options.role ? roles.indexOf(str(options.role)) * 10 : undefined,
+        }),
+        user,
+      );
+    case "Users.get": {
+      const x = await api.get("admin/users/" + seg(a.id));
+      return result(user(obj(x.user ?? x.item ?? x)));
+    }
+    case "Users.listDomains": {
+      const x = await all("admin/allowed-domains", undefined, "domains");
+      return result(
+        x.items.map((y) => ({
+          ...pick(y, "domain enabled"),
+          defaultRole: roles[Number(y.defaultRole) / 10],
+        })),
+      );
+    }
+    case "Maintenance.searchStats":
+      return result(obj((await api.get("search/stats")).collections));
+    case "Maintenance.mediaProgress":
+      return result(await api.get(usage + "progress"));
+    case "Maintenance.mediaActivation":
+      return result(await api.get(usage + "activation"));
+    case "Maintenance.mediaWork":
+      return page(await api.get(usage + "work", { ...query, collection: a.collection }), job);
+    case "Maintenance.collectionDeletions":
+      return page(await api.get(usage + "collection-deletions", query), job);
+    case "Transfers.capabilities": {
+      const x = await route(api, "site_transfer_capabilities", {}, () =>
+        api.get(transfer + "capabilities"),
+      );
+      return result({
+        ...pick(x, "features formatVersions limits"),
+        ...pick(obj(x.portableDomain), "empty blockers"),
+      });
+    }
+    case "Transfers.listExports":
+    case "Transfers.listImports":
+      return page(
+        await api.get(transfer + (method === "listExports" ? "exports" : "imports"), query),
+        status,
+      );
+    case "Export.status":
+    case "Import.status": {
+      const exporting = r.kind === "Export";
+      const d = await route(
+        api,
+        exporting ? "site_export_status" : "site_import_status",
+        exporting ? { operationId: r.id, advance: false } : { operationId: r.id },
+        () => api.get(operation()),
+      );
+      assertId(record(d), r.id);
+      return result(status(d));
+    }
+    case "Export.manifest":
+      return result(
+        new Uint8Array(await (await api.binary(operation() + "/manifest")).arrayBuffer()),
+      );
+    case "Export.file":
+    case "Export.archive":
+      return result(
+        (
+          await api.binary(
+            operation() + (method === "file" ? "/files/" + filePath(a.path) : "/archive"),
+          )
+        ).body,
+      );
+    case "Import.missingFiles":
+      return page(await api.get(operation() + "/missing", query), (x) =>
+        pick(x, "path bytes sha256"),
+      );
+    case "Import.plan": {
+      const d = await api.get(operation() + "/plan");
+      const plan = obj(d.plan);
+      return result({
+        ...pick(plan, "packageDigest counts warnings blockers transformations"),
+        planDigest: d.planDigest,
+        choices: plan.decisions ?? plan.choices,
+        principals: rows(plan.principals ?? []).map((p) =>
+          pick(p, "id displayName suggestedUserId references"),
+        ),
+      });
+    }
+    case "Import.receipt": {
+      const d = await route(api, "site_import_receipt", { operationId: r.id }, () =>
+        api.get(operation() + "/receipt"),
+      );
+      return result(
+        pick(
+          obj(d.receipt ?? d),
+          "operationId packageDigest planDigest originSiteId targetSiteId logicalDigest receiptDigest completedAt counts warnings",
+        ),
+      );
+    }
+    default:
+      throw new Error("Unsupported EmDash read " + action);
+  }
+}

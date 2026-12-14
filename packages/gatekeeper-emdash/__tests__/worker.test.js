@@ -1,0 +1,229 @@
+import { env } from "cloudflare:workers";
+import { assert, test, vi } from "vitest";
+
+test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
+  let title = "A";
+  const drafts = [];
+  vi.stubGlobal("fetch", async (url, init) => {
+    const req = new Request(url, init);
+    const path = new URL(req.url).pathname.split("/_emdash/api/")[1];
+    if (new URL(req.url).host === "login.example.org") {
+      const issuer = "https://login.example.org";
+      const pathname = new URL(req.url).pathname;
+      const resource = issuer + "/_emdash/api/mcp";
+      if (pathname.startsWith("/.well-known/oauth-protected-resource"))
+        return Response.json({
+          resource,
+          authorization_servers: [issuer],
+          scopes_supported: ["media:read", "media:write", "admin"],
+        });
+      if (pathname.startsWith("/.well-known/oauth-authorization-server"))
+        return Response.json({
+          issuer,
+          token_endpoint: issuer + "/token",
+          authorization_endpoint: issuer + "/authorize",
+          registration_endpoint: issuer + "/register",
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none"],
+        });
+      if (pathname === "/register")
+        return Response.json(
+          {
+            ...(await req.json()),
+            client_id: "fake-client",
+            token_endpoint_auth_method: "none",
+          },
+          { status: 201 },
+        );
+      if (pathname === "/token") {
+        const form = new URLSearchParams(await req.text());
+        if (!form.has("code_verifier") || form.get("code") !== "fake-authorization-code")
+          throw Error("missing PKCE verifier");
+        return Response.json({
+          access_token: "fake-access-token",
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      }
+      if (req.headers.get("Authorization") !== "Bearer fake-access-token")
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "www-authenticate":
+              'Bearer resource_metadata="https://login.example.org/.well-known/oauth-protected-resource"',
+          },
+        });
+    } else if (
+      new URL(req.url).host !== "site.example.org" ||
+      ![
+        "Bearer ec_pat_viewer",
+        "Bearer ec_pat_example",
+        "Bearer ec_pat_staged",
+        "Bearer ec_pat_another",
+      ].includes(req.headers.get("Authorization"))
+    )
+      return new Response(null, { status: 401 });
+    if (req.headers.get("Authorization") === "Bearer ec_pat_viewer" && path === "content/posts/one")
+      return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+    if (path === "auth/me") {
+      if (mode === "REST") return new Response(null, { status: 403 });
+      const id = req.headers.get("Authorization") === "Bearer ec_pat_another" ? "other" : "editor";
+      return Response.json({ success: true, data: { id } });
+    }
+    if (path === "mcp") {
+      const msg = await req.json();
+      if (!msg.id && msg.id !== 0) return new Response(null, { status: 202 });
+      if (msg.method === "tools/call") {
+        assert.equal(mode, "MCP");
+        const result = (data) =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { content: [{ type: "text", text: JSON.stringify(data) }] },
+          });
+        if (msg.params.name === "byline_get")
+          return result({ id: "one", displayName: "Alex", slug: "alex" });
+        if (msg.params.name === "byline_list") return result({ items: [] });
+        if (msg.params.name === "extra__check") return result({ ok: true });
+        if (
+          msg.params.name !== "content_update" ||
+          msg.params.arguments._rev !== title ||
+          msg.params.arguments.collection !== "posts" ||
+          msg.params.arguments.id !== "one"
+        )
+          return new Response(null, { status: 400 });
+        title = msg.params.arguments.data.title;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  item: { id: "one", data: { title } },
+                  _rev: title,
+                }),
+              },
+            ],
+          },
+        });
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result:
+          msg.method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "EmDash", version: "1" },
+              }
+            : {
+                tools:
+                  mode === "REST"
+                    ? []
+                    : ["content_update", "byline_get", "byline_list", "extra__check"].map(
+                        (name) => ({ name, inputSchema: { type: "object" } }),
+                      ),
+              },
+      });
+    }
+    if (path === "content/posts" && req.method === "POST") {
+      const { data } = await req.json();
+      const item = { id: crypto.randomUUID(), type: "posts", status: "draft", data };
+      drafts.push(item);
+      return Response.json({ success: true, data: { item, _rev: "1" } });
+    }
+    if (req.method === "PUT") {
+      assert.equal(mode, "REST");
+      const body = await req.json();
+      assert.equal(body._rev, title);
+      title = body.data.title;
+    }
+    const item = {
+      id: "one",
+      type: "posts",
+      status: "draft",
+      data: {
+        title: req.headers.get("Authorization") === "Bearer ec_pat_staged" ? "C" : title,
+      },
+      bylines: [],
+      authorId: null,
+      createdAt: "2026-01-01",
+      updatedAt: "2026-01-01",
+      slug: "one",
+      locale: "en",
+    };
+    const collection = {
+      id: "posts1",
+      slug: "posts",
+      label: "Posts",
+      fields: [],
+      supports: ["revisions"],
+    };
+    const empty = { items: [] };
+    const resource = { id: "one", name: "one", label: "One", locale: "en", slug: "one" };
+    const operation = {
+      operation: { id: "one", state: "complete", stage: null, progress: null },
+    };
+    const responses = {
+      "schema/collections": { items: [collection] },
+      "schema/collections/one": { item: collection },
+      "schema/block-types/one": {
+        item: {
+          ...resource,
+          versions: [{ version: 1, active: true, fields: [], fingerprint: "fp" }],
+        },
+      },
+      media: empty,
+      "media/folders/one": { item: resource },
+      "media/one": {
+        item: { ...resource, filename: "x.png", mimeType: "image/png", size: 1 },
+      },
+      taxonomies: { taxonomies: [] },
+      "taxonomies/one": {
+        taxonomy: { ...resource, hierarchical: false, collections: [] },
+      },
+      menus: empty,
+      "menus/one": { ...resource, items: [] },
+      "sections/one": { ...resource, title: "Footer", content: [], source: "user" },
+      "widget-areas/one": { ...resource, widgets: [] },
+      "admin/comments/counts": { pending: 0, approved: 0, spam: 0, trash: 0 },
+      settings: { title: "EmDash" },
+      redirects: empty,
+      "admin/users": empty,
+      "search/stats": { collections: {} },
+      "admin/transfer/exports": empty,
+      "admin/transfer/exports/one": operation,
+      "admin/transfer/imports/one": operation,
+    };
+    if (Object.hasOwn(responses, path))
+      return Response.json({ success: true, data: responses[path] });
+    const data =
+      path === "schema/collections/posts"
+        ? { item: { id: "posts1", slug: "posts", fields: [], supports: ["revisions"] } }
+        : path === "content/posts/one"
+          ? { item, _rev: title }
+          : path === "content/posts"
+            ? { items: [item, ...drafts] }
+            : path === "content/posts/trash"
+              ? { items: [] }
+              : null;
+    if (!data) return new Response(null, { status: 404 });
+    return Response.json({ success: true, data });
+  });
+  const result = await env.TEST.get(env.TEST.newUniqueId()).run(mode);
+  assert.deepEqual(result, {
+    reconnected: true,
+    oauth: true,
+    types: 26,
+    observations: mode === "REST" ? 6 : 8,
+    actions: 1,
+    read: "A",
+    denied: true,
+    verified: true,
+  });
+  assert.equal(title, "B");
+});

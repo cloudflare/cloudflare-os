@@ -1,0 +1,776 @@
+import { describe, it, expect, vi } from "vitest";
+import { Actions, Session } from "../src/session";
+import {
+  parseGrant,
+  requestedScopes,
+  resources,
+  sessionTypes,
+  type Grant,
+  type Ref,
+} from "../src/resources";
+import { EmDashApi, ProviderError, type Data, type Source, segment } from "../src/wire";
+import { lookup } from "../src/reads";
+import { canRead, requirements } from "../src/access";
+import { verdict } from "../src/policy";
+import { checkEdit, sendChange, type Change } from "../src/writes";
+import source from "../src/types.d.ts?raw";
+import type {
+  ActionDescription,
+  ObservationDescription,
+} from "@gadgets/workshop-shared/gatekeeper";
+
+const origin = "https://news.example.com";
+const base = origin + "/_emdash/admin";
+const article: Ref = { kind: "Entry", collection: "posts", id: "en1", locale: "en", single: true };
+const model = {
+  id: "c1",
+  slug: "posts",
+  label: "Posts",
+  supports: ["revisions"],
+  fields: [{ slug: "slugShared", translatable: false }],
+};
+const story = {
+  id: "en1",
+  type: "posts",
+  locale: "en",
+  status: "draft",
+  slug: "city",
+  data: { title: "News" },
+  translationGroup: "g1",
+};
+const grant: Grant = { origin, url: base, ref: { kind: "Site" } };
+function setup() {
+  const get = vi.fn(async (path: string): Promise<Data> => {
+    if (path === "schema/collections") return { items: [model] };
+    if (path === "schema/collections/posts") return { item: model };
+    if (path === "content/posts/en1") return { item: story, _rev: "1" };
+    if (path === "content/posts" || path === "content/posts/trash") return { items: [] };
+    throw new Error("Unexpected read " + path);
+  });
+  const send = vi.fn<Source["send"]>(async () => ({ item: story, _rev: "2" }));
+  const tool = vi.fn<Source["tool"]>(async () => ({}));
+  const epoch = vi.fn(async () => "first");
+  const api: Source = {
+    origin,
+    get,
+    send,
+    tool,
+    tools: async () => [],
+    epoch,
+    forAction: (_epoch, onDispatch) => ({
+      ...api,
+      send(...args) {
+        onDispatch();
+        return send(...args);
+      },
+      tool(...args) {
+        if (args[2]) onDispatch();
+        return tool(...args);
+      },
+    }),
+    binary: vi.fn(),
+    uploadTarget: vi.fn(),
+  };
+  const store = new Map<string, unknown>();
+  const storage = {
+    transactionSync: <T>(fn: () => T) => fn(),
+    kv: {
+      get: (key: string) => structuredClone(store.get(key)),
+      put: (key: string, v: unknown) => store.set(key, structuredClone(v)),
+      delete: (key: string) => store.delete(key),
+      list: ({ prefix }: { prefix: string }) =>
+        new Map(
+          [...store]
+            .filter(([k]) => k.startsWith(prefix))
+            .toSorted(([a], [b]) => a.localeCompare(b)),
+        ),
+    },
+  };
+  const host = new Actions(storage as never, api, grant);
+  const queue = {
+    submitAction: vi.fn(async (_id: number, _d: ActionDescription) => {}),
+    authorizeObservation: vi.fn(async (_d: ObservationDescription) => {}),
+    holdsAction: vi.fn(async (_id: number) => false),
+    dup: () => queue,
+    [Symbol.dispose]() {},
+  };
+  const session = (ref: Ref, branch: string | null = null) =>
+    Session.open(host, ref, queue as never, { branch });
+  const actions = {
+    apply: async (id: number) => {
+      const result = await host.bound.applyList({ branch: null }, [id], {
+        generation: await epoch(),
+      });
+      if (result.failed) throw new Error(result.failed.message);
+      return result.applied;
+    },
+    reject: (id: number) => host.bound.rejectAction(id),
+  };
+  return { api, actions, session, queue, epoch, get, send, tool, store };
+}
+
+describe("resource grants", () => {
+  it("round trips each site-qualified resource with its own reachable declarations", () => {
+    for (const { resource, kind } of resources) {
+      const url =
+        resource.urlPattern
+          .replace("https://*", origin)
+          .replace(":collection", "posts")
+          .replace(":id", "en1")
+          .replace(":locale", "en") + (kind === "PluginTools" ? "#tool=acme__info" : "");
+      expect(parseGrant(url, origin).kind).toBe(kind);
+      const text = sessionTypes(source, kind);
+      expect(text).toContain("export interface EmDash" + kind + " ");
+      if (kind !== "Administration" && kind !== "Users")
+        expect(text).not.toContain("interface EmDashUsers ");
+    }
+    expect(sessionTypes(source, "Entry")).not.toContain("interface EmDashCollection ");
+  });
+  it("groups only resources using identical OAuth scopes", () => {
+    for (const { resource, kind } of resources) {
+      if (!resource.groupedWith) continue;
+      const target = resources.find((x) => x.resource.id === resource.groupedWith)!;
+      expect(target.resource.groupedWith).toBeUndefined();
+      expect(scopes(kind)).toEqual(scopes(target.kind));
+    }
+  });
+  it("does not broaden invalid selections", () => {
+    expect(parseGrant(base + "/content/posts", origin).ref).toEqual({
+      kind: "Collection",
+      id: "posts",
+    });
+    for (const url of [
+      base + "/content/posts/%2e%2e/..",
+      base + "/content/posts/..",
+      "https://other.example.com",
+      base + "/content/a/b%2Fc",
+      base + "/plugins/tools",
+      base + "#tool=x",
+      base + "/content//id",
+    ])
+      expect(() => parseGrant(url, origin)).toThrow();
+    for (const id of ["..", "a/b", "%2f", "a\\b", ""]) expect(() => segment(id)).toThrow();
+  });
+  it("checks a folder asset again after a move", async () => {
+    const { get, api } = setup();
+    const ref: Ref = { kind: "Asset", id: "a", folder: "one" };
+    get
+      .mockResolvedValueOnce({ item: { id: "one" } })
+      .mockResolvedValueOnce({ item: { id: "a", folderId: "two" } });
+    await expect(lookup(api, grant, ref, "read")).rejects.toThrow("outside");
+  });
+});
+
+describe("observations", () => {
+  it("checks empty and terminal pages under the caller's queue", async () => {
+    const { session, queue } = setup();
+    const pager = (await session({ kind: "Collection", id: "posts" })).pages("listEntries");
+    expect(await pager.next()).toEqual([]);
+    expect(await pager.next()).toBeNull();
+    expect(queue.authorizeObservation.mock.calls.map(([d]) => d.subresources)).toEqual([
+      requirements(origin, [["editorial", "posts"]]),
+      requirements(origin, [["editorial", "posts"]]),
+    ]);
+  });
+  it("authorizes every page of an array read and rejects repeating cursors", async () => {
+    const { session, get, queue } = setup();
+    const schema = await session({ kind: "Schema" });
+    get
+      .mockResolvedValueOnce({ items: [model], nextCursor: "next" })
+      .mockResolvedValueOnce({ items: [{ id: "c2", slug: "pages", label: "Pages" }] });
+    expect(await schema.read("listCollections")).toHaveLength(2);
+    expect(get).toHaveBeenLastCalledWith("schema/collections", { cursor: "next" });
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
+      requirements(origin, [["model", "pages", "c2"]])[0],
+    );
+    get.mockResolvedValue({ items: [], nextCursor: "repeat" });
+    await expect(schema.read("listBlockTypes")).rejects.toThrow("complete list");
+  });
+  it("does not let cached metadata bypass authorization", async () => {
+    const { session, get, queue } = setup();
+    await (await session(grant.ref)).read("listCollections");
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("denied"));
+    await expect((await session(grant.ref)).read("listCollections")).rejects.toThrow("denied");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("distinguishes published, draft, private, unknown and wrong-site reads", async () => {
+    const { api, get } = setup();
+    get.mockResolvedValue({ item: { ...story, status: "published" } });
+    const ids = requirements(origin, [
+      ["published", "posts", "en1"],
+      ["draft", "posts", "en1"],
+      ["restricted-Users"],
+      ["other"],
+    ]);
+    expect(
+      await canRead(api, [...ids, ...requirements("https://other.example.com", [["catalog"]])]),
+    ).toEqual([true, false, false, false, false]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [ids[0]])).toEqual([false]);
+    get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+    await expect(canRead(api, [ids[0]])).rejects.toThrow("503");
+  });
+  it("does not advance an export to read its status", async () => {
+    const { api, get, send } = setup();
+    get.mockResolvedValue({ operation: { id: "x", state: "running" } });
+    const result = await lookup(api, grant, { kind: "Export", id: "x" }, "status");
+    expect(result.value).toMatchObject({ state: "running" });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("queued changes", () => {
+  it("simulates edits before applying, supplies the version, then prevents duplicate execution", async () => {
+    const { session, actions, send, queue } = setup();
+    const s = await session(article);
+    await s.write("update", { revision: "1", changes: { fields: { title: "A new story" } } });
+    expect(send).not.toHaveBeenCalled();
+    expect(await s.read("read")).toMatchObject({
+      title: "A new story",
+      fields: { title: "A new story" },
+    });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(true);
+    await actions.apply(id);
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "content/posts/en1",
+      expect.objectContaining({ data: { title: "A new story" }, _rev: "1" }),
+      undefined,
+    );
+  });
+  it("recovers an accepted submission when only the reply was lost", async () => {
+    const { session, actions, queue, send } = setup();
+    queue.submitAction.mockRejectedValueOnce(new Error("lost reply"));
+    queue.holdsAction.mockResolvedValueOnce(true);
+    const editor = await session(article);
+    await editor.write("update", { revision: "1", changes: { fields: { title: "Recovered" } } });
+    const [id] = queue.submitAction.mock.calls[0];
+    expect(queue.holdsAction).toHaveBeenCalledWith(id);
+    expect(await editor.read("read")).toMatchObject({ title: "Recovered" });
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it.each([true, false])(
+    "keeps import bytes until an interrupted submission settles (held = %s)",
+    async (held) => {
+      const { session, actions, queue, send, store } = setup();
+      const transfers = await session({ kind: "Transfers" });
+      const manifest = new Uint8Array([1, 2, 3]);
+      queue.submitAction.mockRejectedValueOnce(new Error("lost reply"));
+      queue.holdsAction.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(held);
+      await expect(transfers.write("createImport", { manifest })).rejects.toThrow("lost reply");
+      const [id] = queue.submitAction.mock.calls[0];
+      expect(store.get("allocation:totalBytes")).toBe(manifest.length);
+      transfers.close();
+      (await session({ kind: "Transfers" })).close();
+      expect(queue.holdsAction.mock.calls).toEqual([[id], [id]]);
+      if (held) {
+        send.mockResolvedValueOnce({ operation: { id: "import1" } });
+        await actions.apply(id);
+        expect(send).toHaveBeenCalledWith("POST", "admin/transfer/imports", manifest);
+      } else {
+        expect(await actions.apply(id)).toEqual([]);
+        expect(send).not.toHaveBeenCalled();
+      }
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
+  it("keeps a draft and its dependent edits on their originating branch", async () => {
+    const { session, queue } = setup();
+    const ref: Ref = { kind: "Collection", id: "posts" };
+    const posts = await session(ref, "drafting");
+    const other = await session(ref, "reviewing");
+    const id = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
+    const entry = posts.child("Entry", id);
+    const draft = await entry.read<{ title: string; revision: string }>("read");
+    expect(draft.title).toBe("Draft");
+    const unrelated = other.child("Entry", id);
+    await expect(unrelated.read("read")).rejects.toThrow("no longer pending");
+    await expect(unrelated.write("publish", { revision: draft.revision })).rejects.toThrow(
+      "depends on",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    await entry.write("update", { revision: draft.revision, changes: { fields: { title: null } } });
+    expect(await entry.read("read")).toMatchObject({ title: undefined, fields: { title: null } });
+    expect(await posts.read("listEntries")).toMatchObject([{ id, title: undefined }]);
+    expect(await other.read("listEntries")).toEqual([]);
+  });
+  it("requires review for visitor comments, even when the name and body look ordinary", async () => {
+    const { session, queue, send } = setup();
+    const editor = await session(article);
+    await editor.write("postComment", {
+      input: { authorName: "Reader", authorEmail: "reader@example.org", body: "Hello" },
+    });
+    const [, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    expect(description.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: "Author name", value: "Reader" }),
+        expect.objectContaining({ label: "Author email", value: "reader@example.org" }),
+        expect.objectContaining({ label: "Public comment", value: "Hello" }),
+      ]),
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("distinguishes an inactive new route from modifying a deployed route", () => {
+    const routes: Ref = { kind: "Redirects" };
+    expect(verdict(routes, "create", { rule: { enabled: false } }, false)).toBe(true);
+    expect(verdict(routes, "create", { rule: { enabled: true } }, false)).toBe(false);
+    expect(verdict(routes, "update", { patch: { enabled: false } }, false)).toBe(false);
+    expect(verdict({ kind: "TrashedEntry" }, "restore", {}, false)).toBe(true);
+  });
+  it("allows editorial settings and refuses undeclared properties before submission", async () => {
+    const { session, queue } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    await schema.write("update", { settings: { label: "News" } });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    await schema.write("update", { settings: { routable: true } });
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(false);
+    for (const settings of [{ extra: true }, { admin: { extra: true } }])
+      await expect(schema.write("update", { settings })).rejects.toThrow("Unexpected property");
+    const people = await session({ kind: "Users" });
+    await expect(
+      people.write("update", { id: "one", patch: { name: "New", extra: true } }),
+    ).rejects.toThrow("Unexpected property");
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
+  it("retries only the revision lookup when a create has already returned an ID", async () => {
+    const { session, actions, queue, send, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const key = await posts.write("createDraft", { input: { fields: { title: "News" } } });
+    const draft = posts.child("Entry", key);
+    const { revision } = await draft.read<{ revision: string }>("read");
+    await draft.write("publish", { revision });
+    const [[create], [publish]] = queue.submitAction.mock.calls;
+    send.mockResolvedValueOnce({ item: story });
+    get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+    await expect(actions.apply(create)).rejects.toThrow("503");
+    expect(await draft.read("read")).toMatchObject({ id: "en1", status: "published" });
+    await actions.apply(create);
+    expect(send).toHaveBeenCalledTimes(1);
+    await actions.apply(publish);
+    expect(send.mock.calls[1][1]).toBe("content/posts/en1/publish");
+    expect(send.mock.calls[1][2]).toMatchObject({ _rev: "1" });
+  });
+  it("keeps file bytes available for a retry when a preflight read fails", async () => {
+    const { session, actions, queue, store, get, send } = setup();
+    const imp = await session({ kind: "Import", id: "im1" });
+    const bytes = new Uint8Array([1, 2, 3]);
+    await imp.write("uploadFile", { path: "data/a", bytes });
+    const [id] = queue.submitAction.mock.calls[0];
+    get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+    await expect(actions.apply(id)).rejects.toThrow("503");
+    expect(store.get("allocation:totalBytes")).toBe(3);
+    expect(send).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({
+      items: [
+        {
+          path: "data/a",
+          bytes: 3,
+          sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+        },
+      ],
+    });
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledWith("PUT", "admin/transfer/imports/im1/files/data/a", bytes);
+    expect(store.get("allocation:totalBytes")).toBe(0);
+  });
+  it("does not serve the source history or terms on an unfinished duplicate", async () => {
+    const { session, tool } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const key = await posts.write("duplicate", { entryId: "en1" });
+    const copy = posts.child("Entry", key);
+    expect(await copy.read("read")).toMatchObject({ id: key, title: "News", status: "draft" });
+    expect(await copy.read("compare")).toMatchObject({ published: null, draft: story.data });
+    for (const method of ["revisions", "terms", "lockStatus"])
+      await expect(copy.read(method)).rejects.toThrow("duplicate");
+    expect(tool).not.toHaveBeenCalled();
+  });
+  it("waits for assigned item IDs after a whole-menu replacement", async () => {
+    const { session, queue, get } = setup();
+    get.mockResolvedValue({ name: "main", label: "Menu", locale: "en", id: "m1", items: [] });
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    await menu.write("replaceItems", { items: [{ type: "custom", label: "Home", url: "/" }] });
+    expect(queue.submitAction.mock.calls[0][1].awaitDecision).toBe(true);
+    await expect(menu.read("read")).rejects.toThrow("replacement menu item IDs");
+  });
+  it("suspends the agent for a transfer step and caps revision history", async () => {
+    const { session, queue, tool } = setup();
+    await (await session({ kind: "Export", id: "ex1" })).write("advance");
+    expect(queue.submitAction.mock.calls[0][1].awaitDecision).toBe(true);
+    await expect((await session(article)).read("revisions", { limit: 51 })).rejects.toThrow("50");
+    expect(tool).not.toHaveBeenCalled();
+  });
+  it("rejects a stale edit at decision time", async () => {
+    const { session, actions, queue, get, send } = setup();
+    await (await session(article)).write("update", { revision: "1", changes: { slug: "new" } });
+    get.mockResolvedValueOnce({ item: story, _rev: "2" });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("changed");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("discards rejected drafts and prevents unresolved dependent writes", async () => {
+    const { session, actions, queue, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
+    const e = posts.child("Entry", id);
+    const { revision } = await e.read<{ revision: string }>("read");
+    await e.write("publish", { revision });
+    const [creation, publish] = queue.submitAction.mock.calls.map(([actionId]) => actionId);
+    expect((await actions.reject(creation)).rejected).toEqual([publish]);
+    expect(await actions.apply(publish)).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("resolves pending IDs and revisions in order", async () => {
+    const { session, actions, queue, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
+    const e = posts.child("Entry", id);
+    const { revision } = await e.read<{ revision: string }>("read");
+    await e.write("publish", { revision });
+    send.mockResolvedValueOnce({ item: story, _rev: "1" });
+    for (const [actionId] of queue.submitAction.mock.calls) await actions.apply(actionId);
+    expect(send.mock.calls.at(-1)?.slice(0, 3)).toEqual([
+      "POST",
+      "content/posts/en1/publish",
+      expect.objectContaining({ _rev: "1" }),
+    ]);
+  });
+  it("rechecks grant and publication effects", async () => {
+    const { api, get } = setup();
+    await expect(
+      checkEdit(api, article, "update", { changes: { fields: { slugShared: "x" } } }),
+    ).rejects.toThrow("shared field");
+    get.mockResolvedValueOnce({ item: { ...story, status: "scheduled" }, _rev: "1" });
+    await expect(
+      checkEdit(api, article, "update", { changes: { fields: { title: "live" } } }),
+    ).rejects.toThrow("allowLiveChanges");
+    expect(verdict(article, "publish", {}, false)).toBe(false);
+    expect(verdict({ kind: "PluginTools" }, "call", {}, false)).toBe(false);
+    expect(verdict({ kind: "Users" }, "update", { patch: { role: "admin" } }, false)).toBe(false);
+  });
+  it("does not reuse a queued write after reconnect", async () => {
+    const { session, actions, epoch, queue, send } = setup();
+    await (await session(article)).write("trash");
+    epoch.mockResolvedValue("second");
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("replaced");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("does not issue calls to an unselected tool", async () => {
+    const { api, tool } = setup();
+    const change: Change = {
+      ref: { kind: "PluginTools" },
+      method: "call",
+      args: { name: "other__call", input: {} },
+      key: "pending:a",
+      epoch: "first",
+      auto: false,
+      createdAt: "",
+    };
+    await expect(
+      sendChange(api, { ...grant, tools: { news__update: "abc" } }, change),
+    ).rejects.toThrow("not selected");
+    expect(tool).not.toHaveBeenCalled();
+  });
+});
+
+const scopes = (name: string) =>
+  requestedScopes([resources.find((x) => x.kind === name)!.resource.urlPattern]);
+describe("MCP and REST adapters", () => {
+  it("requests only the OAuth permissions for the selected resource", () => {
+    expect(scopes("MediaFolder")).toEqual(["media:read", "media:write"]);
+    expect(scopes("Menu")).toEqual(["content:read", "menus:manage"]);
+    expect(scopes("Site")).toEqual(expect.arrayContaining(["menus:manage", "taxonomies:manage"]));
+    expect(scopes("Layout")).toEqual(["content:read", "content:write", "menus:manage"]);
+    expect(scopes("Entry")).not.toContain("admin");
+    expect(requestedScopes()).not.toContain("transfer:execute");
+  });
+  it("keeps a transfer tied to the original approval and reads status without advancing", async () => {
+    const { api, session, actions, queue, tool, send } = setup();
+    api.tools = async () => [{ name: "site_export_start" }, { name: "site_export_status" }];
+    tool
+      .mockRejectedValueOnce(
+        new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+          approvalId: "review1",
+          expiresAt: "tomorrow",
+        }),
+      )
+      .mockResolvedValue({ operation: { id: "xp1", state: "running" } });
+    const t = await session({ kind: "Transfers" });
+    const id = await t.write("startExport", { options: { comments: false } });
+    const exp = t.child("Export", id);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(await exp.read("status")).toEqual({
+      state: "awaitingReview",
+      adminUrl: base + "/settings/transfer",
+      expiresAt: "tomorrow",
+    });
+    await exp.write("resumeAfterReview");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(tool).toHaveBeenNthCalledWith(
+      2,
+      "site_export_start",
+      { approvalId: "review1", comments: false },
+      true,
+    );
+    expect(await exp.read("status")).toMatchObject({ id: "xp1", state: "running" });
+    expect(tool).toHaveBeenLastCalledWith(
+      "site_export_status",
+      { operationId: "xp1", advance: false },
+      false,
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("does not replay an ambiguous MCP write over REST", async () => {
+    const { api, session, actions, queue, tool, send } = setup();
+    api.tools = async () => [{ name: "content_update" }];
+    tool.mockRejectedValueOnce(new Error("connection interrupted"));
+    await (
+      await session(article)
+    ).write("update", {
+      revision: "1",
+      changes: { fields: { title: "pending: rewrites" } },
+    });
+    const id = queue.submitAction.mock.calls[0][0];
+    await expect(actions.apply(id)).rejects.toThrow("interrupted");
+    await expect(actions.apply(id)).rejects.toThrow("interrupted");
+    expect(tool).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("refuses a reused entry slug before disclosing associated terms", async () => {
+    const { api, get } = setup();
+    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "3" });
+    await expect(lookup(api, grant, article, "terms", { taxonomy: "topic" })).rejects.toThrow(
+      "different resource",
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("confirms a large staged upload only after approval and releases the file", async () => {
+    const { api, session, actions, queue, send, store } = setup();
+    const bytes = new Uint8Array(1024 * 1024 + 1);
+    const target = { mediaId: "a1", uploadUrl: "https://storage.example.com/pending" };
+    send
+      .mockResolvedValueOnce(target)
+      .mockResolvedValueOnce({ item: { id: "a1", folderId: "f1", size: bytes.length } });
+    await (
+      await session({ kind: "MediaFolder", id: "f1" })
+    ).write("upload", {
+      file: { filename: "a.jpg", contentType: "image/jpeg", bytes, size: bytes.length },
+    });
+    expect(api.uploadTarget).not.toHaveBeenCalled();
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      "POST",
+      "media/upload-url",
+      expect.objectContaining({ folderId: "f1", deduplicate: false }),
+    );
+    expect(api.uploadTarget).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenLastCalledWith("POST", "media/a1/confirm", { size: bytes.length });
+    expect(
+      [...store.keys()].filter((k) => k.startsWith("blob:") || k.startsWith("allocation:")),
+    ).toEqual(["allocation:totalBytes"]);
+    expect(store.get("allocation:totalBytes")).toBe(0);
+  });
+  it("sends no site credential to a signed upload target and refuses redirects", async () => {
+    const account = {
+      epoch: async () => "one",
+      getConnection: vi.fn(),
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    };
+    const api = new EmDashApi(origin, account);
+    const request = vi.fn<typeof fetch>(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { Location: "https://elsewhere.example.com/upload" },
+        }),
+    );
+    vi.stubGlobal("fetch", request);
+    try {
+      await expect(
+        api.uploadTarget(
+          {
+            method: "PUT",
+            mediaId: "a",
+            uploadUrl: "https://files.example.com/obj?sig=example",
+            headers: {
+              "Content-Type": "image/png",
+              Authorization: "do not forward",
+              Cookie: "do not forward",
+            },
+          },
+          new Uint8Array(),
+        ),
+      ).rejects.toThrow("UPLOAD_FAILED");
+      expect(account.getConnection).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(1);
+      const options = request.mock.calls[0][1]!;
+      expect(options.redirect).toBe("manual");
+      expect([...new Headers(options.headers)]).toEqual([["content-type", "image/png"]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("checks each missing file and matches its digest before sending any bytes", async () => {
+    const { session, actions, queue, get, send } = setup();
+    get.mockResolvedValue({ items: [{ path: "data/a", bytes: 3, sha256: "incorrect" }] });
+    const imp = await session({ kind: "Import", id: "im1" });
+    await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2, 3]) });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("SHA-256");
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("domain behavior and observer coverage", () => {
+  it("returns stored bylines and ordered reference IDs without the expanded target data", async () => {
+    const { session, get } = setup();
+    get.mockResolvedValue({
+      item: {
+        ...story,
+        bylines: [
+          { byline: { id: "b", bio: "private" }, roleLabel: "Editor", source: "explicit" },
+          { byline: { id: "guest" }, source: "inferred" },
+        ],
+        references: {
+          related: {
+            children: [{ id: "b", title: "Other title" }, { id: "a" }],
+            nextCursor: "more",
+          },
+        },
+      },
+      _rev: "v3",
+    });
+    const e = await session(article);
+    expect(await e.read("read")).toMatchObject({
+      bylines: [{ bylineId: "b", roleLabel: "Editor" }],
+      revision: "v3",
+    });
+    expect(await e.read("references")).toEqual({ related: { ids: ["b", "a"], complete: false } });
+    await expect(
+      e.write("update", {
+        revision: "v3",
+        changes: { references: { related: { expected: ["b", "a"], replacement: [] } } },
+      }),
+    ).rejects.toThrow("incomplete");
+  });
+  it("preserves the original term selection when replacing assignments", async () => {
+    const { session, send, queue, actions, get } = setup();
+    get
+      .mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" })
+      .mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" });
+    await (
+      await session(article)
+    ).write("setTerms", {
+      taxonomy: "topics",
+      termIds: ["2"],
+      expectedTermIds: ["1", "2"],
+    });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledWith(
+      "POST",
+      "content/posts/en1/terms/topics",
+      { termIds: ["2"], expected: ["1", "2"] },
+      undefined,
+    );
+  });
+  it("rejects a menu item from another menu and a widget from another area", async () => {
+    const { api, get, send } = setup();
+    const change = {
+      method: "updateItem",
+      args: { id: "foreign", patch: { label: "oops" } },
+      key: "key",
+      createdAt: "",
+      epoch: "first",
+      auto: false,
+    };
+    get.mockResolvedValueOnce({ items: [{ id: "home" }] }).mockResolvedValueOnce({ widgets: [] });
+    await expect(
+      sendChange(api, grant, { ...change, ref: { kind: "Menu", id: "main", locale: "en" } }),
+    ).rejects.toThrow("outside");
+    await expect(
+      sendChange(api, grant, {
+        ...change,
+        ref: { kind: "WidgetArea", id: "header" },
+        method: "updateWidget",
+      }),
+    ).rejects.toThrow("outside");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("keeps the original folder membership requirement through pending file edits", async () => {
+    const { get, session, actions, queue, send } = setup();
+    const asset = {
+      id: "photo",
+      mimeType: "image/png",
+      folderId: "f1",
+      caption: "A",
+      storageKey: "private.png",
+    };
+    get.mockImplementation(async (path) => {
+      if (path === "media/folders/f1") return { item: { id: "f1" } };
+      if (path === "media/photo") return { item: asset };
+      if (path === "media") return { items: [asset] };
+      throw new Error(path);
+    });
+    const folder = await session({ kind: "MediaFolder", id: "f1" });
+    await folder.child("Asset", "photo").write("update", { changes: { caption: "B" } });
+    const page = folder.pages("list");
+    expect(await page.next()).toEqual([
+      { id: "photo", folderId: "f1", caption: "B", contentType: "image/png", url: null },
+    ]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [
+        ["folder", "f1"],
+        ["asset", "photo", "f1"],
+      ]),
+    );
+    asset.folderId = "f2";
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("outside");
+    expect(send).not.toHaveBeenCalled();
+    page.close();
+  });
+  it("rechecks the model ID before a previously bound collection is used", async () => {
+    const { session, get } = setup();
+    get.mockResolvedValueOnce({ item: { ...model, id: "replacement" } });
+    await expect(
+      (await session({ kind: "Collection", id: "posts", collectionId: model.id })).read(
+        "listEntries",
+      ),
+    ).rejects.toThrow("different resource");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("projects search statistics and excludes unrequested account information", async () => {
+    const { session, get, queue } = setup();
+    get.mockResolvedValueOnce({ collections: { posts: { indexed: 5 } } }).mockResolvedValueOnce({
+      item: { id: "p", name: "Editor", role: 40, disabled: false, credentialCount: 3 },
+    });
+    expect(await (await session({ kind: "Maintenance" })).read("searchStats")).toEqual({
+      posts: { indexed: 5 },
+    });
+    expect(await (await session({ kind: "Users" })).read("get", { id: "p" })).toEqual({
+      id: "p",
+      name: "Editor",
+      role: "editor",
+      disabled: false,
+    });
+    expect(queue.authorizeObservation.mock.calls.every(([d]) => d.containsRestrictedData)).toBe(
+      true,
+    );
+  });
+  it("does not allow a plugin description or schema to change after selection", async () => {
+    const { api, tool } = setup();
+    api.tools = async () => [
+      { name: "extension__read", inputSchema: { type: "object" }, description: "Updated" },
+    ];
+    await expect(
+      lookup(api, { ...grant, tools: { extension__read: "old" } }, { kind: "PluginTools" }, "list"),
+    ).rejects.toThrow("Reselect");
+    expect(tool).not.toHaveBeenCalled();
+  });
+});

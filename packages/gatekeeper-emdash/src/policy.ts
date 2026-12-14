@@ -1,0 +1,256 @@
+import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
+import type { ActionPresentation } from "@gadgets/gatekeeper-kit/actions";
+import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
+import { obj, type Data } from "./wire";
+import type { Grant, Kind, Ref } from "./resources";
+import type { Change } from "./writes";
+
+// Each method that can be eligible has a separate stable rule. Descendant
+// capabilities inherit only the groups that are reachable from the binding.
+const eligible: Partial<Record<Kind, string>> = {
+  Collection: "createDraft createTranslation duplicate",
+  Entry: "update restoreRevision setTerms acquireLock releaseLock",
+  // Rule 1 allows restore. EmDash clears the live revision and schedule and restores a draft.
+  TrashedEntry: "restore",
+  Discussion: "start updateAnchors",
+  Thread: "reply editComment setStatus",
+  Schema: "createCollection reorderCollections registerOrphan createBlockType",
+  CollectionModel: "update addField updateField reorderFields",
+  BlockType: "update",
+  MediaLibrary: "upload move createFolder",
+  MediaFolder: "upload rename",
+  Asset: "update",
+  Bylines: "create",
+  Byline: "update",
+  Taxonomies: "create",
+  Taxonomy: "update createTerm updateTerm reorderTerms",
+  Layout: "createSection createWidgetArea createMenu",
+  Menu: "rename",
+  Section: "update",
+  Administration: "invalidateCache",
+  Users: "update",
+  Redirects: "create",
+  Maintenance: "rebuildSearch repairMediaUsage advanceMediaIndex retryMediaWork",
+  Transfers: "startExport createImport",
+  Export: "advance resumeAfterReview",
+  Import: "uploadFile analyze",
+};
+// These operations only have a manual definition. Eligible operations also have
+// a manual sibling for payloads that the policy below excludes from automation.
+const reviewOnly: Partial<Record<Kind, string>> = {
+  // Rule 5 covers publication, including a visitor comment that can go live immediately.
+  // Rule 1 covers unpublished removals, discarded drafts and trash.
+  Entry: "postComment publish unpublish schedule unschedule discardDraft trash",
+  // Rule 1 covers permanent deletion, replacement and cleanup.
+  TrashedEntry: "deletePermanently",
+  Thread: "deleteComment delete",
+  CollectionModel: "delete deleteField",
+  MediaFolder: "delete",
+  Asset: "replaceImage delete",
+  Byline: "delete",
+  Taxonomy: "delete deleteTerm",
+  Section: "delete",
+  // Rules 1 and 5 cover removal and deployment of live navigation, widgets and routes.
+  Menu: "addItem updateItem deleteItem reorder replaceItems delete",
+  WidgetArea: "addWidget updateWidget deleteWidget reorder delete",
+  Redirects: "update delete pruneMissingPages clearMissingPages",
+  // Rules 1 and 5 cover moderation, schema activation, site configuration and import execution.
+  BlockType: "activate",
+  Moderation: "setStatus bulk delete",
+  Administration: "updateSettings",
+  Maintenance: "configureSearch advanceMediaActivation retryCollectionDeletion",
+  Import: "execute advance cancel abandon resumeAfterReview",
+  // Rule 7 covers membership and sign-in policy.
+  Users: "setEnabled addDomain updateDomain deleteDomain",
+  // Rule 4 covers third-party service calls with arbitrary effects.
+  PluginTools: "call",
+};
+
+export function definitionName(kind: Kind, method: string, auto: boolean) {
+  return kind + "." + method + (auto ? "" : ".review");
+}
+
+export function* actionPolicies() {
+  for (const resource of Object.keys({ ...eligible, ...reviewOnly }) as Kind[]) {
+    const automatic = eligible[resource]?.split(" ") ?? [];
+    for (const method of [...automatic, ...(reviewOnly[resource]?.split(" ") ?? [])]) {
+      const kind = kindFor(resource, method);
+      // The agent must yield when it needs a provider result to take its next step.
+      const delivery =
+        ["PluginTools", "Transfers", "Export", "Import"].includes(resource) ||
+        method === "replaceItems"
+          ? ("await-decision" as const)
+          : ("continue-with-simulation" as const);
+      yield {
+        delivery,
+        name: definitionName(resource, method, false),
+        kind,
+        autoApprovable: false,
+      };
+      if (automatic.includes(method))
+        yield {
+          delivery,
+          name: definitionName(resource, method, true),
+          kind,
+          autoApprovable: true,
+        };
+    }
+  }
+}
+
+const children: Partial<Record<Kind, Kind[]>> = {
+  Site: ["Collection", "MediaLibrary", "Bylines", "Taxonomies", "Layout"],
+  Collection: ["Entry", "TrashedEntry"],
+  Entry: ["Discussion", "TrashedEntry"],
+  Discussion: ["Thread"],
+  Schema: ["CollectionModel", "BlockType"],
+  MediaLibrary: ["MediaFolder", "Asset"],
+  MediaFolder: ["Asset"],
+  Bylines: ["Byline"],
+  Taxonomies: ["Taxonomy"],
+  Layout: ["Menu", "Section", "WidgetArea"],
+  Administration: ["Users", "Redirects", "Maintenance"],
+  Transfers: ["Import", "Export"],
+};
+function words(s: string) {
+  return s.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+}
+function kindFor(kind: Kind, method: string): ActionKind {
+  const label = words(method);
+  return {
+    tag: "emdash-" + kind.toLowerCase() + "-" + method.toLowerCase(),
+    label: label[0].toUpperCase() + label.slice(1) + " (" + words(kind) + ")",
+  };
+}
+export function allowedKinds(grant: Grant) {
+  const seen = new Set([grant.ref.kind]);
+  const actions: ActionKind[] = [];
+  for (const k of seen) {
+    for (const child of children[k] ?? []) seen.add(child);
+    for (const m of eligible[k]?.split(" ") ?? []) actions.push(kindFor(k, m));
+  }
+  return actions;
+}
+export function verdict(ref: Ref, method: string, args: Data, live: boolean) {
+  // Rule 1 covers destructive operations and removal of existing values.
+  if (
+    /^delete|^(trash|discardDraft|clearMissingPages|pruneMissingPages|retryCollectionDeletion|replaceItems|replaceImage|abandon|cancel)$/.test(
+      method,
+    )
+  )
+    return false;
+  if (
+    method === "setTerms" &&
+    Array.isArray(args.expectedTermIds) &&
+    args.expectedTermIds.some((id) => !Array.isArray(args.termIds) || !args.termIds.includes(id))
+  )
+    return false;
+  if (ref.kind === "Entry" && method === "update") {
+    const change = obj(args.changes);
+    const lists = [
+      ...Object.values(obj(change.references ?? {})),
+      ...(change.bylines ? [change.bylines] : []),
+    ];
+    for (const list of lists) {
+      const { expected, replacement } = obj(list);
+      if (
+        Array.isArray(expected) &&
+        expected.some(
+          (item) =>
+            !Array.isArray(replacement) ||
+            !replacement.some((x) => JSON.stringify(x) === JSON.stringify(item)),
+        )
+      )
+        return false;
+    }
+    if (change.replaceBlocks || Object.values(obj(change.fields ?? {})).some((v) => v === null))
+      return false;
+  }
+  // Rule 2 covers notifications outside the bound review thread.
+  if (typeof args.body === "string" && /<@[^>]+>/.test(args.body)) return false;
+  // Rule 4 covers arbitrary plugin calls, even for a tool marked read-only.
+  if (ref.kind === "PluginTools") return false;
+  // Rule 7 covers changes to login, membership and editing permissions.
+  if (
+    ref.kind === "Users" &&
+    (method !== "update" || Object.keys(obj(args.patch)).some((key) => key !== "name"))
+  )
+    return false;
+  // Rule 7 covers revoking another editor’s lock.
+  if (method === "acquireLock" && obj(args.options ?? {}).takeover) return false;
+  // Rule 5 covers publishing, deployment, live navigation, moderation and import execution.
+  if (live || ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename"))
+    return false;
+  // Rule 5 covers deploying a new route. Only a disabled new rule is inert.
+  if (ref.kind === "Redirects" && (method !== "create" || obj(args.rule ?? {}).enabled !== false))
+    return false;
+  // Rules 5 and 7 allow only presentation changes without review.
+  if (
+    ref.kind === "CollectionModel" &&
+    method === "update" &&
+    Object.keys(obj(args.settings)).some(
+      (key) =>
+        ![
+          "label",
+          "labelSingular",
+          "description",
+          "icon",
+          "group",
+          "sortOrder",
+          "admin",
+          "titleField",
+          "dateField",
+        ].includes(key),
+    )
+  )
+    return false;
+  // Rule 5 covers a breaking block schema change.
+  if (ref.kind === "BlockType" && obj(args.patch ?? {}).breaking) return false;
+  return eligible[ref.kind]?.split(" ").includes(method) ?? false;
+}
+
+export function describeAction(grant: Grant, x: Change): ActionPresentation {
+  const kind = kindFor(x.ref.kind, x.method);
+  const preview = buildDescription(
+    x.method === "postComment"
+      ? "Submit a public visitor comment under the supplied name and email address. It may appear immediately."
+      : kind.label + " on " + new URL(grant.origin).host + ".",
+  ).inline("Site", grant.origin);
+  const { collection, folder, entry, id, locale } = x.ref;
+  if (collection) preview.inline("Collection", collection);
+  if (entry) preview.inline("Entry", entry);
+  if (folder) preview.inline("Media folder", folder);
+  if (id) preview.inline(words(x.ref.kind) + " ID", id);
+  if (locale) preview.inline("Locale", locale);
+  if (x.method === "postComment") {
+    const comment = obj(x.args.input);
+    preview
+      .inline("Author name", String(comment.authorName))
+      .inline("Author email", String(comment.authorEmail))
+      .verbatim("Public comment", String(comment.body));
+    if (comment.parentId) preview.inline("Reply to", String(comment.parentId));
+  } else {
+    const values = Object.entries(x.args).filter(([, value]) => value !== undefined);
+    for (const [key, value] of values) {
+      const label = words(key);
+      const heading = label[0].toUpperCase() + label.slice(1);
+      if (typeof value === "string") preview.verbatim(heading, value);
+      else preview.json(heading, value);
+    }
+  }
+  if (x.file) {
+    const f = obj(x.args.file ?? {});
+    preview.file("Attachment", {
+      name: String(f.filename ?? x.args.path ?? "manifest.json"),
+      mediaType: String(f.contentType ?? "application/octet-stream"),
+      origin: "agent",
+      size: x.file.size,
+      sha256: x.file.digest,
+    });
+  }
+  return {
+    ...preview.finish(),
+    title: kind.label,
+    implementsRevert: false,
+  };
+}

@@ -1,0 +1,252 @@
+import type {
+  GatekeeperUser,
+  GatekeeperConnectCallback,
+} from "@gadgets/workshop-shared/gatekeeper";
+import { createLogger } from "@gadgets/observability/logger";
+import { McpAccountBase, type ConnectedServer } from "@gadgets/mcp-shared/account";
+import type { McpLogFields } from "@gadgets/mcp-shared/log";
+import { handleMcpHttpRequest } from "@gadgets/mcp-shared/http";
+import {
+  connectHandoffPageHtml,
+  escapeHtml,
+  htmlResponse,
+  INVALID_LINK_HTML,
+  PAGE_STYLE,
+} from "@gadgets/mcp-shared/html";
+import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
+import { site } from "./resources";
+import { endpoint } from "./wire";
+
+export const baseUrl = (env: Env) =>
+  (env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash").replace(/\/+$/, "");
+const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
+
+export class EmDashAccount extends McpAccountBase<Env> {
+  protected baseUrl() {
+    return baseUrl(this.env);
+  }
+  protected log() {
+    return logger;
+  }
+  protected mintAccount(): Fetcher<GatekeeperUser> {
+    return this.ctx.exports.GatekeeperUserImpl({
+      props: { accountObjectId: this.ctx.id.toString() },
+    });
+  }
+  async beginSite(callback: Fetcher<GatekeeperConnectCallback>, nonce: string, scopes: string[]) {
+    this.ctx.storage.kv.put("scopes", scopes);
+    await this.setCallback(callback, nonce);
+  }
+  override async prepareReconnect(nonce: string) {
+    const live = this.requireServer().serverId;
+    for (const prefix of ["pat:", "extra:", "actor:"]) {
+      for (const [key] of this.ctx.storage.kv.list({ prefix })) {
+        if (key !== prefix + live) this.ctx.storage.kv.delete(key);
+      }
+    }
+    await super.prepareReconnect(nonce);
+  }
+  /** Without access to auth/me, bind only to this particular connection. */
+  async identity() {
+    return this.#identity();
+  }
+  #identity() {
+    const id = this.requireServer().serverId;
+    const actor = this.ctx.storage.kv.get<string>("actor:" + id);
+    return actor ? "user:" + actor : "connection:" + id;
+  }
+  async epoch(expectedIdentity?: string) {
+    if (expectedIdentity && expectedIdentity !== this.#identity())
+      throw new Error("EmDash identity changed or could not be verified. Create a fresh binding.");
+    return this.requireServer().serverId;
+  }
+  async selection(nonce: string) {
+    if (!this.awaitingSelection(nonce)) return null;
+    return {
+      origin: this.hasConnectedServer() ? new URL(this.requireServer().endpoint).origin : "",
+      scopes: this.ctx.storage.kv.get<string[]>("scopes") ?? ["content:read"],
+      extra: this.hasConnectedServer()
+        ? (this.ctx.storage.kv.get<string[]>("extra:" + this.requireServer().serverId) ?? [])
+        : [],
+    };
+  }
+  /** Each staged server ID selects a separate token slot until reconnect commits. */
+  protected override staticToken(server: ConnectedServer) {
+    return this.ctx.storage.kv.get<string>("pat:" + server.serverId) ?? null;
+  }
+  async connectSite(nonce: string, input: string, token: string, extra: string[]) {
+    if (!this.awaitingSelection(nonce)) return { kind: "invalid" } as const;
+    const origin = this.hasConnectedServer()
+      ? new URL(this.requireServer().endpoint).origin
+      : site(input);
+    const id = crypto.randomUUID();
+    const key = "pat:" + id;
+    if (token) {
+      if (!/^ec_pat_[a-zA-Z0-9_-]+$/.test(token)) throw new Error("Invalid EmDash token.");
+      this.ctx.storage.kv.put(key, token);
+    }
+    try {
+      const outcome = await this.beginConnect(nonce, {
+        endpoint: endpoint(origin),
+        serverId: id,
+        serverName: new URL(origin).host,
+        auth: token ? "token" : "oauth",
+        provenance: "user",
+      });
+      if (outcome.kind === "invalid") this.ctx.storage.kv.delete(key);
+      if (outcome.kind === "redirect") {
+        const url = new URL(outcome.url);
+        const scopes = new Set(this.ctx.storage.kv.get<string[]>("scopes") ?? ["content:read"]);
+        const selected = extra.filter((scope) => optionalScopes.some(([name]) => scope === name));
+        // Only the server selected by the committed handoff supplies reconnect defaults.
+        this.ctx.storage.kv.put("extra:" + id, selected);
+        for (const s of selected) scopes.add(s);
+        url.searchParams.set("scope", [...scopes].join(" "));
+        return { ...outcome, url: url.href };
+      }
+      return outcome;
+    } catch (error) {
+      this.ctx.storage.kv.delete(key);
+      throw error;
+    }
+  }
+  override async commitReconnect(stageId: string) {
+    const old = this.requireServer().serverId;
+    await super.commitReconnect(stageId);
+    if (this.requireServer().serverId !== old) {
+      for (const prefix of ["pat:", "extra:", "actor:"]) this.ctx.storage.kv.delete(prefix + old);
+    }
+  }
+  protected override async probe(server: ConnectedServer, accessToken: string | null) {
+    const result = await this.#probeAccess(server, accessToken);
+    const token = accessToken ?? this.staticToken(server);
+    if (!token) throw new Error("EmDash requires authentication.");
+    const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
+      headers: { Authorization: "Bearer " + token },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (profile.ok) {
+      const user = JSON.parse(await readTextCapped(profile, 65536)) as { data?: { id?: string } };
+      if (typeof user.data?.id === "string" && user.data.id)
+        this.ctx.storage.kv.put("actor:" + server.serverId, user.data.id);
+    } else {
+      await profile.body?.cancel();
+      if (![403, 404, 405].includes(profile.status))
+        throw new Error("Cannot confirm EmDash identity.");
+    }
+    return result;
+  }
+  async #probeAccess(server: ConnectedServer, accessToken: string | null) {
+    try {
+      const result = await super.probe(server, accessToken);
+      if (!accessToken && server.auth !== "token")
+        throw new Error("This site did not require authentication.");
+      return { ...result, info: {} };
+    } catch (error) {
+      if (server.auth !== "token") throw error;
+      // EmDash can disable MCP independently of the REST API. Require a real
+      // authenticated read before accepting a REST-only personal token.
+      const origin = new URL(server.endpoint).origin;
+      const token = this.staticToken(server);
+      for (const path of [
+        "schema/collections",
+        "media",
+        "menus",
+        "settings",
+        "admin/transfer/capabilities",
+      ]) {
+        const response = await fetch(origin + "/_emdash/api/" + path + "?limit=1", {
+          headers: { Authorization: "Bearer " + token },
+          redirect: "manual",
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.ok && (await response.json<{ success?: boolean }>()).success)
+          return { info: {}, sessionId: null };
+        await response.body?.cancel();
+        if (response.status === 401) break;
+      }
+      throw new Error("Cannot validate EmDash access.", { cause: error });
+    }
+  }
+}
+const optionalScopes = [
+  ["schema:write", "Change schemas"],
+  ["settings:read", "Read settings and 404 logs"],
+  ["settings:manage", "Change settings and redirects"],
+  ["transfer:export", "Export the site"],
+  ["transfer:analyze", "Stage and analyze imports"],
+  ["transfer:execute", "Run site imports"],
+  ["mcp:tools", "Use plugin tools"],
+  ["admin", "Full administration, including users and moderation"],
+];
+function form(
+  path: string,
+  selection: { origin: string; scopes: string[]; extra: string[] },
+  failed = false,
+) {
+  const { origin, scopes } = selection;
+  const extras = optionalScopes
+    .filter(([key]) => !scopes.includes(key))
+    .map(
+      ([key, label]) =>
+        '<label><input type="checkbox" name="scope" value="' +
+        key +
+        '"' +
+        (selection.extra.includes(key) ? " checked" : "") +
+        "> " +
+        label +
+        "</label>",
+    )
+    .join("");
+  return htmlResponse(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Connect EmDash</title><style>${PAGE_STYLE}
+    label{display:block;font-weight:600;margin:16px 0 6px} input,button{width:100%;box-sizing:border-box;padding:11px;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--control);color:var(--text)}
+    summary{cursor:pointer} details{margin-top:1rem}details label{font-weight:400;margin:6px 0}input[type=checkbox]{width:auto}
+    button{margin-top:20px;background:var(--contrast);color:var(--on-contrast);cursor:pointer}</style></head>
+    <body><main><h1>${origin ? "Reconnect" : "Connect"} EmDash</h1>
+    <p class="sub">Sign in on your EmDash site or use a personal access token from your profile. Only connect sites you trust.</p>
+    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access.</p>' : ""}
+    <form method="post" action="${escapeHtml(path)}">
+    <label for="site">EmDash site</label><input type="url" id="site" name="site" placeholder="https://example.com" required value="${escapeHtml(origin)}" ${origin ? "readonly" : "autofocus"}>
+    <label for="token">Personal access token (optional)</label><input id="token" name="token" type="password" autocomplete="off" placeholder="Leave blank to sign in">
+    <details><summary>OAuth permissions</summary><p>Requested scopes include ${escapeHtml(scopes.join(", "))}.</p>${extras}</details>
+    <button type="submit">Continue</button></form></main></body></html>`,
+    failed ? 400 : 200,
+  );
+}
+export default {
+  fetch(req: Request, env: Env, ctx: ExecutionContext) {
+    return handleMcpHttpRequest(req, {
+      baseUrl: baseUrl(env),
+      log: logger,
+      accountForId: (id) =>
+        ctx.exports.EmDashAccount.get(ctx.exports.EmDashAccount.idFromString(id)),
+      async connect(request, account, nonce, path) {
+        const origin = await account.selection(nonce);
+        if (origin === null) return htmlResponse(INVALID_LINK_HTML, 400);
+        if (request.method === "GET") return form(path, origin);
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        if (request.headers.get("Origin") !== new URL(baseUrl(env)).origin)
+          return new Response(null, { status: 403 });
+        try {
+          const data = new URLSearchParams(await readTextCapped(request, 16384));
+          const result = await account.connectSite(
+            nonce,
+            data.get("site") ?? "",
+            data.get("token")?.trim() ?? "",
+            data.getAll("scope"),
+          );
+          if (result.kind === "invalid") return htmlResponse(INVALID_LINK_HTML, 400);
+          if (result.kind === "redirect") return Response.redirect(result.url, 302);
+          return htmlResponse(connectHandoffPageHtml(result.handoff));
+        } catch (error) {
+          logger.warn("EmDash connection failed", { event: "connect.site.failed", error });
+          return form(path, origin, true);
+        }
+      },
+    });
+  },
+};

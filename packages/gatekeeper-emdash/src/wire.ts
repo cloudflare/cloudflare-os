@@ -1,0 +1,343 @@
+import type { McpTool } from "@gadgets/mcp-shared/client";
+import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
+import { guardedFetch, readTextCapped, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
+
+export type Data = Record<string, unknown>;
+export function obj(value: unknown): Data {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Expected an EmDash object.");
+  return value as Data;
+}
+export function str(value: unknown): string {
+  if (typeof value !== "string" || !value.length) throw new Error("Missing EmDash identifier.");
+  return value;
+}
+export function rows(value: unknown): Data[] {
+  if (!Array.isArray(value)) throw new Error("Missing EmDash list.");
+  return value.map(obj);
+}
+export function pick(source: Data, keys: string) {
+  return Object.fromEntries(
+    keys
+      .split(" ")
+      .filter((k) => Object.hasOwn(source, k))
+      .map((k) => [k, source[k]]),
+  );
+}
+export function segment(value: unknown): string {
+  const id = str(value);
+  if (
+    id === "." ||
+    id === ".." ||
+    /[\\/%?#]/.test(id) ||
+    [...id].some((c) => c.charCodeAt(0) < 32) ||
+    id.length > 512
+  )
+    throw new Error("Invalid EmDash path component.");
+  return encodeURIComponent(id);
+}
+export function filePath(value: unknown) {
+  return str(value).split("/").map(segment).join("/");
+}
+
+function parseJson(text: string): unknown {
+  // SyntaxError messages can contain fragments of vendor data.
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("EmDash returned invalid JSON.");
+  }
+}
+export class ProviderError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly details?: Data,
+  ) {
+    super(
+      "EmDash request failed (" +
+        status +
+        ", " +
+        (/^[A-Z_]{1,60}$/.test(code) ? code : "REQUEST_FAILED") +
+        ").",
+    );
+  }
+}
+export async function fingerprint(tool: McpTool) {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([tool.name, tool.inputSchema ?? {}, tool.description ?? ""]),
+  );
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+}
+export interface Source {
+  origin: string;
+  epoch(): Promise<string>;
+  forAction(epoch: string, onDispatch: () => void): Source;
+  get(path: string, params?: Data): Promise<Data>;
+  send(
+    method: string,
+    path: string,
+    data?: Data | FormData | Uint8Array,
+    params?: Data,
+  ): Promise<Data>;
+  binary(path: string): Promise<Response>;
+  uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
+  tools(): Promise<McpTool[]>;
+  tool(name: string, args: Data, write?: boolean, hash?: string): Promise<Data>;
+}
+
+/** Discover once before dispatch. A failed or timed-out write is never retried over REST. */
+export async function supports(api: Source, name: string) {
+  try {
+    return (await api.tools()).some((t) => t.name === name);
+  } catch {
+    return false;
+  }
+}
+export async function route(
+  api: Source,
+  name: string,
+  args: Data,
+  rest: () => Promise<Data>,
+  write = false,
+) {
+  return (await supports(api, name)) ? api.tool(name, args, write) : rest();
+}
+
+export function endpoint(origin: string) {
+  return origin + "/_emdash/api/mcp";
+}
+
+export class EmDashApi implements Source {
+  constructor(
+    readonly origin: string,
+    private readonly account: ConnectionAccount & { epoch(identity?: string): Promise<string> },
+    private readonly identity?: string,
+    private readonly onDispatch?: () => void,
+  ) {}
+  epoch() {
+    return this.account.epoch(this.identity);
+  }
+  /** Keep credentials stable from the approval check through the last upload or tool call. */
+  forAction(epoch: string, onDispatch: () => void) {
+    const live = this.account;
+    const check = async () => {
+      const current = await this.epoch();
+      if (current !== epoch) throw new Error("EmDash account changed. Review this action again.");
+      return current;
+    };
+    return new EmDashApi(
+      this.origin,
+      {
+        epoch: check,
+        async getConnection(url) {
+          const c = await live.getConnection(url);
+          await check();
+          return c;
+        },
+        async assertConnectionCurrent(url, generation) {
+          await live.assertConnectionCurrent(url, generation);
+          await check();
+        },
+        async setMcpSessionId(...args) {
+          await check();
+          return live.setMcpSessionId(...args);
+        },
+        async noteCredentialsExpired(...args) {
+          await check();
+          return live.noteCredentialsExpired(...args);
+        },
+      },
+      this.identity,
+      onDispatch,
+    );
+  }
+  async #request(
+    method: string,
+    path: string,
+    data?: Data | FormData | Uint8Array,
+    params?: Data,
+    contentType?: string,
+  ) {
+    const url = new URL(this.origin + "/_emdash/api/" + path);
+    if (
+      url.origin !== this.origin ||
+      !url.pathname.startsWith("/_emdash/api/") ||
+      url.hash ||
+      url.search
+    )
+      throw new Error("Invalid EmDash endpoint.");
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (value !== undefined && value !== null)
+        url.searchParams.set(
+          key,
+          typeof value === "object" ? JSON.stringify(value) : String(value),
+        );
+    }
+    const headers = new Headers({ Accept: "application/json" });
+    if (contentType) headers.set("Content-Type", contentType);
+    const server = endpoint(this.origin);
+    const auth = await this.account.getConnection(server);
+    if (!auth.authorization) throw new Error("Reconnect your EmDash account.");
+    // The public comment endpoint is a visitor form. It decides whether a
+    // server-side submission is accepted or the visitor must use the site.
+    const visitor = path.startsWith("comments/");
+    if (!visitor) headers.set("Authorization", "Bearer " + auth.authorization);
+
+    let body: BodyInit | undefined;
+    if (data instanceof FormData || data instanceof Uint8Array) body = data;
+    else if (data !== undefined) {
+      body = JSON.stringify(data);
+      headers.set("Content-Type", "application/json");
+    }
+    if (method !== "GET") this.onDispatch?.();
+    const response = await fetch(url, {
+      method,
+      headers,
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(45000),
+    });
+    if (response.status === 401 && !visitor)
+      await this.account.noteCredentialsExpired(server, auth.generation);
+    if (!response.ok) {
+      let error: Data = {};
+      try {
+        error = obj(obj(JSON.parse(await readTextCapped(response, 32768))).error);
+      } catch {
+        /* non-JSON HTTP failure */
+      }
+      if (visitor && method === "POST" && [400, 401, 403].includes(response.status))
+        throw new ProviderError(response.status, "USE_SITE_COMMENT_FORM");
+      throw new ProviderError(response.status, String(error.code ?? "HTTP_ERROR"));
+    }
+    return response;
+  }
+  async uploadTarget(target: Data, bytes: Uint8Array) {
+    await this.epoch();
+    const url = new URL(str(target.uploadUrl), this.origin);
+    const localPath = "media/" + segment(target.mediaId) + "/upload";
+    if (target.method !== "PUT" || !isAllowedUrl(url.href))
+      throw new Error("Invalid EmDash upload target.");
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(obj(target.headers))) {
+      if (/^(content-type|content-md5|x-amz-[a-z0-9-]+)$/i.test(key)) headers.set(key, str(value));
+    }
+    if (url.origin === this.origin) {
+      if (url.href !== this.origin + "/_emdash/api/" + localPath)
+        throw new Error("Unexpected local upload target.");
+      const response = await this.#request(
+        "PUT",
+        localPath,
+        bytes,
+        undefined,
+        str(headers.get("content-type")),
+      );
+      await response.body?.cancel();
+    } else {
+      // A signed storage request is self-authenticating. Never send the CMS
+      // bearer or redirect the bytes to a different host.
+      this.onDispatch?.();
+      const response = await fetch(url, {
+        method: "PUT",
+        headers,
+        body: bytes,
+        redirect: "manual",
+        signal: AbortSignal.timeout(45000),
+      });
+      await response.body?.cancel();
+      if (!response.ok) throw new ProviderError(response.status, "UPLOAD_FAILED");
+    }
+  }
+  async binary(path: string) {
+    if (!path.includes("://")) return this.#request("GET", path);
+    // A delivery URL may name the site's asset CDN. Never attach CMS credentials to it.
+    if (!isAllowedUrl(path)) throw new Error("Invalid delivery URL.");
+    const response = await guardedFetch(path, { method: "GET" }, { timeoutMs: 45000 });
+    if (!response.ok) throw new ProviderError(response.status, "DOWNLOAD_FAILED");
+    return response;
+  }
+  get(path: string, params?: Data) {
+    return this.send("GET", path, undefined, params);
+  }
+  async send(method: string, path: string, data?: Data | FormData | Uint8Array, params?: Data) {
+    const response = await this.#request(method, path, data, params);
+    if (response.status === 204) return {};
+    const payload = obj(parseJson(await readTextCapped(response)));
+    if (payload.success !== true) throw new ProviderError(response.status, "INVALID_RESPONSE");
+    if (Array.isArray(payload.data)) return { items: payload.data };
+    return obj(payload.data ?? {});
+  }
+  #catalog?: { epoch: string; expires: number; value: Promise<McpTool[]> };
+  async tools() {
+    const epoch = await this.epoch();
+    if (!this.#catalog || this.#catalog.epoch !== epoch || this.#catalog.expires <= Date.now()) {
+      this.#catalog = { epoch, expires: Date.now() + 15000, value: this.#loadTools() };
+    }
+    return this.#catalog.value;
+  }
+  async #loadTools() {
+    const catalog = await withClient({}, this.account, endpoint(this.origin), (client) =>
+      client.listTools(512),
+    );
+    if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
+    return catalog.tools;
+  }
+  async tool(name: string, args: Data, write = false, hash?: string) {
+    const result = await withClient(
+      {},
+      this.account,
+      endpoint(this.origin),
+      async (client) => {
+        if (hash) {
+          const current = await client.findTool(name);
+          if (!current || (await fingerprint(current)) !== hash)
+            throw new Error("The selected plugin changed. Reconnect the plugin tool.");
+        }
+        if (write) this.onDispatch?.();
+        return client.callTool(name, args);
+      },
+      { retryOnExpiry: !write },
+    );
+    const text = result.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n");
+    if (result.isError) {
+      const code = String(result._meta?.code ?? "MCP_ERROR");
+      const details = result._meta?.details;
+      throw new ProviderError(
+        code === "NOT_FOUND"
+          ? 404
+          : /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(code)
+            ? 403
+            : 400,
+        code,
+        details ? obj(details) : undefined,
+      );
+    }
+    if (hash) return { text, data: result.structuredContent };
+    const data: unknown = result.structuredContent ?? parseJson(text);
+    return Array.isArray(data) ? { items: data } : obj(data);
+  }
+}
+
+export async function plugins(api: Source, names?: string[]) {
+  const tools = (await api.tools()).filter(
+    (t) => t.name.includes("__") && (!names || names.includes(t.name)),
+  );
+  if (
+    new Set(tools.map((t) => t.name)).size !== tools.length ||
+    (names && names.length !== tools.length)
+  )
+    throw new Error("Choose existing EmDash plugin tools by their exact names.");
+  return Promise.all(
+    tools.map(async (tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema ?? {},
+      hash: await fingerprint(tool),
+    })),
+  );
+}

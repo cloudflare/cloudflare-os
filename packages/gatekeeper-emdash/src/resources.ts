@@ -1,0 +1,235 @@
+import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
+import { validateCustomEndpoint } from "@gadgets/mcp-shared/endpoint";
+import { segment } from "./wire";
+
+const definitions = {
+  Site: ["", "Editorial site", "Content, media, bylines, taxonomy and layout."],
+  Collection: [
+    "content/:collection",
+    "Collection",
+    "Edit and translate entries in one collection.",
+  ],
+  Entry: ["content/:collection/:id", "Entry", "Edit one article or page in one language."],
+  MediaLibrary: ["media", "Media library", "Organize assets, folders and usage."],
+  MediaFolder: ["media/folders/:id", "Media folder", "Manage the contents of one folder."],
+  Asset: ["media/assets/:id", "Media asset", "Read or change one file."],
+  Bylines: ["bylines", "Bylines", "Manage the directory of author credits."],
+  Byline: ["bylines/:id", "Author credit", "Manage a single byline."],
+  Taxonomies: ["taxonomies", "Taxonomies", "Manage classifications and terms."],
+  Taxonomy: ["taxonomies/:id", "Taxonomy", "Manage one term tree and its translations."],
+  Layout: ["layout", "Layout", "Menus, reusable sections and widget areas."],
+  Menu: ["menus/:id/:locale", "Menu", "Edit one localized navigation menu."],
+  Section: ["sections/:id", "Section", "Manage one reusable section."],
+  WidgetArea: ["widget-areas/:id", "Widget area", "Manage widgets in one area."],
+  Schema: ["schema", "Schema", "Manage collections, fields and block definitions."],
+  CollectionModel: [
+    "schema/collections/:id",
+    "Collection model",
+    "Configure the fields of one collection.",
+  ],
+  BlockType: ["schema/block-types/:id", "Block type", "Manage a reusable block and its versions."],
+  Moderation: ["comments", "Moderation", "Review visitor comments and moderate submissions."],
+  Administration: [
+    "settings",
+    "Administration",
+    "Manage site settings, users, redirects and maintenance.",
+  ],
+  Redirects: ["redirects", "Redirects", "Manage routing rules and missing-page logs."],
+  Users: ["users", "Users", "Manage site membership and signup domains."],
+  Maintenance: ["maintenance", "Maintenance", "Operate search and media indexes."],
+  Transfers: ["transfer", "Site transfers", "Import and export site packages."],
+  Export: ["transfer/exports/:id", "Export", "Inspect, advance and download one export."],
+  Import: ["transfer/imports/:id", "Import", "Inspect and run one staged import."],
+  PluginTools: ["plugins/tools", "Plugin tools", "Call only the chosen plugin tools."],
+} as const;
+
+export type Root = keyof typeof definitions;
+export type Kind = Root | "Discussion" | "Thread" | "TrashedEntry" | "PluginCall";
+export type Ref = {
+  kind: Kind;
+  id?: string;
+  collection?: string;
+  locale?: string;
+  folder?: string;
+  entry?: string;
+  pin?: string;
+  collectionId?: string;
+  single?: boolean;
+};
+export type Grant = { origin: string; ref: Ref; tools?: Record<string, string>; url: string };
+// Only combine resources with the same consent requirements.
+const groupedWith: Partial<Record<Root, Root>> = {
+  Entry: "Collection",
+  MediaFolder: "MediaLibrary",
+  Asset: "MediaLibrary",
+  Byline: "Bylines",
+  CollectionModel: "Schema",
+  BlockType: "Schema",
+  Taxonomy: "Taxonomies",
+};
+function resourceId(kind: Root) {
+  return kind.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+}
+const base = "/_emdash/admin";
+export const resources = (Object.keys(definitions) as Root[]).map((kind) => {
+  const [path, title, description] = definitions[kind];
+  const card = groupedWith[kind] ?? kind;
+  const resource: SupportedResource = {
+    id: resourceId(kind),
+    ...(card === kind ? {} : { groupedWith: resourceId(card) }),
+    urlPattern: "https://*" + base + (path ? "/" + path : ""),
+    title,
+    description,
+  };
+  return { kind, path, resource, card };
+});
+
+/** Keep unrelated administration and plugin permissions out of editorial consent. */
+export function requestedScopes(patterns?: string[]) {
+  const scopes = new Set<string>();
+  const kinds = patterns
+    ? resources.filter((x) => patterns.includes(x.resource.urlPattern)).map((x) => x.kind)
+    : ["Site"];
+  for (const kind of kinds) {
+    let group: string;
+    switch (kind) {
+      case "Site":
+        group =
+          "content:read content:write schema:read media:read media:write menus:manage taxonomies:manage";
+        break;
+      case "Collection":
+      case "Entry":
+        group = "content:read content:write schema:read";
+        break;
+      case "MediaLibrary":
+      case "MediaFolder":
+      case "Asset":
+        group = "media:read media:write";
+        break;
+      case "Taxonomies":
+      case "Taxonomy":
+        group = "content:read taxonomies:manage";
+        break;
+      case "Layout":
+        group = "content:read content:write menus:manage";
+        break;
+      case "Menu":
+        group = "content:read menus:manage";
+        break;
+      case "Schema":
+      case "CollectionModel":
+      case "BlockType":
+        group = "schema:read schema:write";
+        break;
+      case "Moderation":
+      case "Users":
+      case "Maintenance":
+      case "Administration":
+        group = "admin";
+        break;
+      case "Redirects":
+        group = "content:read settings:read settings:manage";
+        break;
+      case "Transfers":
+        group = "transfer:export transfer:analyze transfer:execute";
+        break;
+      case "Export":
+        group = "transfer:export";
+        break;
+      case "Import":
+        group = "transfer:analyze transfer:execute";
+        break;
+      case "PluginTools":
+        group = "mcp:tools";
+        break;
+      default:
+        group = "content:read content:write";
+    }
+    for (const s of group.split(" ")) scopes.add(s);
+  }
+  return scopes.size ? [...scopes] : ["content:read"];
+}
+function checkUrl(input: string) {
+  // URL normalizes dot segments and backslashes before matching a grant. A
+  // malformed entry link must never normalize to its collection or the site.
+  if (
+    !/^https:\/\//i.test(input) ||
+    /[\\\r\n\t]/.test(input) ||
+    input
+      .split(/[?#]/, 1)[0]
+      .split("/")
+      .some((s) => /^(?:\.|%2e){1,2}$/i.test(s))
+  ) {
+    throw new Error("Invalid EmDash URL.");
+  }
+}
+export function site(input: string) {
+  checkUrl(input);
+  const result = validateCustomEndpoint({}, input);
+  if (!result.ok) throw new Error(result.reason);
+  const url = new URL(result.url);
+  if (
+    !["", "/_emdash/admin", "/_emdash/api/mcp"].includes(url.pathname.replace(/\/+$/, "")) ||
+    url.search ||
+    url.hash
+  )
+    throw new Error("Enter your HTTPS site root, EmDash dashboard or MCP URL.");
+  return url.origin;
+}
+
+export function parseGrant(input: string, origin: string) {
+  checkUrl(input);
+  const url = new URL(input);
+  if (url.origin !== origin || url.username || url.password || url.search)
+    throw new Error("Choose a resource on the connected EmDash site.");
+  const path = url.pathname.replace(/\/$/, "") || base;
+  if (path !== base && !path.startsWith(base + "/")) throw new Error("Unsupported EmDash URL.");
+  const parts = path
+    .slice(base.length + 1)
+    .split("/")
+    .map(decodeURIComponent);
+  for (const { kind, path: pattern, resource } of resources) {
+    const fields = pattern.split("/");
+    if (
+      fields.length !== parts.length ||
+      fields.some((name, i) => !name.startsWith(":") && name !== parts[i])
+    )
+      continue;
+    const ref: Ref = { kind };
+    for (const key of ["collection", "id", "locale"] as const) {
+      const i = fields.indexOf(":" + key);
+      if (i >= 0) {
+        segment(parts[i]);
+        ref[key] = parts[i];
+      }
+    }
+    if (kind === "Collection") {
+      ref.id = ref.collection;
+      delete ref.collection;
+    }
+    if (kind === "Entry") ref.single = true;
+    if (kind !== "PluginTools" && url.hash) throw new Error("Unexpected resource fragment.");
+    const names = new URLSearchParams(url.hash.slice(1)).getAll("tool");
+    if (
+      kind === "PluginTools" &&
+      (!names.length || names.length > 50 || new Set(names).size !== names.length)
+    )
+      throw new Error("Choose between one and fifty distinct plugin tools.");
+    return { ref, names, resource, kind, url: origin + path + url.hash };
+  }
+  throw new Error("Unknown EmDash resource.");
+}
+
+/** Select this grant’s reachable declarations using the top-level JSDoc boundaries. */
+export function sessionTypes(source: string, kind: Kind) {
+  const blocks = source.split(/(?=^\/\*\*)/m);
+  const wanted = new Set(["EmDash" + kind]);
+  const result: string[] = [];
+  for (const name of wanted) {
+    const block = blocks.find((b) => b.match(/export (?:interface|type) (\w+)/)?.[1] === name);
+    if (!block) throw new Error("Missing session declaration for " + name);
+    result.push(block.trim());
+    for (const dep of block.match(/\bEmDash[A-Z]\w*/g) ?? []) wanted.add(dep);
+  }
+  return result.join("\n\n") + "\n";
+}

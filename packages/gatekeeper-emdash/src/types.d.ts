@@ -1,0 +1,1467 @@
+/** Editorial content, media, bylines, taxonomies and layout on one EmDash site. */
+export interface EmDashSite {
+  /** Lists the site's collection slugs and display names. Requires schema read access. */
+  listCollections(): Promise<EmDashCollectionSummary[]>;
+
+  /** Opens the collection identified by its slug, such as "posts". */
+  getCollection(slug: string): Promise<EmDashCollection>;
+
+  /** Searches indexed collections. Defaults to published content. Draft searches require draft access. */
+  search(query: string, options?: EmDashSearchOptions): Promise<EmDashCursor<EmDashSearchHit>>;
+
+  /** Returns autocomplete suggestions from the site's search index. */
+  suggest(
+    query: string,
+    locale?: string,
+  ): Promise<{ collection: string; id: string; title: string; url?: string }[]>;
+
+  /** Opens the site's media library. */
+  media(): Promise<EmDashMediaLibrary>;
+
+  /** Opens reusable author credits. */
+  bylines(): Promise<EmDashBylines>;
+
+  /** Opens taxonomy definitions and their terms. */
+  taxonomies(): Promise<EmDashTaxonomies>;
+
+  /** Opens site navigation, reusable sections and widget areas. */
+  layout(): Promise<EmDashLayout>;
+}
+
+/** Editorial access to one collection and its entries. */
+export interface EmDashCollection {
+  /** Describes the fields available when creating or editing an entry. Requires schema read access. */
+  getSchema(): Promise<EmDashCollectionSchema>;
+
+  /**
+   * Lists active entries visible to the connected account, newest first. Unpublished
+   * filters require draft access. Omit locale to use the site's default listing behavior.
+   */
+  listEntries(options?: {
+    status?: EmDashStatus;
+    locale?: string;
+    orderBy?: string;
+    order?: "asc" | "desc";
+    query?: string;
+    authorId?: string;
+    bylines?: string[] | "none";
+    includeInferredBylines?: boolean;
+    date?: { field: "createdAt" | "updatedAt" | "publishedAt"; from?: string; to?: string };
+    /** AND-combined conditions on indexed fields. */
+    fieldFilters?: Record<string, EmDashFieldFilter>;
+  }): Promise<EmDashCursor<EmDashEntrySummary>>;
+
+  /** Opens one entry by the ID returned by listEntries(). Each translation has its own ID. */
+  getEntry(id: string): Promise<EmDashEntry>;
+
+  /** Creates an unpublished entry. Omit locale to use the site's default locale. */
+  createDraft(input: EmDashNewEntry): Promise<EmDashEntry>;
+
+  /** Finds indexed entries within this collection. Defaults to published content. */
+  search(query: string, options?: EmDashSearchOptions): Promise<EmDashCursor<EmDashSearchHit>>;
+
+  /** Lists distinct authors of entries in this collection. */
+  listAuthors(): Promise<EmDashPerson[]>;
+
+  /** Creates a draft copy inside this collection. */
+  duplicate(entryId: string): Promise<EmDashEntry>;
+
+  /** Lists the locale variants of a member of this collection. Open a result with getEntry(). */
+  translations(entryId: string): Promise<EmDashEntrySummary[]>;
+
+  /** Creates a draft locale variant of an entry in this collection. */
+  createTranslation(
+    entryId: string,
+    input: EmDashNewEntry & { locale: string },
+  ): Promise<EmDashEntry>;
+
+  /** Lists deleted entries. Open a result with getTrashedEntry(). */
+  listTrash(options?: {
+    locale?: string;
+  }): Promise<EmDashCursor<EmDashEntrySummary & { deletedAt: string }>>;
+
+  /** Opens a deleted entry to restore or permanently delete it. */
+  getTrashedEntry(id: string): Promise<EmDashTrashedEntry>;
+}
+
+/** Editorial access to one entry in one locale. */
+export interface EmDashEntry {
+  /** Describes this entry's collection fields. Requires schema read access. */
+  getSchema(): Promise<EmDashCollectionSchema>;
+
+  /**
+   * Reads the latest version visible to the connected account. Readers with draft access get
+   * the working copy. Other readers get published content. The default rich text format is
+   * Portable Text, which preserves custom blocks. Choose Markdown for a text rendition.
+   */
+  read(options?: { richText?: "portableText" | "markdown" }): Promise<EmDashEntryDetails>;
+
+  /**
+   * Compares the saved live and draft revisions. Either snapshot is null when absent.
+   * Field values use their native format. Requires draft access. Use read() for collections
+   * without revision history, and pass the revision from this comparison to publish().
+   */
+  compare(): Promise<{
+    hasChanges: boolean;
+    published: EmDashFields | null;
+    draft: EmDashFields | null;
+    revision: string;
+  }>;
+
+  /**
+   * Saves the supplied field values or slug. Omitted values keep their current contents.
+   * Pass the revision from read(). On a conflict, read again and reconcile the changes.
+   * By default the edit must stay in draft. Set allowLiveChanges to edit a published entry
+   * in a collection without revisions, or to edit content already scheduled for publication.
+   * An edit that would change another translation requires access through the collection.
+   * On a revisioned collection, save bylines separately from fields and references.
+   */
+  update(revision: string, changes: EmDashEntryChanges): Promise<void>;
+
+  /**
+   * Makes the working copy live. Pass its revision from read() or compare(). Publishing shared field
+   * changes across translations requires access through the collection.
+   */
+  publish(revision: string, options?: { publishedAt?: string }): Promise<void>;
+
+  /** Takes the entry offline, retains it as a draft, and cancels its schedule. Pass its revision from read(). */
+  unpublish(revision: string): Promise<void>;
+
+  /** Schedules this revision for an ISO 8601 time with a timezone offset. */
+  schedule(revision: string, at: string): Promise<void>;
+
+  /** Cancels the pending publication. */
+  unschedule(): Promise<void>;
+
+  /** Drops unpublished edits to this entry. */
+  discardDraft(revision: string): Promise<void>;
+
+  /** Moves this entry to trash and returns its recovery capability. */
+  trash(): Promise<EmDashTrashedEntry>;
+
+  /** Lists up to 50 recent revisions, newest first. */
+  revisions(limit?: number): Promise<EmDashRevision[]>;
+
+  /** Restores a draft from one of the recent revisions returned by revisions(). */
+  restoreRevision(revisionId: string): Promise<void>;
+
+  /** Reads up to 50 linked IDs per field. Only complete selections can be replaced. */
+  references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
+
+  /** Reads terms in this entry's locale and identifies assignments awaiting translation. */
+  terms(taxonomy: string): Promise<{
+    terms: EmDashTermSummary[];
+    unresolved: { translationGroup: string; availableLocales: string[] }[];
+  }>;
+
+  /** Changes assigned terms after checking the selection the caller reviewed. For translated entries, open through the collection. */
+  setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
+
+  /** Reports who holds the edit lock, including a co-editing room. */
+  lockStatus(): Promise<EmDashLock>;
+
+  /** Takes or refreshes this editing session's lease. An explicit takeover replaces the holder. */
+  acquireLock(options?: { takeover?: boolean }): Promise<void>;
+
+  /** Releases the lease obtained by this editing session. */
+  releaseLock(): Promise<void>;
+
+  /** Opens private editorial review threads on this entry. */
+  discussion(): Promise<EmDashDiscussion>;
+
+  /** Lists publicly visible visitor comments and replies to this entry. */
+  comments(): Promise<EmDashCursor<EmDashPublicComment>>;
+
+  /** Submits a visitor comment under the supplied name and email. It can be public immediately. Use the site's comment form if a human challenge is required. */
+  postComment(input: {
+    body: string;
+    authorName: string;
+    authorEmail: string;
+    parentId?: string;
+  }): Promise<void>;
+}
+
+/** Reads a list one page at a time. */
+export interface EmDashCursor<T> {
+  /** Returns the next page, or null at the end. An empty array can precede more results. */
+  next(): Promise<T[] | null>;
+}
+
+/** Identifies a collection in this site. */
+export interface EmDashCollectionSummary {
+  slug: string;
+  label: string;
+}
+
+/** The collection's editing features and its field definitions in editor order. */
+export interface EmDashCollectionSchema extends EmDashCollectionSummary {
+  supportsRevisions: boolean;
+  fields: EmDashStoredField[];
+}
+
+/** EmDash publication state. A published entry can also have unpublished edits. */
+export type EmDashStatus =
+  | "draft"
+  | "scheduled"
+  | "published"
+  | "archived"
+  | "pending"
+  | "private"
+  | "future";
+
+/** The stable entry ID opens this locale's entry even after its URL slug changes. */
+export interface EmDashEntrySummary {
+  id: string;
+  slug: string | null;
+  locale: string | null;
+  status: EmDashStatus;
+  /** Value of the visible text field named "title", when the collection has one. */
+  title?: string;
+}
+
+/** Field values and editing metadata for the selected entry. */
+export interface EmDashEntryDetails extends EmDashEntrySummary {
+  authorId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  fields: EmDashFields;
+  /** Opaque version to pass to update, publish, or unpublish. Present for readers with draft access. */
+  revision?: string;
+  /** ISO 8601 time of an upcoming publication, when visible to the reader. */
+  scheduledAt?: string;
+  publishedAt?: string;
+  /** Ordered stored credits, excluding inferred defaults. Pass the current selection when replacing credits. */
+  bylines: EmDashCredit[];
+  /** Entry-level SEO fields when enabled for the collection. */
+  seo?: EmDashEntrySeo;
+}
+
+/**
+ * Entry fields keyed by schema slug. On writes a portableText field accepts Markdown or a
+ * Portable Text array. Use the array form to preserve custom blocks and embeds when editing.
+ * Relation-backed reference selections are managed separately by EmDash and are omitted here.
+ */
+export type EmDashFields = EmDashObject;
+
+/** A JSON value in an EmDash field. */
+export type EmDashValue =
+  | string
+  | number
+  | boolean
+  | null
+  | EmDashValue[]
+  | { [key: string]: EmDashValue };
+
+/** A JSON object, for CMS-configured data such as block contents and plugin arguments. */
+export type EmDashObject = { [key: string]: EmDashValue };
+
+/** A single field comparison, range or membership condition. */
+export type EmDashFieldFilter =
+  | string
+  | number
+  | boolean
+  | null
+  | { in: (string | number | boolean)[] }
+  | { gt?: string | number; gte?: string | number; lt?: string | number; lte?: string | number };
+
+/** Match all indexed fields or just the title. */
+export interface EmDashSearchOptions {
+  locale?: string;
+  scope?: "all" | "title";
+  status?: EmDashStatus;
+}
+
+/** Open the match by its collection slug and entry ID. */
+export interface EmDashSearchHit {
+  id: string;
+  collection: string;
+  slug: string | null;
+  locale: string;
+  title?: string;
+  excerpt?: string;
+  url?: string;
+  score: number;
+}
+
+/** Search and sharing metadata. Use a URL for the image and null to clear a value. */
+export interface EmDashEntrySeo {
+  title?: string | null;
+  description?: string | null;
+  image?: string | null;
+  canonical?: string | null;
+  noIndex?: boolean;
+}
+
+/** Display identity used in editorial tools. */
+export interface EmDashPerson {
+  id: string;
+  name: string | null;
+}
+
+/** An ordered author credit. */
+export interface EmDashCredit {
+  bylineId: string;
+  roleLabel?: string | null;
+}
+
+/** Values for an unpublished entry. Fields are keyed by collection field slug. */
+export interface EmDashNewEntry {
+  fields: EmDashFields;
+  slug?: string;
+  locale?: string;
+  bylines?: EmDashCredit[];
+  references?: Record<string, string[]>;
+  /** Taxonomy names mapped to term slugs in this entry's locale. */
+  taxonomies?: Record<string, string[]>;
+  seo?: EmDashEntrySeo;
+  /** ISO 8601 timestamps for a migration. Require permission to set publication dates. */
+  createdAt?: string;
+  publishedAt?: string;
+}
+
+/** Send the field keys to change. Replacing a credit or reference list requires its complete previous selection. */
+export interface EmDashEntryChanges {
+  fields?: EmDashFields;
+  slug?: string | null;
+  bylines?: { expected: EmDashCredit[]; replacement: EmDashCredit[] };
+  references?: Record<string, { expected: string[]; replacement: string[] }>;
+  seo?: EmDashEntrySeo;
+  allowLiveChanges?: boolean;
+  /** Explicitly migrate retained blocks or replace a keyless block array. */
+  migrateBlocks?: boolean;
+  replaceBlocks?: boolean;
+}
+
+/** A deleted entry at its original identity. */
+export interface EmDashTrashedEntry {
+  /** Restores the entry as an unscheduled draft. */
+  restore(): Promise<EmDashEntry>;
+
+  /** Permanently removes the trashed entry and its revisions. */
+  deletePermanently(): Promise<void>;
+}
+
+/** One revision returned by the entry's history. */
+export interface EmDashRevision {
+  id: string;
+  createdAt: string;
+  fields: EmDashFields;
+  author: EmDashPerson | null;
+}
+
+/** Current lock information. */
+export interface EmDashLock {
+  enabled: boolean;
+  heldByCaller: boolean;
+  room: boolean;
+  holder: { userId: string; name: string | null; acquiredAt: string; expiresAt: string } | null;
+}
+
+/** Editor position for a review thread. Character positions count UTF-16 code units. */
+export type EmDashAnchor =
+  | { type: "entry" }
+  | { type: "field"; field: string }
+  | { type: "block"; field: string; blockKey: string }
+  | {
+      type: "text";
+      field: string;
+      blockKey: string;
+      start: number;
+      end: number;
+      quote: string;
+      prefix: string;
+      suffix: string;
+    };
+
+/** Editorial threads belonging to one entry. Mention a person with <@USER_ID>. */
+export interface EmDashDiscussion {
+  /** Lists threads and their comments, including quoted text and attachment position. */
+  list(status?: "open" | "resolved" | "all"): Promise<EmDashCursor<EmDashThreadDetails>>;
+
+  /** Finds people mentionable on this entry by display name. */
+  findPeople(query: string): Promise<EmDashPerson[]>;
+
+  /** Starts a thread at the entry, a field, a block or an exact passage. */
+  start(
+    body: string,
+    options?: { anchor?: EmDashAnchor; revision?: string },
+  ): Promise<EmDashThread>;
+
+  /** Opens a thread belonging to this entry. */
+  getThread(id: string): Promise<EmDashThread>;
+
+  /** Reattaches or marks quoted passages orphaned against the given entry revision. */
+  updateAnchors(
+    revision: string,
+    changes: { threadId: string; anchor: EmDashAnchor; state: "attached" | "orphaned" }[],
+  ): Promise<void>;
+}
+
+/** The discussion and current position of a thread. */
+export interface EmDashThreadDetails {
+  id: string;
+  status: "open" | "resolved";
+  anchor: EmDashAnchor;
+  anchorState: "attached" | "orphaned";
+  mentions: EmDashPerson[];
+  comments: {
+    id: string;
+    body: string;
+    author: EmDashPerson | null;
+    createdAt: string;
+    editedAt: string | null;
+    deletedAt: string | null;
+  }[];
+}
+
+/** One editorial thread. Comment IDs must belong to this thread. */
+export interface EmDashThread {
+  /** Adds a reply. */
+  reply(body: string): Promise<void>;
+
+  /** Edits a reply the connected account may edit. */
+  editComment(id: string, body: string): Promise<void>;
+
+  /** Removes one reply. */
+  deleteComment(id: string): Promise<void>;
+
+  /** Resolves or reopens the thread. */
+  setStatus(status: "open" | "resolved"): Promise<void>;
+
+  /** Removes the whole thread. */
+  delete(): Promise<void>;
+}
+
+/** Content models, shared block definitions and database tables awaiting registration. */
+export interface EmDashSchema {
+  /** Lists the site's collections in display order. */
+  listCollections(): Promise<EmDashCollectionSummary[]>;
+
+  /** Opens the schema of one collection. */
+  getCollection(slug: string): Promise<EmDashCollectionModel>;
+
+  /** Creates an empty collection. */
+  createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
+
+  /** Sets the display order of the named collections. */
+  reorderCollections(slugs: string[]): Promise<void>;
+
+  /** Lists tables that EmDash can register as collections. */
+  listOrphans(): Promise<string[]>;
+
+  /** Registers an existing orphaned table and returns its model. */
+  registerOrphan(
+    slug: string,
+    options?: { label?: string; labelSingular?: string; description?: string },
+  ): Promise<EmDashCollectionModel>;
+
+  /** Lists reusable block definitions. */
+  listBlockTypes(): Promise<{ slug: string; label: string }[]>;
+
+  /** Opens a block type with all retained versions. */
+  getBlockType(slug: string): Promise<EmDashBlockType>;
+
+  /** Creates the first version of a block type. */
+  createBlockType(slug: string, definition: EmDashBlockDefinition): Promise<EmDashBlockType>;
+}
+
+/** Definition of a new content collection. */
+export interface EmDashNewCollection {
+  label: string;
+  labelSingular?: string;
+  description?: string;
+  icon?: string;
+  group?: string | null;
+  supports?: (
+    | "drafts"
+    | "revisions"
+    | "preview"
+    | "scheduling"
+    | "no-scheduling"
+    | "search"
+    | "seo"
+  )[];
+  urlPattern?: string;
+  routable?: boolean;
+  hasSeo?: boolean;
+  hidden?: boolean;
+  admin?: { listColumns?: string[]; quickCreate?: boolean };
+  sortOrder?: number | null;
+  editLocking?: boolean;
+}
+
+/** Settings that describe an existing collection and control its editor. */
+export interface EmDashCollectionSettings extends Partial<Omit<EmDashNewCollection, "urlPattern">> {
+  urlPattern?: string | null;
+  commentsEnabled?: boolean;
+  commentsModeration?: "all" | "first_time" | "none";
+  commentsClosedAfterDays?: number;
+  commentsAutoApproveUsers?: boolean;
+  titleField?: string | null;
+  dateField?: string | null;
+}
+
+/** One field in a collection schema. Type-specific options include reference targets and nested field definitions. */
+export interface EmDashFieldDefinition {
+  slug: string;
+  label: string;
+  type:
+    | "string"
+    | "text"
+    | "url"
+    | "number"
+    | "integer"
+    | "boolean"
+    | "datetime"
+    | "select"
+    | "multiSelect"
+    | "portableText"
+    | "image"
+    | "file"
+    | "reference"
+    | "json"
+    | "slug"
+    | "repeater"
+    | "blocks";
+  required?: boolean;
+  unique?: boolean;
+  defaultValue?: EmDashValue;
+  validation?: EmDashObject | null;
+  widget?: string;
+  options?: EmDashObject;
+  sortOrder?: number;
+  searchable?: boolean;
+  indexed?: boolean;
+  translatable?: boolean;
+}
+
+/** A field's stable ID and the versions of any block types used by that field. */
+export interface EmDashStoredField extends EmDashFieldDefinition {
+  id: string;
+  blockTypes?: EmDashBlockTypeDetails[];
+}
+
+/** Schema management for one collection. */
+export interface EmDashCollectionModel {
+  /** Reads the collection settings, field order, and constraints. */
+  read(): Promise<EmDashCollectionSchema & EmDashCollectionSettings>;
+
+  /** Changes supplied settings on this collection. */
+  update(settings: EmDashCollectionSettings): Promise<void>;
+
+  /** Deletes this collection and its content. */
+  delete(): Promise<void>;
+
+  /** Lists this collection's field definitions. */
+  listFields(): Promise<EmDashStoredField[]>;
+
+  /** Reads one field by its schema slug. */
+  getField(slug: string): Promise<EmDashStoredField>;
+
+  /** Adds a field to this collection. */
+  addField(field: EmDashFieldDefinition): Promise<void>;
+
+  /** Changes the supplied properties of an existing field. */
+  updateField(slug: string, patch: Partial<Omit<EmDashFieldDefinition, "slug">>): Promise<void>;
+
+  /** Deletes a field and its stored values. */
+  deleteField(slug: string): Promise<void>;
+
+  /** Sets the order of fields in the editor. */
+  reorderFields(slugs: string[]): Promise<void>;
+}
+
+/** A field inside a reusable block. */
+export interface EmDashBlockField {
+  slug: string;
+  label: string;
+  type: Exclude<EmDashFieldDefinition["type"], "reference" | "json" | "slug" | "blocks">;
+  required?: boolean;
+  defaultValue?: EmDashValue;
+  validation?: EmDashObject;
+  options?: { darkVariant?: boolean };
+}
+
+/** A reusable block's display properties and field definitions. */
+export interface EmDashBlockDefinition {
+  label: string;
+  fields: EmDashBlockField[];
+  description?: string;
+  icon?: string;
+  category?: string;
+}
+
+/** The active definition and each retained version of a block type. */
+export interface EmDashBlockTypeDetails extends EmDashBlockDefinition {
+  slug: string;
+  activeVersion: number;
+  fingerprint: string;
+  versions: { version: number; fields: EmDashBlockField[]; fingerprint: string }[];
+}
+
+/** One reusable block type. Mutations require the fingerprint from read(). */
+export interface EmDashBlockType {
+  /** Returns the active version and the definition and fingerprint of each retained version. */
+  read(): Promise<EmDashBlockTypeDetails>;
+
+  /** Reconfigures the type. Set breaking for an intentional incompatible schema change. */
+  update(
+    expectedFingerprint: string,
+    patch: Partial<EmDashBlockDefinition> & { breaking?: boolean },
+  ): Promise<void>;
+
+  /** Selects a retained version for newly created blocks. */
+  activate(version: number, expectedFingerprint: string): Promise<void>;
+}
+
+/** A media file to write. Supply the bytes, original filename and MIME type. */
+export interface EmDashFile {
+  filename: string;
+  contentType: string;
+  bytes: Uint8Array | ReadableStream<Uint8Array>;
+  size: number;
+}
+
+/** Use fieldId for field-specific media rules. For a nested block use "fieldId:blockKey:fieldSlug" with its block type and version. */
+export interface EmDashUploadOptions {
+  alt?: string;
+  caption?: string;
+  fieldId?: string;
+  blockType?: string;
+  blockVersion?: number;
+  ensureUniqueFilename?: boolean;
+}
+
+/** One stored media item's identity and display metadata. */
+export interface EmDashMediaDetails {
+  id: string;
+  filename: string;
+  contentType: string;
+  size: number | null;
+  url: string | null;
+  alt: string | null;
+  caption: string | null;
+  width?: number;
+  height?: number;
+  folderId: string | null;
+}
+
+/** Caption, dimensions and crop focal point. Pass both coordinates from 0 to 1, or both null to reset. */
+export interface EmDashMediaChanges {
+  alt?: string;
+  caption?: string;
+  width?: number;
+  height?: number;
+  focalX?: number | null;
+  focalY?: number | null;
+}
+
+/** A folder summary. Folders are flat. */
+export interface EmDashFolderInfo {
+  id: string;
+  name: string;
+}
+
+/** The whole site's library. Upload accepts both small files and streamed file contents. */
+export interface EmDashMediaLibrary {
+  /** Finds media by filename, ID or MIME type. */
+  list(options?: {
+    query?: string;
+    mimeType?: string;
+    unfiledOnly?: boolean;
+  }): Promise<EmDashCursor<EmDashMediaDetails>>;
+
+  /** Opens one existing asset. */
+  getAsset(id: string): Promise<EmDashAsset>;
+
+  /** Uploads a file and opens its asset. */
+  upload(
+    file: EmDashFile,
+    options?: EmDashUploadOptions & { folderId?: string },
+  ): Promise<EmDashAsset>;
+
+  /** Lists matching media folders. */
+  listFolders(query?: string): Promise<EmDashCursor<EmDashFolderInfo>>;
+
+  /** Opens one folder. */
+  getFolder(id: string): Promise<EmDashMediaFolder>;
+
+  /** Creates a named folder. */
+  createFolder(name: string): Promise<EmDashMediaFolder>;
+
+  /** Moves an asset to a folder, or back to the main library with null. */
+  move(id: string, folderId: string | null): Promise<void>;
+
+  /** Lists uses of a library asset across entries and site settings, including index coverage. */
+  usage(id: string): Promise<EmDashMediaUsageCursor>;
+}
+
+/** One media folder and its current assets. */
+export interface EmDashMediaFolder {
+  /** Reads this folder's identity and name. */
+  read(): Promise<EmDashFolderInfo>;
+
+  /** Lists assets currently in this folder. */
+  list(options?: { query?: string; mimeType?: string }): Promise<EmDashCursor<EmDashMediaDetails>>;
+
+  /** Opens an asset belonging to this folder. */
+  getAsset(id: string): Promise<EmDashAsset>;
+
+  /** Uploads a file directly into this folder. */
+  upload(file: EmDashFile, options?: EmDashUploadOptions): Promise<EmDashAsset>;
+
+  /** Renames the folder. */
+  rename(name: string): Promise<void>;
+
+  /** Removes the folder and returns its assets to the main library. */
+  delete(): Promise<void>;
+}
+
+/** A single media item. */
+export interface EmDashAsset {
+  /** Reads metadata and its delivery URL when available. */
+  read(): Promise<EmDashMediaDetails>;
+
+  /** Reads the file's contents. */
+  download(): Promise<ReadableStream<Uint8Array>>;
+
+  /** Edits the caption, alt text, dimensions or focal point. */
+  update(changes: EmDashMediaChanges): Promise<void>;
+
+  /** Replaces this image's bytes while retaining its asset identity. */
+  replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
+
+  /** Deletes this asset. EmDash may refuse when it is in use. */
+  delete(): Promise<void>;
+}
+
+/** Each page includes site settings and index coverage, even when there are no matching entries. */
+export interface EmDashMediaUsageCursor {
+  /** Returns one page, then null once all entries have been returned. */
+  next(): Promise<EmDashMediaUsage | null>;
+}
+
+/** Where an asset appears. Only complete coverage means all indexed field types have been checked. */
+export interface EmDashMediaUsage {
+  coverage: "complete" | "never" | "running" | "partial" | "failed" | "stale" | "unknown";
+  entries: {
+    collection: string;
+    id: string;
+    locale: string | null;
+    occurrences: { field: string; path: string; index: number; draft: boolean }[];
+  }[];
+  settings: ("logo" | "favicon" | "seo.defaultOgImage")[];
+}
+
+/** Site-wide author credits, including guest bylines and those linked to CMS users. */
+export interface EmDashBylines {
+  /** Searches by name or slug, with optional locale and account filters. */
+  list(options?: {
+    search?: string;
+    locale?: string;
+    isGuest?: boolean;
+    userId?: string;
+  }): Promise<EmDashCursor<EmDashBylineInfo>>;
+
+  /** Opens one byline by its ID. */
+  get(id: string): Promise<EmDashByline>;
+
+  /** Creates an author credit. */
+  create(input: EmDashBylineInput & { translationOf?: string }): Promise<EmDashByline>;
+
+  /** Lists the locale variants of an author credit. */
+  translations(id: string): Promise<EmDashBylineInfo[]>;
+}
+
+/** Public-facing byline values and the optional link to a CMS user. */
+export interface EmDashBylineInput {
+  displayName: string;
+  slug?: string;
+  locale?: string;
+  userId?: string | null;
+  isGuest?: boolean;
+  bio?: string | null;
+  avatarMediaId?: string | null;
+  websiteUrl?: string | null;
+  customFields?: EmDashObject;
+}
+
+/** A reusable credit as stored on the site. */
+export interface EmDashBylineInfo extends EmDashBylineInput {
+  id: string;
+  slug: string;
+}
+
+/** One author credit. */
+export interface EmDashByline {
+  /** Reads this author's display details. */
+  read(): Promise<EmDashBylineInfo>;
+
+  /** Edits this credit. */
+  update(patch: Partial<Omit<EmDashBylineInput, "locale">>): Promise<void>;
+
+  /** Removes this credit. */
+  delete(): Promise<void>;
+}
+
+/** A taxonomy family and the locale of one definition. */
+export interface EmDashTaxonomyInfo {
+  id: string;
+  name: string;
+  label: string;
+  locale: string;
+  labelSingular?: string | null;
+  hierarchical: boolean;
+  collections: string[];
+}
+
+/** A term in a localized taxonomy. */
+export interface EmDashTermSummary {
+  id: string;
+  slug: string;
+  label: string;
+  locale: string;
+  parentId?: string | null;
+  description?: string | null;
+}
+
+/** All site taxonomies and their translations. */
+export interface EmDashTaxonomies {
+  /** Lists taxonomy definitions, optionally in one locale. */
+  list(locale?: string): Promise<EmDashTaxonomyInfo[]>;
+
+  /** Opens a taxonomy family by name. */
+  get(name: string): Promise<EmDashTaxonomy>;
+
+  /** Creates a definition or a locale variant in a taxonomy family. */
+  create(input: {
+    name: string;
+    label: string;
+    locale?: string;
+    labelSingular?: string;
+    hierarchical?: boolean;
+    collections?: string[];
+    translationOf?: string;
+  }): Promise<EmDashTaxonomy>;
+}
+
+/** A taxonomy across its locales. A locale selects the variant for each localized operation. */
+export interface EmDashTaxonomy {
+  /** Reads one definition, defaulting to the site's locale. */
+  read(locale?: string): Promise<EmDashTaxonomyInfo>;
+
+  /** Lists all localized definitions in this family. */
+  translations(): Promise<EmDashTaxonomyInfo[]>;
+
+  /** Changes a localized label or the hierarchy and collection assignments shared across the family. */
+  update(patch: {
+    locale?: string;
+    label?: string;
+    labelSingular?: string | null;
+    hierarchical?: boolean;
+    collections?: string[];
+  }): Promise<void>;
+
+  /** Deletes this taxonomy in every locale, all its terms and their assignments. */
+  delete(): Promise<void>;
+
+  /** Lists terms in one locale. */
+  listTerms(options?: {
+    locale?: string;
+    search?: string;
+    parentId?: string;
+  }): Promise<EmDashCursor<EmDashTermSummary>>;
+
+  /** Reads a term by slug in its locale. */
+  getTerm(slug: string, locale?: string): Promise<EmDashTermSummary>;
+
+  /** Creates a term in this taxonomy. */
+  createTerm(input: {
+    label: string;
+    slug?: string;
+    parentId?: string;
+    locale?: string;
+    translationOf?: string;
+    description?: string;
+  }): Promise<string>;
+
+  /** Updates a term's label, slug, parent or description. The parent must belong to this taxonomy. */
+  updateTerm(
+    id: string,
+    patch: { label?: string; slug?: string; parentId?: string | null; description?: string },
+  ): Promise<void>;
+
+  /** Removes a term belonging to this taxonomy. */
+  deleteTerm(id: string): Promise<void>;
+
+  /** Lists the translated variants of a member term. */
+  termTranslations(id: string): Promise<EmDashTermSummary[]>;
+
+  /** Sets the manual order for one sibling group. Use null for top-level terms. */
+  reorderTerms(locale: string, parentId: string | null, termIds: string[]): Promise<void>;
+}
+
+/** Localized navigation, reusable content sections and widget areas. */
+export interface EmDashLayout {
+  /** Lists navigation menus and their locale variants. */
+  listMenus(locale?: string): Promise<EmDashMenuInfo[]>;
+
+  /** Opens one localized menu. */
+  getMenu(name: string, locale?: string): Promise<EmDashMenu>;
+
+  /** Lists the locale variants of a menu accessible through this layout. */
+  menuTranslations(id: string): Promise<EmDashMenuInfo[]>;
+
+  /** Creates a menu, optionally as a translation of an existing menu. */
+  createMenu(input: {
+    name: string;
+    label: string;
+    locale?: string;
+    translationOf?: string;
+  }): Promise<EmDashMenu>;
+
+  /** Finds reusable sections by title, slug or source. */
+  listSections(options?: {
+    search?: string;
+    source?: "theme" | "user" | "import";
+  }): Promise<EmDashCursor<EmDashSectionInfo>>;
+
+  /** Opens a reusable section. */
+  getSection(slug: string): Promise<EmDashSection>;
+
+  /** Creates a reusable section from Portable Text or block data. */
+  createSection(input: EmDashSectionInput): Promise<EmDashSection>;
+
+  /** Lists widget areas in the site layout. */
+  listWidgetAreas(): Promise<{ name: string; label: string }[]>;
+
+  /** Opens one widget area. */
+  getWidgetArea(name: string): Promise<EmDashWidgetArea>;
+
+  /** Creates a widget area. */
+  createWidgetArea(input: {
+    name: string;
+    label: string;
+    description?: string;
+  }): Promise<EmDashWidgetArea>;
+}
+
+/** Identity of one localized menu. */
+export interface EmDashMenuInfo {
+  id: string;
+  name: string;
+  label: string;
+  locale: string;
+}
+
+/** Navigation item. Custom links take a URL. References identify a collection, an entry, or a term. */
+export interface EmDashMenuItem {
+  label: string;
+  type: "custom" | "page" | "post" | "taxonomy" | "collection";
+  url?: string;
+  referenceCollection?: string;
+  referenceId?: string;
+  target?: string;
+  titleAttr?: string;
+  cssClasses?: string;
+}
+
+/** One localized menu and its item hierarchy. */
+export interface EmDashMenu {
+  /** Reads the menu and its ordered items. */
+  read(): Promise<
+    EmDashMenuInfo & { items: (EmDashMenuItem & { id: string; parentId: string | null })[] }
+  >;
+
+  /** Changes the display label. */
+  rename(label: string): Promise<void>;
+
+  /** Adds an item, optionally under another item in this menu. */
+  addItem(item: EmDashMenuItem, parentId?: string): Promise<string>;
+
+  /** Updates one item in this menu. */
+  updateItem(id: string, patch: Partial<EmDashMenuItem>): Promise<void>;
+
+  /** Deletes an item and its descendants. */
+  deleteItem(id: string): Promise<void>;
+
+  /** Sets positions and parents of existing items. Parent IDs must belong to this menu. */
+  reorder(items: { id: string; parentId: string | null; sortOrder: number }[]): Promise<void>;
+
+  /** Replaces the full menu. A nested item's parentIndex refers to an earlier array element. */
+  replaceItems(items: (EmDashMenuItem & { parentIndex?: number })[]): Promise<void>;
+
+  /** Deletes the menu and its items. */
+  delete(): Promise<void>;
+}
+
+/** A reusable content section. */
+export interface EmDashSectionInput {
+  slug: string;
+  title: string;
+  content: EmDashObject[];
+  keywords?: string[];
+  description?: string;
+  previewMediaId?: string | null;
+  source?: "user" | "import";
+  themeId?: string;
+}
+
+/** A stored section including theme-defined sections. */
+export interface EmDashSectionInfo extends Omit<EmDashSectionInput, "source"> {
+  id: string;
+  source: "theme" | "user" | "import";
+}
+
+/** One section in the layout. */
+export interface EmDashSection {
+  /** Reads the section and its block contents. */
+  read(): Promise<EmDashSectionInfo>;
+
+  /** Updates its definition. */
+  update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
+
+  /** Deletes the section. */
+  delete(): Promise<void>;
+}
+
+/** A widget's content or its menu/component configuration. */
+export interface EmDashWidget {
+  type: "content" | "menu" | "component";
+  title?: string;
+  content?: EmDashObject[];
+  menuName?: string;
+  componentId?: string;
+  componentProps?: EmDashObject;
+}
+
+/** One named widget area, including its ordered widgets. */
+export interface EmDashWidgetArea {
+  /** Reads this area and its widgets. */
+  read(): Promise<{ name: string; label: string; widgets: (EmDashWidget & { id: string })[] }>;
+
+  /** Adds a widget and returns its ID. */
+  addWidget(widget: EmDashWidget): Promise<string>;
+
+  /** Updates an existing widget in this area. */
+  updateWidget(id: string, patch: Partial<EmDashWidget>): Promise<void>;
+
+  /** Removes one widget. */
+  deleteWidget(id: string): Promise<void>;
+
+  /** Sets the order of widgets within this area. */
+  reorder(ids: string[]): Promise<void>;
+
+  /** Deletes the area and its widgets. */
+  delete(): Promise<void>;
+}
+
+/** Visitor comment visible on an entry. */
+export interface EmDashPublicComment {
+  id: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+  replies?: EmDashPublicComment[];
+}
+
+/** The moderation status of a visitor comment. */
+export type EmDashCommentStatus = "pending" | "approved" | "spam" | "trash";
+
+/** A moderator's view of a submitted comment. */
+export interface EmDashModeratedComment {
+  id: string;
+  collection: string;
+  contentId: string;
+  body: string;
+  authorName: string;
+  authorEmail: string;
+  status: EmDashCommentStatus;
+  createdAt: string;
+}
+
+/** Site-wide visitor comment moderation. */
+export interface EmDashModeration {
+  /** Lists comments with optional status, collection and text filters. */
+  list(options?: {
+    status?: EmDashCommentStatus;
+    collection?: string;
+    search?: string;
+  }): Promise<EmDashCursor<EmDashModeratedComment>>;
+
+  /** Counts comments in each moderation status. */
+  counts(): Promise<Record<EmDashCommentStatus, number>>;
+
+  /** Reads one comment for moderation. */
+  get(id: string): Promise<EmDashModeratedComment>;
+
+  /** Changes one comment's moderation status. */
+  setStatus(id: string, status: EmDashCommentStatus): Promise<void>;
+
+  /** Applies one moderation decision to at most 100 selected comments. */
+  bulk(ids: string[], action: "approve" | "spam" | "trash" | "delete"): Promise<void>;
+
+  /** Permanently deletes a comment. */
+  delete(id: string): Promise<void>;
+}
+
+/** Site configuration plus the site's administrative resource areas. */
+export interface EmDashAdministration {
+  /** Reads the site's branding, SEO and localization settings. */
+  settings(): Promise<EmDashSettings>;
+
+  /** Updates only the supplied site settings. */
+  updateSettings(patch: Partial<EmDashSettings>): Promise<void>;
+
+  /** Invalidates the whole cache or the selected entries, paths and tags. */
+  invalidateCache(
+    target:
+      | { all: true }
+      | { entries?: { collection: string; id: string }[]; paths?: string[]; tags?: string[] },
+  ): Promise<void>;
+
+  /** Opens redirect rules and missing-page logs. */
+  redirects(): Promise<EmDashRedirects>;
+
+  /** Opens user accounts and the signup domain policy. */
+  users(): Promise<EmDashUsers>;
+
+  /** Opens search and media index maintenance. */
+  maintenance(): Promise<EmDashMaintenance>;
+}
+
+/** Site settings. Image references use a media ID. Empty optional settings may be absent. */
+export interface EmDashSettings {
+  title: string;
+  tagline?: string;
+  url?: string;
+  staging?: boolean;
+  postsPerPage?: number;
+  dateFormat?: string;
+  timezone?: string;
+  logo?: { mediaId: string; alt?: string } | null;
+  favicon?: { mediaId: string; alt?: string } | null;
+  social?: Record<string, string>;
+  seo?: EmDashObject;
+}
+
+/** An EmDash redirect or terminal response rule. Destinations for redirects are site-relative paths. */
+export interface EmDashRedirectRule {
+  source: string;
+  destination?: string;
+  type?: 301 | 302 | 307 | 308 | 410 | 451;
+  enabled?: boolean;
+  groupName?: string | null;
+}
+
+/** Routing rules and private 404 logs. */
+export interface EmDashRedirects {
+  /** Lists rules, optionally filtering by group, source or enabled status. */
+  list(options?: {
+    search?: string;
+    group?: string;
+    enabled?: boolean;
+    auto?: boolean;
+  }): Promise<EmDashCursor<EmDashRedirectRule & { id: string }>>;
+
+  /** Reads one rule and its hit count. */
+  get(id: string): Promise<EmDashRedirectRule & { id: string; hits: number }>;
+
+  /** Creates a rule and returns its ID. */
+  create(rule: EmDashRedirectRule): Promise<string>;
+
+  /** Changes one rule. */
+  update(id: string, patch: Partial<EmDashRedirectRule>): Promise<void>;
+
+  /** Removes a rule. */
+  delete(id: string): Promise<void>;
+
+  /** Lists individual 404 events. Referrers, user agents and client IPs can be personal data. */
+  missingPages(search?: string): Promise<
+    EmDashCursor<{
+      path: string;
+      createdAt: string;
+      referrer: string | null;
+      userAgent: string | null;
+      ip: string | null;
+    }>
+  >;
+
+  /** Groups missing pages by path. */
+  missingPageCounts(limit?: number): Promise<{ path: string; count: number }[]>;
+
+  /** Removes events older than the ISO 8601 timestamp. */
+  pruneMissingPages(olderThan: string): Promise<void>;
+
+  /** Clears the entire 404 log. */
+  clearMissingPages(): Promise<void>;
+}
+
+/** EmDash roles in increasing order of access. */
+export type EmDashRole = "subscriber" | "contributor" | "author" | "editor" | "admin";
+
+/** Directory identity and account state. */
+export interface EmDashUserInfo {
+  id: string;
+  name: string | null;
+  email: string;
+  role: EmDashRole;
+  disabled: boolean;
+}
+
+/** Site access and signup policies. */
+export interface EmDashUsers {
+  /** Lists matching users. */
+  list(options?: { search?: string; role?: EmDashRole }): Promise<EmDashCursor<EmDashUserInfo>>;
+
+  /** Reads an individual account's profile and login metadata. */
+  get(id: string): Promise<EmDashUserInfo & { lastLogin: string | null }>;
+
+  /** Updates a user's profile or role. */
+  update(id: string, patch: { name?: string; email?: string; role?: EmDashRole }): Promise<void>;
+
+  /** Enables or disables the account. */
+  setEnabled(id: string, enabled: boolean): Promise<void>;
+
+  /** Lists signup domains and their default roles. */
+  listDomains(): Promise<{ domain: string; defaultRole: EmDashRole; enabled: boolean }[]>;
+
+  /** Adds a signup domain. */
+  addDomain(domain: string, defaultRole: EmDashRole): Promise<void>;
+
+  /** Updates a domain's signup policy. */
+  updateDomain(
+    domain: string,
+    patch: { defaultRole?: EmDashRole; enabled?: boolean },
+  ): Promise<void>;
+
+  /** Removes a signup domain. */
+  deleteDomain(domain: string): Promise<void>;
+}
+
+/** A unit of media-index background work. Deleted collections have no contentId. */
+export interface EmDashMediaJob {
+  collectionId: string;
+  contentId?: string;
+  state: string;
+  attempts?: number;
+}
+
+/** Administrative search indexing and media usage maintenance. Advance methods run one bounded step. */
+export interface EmDashMaintenance {
+  /** Reads search configuration and indexing statistics. */
+  searchStats(): Promise<Record<string, { indexed: number; lastRebuilt?: string }>>;
+
+  /** Sets search enablement, field weights and tokenizer on a collection. */
+  configureSearch(
+    collection: string,
+    config: {
+      enabled: boolean;
+      weights?: Record<string, number>;
+      tokenizer?: "porter unicode61" | "unicode61" | "trigram";
+    },
+  ): Promise<void>;
+
+  /** Rebuilds search for a collection. */
+  rebuildSearch(collection: string): Promise<void>;
+
+  /** Repairs the media index across the site or within one collection. */
+  repairMediaUsage(collection?: string): Promise<void>;
+
+  /** Reads media index coverage and progress. */
+  mediaProgress(): Promise<{ status: string; readyCollections: number; totalCollections: number }>;
+
+  /** Advances indexing. Read mediaProgress() to see the result. */
+  advanceMediaIndex(): Promise<void>;
+
+  /** Reads the index's activation state. */
+  mediaActivation(): Promise<{
+    state: "expanded" | "activating" | "active";
+    lastErrorCode: string | null;
+    activatedAt: string | null;
+  }>;
+
+  /** Runs one activation step after the deployment's old media writers have drained. */
+  advanceMediaActivation(options: { writersDrained: true }): Promise<void>;
+
+  /** Lists pending, leased, retrying or failed media-index jobs. */
+  mediaWork(collection: string): Promise<EmDashCursor<EmDashMediaJob & { contentId: string }>>;
+
+  /** Retries one job identified by the collection and entry from mediaWork(). */
+  retryMediaWork(collectionId: string, contentId: string): Promise<void>;
+
+  /** Lists durable jobs that finish deleting collections. */
+  collectionDeletions(): Promise<EmDashCursor<EmDashMediaJob>>;
+
+  /** Resumes the deletion for the identified collection. */
+  retryCollectionDeletion(collectionId: string): Promise<void>;
+}
+
+/**
+ * Portable site packages. To copy a site, pass the export manifest unchanged to createImport(),
+ * then upload the requested files to the destination, analyze, review the plan and execute it.
+ */
+export interface EmDashTransfers {
+  /** Reads supported package features, size limits and reasons this site cannot accept an import. */
+  capabilities(): Promise<{
+    formatVersions: string[];
+    features: string[];
+    limits: Record<string, number>;
+    empty: boolean;
+    blockers: EmDashObject[];
+  }>;
+
+  /** Opens the export history for this site. */
+  listExports(): Promise<EmDashCursor<EmDashTransferStatus>>;
+
+  /** Opens an existing export by its operation ID. */
+  getExport(id: string): Promise<EmDashExport>;
+
+  /** Starts a site export. Set comments to false to omit comments and reactions. */
+  startExport(options?: { comments?: boolean }): Promise<EmDashExport>;
+
+  /** Lists existing imports, including interrupted operations. */
+  listImports(): Promise<EmDashCursor<EmDashTransferStatus>>;
+
+  /** Opens an existing import by its operation ID. */
+  getImport(id: string): Promise<EmDashImport>;
+
+  /** Stages an import using the original manifest.json bytes. */
+  createImport(manifest: Uint8Array): Promise<EmDashImport>;
+}
+
+/**
+ * Progress of one site transfer. If EmDash requires a decision in its admin panel,
+ * follow the supplied link and call resumeAfterReview() on the same operation afterwards.
+ */
+export type EmDashTransferStatus =
+  | { state: "awaitingReview"; adminUrl: string; expiresAt: string }
+  | {
+      state:
+        | "pending"
+        | "running"
+        | "complete"
+        | "expired"
+        | "failed"
+        | "uploading"
+        | "analyzing"
+        | "planned"
+        | "verifying"
+        | "cancelled"
+        | "abandoned";
+      id: string;
+      stage: string | null;
+      progress: { done: number; total: number } | null;
+      errorCode?: string;
+      packageDigest?: string;
+      planDigest?: string;
+      /** Minimum wait before another step, when EmDash supplies one. */
+      nextRequestInMs?: number | null;
+    };
+
+/** One export. Reading progress leaves the operation at its current step. */
+export interface EmDashExport {
+  /** Checks the current export state. */
+  status(): Promise<EmDashTransferStatus>;
+
+  /** Continues the original export request following review in EmDash. */
+  resumeAfterReview(): Promise<void>;
+
+  /** Advances a pending or running export by one bounded step. Stop after one step. Read status() on the next turn before advancing again. */
+  advance(): Promise<void>;
+
+  /** Reads the completed export's original manifest bytes. Download access is required. */
+  manifest(): Promise<Uint8Array>;
+
+  /** Streams one file named in this export's manifest. */
+  file(path: string): Promise<ReadableStream<Uint8Array>>;
+
+  /** Streams the complete export archive. */
+  archive(): Promise<ReadableStream<Uint8Array>>;
+}
+
+/** The exact source and destination choices reviewed before a site import. */
+export interface EmDashImportChoices {
+  /** Map each source principal ID to a destination user ID, or null to drop its attribution. */
+  principalMappings?: Record<string, string | null>;
+  siteTitle?: "package" | "target";
+  siteTagline?: "package" | "target";
+}
+
+/** Import analysis for the staged files and the chosen mappings. */
+export interface EmDashImportPlan {
+  packageDigest: string;
+  planDigest: string;
+  counts: Record<string, number>;
+  principals: { id: string; displayName: string; suggestedUserId?: string; references: number }[];
+  choices: EmDashImportChoices;
+  warnings: { code: string; message: string }[];
+  blockers: { code: string; message: string }[];
+  transformations: EmDashObject[];
+}
+
+/** One import. Analysis and execution use separate steps. */
+export interface EmDashImport {
+  /** Checks the current import state. */
+  status(): Promise<EmDashTransferStatus>;
+
+  /** Lists the exact files this import still needs, with expected lengths and SHA-256 digests. */
+  missingFiles(): Promise<EmDashCursor<{ path: string; bytes: number; sha256: string }>>;
+
+  /** Uploads a requested file. Use the exact path returned by missingFiles(). */
+  uploadFile(path: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<void>;
+
+  /** Runs a step of analysis. Repeat until planned, then read plan(). New choices change the digest. */
+  analyze(choices?: EmDashImportChoices): Promise<void>;
+
+  /** Reads the analyzed plan, including blockers and both digests needed to execute it. */
+  plan(): Promise<EmDashImportPlan>;
+
+  /** Starts the reviewed import. EmDash suspends ordinary content writes during execution. */
+  execute(packageDigest: string, planDigest: string): Promise<void>;
+
+  /** Continues the same import request following review in EmDash. */
+  resumeAfterReview(): Promise<void>;
+
+  /** Runs one step of an executing import. Stop after one step. Read status() on the next turn before advancing again. */
+  advance(): Promise<void>;
+
+  /** Requests cancellation. */
+  cancel(): Promise<void>;
+
+  /** Releases a failed or cancelled import. Already imported data can remain on the site. */
+  abandon(): Promise<void>;
+
+  /** Reads the verification receipt of a completed import. */
+  receipt(): Promise<{
+    operationId: string;
+    packageDigest: string;
+    planDigest: string;
+    originSiteId: string;
+    targetSiteId: string;
+    logicalDigest: string;
+    receiptDigest: string;
+    completedAt: string;
+    counts: Record<string, number>;
+    warnings: { code: string; message: string }[];
+  }>;
+}
+
+/** The exact plugin tools chosen for this connection. Tool names include the full plugin prefix. */
+export interface EmDashPluginTools {
+  /** Lists the selected tools and each tool's JSON input schema. */
+  list(): Promise<{ name: string; description?: string; inputSchema: EmDashObject }[]>;
+
+  /** Starts a call with arguments matching the chosen tool's schema. */
+  call(name: string, input: EmDashObject): Promise<EmDashPluginCall>;
+}
+
+/** The result of one plugin call. If pending, stop here and read the result on the next turn. */
+export interface EmDashPluginCall {
+  /** Returns the tool's text and structured output or its failure message. */
+  result(): Promise<
+    | { state: "pending" }
+    | { state: "complete"; text: string; data?: EmDashValue }
+    | { state: "failed"; message: string }
+  >;
+}

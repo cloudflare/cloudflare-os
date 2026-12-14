@@ -1,0 +1,722 @@
+import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
+import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
+import { asset, collectionPath, ensureParent, entry, entryPath, modelPath } from "./access";
+import { record, memberTerm, references, roles, transfer, usage } from "./reads";
+import type { Grant, Ref } from "./resources";
+import {
+  filePath,
+  obj,
+  pick,
+  route,
+  rows,
+  supports,
+  segment as seg,
+  str,
+  type Data,
+  type Source,
+} from "./wire";
+
+export interface Change {
+  createdAt: string;
+  ref: Ref;
+  method: string;
+  args: Data;
+  key: string;
+  epoch: string;
+  auto: boolean;
+  file?: ActionFileReference;
+  lease?: string;
+  review?: Data;
+}
+
+// Project structured inputs before both approval and delivery. Arbitrary content
+// fields, plugin input and type-specific field options retain their open schemas.
+const collectionKeys =
+  "label labelSingular description icon group supports urlPattern routable hasSeo hidden admin sortOrder editLocking";
+const fieldKeys =
+  "label type required unique defaultValue validation widget options sortOrder searchable indexed translatable";
+const bylineKeys = "displayName slug userId isGuest bio avatarMediaId websiteUrl customFields";
+const sectionKeys = "slug title content keywords description previewMediaId";
+const widgetKeys = "type title content menuName componentId componentProps";
+const redirectKeys = "source destination type enabled groupName";
+const actionObjects: Record<string, [string, string]> = {
+  "Entry.postComment": ["input", "body authorName authorEmail parentId"],
+  "Schema.createCollection": ["options", collectionKeys],
+  "Schema.registerOrphan": ["options", "label labelSingular description"],
+  "Schema.createBlockType": ["definition", "label fields description icon category"],
+  "CollectionModel.update": [
+    "settings",
+    collectionKeys +
+      " commentsEnabled commentsModeration commentsClosedAfterDays commentsAutoApproveUsers titleField dateField",
+  ],
+  "CollectionModel.addField": ["field", "slug " + fieldKeys],
+  "CollectionModel.updateField": ["patch", fieldKeys],
+  "BlockType.update": ["patch", "label fields description icon category breaking"],
+  "Bylines.create": ["input", bylineKeys + " locale translationOf"],
+  "Byline.update": ["patch", bylineKeys],
+  "Taxonomies.create": [
+    "input",
+    "name label locale labelSingular hierarchical collections translationOf",
+  ],
+  "Taxonomy.update": ["patch", "locale label labelSingular hierarchical collections"],
+  "Taxonomy.createTerm": ["input", "label slug parentId locale translationOf description"],
+  "Taxonomy.updateTerm": ["patch", "label slug parentId description"],
+  "Layout.createMenu": ["input", "name label locale translationOf"],
+  "Layout.createSection": ["input", sectionKeys + " source themeId"],
+  "Layout.createWidgetArea": ["input", "name label description"],
+  "Section.update": ["patch", sectionKeys],
+  "WidgetArea.addWidget": ["widget", widgetKeys],
+  "WidgetArea.updateWidget": ["patch", widgetKeys],
+  "Administration.updateSettings": [
+    "patch",
+    "title tagline url staging postsPerPage dateFormat timezone logo favicon social seo",
+  ],
+  "Administration.invalidateCache": ["target", "all entries paths tags"],
+  "Redirects.create": ["rule", redirectKeys],
+  "Redirects.update": ["patch", redirectKeys],
+  "Users.update": ["patch", "name email role"],
+  "Users.updateDomain": ["patch", "enabled defaultRole"],
+  "Transfers.startExport": ["options", "comments"],
+  "Import.analyze": ["choices", "principalMappings siteTitle siteTagline"],
+};
+
+function only(value: unknown, keys: string) {
+  const input = obj(value);
+  const projected = pick(input, keys);
+  if (Object.keys(projected).length !== Object.keys(input).length)
+    throw new Error("Unexpected property in EmDash change.");
+  return projected;
+}
+
+export function projectChange(ref: Ref, method: string, args: Data) {
+  const op = ref.kind + "." + method;
+  const shape = actionObjects[op];
+  if (!shape || args[shape[0]] === undefined) return args;
+  const [param, keys] = shape;
+  const value = only(args[param], keys);
+  if (value.admin) value.admin = only(value.admin, "listColumns quickCreate");
+  if (value.fields)
+    value.fields = rows(value.fields).map((field) => {
+      const member = only(field, "slug label type required defaultValue validation options");
+      if (member.options) member.options = only(member.options, "darkVariant");
+      return member;
+    });
+  if (value.entries) value.entries = rows(value.entries).map((item) => only(item, "collection id"));
+  for (const key of ["logo", "favicon"])
+    if (value[key]) value[key] = only(value[key], "mediaId alt");
+  return { ...args, [param]: value };
+}
+
+function anchor(value: unknown) {
+  return only(value, "type field blockKey start end quote prefix suffix");
+}
+function credits(value: unknown) {
+  return value === undefined
+    ? undefined
+    : rows(value).map((item) => only(item, "bylineId roleLabel"));
+}
+function seo(value: unknown) {
+  return value === undefined ? undefined : only(value, "title description image canonical noIndex");
+}
+
+function edits(a: Data) {
+  const changes = obj(a.changes);
+  const bylines = changes.bylines ? obj(changes.bylines) : undefined;
+  const refs = changes.references ? Object.entries(obj(changes.references)) : undefined;
+  const selections = (side: string) =>
+    refs ? Object.fromEntries(refs.map(([name, v]) => [name, obj(v)[side]])) : undefined;
+  return {
+    ...pick(changes, "slug migrateBlocks replaceBlocks"),
+    seo: seo(changes.seo),
+    data: changes.fields,
+    _rev: a.revision,
+    bylines: credits(bylines?.replacement),
+    references: selections("replacement"),
+    expected:
+      bylines || refs
+        ? { bylines: credits(bylines?.expected), references: selections("expected") }
+        : undefined,
+  };
+}
+
+function menuItem(x: Data) {
+  return {
+    ...pick(
+      x,
+      "label type referenceCollection referenceId titleAttr target cssClasses parentIndex",
+    ),
+    customUrl: x.url,
+  };
+}
+const fileOptions = "alt caption fieldId blockType blockVersion ensureUniqueFilename";
+async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
+  const options = obj(a.options ?? {}),
+    file = obj(a.file);
+  const folderId = r.kind === "MediaFolder" ? r.id : options.folderId;
+  const metadata = { ...pick(options, fileOptions), folderId };
+  const filename = str(file.filename),
+    contentType = str(file.contentType);
+  if (
+    !folderId &&
+    !options.fieldId &&
+    !options.blockType &&
+    !options.ensureUniqueFilename &&
+    bytes.length <= 256 * 1024 &&
+    (await supports(api, "media_upload"))
+  ) {
+    let raw = "";
+    for (let at = 0; at < bytes.length; at += 8192)
+      raw += String.fromCharCode(...bytes.subarray(at, at + 8192));
+    return api.tool(
+      "media_upload",
+      { filename, contentType, base64: btoa(raw), ...pick(options, "alt caption") },
+      true,
+    );
+  }
+  // Confirmation does not accept alt text or captions. In that case use
+  // multipart to keep the metadata and file in the same atomic operation.
+  if (bytes.length > 1024 * 1024 && options.alt === undefined && options.caption === undefined) {
+    const target = await api.send("POST", "media/upload-url", {
+      filename,
+      contentType,
+      size: bytes.length,
+      ...metadata,
+      deduplicate: false,
+    });
+    const id = seg(target.mediaId);
+    await api.uploadTarget(target, bytes);
+    const confirmed = await api.send("POST", "media/" + id + "/confirm", { size: bytes.length });
+    const item = record(confirmed);
+    if (
+      item.id !== target.mediaId ||
+      item.size !== bytes.length ||
+      (folderId && item.folderId !== folderId)
+    )
+      throw new Error("The confirmed file did not match this upload.");
+    return confirmed;
+  }
+  // A folder upload must not deduplicate to another folder.
+  const data = new FormData();
+  data.set("file", new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
+  for (const [k, v] of Object.entries(metadata)) if (v !== undefined) data.set(k, String(v));
+  if (folderId) data.set("deduplicate", "false");
+  const d = await api.send("POST", "media", data);
+  if (folderId && record(d).folderId !== folderId)
+    throw new Error("The site did not store the upload in this folder.");
+  return d;
+}
+function checkMembers(items: Data[], ids: unknown[]) {
+  for (const id of ids)
+    if (id !== null && id !== undefined && !items.some((item) => item.id === id))
+      throw new Error("The item is outside this resource.");
+}
+
+export async function sendChange(
+  api: Source,
+  grant: Grant,
+  change: Change,
+  bytes?: Uint8Array,
+): Promise<Data> {
+  const { ref: r, method, args: a, review } = change;
+  const path = () => entryPath(r),
+    id = () => seg(r.id);
+  const argId = () => seg(a.id);
+  const locale = { locale: r.locale };
+  const options = obj(a.options ?? {}),
+    input = obj(a.input ?? {}),
+    patch = obj(a.patch ?? {});
+  const file = () => {
+    if (!bytes) throw new Error("Missing queued file.");
+    return bytes;
+  };
+  const post = (target: string, body: Data = {}, params?: Data) =>
+    api.send("POST", target, body, params);
+  const put = (target: string, body: Data, params?: Data) => api.send("PUT", target, body, params);
+  const del = (target: string, params?: Data) => api.send("DELETE", target, undefined, params);
+  const tool = (name: string, body: Data) => api.tool(name, body, true);
+  const threads = () => path() + "/threads";
+  const thread = () => threads() + "/" + id();
+  const fields = () => modelPath(r.id) + "/fields";
+  const block = () => "schema/block-types/" + id();
+  const taxonomy = () => "taxonomies/" + id();
+  const menu = () => "menus/" + id();
+  const area = () => "widget-areas/" + id();
+  const imp = () => transfer + "imports/" + id();
+  const op = r.kind + "." + method;
+  const content = (name: string, params: Data, rest: () => Promise<Data>) =>
+    route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
+  await ensureParent(api, r);
+  if (r.kind === "Asset") await asset(api, r);
+  if (r.kind === "Menu" && !["rename", "delete"].includes(method)) {
+    const d = await api.get(menu(), locale);
+    const members = rows(d.items);
+    checkMembers(members, [a.parentId, a.id]);
+    if (method === "reorder")
+      checkMembers(
+        members,
+        rows(a.items).flatMap((x) => [x.id, x.parentId]),
+      );
+    if (method === "replaceItems")
+      rows(a.items).forEach((x, i) => {
+        if (
+          x.parentIndex !== undefined &&
+          (!Number.isInteger(x.parentIndex) ||
+            Number(x.parentIndex) < 0 ||
+            Number(x.parentIndex) >= i)
+        )
+          throw new Error("Menu parents must come before children.");
+      });
+  }
+  if (r.kind === "WidgetArea" && (a.id || a.ids)) {
+    const d = record(await api.get(area()));
+    checkMembers(rows(d.widgets), Array.isArray(a.ids) ? a.ids : [a.id]);
+  }
+  if (r.kind === "TrashedEntry") {
+    let cursor: unknown,
+      found = false;
+    do {
+      const d = await api.get(collectionPath(r.collection) + "/trash", { cursor, limit: 100 });
+      found = rows(d.items).some((x) => x.id === r.id);
+      cursor = d.nextCursor;
+    } while (cursor && !found);
+    if (!found) throw new Error("The selected entry is no longer in trash.");
+  }
+  switch (op) {
+    case "Collection.createDraft":
+    case "Collection.createTranslation": {
+      if (a.entryId) await entry(api, { kind: "Entry", collection: r.id, id: str(a.entryId) });
+      const body = {
+        ...pick(input, "slug locale references taxonomies createdAt publishedAt"),
+        ...(input.bylines !== undefined && { bylines: credits(input.bylines) }),
+        ...(input.seo !== undefined && { seo: seo(input.seo) }),
+        data: input.fields,
+        status: "draft",
+        translationOf: a.entryId,
+      };
+      if (
+        !input.references &&
+        !input.createdAt &&
+        (await useMcp(api, input.fields, "content_create"))
+      )
+        return tool("content_create", { ...body, collection: r.id });
+      return post(collectionPath(r.id), body);
+    }
+    case "Collection.duplicate": {
+      const source = { kind: "Entry" as const, collection: r.id, id: str(a.entryId) };
+      await entry(api, source);
+      return route(
+        api,
+        "content_duplicate",
+        { collection: r.id, id: a.entryId },
+        () => post(entryPath(source) + "/duplicate"),
+        true,
+      );
+    }
+    case "Entry.update": {
+      const body = edits(a);
+      if (
+        obj(a.changes).slug !== null &&
+        !body.expected &&
+        (await useMcp(api, body.data, "content_update"))
+      )
+        return tool("content_update", { ...body, collection: r.collection, id: r.id });
+      return put(path(), body);
+    }
+    case "Entry.publish":
+      return content("publish", { _rev: a.revision, publishedAt: options.publishedAt }, () =>
+        post(path() + "/publish", { _rev: a.revision, publishedAt: options.publishedAt }),
+      );
+    case "Entry.unpublish":
+      return content("unpublish", { _rev: a.revision }, () =>
+        post(path() + "/unpublish", { _rev: a.revision }),
+      );
+    case "Entry.schedule":
+      return content("schedule", { _rev: a.revision, scheduledAt: a.at }, () =>
+        post(path() + "/schedule", { _rev: a.revision, scheduledAt: a.at }),
+      );
+    case "Entry.unschedule":
+      return del(path() + "/schedule");
+    case "Entry.discardDraft":
+      return content("discard_draft", { _rev: a.revision }, () =>
+        post(path() + "/discard-draft", { _rev: a.revision }),
+      );
+    case "Entry.trash":
+      return del(path());
+    case "TrashedEntry.restore":
+      return post(path() + "/restore");
+    case "TrashedEntry.deletePermanently":
+      return del(path() + "/permanent");
+    case "Entry.restoreRevision": {
+      const list = await api.tool("revision_list", {
+        collection: r.collection,
+        id: r.id,
+        limit: 50,
+      });
+      if (
+        !rows(list.items).some(
+          (x) => x.id === a.revisionId && x.entryId === r.id && x.collection === r.collection,
+        )
+      )
+        throw new Error("Choose a recent revision of this entry.");
+      return tool("revision_restore", { revisionId: a.revisionId });
+    }
+    case "Entry.setTerms":
+      return post(path() + "/terms/" + seg(a.taxonomy), {
+        termIds: a.termIds,
+        expected: a.expectedTermIds,
+      });
+    case "Entry.acquireLock":
+      return post(path() + "/lock", { takeover: options.takeover, token: change.lease });
+    case "Entry.releaseLock":
+      return del(path() + "/lock", { token: change.lease });
+    case "Entry.postComment":
+      return post(
+        "comments/" + seg(r.collection) + "/" + id(),
+        pick(input, "body authorName authorEmail parentId"),
+      );
+    case "Discussion.start":
+      return post(threads(), {
+        body: a.body,
+        anchor: anchor(options.anchor ?? { type: "entry" }),
+        _rev: options.revision,
+      });
+    case "Discussion.updateAnchors":
+      return api.send("PATCH", threads() + "/anchors", {
+        _rev: a.revision,
+        anchors: rows(a.changes).map((x) => ({
+          threadId: x.threadId,
+          anchor: x.anchor ? anchor(x.anchor) : x.anchor,
+          anchorState: x.state,
+        })),
+      });
+    case "Thread.reply":
+      return post(thread() + "/comments", { body: a.body });
+    case "Thread.editComment":
+      return api.send("PATCH", thread() + "/comments/" + argId(), { body: a.body });
+    case "Thread.deleteComment":
+      return del(thread() + "/comments/" + argId());
+    case "Thread.setStatus":
+      return api.send("PATCH", thread(), { status: a.status });
+    case "Thread.delete":
+      return del(thread());
+    case "Schema.createCollection":
+      return post("schema/collections", { ...options, slug: a.slug });
+    case "Schema.reorderCollections":
+      return post("schema/collections/reorder", { slugs: a.slugs });
+    case "Schema.registerOrphan":
+      return post("schema/orphans/" + seg(a.slug), options);
+    case "Schema.createBlockType":
+      return post("schema/block-types", { ...obj(a.definition), slug: a.slug });
+    case "CollectionModel.update":
+      return put(modelPath(r.id), obj(a.settings));
+    case "CollectionModel.delete":
+      return del(modelPath(r.id));
+    case "CollectionModel.addField":
+      return post(fields(), obj(a.field));
+    case "CollectionModel.updateField":
+      return put(fields() + "/" + seg(a.slug), patch);
+    case "CollectionModel.deleteField":
+      return del(fields() + "/" + seg(a.slug));
+    case "CollectionModel.reorderFields":
+      return post(fields() + "/reorder", { fieldSlugs: a.slugs });
+    case "BlockType.update":
+      return put(block(), { ...patch, expectedFingerprint: a.expectedFingerprint });
+    case "BlockType.activate":
+      return post(block() + "/versions/" + seg(String(a.version)) + "/activate", {
+        expectedFingerprint: a.expectedFingerprint,
+      });
+    case "MediaFolder.upload":
+    case "MediaLibrary.upload":
+      return upload(api, r, a, file());
+    case "MediaLibrary.move":
+      return put("media/" + argId(), { folderId: a.folderId });
+    case "MediaLibrary.createFolder":
+      return post("media/folders", { name: a.name });
+    case "MediaFolder.rename":
+      return put("media/folders/" + id(), { name: a.name });
+    case "MediaFolder.delete":
+      return del("media/folders/" + id());
+    case "Asset.update":
+      return put("media/" + id(), pick(obj(a.changes), "alt caption width height focalX focalY"));
+    case "Asset.replaceImage": {
+      const info = obj(a.file),
+        dims = obj(a.dimensions);
+      const body = new FormData();
+      body.set(
+        "file",
+        new Blob([Uint8Array.from(file())], { type: str(info.contentType) }),
+        str(info.filename),
+      );
+      body.set("width", String(dims.width));
+      body.set("height", String(dims.height));
+      return api.send("PUT", "media/" + id() + "/replace", body);
+    }
+    case "Asset.delete":
+      return del("media/" + id());
+    case "Bylines.create":
+      return tool("byline_create", input);
+    case "Byline.update":
+      return tool("byline_update", { ...patch, id: r.id });
+    case "Byline.delete":
+      return tool("byline_delete", { id: r.id });
+    case "Taxonomies.create":
+      return tool("taxonomy_create", input);
+    case "Taxonomy.update":
+      return put(taxonomy(), patch, { locale: patch.locale });
+    case "Taxonomy.delete":
+      return del(taxonomy());
+    case "Taxonomy.createTerm": {
+      if (input.parentId) await memberTerm(api, str(r.id), input.parentId);
+      if (input.translationOf) await memberTerm(api, str(r.id), input.translationOf);
+      return post(taxonomy() + "/terms", input);
+    }
+    case "Taxonomy.updateTerm":
+    case "Taxonomy.deleteTerm": {
+      const term = await memberTerm(api, str(r.id), a.id);
+      if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
+      const resource = taxonomy() + "/terms/" + seg(term.slug);
+      return method === "updateTerm"
+        ? put(resource, patch, { locale: term.locale })
+        : del(resource, { locale: term.locale });
+    }
+    case "Taxonomy.reorderTerms":
+      return post(
+        taxonomy() + "/reorder",
+        { ids: a.termIds, parentId: a.parentId },
+        { locale: a.locale },
+      );
+    case "Layout.createMenu":
+      return post("menus", input);
+    case "Layout.createSection":
+      return post("sections", input);
+    case "Layout.createWidgetArea":
+      return post("widget-areas", input);
+    case "Menu.rename":
+      return put(menu(), { label: a.label }, locale);
+    case "Menu.addItem":
+      return post(menu() + "/items", { ...menuItem(obj(a.item)), parentId: a.parentId }, locale);
+    case "Menu.updateItem":
+      return put(menu() + "/items/" + argId(), menuItem(patch), locale);
+    case "Menu.deleteItem":
+      return del(menu() + "/items/" + argId(), locale);
+    case "Menu.reorder":
+      return post(
+        menu() + "/reorder",
+        { items: rows(a.items).map((item) => pick(item, "id parentId sortOrder")) },
+        locale,
+      );
+    case "Menu.replaceItems":
+      return tool("menu_set_items", { name: r.id, ...locale, items: rows(a.items).map(menuItem) });
+    case "Menu.delete":
+      return del(menu(), locale);
+    case "Section.update":
+      return put("sections/" + id(), patch);
+    case "Section.delete":
+      return del("sections/" + id());
+    case "WidgetArea.addWidget":
+      return post(area() + "/widgets", obj(a.widget));
+    case "WidgetArea.updateWidget":
+      return put(area() + "/widgets/" + argId(), patch);
+    case "WidgetArea.deleteWidget":
+      return del(area() + "/widgets/" + argId());
+    case "WidgetArea.reorder":
+      return post(area() + "/reorder", { widgetIds: a.ids });
+    case "WidgetArea.delete":
+      return del(area());
+    case "Moderation.setStatus":
+      return put("admin/comments/" + argId() + "/status", { status: a.status });
+    case "Moderation.bulk":
+      return post("admin/comments/bulk", pick(a, "ids action"));
+    case "Moderation.delete":
+      return del("admin/comments/" + argId());
+    case "Administration.updateSettings":
+      return put("settings", patch);
+    case "Administration.invalidateCache":
+      return post("settings/cache/invalidate", obj(a.target));
+    case "Redirects.create":
+      return post("redirects", obj(a.rule));
+    case "Redirects.update":
+      return put("redirects/" + argId(), patch);
+    case "Redirects.delete":
+      return del("redirects/" + argId());
+    case "Redirects.pruneMissingPages":
+      return post("redirects/404s", { olderThan: a.olderThan });
+    case "Redirects.clearMissingPages":
+      return del("redirects/404s");
+    case "Users.update":
+      return put("admin/users/" + argId(), { ...patch, role: role(patch.role) });
+    case "Users.setEnabled":
+      return post("admin/users/" + argId() + (a.enabled ? "/enable" : "/disable"));
+    case "Users.addDomain":
+      return post("admin/allowed-domains", { domain: a.domain, defaultRole: role(a.defaultRole) });
+    case "Users.updateDomain":
+      return put("admin/allowed-domains/" + seg(a.domain), {
+        ...patch,
+        defaultRole: role(patch.defaultRole),
+      });
+    case "Users.deleteDomain":
+      return del("admin/allowed-domains/" + seg(a.domain));
+    case "Maintenance.configureSearch": {
+      const config = obj(a.config);
+      return post("search/enable", {
+        collection: a.collection,
+        ...pick(config, "enabled weights"),
+        tokenize: config.tokenizer,
+      });
+    }
+    case "Maintenance.rebuildSearch":
+      return post("search/rebuild", { collection: a.collection });
+    case "Maintenance.repairMediaUsage":
+      return post(usage + "repair", {
+        scope: a.collection ? "collection" : "all",
+        collection: a.collection,
+      });
+    case "Maintenance.advanceMediaIndex":
+      return post(usage + "progress");
+    case "Maintenance.advanceMediaActivation":
+      return post(usage + "activation", { writersDrained: options.writersDrained });
+    case "Maintenance.retryMediaWork":
+      return post(usage + "work/retry", pick(a, "collectionId contentId"));
+    case "Maintenance.retryCollectionDeletion":
+      return post(usage + "collection-deletions/retry", pick(a, "collectionId"));
+    case "Transfers.startExport":
+      return transferStep(api, "site_export_start", options, () =>
+        post(transfer + "exports", options),
+      );
+    case "Transfers.createImport":
+      return api.send("POST", transfer + "imports", file());
+    case "Export.advance":
+      return transferStep(api, "site_export_status", { operationId: r.id, advance: true }, () =>
+        post(transfer + "exports/" + id() + "/advance"),
+      );
+    case "Import.uploadFile": {
+      const relative = filePath(a.path);
+      let cursor: unknown;
+      // The site's staged manifest is the authority. Do not send any bytes
+      // for a path or digest from a different import.
+      do {
+        const page = await api.get(imp() + "/missing", { cursor, limit: 100 });
+        const wanted = rows(page.items).find((x) => x.path === a.path);
+        if (wanted) {
+          if (
+            !change.file ||
+            wanted.bytes !== file().length ||
+            wanted.sha256 !== change.file.digest
+          )
+            throw new ActionApplyError("Import file size or SHA-256 mismatch.");
+          return api.send("PUT", imp() + "/files/" + relative, file());
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+      throw new Error("This file was not requested by this import.");
+    }
+    case "Import.analyze":
+      return transferStep(
+        api,
+        "site_import_analyze",
+        { operationId: r.id, decisions: a.choices },
+        () => post(imp() + "/analyze", { decisions: a.choices }),
+      );
+    case "Import.execute":
+      return transferStep(api, "site_import_start", { operationId: r.id, ...a }, () =>
+        post(imp() + "/execute", a),
+      );
+    case "Import.advance":
+      return transferStep(api, "site_import_resume", { operationId: r.id }, () =>
+        post(imp() + "/advance"),
+      );
+    case "Import.cancel":
+    case "Import.abandon":
+      return post(imp() + "/" + method);
+    case "Export.resumeAfterReview":
+    case "Import.resumeAfterReview": {
+      if (!review) throw new Error("No transfer is awaiting EmDash review.");
+      return tool(
+        r.kind === "Export" ? "site_export_start" : "site_import_start",
+        obj(review.params),
+      );
+    }
+    case "PluginTools.call": {
+      const name = str(a.name);
+      if (!grant.tools || !Object.hasOwn(grant.tools, name))
+        throw new Error("This plugin tool was not selected.");
+      return api.tool(name, input, true, grant.tools[name]);
+    }
+    default:
+      throw new Error("Unknown EmDash action.");
+  }
+}
+
+function role(value: unknown) {
+  if (value === undefined) return;
+  const n = roles.indexOf(str(value));
+  if (n < 1) throw new Error("Unknown role.");
+  return n * 10;
+}
+async function useMcp(api: Source, fields: unknown, name: string) {
+  return (
+    !!fields &&
+    Object.values(obj(fields)).some((v) => typeof v === "string") &&
+    (await supports(api, name))
+  );
+}
+async function transferStep(api: Source, name: string, args: Data, rest: () => Promise<Data>) {
+  return route(api, name, args, rest, true);
+}
+
+/** Recheck the saved item, including changes to publication state after submission. */
+export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
+  await ensureParent(api, r);
+  if (r.kind === "Asset") await asset(api, r);
+  if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
+  const { item, revision } = await entry(
+    api,
+    r.kind === "Thread" ? { ...r, kind: "Entry", id: r.entry } : r,
+  );
+  if (a.revision !== undefined && revision !== a.revision)
+    throw new ActionApplyError("The entry changed. Read it again before saving.");
+  if (!["update", "publish", "restoreRevision", "setTerms"].includes(method)) return false;
+  const changes = obj(a.changes ?? {});
+  if (changes.references) {
+    const current = references(item);
+    for (const name of Object.keys(obj(changes.references))) {
+      if (!Object.hasOwn(current, name) || !current[name].complete)
+        throw new Error("Cannot replace an incomplete reference selection.");
+    }
+  }
+  let live = !!item.scheduledAt || item.status === "scheduled";
+  if (method === "setTerms" && r.single && item.translationGroup) {
+    const d = await api.get(entryPath(r) + "/translations");
+    if (rows(d.translations).some((x) => x.id !== r.id))
+      throw new Error("A shared term assignment requires access through the collection.");
+  }
+  if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
+    const model = record(await api.get(modelPath(r.collection), { includeFields: true }));
+    const fields = rows(model.fields);
+    const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
+    const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
+    if (
+      r.single &&
+      item.translationGroup &&
+      fields.some(
+        (f) =>
+          f.translatable === false &&
+          (method === "publish" ||
+            method === "restoreRevision" ||
+            Object.hasOwn(touched, str(f.slug))),
+      )
+    )
+      throw new Error("A shared field requires access through the collection.");
+    if (changes.bylines && revisions && Object.keys(touched).length)
+      throw new Error("Save bylines separately from draft fields.");
+    live =
+      live ||
+      (item.status === "published" &&
+        (!revisions || !!changes.bylines || !!changes.seo || method === "setTerms"));
+  } else live = live || item.status === "published";
+  if (live && method === "update" && !changes.allowLiveChanges)
+    throw new Error(
+      "This edit can change live or scheduled content. Set allowLiveChanges explicitly.",
+    );
+  return live;
+}

@@ -1,0 +1,229 @@
+import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
+import {
+  filePath,
+  obj,
+  ProviderError,
+  segment as seg,
+  str,
+  type Source,
+  type Data,
+  rows,
+} from "./wire";
+import type { Ref } from "./resources";
+
+export type Need = [kind: string, ...ids: string[]];
+export const privateNeed = (r: Ref): Need => [
+  "restricted-" + r.kind,
+  ...[r.collection, r.entry, r.id].filter((x): x is string => !!x && !x.startsWith("pending:")),
+];
+export function requirements(origin: string, needs: Need[]) {
+  return [
+    ...new Set(
+      needs.map(([kind, ...ids]) =>
+        formatSubresourceId({
+          fragments: [{ name: kind, id: origin }, ...ids.map((id) => ({ name: "id", id }))],
+        }),
+      ),
+    ),
+  ];
+}
+export function assertId(item: Data, id: unknown) {
+  if (!id || item.id !== id)
+    throw new Error("EmDash returned a different resource. Select it again.");
+  return item;
+}
+export const collectionPath = (slug: unknown) => "content/" + seg(slug);
+export const entryPath = (ref: Ref) =>
+  collectionPath(ref.collection) + "/" + seg(ref.entry ?? ref.id);
+export const modelPath = (slug: unknown) => "schema/collections/" + seg(slug);
+
+export async function entry(api: Source, r: Ref, markdown = false) {
+  const data = markdown
+    ? await api.tool("content_get", { collection: r.collection, id: r.id, markdown: true })
+    : await api.get(entryPath(r));
+  const item = assertId(obj(data.item), r.id);
+  if (item.type !== r.collection || (r.locale !== undefined && item.locale !== r.locale))
+    throw new Error("The entry moved.");
+  if (item.status !== "published" && !data._rev) throw new Error("Draft access is required.");
+  return { item, revision: typeof data._rev === "string" ? data._rev : undefined };
+}
+export async function drafts(api: Source, collection: string) {
+  try {
+    await api.get(collectionPath(collection) + "/trash", { limit: 1 });
+    return true;
+  } catch (e) {
+    if (e instanceof ProviderError && e.status === 403) return false;
+    throw e;
+  }
+}
+export function deliveryUrl(api: Source, item: Data) {
+  const href = item.url ?? "/_emdash/api/media/file/" + filePath(item.storageKey);
+  const url = new URL(str(href), api.origin);
+  if (url.protocol !== "https:") throw new Error("Expected an HTTPS delivery URL.");
+  return url.href;
+}
+export async function asset(api: Source, r: Ref) {
+  const item = assertId(obj((await api.get("media/" + seg(r.id))).item), r.id);
+  if (r.folder && item.folderId !== r.folder)
+    throw new Error("That asset is outside the selected folder.");
+  return item;
+}
+
+export async function ensureParent(api: Source, r: Ref) {
+  if (r.collectionId) {
+    const slug = r.collection ?? r.id;
+    assertId(obj((await api.get(modelPath(slug))).item), r.collectionId);
+  }
+  if (r.pin) {
+    const path = (
+      {
+        Menu: "menus/",
+        Section: "sections/",
+        WidgetArea: "widget-areas/",
+        Taxonomy: "taxonomies/",
+        BlockType: "schema/block-types/",
+      } as Record<string, string>
+    )[r.kind];
+    if (!path) throw new Error("Unexpected EmDash identity.");
+    const data = await api.get(path + seg(r.id), { locale: r.locale });
+    assertId(obj(data.item ?? data.taxonomy ?? data), r.pin);
+  }
+  if (r.folder) assertId(obj((await api.get("media/folders/" + seg(r.folder))).item), r.folder);
+}
+
+// Observer credentials never receive a URL from another account. Only these known
+// resource kinds can produce a read, at the observer's own verified origin.
+async function probe(api: Source, kind: string, ids: string[]): Promise<boolean> {
+  const [a, b, c] = ids;
+  const read = async (path: string, params?: Data) => {
+    await api.get(path, params);
+    return true;
+  };
+  switch (kind) {
+    case "catalog":
+      return read("schema/collections");
+    case "model":
+      return obj((await api.get(modelPath(a), { includeFields: true })).item).id === b;
+    case "blocks":
+      return read("schema/block-types");
+    case "block":
+      return obj((await api.get("schema/block-types/" + seg(a))).item).id === b;
+    case "list":
+      return read(collectionPath(a), { status: "published", limit: 1 });
+    case "editorial":
+      return drafts(api, a);
+    case "trashed": {
+      let cursor: unknown;
+      for (let page = 0; page < 30; page++) {
+        const data = await api.get(collectionPath(a) + "/trash", { cursor, limit: 100 });
+        if (rows(data.items).some((item) => item.id === b)) return true;
+        if (!data.nextCursor) return false;
+        cursor = data.nextCursor;
+      }
+      return false;
+    }
+    case "published":
+    case "draft": {
+      const data = await api.get(collectionPath(a) + "/" + seg(b));
+      const item = obj(data.item);
+      return (
+        item.id === b &&
+        item.type === a &&
+        (kind === "draft" ? !!data._rev : item.status === "published")
+      );
+    }
+    case "comparison":
+      return read(collectionPath(a) + "/" + seg(b) + "/compare");
+    case "history":
+      await api.tool("revision_list", { collection: a, id: b, limit: 1 });
+      return true;
+    case "terms":
+      return read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));
+    case "discussion":
+      return read(collectionPath(a) + "/" + seg(b) + "/threads", { limit: 1 });
+    case "authors":
+      return read(collectionPath(a) + "/authors");
+    case "search":
+      return read("search", { q: "test", collections: a, limit: 1, status: "published" });
+    case "library":
+      return read("media", { limit: 1 });
+    case "folders":
+      return read("media/folders", { limit: 1 });
+    case "folder":
+      return obj((await api.get("media/folders/" + seg(a))).item).id === a;
+    case "asset":
+    case "file": {
+      const data = obj((await api.get("media/" + seg(a))).item);
+      if (data.id !== a || (b && data.folderId !== b)) return false;
+      if (kind === "file") {
+        const response = await api.binary(deliveryUrl(api, data));
+        await response.body?.cancel();
+      }
+      return true;
+    }
+    case "bylines":
+      await api.tool("byline_list", { limit: 1 });
+      return true;
+    case "byline": {
+      const d = await api.tool("byline_get", { id: a });
+      return obj(d.item ?? d).id === a;
+    }
+    case "menus":
+    case "sections":
+    case "widget-areas":
+    case "taxonomies":
+      return read(kind, { locale: a });
+    case "menu":
+    case "section":
+    case "area":
+    case "taxonomy": {
+      const path = {
+        menu: "menus",
+        section: "sections",
+        area: "widget-areas",
+        taxonomy: "taxonomies",
+      }[kind];
+      const d = await api.get(path + "/" + seg(a), { locale: c });
+      return obj(d.taxonomy ?? d.item ?? d).id === b;
+    }
+    case "term-list":
+      return read("taxonomies/" + seg(a) + "/terms", { locale: b });
+    case "term": {
+      const d = await api.get("taxonomies/" + seg(a) + "/terms/" + seg(b), { locale: ids[3] });
+      return obj(d.term).id === c;
+    }
+    default:
+      return false;
+  }
+}
+
+export async function canRead(api: Source, ids: string[]) {
+  const results: boolean[] = [];
+  for (const id of ids) {
+    let decoded;
+    try {
+      decoded = parseSubresourceId(id);
+    } catch {
+      results.push(false);
+      continue;
+    }
+    const [root, ...args] = decoded.fragments;
+    if (decoded.namespace || root.id !== api.origin || args.some((a) => a.name !== "id")) {
+      results.push(false);
+      continue;
+    }
+    try {
+      results.push(
+        await probe(
+          api,
+          root.name,
+          args.map((a) => a.id),
+        ),
+      );
+    } catch (e) {
+      if (e instanceof ProviderError && [403, 404].includes(e.status)) results.push(false);
+      else throw e;
+    }
+  }
+  return results;
+}

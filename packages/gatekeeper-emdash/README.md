@@ -1,0 +1,73 @@
+# EmDash for Gadgets
+
+This Worker connects a gadget to one [EmDash CMS](https://emdashcms.com) site. It exposes typed capabilities for editing, publishing, media, layout, schema, moderation, administration, transfers and selected plugin tools. See the [session types](src/types.d.ts) for the calls and the [operation map](../../plans/emdash-gatekeeper.md#operation-map) for the corresponding provider features.
+
+## Connect a site
+
+1. Choose **EmDash** in Workshop. Enter the HTTPS site origin, such as `https://news.example.com`. The dashboard and MCP endpoint URLs also work.
+2. Leave the token blank to sign in on the site. Check **OAuth permissions** to request additional access at the same time. Alternatively, enter a personal access token from your EmDash profile. The site's user role and scopes still apply.
+3. Choose the smallest resource that covers the task. A **Collection** allows translation, duplication and trash management across locales. An **Entry** binds one existing article or page by ID. For a single media folder, an asset that moves out of the folder becomes inaccessible through that binding.
+
+A **Site** binding covers editorial work. Schema management, moderation, administration, transfers and plugins have separate bindings. Choose plugin tools by their complete names. A change to a selected tool's description or input schema requires reselection.
+
+| Example binding | Example resource URL |
+| --- | --- |
+| Editorial site | `https://news.example.com/_emdash/admin` |
+| Collection | `https://news.example.com/_emdash/admin/content/posts` |
+| Article | `https://news.example.com/_emdash/admin/content/posts/{entryId}` |
+| Localized menu | `https://news.example.com/_emdash/admin/menus/main/en` |
+
+Use the picker to generate binding URLs. They identify resources to Workshop and can differ from the site's dashboard routes. The 26 resource types appear on 19 cards. For example, the collection picker can select either one entry or its collection. Types share a picker only when they request the same scopes. Each binding still grants just the selected resource.
+
+On OAuth reconnect, the permissions selected last time are checked by default. You can change them before continuing. Workshop activates the new credentials only after it confirms the handoff. The site stays fixed. When EmDash can return a stable user ID from `auth/me`, the same user can continue using existing bindings. A different user, or a token without access to that ID, needs fresh bindings. Reconnect never transfers pending actions or cached results to the new credentials.
+
+## Edit an article
+
+With an `EmDashEntry` session named `article`, pass the revision you read back to EmDash when editing. Re-read and reconcile on a revision conflict. Keep Portable Text arrays for lossless edits to fields with embeds or custom blocks.
+
+```ts
+const before = await article.read();
+if (!before.revision) throw new Error("Draft access is required.");
+await article.update(before.revision, { fields: { title: "An editor's guide" } });
+const preview = await article.compare();
+```
+
+Use `compare()` on collections that support revisions. Publishing and scheduling are separate operations. A review chat previews its own pending drafts, edits and list changes. Other chats see the stored content until the change is staged for the workspace or approved. Search indexing, generated values, plugin output and transfer progress require a response from the site. Rejection discards the pending change. EmDash has no universal undo operation.
+
+## Actions that need a decision
+
+- Posting a visitor comment requires review. The author name, email, and text are supplied by the caller. A site can publish the comment immediately. If it requires a browser submission, use the site's own form.
+- Publishing, changing deployed redirects, replacing menus and executing imports require review. Restoring a trashed entry returns it to an unscheduled draft.
+- A plugin call or transfer step needs a response before work can continue. Submit one step, yield, then read `result()` or `status()` on the next turn. A pending response is a reason to wait. Repeating the call would create another action.
+- Duplicate entries have no history or terms to read until EmDash creates them. After replacing a menu, wait for EmDash to assign item IDs before addressing individual items.
+
+## Provider behavior
+
+- The Worker uses [MCP](https://docs.emdashcms.com/reference/mcp-server/) with dynamic OAuth registration and PKCE. A REST-only site can connect with a personal token. Markdown reads, revision history, bylines, some translation and menu operations, and plugins require the corresponding MCP tools.
+- The [REST API](https://docs.emdashcms.com/reference/rest-api/) supplies additional routes, conditional list edits and binary transfers. An ambiguous write is never replayed on a different transport. Check the site before resubmitting an interrupted write. Operations without an atomic precondition can race with edits made in EmDash.
+- Transfers require explicit source and destination access. When status is `awaitingReview`, an administrator reviews the request on the site. Resume the same operation after approval. Downloading a package still requires download access. Visitor challenges and decisions on transfer approval requests stay with EmDash.
+- Each queued file or manifest is limited to 16 MiB, with 64 MiB total per binding. Uploads to signed storage targets carry no site credentials. If a submission loses its reply, the Worker asks Workshop whether it holds the action and keeps the file until the outcome is known. The site can impose stricter limits.
+- Collaborators must prove access to the observed resources on the same site. Sensitive information such as administration data, transfer packages and plugin responses remains private to the connection owner.
+
+## Development
+
+Workshop and the release manifest discover the Worker from its generated Wrangler configuration. Installation needs no static client credentials. From the repository root, run
+
+```sh
+pnpm exec vp run -F @gadgets/emdash-gatekeeper build
+pnpm --filter @gadgets/emdash-gatekeeper test:run
+pnpm --filter @gadgets/emdash-gatekeeper test:workerd
+node --test scripts/release/manifest-lib.test.ts
+```
+
+The package's default test task and `test:run` both run unit tests and the Cloudflare Vitest workerd pool. Use `test:workerd` to run just the pool. It applies the RPC validators to the real Worker and supplies fake EmDash HTTP, OAuth and MCP responses. These tests require local sockets. No live site or deployment credentials are needed.
+
+### End-to-end test with a local EmDash site
+
+```sh
+pnpm --filter @gadgets/integration-tests test:emdash
+```
+
+This opt-in test installs EmDash 1.7.1 and Astro in a temporary directory, starts a disposable SQLite site on loopback, and runs Workshop and the gatekeeper in workerd. It needs registry access and local sockets. The harness routes one test hostname to the local CMS and forwards its real REST and MCP responses. The runner removes the site and its test token on exit.
+
+Workshop connects with a personal access token, redeems the handoff, uses the collection picker, and installs a gadget bound to the posts collection. The test opens two review chats and checks that only the editing chat sees its preview and that both see the approved title. It also checks rejection, publication and a competing edit. It reads the CMS independently and checks the MCP calls and Workshop action log. Browser OAuth and hosted routing are outside this test.

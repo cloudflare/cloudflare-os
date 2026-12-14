@@ -1,0 +1,212 @@
+import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { validateRpc, skipRpcValidation } from "capnweb-validate";
+import {
+  workerVersionTag,
+  requestedResourceUrlPatterns,
+  resourceTypeUrlPattern,
+  type GatekeeperVendor as Vendor,
+  type GatekeeperUser,
+  type Gatekeeper,
+  type GatekeeperUserVerifier,
+  type GatekeeperConnectCallback,
+  type GatekeeperConnectOptions,
+  type ResourceConfiguratorFrame,
+  type SupportedResource,
+  type VendorDescription,
+  type ResourceDescription,
+  type ApprovalQueue,
+  type BranchView,
+  type GitCache,
+  type ActionKind,
+} from "@gadgets/workshop-shared/gatekeeper";
+import { McpGatekeeperUserBase, mcpGatekeeperUserContext } from "@gadgets/mcp-shared/user";
+import { generateNonce } from "@gadgets/mcp-shared/connect-nonce";
+import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
+import { baseUrl } from "./connect";
+import {
+  resources,
+  requestedScopes,
+  parseGrant,
+  sessionTypes,
+  type Grant,
+  type Root,
+} from "./resources";
+import { EmDashApi } from "./wire";
+import { Picker, pinGrant } from "./picker";
+import { openSession } from "./capabilities";
+import { Session, Actions, allowedKinds } from "./session";
+import { canRead } from "./access";
+import types from "./types.txt";
+import resourceHtml from "./generated/resource-configurator-ui.txt";
+import pluginsHtml from "./generated/plugins-configurator-ui.txt";
+export { default, EmDashAccount } from "./connect";
+
+const avatar = {
+  url:
+    "data:image/svg+xml," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#26392f"/><path d="M10 21h28v6H10z" fill="#c3fa75"/></svg>',
+    ),
+};
+const supported = () => resources.map((r) => r.resource);
+
+@validateRpc()
+export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Vendor {
+  async describe(): Promise<VendorDescription> {
+    return {
+      displayName: "EmDash",
+      url: "https://emdashcms.com",
+      logo: avatar,
+      color: "#26392f",
+      tagline: "Edit and publish your EmDash site",
+      description:
+        "Manage articles, media and navigation, review comments, or connect specific administration and plugin tools.",
+    };
+  }
+  async versionTag() {
+    return workerVersionTag(this.env);
+  }
+  async connectAccount(
+    callback: Fetcher<GatekeeperConnectCallback>,
+    options?: GatekeeperConnectOptions,
+  ) {
+    const id = this.ctx.exports.EmDashAccount.newUniqueId();
+    const nonce = generateNonce();
+    const scopes = requestedScopes(requestedResourceUrlPatterns(options, supported()));
+    await this.ctx.exports.EmDashAccount.get(id).beginSite(callback, nonce, scopes);
+    return { url: baseUrl(this.env) + "/" + id.toString() + "/" + nonce };
+  }
+  async getSupportedResources(): Promise<SupportedResource[]> {
+    return supported();
+  }
+  async getTypeScriptTypes() {
+    return types;
+  }
+}
+
+@validateRpc()
+export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements GatekeeperUser {
+  #account() {
+    const accounts = this.ctx.exports.EmDashAccount;
+    return accounts.get(accounts.idFromString(this.ctx.props.accountObjectId));
+  }
+  protected [mcpGatekeeperUserContext]() {
+    return { account: this.#account(), avatar, baseUrl: baseUrl(this.env) };
+  }
+  async getSupportedResources(): Promise<SupportedResource[]> {
+    return supported();
+  }
+  async #api() {
+    const account = this.#account();
+    return new EmDashApi(new URL((await account.getServer()).endpoint).origin, account);
+  }
+  async getGatekeeperClassFor(
+    url: string,
+  ): Promise<{ class: DurableObjectClass<Gatekeeper<unknown>>; resource: SupportedResource }> {
+    const identity = await this.#account().identity();
+    const api = await this.#api();
+    const parsed = parseGrant(url, api.origin);
+    const grant = await pinGrant(api, parsed);
+    await this.#account().epoch(identity);
+    const props = { ...this.ctx.props, grant, identity };
+    return { class: this.ctx.exports.EmDashGatekeeper({ props }), resource: parsed.resource };
+  }
+  async startResourceConfigurator(resourceTypeId: string): Promise<ResourceConfiguratorFrame> {
+    const pattern = resourceTypeUrlPattern(supported(), resourceTypeId);
+    const selected = resources.find((r) => r.resource.urlPattern === pattern);
+    if (!selected) throw new Error("Unknown EmDash resource type.");
+    return {
+      iframeHtml: selected.kind === "PluginTools" ? pluginsHtml : resourceHtml,
+      ui: new RpcStub(new Picker(await this.#api(), selected)),
+    };
+  }
+  @skipRpcValidation()
+  async getVerifier(): Promise<Fetcher<GatekeeperUserVerifier>> {
+    return this.ctx.exports.EmDashVerifier({ props: this.ctx.props });
+  }
+}
+interface AccessVerifier extends GatekeeperUserVerifier {
+  check(ids: string[]): Promise<boolean[]>;
+}
+@validateRpc()
+export class EmDashVerifier
+  extends WorkerEntrypoint<Env, { accountObjectId: string }>
+  implements AccessVerifier
+{
+  async check(ids: string[]) {
+    const accounts = this.ctx.exports.EmDashAccount;
+    const account = accounts.get(accounts.idFromString(this.ctx.props.accountObjectId));
+    const api = new EmDashApi(new URL((await account.getServer()).endpoint).origin, account);
+    return canRead(api, ids);
+  }
+}
+
+type Props = { accountObjectId: string; grant: Grant; identity: string };
+@validateRpc()
+export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatekeeper<RpcTarget> {
+  #host?: Actions;
+  #actions() {
+    if (this.#host) return this.#host;
+    const { accountObjectId, grant, identity } = this.ctx.props;
+    const accounts = this.ctx.exports.EmDashAccount;
+    return (this.#host = new Actions(
+      this.ctx.storage,
+      new EmDashApi(grant.origin, accounts.get(accounts.idFromString(accountObjectId)), identity),
+      grant,
+    ));
+  }
+  async describe(): Promise<ResourceDescription> {
+    const { ref, origin, url, tools } = this.ctx.props.grant;
+    const selection = tools
+      ? Object.keys(tools).join(", ")
+      : [ref.collection, ref.id, ref.locale].filter(Boolean).join("/");
+    const resource = resources.find((r) => r.kind === ref.kind)!.resource;
+    return {
+      url,
+      title: [resource.title, selection, new URL(origin).host].filter(Boolean).join(" · "),
+      snippet: resource.description,
+      suggestedBindingName: "EMDASH_" + ref.kind.toUpperCase(),
+      tsType: "EmDash" + ref.kind,
+    };
+  }
+  async getTypeScriptTypes() {
+    return sessionTypes(types, this.ctx.props.grant.ref.kind);
+  }
+  async getAutoApprovableActions(): Promise<ActionKind[]> {
+    return allowedKinds(this.ctx.props.grant);
+  }
+  async startSession(queue: RpcStub<ApprovalQueue>, branch?: BranchView) {
+    const ref = this.ctx.props.grant.ref;
+    return openSession(ref.kind as Root, await Session.open(this.#actions(), ref, queue, branch));
+  }
+  async applyActions(branch: BranchView, ids: number[], cache: RpcStub<GitCache>) {
+    const host = this.#actions();
+    return host.bound.applyList(branch, ids, {
+      gitCache: cache,
+      generation: await host.api.epoch(),
+    });
+  }
+  stageActions(branch: BranchView, ids: number[]) {
+    return this.#actions().bound.stageList(branch, ids);
+  }
+  rejectAction(id: number) {
+    return this.#actions().bound.rejectAction(id);
+  }
+  async revertAction(_id: number): Promise<void> {
+    throw new Error("EmDash changes cannot be reverted automatically.");
+  }
+  async getHistoricalSubresources(): Promise<string[]> {
+    return [];
+  }
+  async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>) {}
+  async removeObserver(_id: string) {}
+  readonly #verify = observerAccessVerifier({
+    hasCollectionAccess: (verifier: Fetcher<AccessVerifier>, ids) => verifier.check([...ids]),
+  });
+  async verifyObserverAccess(
+    observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
+    subresources: string[],
+  ) {
+    return this.#verify(observers, subresources);
+  }
+}

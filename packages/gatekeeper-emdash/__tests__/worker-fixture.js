@@ -1,0 +1,284 @@
+import { DurableObject, WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
+import worker from "../src/emdash.ts";
+import { runBranchHarness } from "@gadgets/gatekeeper-kit/testing";
+export * from "../src/emdash.ts";
+/** Store the stage privately in the test Workshop until it confirms the handoff. */
+export class Callback extends WorkerEntrypoint {
+  async reconnectComplete(stageId) {
+    await this.env.TEST.getByName("reconnect").remember(stageId);
+    return { ticket: "fake-reconnect", targetOrigin: "https://app.example.org" };
+  }
+  async complete(user) {
+    return { ticket: "example", targetOrigin: "https://app.example.org" };
+  }
+}
+class Queue extends RpcTarget {
+  observations = [];
+  actions = [];
+  async submitAction(id, d) {
+    this.actions.push({ id, ...d });
+  }
+  async holdsAction(id) {
+    return this.actions.some((a) => a.id === id);
+  }
+  async authorizeObservation(d) {
+    if (!Array.isArray(d.subresources)) throw new Error("missing dependencies");
+    this.observations.push(d);
+  }
+}
+async function approve(facet, id) {
+  const result = await facet.applyActions({ branch: null }, [id], new RpcTarget());
+  if (result.failed || !result.applied.includes(id))
+    throw Error("apply: " + JSON.stringify(result));
+}
+
+async function checkBranches(facet) {
+  await runBranchHarness({
+    startSession: (queue, branch) => facet.startSession(queue, branch),
+    applyActions: (branch, ids, cache) => facet.applyActions(branch, ids, cache),
+    stageActions: (branch, ids) => facet.stageActions(branch, ids),
+    async submit(session, marker) {
+      using _draft = await session.createDraft({ fields: { title: marker } });
+    },
+    async reads(session, marker) {
+      using page = await session.listEntries();
+      return (await page.next()).some((row) => row.title === marker);
+    },
+  });
+}
+
+export class Test extends DurableObject {
+  async remember(stageId) {
+    this.ctx.storage.kv.put("stage", stageId);
+  }
+  async stage() {
+    return this.ctx.storage.kv.get("stage");
+  }
+  async checkResources(user, specs) {
+    const reads = {
+      Site: "listCollections",
+      Collection: "getSchema",
+      MediaLibrary: "list",
+      Bylines: "list",
+      Taxonomies: "list",
+      Layout: "listMenus",
+      Schema: "listCollections",
+      Moderation: "counts",
+      Administration: "settings",
+      Redirects: "list",
+      Users: "list",
+      Maintenance: "searchStats",
+      Transfers: "listExports",
+      Export: "status",
+      Import: "status",
+      PluginTools: "list",
+    };
+    for (const spec of specs) {
+      const config = await user.startResourceConfigurator(spec.id);
+      using _picker = config.ui;
+      if (!config.iframeHtml) throw Error("missing picker for " + spec.id);
+      const link =
+        spec.urlPattern
+          .replace("https://*", "https://site.example.org")
+          .replace(":collection", "posts")
+          .replace(":locale", "en")
+          .replace(":id", "one") + (spec.id === "plugin-tools" ? "#tool=extra__check" : "");
+      const { class: binding } = await user.getGatekeeperClassFor(link);
+      const facet = this.ctx.facets.get("test-" + spec.id, () => ({ class: binding }));
+      const description = await facet.describe();
+      const kind = description.tsType.slice("EmDash".length);
+      if (!(await facet.getTypeScriptTypes()).includes("interface " + description.tsType + " "))
+        throw Error("no types for " + spec.id);
+      const queue = new Queue();
+      using session = await facet.startSession(queue);
+      const method = reads[kind] ?? "read";
+      if (["MediaLibrary", "Bylines", "Redirects", "Users", "Transfers"].includes(kind)) {
+        using cursor = await session[method]();
+        await cursor.next();
+      } else {
+        await session[method]();
+      }
+      if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
+        throw Error("missing read approval for " + spec.id);
+      if (kind === "PluginTools") {
+        using call = await session.call("extra__check", {});
+        if (
+          (await call.result()).state !== "pending" ||
+          queue.actions[0].autoApprovable !== false ||
+          !queue.actions[0].awaitDecision
+        )
+          throw Error("plugin not queued");
+        await approve(facet, queue.actions[0].id);
+        if ((await call.result()).state !== "complete") throw Error("no plugin result");
+      }
+    }
+  }
+  async run(mode) {
+    const vendor = this.ctx.exports.GatekeeperVendor({});
+    const specs = await vendor.getSupportedResources();
+    const connect = async (token) => {
+      const auth = await vendor.connectAccount(this.ctx.exports.Callback({}));
+      const url = new URL(auth.url);
+      const accountObjectId = url.pathname.split("/").at(-2);
+      const handoff = await worker.fetch(
+        new Request(url, {
+          method: "POST",
+          headers: { Origin: url.origin },
+          body: new URLSearchParams({ site: "https://site.example.org", token }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      if (handoff.status !== 200 || !(await handoff.text()).includes("/connect/handoff"))
+        throw new Error("bad handoff " + handoff.status);
+      return { user: this.ctx.exports.GatekeeperUserImpl({ props: { accountObjectId } }), url };
+    };
+    const { user, url } = await connect("ec_pat_example");
+    const collection = specs.find((spec) => spec.id === "collection");
+    const choosePosts = async (resourceTypeId) => {
+      const frame = await user.startResourceConfigurator(resourceTypeId);
+      using picker = frame.ui;
+      const [posts] = await picker.choices("Posts");
+      return await picker.selected(posts.value);
+    };
+    const resourceUrl = await choosePosts(collection.id);
+    if (
+      resourceUrl !== "https://site.example.org/_emdash/admin/content/posts" ||
+      (await choosePosts(collection.urlPattern)) !== resourceUrl
+    )
+      throw Error("Wrong collection URL");
+    const card = await user.startResourceConfigurator("entry");
+    using groupPicker = card.ui;
+    const options = await groupPicker.choices("");
+    const entryUrl = resourceUrl + "/one";
+    if (
+      !options.some((x) => x.value === entryUrl) ||
+      (await groupPicker.selected(resourceUrl)) !== resourceUrl
+    )
+      throw Error("collection and entry missing from the same card");
+    const { class: cls } = await user.getGatekeeperClassFor(resourceUrl);
+    await checkBranches(this.ctx.facets.get("branches", () => ({ class: cls })));
+    const facet = this.ctx.facets.get("posts", () => ({ class: cls }));
+    const q = new Queue();
+    using s = await facet.startSession(q);
+    using e = await s.getEntry("one");
+    const row = await e.read();
+    if (row.fields.title !== "A") throw new Error("read");
+    await e.update(row.revision, { fields: { title: "B" } });
+    const preview = await e.read();
+    if (preview.fields.title !== "B" || preview.title !== "B") throw new Error("simulation");
+    await approve(facet, q.actions[0].id);
+    if ((await e.read()).fields.title !== "B") throw new Error("apply");
+    using page = await s.listEntries();
+    await page.next();
+    await page.next();
+    let denied = false;
+    try {
+      await e.update(5, { fields: {} });
+    } catch {
+      denied = true;
+    }
+    if (!denied) throw new Error("bad argument not rejected");
+    const observer = await user.getVerifier();
+    const deniedAccess = await facet.verifyObserverAccess(
+      [{ id: "reader", verifier: observer }],
+      ["unrecognized-resource"],
+    );
+    if (deniedAccess.allowedObserverIds.length) throw new Error("unexpected observer access");
+    const viewer = await connect("ec_pat_viewer");
+    const result = await facet.verifyObserverAccess(
+      [
+        { id: "reader", verifier: observer },
+        { id: "viewer", verifier: await viewer.user.getVerifier() },
+      ],
+      q.observations[0].subresources,
+    );
+    if (result.allowedObserverIds.includes("viewer")) throw Error("observer without draft access");
+    if (!result.allowedObserverIds.includes("reader")) throw new Error("verification failed");
+    if (mode === "MCP") await this.checkResources(user, specs);
+    const reconnectAs = async (token, current) => {
+      const reconnect = await user.reconnect();
+      const staged = await worker.fetch(
+        new Request(reconnect.url, {
+          method: "POST",
+          headers: { Origin: url.origin },
+          body: new URLSearchParams({ site: "https://other.example.org", token }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      if (staged.status !== 200 || !(await staged.text()).includes("fake-reconnect"))
+        throw Error("bad staged handoff");
+      if ((await e.read()).fields.title !== current)
+        throw Error("reconnect activated before confirmation");
+      const stageId = await this.env.TEST.getByName("reconnect").stage();
+      await user.commitReconnect(stageId);
+    };
+    await reconnectAs("ec_pat_staged", "B");
+    if (mode === "MCP") {
+      if ((await e.read()).fields.title !== "C") throw Error("same-user reconnect failed");
+      await reconnectAs("ec_pat_another", "C");
+    }
+    // The REST fixture withholds the profile. The MCP fixture changes user IDs.
+    let blocked = false;
+    try {
+      await e.read();
+    } catch (error) {
+      blocked = error.message.includes("fresh binding");
+    }
+    if (!blocked) throw Error("old binding survived a change of identity");
+    const fresh = await user.getGatekeeperClassFor(resourceUrl);
+    const rebound = this.ctx.facets.get("rebound", () => ({ class: fresh.class }));
+    using newSession = await rebound.startSession(new Queue());
+    using current = await newSession.getEntry("one");
+    await current.read();
+    const o = await vendor.connectAccount(this.ctx.exports.Callback({}), {
+      resourceTypeIds: ["asset"],
+    });
+    const redirect = await worker.fetch(
+      new Request(o.url, {
+        method: "POST",
+        headers: { Origin: url.origin },
+        body: new URLSearchParams({ site: "https://login.example.org", scope: "settings:read" }),
+      }),
+      this.env,
+      this.ctx,
+    );
+    if (redirect.status !== 302) throw Error("OAuth initiation failed " + redirect.status);
+    const location = new URL(redirect.headers.get("Location"));
+    const qargs = location.searchParams;
+    if (
+      !qargs.get("code_challenge") ||
+      qargs.get("code_challenge_method") !== "S256" ||
+      qargs.get("scope") !== "media:read media:write settings:read"
+    )
+      throw Error("unexpected scopes or PKCE");
+    const finish = new URL(qargs.get("redirect_uri"));
+    finish.searchParams.set("state", qargs.get("state"));
+    finish.searchParams.set("code", "fake-authorization-code");
+    const oauth = await worker.fetch(new Request(finish), this.env, this.ctx);
+    if (oauth.status !== 200 || !(await oauth.text()).includes("/connect/handoff"))
+      throw Error("OAuth handoff failed " + oauth.status);
+    const replay = await worker.fetch(new Request(finish), this.env, this.ctx);
+    if (replay.status === 200 && (await replay.text()).includes("/connect/handoff"))
+      throw Error("code replayed");
+    const oauthUser = this.ctx.exports.GatekeeperUserImpl({
+      props: { accountObjectId: new URL(o.url).pathname.split("/").at(-2) },
+    });
+    const again = await oauthUser.reconnect();
+    const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
+    if (!(await form.text()).includes('value="settings:read" checked'))
+      throw Error("OAuth reconnect lost selected scopes");
+    return {
+      reconnected: true,
+      oauth: true,
+      types: specs.length,
+      observations: q.observations.length,
+      actions: q.actions.length,
+      read: row.fields.title,
+      denied,
+      verified: true,
+    };
+  }
+}
+export default worker;
