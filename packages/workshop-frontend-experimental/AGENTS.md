@@ -609,21 +609,32 @@ file given to it is not the draft's, which comes back without it if the message 
 
 A draft can be dictated where the browser recognises speech on the device, and only there, as
 what is said is not to leave it (`localRecognition`: a recognizer that knows `processLocally`):
-elsewhere there is no microphone. It is before the send button, in the end slot's room
-(`ComposerDictationButton`), folding away (its width, then the message's edge with it) once words are
-typed into an empty draft and back once it is empty again; a draft that was spoken into keeps it, for
-whoever pauses and goes on speaking, and what is said waits in a line over the draft
-(`ComposerDictationLine`), the words the browser has settled on and then its latest guess,
-quieter, so that the draft, its cursor and what can be undone in it stay the writer's meanwhile.
-Pressing the microphone again lets the browser finish and then adds the words after the draft's,
-a space apart (`dictatedText`), with the cursor after them; the tick adds what is shown at once,
-the cross or Escape (in the draft, the line or on the microphone) puts it away, and sending takes
-it with the draft, in which it then stays if the message does not go. Recognition that stops by
-itself keeps only the settled words, and says why in the line where there is a reason; a language
-pack that has to be fetched first leaves the microphone off until it is pressed again. What waits
-is unsent work. All of it is `blocks/dictation.ts` (`Dictation`, plain and tested, ported from the
-old app's `useComposerDictation`), held for a composer by `useComposerDictation`. The gallery's
-composer dictates with a made-up recognizer.
+elsewhere there is no microphone. It is in Send's place (`ComposerDictationButton`) until
+anything is written in the draft or given to it to send, as Send has nothing to send until then,
+and once there is, the writer has chosen to type; the two take each other's place with a quick
+grow (`.composer-swap-in`). While the agent works it is before Stop, and steps back as Send does. While
+it is under way it stays, so that it can be stopped. What is heard is written in the draft as it is
+heard, after its words, a space apart (`dictatedText`), the browser's latest guess and all, and the
+draft is read only meanwhile, scrolled to keep the latest in view, a waveform along its foot saying
+it listens: none of that is anything to undo.
+Pressing the microphone again, or Escape, lets the browser finish, and what it heard is then kept
+as one change, made from the draft as it was, with the cursor after it; sending takes it with the
+draft, in which it then stays if the message does not go. Recognition that stops by itself keeps
+only the settled words, and says why in a line over the draft (`ComposerDictationNotice`) where
+there is a reason, until the draft is written in; a language pack that has to be fetched first
+leaves the microphone off until it is pressed again. All of it is `blocks/dictation.ts`
+(`Dictation`, plain and tested, ported from the old app's `useComposerDictation`), held for a
+composer by `useComposerDictation`. The gallery's composer dictates with a made-up recognizer.
+While it listens, its foot has a waveform across all of its width (`ComposerWaveform`): round
+pixels a little apart, dithered, rising as loud as each band of pitch is, the lowest in the middle,
+fainter towards its top and its ends, each wavering, and stronger in light mode, where faint marks
+read fainter. It is the microphone's own sound only where the page may use the microphone already
+(`micSignal.ts`), which drawing it never asks for, and otherwise the browser hearing more; in
+silence each column plays at a height of its own, picked at random, so that it plainly listens. The
+draft says nothing meanwhile, and says it is starting, fetching a language pack or finishing only
+once that has taken a while (`useLastingValue`), so that nothing flashes up. How it is drawn is
+`WAVEFORM_TUNING`, which the gallery has a slider for each part of (`ComposerWaveformPreview`).
+Not drawn where motion is off.
 
 A turn the free requests ran out for (an error with the code `usage_limit`) ends on a row that
 offers Continue rather than Retry, and the way on opens by itself, once for each time they ran
