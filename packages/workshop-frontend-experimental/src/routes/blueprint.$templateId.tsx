@@ -38,7 +38,7 @@ const SignedOutTemplate = ({ templateId }: { templateId: string }) => {
   const navigate = useNavigate()
   const shared = useSharedTemplate(templateId, true)
   const template = shared.status === 'ready' ? shared.info : undefined
-  useDocumentTitle(template?.metadata.title ?? 'Template')
+  useDocumentTitle(template?.metadata.title ?? 'Blueprint')
   const signIn = () => navigate({ to: '/library/templates/$templateId', params: { templateId } })
   const { download, downloading, problem } = useTemplateDownload()
   return (

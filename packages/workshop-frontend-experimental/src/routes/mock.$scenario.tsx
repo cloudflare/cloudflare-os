@@ -190,6 +190,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       if (shown.current === next) paneFocus.returned()
       setOpen(next)
     },
+    onOpenConnection: ({ gatekeeperId, item }: { gatekeeperId: number; item?: string }) => setOpen(formatAsideRef({ kind: 'connection', gatekeeperId, item })),
     // What a sent message says its sender was looking at: the gadget, at that spot, as the app's chat page shows it.
     onOpenFocus: ({ gadgetId, spot: sentAt }: ItemFocus) => {
       const next = formatAsideRef({ kind: 'output', workpieceId: gadgetId })
@@ -298,6 +299,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
           }}
           onOpenAttachment={handlers.onOpenAttachment}
           onOpenOutput={handlers.onOpenOutput}
+          onOpenConnection={handlers.onOpenConnection}
           onOpenFocus={handlers.onOpenFocus}
           onSetUpConnection={onSetUpConnection}
           onAlwaysApprove={onAlwaysApprove}

@@ -38,7 +38,7 @@ const whenOf = (entry: ActivityItem['entry']) => {
 const LINK = 'inline-flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base px-(--control-pad) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line hover:bg-kumo-tint'
 
 /**
- * A workspace's activity log, at the bottom of its Settings tab: a record of everything its agents and apps asked to do, read and
+ * A workspace's activity log, at the bottom of its Settings tab: a record of everything its agents and gadgets asked to do, read and
  * set up, latest first, a line each as a log has it, which opens in place to what it did and at
  * what, when, and the way to its chat. Searched and filtered as a list is, and read a page at a
  * time. It is there to look something up in; what needs anyone is on the chats.
@@ -61,8 +61,8 @@ export const HistoryView = ({ history, viewerId, chatOf, chatHref, onOpenChat, o
   useEffect(() => {
     const end = endRef.current
     if (!scrolls || !end || !read || !more || reading || problem) return
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) onLoadOlder()
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)!.isIntersecting) onLoadOlder()
     }, { root: scrollRef.current, rootMargin: '0px 0px 300px 0px' })
     observer.observe(end)
     return () => observer.disconnect()
@@ -106,7 +106,7 @@ export const HistoryView = ({ history, viewerId, chatOf, chatHref, onOpenChat, o
           tinted
           icon={HistoryIcon}
           title="Nothing has happened yet"
-          description="What the agents and apps here ask to do, read and set up is listed here."
+          description="What the agents and gadgets here ask to do, read and set up is listed here."
         />
       )}
       {items.length > 0 && shown.length === 0 && <NoMatches onShowAll={list.showAll} />}

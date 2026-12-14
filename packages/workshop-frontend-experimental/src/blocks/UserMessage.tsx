@@ -7,7 +7,7 @@ import { CommandIcon } from './CommandIcon'
 import { commandTitle } from './composerCommand'
 import { focusLabel, linkSite, type FocusName } from './composerDraft'
 import { focusAbout } from './ComposerPill'
-import { splitLinks } from './draftLinks'
+import { linkedParts, type ShownPart } from './linkedParts'
 import { MessageAttachment } from './MessageAttachment'
 import { clampParts } from './clampParts'
 import { MessageBubble, type MessageBubbleProps, type MessageDetails, type MessageJoins } from './MessageBubble'
@@ -63,13 +63,6 @@ const siteOf = (url: string | undefined) => {
   }
 }
 
-// A stretch of the message as it is drawn: a link written in its words is one of its own.
-type ShownPart = UserMessagePart | { type: 'link'; url: string }
-
-// The message with each link in its words a part of its own, which is a pill.
-const withLinks = (parts: readonly UserMessagePart[]): ShownPart[] =>
-  parts.flatMap((part) => (part.type === 'text' ? splitLinks(part.text).map((piece): ShownPart => ('url' in piece ? { type: 'link', url: piece.url } : { type: 'text', text: piece.text })) : [part]))
-
 // A chip's card says only what is not on the chip: what the message carries of what it mentions
 // (what a connection holds, and where it is), and what whoever has the chat knows of it.
 const Part = ({ part, describe }: { part: ShownPart; describe: UserMessageProps['describe'] }) => {
@@ -105,7 +98,8 @@ const LONG = 600
 
 /**
  * What a person sent: their words with what they mentioned as pills where the message names
- * them, and each link in them a pill of its site, and the files they attached in a bubble of their own above.
+ * them, and each link in them a pill of its site, or of the connection made of it (`linkedParts`),
+ * and the files they attached in a bubble of their own above.
  * What they were looking at as they sent it is a pill ahead of the words, which goes there.
  * The two bubbles join as a run does, and what can be done with the message is on
  * the last. One that runs long is cut short, with "more" right after what is left of it, which
@@ -113,7 +107,7 @@ const LONG = 600
  */
 export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, describe, from, unread, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
   const [whole, setWhole] = useState(false)
-  const linked = withLinks(parts)
+  const linked = linkedParts(parts)
   // A link's pill is as long as its site, which is what it shows.
   const head = whole ? undefined : clampParts(linked, LONG, (part) => (part.type === 'link' ? linkSite(part.url).length : written(part).length))
   const shown = (head ?? linked).map((part, index) => <Part key={index} part={part} describe={describe} />)

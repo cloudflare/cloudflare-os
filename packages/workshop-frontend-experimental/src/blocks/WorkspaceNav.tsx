@@ -367,7 +367,7 @@ const WorkspaceNavList = ({
   return (
     <ContextMenu
       trigger={nav}
-      aria-label={menu?.kind === 'chat' ? `${menu.chat.title}, options` : menu?.kind === 'app' ? 'App options' : 'Workspace options'}
+      aria-label={menu?.kind === 'chat' ? `${menu.chat.title}, options` : menu?.kind === 'app' ? 'Gadget options' : 'Workspace options'}
       open={menuOpen}
       onOpenChange={(open) => {
         // Only over a row: elsewhere in the list there is nothing for it to be of.

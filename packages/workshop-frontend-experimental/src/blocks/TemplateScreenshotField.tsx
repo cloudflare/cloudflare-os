@@ -77,7 +77,7 @@ export const TemplateScreenshotField = ({ picture, preparing, problem, onChoose,
           <p className="text-sm text-pretty text-kumo-subtle">
             {picture === null && current
               ? 'Its picture is taken away when you save.'
-              : 'Optional. A picture of what it makes, shown on the template’s page.'}
+              : 'Optional. A picture of what it makes, shown on the blueprint’s page.'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button icon={Image03Icon} disabled={disabled || preparing} onClick={() => input.current?.click()}>

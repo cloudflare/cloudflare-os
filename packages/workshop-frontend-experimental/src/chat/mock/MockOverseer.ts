@@ -19,6 +19,7 @@ import {
   type CollaboratorInfo,
   type CommitInfo,
   type FileAtCommit,
+  type ObserverBindingNeed,
   type PreApprovableAction,
   type PresenceSubscriber,
   type SlashCommandRequest,
@@ -27,7 +28,9 @@ import {
   type UnreadThread,
   type WorkpiecesSubscriber,
   type WorkspaceMetadata,
+  type ChatMode,
 } from '@gadgets/workshop-shared/api'
+import { mockDocConnection, type MockDocRead } from './MockDoc'
 import type { ActionKind, GitOid } from '@gadgets/workshop-shared/gatekeeper'
 import { DISCONNECTED, MockGadget, RESTARTED, UI_CODE, type Handle } from './MockGadget'
 import { ScriptPlayer } from './ScriptPlayer'
@@ -154,6 +157,8 @@ export class MockOverseer {
   #rules = new Map<string, { gatekeeperId: number; actionKind: ActionKind }>()
   // What the gadget asks outside the chat, by id (`Scenario.gadgetAsks`).
   #gadgetAsks: Scenario['gadgetAsks']
+  // The Google Doc the workspace is connected to (`Scenario.doc`).
+  #doc: Scenario['doc']
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
   // The workspace's other chats, by id, and what else was read and set up outside any chat (`Scenario.workspace`).
   #others = new Map<number, MockChat>()
@@ -210,6 +215,7 @@ export class MockOverseer {
     this.#compactionSummary = scenario.compactionSummary ?? 'What was said so far, summed up.'
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
+    this.#doc = scenario.doc
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
     for (const other of scenario.workspace?.chats ?? []) this.#others.set(other.chat.id, { ...other, messages: [...other.messages] })
     this.#automations = (scenario.workspace?.automations ?? []).map((each) => ({ ...each, hooks: each.hooks.map((hook) => ({ ...hook })) }))
@@ -230,7 +236,7 @@ export class MockOverseer {
       title: scenario.title,
       started: scenario.history[0]?.timestamp ?? new Date(0),
       lastActive: scenario.history.at(-1)?.timestamp ?? new Date(0),
-      mode: 'review',
+      mode: scenario.mode === 'auto' && scenario.restricted ? 'review' : scenario.mode ?? 'review',
     }
     this.player = new ScriptPlayer(scenario.script, (step) => this.#run(step))
   }
@@ -249,6 +255,16 @@ export class MockOverseer {
         if (name === Symbol.dispose) return () => void this.#handles.delete(handle)
         if (name === 'onRpcBroken') {
           return (callback: (error: unknown) => void) => (handle.broken ? callback(handle.broken) : handle.onBroken.add(callback))
+        }
+        if (name === 'getGatekeeperById') {
+          return (id: number) => {
+            if (id === this.#doc?.gatekeeperId) return mockDocConnection(() => this.#readDoc())
+            // As a stub to one that is not there: given all the same, and each call of it refused.
+            const refused = async (): Promise<never> => {
+              throw new Error('No such connection in this scenario.')
+            }
+            return { describe: refused, getUiBundle: refused, connectToGadget: refused, [Symbol.dispose]: () => {} }
+          }
         }
         if (name === 'getGadget') {
           return (id: number) => ({
@@ -282,6 +298,22 @@ export class MockOverseer {
         }
       },
     })
+  }
+
+  /** The doc as its connection reads it: each action on it adds its text, once approved, and is marked while it waits. */
+  #readDoc(): MockDocRead {
+    const doc = this.#doc!
+    const actions = this.#messages.flatMap((message) => (message.type === 'action' && message.actionLog?.type === 'action' && message.actionLog.gatekeeperId === doc.gatekeeperId ? [message.actionLog] : []))
+    const text = (log: (typeof actions)[number]) => log.description.fields?.find(({ label }) => label === 'Text')
+    const said = (log: (typeof actions)[number]) => {
+      const field = text(log)
+      return field && 'value' in field ? String(field.value) : log.description.title
+    }
+    return {
+      title: doc.title,
+      paragraphs: [...doc.paragraphs, ...actions.filter(({ state }) => state === 'approved').map(said)],
+      waiting: actions.filter(({ state }) => state === 'pending').map((log) => ({ id: log.id, text: said(log) })),
+    }
   }
 
   /** Waits for a workspace that is restarting to be back. */
@@ -367,7 +399,12 @@ export class MockOverseer {
    * viewer's, then kept, which closes the chat's stream with its content carried over.
    */
   async mergeChanges(chatId: number) {
-    if (chatId !== CHAT_ID || (!this.#code.proposes && this.#waiting.size === 0)) return { outcome: 'merged' } as const
+    const queued = this.#queued()
+    if (chatId !== CHAT_ID || (!this.#code.proposes && this.#waiting.size === 0 && queued.length === 0)) return { outcome: 'merged' } as const
+    // Its actions first, as the server applies them, which takes the services a moment.
+    if (queued.length) await new Promise((resolve) => setTimeout(resolve, 1500))
+    for (const id of queued) this.#resolve(id, { state: 'approved', resolvedBy: VIEWER })
+    if (!this.#code.proposes && this.#waiting.size === 0) return { outcome: 'merged' } as const
     if (this.#code.pins.some(({ gadgetId, mergedCommit }) => mergedCommit !== this.#head(gadgetId))) return { outcome: 'stale' } as const
     const commits = this.#code.gadgets.map((id) => {
       const files = this.#code.files(id, (commit) => this.#filesAt(commit ?? this.#head(id)))
@@ -386,6 +423,7 @@ export class MockOverseer {
   /** Throws away what the chat proposes from `revertFrom` on, which is all of it here. */
   async revertChanges(chatId: number, revertFrom: number) {
     if (chatId !== CHAT_ID) return
+    for (const id of this.#queued()) this.#resolve(id, { state: 'rejected', resolvedBy: VIEWER })
     this.#append(revert(revertFrom))
     this.#code.discarded()
     this.#waiting.clear()
@@ -574,6 +612,11 @@ export class MockOverseer {
       .filter(({ id }) => beforeId === undefined || id < beforeId)
       .toSorted((a, b) => b.id - a.id)
     return limit === undefined ? listed : listed.slice(0, limit)
+  }
+
+  /** The workspace's connections: the scenario's doc, where it has one. */
+  async listObserverRequirements(): Promise<ObserverBindingNeed[]> {
+    return this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google-docs', resourceTitle: this.#doc.title }] : []
   }
 
   /** The workspace's agent spawners, as the scenario has them; none waits in a chat here. */
@@ -956,6 +999,12 @@ export class MockOverseer {
     this.#setMetadata({ title })
   }
 
+  /** Changes how the chat keeps its changes, refusing Auto as the server does once the workspace read restricted data. */
+  async setChatMode(_chatId: number, mode: ChatMode) {
+    if (mode === 'auto' && this.#restricted) throw new Error('This workspace has read restricted data, so every change must be reviewed. Choose Review or Fork.')
+    this.#setMetadata({ mode })
+  }
+
   async denyConnectionRequest(requestId: string) {
     this.#resolveConnection(requestId, { state: 'denied' })
     this.player.fire('onDenyConnection')
@@ -1036,7 +1085,30 @@ export class MockOverseer {
     }
   }
 
+  // In Auto a turn ends by keeping what it changed, where all of it may be kept without a person,
+  // before the chat goes idle, as the server's does (`autoAcceptBranch`): its actions one by one,
+  // each approved automatically, then its code.
   #endTurn() {
+    if (!this.#autoAcceptable()) return this.#goIdle()
+    void (async () => {
+      for (const id of this.#queued()) {
+        await new Promise((resolve) => setTimeout(resolve, 700))
+        // One decided meanwhile is no longer there to apply.
+        if (this.#queued().includes(id)) this.#resolve(id, { state: 'approved', resolvedBy: VIEWER, autoApproved: true })
+      }
+      await this.mergeChanges(CHAT_ID)
+      this.#goIdle()
+    })()
+  }
+
+  #autoAcceptable() {
+    if (this.#metadata.mode !== 'auto') return false
+    const pending = this.#messages.flatMap((message) => (message.type === 'action' && message.actionLog?.type === 'action' && message.actionLog.state === 'pending' ? [message.actionLog] : []))
+    return pending.every(({ description, creation }) => description.autoApprovable === true && !description.awaitDecision && !creation) &&
+      (pending.length > 0 || this.#code.proposes || this.#waiting.size > 0)
+  }
+
+  #goIdle() {
     const unread = this.#metadata.queuedSteers ?? []
     this.#setMetadata({ activeAgent: undefined, queuedSteers: undefined })
     // A steer the agent never read prompts the next turn as an ordinary message.
@@ -1054,13 +1126,15 @@ export class MockOverseer {
     }
     this.#messages.push(message)
     this.#deliver(message)
+    if (message.type === 'action') this.#countPending()
   }
 
   #autoApproves(message: AiChatMessage): message is ActionMessage & { actionLog: ActionLogEntry & { type: 'action' } } {
     if (message.type !== 'action' || message.actionLog?.type !== 'action') return false
     const { state, gatekeeperId, description } = message.actionLog
-    return state === 'pending' && description.autoApprovable === true &&
-      this.#rules.has(`${gatekeeperId}:${description.actionKind?.tag}`)
+    // In Auto, only one the agent waits on is applied as it is made: the rest wait for the turn's end.
+    return state === 'pending' && description.autoApprovable === true && ((this.#metadata.mode === 'auto' && description.awaitDecision === true) ||
+      this.#rules.has(`${gatekeeperId}:${description.actionKind?.tag}`))
   }
 
   #deliver(message: AiChatMessage) {
@@ -1093,6 +1167,20 @@ export class MockOverseer {
     const { message, log } = this.#action((candidate) => candidate.id === id)
     if (log.type !== 'action' || log.state !== 'pending') throw new Error(`Action is not pending: ${id}`)
     this.#updateAction(message, { ...log, ...change, appliedAt: new Date() })
+    this.#countPending()
+  }
+
+  // The chat's pending actions that keeping applies, which its metadata counts, as the server's does.
+  #queued() {
+    return this.#messages.flatMap((message) => {
+      const log = message.type === 'action' ? message.actionLog : undefined
+      return log?.type === 'action' && log.state === 'pending' && !log.description.awaitDecision && !log.creation ? [log.id] : []
+    })
+  }
+
+  #countPending() {
+    const count = this.#queued().length
+    if ((this.#metadata.pendingActions ?? 0) !== count) this.#setMetadata({ pendingActions: count || undefined })
   }
 
   #setHookEnabled(hookId: number, enabled: boolean) {

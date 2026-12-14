@@ -12,6 +12,8 @@ export type WorkspaceConnection = {
   kind: 'service' | 'admin' | 'agent'
   /** The service it goes through. Absent for the admin connection and for an agent. */
   vendorId?: string
+  /** Where what it reaches is at its service, where the workspace knows (`ObserverBindingNeed.resourceUrl`). */
+  url?: string
   /** That service as it is drawn, where the deployment still offers it: its name and logo. */
   service?: { name: string; logoUrl?: string; color?: string }
   /** The model an agent thinks with, by name; absent where it runs none. */
@@ -39,10 +41,10 @@ export const workspaceConnectionsOf = (
 ): WorkspaceConnection[] => {
   const services = new Map(vendors.map(({ id, description }) => [id, { name: description.displayName || id, logoUrl: description.logo?.url, color: description.color }]))
   return [
-    ...needs.filter(({ ambient }) => !ambient).map(({ gatekeeperId, vendorId, resourceTitle }): WorkspaceConnection => {
+    ...needs.filter(({ ambient }) => !ambient).map(({ gatekeeperId, vendorId, resourceTitle, resourceUrl }): WorkspaceConnection => {
       if (vendorId === ADMIN_CONNECTION_ID) return { id: gatekeeperId, title: resourceTitle || 'Deployment admin', kind: 'admin' }
       const service = services.get(vendorId)
-      return { id: gatekeeperId, title: resourceTitle, kind: 'service', vendorId, ...(service ? { service } : {}) }
+      return { id: gatekeeperId, title: resourceTitle, kind: 'service', vendorId, ...(resourceUrl ? { url: resourceUrl } : {}), ...(service ? { service } : {}) }
     }),
     ...spawners.map(({ id, config, modelName }): WorkspaceConnection => ({ id, title: config.displayName, kind: 'agent', ...(modelName ? { model: modelName } : {}) })),
   ]

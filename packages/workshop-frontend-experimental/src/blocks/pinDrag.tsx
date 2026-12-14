@@ -188,6 +188,8 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
       const was = moving
       stop?.()
       if (!was) return
+      // The Escape that ends a drag is the drag's alone: the page under it does not take it too.
+      if (last instanceof KeyboardEvent) last.preventDefault()
       // The click a drag ends with is not what it was taken from's.
       addEventListener('click', swallow, { capture: true, once: true })
       setTimeout(() => removeEventListener('click', swallow, { capture: true }))
@@ -226,12 +228,13 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
     addEventListener('pointermove', move)
     addEventListener('pointerup', up)
     addEventListener('pointercancel', cancel)
-    addEventListener('keydown', cancel)
+    // Before anything on the page hears it.
+    addEventListener('keydown', cancel, { capture: true })
     stop = () => {
       removeEventListener('pointermove', move)
       removeEventListener('pointerup', up)
       removeEventListener('pointercancel', cancel)
-      removeEventListener('keydown', cancel)
+      removeEventListener('keydown', cancel, { capture: true })
       document.documentElement.removeAttribute('data-pin-dragging')
       stop = undefined
     }

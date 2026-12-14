@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
-import type { ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
+import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -11,15 +11,28 @@ const user = (id: number, sentAt?: Date, files: string[] = []): UserItem => ({
   kind: 'user', id, key: `user:${id}`, text: '', parts: [], sentAt,
   attachments: files.map((name) => ({ id: name, name, mimeType: 'text/plain', size: 1 })),
 })
-const ready = (items: ChatItem[], pinned: OutputItem[] = []): ChatSnapshot => ({
+const action = (id: number, gatekeeperId: number, location?: string): ActionItem => ({
+  kind: 'action', id, key: `action:${id}`, actionId: id, title: `Action ${id}`, description: '', fields: [], state: 'pending', incomplete: false,
+  waitsForKeep: true, kept: false, needsApproval: false, goesAhead: false, inline: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
+  location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
+})
+const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
-  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined,
+  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
 })
 
 describe('aside refs', () => {
   it('reads back what it writes', () => {
     expect(parseAsideRef(formatAsideRef({ kind: 'output', workpieceId: 0 }))).toEqual({ kind: 'output', workpieceId: 0 })
     expect(parseAsideRef(formatAsideRef({ kind: 'file', fileId: 'a-b:c' }))).toEqual({ kind: 'file', fileId: 'a-b:c' })
+    expect(parseAsideRef(formatAsideRef({ kind: 'connection', gatekeeperId: 7 }))).toEqual({ kind: 'connection', gatekeeperId: 7 })
+    expect(parseAsideRef(formatAsideRef({ kind: 'connection', gatekeeperId: 7, item: 'file:a b/c:d' }))).toEqual({ kind: 'connection', gatekeeperId: 7, item: 'file:a b/c:d' })
+  })
+
+  it('names no item longer than a gadget’s page could be sent to', () => {
+    expect(parseAsideRef(`connection-7:${'a'.repeat(256)}`)).toMatchObject({ item: 'a'.repeat(256) })
+    expect(parseAsideRef(`connection-7:${'a'.repeat(257)}`)).toBeUndefined()
+    expect(parseAsideRef('connection-x')).toBeUndefined()
   })
 
   it('takes a spot only as a gadget’s page could have said it', () => {
@@ -70,6 +83,16 @@ describe('aside refs', () => {
 })
 
 describe('chatAsideItems', () => {
+
+  it('opens a file made in the chat at its service once it is saved, though the changes made to it since have no address', () => {
+    const made = { ...action(1, 7), state: 'approved' as const }
+    const edit = { ...action(2, 7), resource: { title: 'Doc 7' } }
+    const [item] = chatAsideItems('w', 3, ready([made, edit]), () => true)
+    expect(item).toMatchObject({ title: 'Doc 7', connection: { gatekeeperId: 7, url: 'https://docs.example.com/7', waiting: true } })
+    // One file of a folder is never opened at its folder's address.
+    expect(chatAsideItems('w', 3, ready([action(1, 8), { ...action(2, 8, 'doc-1'), resource: { title: 'Folder' } }]), () => true).find(({ key }) => key.includes('doc-1'))).toMatchObject({ connection: { item: 'doc-1', url: undefined } })
+  })
+
   it('lists what the chat made and was sent, as far as it is loaded, most recent first, each once with its latest title', () => {
     const chat = ready([output(0, 7, 'Report'), user(1, new Date(5), ['notes.txt']), user(2, new Date(10)), output(3, 8, 'App'), output(4, 7, 'Report v2')], [output(5, 9, 'Slides')])
     expect(chatAsideItems('w', 3, chat).map(({ key, title }) => [key, title])).toEqual([
@@ -103,6 +126,65 @@ describe('chatAsideItems', () => {
 const summary = (workspaceId: string, workpieceId: number, title: string, created: Date, noun?: string): OutputSummary => ({
   workspaceId, workpieceId, title, created, workspaceTitle: '', lastActive: created,
   output: noun === undefined ? undefined : { id: noun, noun, plural: `${noun}s`, icon: 'fileText' },
+})
+
+describe('connections beside a chat', () => {
+  it('lists what the chat’s actions change through connections that draw it, each once, opened at its service', () => {
+    const items = chatAsideItems('ws', 3, ready([user(0, new Date(1)), action(1, 7), action(2, 7)], [action(3, 8, 'doc-1')]), (gatekeeperId, named) => named || gatekeeperId === 7)
+    expect(items.map(({ key }) => key)).toEqual(['connection-8:doc-1', 'connection-7'])
+    expect(items[0]).toMatchObject({ title: 'File doc-1', connection: { gatekeeperId: 8, item: 'doc-1', url: undefined } })
+    expect(items[1]).toMatchObject({ title: 'Doc 7', connection: { gatekeeperId: 7, url: 'https://docs.example.com/7', chatId: undefined } })
+  })
+
+  it('leaves out a connection that has not said it draws what it reaches, but not an item an action names', () => {
+    expect(chatAsideItems('ws', 3, ready([action(1, 7), action(2, 8, 'doc-1')])).map(({ key }) => key)).toEqual(['connection-8:doc-1'])
+  })
+
+  it('reads on the chat’s branch only where it holds one (Fork)', () => {
+    const forked = { ...ready([action(1, 7, 'doc')]), mode: 'fork' as const }
+    expect(chatAsideItems('ws', 3, forked)[0]).toMatchObject({ connection: { chatId: 3 } })
+  })
+
+  it('names the connections the chat’s actions go through, each once', () => {
+    expect(actedThrough(ready([action(1, 8), action(2, 7)], [action(3, 8)]))).toEqual([7, 8])
+  })
+
+  it('has no page of its own, and is what the ref says where the chat does not have it', () => {
+    expect(asideItemFor('ws', { kind: 'connection', gatekeeperId: 7, item: 'doc' }, 3)).toEqual({ key: 'connection-7:doc', title: 'Connection', kind: 'connection', connection: { workspaceId: 'ws', gatekeeperId: 7, item: 'doc' } })
+    expect(carriedOpen('connection-7')).toBeUndefined()
+  })
+})
+
+describe('a workspace’s connections beside a chat', () => {
+  const DOC = { id: 7, title: 'Decisions', url: 'https://docs.example.com/7', service: { name: 'Google Docs' } }
+
+  it('lists, of what the chat changed, only what a change still waits on, with what it made', () => {
+    const kept: ActionItem = { ...action(2, 8), state: 'approved', waitsForKeep: false }
+    const chat = chatAsideItems('ws', 3, ready([user(0, new Date(1), ['notes.txt']), output(1, 9, 'Report'), kept], [action(3, 7)]), () => true)
+    expect(chat.map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'connection-8', 'file-notes.txt'])
+    expect(listedBesideChat(chat).map(({ key }) => key).toSorted()).toEqual(['9', 'connection-7', 'file-notes.txt'])
+    // Changed and kept, and changed again since: the change that waits lists it.
+    const again = chatAsideItems('ws', 3, ready([action(1, 7), { ...kept, gatekeeperId: 7 }]), () => true)
+    expect(listedBesideChat(again).map(({ key }) => key)).toEqual(['connection-7'])
+    expect(listedBesideChat(chatAsideItems('ws', 3, ready([kept]), () => true))).toEqual([])
+  })
+
+  it('describes each of the workspace’s as a whole, on the chat’s branch where it has one, to be shown and not listed', () => {
+    const items = connectionItems('ws', [DOC, { id: 8, title: '' }], 3)
+    expect(items.map(({ key, title }) => [key, title])).toEqual([['connection-7', 'Decisions'], ['connection-8', 'Connection']])
+    expect(items[0]).toMatchObject({ connection: { workspaceId: 'ws', gatekeeperId: 7, url: DOC.url, service: DOC.service, chatId: 3 } })
+    // One opened from the message it was sent with is told by it.
+    expect(asideItemFor('ws', { kind: 'connection', gatekeeperId: 7 }, 3, items)).toBe(items[0])
+    expect(listedBesideChat(items)).toEqual([])
+  })
+
+  it('counts the connections a chat has seen made: sent with a message, or asked for and set up', () => {
+    const sent: UserItem = { ...user(0), parts: [{ type: 'capsule', title: 'Decisions' }, { type: 'text', text: ' add a line' }] }
+    const asked = (id: number, state: 'pending' | 'connected'): ChatItem => ({ kind: 'connection', id, key: `connection:${id}`, requestId: String(id), vendorId: 'google', vendorName: 'Google', reason: '', state })
+    expect(connectionsSeen(ready([sent, asked(1, 'pending')]))).toBe(1)
+    expect(connectionsSeen(ready([sent, asked(1, 'connected')]))).toBe(2)
+    expect(connectionsSeen({ status: 'loading' })).toBe(0)
+  })
 })
 
 describe('workspaceAsideItems', () => {
@@ -152,5 +234,23 @@ describe('keptVersion', () => {
   it('leaves a file fetched through its chat', () => {
     const file = asideItemFor('w', { kind: 'file', fileId: 'f' }, 3)
     expect(keptVersion(file)).toBe(file)
+  })
+})
+
+describe('drawnWith', () => {
+  const SERVICE = { name: 'Google Docs' }
+
+  it('gives what a chat changed its service, and a whole connection with no address its connection’s', () => {
+    const edit = { ...action(2, 7), resource: { title: 'Doc 7' } }
+    const [item] = drawnWith(chatAsideItems('w', 3, ready([edit]), () => true), [{ id: 7, url: 'https://docs.example.com/saved', service: SERVICE }])
+    expect(item).toMatchObject({ connection: { gatekeeperId: 7, url: 'https://docs.example.com/saved', service: SERVICE } })
+  })
+
+  it('keeps the address an action gave, and gives one file of a folder none', () => {
+    const items = chatAsideItems('w', 3, ready([action(1, 7), action(2, 8, 'doc-1')]), () => true)
+    const drawn = drawnWith(items, [{ id: 7, url: 'https://docs.example.com/other' }, { id: 8, url: 'https://drive.example.com/folder' }])
+    expect(drawn.find(({ key }) => key.includes('doc-1'))).toMatchObject({ connection: { item: 'doc-1', url: undefined } })
+    expect(drawn.find(({ key }) => !key.includes('doc-1'))).toMatchObject({ connection: { url: 'https://docs.example.com/7' } })
+    expect(drawnWith(items)).toEqual(items)
   })
 })

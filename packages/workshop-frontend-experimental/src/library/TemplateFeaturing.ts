@@ -66,7 +66,7 @@ export class TemplateFeaturing {
       this.#publish({ featured, busy: false })
       if (!this.#stopped) this.onChanged?.()
     } catch (error) {
-      this.#publish({ featured: before.featured, busy: false, problem: `Couldn’t ${featured ? 'feature the template' : 'stop featuring the template'}: ${messageOf(error)}` })
+      this.#publish({ featured: before.featured, busy: false, problem: `Couldn’t ${featured ? 'feature the blueprint' : 'stop featuring the blueprint'}: ${messageOf(error)}` })
     }
   }
 

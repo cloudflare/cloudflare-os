@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useChatBeside } from '@/chat/useChatSession'
+import { useChatOutline } from '@/chat/useChatSession'
 import { setSidebarHidden } from '@/prefs/sidebarHidden'
 import { recentChatKey } from './recentChats'
 import { ghostLineOf } from './ghostChat'
@@ -35,7 +35,7 @@ export const useGhostChats = (
 ): GhostChat[] => {
   const key = open && recentChatKey(open.workspaceId, open.chatId)
   const shown = open && key !== undefined && !isListed(key) ? open : undefined
-  const { chat } = useChatBeside(shown && { workspaceId: shown.workspaceId, chatId: shown.chatId })
+  const chat = useChatOutline(shown && { workspaceId: shown.workspaceId, chatId: shown.chatId })
   // When it was opened, which what was said in it since is told by.
   const [opened, setOpened] = useState<{ key: string; at: number }>()
   if (shown && opened?.key !== key) setOpened({ key: key!, at: Date.now() })

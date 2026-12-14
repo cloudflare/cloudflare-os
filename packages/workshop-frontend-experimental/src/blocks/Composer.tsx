@@ -248,6 +248,12 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   // What is said waits apart from the draft until it is added, after its words.
   const dictation = useComposerDictation({ disabled: sending, onWords: (said) => addDictated(said) })
   const dictatedId = useId()
+  // Writing, not speaking: the microphone folds away once words are typed, until the draft is
+  // empty again. A draft that was spoken into keeps it, for whoever pauses and goes on speaking.
+  const [spoken, setSpoken] = useState(false)
+  if (!spoken && (dictation.state.status !== 'idle' || dictation.said !== '')) setSpoken(true)
+  else if (spoken && words === '' && dictation.state.status === 'idle' && dictation.said === '') setSpoken(false)
+  const micAway = words !== '' && !spoken
   // What a reload would lose: its words, said or written, its files and the connections made for it, or a message on its way.
   useUnsentWork(words !== '' || dictation.said !== '' || attachments.length > 0 || ready.length > 0 || sending)
   const addDraftFiles = (files: FileList | File[]) => {
@@ -307,7 +313,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     const kind = command?.kind === 'skill' ? 'skill' : 'command'
     if (filesRefused || connectionsRefused) return `${filesRefused ? 'Files' : 'Connections'} can’t go with a ${kind}. Remove them, or the ${kind}.`
     if (command && stop) return `${command.title} can be used once the agent has finished.`
-    if (startsAs && stop) return `${startsAs.template ? 'Templates' : 'Formats'} can be used once the agent has finished.`
+    if (startsAs && stop) return `${startsAs.template ? 'Blueprints' : 'Formats'} can be used once the agent has finished.`
     const notUploaded = uploadProblem(attachments)
     if (notUploaded) return notUploaded
     return ready.length > 0 && stop ? 'Connections can be added once the agent has finished.' : undefined
@@ -792,7 +798,19 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             {hasSlot && (
               <div ref={slotRef} className="flex min-w-0 items-center gap-1">
                 {endSlot}
-                {dictation.supported && <ComposerDictationButton status={dictation.state.status} disabled={dictation.disabled} onToggle={dictation.onToggle} onCancel={dictation.onDiscard} className={COMPOSER_BUTTON} />}
+                {dictation.supported && (
+                  // Folded to nothing rather than taken out, so that it slides away and back, the
+                  // message's edge following it (`--composer-slot`), and out of reach while away.
+                  <div
+                    data-away={micAway || undefined}
+                    inert={micAway}
+                    className="group/mic grid grid-cols-[1fr] opacity-100 transition-[grid-template-columns,margin,opacity] duration-200 ease-out data-away:-ms-1 data-away:grid-cols-[0fr] data-away:opacity-0 motion-reduce:transition-none"
+                  >
+                    <div className="min-w-0 group-data-away/mic:overflow-hidden">
+                      <ComposerDictationButton status={dictation.state.status} disabled={dictation.disabled} onToggle={dictation.onToggle} onCancel={dictation.onDiscard} className={COMPOSER_BUTTON} />
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             {stop && (

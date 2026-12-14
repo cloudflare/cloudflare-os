@@ -251,11 +251,15 @@ const AppFrame = () => {
   // Its own page, as everyone sees it: a file names the chat it was sent in, which its bytes are
   // fetched through, and an output names none, as a chat's changes are only beside that chat.
   // A gadget names the spot it is shown at, so that whoever follows the link sees what was looked at.
-  const linkTo = (inWorkspace: string, item: AsideItem, fromChat: number | undefined) =>
-    absolute(router.buildLocation({
-      ...pageOf(inWorkspace, item),
+  // A connection has no page here: it is linked to at its service.
+  const linkTo = (inWorkspace: string, item: AsideItem, fromChat: number | undefined) => {
+    const page = pageOf(inWorkspace, item)
+    if (!page) return item.kind === 'connection' ? item.connection.url : undefined
+    return absolute(router.buildLocation({
+      ...page,
       search: { chat: item.kind === 'file' ? fromChat : undefined, at: item.kind === 'output' && item.output.type === 'gadget' ? spot.anchor : undefined },
     }).href)
+  }
 
   // A gadget's own settings, which the way back from comes back to. Only for whoever may build in
   // its workspace, which they are about; the server checks again.
@@ -321,6 +325,7 @@ const AppFrame = () => {
   } else if (besideOf && named) {
     const item = asideItemFor(besideOf.workspaceId, named, chatId, known)
     const { workspaceId: besideWorkspaceId } = besideOf
+    const page = pageOf(besideWorkspaceId, item)
     expandAside = () => setExpanded(true)
     asideElement = (
       <AsidePane
@@ -342,7 +347,7 @@ const AppFrame = () => {
         // A chat, or one about to be: a workspace's own page is not.
         besideChat={workspacePage === undefined}
         // Its page names the chat, which it goes back to, and a file is fetched through.
-        onOpenPage={() => navigate({ ...pageOf(besideWorkspaceId, item), search: { chat: chatId }, state: { fromChat: true } })}
+        onOpenPage={page && (() => navigate({ ...page, search: { chat: chatId }, state: { fromChat: true } }))}
       />
     )
   }

@@ -10,9 +10,9 @@
 // saved: text of a pending change is not yet approved.
 
 import {
-  dataUrl, flash, fontReader, leaveOutline, lift, lineIcon, linkOriginal, loadOnRefresh, make, miss, motion, onReaderMove,
+  dataUrl, flash, fontReader, leaveOutline, lift, lineIcon, loadOnRefresh, make, markChanges, miss, motion, onReaderMove,
   outline, outlineList, outOfView, page, partNavigator, picking, press, quote, reportSpot, segmented, setOutline,
-  setStops, showError, showLoading, showPage, showStale, status, takesIn, SYSTEM_FONT,
+  showError, showLoading, showPage, showStale, status, takesIn, SYSTEM_FONT,
 } from './ui/chrome.js';
 import { boxOf, drawSlide, slideStyles, LINE_HEIGHT } from './slide.js';
 
@@ -68,17 +68,20 @@ styleSheet.textContent = `
      under the sheet of one named by its title alone, which stays as tall as its title. */
   .card:not(.listed):last-child { min-height: 67vh; }
   #page:has(> .card.listed:last-child) { padding-bottom: 67vh; }
+  /* Over each slide, in the Workshop's type: its number, its title, what happens to it, and which
+     copy of it is shown. */
+  .card > header, .changes, .notes > b, .empty { font-family: var(--ui); -webkit-font-smoothing: antialiased; }
   .card > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 28px;
-    margin-bottom: 8px; font-size: 12px; color: var(--dim); }
+    margin-bottom: 8px; font-size: 12.5px; color: var(--dim); }
   .no { display: grid; flex: none; place-items: center; box-sizing: border-box; min-width: 22px;
-    height: 22px; padding: 0 6px; border-radius: 999px; background: var(--chip); color: var(--ink);
-    font-weight: 700; font-variant-numeric: tabular-nums; }
+    height: 22px; padding: 0 6px; border-radius: 999px; color: var(--dim);
+    font-weight: 500; font-variant-numeric: tabular-nums; }
   .title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    color: var(--ink); font-size: 13px; font-weight: 700; }
+    color: var(--ink); font-size: 13px; font-weight: 600; }
   .tags { display: flex; flex: none; gap: 6px; }
   .tags:empty { display: none; }
   .tag { display: flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px;
-    background: var(--chip); color: var(--dim); font-size: 11px; line-height: 1.8; white-space: nowrap; }
+    background: var(--chip); color: var(--dim); font-size: 11.5px; font-weight: 500; line-height: 20px; white-space: nowrap; }
   .tag.added { background: var(--mark); color: var(--mark-ink); }
   .tag.changed { background: var(--edit); color: var(--edit-ink); }
   .tag.gone { background: var(--gone); color: var(--gone-ink); }
@@ -93,7 +96,6 @@ styleSheet.textContent = `
   .card:is(.added, .gone) .sheet { box-shadow: 0 0 0 2px var(--ring), 0 0 0 6px var(--halo), var(--paper); }
   .wait.far { animation: none; }
   .card.gone .stage, .film.gone .stage { opacity: .45; filter: grayscale(1); }
-  .card.here .sheet { box-shadow: 0 0 0 3px var(--ring), 0 0 0 9px var(--halo), var(--float); }
   .stage.first { animation: arrive .3s ease-out; }
   /* One view of the slide fades in over the other. */
   .stage.over { animation: over .18s ease-out; }
@@ -124,28 +126,27 @@ styleSheet.textContent = `
   /* The frame round what the reader picked: a change's ring, dashed and faintly tinted. */
   .spot.pick { --spot: #1a73e8; border-style: dashed; animation: choose .2s ease-out;
     background: color-mix(in srgb, currentColor 5%, transparent); }
-  .spot:is(.here, .lit) { box-shadow: 0 0 0 1px rgb(255 255 255 / .75), 0 0 0 7px color-mix(in srgb, currentColor 32%, transparent); }
+  .spot.lit { box-shadow: 0 0 0 1px rgb(255 255 255 / .75), 0 0 0 7px color-mix(in srgb, currentColor 32%, transparent); }
   .changes { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
-  .change { display: flex; align-items: center; gap: 6px; padding: 3px 9px 3px 4px; border: 0;
-    border-radius: 999px; background: var(--mark); color: var(--mark-ink); font-size: 11px;
-    line-height: 1.4; white-space: nowrap; transition: box-shadow .15s ease-out; }
+  /* Each named under the slide: a quiet pill, its number in the color of its ring. */
+  .change { display: flex; align-items: center; gap: 7px; padding: 3px 10px 3px 4px; border: 0;
+    border-radius: 999px; background: var(--page); box-shadow: 0 0 0 1px var(--hair); color: var(--ink);
+    font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap;
+    transition: box-shadow .15s ease-out, background .15s; }
   .change > i { background: var(--mark-ink); color: var(--page); }
-  .change.gone { background: var(--gone); color: var(--gone-ink); }
   .change.gone > i { background: var(--gone-ink); }
-  .change.edit { background: var(--edit); color: var(--edit-ink); }
   .change.edit > i { background: var(--edit-ink); }
   .change.off { opacity: .55; }
-  .change:is(:hover, .here) { box-shadow: 0 0 0 1.5px currentColor; }
+  .change:hover { background: var(--press); }
 
-  .notes { margin-top: 10px; padding: 8px 12px 10px; border-radius: 8px; background: var(--page);
+  .notes { margin-top: 10px; padding: 10px 14px 12px; border-radius: 12px; background: var(--page);
     box-shadow: var(--paper); font-size: 12px; line-height: 1.5; white-space: pre-wrap;
     overflow-wrap: anywhere; transition: box-shadow .2s ease-out; }
-  .notes > b { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; color: var(--dim);
-    font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+  .notes > b { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--dim);
+    font-size: 12px; font-weight: 500; }
   .notes.same > div { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical;
     -webkit-line-clamp: 3; color: var(--dim); }
   .notes > .ghost { width: 60%; margin: 8px 0 4px !important; }
-  .notes.here { box-shadow: 0 0 0 2px var(--mark-ink), 0 0 0 6px var(--mark), var(--paper); }
   ins { background: var(--mark); color: var(--mark-ink); text-decoration: none; }
   /* Text selected in the notes reads as they will: without the words a change takes away. */
   .notes del { user-select: none; }
@@ -171,27 +172,41 @@ styleSheet.textContent = `
     width: 100%; margin: 0 0 2px; padding: 6px 6px 6px 0; border: 0; border-radius: 8px;
     background: none; color: var(--dim); text-align: left; scroll-margin: 8px 0;
     transition: background .12s; }
-  #outline .film:hover { background: var(--chip); }
+  #outline .film:hover { background: var(--press); }
   .film:focus-visible { outline-offset: -2px; }
   .film > i { flex: none; width: 22px; padding-top: 1px; font-size: 11px; font-style: normal;
     font-variant-numeric: tabular-nums; text-align: right; }
-  .film[aria-current="true"] > i { color: var(--link); font-weight: 700; }
+  .film[aria-current="true"] > i { color: var(--ink); font-weight: 600; }
   .mini { position: relative; display: block; flex: 1; min-width: 0; aspect-ratio: var(--ratio);
     overflow: hidden; border-radius: 4px; background-color: #fff; box-shadow: 0 0 0 1px var(--line);
     pointer-events: none; transition: box-shadow .15s ease-out; }
   .film.listed > .mini { display: flex; align-items: center; gap: 6px; padding: 0 8px; aspect-ratio: auto;
     min-height: 28px; background: var(--chip); box-shadow: none; color: var(--ink); font-size: 11px; }
   /* Ringed in the color the other previews' outlines give their dot. The slide being read is
-     ringed in blue whatever is to happen to it, and it alone glows. */
+     ringed in ink whatever is to happen to it. */
   .film.added > .mini { box-shadow: 0 0 0 2px var(--mark-ink); }
   .film.gone > .mini { box-shadow: 0 0 0 2px var(--gone-ink); }
   .film.changed > .mini { box-shadow: 0 0 0 2px var(--edit-ink); }
-  #outline .film[aria-current="true"] > .mini { box-shadow: 0 0 0 2px var(--link), 0 0 0 5px color-mix(in srgb, var(--link) 22%, transparent); }
+  #outline .film[aria-current="true"] > .mini { box-shadow: 0 0 0 2px var(--ink); }
   .mini > .tags { position: absolute; top: 4px; right: 4px; gap: 3px; }
   .mini .tag { padding: 0 6px; font-size: 9.5px; font-weight: 700; box-shadow: 0 0 0 1.5px #fff; }
   .film.listed .tags { position: static; margin-left: auto; }
   .film.listed .tag { box-shadow: none; }
   .film.listed .mini > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Without the changes marked the deck is as it will be: no rings, no names of changes, no tags
+     and no copy as saved to pick, notes as they will read, and no slide that is to be deleted. */
+  .clean :is(.marks > .spot:not(.pick), .changes, .card .views) { display: none !important; }
+  /* A tag that says what a change does goes; one that says what the slide is stays, as plainly
+     as any: skipped, or too large to draw. */
+  .clean .tag:is(.added, .gone, .changed):not(.stays) { display: none; }
+  .clean .tag.stays:not(.plain) { background: var(--chip); color: var(--dim); }
+  .clean :is(.card.gone, #outline .film.gone) { display: none; }
+  .clean .card.added .sheet { box-shadow: var(--paper); }
+  .clean :is(.film.added, .film.changed) > .mini { box-shadow: 0 0 0 1px var(--line); }
+  .clean .notes del { display: none; }
+  .clean .notes ins { background: none; color: inherit; }
+  .clean del + ins { margin-left: 0; }
 `;
 
 const pause = time => new Promise(resolve => setTimeout(resolve, time));
@@ -543,7 +558,7 @@ function letGo(card) {
   forgetPictures(card.id);
   drawings.delete(card.id);
   fold(card);
-  Object.assign(card, { after: undefined, before: undefined, differs: false, spots: [], stops: [] });
+  Object.assign(card, { after: undefined, before: undefined, differs: false, spots: [], places: [] });
   card.marks.replaceChildren();
   card.changes.replaceChildren();
   card.changes.hidden = true;
@@ -583,7 +598,7 @@ function makeCard(id) {
   const sheet = frame.appendChild(make('div', 'sheet wait'));
   const mini = make('span', 'mini wait');
   const card = { id, node, header, frame, sheet, marks: frame.appendChild(make('div', 'marks')), mini,
-    changes: node.appendChild(make('ul', 'changes')), view: 'after', stages: [], spots: [], stops: [] };
+    changes: node.appendChild(make('ul', 'changes')), view: 'after', stages: [], spots: [], places: [] };
   card.changes.hidden = true;
   sized.observe(sheet);
   sized.observe(mini);
@@ -595,6 +610,8 @@ function makeCard(id) {
 function tagNode({ text, kind, short }, brief) {
   const node = make('span', `tag ${kind}`, brief ? short : text);
   if (text.startsWith('Skipped') && !brief) node.prepend(lineIcon(SKIPPED, 12));
+  // That a slide will be skipped is what it is, whether or not a change makes it so.
+  if (text.startsWith('Skipped')) node.classList.add('stays');
   return node;
 }
 
@@ -616,7 +633,7 @@ function showViews(card) {
     return;
   }
   if (card.views?.parentNode !== card.header) {
-    card.views = card.header.appendChild(segmented('Which slide to show', [['after', 'With changes'], ['before', 'As saved']], view => {
+    card.views = card.header.appendChild(segmented('Which slide to show', [['before', 'Before'], ['after', 'After']], view => {
       if (card.view === view) return;
       card.view = view;
       showViews(card);
@@ -740,7 +757,7 @@ function take(card, { drawing, saved }) {
 }
 
 // Takes what was read for the card's slide: the marks on what changes, the notes, and the places
-// the navigator stops at, which stay as they are however often the slide is drawn again.
+// it changes, which stay as they are however often the slide is drawn again.
 function fill(card, slide) {
   take(card, slide);
   card.differs = slide.saved !== undefined;
@@ -780,7 +797,7 @@ function fill(card, slide) {
   showViews(card);
   const notes = showNotes(card);
   paint(card);
-  card.stops = [...card.spots.map(spot => [spot.node, spot.chip]), ...notes ? [[notes]] : []];
+  card.places = [...card.spots.map(spot => [spot.node, spot.chip]), ...notes ? [[notes]] : []];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -845,6 +862,8 @@ function renderFilmstrip() {
 }
 
 let pager;
+// The switch for whether the changes are marked, once main() has taken it.
+let marks;
 
 /**
  * Marks the slide the view is on, in the slide navigator and in the filmstrip, where it keeps it:
@@ -853,35 +872,39 @@ let pager;
  * At the foot of the deck, where a slide may not reach that far up, it is the last all the same.
  */
 function markSlide() {
-  const nodes = rows.map(({ id }) => cards.get(id).node);
+  // A slide to be deleted is not there at all where the changes are not marked.
+  const listed = marks.on() ? rows : rows.filter(row => row.slide);
+  const nodes = listed.map(({ id }) => cards.get(id).node);
   const boxes = nodes.map(node => node.getBoundingClientRect());
   const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
   const far = boxes.findLastIndex(({ top }) => top <= innerHeight / 3);
   const under = boxes.findIndex(({ top, bottom }) => top + bottom > 2 * HEAD);
   const foot = under < 0 || scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
-  const at = rows.findIndex(row => row.id === led);
+  const at = listed.findIndex(row => row.id === led);
   const on = at < 0 ? Math.max(0, foot ? far : Math.min(under, far)) : at;
   // Numbered as the filmstrip numbers them: a slide to be deleted goes by none.
-  const total = rows.filter(row => row.slide).length;
-  const before = rows.slice(0, on).filter(row => row.slide).length;
-  if (rows[on]?.slide) pager.show(nodes, on, before + 1, total);
+  const total = listed.filter(row => row.slide).length;
+  const before = listed.slice(0, on).filter(row => row.slide).length;
+  if (listed[on]?.slide) pager.show(nodes, on, before + 1, total);
   else pager.show(nodes, on, '–', total, `Deleted slide, ${before ? `after slide ${before}` : 'before slide 1'} of ${total}`);
+  // Where it is among all the slides, deleted ones too, as the filmstrip lists them.
+  const index = rows.indexOf(listed[on]);
   const shown = cards.get(clicked)?.node;
-  if (on !== viewed || !shown || outOfView(shown)) clicked = undefined;
-  viewed = on;
+  if (index !== viewed || !shown || outOfView(shown)) clicked = undefined;
+  viewed = index;
   saySpot();
   // Closed, it is brought to the slide the view is on when it opens again.
   if (outline.hidden) {
     current = undefined;
     return;
   }
-  films.forEach((film, n) => film.setAttribute('aria-current', String(n === on)));
+  films.forEach((film, n) => film.setAttribute('aria-current', String(n === index)));
   // It stays where the reader scrolled it until the view comes to another slide.
-  if (on !== current) {
-    if (on === 0) outlineList.scrollTop = 0;
-    else films[on]?.scrollIntoView({ block: 'nearest' });
+  if (index !== current) {
+    if (index <= 0) outlineList.scrollTop = 0;
+    else films[index]?.scrollIntoView({ block: 'nearest' });
   }
-  current = on;
+  current = index;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -943,7 +966,7 @@ function wholeSlides({ slides, shared }) {
 
 // Reads `ids` again, whose shapes' outlines were still being fetched, until they have come or it
 // has asked as often as it will, when they are drawn as shapes with no outline. Only the slide is
-// drawn again: its marks, the view it is on and the navigator's places are as they were. A load
+// drawn again: its marks, the view it is on and the places it changes are as they were. A load
 // since `now` ends it.
 async function awaitOutlines(now, ids) {
   for (const wait of OUTLINE_WAITS_MS) {
@@ -1055,7 +1078,7 @@ async function drawNear() {
     return !card.listed && !card.stages.length && (isNear(card.sheet) || isNear(card.mini));
   });
   // One drawn before from what is still kept of it is drawn again as it was, its marks and the
-  // navigator's places on it kept.
+  // places it changes kept.
   for (const row of waiting) if (drawings.has(row.id) && !drawings.get(row.id).large) paint(cards.get(row.id));
   const unread = waiting.filter(row => !drawings.has(row.id) && !failed.has(row.id)).map(row => [row, nearness(row.id)])
     .toSorted((a, b) => a[1] - b[1]).slice(0, BATCH).map(([row]) => row);
@@ -1080,9 +1103,9 @@ async function drawNear() {
     reading = false;
     if (outlines) void awaitOutlines(now, outlines);
   }
-  // A slide read has its places for the navigator as it is now, which may be none: none new to the
-  // reader, which the navigator would take them to.
-  if (now === generation && unread.length) showStops(true);
+  // A slide read has its places as it is now, which may be none: none new to the reader, which the
+  // view would be taken to.
+  if (now === generation && unread.length) showChanges(true);
   makeRoom();
   showPictures();
   // What has come near while those were read or failed to be, or what a load since has left to read.
@@ -1101,15 +1124,15 @@ function makeRoom() {
   for (const [card] of far.slice(0, Math.max(drawn.length - MAX_DRAWN, 0))) fold(card);
 }
 
-// Gives the navigator its places: each changed element, and each slide changed as a whole. A
-// change the last drawing did not show is what to look at; on opening, so is the first there is.
+// Marks what is new among the places that change: each changed element, and each slide changed as
+// a whole. A change the last drawing did not show is what to look at; on opening, so is the first.
 // `quiet` when slides are only drawn, not read afresh: what they show is nothing new.
-function showStops(quiet = false) {
+function showChanges(quiet = false) {
   const marked = new Map();
   let firstFresh;
-  const stops = rows.flatMap(row => {
+  const changing = rows.flatMap(row => {
     const card = cards.get(row.id);
-    const places = card.listed ? [] : card.stops;
+    const places = card.listed ? [] : card.places;
     const was = shown.get(row.id);
     const tags = String(row.tags.map(({ text }) => text));
     if (row.touched) marked.set(row.id, { tags, shows: card.shows });
@@ -1122,12 +1145,10 @@ function showStops(quiet = false) {
     return places.length ? places : row.touched ? [[card.node]] : [];
   });
   shown = marked;
-  // A step to a change leads to its slide, as its name under the slide does.
-  setStops(stops, node => lead(node.closest('[data-slide]').dataset.slide), quiet);
   // On opening, the first change is what to look at, unless the reader is sent to a slide that is
   // there, or has gone to one themselves.
   const opening = !loaded && !moved && !rows.some(row => row.id === owed?.split('#')[0]);
-  const first = firstFresh ?? (opening ? stops[0]?.[0] : undefined);
+  const first = firstFresh ?? (opening ? changing[0]?.[0] : undefined);
   if (!first) return;
   // Its own scroll, which moves no reader on from what they picked. It is where they then are.
   picker.keep();
@@ -1147,7 +1168,6 @@ async function load() {
     const pending = await gadget.getPendingChanges();
     if (now !== generation) return;
     const { savedPresentation, presentation } = pending;
-    linkOriginal('presentation', presentation.id);
     const { width } = size;
     size = presentation.pageSize ?? size;
     // A stage is scaled by the slide's width, which no box changes size with.
@@ -1168,6 +1188,7 @@ async function load() {
     layOut();
     showStale(pending.changes.filter(change => change.stale).length, 'presentation');
     lift(pending.changes.length > 0);
+    marks.offer(pending.changes.length > 0);
     showPage();
     renderFilmstrip();
     document.scrollingElement.scrollTop = scrollTop;
@@ -1187,9 +1208,9 @@ async function load() {
     const stale = rows.filter(row => !tooLarge(row) && (wanted.has(row.id) || cards.get(row.id).stages.length) &&
       (row.touched || cards.get(row.id).differs || cards.get(row.id).pending || drawings.get(row.id)?.seen !== row.seen));
     const waiting = await readDrawings(now, stale.toSorted((a, b) => b.touched - a.touched)).catch(error => {
-      // The slides read before one that could not be are drawn again, so the navigator is given
-      // its places as they now are.
-      if (loaded && now === generation) showStops();
+      // The slides read before one that could not be are drawn again, so what is new on them is
+      // marked as it now is.
+      if (loaded && now === generation) showChanges();
       throw error;
     });
     if (!waiting) return;
@@ -1197,7 +1218,7 @@ async function load() {
     for (const [id, picture] of pictures) if (picture.read && !picture.url) pictures.delete(id);
     showPictures();
     void showFonts([...drawings.values()].filter(slide => !slide.large));
-    showStops();
+    showChanges();
     status('');
     loaded = true;
     if (owed !== undefined && !moved) showSpot(owed);
@@ -1309,6 +1330,20 @@ export default {
     // frame holds the previews of all three kinds of file and starts one. ui/chrome.js builds the
     // chrome the previews share when it is imported.
     document.head.append(slideStyles, styleSheet);
+    // Without the changes marked each slide is as it will be: one shown as saved goes back to that.
+    marks = markChanges(on => {
+      if (!on) {
+        for (const card of cards.values()) {
+          if (card.view !== 'before' || !card.after) continue;
+          card.view = 'after';
+          showViews(card);
+          paint(card, true);
+        }
+        showPictures();
+      }
+      markSlide();
+      saySpot();
+    });
     // A step to a slide leads the reader there from the text they selected, what they picked and
     // the element they were sent to, though a deck too short to scroll there rests on another.
     pager = partNavigator('slide', target => {

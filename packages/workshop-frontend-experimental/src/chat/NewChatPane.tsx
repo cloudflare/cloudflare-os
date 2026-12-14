@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import type { MessageFocus, MessageFormatRef, SlashCommandChoice } from '@gadgets/workshop-shared/api'
+import type { ChatMode, MessageFocus, MessageFormatRef, SlashCommandChoice } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { ChatStart, type ChatStartProps } from '@/blocks/ChatStart'
 import { Composer, type ComposerHandle, type ComposerProps } from '@/blocks/Composer'
@@ -20,13 +20,14 @@ import type { DraftConnection } from './startConversation'
 import { THINKING } from './statusWords'
 import { handOverFirstMessage, type FirstMessage } from './firstMessage'
 import { startWithFormat, type StartFormat } from './startWithFormat'
-import { ComposerModelPicker } from './ComposerModelPicker'
+import { ComposerMenu } from './ComposerMenu'
 import { describeModelProblem, useDefaultModel } from './useDefaultModel'
 import { useChatCommands } from './useChatCommands'
 import { useLinkConnections } from './useLinkConnections'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
+import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useViewing } from './useViewing'
 import { messageFocusOf, offersUpToNow } from './viewing'
 import type { Attachable } from './uploadAttachments'
@@ -80,7 +81,7 @@ export type NewChatPaneProps = {
    * skill and the words it is given (see `startConversation`). `focus` is what its sender was
    * looking at beside the page, in the workspace it starts in.
    */
-  start: (text: string, files: Attachable[], modelId: string, command?: ComposerCommand, formats?: MessageFormatRef[], connections?: DraftConnection[], focus?: MessageFocus) => Promise<StartedChat>
+  start: (text: string, files: Attachable[], modelId: string, command?: ComposerCommand, formats?: MessageFormatRef[], connections?: DraftConnection[], focus?: MessageFocus, mode?: ChatMode) => Promise<StartedChat>
   /**
    * The workspace the conversation starts in, where it exists already, as one chosen or one made
    * for it (`ensureWorkspace`): its commands are offered, and where the user builds in it,
@@ -134,6 +135,12 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   // nothing such as a switch of design is to take the page and the draft it is put back in away.
   useUnsentWork(pending !== undefined)
   const [problem, setProblem] = useState<string>()
+  // How the chat it starts will keep its changes: Review, unless the user picks Auto first.
+  const [mode, setMode] = useState<ChatMode>('review')
+  // A workspace that has read sensitive data permits no Auto, and starts the chat in Review
+  // whatever was picked (`startConversation`): the menu says so before it is sent.
+  const workspaces = useWorkspaces()
+  const restricted = startIn !== undefined && workspaces.status === 'ready' && workspaces.workspaces.find(({ id }) => id === startIn)?.containsRestrictedData === true
   // A message that did not go, for the greeting's composer, which is gone while it is sent, to
   // start from when it comes back: with the connections it was given, whose links are no longer
   // written in it.
@@ -211,7 +218,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
       const message = asked ? startWithFormat(asked, text) : { text, formats: undefined }
       // The connections after the words, each where its capsule shows it. A skill takes none.
       const given = command ? [] : connections?.flatMap(({ key }) => added.current.get(key) ?? []) ?? []
-      const started = await start(message.text, uploads?.attachable(files) ?? files, model.id, command, message.formats, given, viewed && messageFocusOf(viewed))
+      const started = await start(message.text, uploads?.attachable(files) ?? files, model.id, command, message.formats, given, viewed && messageFocusOf(viewed), mode)
       if (!command) spendOffers()
       // Drawn by the chat as it is here until its history is read, so it doesn't blink out.
       handOverFirstMessage(started.workspaceId, started.chatId, shownOf({ text, files, command, format: asked, focus: viewed }))
@@ -226,8 +233,9 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
     }
   }
 
-  // The model, and how thinking is shown, before the send button.
-  const modelPicker = <ComposerModelPicker modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
+  // The model, and how thinking is shown, before the send button. How its changes are kept too,
+  // until the first message goes, which takes the one chosen: the chat it becomes changes it after.
+  const modelPicker = <ComposerMenu mode={{ mode: restricted && mode === 'auto' ? 'review' : mode, restricted, onChange: pending ? undefined : setMode }} modelId={model.status === 'ready' ? model.id : undefined} onProblem={setProblem} />
   const composerProblem = problem === undefined ? undefined : { message: problem, onDismiss: () => setProblem(undefined) }
 
   // Once something is said, it is shown as the conversation it becomes; if it could not be sent,

@@ -59,7 +59,7 @@ export const LibraryPicker = ({ items, count = items.length, shown, reading = fa
     {(close) => {
       if (items.length === 0) {
         if (reading) return <p role="status" className={NOTE}>Loading the library…</p>
-        return <p className={NOTE}>Nothing made here yet. The apps, documents and files this workspace’s chats make show here.</p>
+        return <p className={NOTE}>Nothing made here yet. The gadgets and files this workspace’s chats make show here.</p>
       }
       return (
         <OptionPicker

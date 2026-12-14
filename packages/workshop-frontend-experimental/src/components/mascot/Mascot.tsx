@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef } from 'react'
+import { memo, useEffect, useEffectEvent, useId, useLayoutEffect, useRef } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { DEFAULT_REACH, RAINDROPS, startMascotMotion, type MascotEmotion, type MascotMotion } from './mascotMotion'
 import { useHdrDisplay } from '@/hooks/useHdrDisplay'
@@ -15,6 +15,13 @@ export type MascotProps = {
    * keeps its place in the layout. Shown unless told otherwise.
    */
   shown?: boolean
+  /**
+   * What it stands for, where the same thing is drawn by one mascot after another as the page
+   * changes under it (the assistant at work, from the page a chat is started on to the chat): one
+   * that takes another's place within a moment goes on from where that one was, rather than
+   * growing in from nothing again.
+   */
+  continues?: string
   /**
    * Let it be played with: a click spins its sparkle or cheers a happy one again, and holding a
    * sad one wrings rain out of it. Leave out where it only shows a state; it is then decorative,
@@ -85,6 +92,11 @@ const HDR_WHITE: Record<MascotColor, string> = {
 // this frame, in `style`, which beats this). Not when pointed at.
 const HDR_REST = '[dynamic-range-limit:standard]'
 
+// How far each mascot that stands for something (`continues`) had come when it went, and when:
+// for the one that takes its place, if it does so within `TAKEOVER` ms.
+const LEFT = new Map<string, { presence: number; at: number }>()
+const TAKEOVER = 400
+
 const HOLD_KEYS = [' ', 'Enter']
 const LOBES = [0, 1, 2, 3]
 
@@ -106,7 +118,7 @@ const describe = (emotion: MascotEmotion) =>
  * Memoized: it is drawn by its motion, not by React, so its parent rendering again (a chat, for
  * every piece of a reply) has nothing to change in it.
  */
-export const Mascot = memo(function Mascot({ emotion, shown = true, interactive, onClick, disclosure, color = 'contrast', reach = DEFAULT_REACH, hdr: swells = true, onShake, className }: MascotProps) {
+export const Mascot = memo(function Mascot({ emotion, shown = true, continues, interactive, onClick, disclosure, color = 'contrast', reach = DEFAULT_REACH, hdr: swells = true, onShake, className }: MascotProps) {
   const frame = useRef<HTMLDivElement>(null)
   const motion = useRef<MascotMotion>(undefined)
   const interior = useId()
@@ -114,13 +126,20 @@ export const Mascot = memo(function Mascot({ emotion, shown = true, interactive,
   // Where the sparkle is not to swell, there is no HDR white laid over it: nothing is there to brighten.
   const hdr = useHdrDisplay() && swells
 
+  // Only one that is there takes another's place: one that is not has nothing to go on with.
+  const there = useEffectEvent(() => shown)
   // Before the first paint, so the drawing is never seen as React left it: the motion draws every
   // frame, the first as it starts. Restarted with `interactive`, which changes the element that moves.
   useLayoutEffect(() => {
-    const started = startMascotMotion(frame.current!, { swells })
+    const before = continues === undefined || !there() ? undefined : LEFT.get(continues)
+    const presence = before && performance.now() - before.at < TAKEOVER ? before.presence : undefined
+    const started = startMascotMotion(frame.current!, { swells, presence })
     motion.current = started
-    return started.stop
-  }, [interactive, swells])
+    return () => {
+      if (continues !== undefined) LEFT.set(continues, { presence: started.presence(), at: performance.now() })
+      started.stop()
+    }
+  }, [interactive, swells, continues])
   useLayoutEffect(() => motion.current?.setShown(shown), [shown, interactive])
   useEffect(() => motion.current?.setEmotion(emotion), [emotion, interactive])
   useEffect(() => motion.current?.setReach(reach), [reach, interactive])

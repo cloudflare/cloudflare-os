@@ -61,7 +61,7 @@ const AutomationDialogContent = ({ title, description, resource, gadget, workspa
         <ul aria-label="Details" className="flex flex-col rounded-(--surface-radius) bg-kumo-tint px-5 py-1">
           {resource && <Fact label="Watches"><ResourceLink {...resource} /></Fact>}
           {gadget && (
-            <Fact label="Runs app">
+            <Fact label="Runs gadget">
               <LinkButton href={gadget.href} onClick={go(gadget.onOpen)} className={LINK}>
                 <span className="truncate">{gadget.title}</span>
                 <ArrowRight02Icon aria-hidden="true" className="size-3.5 text-kumo-subtle" weight="bold" />

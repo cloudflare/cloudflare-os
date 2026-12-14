@@ -26,6 +26,8 @@ export type Template = BlueprintPublicInfo & {
   source?: BlueprintSource
   /** The user uploaded it from a file (`importBlueprint()`), so it is theirs to delete, though no workspace of theirs made it. */
   uploaded?: true
+  /** Someone else's, kept in the user's library by reference, as starring it does: theirs to take out again (`removeBlueprintFromLibrary()`). */
+  saved?: true
   services?: Record<string, TemplateService>
 }
 
@@ -128,7 +130,7 @@ export const templatesOf = ({ featured, library, own, vendors }: TemplateSources
   const put = (info: BlueprintPublicInfo, extra: Partial<Template>) => byId.set(info.id, { ...(byId.get(info.id) ?? info), ...extra })
   for (const info of featured) put(info, { organization: true })
   for (const { id, metadata, pinned, uploaded } of library) {
-    put({ id, metadata, screenshotUrl: blueprintScreenshotUrl(id, metadata) }, uploaded ? { uploaded: true } : {})
+    put({ id, metadata, screenshotUrl: blueprintScreenshotUrl(id, metadata) }, uploaded ? { uploaded: true } : { saved: true })
     if (pinned) stars.add(id)
   }
   for (const { id, metadata, screenshotUrl, source, pinned } of own) {

@@ -22,7 +22,7 @@ export type TemplatesState =
 /** The part of the user's API the templates are read and kept through. */
 export type TemplatesApi = Pick<
   RpcStub<AuthenticatedApi>,
-  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint' | 'importBlueprint'
+  'listFeaturedBlueprints' | 'listLibraryBlueprints' | 'subscribeToOwnBlueprints' | 'listGatekeeperVendors' | 'setBlueprintPinned' | 'openWorkspace' | 'deleteOrphanedBlueprint' | 'importBlueprint' | 'removeBlueprintFromLibrary'
 >
 
 /** A gadget to make a template from, by where it is and what it is called. */
@@ -131,8 +131,11 @@ export class TemplateStore {
     void this.reload()
   }
 
-  /** Reads the featured, the saved and the services again; the user's own are live. */
-  reload = async () => {
+  /**
+   * Reads the featured, the saved and the services again; the user's own are live. The stars are
+   * as read too, unless they are to stay as shown (`readStars` false), which may be ahead of it.
+   */
+  reload = async (readStars = true) => {
     const api = this.#api
     if (!api) return
     const run = ++this.#run
@@ -145,7 +148,7 @@ export class TemplateStore {
       ])
       if (run !== this.#run) return
       this.#read = { featured, library, vendors }
-      this.#derive(true)
+      this.#derive(readStars)
     } catch (error) {
       // What was read stays up when reading it again fails.
       if (run === this.#run && this.#state.status !== 'ready') this.#publish({ status: 'failed', message: messageOf(error) })
@@ -174,7 +177,12 @@ export class TemplateStore {
     const changed = [...new Set([...before, ...after])].filter((id) => before.has(id) !== after.has(id))
     this.#publish({ ...current, stars })
     const api = this.#api
-    Promise.all(changed.map((id) => api.setBlueprintPinned(id, after.has(id)))).catch(() => {
+    // Someone else's, starred from its link, is saved by that: the saved are read again to have
+    // it, with the stars left as shown, as one may be taken off again before the read is back.
+    const saves = changed.some((id) => after.has(id) && !current.templates.some((template) => template.id === id))
+    Promise.all(changed.map((id) => api.setBlueprintPinned(id, after.has(id)))).then(() => {
+      if (saves) void this.reload(false)
+    }, () => {
       // Put back, rather than shown as kept.
       const now = this.#state
       if (now.status === 'ready') this.#publish({ ...now, stars: current.stars })
@@ -375,6 +383,16 @@ export class TemplateStore {
    */
   removeOrphan = async (templateId: string): Promise<void> => {
     await this.#connected().deleteOrphanedBlueprint(templateId)
+    await this.reload()
+  }
+
+  /**
+   * Takes someone else's template out of the user's library (`removeBlueprintFromLibrary()`,
+   * which takes its star with it), then reads the saved again. It stays where it is for everyone
+   * else, and can be starred again from its link.
+   */
+  unsave = async (templateId: string): Promise<void> => {
+    await this.#connected().removeBlueprintFromLibrary(templateId)
     await this.reload()
   }
 

@@ -66,7 +66,7 @@ export const agentAccessChoices = ({ gadget, connections = [] }: { gadget?: Conn
     taken.push(free)
     choices.push({ ...choice, name: free })
   }
-  if (gadget && !gadget.pending) add({ id: gadget.id, title: gadget.title || 'This app', detail: 'This app', kind: 'app', given: true }, GADGET_NAME)
+  if (gadget && !gadget.pending) add({ id: gadget.id, title: gadget.title || 'This gadget', detail: 'This gadget', kind: 'app', given: true }, GADGET_NAME)
   for (const { id, name, title, kind, service } of gadget?.bound ?? []) {
     add({ id, title, detail: service?.name ?? WORDS[kind], ...drawnAs(kind, service), given: true }, name)
   }

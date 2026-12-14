@@ -27,7 +27,8 @@ export const MessagePage = memo(function MessagePage({ page, scrollRef, onLayout
   const mounted = visible || focused || height === undefined
 
   useEffect(() => {
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
+    // The last of what it is told at once: the first is where it was before, where it left and came back in a moment.
+    const observer = new IntersectionObserver((entries) => setVisible(entries.at(-1)!.isIntersecting), {
       root: scrollRef.current,
       rootMargin: `${PAGE_OVERSCAN_PX}px 0px`,
     })

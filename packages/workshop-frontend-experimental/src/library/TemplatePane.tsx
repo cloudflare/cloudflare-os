@@ -31,8 +31,9 @@ export type TemplatePaneProps = {
  * One template's page (`TemplatePageView`) over what it shows: the template, whether it is
  * starred, which of the services it needs the user has connected, and the latest created others of
  * its kind. One that is not listed, as one whose link was shared, is read on its own. Use template
- * sets up what it needs and makes it (`UseTemplate`). Its more menu saves it as a file, and for a
- * deployment admin features it (`useTemplateFeaturing`).
+ * sets up what it needs and makes it (`UseTemplate`). Its more menu saves it as a file, for a
+ * deployment admin features it (`useTemplateFeaturing`), and takes one the user saved out of
+ * their library.
  */
 export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack, onMade }: TemplatePaneProps) => {
   const { state, setStars } = useTemplates()
@@ -44,7 +45,7 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const listed = templates.find(({ id }) => id === templateId)
   const shared = useSharedTemplate(templateId, state.status === 'ready' && !listed)
   const template = listed ?? (shared.status === 'ready' ? shared.info : undefined)
-  useDocumentTitle(template?.metadata.title ?? 'Template')
+  useDocumentTitle(template?.metadata.title ?? 'Blueprint')
 
   // One the user made can be released to and deleted from the workspace it was made in, while
   // that is there; one whose workspace is gone, or that they uploaded, only deleted, from their account.
@@ -52,8 +53,11 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const madeIn = hold?.kind === 'workspace' ? hold.workspaceId : undefined
   // The gadget it was made from, whose connections it says something of. One made before that was recorded names none.
   const madeFrom = listed?.source?.type === 'workspace' ? listed.source.gadgetId : undefined
-  // Deleted, there is nothing here to show: back to the templates.
+  // Deleted, or taken out of the library, there is nothing here to show: back to the templates.
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
+  // Someone else's that the user saved, as by starring it, is theirs to take out again. One the
+  // organization features stays listed either way, so there it is only its star.
+  const saved = listed?.saved && !listed.mine && !listed.organization
 
   const { download, downloading, problem: downloadProblem } = useTemplateDownload()
   const { featuring, problem: featuringProblem } = useTemplateFeaturing(templateId)
@@ -89,8 +93,8 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
           problem: owner.problem,
           orphaned: hold.kind === 'orphaned',
         }}
-        more={{ onDownload: template && download && (() => download(template)), downloading, featuring }}
-        problem={downloadProblem ?? featuringProblem}
+        more={{ onDownload: template && download && (() => download(template)), downloading, featuring, onRemove: saved ? () => owner.unsave(templateId) : undefined, removing: owner.busy !== undefined }}
+        problem={downloadProblem ?? featuringProblem ?? (hold ? undefined : owner.problem)}
         related={template ? recentlyAdded(templates).filter((other) => other.id !== template.id && templateType(other).id === templateType(template).id).slice(0, RELATED) : []}
         onOpenTemplate={onOpenTemplate}
         templateHref={templateHref}

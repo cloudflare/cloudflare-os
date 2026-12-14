@@ -171,7 +171,7 @@ export const GadgetSettingsView = ({
     <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
       {workspace && onOpenWorkspace && <WorkspaceCrumb id={workspace.id} title={workspace.title} label={workspace.label} look={workspace.look} onOpen={onOpenWorkspace} />}
       <HeaderBubble>
-        <Button icon={ArrowLeft01Icon} onClick={onBack}>Back to app</Button>
+        <Button icon={ArrowLeft01Icon} onClick={onBack}>Back to gadget</Button>
       </HeaderBubble>
     </nav>
   )
@@ -197,7 +197,7 @@ export const GadgetSettingsView = ({
               icon={Share08Icon}
               title={`${title || 'This gadget'} was shared with you`}
               description="Its settings are for whoever builds in its workspace."
-              action={{ label: 'Back to app', onClick: onBack }}
+              action={{ label: 'Back to gadget', onClick: onBack }}
             />
           )}
         </div>
@@ -335,10 +335,10 @@ export const GadgetSettingsView = ({
                   <SettingRow
                     title="Updates"
                     description={templateUpdate.status === 'available'
-                      ? 'There’s a newer version of its template. The update opens in a new chat, where you can try it before accepting it.'
+                      ? 'There’s a newer version of its blueprint. The update opens in a new chat, where you can try it before accepting it.'
                       : templateUpdate.status === 'upToDate'
-                        ? 'It has the latest version of its template.'
-                        : 'Its template may have a newer version. The update opens in a new chat, where you can try it before accepting it.'}
+                        ? 'It has the latest version of its blueprint.'
+                        : 'Its blueprint may have a newer version. The update opens in a new chat, where you can try it before accepting it.'}
                   >
                     {templateUpdate.status === 'upToDate'
                       ? <span className="shrink-0 text-kumo-subtle">Up to date</span>
@@ -347,20 +347,20 @@ export const GadgetSettingsView = ({
                 )}
                 {templateSwitch && (
                   <SettingRow
-                    title={templateSwitch.follows ? 'Switch template' : 'Update from a template'}
+                    title={templateSwitch.follows ? 'Switch blueprint' : 'Update from a blueprint'}
                     description={templateSwitch.follows
-                      ? 'Update it from a different template, given its link or ID. Once you accept the update, it follows that one.'
-                      : 'Merge a template’s latest version into it, given the template’s link or ID. Once you accept the update, it follows that template.'}
+                      ? 'Update it from a different blueprint, given its link or ID. Once you accept the update, it follows that one.'
+                      : 'Merge a blueprint’s latest version into it, given the blueprint’s link or ID. Once you accept the update, it follows that blueprint.'}
                   >
                     <Button onClick={templateSwitch.onSwitch}>{templateSwitch.follows ? 'Switch…' : 'Update…'}</Button>
                   </SettingRow>
                 )}
                 {template && offersCreate && (
                   <SettingRow
-                    title="Create template"
-                    description="Let others copy your app. They get their own separate copy to start from, connected to their own accounts."
+                    title="Create blueprint"
+                    description="Let others copy your gadget. They get their own separate copy to start from, connected to their own accounts."
                   >
-                    <Button onClick={template.onCreate}>Create template…</Button>
+                    <Button onClick={template.onCreate}>Create blueprint…</Button>
                   </SettingRow>
                 )}
                 {exports && (
@@ -389,7 +389,7 @@ export const GadgetSettingsView = ({
                     <MadeTemplateSettings
                       key={each.id}
                       template={each}
-                      title={made.length === 1 ? 'Template' : 'Templates'}
+                      title={made.length === 1 ? 'Blueprint' : 'Blueprints'}
                       busy={template.busy !== undefined}
                       onOpen={() => template.onOpen(each.id)}
                       onEdit={(edits) => template.onEdit(each.id, edits)}

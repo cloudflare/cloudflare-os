@@ -53,7 +53,7 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
 
   const remove = (id: string) => {
     if (workspaceId === undefined) return
-    run(id, 'delete the template', async () => {
+    run(id, 'delete the blueprint', async () => {
       try {
         await templateStore.remove(workspaceId, id)
       } catch (error) {
@@ -71,7 +71,7 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
     /** Whether deleting it stopped part-way here, so that it is finished by deleting it (`MadeTemplate.unfinished` `'delete'`). */
     deleteStopped: (id: string) => deleteStopped.has(id),
     release: (id: string, changes: BlueprintUnpublishedChanges) => {
-      if (workspaceId !== undefined) run(id, 'update the template', () => templateStore.release(workspaceId, id, changes))
+      if (workspaceId !== undefined) run(id, 'update the blueprint', () => templateStore.release(workspaceId, id, changes))
     },
     /**
      * Finishes its last change, where that stopped part-way: deletes it again where deleting it
@@ -79,7 +79,7 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
      */
     retry: (id: string) => {
       if (deleteStopped.has(id)) return remove(id)
-      if (workspaceId !== undefined) run(id, 'finish the template’s last change', () => templateStore.retry(workspaceId, id))
+      if (workspaceId !== undefined) run(id, 'finish the blueprint’s last change', () => templateStore.retry(workspaceId, id))
     },
     /**
      * Keeps a new title and what it is for, what was done to its picture, and what it says of the
@@ -104,8 +104,13 @@ export const useTemplateOwner = (workspaceId: string | undefined, { onChange, on
     },
     remove,
     /** Deletes one with no workspace to delete it from: one whose workspace is gone, or one the viewer uploaded. */
-    removeOrphan: (id: string) => run(id, 'delete the template', async () => {
+    removeOrphan: (id: string) => run(id, 'delete the blueprint', async () => {
       await templateStore.removeOrphan(id)
+      onRemoved?.()
+    }),
+    /** Takes one that is someone else's out of the viewer's library, where starring it put it. */
+    unsave: (id: string) => run(id, 'remove the blueprint', async () => {
+      await templateStore.unsave(id)
       onRemoved?.()
     }),
   }

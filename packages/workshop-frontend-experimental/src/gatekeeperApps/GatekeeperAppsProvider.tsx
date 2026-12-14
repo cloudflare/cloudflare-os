@@ -4,13 +4,16 @@ import { ConnectedAccounts } from '@/connections/ConnectedAccounts'
 import { useApi } from '@/rpc/ApiContext'
 import { GatekeeperAppsContext } from './GatekeeperAppsContext'
 
+// Apps this UI leaves out: Scheduled Tasks', as Automations does what it does here.
+const LEFT_OUT = new Set(['scheduler'])
+
 /**
  * Reads the management apps of the user's gatekeepers (`listGatekeeperApps()`) for everything
  * beneath it, on each new connection, with what was read before up meanwhile. An app comes with
  * its gatekeeper's account and goes with it, which the backend tells of no change to: so the list
  * is read again each time the user's accounts change (`subscribeConnectedAccounts()`), as when a
  * tool is turned on in the connections or by an agent, or an account disconnected. What could not
- * be read leaves what was.
+ * be read leaves what was. Scheduled Tasks' app is left out, as Automations stands in for it.
  */
 export const GatekeeperAppsProvider = ({ children }: { children: ReactNode }) => {
   const { api, reconnecting } = useApi()
@@ -25,7 +28,7 @@ export const GatekeeperAppsProvider = ({ children }: { children: ReactNode }) =>
     const read = () => {
       const asked = ++reads
       api.listGatekeeperApps().then((list) => {
-        if (!cancelled && asked === reads) setApps(list)
+        if (!cancelled && asked === reads) setApps(list.filter(({ id }) => !LEFT_OUT.has(id)))
       }, () => {})
     }
     // Which accounts there are, and not what is said of them, such as that one needs signing in to again.

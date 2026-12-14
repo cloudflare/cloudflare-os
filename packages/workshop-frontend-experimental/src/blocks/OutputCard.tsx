@@ -11,7 +11,9 @@ export type OutputCardProps = {
   kind: 'gadget' | 'worktree'
   /** Created in this chat and not accepted yet. */
   draft?: boolean
-  /** What the gadget is, when its blueprint says; otherwise it reads as an app. */
+  /** Not accepted yet, it waits for someone to keep it, which it says. Not in a chat that keeps its changes by itself. */
+  waits?: boolean
+  /** What the gadget is, when its blueprint says; otherwise it reads as a gadget. */
   format?: { noun: string; icon: FormatIconName }
   /** The output's own page, so that it can be opened in another tab. */
   href?: string
@@ -23,12 +25,12 @@ export type OutputCardProps = {
 
 const caption = ({ kind, draft, format }: Pick<OutputCardProps, 'kind' | 'draft' | 'format'>) => {
   if (kind === 'worktree') return 'Worktree · Click to open its code'
-  const noun = format?.noun ?? 'App'
+  const noun = format?.noun ?? 'Gadget'
   return draft ? `New ${noun.toLowerCase()} · Click to preview` : `${noun} · Click to open`
 }
 
 /** Something the agent made that can be opened: a document, an app, a checkout of code. */
-export const OutputCard = ({ title, kind, draft, format, href, onOpen, pin }: OutputCardProps) => (
+export const OutputCard = ({ title, kind, draft, waits = true, format, href, onOpen, pin }: OutputCardProps) => (
   <PinTrigger source={pin}>
     <LinkButton
       href={href}
@@ -39,12 +41,14 @@ export const OutputCard = ({ title, kind, draft, format, href, onOpen, pin }: Ou
         {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <FormatIcon name={format?.icon} className="size-6" />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate font-medium text-kumo-default">{title}</span>
-        <span className="flex min-w-0 items-center gap-2 text-sm text-kumo-subtle">
-          {/* Without the ring Kumo gives a badge in a link that is pointed at: the card says that already. */}
-          {draft && <Badge variant="neutral" className="[a:hover_&]:ring-0">Draft</Badge>}
-          <span className="truncate">{caption({ kind, draft, format })}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium text-kumo-default">{title}</span>
+          {/* Waiting for someone to keep it, as an action card says beside its title. Without the
+              ring Kumo gives a badge in a link that is pointed at: the card says that already. And
+              without the height of its outline, so the title's line is as tall with it as without. */}
+          {draft && waits && <Badge variant="outline" className="-my-px shrink-0 [a:hover_&]:ring-0">Waiting</Badge>}
         </span>
+        <span className="truncate text-sm text-kumo-subtle">{caption({ kind, draft, format })}</span>
       </span>
       <ArrowUpRight01Icon aria-hidden="true" weight="bold" className="size-4 shrink-0 text-kumo-subtle group-hover:text-kumo-default" />
     </LinkButton>

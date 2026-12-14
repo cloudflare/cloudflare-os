@@ -56,7 +56,7 @@ type Placement =
       besideChat?: boolean
       /**
        * Goes to the one shown's own page, as it is kept rather than as the page beside it has it,
-       * from more: what it says (`Open app`) and doing it.
+       * from more: what it says (`Open gadget`) and doing it.
        */
       openPage?: { label: string; onOpen: () => void }
     }
@@ -133,9 +133,9 @@ const TUCK = HEADER_HEIGHT
 // The surface's top corners, the card's own (`rounded-3xl`).
 // What the template's item says, by where the app stands as one.
 const TEMPLATE_ITEMS = {
-  none: { label: 'Create template', description: 'Let others copy your app' },
-  changes: { label: 'Release update', description: 'Release your latest changes to the template' },
-  current: { label: 'Copy template link', description: 'Let others copy your app' },
+  none: { label: 'Create blueprint', description: 'Let others copy your gadget' },
+  changes: { label: 'Release update', description: 'Release your latest changes to the blueprint' },
+  current: { label: 'Copy blueprint link', description: 'Let others copy your gadget' },
 } as const
 
 const ShareItems = ({ onInvite, template }: Pick<SidePaneProps, 'onInvite' | 'template'>) => {
@@ -143,7 +143,7 @@ const ShareItems = ({ onInvite, template }: Pick<SidePaneProps, 'onInvite' | 'te
   return (
     <>
       {onInvite && (
-        <DropdownMenu.Item illustration={<Illustration name="invite" />} onSelect={onInvite} description="Let others use this app with you">Invite people</DropdownMenu.Item>
+        <DropdownMenu.Item illustration={<Illustration name="invite" />} onSelect={onInvite} description="Let others use this gadget with you">Invite people</DropdownMenu.Item>
       )}
       {template && item && (
         <DropdownMenu.Item illustration={<Illustration name="template" />} onSelect={template.onOpen} description={item.description}>{item.label}</DropdownMenu.Item>
@@ -346,7 +346,7 @@ export const SidePane = (props: SidePaneProps) => {
               <HeaderBubble origin="end">
                 <DropdownMenu icon={MoreHorizontalIcon} aria-label={active ? `More for ${active.title}` : 'More'} align="end">
                   {onViewCode && (viewingCode
-                    ? <DropdownMenu.Item icon={ViewIcon} onSelect={onViewCode}>Show the app</DropdownMenu.Item>
+                    ? <DropdownMenu.Item icon={ViewIcon} onSelect={onViewCode}>Show the gadget</DropdownMenu.Item>
                     : <DropdownMenu.Item icon={CodeIcon} onSelect={onViewCode}>Show the code</DropdownMenu.Item>)}
                   {shareInMore && (
                     <DropdownMenu.Submenu label="Share" icon={Share08Icon}>
@@ -365,7 +365,7 @@ export const SidePane = (props: SidePaneProps) => {
                     </DropdownMenu.Submenu>
                   )}
                   {onOpenSettings && (openPage || onReload || snapshot || onDownload || exports || shareInMore || onViewCode) && <DropdownMenu.Separator />}
-                  {onOpenSettings && <DropdownMenu.Item icon={Settings02Icon} onSelect={onOpenSettings}>App settings</DropdownMenu.Item>}
+                  {onOpenSettings && <DropdownMenu.Item icon={Settings02Icon} onSelect={onOpenSettings}>Gadget settings</DropdownMenu.Item>}
                 </DropdownMenu>
               </HeaderBubble>
             )}
@@ -374,7 +374,7 @@ export const SidePane = (props: SidePaneProps) => {
               <HeaderBubble key="share" origin="end">
                 <DropdownMenu
                   icon={template?.copy === 'copied' ? Tick02Icon : template?.copy === 'failed' ? Cancel01Icon : Share08Icon}
-                  aria-label={template?.copy === 'copied' ? 'Template link copied' : template?.copy === 'failed' ? 'Couldn’t copy the template link' : 'Share'}
+                  aria-label={template?.copy === 'copied' ? 'Blueprint link copied' : template?.copy === 'failed' ? 'Couldn’t copy the blueprint link' : 'Share'}
                   align="end"
                   inPlace
                 >

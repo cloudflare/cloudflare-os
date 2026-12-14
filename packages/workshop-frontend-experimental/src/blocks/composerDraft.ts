@@ -404,7 +404,7 @@ export const linkSite = (url: string) => {
 /** What a pill is, said to whoever cannot see it. */
 export const pillLabel = (pill: NewDraftPill) => {
   if (pill.itemType === 'command') return `${pill.data.kind === 'skill' ? 'Skill' : 'Command'}: ${pill.data.title}`
-  if (pill.itemType === 'format') return pill.data.template ? `Start with the ${pill.data.noun} template` : `Start with ${pill.data.noun}`
+  if (pill.itemType === 'format') return pill.data.template ? `Start with the ${pill.data.noun} blueprint` : `Start with ${pill.data.noun}`
   if (pill.itemType === 'link') return `Link: ${pill.data.url}`
   if (pill.itemType === 'focus') return `Viewing: ${focusLabel(pill.data)}`
   return `Connection: ${pill.data.title}`

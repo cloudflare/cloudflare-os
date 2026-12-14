@@ -100,6 +100,7 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
     disableHook: vi.fn<Overseer['disableHook']>(async () => {}),
     setChatTitle: vi.fn<Overseer['setChatTitle']>(async () => {}),
     mergeChanges: vi.fn<Overseer['mergeChanges']>(async () => ({ outcome: 'merged' })),
+    setChatMode: vi.fn<Overseer['setChatMode']>(async () => {}),
     listSlashCommands: vi.fn<Overseer['listSlashCommands']>(async () => []),
     updateChatFromMainline: vi.fn<Overseer['updateChatFromMainline']>(async () => ({ conflictPaths: [] })),
     revertChanges: vi.fn<Overseer['revertChanges']>(async () => {}),
@@ -204,7 +205,8 @@ const log = (change: Partial<ActionLogEntry & { type: 'action' }> = {}): ActionL
   resourceTitle: 'Jira',
   createdAt: new Date(0),
   state: 'pending',
-  description: { title: 'Create issue', description: '', implementsRevert: false, autoApprovable: false },
+  // The agent waits on it, so it asks under the conversation, by itself.
+  description: { title: 'Create issue', description: '', implementsRevert: false, autoApprovable: false, awaitDecision: true },
   ...change,
 })
 
@@ -753,6 +755,23 @@ describe('ChatSession', () => {
       expect(ready(session)).toMatchObject({ activity: 'Floating ideas', work: [{ type: 'thinking', text: 'The window is a constant.' }] })
     })
 
+    it('gives what was thought as the same step while the reply after it is written, and a new one when more is thought', async () => {
+      const { session, stream } = await working()
+      stream({ type: 'reasoningDelta', delta: 'The window is a constant.' })
+      const thinking = ready(session).work[0]
+      expect(thinking).toMatchObject({ type: 'thinking', running: true })
+
+      stream({ type: 'textDelta', delta: 'It is ' })
+      const thought = ready(session).work[0]
+      expect(thought).toMatchObject({ type: 'thinking', running: false })
+      stream({ type: 'textDelta', delta: 'thirty days.' })
+      expect(ready(session).work).toMatchObject([{ type: 'thinking' }, { type: 'writing', text: 'It is thirty days.' }])
+      expect(ready(session).work[0]).toBe(thought)
+
+      stream({ type: 'reasoningDelta', delta: ' Or is it?' })
+      expect(ready(session).work[0]).not.toBe(thought)
+    })
+
     it('says what a call is doing while it is written: what it is, its file, its content so far, and when its input is complete', async () => {
       const { session, stream } = await working()
 
@@ -1024,9 +1043,9 @@ describe('ChatSession', () => {
       // Nothing is assumed: the card changes only when the workspace reports the record.
       expect(ready(session).pinned).toMatchObject([{ state: 'pending' }])
 
+      // Where it waited, as nothing has been said since.
       fake.actions().entry(log({ state: 'approved', resolvedBy: userAuthor }))
-      expect(ready(session).pinned).toEqual([])
-      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'approved', resolution: 'Approved by User' })
+      expect(ready(session).pinned).toMatchObject([{ kind: 'action', state: 'approved', resolution: 'Approved by User' }])
     })
 
     it('denies through the workspace', async () => {
@@ -1036,7 +1055,7 @@ describe('ChatSession', () => {
       fake.actions().entry(log({ state: 'rejected', resolvedBy: userAuthor }))
 
       expect(fake.rejectAction).toHaveBeenCalledExactlyOnceWith(7)
-      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'denied' })
+      expect(ready(session).pinned.at(-1)).toMatchObject({ kind: 'action', state: 'denied' })
     })
 
     it('stops asking when a rule approves the action instead', async () => {
@@ -1045,7 +1064,7 @@ describe('ChatSession', () => {
       fake.actions().entry(log({ state: 'approved', resolvedBy: userAuthor, autoApproved: true }))
 
       expect(ready(session).pinned).toEqual([])
-      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'approved', resolution: 'Auto-approved (User’s rule)' })
+      expect(ready(session).items.at(-1)).toMatchObject({ kind: 'action', state: 'approved', resolution: 'Auto-approved' })
     })
 
     it('ignores a record no loaded message shows', async () => {
@@ -1147,6 +1166,21 @@ describe('ChatSession', () => {
         sending: false,
         epoch: undefined,
       })
+    })
+
+    it('does not ask about actions before every one that waits is listed, as one from further back shows only then', async () => {
+      const acting: AiChatMetadata = { ...chat(0, 'Chat', 1), pendingActions: 2 }
+      const fake = fakeOverseer(Promise.resolve([acting]))
+      const listed = deferred<Awaited<ReturnType<Overseer['listActions']>>>()
+      fake.listActions.mockReturnValueOnce(listed.promise)
+      const session = await started(fake)
+      vi.useFakeTimers()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBeUndefined()
+
+      listed.resolve({ entries: [] })
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toMatchObject({ actions: 2 })
     })
 
     it('asks about the actions waiting in a chat that changes no code, saying how many', async () => {
@@ -1264,6 +1298,20 @@ describe('ChatSession', () => {
       expect(ready(session).actionError).toBeUndefined()
     })
 
+    it('keeps no action past the last one shown waiting, however often it tries', async () => {
+      const queued = (id: number) => log({ id, description: { title: 'Create issue', description: '', implementsRevert: false, autoApprovable: false } })
+      const { fake, session } = await workingOn([changes(1, binding), actionMessage(2, queued(4)), actionMessage(3, queued(9)), actionMessage(4, log({ id: 12, state: 'approved' }))])
+      fake.mergeChanges.mockResolvedValueOnce({ outcome: 'stale' })
+      await session.keepChanges()
+      expect(fake.mergeChanges.mock.calls).toEqual([[0, { through: 9 }], [0, { through: 9 }]])
+    })
+
+    it('keeps no action where none is shown waiting', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.keepChanges()
+      expect(fake.mergeChanges).toHaveBeenCalledExactlyOnceWith(0, { through: -1 })
+    })
+
     it('leaves them waiting when what was kept elsewhere conflicts with them', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       fake.mergeChanges.mockResolvedValueOnce({ outcome: 'stale' })
@@ -1282,10 +1330,151 @@ describe('ChatSession', () => {
       expect(ready(session).actionError).toMatch(/could not be carried out/)
     })
 
+    it('keeps them, then keeps what the chat changes from now on by itself', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.keepAlways()
+      expect(fake.mergeChanges).toHaveBeenCalledBefore(fake.setChatMode)
+      expect(fake.setChatMode).toHaveBeenCalledExactlyOnceWith(0, 'auto')
+    })
+
+    it('leaves a mode chosen while they were being kept as it was chosen', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      let kept = () => {}
+      fake.mergeChanges.mockReturnValueOnce(new Promise((resolve) => { kept = () => resolve({ outcome: 'merged' }) }))
+      const keeping = session.keepAlways()
+      await session.setMode('fork')
+      kept()
+      await keeping
+      expect(fake.setChatMode).toHaveBeenCalledExactlyOnceWith(0, 'fork')
+    })
+
+    it('stays in Review where they could not be kept', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      fake.mergeChanges.mockResolvedValueOnce({ outcome: 'failed' })
+      await session.keepAlways()
+      expect(fake.setChatMode).not.toHaveBeenCalled()
+      expect(ready(session).actionError).toMatch(/could not be carried out/)
+    })
+
+    it('holds the question as it is while its answer lands piece by piece, then puts it away', async () => {
+      const { fake, session, endTurn } = await workingOn([changes(1, binding)])
+      vi.useFakeTimers()
+      await endTurn()
+      fake.server().metadata({ ...proposing(), pendingActions: 1 })
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      const asked = ready(session).keep
+      expect(asked?.actions).toBe(1)
+
+      let merged: (() => void) | undefined
+      fake.mergeChanges.mockImplementationOnce(() => new Promise((resolve) => { merged = () => resolve({ outcome: 'merged' }) }))
+      const keeping = session.keepChanges()
+      await flush()
+      // The action is carried out first: the code is still to be kept, which is not asked about afresh.
+      fake.server().metadata(proposing())
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBe(asked)
+
+      fake.server().metadata(chat(0, 'Chat', 1))
+      merged?.()
+      await keeping
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBeUndefined()
+    })
+
+    it('asks again about what is left once an answer that could not all be carried out is done', async () => {
+      const { fake, session, endTurn } = await workingOn([changes(1, binding)])
+      vi.useFakeTimers()
+      await endTurn()
+      fake.server().metadata({ ...proposing(), pendingActions: 1 })
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+
+      fake.mergeChanges.mockImplementationOnce(async () => {
+        fake.server().metadata(proposing())
+        return { outcome: 'failed' }
+      })
+      await session.keepChanges()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toMatchObject({ actions: 0 })
+      expect(ready(session).actionError).toMatch(/could not be carried out/)
+    })
+
+    it('denies the actions alone, and keeps what is left', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.denyActions([4, 5])
+      expect(fake.rejectAction.mock.calls).toEqual([[4], [5]])
+      expect(fake.rejectAction).toHaveBeenCalledBefore(fake.mergeChanges)
+      expect(fake.revertChanges).not.toHaveBeenCalled()
+    })
+
+    it('denies some of the actions, the latest first, and keeps nothing', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      await session.rejectActions([4, 7, 5])
+      expect(fake.rejectAction.mock.calls).toEqual([[7], [5], [4]])
+      expect(fake.mergeChanges).not.toHaveBeenCalled()
+    })
+
     it('discards all of them', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       await session.discardChanges()
       expect(fake.revertChanges).toHaveBeenCalledExactlyOnceWith(0, 0)
+    })
+  })
+
+  describe('how its changes are kept', () => {
+    it('shows the mode asked for at once, and the chat’s once it answers', async () => {
+      const { fake, session } = await workingOn([])
+      let answer: (() => void) | undefined
+      fake.setChatMode.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve() }))
+      expect(ready(session).mode).toBe('review')
+      const asked = session.setMode('auto')
+      expect(ready(session).mode).toBe('auto')
+      fake.server().metadata({ ...proposing(), mode: 'auto' })
+      answer?.()
+      await asked
+      expect(ready(session).mode).toBe('auto')
+    })
+
+    it('stays as asked once the chat answers, though its metadata has yet to say so', async () => {
+      const { session } = await workingOn([])
+      await session.setMode('auto')
+      expect(ready(session).mode).toBe('auto')
+    })
+
+    it('shows the last of several asked for, whichever is answered first', async () => {
+      const { fake, session } = await workingOn([])
+      const answers: (() => void)[] = []
+      fake.setChatMode.mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve()) }))
+      const asked = [session.setMode('auto'), session.setMode('review'), session.setMode('auto')]
+      answers[0]()
+      await asked[0]
+      answers[1]()
+      await asked[1]
+      expect(ready(session).mode).toBe('auto')
+      answers[2]()
+      await asked[2]
+      expect(ready(session).mode).toBe('auto')
+    })
+
+    it('asks nothing, and shows nothing, of a chat that has yet to load', async () => {
+      const fake = fakeOverseer(deferred<AiChatMetadata[]>().promise)
+      fake.getChatHistory.mockReturnValueOnce(deferred<AiChatHistoryPage>().promise)
+      const session = new ChatSession(() => fake.overseer, 0)
+      session.start()
+      await session.setMode('auto')
+      expect(session.getSnapshot()).toEqual({ status: 'loading' })
+      expect(fake.setChatMode).not.toHaveBeenCalled()
+      session.stop()
+    })
+
+    it('puts it back, with why, where the workspace refuses it', async () => {
+      const { fake, session } = await workingOn([])
+      fake.setChatMode.mockRejectedValueOnce(new Error('every change must be reviewed'))
+      await session.setMode('auto')
+      expect(ready(session).mode).toBe('review')
+      expect(ready(session).actionError).toMatch(/reviewed/)
     })
   })
 

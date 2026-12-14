@@ -133,7 +133,7 @@ const TileCell = ({ tile, ...state }: { tile: PinnedTile } & TileState) => (
  * The workspaces and apps pinned to the sidebar, in one order, as tiles in lines over everything
  * else in it: each its icon over its title, a workspace marked as its row would be. While something
  * is dragged to be pinned (`drag`), the area is tinted and opens out of nothing if it was empty,
- * saying "Pin workspace" or "Pin app"; over it, the others make way for the place it would take
+ * saying "Pin workspace" or "Pin gadget"; over it, the others make way for the place it would take
  * (`CardGridMotion`, as the Library's cards do), and a tile being dragged leaves its own place.
  * Its height springs to what it holds.
  */
@@ -218,7 +218,7 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
                           drag.over ? 'text-kumo-default' : 'text-kumo-subtle',
                         )}
                       >
-                        {isAppPinKey(drag.key) ? 'Pin app' : 'Pin workspace'}
+                        {isAppPinKey(drag.key) ? 'Pin gadget' : 'Pin workspace'}
                       </span>
                     )}
                   </div>
