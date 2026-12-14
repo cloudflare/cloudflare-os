@@ -106,5 +106,16 @@ it("checks each supported connection once for its creator, including a legacy bi
     getFacet.mockClear();
     await impl.preflightShare([alice], "workspace", "collaborator");
     expect(getFacet).toHaveBeenCalledExactlyOnceWith(4);
+
+    // Acquiring the facet can consume the remaining budget. Do not start a late provider call.
+    using clock = vi.spyOn(Date, "now");
+    describeAccess.mockClear();
+    getFacet.mockImplementationOnce(async () => {
+      clock.mockReturnValue(Date.now() + 5_000);
+      return { describeAccess };
+    });
+    const late = await impl.preflightShare([alice], "workspace", "collaborator");
+    expect(late.connections.find(c => c.gatekeeperId === 4)?.byRecipient[alice]).toEqual({ status: "unknown" });
+    expect(describeAccess).not.toHaveBeenCalled();
   });
 });
