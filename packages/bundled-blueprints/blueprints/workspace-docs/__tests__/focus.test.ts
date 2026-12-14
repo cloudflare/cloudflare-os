@@ -1170,4 +1170,36 @@ describe("the heading being read", () => {
     place("a", 60);
     expect(headingInView(editor, 40, false)).toBeNull();
   });
+
+  it("uses rendered bounds for display:contents headings and skips ones with none", () => {
+    const dc = editorWith(
+      '<h2 data-block-id="mid">Middle section</h2><h2 data-block-id="later" style="display:contents">Later section</h2><h2 data-block-id="after">After out-of-flow</h2><h2 data-block-id="empty" style="display:contents">Empty bounds</h2><h2 data-block-id="hid" style="display:none">Hidden</h2>',
+    );
+    at(dc, "mid").getBoundingClientRect = () => new DOMRect(0, 10, 100, 20);
+    at(dc, "later").getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    at(dc, "after").getBoundingClientRect = () => new DOMRect(0, 25, 100, 20);
+    at(dc, "empty").getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    at(dc, "hid").getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    const origSelect = Range.prototype.selectNode;
+    const origRect = Range.prototype.getBoundingClientRect;
+    let currentNode: Node | null = null;
+    Range.prototype.selectNode = function (node: Node) { currentNode = node; return origSelect.call(this, node); };
+    Range.prototype.getBoundingClientRect = () =>
+      currentNode?.textContent === "Later section" ? new DOMRect(0, 2277, 120, 20) : new DOMRect(0, 0, 0, 0);
+    try {
+      // Later section is at y=2277 (below line=40), so the later normal-flow sibling at y=25 wins.
+      expect(headingInView(dc, 40, false)).toEqual({ anchor: "block/after", label: "After out-of-flow" });
+      expect(headingInView(dc, 20, false)).toEqual({ anchor: "block/mid", label: "Middle section" });
+      // At line=2300 both Later section (y=2277) and After (y=25) are above the line; DOM order picks After.
+      expect(headingInView(dc, 2300, false)).toEqual({ anchor: "block/after", label: "After out-of-flow" });
+      // Move After below line=2300 so Later section is the last heading above line.
+      at(dc, "after").getBoundingClientRect = () => new DOMRect(0, 2500, 100, 20);
+      expect(headingInView(dc, 2300, false)).toEqual({ anchor: "block/later", label: "Later section" });
+      // At bottom, boxless headings with no rendered bounds and display:none headings are skipped.
+      expect(headingInView(dc, 40, true)).toEqual({ anchor: "block/after", label: "After out-of-flow" });
+    } finally {
+      Range.prototype.selectNode = origSelect;
+      Range.prototype.getBoundingClientRect = origRect;
+    }
+  });
 });

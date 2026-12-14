@@ -1295,8 +1295,10 @@ export function describeUnits(editor: Element, units: Element[]): FocusSpot | nu
 export function headingInView(editor: Element, line: number, atBottom: boolean): FocusSpot | null {
   let found: Element | null = null;
   for (const n of editor.children) {
-    if (!isHeading(n) || !anchorOf(n) || !headingLabel(n)) continue;
-    if (!atBottom && n.getBoundingClientRect().top > line) break;
+    if (!isHeading(n) || !anchorOf(n) || !headingLabel(n) || isBoxHidden(n) || computedDisplay(n) === "none") continue;
+    const rect = isContentsDisplay(n) ? visibleContentsRect(n) : n.getBoundingClientRect();
+    if (!rect) continue;
+    if (!atBottom && rect.top > line) continue;
     found = n;
   }
   return found && { anchor: anchorOf(found)!, label: fitLabel(headingLabel(found)) };
