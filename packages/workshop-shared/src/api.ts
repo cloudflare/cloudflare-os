@@ -7226,7 +7226,7 @@ export interface Overseer extends RpcTarget {
   listCollaborators(): Promise<CollaboratorInfo[]>;
 
   /**
-   * Can the recipients read what this grant requires? Pass at most 100 recipients per call.
+   * Can the recipients read what this grant requires? At most 100 recipients, each up to 254 characters.
    * Live checks run only for the connection creator. Observer verification remains authoritative.
    */
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
@@ -10282,10 +10282,10 @@ export type PreflightResult =
       resources?: { url: string }[];
     };
 
-/** One in-scope connection's results, keyed by trimmed, lowercased recipient email. */
+/** One in-scope connection's results, in input order after trimming, lowercasing and deduplication. */
 export type PreflightConnectionReport = {
   gatekeeperId: WorkpieceId;
-  byRecipient: Record<string, PreflightResult>;
+  recipients: { recipient: string; result: PreflightResult }[];
 };
 
 /** The advisory results of Overseer.preflightShare(). */
