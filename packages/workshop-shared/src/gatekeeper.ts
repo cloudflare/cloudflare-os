@@ -1386,8 +1386,10 @@ export interface Gatekeeper<Session> extends DurableObject {
   ): Promise<{allowedObserverIds: string[]}>;
 
   /**
-   * Describe the read audience independently of any prospective observer. Even an empty list
-   * asks about the binding itself. Advisory only: does not replace observer verification.
+   * Describe the read audience independently of any prospective observer. Mirror addObserver()
+   * for binding-wide requirements and verifyObserverAccess() for the requested subresources;
+   * report only the requirements that apply. An empty list still asks about the binding.
+   * Advisory only: does not replace observer verification.
    */
   describeAccess?(subresources: string[]): Promise<AccessDescription>;
 

@@ -14389,6 +14389,7 @@ class OverseerImpl implements AgentHooks {
       try {
         let facet = await bounded(this.getGatekeeperFacet(gk.id)) as unknown as
             Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "describeAccess">>>;
+        if (Date.now() >= deadline) return report(() => ({ status: "unknown" }));
         let evaluate = preflightMatcher(await bounded(facet.describeAccess(ids)), ids);
         return report(email => candidates.has(email) ? evaluate(email) : { status: "unknown" });
       } catch (error) {
