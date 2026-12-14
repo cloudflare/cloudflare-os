@@ -332,7 +332,7 @@ describe("RadioCards", () => {
     await expect.element(write).not.toBeChecked();
   });
 
-  it.each([false, true])("moves the Tab stop off an option that becomes disabled after being selected (compact: %s)", async compact => {
+  it.each([false, true])("moves the Tab stop when an option becomes disabled and restores it when re-enabled (compact: %s)", async compact => {
     await mount({
       initial: { mode: "write", readOnly: "0" },
       resourceUrl: () => "https://example.com/",
@@ -341,6 +341,7 @@ describe("RadioCards", () => {
         return (
           <div>
             <button type="button" onClick={() => setValues({ readOnly: "1" })}>Pick reader</button>
+            <button type="button" onClick={() => setValues({ readOnly: "0" })}>Pick writer</button>
             <Field label="Access">
               <RadioCards
                 compact={compact}
@@ -356,23 +357,38 @@ describe("RadioCards", () => {
         );
       },
     });
+    const pickReader = page.getByRole("button", { name: "Pick reader" });
+    const pickWriter = page.getByRole("button", { name: "Pick writer" });
     const read = page.getByRole("radio", { name: /^Read only/ });
     const write = page.getByRole("radio", { name: /^Read and change events/ });
     await userEvent.click(page.getByText("Read and change events"));
     await expect.element(write).toBeChecked();
     await expect.element(write).toHaveAttribute("tabindex", "0");
 
-    await userEvent.click(page.getByRole("button", { name: "Pick reader" }));
+    await userEvent.click(pickReader);
     await expect.element(read).toBeChecked();
     await expect.element(write).toBeDisabled();
     await expect.element(read).toHaveAttribute("tabindex", "0");
     await expect.element(write).toHaveAttribute("tabindex", "-1");
+    await expect.element(pickReader).toHaveFocus();
 
+    await userEvent.tab();
+    await expect.element(pickWriter).toHaveFocus();
     await userEvent.tab();
     await expect.element(read).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(read).toBeChecked();
     await expect.element(read).toHaveFocus();
+
+    await userEvent.click(pickWriter);
+    await expect.element(write).toBeEnabled();
+    await expect.element(write).toBeChecked();
+    await expect.element(write).toHaveAttribute("tabindex", "0");
+    await expect.element(read).toHaveAttribute("tabindex", "-1");
+    await expect.element(pickWriter).toHaveFocus();
+
+    await userEvent.tab();
+    await expect.element(write).toHaveFocus();
   });
 
   it.each([false, true])("moves focus to the checked enabled radio when the focused option is disabled asynchronously (compact: %s)", async compact => {

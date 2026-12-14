@@ -40,15 +40,17 @@ export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProp
   const onValueChange = (next: unknown) => {
     if (typeof next === "string") onChange(next);
   };
+  // Keying the group on which options are disabled remounts Base UI's CompositeRoot when an option
+  // toggles disabled, resetting the roving Tab stop to whichever enabled option is now checked
+  // (both when disabling a selected option and when re-enabling and restoring it).
+  const disabledKey = options.map(option => `${option.disabled ? "1" : "0"}:${option.value}`).join("\0");
   if (!compact) {
     return (
       <div ref={groupRef} className="contents">
-        <Radio.Group appearance="card" value={value ?? null} onValueChange={onValueChange}>
+        <Radio.Group key={disabledKey} appearance="card" value={value ?? null} onValueChange={onValueChange}>
           {fieldLabel && <Radio.Legend className="sr-only">{fieldLabel}</Radio.Legend>}
           {options.map(option => (
-            // Keying on disabled remounts an option when it toggles disabled so Base UI's
-            // CompositeRoot moves the roving Tab stop off a newly disabled item.
-            <Field.Item key={`${option.value}:${Boolean(option.disabled)}`}>
+            <Field.Item key={option.value}>
               <Radio.Item
                 value={option.value}
                 label={option.title}
@@ -67,12 +69,13 @@ export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProp
   return (
     <div ref={groupRef} className="contents">
       <RadioGroup
+        key={disabledKey}
         value={value ?? null}
         onValueChange={onValueChange}
         className="flex min-w-0 flex-col gap-px rounded-lg border border-kumo-line bg-kumo-base p-1"
       >
         {options.map(option => (
-          <Field.Item key={`${option.value}:${Boolean(option.disabled)}`}>
+          <Field.Item key={option.value}>
             <label
               className={`group/choice flex items-center gap-3 rounded-md px-2 py-2 text-sm has-data-checked:bg-kumo-tint ${
                 option.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-kumo-tint"
