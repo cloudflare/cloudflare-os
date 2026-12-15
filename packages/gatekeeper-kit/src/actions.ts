@@ -13,6 +13,8 @@ import type {
   BranchView,
   GitCache,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { fitCardHtml, MAX_ACTION_DESCRIPTION_BYTES } from "./action-description";
+import { byteLength } from "./text-budget";
 import {
   ActionJournal,
   copyView,
@@ -178,8 +180,8 @@ export const APPLY_OUTCOME_UNKNOWN_MESSAGE = "This action was interrupted after 
 
 type KitOwnedField = "awaitDecision" | "autoApprovable" | "actionKind";
 type ProviderOwnedField =
-  | "title" | "description" | "fields" | "location" | "descriptionIsComplete" | "pushedCommits"
-  | "implementsRevert";
+  | "title" | "description" | "fields" | "cardHtml" | "location" | "descriptionIsComplete"
+  | "pushedCommits" | "implementsRevert";
 type Unclassified = Exclude<keyof ActionDescription, KitOwnedField | ProviderOwnedField>;
 
 /**
@@ -1220,9 +1222,11 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         // Cloned for the same reason as the payload: staging serializes behind the journal's
         // lane, and `describe` may still own what it returned.
         const {
-          title, description, fields, location, descriptionIsComplete, pushedCommits,
+          title, description, fields, cardHtml, location, descriptionIsComplete, pushedCommits,
           implementsRevert,
         } = structuredClone(await definition.describe(staged, host));
+        const literalBytes = byteLength(JSON.stringify({ description, ...(fields?.length ? { fields } : {}) }));
+        const fittedCard = fitCardHtml(cardHtml, Math.max(0, MAX_ACTION_DESCRIPTION_BYTES - literalBytes));
         const action = { kind, payload: staged } as TaggedAction<M>;
         return stage(journal, queue, action, {
           // Destructured, not spread: a port returning a full `ActionDescription` here would
@@ -1234,6 +1238,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           // completeness puts no key on the wire at all. A push is never complete, whatever the
           // hook claims: the approver sees commit ids, not the bytes they carry.
           ...(fields?.length ? { fields } : {}),
+          ...(fittedCard ? { cardHtml: fittedCard } : {}),
           ...(location ? fitLocation(location) : {}),
           ...(pushedCommits ? { pushedCommits } : {}),
           ...(descriptionIsComplete === true && !pushedCommits?.length

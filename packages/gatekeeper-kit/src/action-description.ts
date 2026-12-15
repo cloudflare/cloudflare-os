@@ -11,15 +11,22 @@
  */
 
 import type {
-  ActionDescription, ActionField, ActionFieldDisplay, ActionFieldRole, ActionFieldSyntax,
-  ActionFieldTone,
+  ActionDescription, ActionField, ActionFieldSyntax,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { readSafeHtml, type SafeHtml } from "./action-card";
+import {
+  BIDI_CONTROLS, byteLength, escapeDisplayableText, hasInexactLineBreaks, hasUndisplayable,
+  INVISIBLE, INVISIBLE_GLOBAL, truncateToBytes,
+} from "./text-budget";
+
+export { escapeDisplayableText, truncateToBytes };
 
 /**
- * Longest description the builder renders, in UTF-8 bytes of prose and fields together. The
- * overseer stores each action record (title, description, caller, timestamps, kind) as one Durable
- * Object value, and such values are limited to 128 KiB after serialization. Staying below 96 KiB
- * leaves room for the record's other fields, the fields' structure, and the storage wrapper.
+ * Longest description the builder renders, in UTF-8 bytes of prose, fields, and optional card
+ * HTML together. The overseer stores each action record (title, description, caller, timestamps,
+ * kind) as one Durable Object value, and such values are limited to 128 KiB after serialization.
+ * Staying below 96 KiB leaves room for the record's other fields, the fields' structure, and the
+ * storage wrapper.
  */
 export const MAX_ACTION_DESCRIPTION_BYTES = 96 * 1024;
 
@@ -31,127 +38,35 @@ export const MAX_TITLE_LENGTH = 200;
 
 /** The description fields of an `ActionDescription`, ready to spread into one. */
 export type RenderedDescription =
-  Pick<ActionDescription, "description" | "fields"> & { descriptionIsComplete?: true };
+  Pick<ActionDescription, "description" | "fields" | "cardHtml"> & { descriptionIsComplete?: true };
 
 /** What `ActionDescriptionBuilder.file` shows of bytes the approver cannot read as text. */
 export type FileDescription = Omit<
   Extract<ActionField, { kind: "file" }>,
-  "label" | "kind" | "truncated" | "display"
+  "label" | "kind" | "truncated"
 >;
 
 // Bytes charged to each field beyond its label and value, for the keys and punctuation of its
-// serialized form, and to each list item for its quotes and separator.
+// serialized form, to each list item for its quotes and separator, and to an optional `cardHtml`
+// wrapper key.
 const FIELD_OVERHEAD = 128;
 const ITEM_OVERHEAD = 3;
-const DISPLAY_OVERHEAD = 16;
-const MAX_DISPLAY_ICON_BYTES = 4 * 1024;
-const MAX_DIFF_ID_LENGTH = 64;
-
-// Only inline data images with explicit MIME delimiters are allowed as card icons.
-const DATA_IMAGE_URL = /^data:image\/(?:svg\+xml|png|jpeg|webp|gif)[;,]/i;
-
-const VALID_ROLES: Record<ActionFieldRole, true> = {
-  key: true, status: true, title: true, body: true, detail: true, audit: true,
-};
-const VALID_TONES: Record<ActionFieldTone, true> = {
-  neutral: true, info: true, success: true, warning: true, danger: true,
-};
-
-function sanitizeDisplay(display: ActionFieldDisplay | undefined): ActionFieldDisplay | undefined {
-  if (!display) return undefined;
-  const clean: ActionFieldDisplay = {};
-  if (display.role !== undefined && Object.hasOwn(VALID_ROLES, display.role)) {
-    clean.role = display.role;
-  }
-  if (display.tone !== undefined && Object.hasOwn(VALID_TONES, display.tone)) {
-    clean.tone = display.tone;
-  }
-  const iconUrl = display.icon?.url;
-  if (
-    typeof iconUrl === "string"
-    && DATA_IMAGE_URL.test(iconUrl)
-    && !INVISIBLE.test(iconUrl)
-    && !/[\r\n]/.test(iconUrl)
-    && byteLength(iconUrl) <= MAX_DISPLAY_ICON_BYTES
-  ) {
-    clean.icon = { url: iconUrl };
-  }
-  const diff = display.diff;
-  if (
-    diff
-    && typeof diff.id === "string"
-    && diff.id.length > 0
-    && diff.id.length <= MAX_DIFF_ID_LENGTH
-    && !INVISIBLE.test(diff.id)
-    && !/[\r\n]/.test(diff.id)
-    && (diff.side === "before" || diff.side === "after")
-  ) {
-    clean.diff = { id: diff.id, side: diff.side };
-  }
-  return Object.keys(clean).length > 0 ? clean : undefined;
-}
-
-// Characters a surface cannot show: NUL and the other C0 and C1 controls render as nothing or as a
-// replacement glyph, except tab and line feed, which display as themselves. Default-ignorable code
-// points (zero-width spaces, word joiners, the byte order mark, the bidirectional formatting
-// characters and the like) render as nothing too, so `admin\u200B@x.com` reads as `admin@x.com`,
-// and the bidi controls can reorder the text around them so it reads as something else.
-const CONTROL_CHARS = "\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F";
-const INVISIBLE_CHARS = `${CONTROL_CHARS}\\p{Default_Ignorable_Code_Point}`;
-// Short values (`inline`, `list`, file names) and JSON strings escape or reroute every invisible
-// character, so an identifier or address shows its exact code points.
-const INVISIBLE = new RegExp(`[${INVISIBLE_CHARS}]`, "u");
-const INVISIBLE_GLOBAL = new RegExp(`[${INVISIBLE_CHARS}]`, "gu");
-// Text keeps only the invisibles that belong to an emoji, since those render as part of a visible
-// glyph: a zero-width joiner between two emoji, a presentation selector right after one, a keycap's
-// selector, and the tag characters of the three RGI subdivision flags (England, Scotland, Wales).
-// Every other invisible character reroutes the text to JSON, because each can hide data in text the
-// approver reads as whole: tag characters spell out ASCII, variation selectors carry a byte apiece,
-// and joiners between letters or soft hyphens encode bits. Persian and Indic text that uses the
-// joiners is therefore shown as JSON. A presentation selector after an emoji can still carry one
-// bit per emoji, a channel as small as the visible emoji count.
-const EMOJI_INVISIBLES = new RegExp([
-  "(?<=\\p{Extended_Pictographic}[\\uFE0F\\u{1F3FB}-\\u{1F3FF}]?)\\u200D(?=\\p{Extended_Pictographic})",
-  "(?<=\\p{Extended_Pictographic})[\\uFE0E\\uFE0F]",
-  "(?<=[0-9#*])\\uFE0F(?=\\u20E3)",
-  "(?<=\\u{1F3F4})\\u{E0067}\\u{E0062}" +
-    "(?:\\u{E0065}\\u{E006E}\\u{E0067}|\\u{E0073}\\u{E0063}\\u{E0074}|\\u{E0077}\\u{E006C}\\u{E0073})" +
-    "\\u{E007F}",
-].join("|"), "gu");
-// The characters that set which way text runs, and so could reorder the prose around a name.
-// Not every invisible one: Persian and Indic words are spelled with joiners.
-const BIDI_CONTROLS = /\p{Bidi_Control}/gu;
-
-function hasUndisplayable(text: string): boolean {
-  return INVISIBLE.test(text.replace(EMOJI_INVISIBLES, ""));
-}
-
-// A carriage return displays as part of a line break at best. Text whose every line break is CRLF
-// is still exact once the surface says so (it notes CRLF from the value itself); a bare CR, or a
-// mix of CRLF and LF, is not.
-function hasInexactLineBreaks(text: string): boolean {
-  return text.includes("\r") && /\r(?!\n)|(?<!\r)\n/.test(text);
-}
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-function byteLength(text: string): number {
-  return encoder.encode(text).byteLength;
-}
+const CARD_HTML_OVERHEAD = 32;
 
 /**
- * Cuts `text` to at most `maxBytes` of UTF-8, on a code point boundary.
- * @returns The (possibly shortened) text and whether anything was removed.
+ * Fits an optional `cardHtml` string into `maxBytes` of UTF-8 (defaulting to
+ * `MAX_ACTION_DESCRIPTION_BYTES`). Drops empty/whitespace-only or oversized fragments rather than
+ * slicing HTML mid-tag.
  */
-export function truncateToBytes(text: string, maxBytes: number):
-    { text: string; truncated: boolean } {
-  const bytes = encoder.encode(text);
-  if (bytes.byteLength <= maxBytes) return { text, truncated: false };
-  let cut = Math.max(0, maxBytes);
-  // A continuation byte is 10xxxxxx; step back to the start of the code point it belongs to.
-  while (cut > 0 && (bytes[cut]! & 0xc0) === 0x80) cut--;
-  return { text: decoder.decode(bytes.subarray(0, cut)), truncated: true };
+export function fitCardHtml(
+  cardHtml: string | undefined,
+  maxBytes = MAX_ACTION_DESCRIPTION_BYTES,
+): string | undefined {
+  if (cardHtml === undefined) return undefined;
+  const trimmed = cardHtml.trim();
+  if (trimmed === "") return undefined;
+  if (CARD_HTML_OVERHEAD + byteLength(trimmed) > maxBytes) return undefined;
+  return trimmed;
 }
 
 // JSON text for `value`, with every invisible character escaped so the text displays and decodes
@@ -189,9 +104,9 @@ export class ActionDescriptionBuilder {
   readonly #maxBytes: number;
   readonly #prose: string[] = [];
   readonly #fields: ActionField[] = [];
-  // Hints are kept out of `#bytes` while fields are added and fitted only at `finish()`, so
-  // advisory metadata can never truncate a literal field or drop `descriptionIsComplete`.
-  readonly #hints = new Map<number, ActionFieldDisplay>();
+  // Card HTML stays outside `#bytes` while literal prose and fields are added and is fitted only
+  // at `finish()`, so a preview can never truncate a literal field or clear `descriptionIsComplete`.
+  #cardHtml: string | undefined;
   #bytes = 0;
   #complete = true;
   #omittedOne = false;
@@ -212,12 +127,9 @@ export class ActionDescriptionBuilder {
     return this.#maxBytes - this.#bytes - FIELD_OVERHEAD - byteLength(label);
   }
 
-  #push(field: ActionField, valueBytes: number, display?: ActionFieldDisplay): void {
+  #push(field: ActionField, valueBytes: number): void {
     this.#bytes += FIELD_OVERHEAD + byteLength(field.label) + valueBytes;
-    const index = this.#fields.length;
     this.#fields.push(field);
-    const clean = sanitizeDisplay(display);
-    if (clean) this.#hints.set(index, clean);
   }
 
   // Records a field dropped for lack of room. The first is kept as an empty stub naming it; later
@@ -235,16 +147,11 @@ export class ActionDescriptionBuilder {
   }
 
   // A text-like value, cut to the room left when it does not fit.
-  #text(
-    label: string,
-    value: string,
-    field: (value: string) => ActionField,
-    display?: ActionFieldDisplay,
-  ): void {
+  #text(label: string, value: string, field: (value: string) => ActionField): void {
     const totalBytes = byteLength(value);
     const room = this.#room(label);
     if (totalBytes <= room) {
-      this.#push(field(value), totalBytes, display);
+      this.#push(field(value), totalBytes);
       return;
     }
     const { text: shown } = truncateToBytes(value, room);
@@ -254,7 +161,7 @@ export class ActionDescriptionBuilder {
     }
     const shownBytes = byteLength(shown);
     this.#complete = false;
-    this.#push({ ...field(shown), truncated: { shownBytes, totalBytes } }, shownBytes, display);
+    this.#push({ ...field(shown), truncated: { shownBytes, totalBytes } }, shownBytes);
   }
 
   /**
@@ -282,14 +189,12 @@ export class ActionDescriptionBuilder {
    * that are not CRLF line breaks, a `json` string, so the field stays complete either way. Kept
    * whole or omitted, never cut.
    */
-  inline(label: string, value: string, display?: ActionFieldDisplay): this {
-    // Values rerouted to JSON carry escaped code points and drop display hints so literal review
-    // is never masked behind card styling.
+  inline(label: string, value: string): this {
     if (INVISIBLE.test(value) || hasInexactLineBreaks(value)) return this.json(label, value);
-    if (!fitsInline(value)) return this.verbatim(label, value, undefined, display);
+    if (!fitsInline(value)) return this.verbatim(label, value);
     const bytes = byteLength(value);
     if (bytes > this.#room(label)) this.#omit(label, bytes);
-    else this.#push({ label, kind: "inline", value }, bytes, display);
+    else this.#push({ label, kind: "inline", value }, bytes);
     return this;
   }
 
@@ -298,17 +203,11 @@ export class ActionDescriptionBuilder {
    * characters other than those inside emoji, or with carriage returns that are not CRLF line
    * breaks, becomes a `json` string instead, so it is shown exactly.
    * @param syntax The language the text is written in, when it has one.
-   * @param display Optional advisory presentation hints for resource-card rendering.
    */
-  verbatim(
-    label: string,
-    text: string,
-    syntax?: ActionFieldSyntax,
-    display?: ActionFieldDisplay,
-  ): this {
+  verbatim(label: string, text: string, syntax?: ActionFieldSyntax): this {
     if (hasUndisplayable(text) || hasInexactLineBreaks(text)) return this.json(label, text);
     this.#text(label, text, value =>
-      syntax ? { label, kind: "text", value, syntax } : { label, kind: "text", value }, display);
+      syntax ? { label, kind: "text", value, syntax } : { label, kind: "text", value });
     return this;
   }
 
@@ -333,7 +232,7 @@ export class ActionDescriptionBuilder {
    * and one with control or invisible characters would not display exactly, so such a list is
    * rendered as JSON instead. A list that does not fit keeps as many whole items as do.
    */
-  list(label: string, items: readonly string[], display?: ActionFieldDisplay): this {
+  list(label: string, items: readonly string[]): this {
     if (items.some(item => /[\r\n]/.test(item) || INVISIBLE.test(item))) {
       return this.json(label, items);
     }
@@ -349,7 +248,7 @@ export class ActionDescriptionBuilder {
       charged += bytes + ITEM_OVERHEAD;
     }
     if (shown.length === items.length) {
-      this.#push({ label, kind: "list", items: shown }, charged, display);
+      this.#push({ label, kind: "list", items: shown }, charged);
       return this;
     }
     const totalBytes = items.reduce((sum, item) => sum + byteLength(item), 0);
@@ -358,7 +257,7 @@ export class ActionDescriptionBuilder {
       return this;
     }
     this.#complete = false;
-    this.#push({ label, kind: "list", items: shown, truncated: { shownBytes, totalBytes } }, charged, display);
+    this.#push({ label, kind: "list", items: shown, truncated: { shownBytes, totalBytes } }, charged);
     return this;
   }
 
@@ -387,10 +286,20 @@ export class ActionDescriptionBuilder {
   }
 
   /**
+   * Attaches a safe static HTML preview card built with `@gadgets/gatekeeper-kit/action-card`.
+   * Fitted only into whatever budget remains after literal prose and fields, so a preview can
+   * never truncate literal fields or clear `descriptionIsComplete`.
+   */
+  cardHtml(card: SafeHtml): this {
+    this.#cardHtml = readSafeHtml(card);
+    return this;
+  }
+
+  /**
    * Renders the description. `descriptionIsComplete` is present, and `true`, only when every
    * field was shown in full; the key is absent otherwise, so spreading the result into an
-   * `ActionDescription` puts nothing on the wire for an incomplete one. So is `fields` when there
-   * are none.
+   * `ActionDescription` puts nothing on the wire for an incomplete one. So are `fields` and
+   * `cardHtml` when absent.
    */
   finish(): RenderedDescription {
     const n = this.#omittedAfterFirst;
@@ -398,60 +307,14 @@ export class ActionDescriptionBuilder {
       ? [...this.#prose,
         `_(${n} more field${n === 1 ? "" : "s"} omitted: description limit reached)_`]
       : this.#prose;
-    const fields = this.#attachHints();
+    const remaining = Math.max(0, this.#maxBytes - this.#bytes);
+    const cardHtml = fitCardHtml(this.#cardHtml, remaining);
     return {
       description: prose.join("\n\n"),
-      ...(fields.length ? { fields } : {}),
+      ...(this.#fields.length ? { fields: [...this.#fields] } : {}),
+      ...(cardHtml !== undefined ? { cardHtml } : {}),
       ...(this.#complete ? { descriptionIsComplete: true as const } : {}),
     };
-  }
-
-  // Fits captured display hints into whatever budget remains after all literal prose and fields.
-  // A diff pair is kept only when both sides survived and fit; hints that overflow are dropped so
-  // `fields` values and `descriptionIsComplete` stay identical to an unhinted description.
-  #attachHints(): ActionField[] {
-    if (this.#hints.size === 0) return [...this.#fields];
-    let remaining = Math.max(0, this.#maxBytes - this.#bytes);
-
-    // Strip unpaired diff references before measuring so neither side emits an orphan pair.
-    const sidesByPair = new Map<string, Set<"before" | "after">>();
-    for (const hint of this.#hints.values()) {
-      if (!hint.diff) continue;
-      let sides = sidesByPair.get(hint.diff.id);
-      if (!sides) sidesByPair.set(hint.diff.id, sides = new Set());
-      sides.add(hint.diff.side);
-    }
-
-    const fitted = new Map<number, ActionFieldDisplay>();
-    for (const [index, raw] of this.#hints) {
-      const hint: ActionFieldDisplay = raw.diff && (sidesByPair.get(raw.diff.id)?.size ?? 0) < 2
-        ? (({ diff: _diff, ...rest }) => rest)(raw)
-        : raw;
-      if (Object.keys(hint).length === 0) continue;
-      const cost = DISPLAY_OVERHEAD + byteLength(JSON.stringify(hint));
-      if (cost > remaining) continue;
-      remaining -= cost;
-      fitted.set(index, hint);
-    }
-
-    // Re-check diff pairs in case budget ran out between a `before` and its `after` field.
-    const keptPairs = new Map<string, Set<"before" | "after">>();
-    for (const hint of fitted.values()) {
-      if (!hint.diff) continue;
-      let sides = keptPairs.get(hint.diff.id);
-      if (!sides) keptPairs.set(hint.diff.id, sides = new Set());
-      sides.add(hint.diff.side);
-    }
-
-    return this.#fields.map((field, index) => {
-      const hint = fitted.get(index);
-      if (!hint) return field;
-      if (hint.diff && (keptPairs.get(hint.diff.id)?.size ?? 0) < 2) {
-        const { diff: _diff, ...rest } = hint;
-        return Object.keys(rest).length > 0 ? { ...field, display: rest } : field;
-      }
-      return { ...field, display: hint };
-    });
   }
 }
 
