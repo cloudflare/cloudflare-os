@@ -88,7 +88,15 @@ export async function includeIncomingMedia(
   const items = rows(base.value);
   for (const [id, folder] of mediaMoves(pending)) {
     if (folder !== target || temporary(id) || items.some((item) => item.id === id)) continue;
-    const saved = await asset(api, { kind: "Asset", id });
+    let saved: Data;
+    try {
+      saved = await asset(api, { kind: "Asset", id });
+    } catch (error) {
+      // A deleted source no longer contributes a row or an observation.
+      if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
+        continue;
+      throw error;
+    }
     if ((saved.folderId ?? null) === target || !matchesMedia(saved, options)) continue;
     if (saved.status && saved.status !== "ready") continue;
     items.unshift(media(saved, api));

@@ -16,7 +16,7 @@ import {
 } from "@gadgets/mcp-shared/html";
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
 import { site, requestedScopes } from "./resources";
-import { canRead } from "./access";
+import { canRead, type TrashHints } from "./access";
 import { EmDashApi, endpoint, parseJson, obj, type WritePermission } from "./wire";
 
 export const baseUrl = (env: Env) =>
@@ -96,10 +96,10 @@ export class EmDashAccount extends McpAccountBase<Env> {
   }
   /** Probe with the local account so each site request can use the current
    * credentials without a round trip to a second Worker. */
-  async checkObserverBatch(ids: string[]) {
+  async checkObserverBatch(ids: string[], hints?: TrashHints) {
     const { endpoint: siteEndpoint, serverId } = this.requireServer();
     const api = new EmDashApi(new URL(siteEndpoint).origin, this);
-    return { generation: serverId, allowed: await canRead(api, ids, serverId) };
+    return { generation: serverId, allowed: await canRead(api, ids, serverId, hints) };
   }
   async epoch(expectedIdentity?: string, permission?: WritePermission) {
     if (permission) {

@@ -123,7 +123,7 @@ function setup() {
     },
     reject: (id: number) => host.bound.rejectAction(id),
   };
-  return { api, actions, session, queue, epoch, get, send, tool, store };
+  return { api, actions, session, queue, epoch, get, send, tool, store, host };
 }
 
 describe("resource grants", () => {
@@ -786,6 +786,67 @@ describe("queued changes", () => {
       ["more", 100],
       ["more", 50],
     ]);
+  });
+  it.each(["restore", "deletePermanently"])(
+    "verifies and applies %s from beyond the 100th Trash page",
+    async (method) => {
+      const { session, host, api, get, send, queue, actions } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      get.mockImplementation(async (path, params) => {
+        expect(path).toBe("content/posts/trash");
+        if (params?.limit === 1) return { items: [] };
+        expect(params?.locale).toBe("fr");
+        const n = Number(params?.cursor ?? 0);
+        return { items: [{ id: "row-" + n }], nextCursor: String(n + 1) };
+      });
+      const pages = posts.pages("listTrash", { options: { locale: "fr" } });
+      for (let i = 0; i <= 105; i++) expect(await pages.next()).toMatchObject([{ id: "row-" + i }]);
+      pages.close();
+      posts.close();
+      const observed = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+      expect(observed).toEqual(
+        requirements(origin, [
+          ["editorial", "posts"],
+          ["trashed", "posts", "row-105"],
+        ]),
+      );
+      get.mockClear();
+      expect(await canRead(api, observed, undefined, host.trashHints(observed))).toEqual([
+        true,
+        true,
+      ]);
+      expect(get).toHaveBeenCalledTimes(2);
+      const reopened = await session({ kind: "Collection", id: "posts" });
+      await reopened.child("TrashedEntry", "row-105").write(method);
+      get.mockClear();
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(get.mock.calls).toEqual([
+        ["content/posts/trash", { limit: 40, locale: "fr", cursor: "105" }],
+      ]);
+      expect(send.mock.calls[0][1]).toContain("content/posts/row-105/");
+    },
+  );
+  it.each(["changed", "repeated", "invalid"])("does not trust a %s trash cursor", async (mode) => {
+    const { session, get, send, queue, actions } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    get
+      .mockResolvedValueOnce({ items: [], nextCursor: "hint" })
+      .mockResolvedValueOnce({ items: [{ id: "gone" }] });
+    const pages = posts.pages("listTrash");
+    await pages.next();
+    await pages.next();
+    pages.close();
+    await posts.child("TrashedEntry", "gone").write("restore");
+    get.mockClear().mockImplementation(async (_path, params) => {
+      if (mode === "invalid" && params?.cursor) throw new ProviderError(400, "INVALID_CURSOR");
+      return {
+        items: [{ id: "other", slug: "gone" }],
+        nextCursor: mode === "repeated" ? "hint" : undefined,
+      };
+    });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(mode === "repeated" ? 1 : 2);
+    expect(send).not.toHaveBeenCalled();
   });
   it.each(["restore", "deletePermanently"])("shrinks trash pages before %s", async (method) => {
     const { session, actions, get, send, queue } = setup();
@@ -3370,6 +3431,34 @@ describe("domain behavior and observer coverage", () => {
       expect(await dest.read("list", { options: { ...options, mimeType: "video/" } })).toEqual([]);
       await actions.reject(queue.submitAction.mock.calls[2][0]);
       expect(await dest.read("list", { options })).toEqual([]);
+    },
+  );
+  it.each(["target", null])(
+    "keeps the saved page when a move into %s loses its source",
+    async (target) => {
+      const { session, get, queue } = setup();
+      const library = await session({ kind: "MediaLibrary" });
+      const dest = target ? library.child("MediaFolder", target) : library;
+      const options = { unfiledOnly: !target };
+      await library.write("move", { id: "missing", folderId: target });
+      let failure = new ProviderError(404, "NOT_FOUND");
+      get.mockImplementation(async (path) => {
+        if (path === "media/missing") throw failure;
+        return { items: [{ id: "kept", folderId: target }], nextCursor: "more" };
+      });
+      const page = dest.pages("list", { options });
+      expect(await page.next()).toMatchObject([{ id: "kept" }]);
+      page.close();
+      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+        requirements(origin, [target ? ["folder", target] : ["library"], ["asset", "kept"]]),
+      );
+      for (failure of [
+        new ProviderError(403, "FORBIDDEN"),
+        new ProviderError(503, "UNAVAILABLE"),
+        new ProviderError(404, "HTTP_ERROR"),
+      ])
+        await expect(dest.read("list", { options })).rejects.toThrow(failure);
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
     },
   );
   it("moves an existing asset into a provisional folder and returns it to its original page", async () => {

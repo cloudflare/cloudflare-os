@@ -148,10 +148,11 @@ function pagedAccess(
   load: (cursor?: string) => Promise<Data>,
   ids: (row: Data) => string[],
   direct?: (id: string) => Promise<boolean>,
+  start?: string,
 ) {
   const visible = new Set<string>();
-  let cursor: string | undefined | null;
-  const seen = new Set<string>();
+  let cursor: string | undefined | null = start;
+  const seen = new Set<string>(start ? [start] : []);
   return async (id: string) => {
     if (!visible.has(id) && (await direct?.(id))) visible.add(id);
     while (!visible.has(id)) {
@@ -167,12 +168,32 @@ function pagedAccess(
   };
 }
 
-export function trashAccess(api: Source, collection: string) {
+export type TrashPage = { cursor?: string; locale?: string };
+export type TrashHints = Record<string, TrashPage>;
+
+/** A cursor locates a page, never proves membership. Only exact IDs from
+ * a fresh read under the checking account can satisfy this check. */
+export function trashAccess(api: Source, collection: string, hint?: TrashPage) {
   const path = collectionPath(collection) + "/trash";
-  return pagedAccess(
-    (cursor) => sizedPage(api, path, { cursor }, 100),
-    (row) => [str(row.id)],
-  );
+  const scan = (page?: TrashPage) =>
+    pagedAccess(
+      (cursor) => sizedPage(api, path, { cursor, locale: page?.locale }, page ? 40 : 100),
+      (row) => [str(row.id)],
+      undefined,
+      page?.cursor,
+    );
+  const all = scan();
+  if (!hint) return all;
+  const fromPage = scan(hint);
+  return async (id: string) => {
+    try {
+      if (await fromPage(id)) return true;
+    } catch (error) {
+      if (!(error instanceof ProviderError && error.code === "INVALID_CURSOR")) throw error;
+    }
+    // An entry can be restored and trashed again ahead of a saved cursor.
+    return all(id);
+  };
 }
 
 /** Flatten EmDash's localized term tree, including all descendants. */
@@ -196,6 +217,7 @@ async function probe(
   inventories: Map<string, ReturnType<typeof termInventory>>,
   sections: ReturnType<typeof pagedAccess>,
   trash: Map<string, ReturnType<typeof pagedAccess>>,
+  hint?: TrashPage,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -218,10 +240,11 @@ async function probe(
     case "editorial":
       return drafts(api, a);
     case "trashed": {
-      let visible = trash.get(a);
+      const key = JSON.stringify([a, hint?.cursor, hint?.locale]);
+      let visible = trash.get(key);
       if (!visible) {
-        visible = trashAccess(api, a);
-        trash.set(a, visible);
+        visible = trashAccess(api, a, hint);
+        trash.set(key, visible);
       }
       return visible(b);
     }
@@ -351,7 +374,7 @@ export async function checkObserverBatches(
   return results;
 }
 
-export async function canRead(api: Source, ids: string[], generation?: string) {
+export async function canRead(api: Source, ids: string[], generation?: string, hints?: TrashHints) {
   // A reconnect installs a fresh server ID even if the site is unchanged.
   // Never combine the old user's permissions with the new user's.
   const epoch = generation ?? (await api.epoch());
@@ -386,6 +409,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
           inventories,
           sections,
           trash,
+          hints?.[id],
         ),
       );
     } catch (e) {

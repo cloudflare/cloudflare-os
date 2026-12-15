@@ -18,7 +18,14 @@ import {
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import type { Grant, Kind, Ref } from "./resources";
-import { ensureParent, entry, privateNeed, requirements } from "./access";
+import {
+  ensureParent,
+  entry,
+  privateNeed,
+  requirements,
+  type TrashHints,
+  type TrashPage,
+} from "./access";
 import { includeIncomingMedia, lookup, maxManifestBytes, record, type Result } from "./reads";
 import {
   actionPolicies,
@@ -160,6 +167,17 @@ export class Actions {
     });
     this.#cache = new KvTtlCache(storage.kv, () => api.epoch(), { name: "emdash" });
   }
+  /** Positions stay separate from canonical observation IDs. The gatekeeper
+   * and the verifier both reload the page using their own credentials. */
+  trashHints(ids: readonly string[]): TrashHints {
+    const hints: TrashHints = {};
+    for (const id of ids) {
+      if (!id.startsWith("trashed/")) continue;
+      const page = this.storage.kv.get<TrashPage>("trashPage:" + id);
+      if (page) hints[id] = page;
+    }
+    return hints;
+  }
   #answer(key: string, epoch: string) {
     const answer = this.storage.kv.get<Answer>("answer:" + key);
     if (answer && answer.epoch !== epoch)
@@ -294,6 +312,19 @@ export class Actions {
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
     const result = overlay(base, r, method, args, relevant, !cursor);
+    if (r.kind === "Collection" && method === "listTrash") {
+      const locale = obj(args.options ?? {}).locale;
+      const page: TrashPage = {
+        cursor: typeof cursor === "string" ? cursor : undefined,
+        locale: typeof locale === "string" ? locale : undefined,
+      };
+      const rows = result.needs.filter(([kind]) => kind === "trashed");
+      for (const id of requirements(this.grant.origin, rows)) {
+        const key = "trashPage:" + id;
+        if (page.cursor || page.locale) this.storage.kv.put(key, page);
+        else this.storage.kv.delete(key);
+      }
+    }
     if (r.kind === "Entry" && method === "references" && args.field !== undefined) {
       const field = str(args.field);
       const selections = obj(result.value);
@@ -397,6 +428,10 @@ export class Actions {
       auto,
       createdAt: new Date().toISOString(),
     };
+    if (r.kind === "TrashedEntry") {
+      const [id] = requirements(this.grant.origin, [["trashed", str(r.collection), str(r.id)]]);
+      change.trashPage = this.trashHints([id])[id];
+    }
     if (method === "acquireLock" || method === "releaseLock") {
       // One editor per binding, connection and chat. A later turn can release
       // its own lease without sending Workshop branch IDs to the site.

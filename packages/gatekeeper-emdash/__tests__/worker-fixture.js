@@ -18,9 +18,9 @@ class CountingVerifier extends RpcTarget {
     super();
     this.verifier = verifier;
   }
-  async check(ids) {
+  async check(ids, hints) {
     this.calls++;
-    return this.verifier.check(ids);
+    return this.verifier.check(ids, hints);
   }
 }
 class Queue extends RpcTarget {
@@ -399,6 +399,23 @@ export class Test extends DurableObject {
       throw new Error("Expected one verifier call per observer across all account batches.");
     if (result.allowedObserverIds.includes("viewer")) throw Error("observer without draft access");
     if (!result.allowedObserverIds.includes("reader")) throw new Error("verification failed");
+    using trash = await s.listTrash({ locale: "fr" });
+    await trash.next();
+    if ((await trash.next())[0]?.id !== "late-trash") throw Error("missing late trashed row");
+    const recorded = q.observations.at(-1).subresources;
+    if (recorded.some((id) => id.includes("later-page"))) throw Error("cursor leaked into ledger");
+    const visible = await facet.verifyObserverAccess(
+      [
+        { id: "reader", verifier: readerChecks },
+        { id: "viewer", verifier: viewerChecks },
+      ],
+      recorded,
+    );
+    if (
+      !visible.allowedObserverIds.includes("reader") ||
+      visible.allowedObserverIds.includes("viewer")
+    )
+      throw Error("trash page hint did not use each observer's account");
     if (mode === "MCP") await this.checkResources(user, specs);
     const reconnectAs = async (token, current) => {
       const reconnect = await user.reconnect();

@@ -10,6 +10,7 @@ import {
   modelPath,
   sizedPage,
   trashAccess,
+  type TrashPage,
 } from "./access";
 import { record, memberTerm, references, roles, transfer, usage } from "./reads";
 import type { Grant, Ref } from "./resources";
@@ -42,6 +43,7 @@ export interface Change extends ChangePreview {
   auto: boolean;
   file?: ActionFileReference;
   lease?: string;
+  trashPage?: TrashPage;
   review?: Data;
 }
 
@@ -413,7 +415,7 @@ export async function sendChange(
     checkMembers(rows(d.widgets), Array.isArray(a.ids) ? a.ids : [a.id]);
   }
   if (r.kind === "TrashedEntry") {
-    const inTrash = trashAccess(api, str(r.collection));
+    const inTrash = trashAccess(api, str(r.collection), change.trashPage);
     if (!(await inTrash(str(r.id)))) throw new Error("The selected entry is no longer in trash.");
   }
   switch (op) {
