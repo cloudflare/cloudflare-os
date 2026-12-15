@@ -1,7 +1,7 @@
 import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
-  ActionDescription, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
+  ActionDescription, ActionField, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
   GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
@@ -1447,35 +1447,21 @@ function describeAttachment(
   }
 }
 
-type GmailCardAttachment = {
-  filename: string;
-  size: number;
-  uploaded: boolean;
-};
-
 async function describeOutboundAttachments(
     builder: ActionDescriptionBuilder,
     attachments: GmailOutboundAttachment[],
-): Promise<GmailCardAttachment[]> {
-  const cards: GmailCardAttachment[] = [];
+): Promise<void> {
   for (const [index, attachment] of attachments.entries()) {
-    const size = atob(attachment.data.replace(/\s/g, "")).length;
     describeAttachment(builder, `Attachment ${index + 1}`, {
       filename: attachment.filename,
       contentType: attachment.contentType,
-      size,
+      size: atob(attachment.data.replace(/\s/g, "")).length,
       digest: await attachmentDigest(attachment),
       disposition: attachment.disposition,
       contentId: attachment.contentId,
       ...(attachment.origin ? {origin: attachment.origin} : {}),
     });
-    cards.push({
-      filename: attachment.filename || "(unnamed)",
-      size,
-      uploaded: attachment.origin === "agent",
-    });
   }
-  return cards;
 }
 
 function formatAttachmentBytes(size: number): string {
@@ -1484,22 +1470,99 @@ function formatAttachmentBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// Native email envelope preview built strictly from the outbound/draft fields already placed in
-// `ActionDescription.fields`.
-function renderGmailCard(
-    sender: DescribedSender,
-    message: Pick<DescribedMessage, "from" | "replyTo" | "to" | "cc" | "bcc" | "subject" | "text" | "html">,
-    attachments: readonly GmailCardAttachment[],
-): SafeHtml {
-  const fromAddr = senderAddress(message.from);
-  const showFrom = sender.delegated
-    || (fromAddr !== undefined && fromAddr.toLowerCase() !== sender.mailbox.toLowerCase())
-    || (message.to.length === 0 && message.cc.length === 0 && message.bcc.length === 0);
-  const excerpt = cardExcerpt(message.text, 420);
-  const hasHeaders = showFrom || message.to.length > 0 || message.cc.length > 0
-    || message.bcc.length > 0 || message.replyTo.length > 0;
+// Native email envelope preview rendered on demand from the submitted `ActionDescription.fields`
+// snapshot, preserving delegated/alias `From`, inline-forward bodies, uploaded vs provider
+// attachment metadata, and truncated-field honesty with zero provider API calls.
+function renderGmailCardFromDescription(description: ActionDescription): SafeHtml | null {
+  const fields = description.fields ?? [];
+  // Bail out to the verbatim literal request if any envelope header was truncated or cannot be
+  // decoded cleanly (including `json`-rerouted headers carrying invisible characters or emoji).
+  let incompleteHeader = false;
+  const headerText = (label: string): string | undefined => {
+    const f = fields.find(item => item.label === label);
+    if (!f) return undefined;
+    if (f.truncated !== undefined) {
+      incompleteHeader = true;
+      return undefined;
+    }
+    if (f.kind === "inline" || f.kind === "text") return f.value;
+    if (f.kind === "json") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (typeof parsed === "string") return parsed;
+      } catch {
+        // Fall through to mark incomplete.
+      }
+      incompleteHeader = true;
+    }
+    return undefined;
+  };
+  const headerList = (label: string): string[] => {
+    const f = fields.find(item => item.label === label);
+    if (!f) return [];
+    if (f.truncated !== undefined) {
+      incompleteHeader = true;
+      return [];
+    }
+    if (f.kind === "list") return f.items;
+    if (f.kind === "inline") return [f.value];
+    if (f.kind === "json") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (Array.isArray(parsed) && parsed.every((entry): entry is string => typeof entry === "string")) {
+          return parsed;
+        }
+      } catch {
+        // Fall through to mark incomplete.
+      }
+      incompleteHeader = true;
+    }
+    return [];
+  };
+  const from = headerText("From");
+  const connectedMailbox = headerText("Connected mailbox");
+  const to = headerList("To");
+  const cc = headerList("Cc");
+  const bcc = headerList("Bcc");
+  const replyTo = headerList("Reply-To");
+  const subject = headerText("Subject");
+  if (incompleteHeader) return null;
 
-  return html`<style>.m{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12.5px;line-height:18px}.hdr dt{color:var(--text-color-kumo-subtle,#666)}.hdr dd{margin:0;display:flex;flex-wrap:wrap;gap:4px;min-width:0;overflow-wrap:anywhere}.pill{display:inline-flex;align-items:center;max-width:100%;min-height:20px;padding:0 7px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08));overflow-wrap:anywhere}.sep{height:1px;background:var(--color-kumo-line,rgba(0,0,0,.08))}.subj{margin:0;font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}.body{margin:0;font-size:13.5px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.note{margin:0;font-size:12px;line-height:16px;color:var(--color-kumo-warning,#d97706)}.att{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:8px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1));overflow-wrap:anywhere}.sz{color:var(--text-color-kumo-subtle,#666)}</style><div class="m">${hasHeaders ? html`<dl class="hdr">${showFrom ? html`<dt>From</dt><dd><span class="pill">${message.from}</span></dd>` : false}${message.to.length ? html`<dt>To</dt><dd>${message.to.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${message.cc.length ? html`<dt>Cc</dt><dd>${message.cc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${message.bcc.length ? html`<dt>Bcc</dt><dd>${message.bcc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${message.replyTo.length ? html`<dt>Reply-To</dt><dd>${message.replyTo.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}</dl><div class="sep"></div>` : false}<p class="subj">${message.subject || "(no subject)"}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${message.html !== undefined ? html`<p class="note">HTML body included - review full HTML in Exact request.</p>` : false}${attachments.length ? html`<div class="att">${attachments.map(att => html`<span class="chip">${att.filename} <span class="sz">${formatAttachmentBytes(att.size)}${att.uploaded ? " (uploaded)" : ""}</span></span>`)}</div>` : false}</div>`;
+  const plainField = fields.find(item => item.label === "Plain text");
+  let plainText = "";
+  if (plainField && plainField.truncated?.shownBytes !== 0) {
+    if (plainField.kind === "text" || plainField.kind === "inline") {
+      plainText = plainField.value;
+    } else if (plainField.kind === "json" && plainField.truncated === undefined) {
+      try {
+        const parsed: unknown = JSON.parse(plainField.value);
+        if (typeof parsed === "string") plainText = parsed;
+      } catch {
+        plainText = "";
+      }
+    }
+  }
+  const hasHtmlBody = fields.some(item => item.label === "HTML");
+  const attachments = fields
+    .filter((f): f is Extract<ActionField, { kind: "file" }> => f.kind === "file")
+    .map(f => ({
+      filename: f.name || "(unnamed)",
+      size: f.size,
+      uploaded: f.origin === "agent",
+    }));
+
+  if (from === undefined && subject === undefined && to.length === 0 && plainText === "" && attachments.length === 0) {
+    return null;
+  }
+  const fromAddr = from ? senderAddress(from) : undefined;
+  const showFrom = from !== undefined && (
+    connectedMailbox !== undefined
+    || (fromAddr !== undefined && to.length === 0 && cc.length === 0 && bcc.length === 0)
+  );
+  const excerpt = cardExcerpt(plainText, 420);
+  const hasHeaders = showFrom || to.length > 0 || cc.length > 0 || bcc.length > 0 || replyTo.length > 0;
+
+  return html`<style>.m{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12.5px;line-height:18px}.hdr dt{color:var(--text-color-kumo-subtle,#666)}.hdr dd{margin:0;display:flex;flex-wrap:wrap;gap:4px;min-width:0;overflow-wrap:anywhere}.pill{display:inline-flex;align-items:center;max-width:100%;min-height:20px;padding:0 7px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08));overflow-wrap:anywhere}.sep{height:1px;background:var(--color-kumo-line,rgba(0,0,0,.08))}.subj{margin:0;font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}.body{margin:0;font-size:13.5px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.note{margin:0;font-size:12px;line-height:16px;color:var(--color-kumo-warning,#d97706)}.att{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:8px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1));overflow-wrap:anywhere}.sz{color:var(--text-color-kumo-subtle,#666)}</style><div class="m">${hasHeaders ? html`<dl class="hdr">${showFrom ? html`<dt>From</dt><dd><span class="pill">${from}</span></dd>` : false}${to.length ? html`<dt>To</dt><dd>${to.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${cc.length ? html`<dt>Cc</dt><dd>${cc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${bcc.length ? html`<dt>Bcc</dt><dd>${bcc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${replyTo.length ? html`<dt>Reply-To</dt><dd>${replyTo.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}</dl><div class="sep"></div>` : false}<p class="subj">${subject || "(no subject)"}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${hasHtmlBody ? html`<p class="note">HTML body included; review full HTML below.</p>` : false}${attachments.length ? html`<div class="att">${attachments.map(att => html`<span class="chip">${att.filename} <span class="sz">${formatAttachmentBytes(att.size)}${att.uploaded ? " (uploaded)" : ""}</span></span>`)}</div>` : false}</div>`;
 }
 
 // Every field the message carries, exactly as it will be sent. `threadId` is the Gmail thread the
@@ -1507,7 +1570,7 @@ function renderGmailCard(
 async function describeOutboundMessage(
     sender: DescribedSender, intro: string, message: GmailOutboundMessage,
     threadId?: string): Promise<ActionDescriptionBuilder> {
-  const described: DescribedMessage = {
+  const builder = describeMessage(sender, intro, {
     from: message.from,
     replyTo: message.replyTo,
     to: message.to,
@@ -1520,10 +1583,8 @@ async function describeOutboundMessage(
     ...(threadId !== undefined ? {threadId} : {}),
     text: message.body,
     ...(message.html !== undefined ? {html: message.html} : {}),
-  };
-  const builder = describeMessage(sender, intro, described);
-  const cardAttachments = await describeOutboundAttachments(builder, message.attachments);
-  builder.cardHtml(renderGmailCard(sender, described, cardAttachments));
+  });
+  await describeOutboundAttachments(builder, message.attachments);
   return builder;
 }
 
@@ -4458,12 +4519,10 @@ async function describeDraftAction(
     ...((message?.html ?? state.html) !== undefined ? {html: message?.html ?? state.html} : {}),
   };
   const builder = describeMessage(sender, intro, described);
-  let cardAttachments: GmailCardAttachment[] = [];
   if (message) {
-    cardAttachments = await describeOutboundAttachments(builder, message.attachments);
+    await describeOutboundAttachments(builder, message.attachments);
   } else {
     for (const [index, attachment] of state.attachments.entries()) {
-      const uploaded = isUploadedAttachment(attachment);
       describeAttachment(builder, `Attachment ${index + 1}`, {
         filename: attachment.info.filename,
         contentType: attachment.info.mimeType,
@@ -4471,12 +4530,7 @@ async function describeDraftAction(
         digest: attachment.contentDigest,
         disposition: attachment.info.disposition,
         contentId: attachment.info.contentId,
-        origin: uploaded ? "agent" : "provider",
-      });
-      cardAttachments.push({
-        filename: attachment.info.filename || "(unnamed)",
-        size: attachment.info.size,
-        uploaded,
+        origin: isUploadedAttachment(attachment) ? "agent" : "provider",
       });
     }
   }
@@ -4484,7 +4538,6 @@ async function describeDraftAction(
     builder.inline("Source", `${state.source.kind} from message ${state.source.messageId}`);
   }
   if (state.inReplyTo) builder.inline("Threading mode", "reply in source thread");
-  builder.cardHtml(renderGmailCard(sender, described, cardAttachments));
   return builder;
 }
 
@@ -5447,6 +5500,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         suggestedBindingName: "GMAIL_LABEL",
         tsType: "GmailScopedSession",
         hookTsType: "GmailMessageHook",
+        hasActionCard: true,
       };
     }
     if (this.ctx.props.searchQuery !== undefined) {
@@ -5457,6 +5511,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         snippet: "Gmail messages matching the connected search",
         suggestedBindingName: "GMAIL_SEARCH",
         tsType: "GmailScopedSession",
+        hasActionCard: true,
       };
     }
     return {
@@ -5466,7 +5521,20 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       suggestedBindingName: "GMAIL_INBOX",
       tsType: "GmailSession",
       hookTsType: "GmailMessageHook",
+      hasActionCard: true,
     };
+  }
+
+  async renderActionCard(actionId: number, description: ActionDescription): Promise<string | null> {
+    if (this.ctx.props.groupAddress !== undefined) return null;
+    // Direct read-only point lookup: avoids `GmailStore` constructor scans and pruning side effects.
+    const action = this.ctx.storage.kv.get<StoredGmailAction>(`pending:action:${actionId}`);
+    if (!action) return null;
+    if (action.type !== "send" && action.type !== "draftCreate" &&
+        action.type !== "draftUpdate" && action.type !== "draftSend") {
+      return null;
+    }
+    return renderGmailCardFromDescription(description)?.toHtml() ?? null;
   }
 
   async getTypeScriptTypes(): Promise<string> { return TYPES_CODE; }

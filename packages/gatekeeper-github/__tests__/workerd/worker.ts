@@ -10,8 +10,8 @@
 
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import type {
-  AccountDescription, ActionKind, ConnectHandoff, GatekeeperUser, GitCache, HookController,
-  HookDescription, GitPullHints, GitPullTransfer,
+  AccountDescription, ActionDescription, ActionKind, ConnectHandoff, GatekeeperUser, GitCache,
+  HookController, HookDescription, GitPullHints, GitPullTransfer,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { ActionPresentation } from "@gadgets/gatekeeper-kit/actions";
 import { GitHubGatekeeperImpl, GitHubHookDriver as GitHubHookDriverImpl, type GitHubVerifierApi } from "../../src/github.js";
@@ -359,6 +359,16 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async autoApprovableActions(facetName: string, props: GatekeeperProps): Promise<Outcome<ActionKind[]>> {
     return await outcome(() => this.#gatekeeper(facetName, props).getAutoApprovableActions());
+  }
+
+  async describe(facetName: string, props: GatekeeperProps) {
+    return await outcome(() => this.#gatekeeper(facetName, props).describe());
+  }
+
+  async renderActionCard(
+    facetName: string, props: GatekeeperProps, actionId: number, description: ActionDescription,
+  ): Promise<Outcome<string | null>> {
+    return await outcome(() => this.#gatekeeper(facetName, props).renderActionCard(actionId, description));
   }
 
   async rejectAction(

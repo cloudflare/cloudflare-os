@@ -2370,7 +2370,22 @@ export class GoogleCalendarGatekeeperImpl
       snippet: `Google Calendar: ${calendar.summary}.${readOnly}${availability}`,
       suggestedBindingName: "GOOGLE_CALENDAR",
       tsType: this.ctx.props.readOnly ? "GoogleCalendarReader" : "GoogleCalendarSession",
+      ...(this.ctx.props.readOnly ? {} : { hasActionCard: true as const }),
     };
+  }
+
+  async renderActionCard(actionId: number, _description: ActionDescription): Promise<string | null> {
+    if (this.ctx.props.readOnly) return null;
+    const action = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv).get(actionId);
+    if (!action) return null;
+    switch (action.type) {
+      case "createEvent":
+        return renderCalendarCreateCard(action.event, action.sendUpdates).toHtml();
+      case "updateEvent":
+        return renderCalendarPatchCard(action.eventId, action.sendUpdates, action.patch).toHtml();
+      default:
+        return null;
+    }
   }
 
   async getTypeScriptTypes(): Promise<string> {
@@ -2790,7 +2805,6 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
           .inline("Calendar ID", this.#calendarId)
           .inline("Send updates", action.sendUpdates)
           .json("Event", event)
-          .cardHtml(renderCalendarCreateCard(event, action.sendUpdates))
           .finish(),
         implementsRevert: true,
         ...createEventVerdict(event),
@@ -2846,9 +2860,6 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
           .inline("Event", eventId)
           .inline("Send updates", action.sendUpdates)
           .json("Changes", patch)
-          // Built strictly from `patch` (never `current`), so observed event details are not
-          // copied into the action log ahead of observer authorization.
-          .cardHtml(renderCalendarPatchCard(eventId, action.sendUpdates, patch))
           .finish(),
         implementsRevert: true,
         ...verdict,
@@ -2885,7 +2896,7 @@ const CALENDAR_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
 
 const SEND_UPDATES_LABEL: Record<CalendarSendUpdates, string> = {
   all: "Notifies all guests",
-  externalOnly: "Notifies external guests",
+  externalOnly: "Notifies non-Google Calendar guests only",
   none: "No guest notifications",
 };
 
@@ -2918,10 +2929,12 @@ function formatCalendarPoint(time: CalendarTime): string {
   if (!(time.dateTime instanceof Date) || Number.isNaN(time.dateTime.getTime())) return "(invalid date)";
   const tz = time.timeZone || "UTC";
   try {
-    // Include the numeric UTC offset (`shortOffset`) so repeated local times during a DST
-    // fall-back hour (e.g. 1:30 AM GMT-4 vs 1:30 AM GMT-5) stay distinct.
+    // Include year, numeric UTC offset (`shortOffset`), and non-zero seconds so events in
+    // different years, during a DST fall-back hour, or with sub-minute bounds stay unambiguous.
     const formatted = new Intl.DateTimeFormat("en-US", {
-      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      weekday: "short", month: "short", day: "numeric", year: "numeric",
+      hour: "numeric", minute: "2-digit",
+      ...(time.dateTime.getUTCSeconds() !== 0 ? { second: "2-digit" as const } : {}),
       timeZoneName: "shortOffset", timeZone: tz,
     }).format(time.dateTime);
     return `${formatted} (${tz})`;
@@ -2986,7 +2999,7 @@ function renderCalendarPatchCard(
   if (patch.transparency !== undefined) details.push(`Show as: ${patch.transparency === "transparent" ? "free" : "busy"}`);
   details.push(SEND_UPDATES_LABEL[sendUpdates]);
   const excerpt = patch.description !== undefined && patch.description !== "" ? cardExcerpt(patch.description, 320) : "";
-  return calendarCardShell(badge, html`<p class="ttl">${patch.title ?? `Event ${eventId}`}</p>${timeLine ? html`<p class="meta">${timeLine}</p>` : false}<p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${patch.attendees !== undefined ? (patch.attendees.length ? html`<div class="guests">${patch.attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : html`<p class="meta">Attendees cleared</p>`) : false}`);
+  return calendarCardShell(badge, html`<p class="ttl">${patch.title ?? `Event ${eventId}`}</p>${timeLine ? html`<p class="meta">${timeLine}</p>` : false}<p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${patch.attendees !== undefined ? (patch.attendees.length ? html`<p class="meta">Replace guest list with</p><div class="guests">${patch.attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : html`<p class="meta">Attendees cleared</p>`) : false}`);
 }
 
 /**

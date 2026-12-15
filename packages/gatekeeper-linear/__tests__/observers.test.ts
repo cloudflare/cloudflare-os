@@ -408,8 +408,8 @@ describe("UserAccount.checkSubresourceAccess", () => {
   });
 });
 
-describe("action cardHtml previews", () => {
-  it("renders static cardHtml for issue create, state transition diffs, and comments while preserving literal fields", async () => {
+describe("renderActionCard RPC", () => {
+  it("renders approval cards on demand for pending actions without storing HTML on ActionDescription", async () => {
     const states = [
       { id: "state-todo", name: "Todo", type: "unstarted" },
       { id: "state-prog", name: "In Progress", type: "started" },
@@ -438,6 +438,7 @@ describe("action cardHtml previews", () => {
     });
 
     const { gk } = gatekeeper({ resourceKind: "team", teamKeyOrId: "ENG" });
+    expect((await gk.describe()).hasActionCard).toBe(true);
     const { queue, actions } = recordingQueue();
     const session = (await gk.startSession(queue)) as unknown as LinearTeam;
 
@@ -454,22 +455,26 @@ describe("action cardHtml previews", () => {
 
     expect(actions).toHaveLength(3);
     expect(actions[0]!.description.descriptionIsComplete).toBe(true);
-    expect(actions[0]!.description.cardHtml).toContain("Add &lt;resource&gt; cards");
-    expect(actions[0]!.description.cardHtml).toContain("In Progress");
-    expect(actions[0]!.description.cardHtml).toContain("bug");
-    expect(actions[0]!.description.cardHtml).not.toContain("team-1");
-    expect(actions[0]!.description.fields).toEqual(expect.arrayContaining([
-      expect.objectContaining({ label: "Team ID", value: "team-1" }),
-      expect.objectContaining({ label: "Title", value: "Add <resource> cards" }),
-      expect.objectContaining({ label: "Label IDs", items: ["lbl-1"] }),
-    ]));
+    expect("cardHtml" in actions[0]!.description).toBe(false);
 
-    expect(actions[1]!.description.cardHtml).toContain("ENG-42");
-    expect(actions[1]!.description.cardHtml).toContain("Todo");
-    expect(actions[1]!.description.cardHtml).toContain("In Progress");
-    expect(actions[1]!.description.cardHtml).toContain("&rarr;");
+    const createdCard = await gk.renderActionCard(actions[0]!.id, actions[0]!.description as never);
+    expect(createdCard).toContain("Add &lt;resource&gt; cards");
+    expect(createdCard).toContain("In Progress");
+    expect(createdCard).toContain("bug");
+    expect(createdCard).not.toContain("team-1");
 
-    expect(actions[2]!.description.cardHtml).toContain("ENG-42");
-    expect(actions[2]!.description.cardHtml).toContain("Looks good");
+    const movedCard = await gk.renderActionCard(actions[1]!.id, actions[1]!.description as never);
+    expect(movedCard).toContain("ENG-42");
+    expect(movedCard).toContain("Todo");
+    expect(movedCard).toContain("In Progress");
+    expect(movedCard).toContain("&rarr;");
+
+    const commentCard = await gk.renderActionCard(actions[2]!.id, actions[2]!.description as never);
+    expect(commentCard).toContain("ENG-42");
+    expect(commentCard).toContain("Looks good");
+
+    // Once rejected, renderActionCard returns null.
+    await gk.rejectAction(actions[2]!.id);
+    expect(await gk.renderActionCard(actions[2]!.id, actions[2]!.description as never)).toBeNull();
   });
 });

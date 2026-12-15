@@ -878,7 +878,6 @@ export interface TestSession {
    */
   writeValue(value: number, opts?: {
     autoApprovable?: boolean; incomplete?: boolean; forget?: boolean; location?: string;
-    cardHtml?: string;
   }): Promise<number>;
   writeValues(values: number[]): Promise<number[]>;
   /** Exercises worktree capability delegation through the real code-mode bridge. */
@@ -966,14 +965,12 @@ class TestSessionTarget extends RpcTarget implements TestSession {
   async writeValue(
       value: number, opts?: {
         autoApprovable?: boolean; incomplete?: boolean; forget?: boolean; location?: string;
-        cardHtml?: string;
       }): Promise<number> {
     const id = await this.state.stageAction(this.label, value);
     try {
       await this.approvalQueue.submitAction(id, {
         title: `Set the test value to ${value}`,
         description: `Set the deterministic integration-test value to **${value}**.`,
-        ...(opts?.cardHtml !== undefined ? { cardHtml: opts.cardHtml } : {}),
         // The number is the whole content of the write.
         ...(opts?.incomplete ? {} : { descriptionIsComplete: true }),
         ...(opts?.location ? { location: { anchor: opts.location, label: `Item ${opts.location}` } } : {}),
@@ -1200,7 +1197,16 @@ export class TestGatekeeper
       suggestedBindingName: "TEST_THING",
       tsType: "TestThing",
       hasGadgetUi: true,
+      hasActionCard: true,
     };
+  }
+
+  async renderActionCard(action: number, description: ActionDescription): Promise<string | null> {
+    const state = await control(this.ctx.exports).getActionState(this.ctx.props.label);
+    const pending = state.pending.find(entry => entry.id === action);
+    if (!pending) return null;
+    const escaped = description.title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `<div class="c"><p>${escaped}: ${pending.value}</p></div>`;
   }
 
   async getGadgetUi(): Promise<{ path: string; code: string }[]> {

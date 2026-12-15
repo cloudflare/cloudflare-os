@@ -431,6 +431,9 @@ async function repoGatekeeper() {
       })),
     applyAction: (actionId: number, cache: TestGitCache) =>
       unwrap(hooks.applyAction(scenario, props, actionId, stubOf(cache))),
+    describe: () => unwrap(hooks.describe(scenario, props)),
+    renderActionCard: (actionId: number, description: ActionDescription) =>
+      unwrap(hooks.renderActionCard(scenario, props, actionId, description)),
     rejectAction: (actionId: number) => unwrap(hooks.rejectAction(scenario, props, actionId)),
     openPullRequest: (id: string, cache?: TestGitCache) =>
       unwrap(hooks.openPullRequest(scenario, props, id, cache === undefined ? undefined : stubOf(cache))),
@@ -1050,38 +1053,41 @@ describe("pending commit walk", () => {
     expect(github.requests.some(url => url.searchParams.get("sha") === HEAD1)).toBe(false);
   });
 
-  it("attaches static cardHtml previews to pull request creation and merge cards", async () => {
+  it("renders approval cards on demand via renderActionCard without storing HTML on ActionDescription", async () => {
     scenarioGitHub();
     const gk = await repoGatekeeper();
+    expect((await gk.describe()).hasActionCard).toBe(true);
     const cache = scenarioCache();
-    await queuePush(gk, cache, "feature", HEAD1);
+    const push = await queuePush(gk, cache, "feature", HEAD1);
+    expect(await gk.renderActionCard(push.approvalId, { title: "Push", description: "", autoApprovable: false, implementsRevert: false })).toBeNull();
 
     const createAction = await gk.prepareCreatePullRequest({
       title: "Add <resource> cards", head: "feature", base: "main", bodyMarkdown: "Render cards natively.",
     });
     const createQueue = new TestApprovalQueue();
     await gk.submitCreatePullRequest(createQueue, createAction);
-    const created = createQueue.submitted[0].description;
-    expect(created.descriptionIsComplete).toBe(true);
-    expect(created.cardHtml).toContain("Add &lt;resource&gt; cards");
-    expect(created.cardHtml).toContain("feature");
-    expect(created.cardHtml).toContain("main");
-    expect(created.cardHtml).toContain("Render cards natively.");
-    expect(created.fields).toEqual(expect.arrayContaining([
-      expect.objectContaining({ label: "Title", value: "Add <resource> cards" }),
-      expect.objectContaining({ label: "Head branch", value: "feature" }),
-      expect.objectContaining({ label: "Base branch", value: "main" }),
-    ]));
+    const createdEntry = createQueue.submitted[0];
+    expect(createdEntry.description.descriptionIsComplete).toBe(true);
+    expect("cardHtml" in createdEntry.description).toBe(false);
 
-    const { card: merged } = await queueMerge(gk, createAction.provisionalId, {
+    const createdCard = await gk.renderActionCard(createAction.approvalId, createdEntry.description);
+    expect(createdCard).toContain("Add &lt;resource&gt; cards");
+    expect(createdCard).toContain("Head branch");
+    expect(createdCard).toContain("feature");
+    expect(createdCard).toContain("Base branch");
+    expect(createdCard).toContain("main");
+    expect(createdCard).toContain("Render cards natively.");
+
+    const { action: mergeAction, card: merged } = await queueMerge(gk, createAction.provisionalId, {
       method: "squash", commitTitle: "Add resource cards (#1)",
     });
     expect(merged.descriptionIsComplete).toBe(true);
-    expect(merged.cardHtml).toContain("squash");
-    expect(merged.cardHtml).toContain("Add resource cards (#1)");
-    expect(merged.fields).toEqual(expect.arrayContaining([
-      expect.objectContaining({ label: "Method", value: "squash" }),
-      expect.objectContaining({ label: "Commit title", value: "Add resource cards (#1)" }),
-    ]));
+    expect("cardHtml" in merged).toBe(false);
+    const mergedCard = await gk.renderActionCard(mergeAction.approvalId, merged);
+    expect(mergedCard).toContain("squash");
+    expect(mergedCard).toContain("Add resource cards (#1)");
+
+    await gk.rejectAction(mergeAction.approvalId);
+    expect(await gk.renderActionCard(mergeAction.approvalId, merged)).toBeNull();
   });
 });
