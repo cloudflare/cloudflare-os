@@ -9,20 +9,68 @@ const MAX_THOUGHT_SUMMARY_CHARS = 64;
 const CODE_PRAGMA_RE =
   /^\/\/\s*(?:@ts-|eslint|oxlint|prettier-ignore|biome-ignore|istanbul|c8\b|v8\b|region\b|endregion\b|#region\b|#endregion\b)/i;
 const PLACEHOLDER_COMMENT_RE =
-  /^\/\/\s*(?:\.{2,}|todo:?|\.\.\.\s*code to execute\s*\.\.\.)\s*$/i;
+  /^\/\/\s*(?:\.{2,}|todo:?|\.\.\.\s*code to execute\s*\.\.\.)$/i;
 
-// Conservative redaction before promoting freeform comment/thought text into an always-visible header.
+// Conservative credential check before promoting freeform comment/thought text into an
+// always-visible header. Any line matching one of these patterns falls back to a generic label.
 const SECRET_PATTERNS: readonly RegExp[] = [
-  /\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|npm_|AIza|AKIA)[A-Za-z0-9_-]{8,}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?\b/g,
-  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
-  /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)\s*[:=]\s*["']?[^\s"']{8,}["']?/gi,
+  /\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|npm_|AIza|AKIA)[A-Za-z0-9_-]{8,}\b/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?\b/,
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{12,}=*/i,
+  /["'`]?\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|secret|password|passwd)\b["'`]?\s*[:=]\s*["'`]?[^\s"'`,;)}\]]{8,}["'`]?/i,
 ];
 
-function redactSecrets(text: string): string {
-  let out = text;
+function containsSecret(text: string): boolean {
   for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, "[redacted]");
+    if (pattern.test(text)) return true;
+  }
+  return false;
+}
+
+function trimTrailingChars(text: string, chars: string): string {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1])) {
+    end--;
+  }
+  return text.slice(0, end);
+}
+
+// Linear-time Markdown link stripper (`[label](url)` -> `label`), avoiding backtracking regexes.
+function stripMarkdownLinks(text: string): string {
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const open = text.indexOf("[", pos);
+    if (open === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    const mid = text.indexOf("](", open + 1);
+    if (mid === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    const label = text.slice(open + 1, mid);
+    // If another `[` appears before `](`, advance to it so nested brackets stay linear.
+    const nestedOpen = label.lastIndexOf("[");
+    if (nestedOpen !== -1) {
+      const nextStart = open + 1 + nestedOpen;
+      out += text.slice(pos, nextStart);
+      pos = nextStart;
+      continue;
+    }
+    const close = text.indexOf(")", mid + 2);
+    if (close === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    if (label.length === 0 || close === mid + 2) {
+      out += text.slice(pos, mid + 2);
+      pos = mid + 2;
+      continue;
+    }
+    out += text.slice(pos, open) + label;
+    pos = close + 1;
   }
   return out;
 }
@@ -33,7 +81,7 @@ function clipAtWordBoundary(text: string, maxChars: number): string {
   const slice = text.slice(0, budget);
   const lastSpace = slice.lastIndexOf(" ");
   const cut = lastSpace >= Math.floor(budget * 0.6) ? slice.slice(0, lastSpace) : slice;
-  return `${cut.replace(/[,;:-]+$/, "").trimEnd()}...`;
+  return `${trimTrailingChars(cut, ",;:-").trimEnd()}...`;
 }
 
 /**
@@ -71,38 +119,31 @@ export function extractCodeIntent(
   if (!firstLine.startsWith("//") || firstLine.startsWith("///")) return null;
   if (CODE_PRAGMA_RE.test(firstLine) || PLACEHOLDER_COMMENT_RE.test(firstLine)) return null;
 
-  const cleaned = redactSecrets(
-    firstLine
-      .slice(2)
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/[.;:]+$/, "")
-      .trim(),
-  );
+  const rawComment = firstLine.slice(2);
+  if (containsSecret(rawComment)) return null;
 
-  if (cleaned.length < 2 || cleaned === "[redacted]") return null;
+  const cleaned = trimTrailingChars(rawComment.replace(/\s+/g, " ").trim(), ".;:").trim();
+  if (cleaned.length < 2 || containsSecret(cleaned)) return null;
   return clipAtWordBoundary(cleaned, MAX_CODE_INTENT_CHARS);
 }
 
-const BOLD_HEADING_RE = /^\*\*([^\n*]{2,80})\*\*[:.]?\s*$/;
+const BOLD_HEADING_RE = /^\*\*([^\n*]{2,80})\*\*[:.]?$/;
 const ATX_HEADING_RE = /^#{1,6}\s+([^\n]{2,80})$/;
 const GENERIC_THOUGHT_HEADING_RE = /^(?:thinking|thought|reasoning|plan|notes?)$/i;
 
-function cleanHeading(raw: string): string | null {
-  // Redact before and after Markdown cleanup so both underscore tokens (`ghp_...`) and formatted
-  // assignments (`**password**: ...`) are caught.
-  const cleaned = redactSecrets(
-    redactSecrets(raw)
-      .replace(/[`*_~]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/[.:]+$/, "")
-      .trim(),
-  );
-  if (cleaned.length < 2 || cleaned === "[redacted]" || GENERIC_THOUGHT_HEADING_RE.test(cleaned)) {
-    return null;
+function cleanHeading(raw: string): { text: string | null; blocked: boolean } {
+  // Check both before and after Markdown cleanup so underscore tokens (`ghp_...`), quoted JSON
+  // assignments (`"apiKey": "..."`), and formatted keys (`**password**: ...`) all fall back safely.
+  if (containsSecret(raw)) return { text: null, blocked: true };
+  const cleaned = trimTrailingChars(
+    stripMarkdownLinks(raw).replace(/[`*_~]/g, "").replace(/\s+/g, " ").trim(),
+    ".:",
+  ).trim();
+  if (containsSecret(cleaned)) return { text: null, blocked: true };
+  if (cleaned.length < 2 || GENERIC_THOUGHT_HEADING_RE.test(cleaned)) {
+    return { text: null, blocked: false };
   }
-  return clipAtWordBoundary(cleaned, MAX_THOUGHT_SUMMARY_CHARS);
+  return { text: clipAtWordBoundary(cleaned, MAX_THOUGHT_SUMMARY_CHARS), blocked: false };
 }
 
 /**
@@ -130,14 +171,16 @@ export function extractThoughtSummary(reasoning: unknown): string | null {
     const boldMatch = BOLD_HEADING_RE.exec(trimmed);
     if (boldMatch) {
       const heading = cleanHeading(boldMatch[1]);
-      if (heading) return heading;
+      if (heading.blocked) return null;
+      if (heading.text) return heading.text;
       continue;
     }
 
     const atxMatch = ATX_HEADING_RE.exec(trimmed);
     if (atxMatch) {
       const heading = cleanHeading(atxMatch[1]);
-      if (heading) return heading;
+      if (heading.blocked) return null;
+      if (heading.text) return heading.text;
       continue;
     }
 
@@ -147,18 +190,15 @@ export function extractThoughtSummary(reasoning: unknown): string | null {
   }
 
   if (!firstProseLine) return null;
+  if (containsSecret(firstProseLine)) return null;
 
-  // Redact before and after Markdown cleanup so both underscore tokens (`ghp_...`) and formatted
-  // assignments (`**password**: ...`) are caught.
-  const stripped = redactSecrets(
-    redactSecrets(firstProseLine)
-      .replace(/^(?:>+\s*|[-*+]\s+|\d+\.\s+)/, "")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[`*_~]/g, "")
-      .replace(/\s+/g, " ")
-      .trim(),
-  );
-  if (stripped.length < 2 || stripped === "[redacted]") return null;
+  const stripped = stripMarkdownLinks(
+    firstProseLine.replace(/^(?:>+\s*|[-*+]\s+|\d+\.\s+)/, ""),
+  )
+    .replace(/[`*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (stripped.length < 2 || containsSecret(stripped)) return null;
 
   const sentenceEnd = stripped.search(/[.!?](?:\s|$)/);
   let clause = stripped;
@@ -166,7 +206,7 @@ export function extractThoughtSummary(reasoning: unknown): string | null {
     const punct = stripped[sentenceEnd];
     clause = punct === "?" ? stripped.slice(0, sentenceEnd + 1) : stripped.slice(0, sentenceEnd);
   }
-  clause = clause.replace(/[.:;]+$/, "").trim();
+  clause = trimTrailingChars(clause, ".:;").trim();
   if (clause.length < 2 || GENERIC_THOUGHT_HEADING_RE.test(clause)) return null;
   return clipAtWordBoundary(clause, MAX_THOUGHT_SUMMARY_CHARS);
 }
