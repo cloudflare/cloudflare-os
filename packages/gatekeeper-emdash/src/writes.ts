@@ -13,7 +13,15 @@ import {
   inTrash,
   type TrashPage,
 } from "./access";
-import { record, memberTerm, referenceConflict, roles, transfer, usage } from "./reads";
+import {
+  record,
+  memberTerm,
+  bylineConflict,
+  referenceConflict,
+  roles,
+  transfer,
+  usage,
+} from "./reads";
 import type { Grant, Ref } from "./resources";
 import {
   digest,
@@ -1046,6 +1054,8 @@ export async function checkEdit(
   ]).some((key) => !!savedSeo[key]);
   let writesGroup = method === "setTerms";
   if (method === "update") {
+    if (bylineConflict(item, changes))
+      throw new ActionApplyError("The bylines changed. Read the entry again before saving.");
     let model: Data;
     try {
       model = record(await api.get(modelPath(r.collection), { includeFields: true }));

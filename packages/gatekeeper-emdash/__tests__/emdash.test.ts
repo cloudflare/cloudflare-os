@@ -2640,6 +2640,43 @@ describe("domain behavior and observer coverage", () => {
       related: { ids: [], complete: false },
     });
   });
+  it("drops the entire link and credit preview if a credited byline disappears", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const entry = await session(collectionEntry);
+    let removed = false;
+    get.mockImplementation(async (path) => {
+      if (path.startsWith("schema/")) return { item: { ...model, supports: [] } };
+      return {
+        item: {
+          ...story,
+          translationGroup: null,
+          bylines: [
+            { byline: { id: "guest" }, source: "inferred" },
+            ...(removed ? [] : [{ byline: { id: "author" }, roleLabel: null }]),
+          ],
+          references: { related: { children: [{ id: "old", collection: "posts" }] } },
+        },
+        _rev: "1",
+      };
+    });
+    const changes = {
+      bylines: { expected: [{ bylineId: "author" }], replacement: [{ bylineId: "editor" }] },
+      references: { related: { expected: ["old"], replacement: ["new"] } },
+    };
+    await entry.write("update", { revision: "1", changes });
+    expect(await entry.read("read")).toMatchObject({ bylines: [{ bylineId: "editor" }] });
+    expect(await entry.read("references")).toMatchObject({ related: { ids: ["new"] } });
+    const oldTarget = requirements(origin, [["reference-target", "posts", "old"]])[0];
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).not.toContain(oldTarget);
+    removed = true;
+    expect(await entry.read("read")).toMatchObject({ bylines: [], revision: "1" });
+    expect(await entry.read("references")).toMatchObject({ related: { ids: ["old"] } });
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toContain(oldTarget);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "bylines changed",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("drops a queued replacement when the other endpoint changes without an entry edit", async () => {
     const { session, queue, get, actions, send } = setup();
     const entry = await session(collectionEntry);
@@ -3672,6 +3709,28 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("through its collection");
     expect(get).not.toHaveBeenCalled();
     expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("ties a direct schema read to its entry even if the collection slug is reused", async () => {
+    const { session, queue, get } = setup();
+    const direct = await session(article);
+    expect(await direct.read("getSchema")).toMatchObject({ label: "Posts" });
+    queue.authorizeObservation.mockClear();
+    const other = { item: { ...story, id: "replacement" }, _rev: "1" };
+    const replacement = { item: { ...model, id: "c2", label: "Replacement" } };
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce(replacement)
+      .mockResolvedValueOnce(other);
+    await expect(direct.read("getSchema")).rejects.toThrow("different resource");
+    get.mockClear().mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    await expect(direct.read("getSchema")).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith("content/posts/en1");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce(replacement);
+    expect(await (await session(collectionEntry)).read("getSchema")).toMatchObject({
+      label: "Replacement",
+    });
   });
   it("pins the owner's collection but requires schema access only for a disclosed schema", async () => {
     const { session, queue, api, get } = setup();

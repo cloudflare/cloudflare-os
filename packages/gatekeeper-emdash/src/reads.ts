@@ -234,6 +234,23 @@ export async function referenceConflict(
   }
 }
 
+// Inferred credits are display defaults, never part of EmDash's list precondition.
+function savedCredits(item: Data) {
+  return rows(item.bylines ?? [])
+    .filter((b) => b.source !== "inferred")
+    .map((b) => ({ bylineId: str(obj(b.byline).id), roleLabel: b.roleLabel ?? null }));
+}
+
+/** Deleting a byline removes its credits without changing the entry revision. */
+export function bylineConflict(item: Data, changes: Data) {
+  if (!changes.bylines) return false;
+  const expected = rows(obj(changes.bylines).expected).map((b) => ({
+    bylineId: b.bylineId,
+    roleLabel: b.roleLabel ?? null,
+  }));
+  return JSON.stringify(savedCredits(item)) !== JSON.stringify(expected);
+}
+
 export function details(item: Data, revision?: string) {
   return {
     ...summary(item),
@@ -242,10 +259,8 @@ export function details(item: Data, revision?: string) {
     publishedAt: item.publishedAt ?? undefined,
     seo: item.seo ?? undefined,
     fields: item.data,
-    revision, // Inferred author credits are display defaults, never part of the stored list precondition.
-    bylines: rows(item.bylines ?? [])
-      .filter((b) => b.source !== "inferred")
-      .map((b) => ({ bylineId: str(obj(b.byline).id), roleLabel: b.roleLabel ?? null })),
+    revision,
+    bylines: savedCredits(item),
   };
 }
 function block(b: Data) {
@@ -383,7 +398,9 @@ export async function lookup(
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
     if (change.args.revision !== revision) return true;
     if (change.method !== "update") return false;
-    const patches = obj(change.args.changes).references;
+    const changes = obj(change.args.changes);
+    if (bylineConflict(item, changes)) return true;
+    const patches = changes.references;
     return !!patches && !!(await referenceConflict(api, change.ref, item, revision, obj(patches)));
   };
   const result = (value: unknown, d?: Data): Result => {
@@ -447,7 +464,10 @@ export async function lookup(
     case "Collection.getSchema":
     case "Entry.getSchema":
     case "CollectionModel.read": {
+      // A direct Entry grant follows the entry ID, even if the collection slug is reused.
+      if (r.single) await entry(api, r);
       const x = record(await api.get(modelPath(collectionSlug()), { includeFields: true }));
+      if (r.single) await entry(api, r);
       if (r.collectionId) assertId(x, r.collectionId);
       add("model", collectionSlug(), x.id);
       const model =
