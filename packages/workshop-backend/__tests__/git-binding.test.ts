@@ -43,6 +43,23 @@ async function withImpl(
   });
 }
 
+// A fresh workspace through the client its owner's open() returns, for what only the RPCs
+// check, with the implementation behind it.
+async function withOwnerClient(
+    fn: (client: Awaited<ReturnType<OverseerDurableObject["open"]>>, impl: any) => Promise<void>)
+    : Promise<void> {
+  let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
+  await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+    let impl = (instance as unknown as { impl: any }).impl;
+    let ownerId = impl.users.newUniqueId().toString();
+    impl.ownerId = ownerId;
+    impl.ensureAmbientCapsules = async () => {};
+    impl.markListingDirty = () => {};
+    await fn(
+        await instance.open(ownerId, "owner-profile", new RpcStub<() => void>(() => {})), impl);
+  });
+}
+
 async function openGit(impl: any): Promise<GitImpl> {
   return await impl.startGatekeeperSession({ type: "git" }, { from: "gadget", gadgetId: 100 });
 }
@@ -375,43 +392,27 @@ describe("env.GIT presence", () => {
 
   // A connection names its own default binding, and Add connection takes it without showing it.
   it.each(["GADGET", "GIT", "EARLIER_MESSAGES"])(
-      "binds a connection that suggests %s under a free name", async name => {
-    let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
-    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
-      let impl = (instance as unknown as { impl: any }).impl;
-      let ownerId = impl.users.newUniqueId().toString();
-      impl.ownerId = ownerId;
-      impl.ensureAmbientCapsules = async () => {};
-      impl.markListingDirty = () => {};
-      let client = await instance.open(
-          ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
-      impl.storage.gatekeepers.put(
-          { id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
-      seedGadget(impl, 100, { [`${name}_2`]: { target: 100 } });
-      impl.getGatekeeperFacet = async () => ({ describe: async () => ({ suggestedBindingName: name }) });
-      impl.assertGatekeeperUsable = () => {};
-      using gadget = await client.getGadget(100);
-      expect(await gadget.bindWithSuggestedName(1)).toBe(`${name}_3`);
-    });
-  });
+      "binds a connection that suggests %s under a free name",
+      name => withOwnerClient(async (client, impl) => {
+    impl.storage.gatekeepers.put(
+        { id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
+    seedGadget(impl, 100, { [`${name}_2`]: { target: 100 } });
+    impl.getGatekeeperFacet = async () => ({ describe: async () => ({ suggestedBindingName: name }) });
+    impl.assertGatekeeperUsable = () => {};
+    using gadget = await client.getGadget(100);
+    expect(await gadget.bindWithSuggestedName(1)).toBe(`${name}_3`);
+  }));
 
   // A gadget's name is the name every chat knows it by, so it cannot be one a chat's seed has
   // to move (see the next test). A gadget made in a chat is refused by that chat's scope.
-  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s for a gadget made outside a chat", async name => {
-    let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
-    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
-      let impl = (instance as unknown as { impl: any }).impl;
-      let ownerId = impl.users.newUniqueId().toString();
-      impl.ownerId = ownerId;
-      impl.ensureAmbientCapsules = async () => {};
-      impl.markListingDirty = () => {};
-      let client = await instance.open(
-          ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
-      await expect(client.createGadget("Notes", undefined, name))
-          .rejects.toThrow(`\`${name}\` is reserved`);
-      expect([...impl.storage.gadgets.list()]).toEqual([]);
-    });
-  });
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s for a gadget made outside a chat",
+      name => withOwnerClient(async (client, impl) => {
+    // (A gadget that was made after all is let go of here, so that the failure names the rule.)
+    let outcome = await client.createGadget("Notes", undefined, name).then(
+        gadget => { gadget[Symbol.dispose](); return "made"; }, (error: unknown) => String(error));
+    expect(outcome).toContain(`\`${name}\` is reserved`);
+    expect([...impl.storage.gadgets.list()]).toEqual([]);
+  }));
 
   it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in new chat seeds, renaming legacy entries",
       name => withImpl(async impl => {
@@ -442,47 +443,38 @@ describe("env.GIT presence", () => {
     expect(impl.getChatAgentContext(2).bindings).toMatchObject({ [name]: 1 });
   }));
 
-  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in agent spawner envs", async name => {
-    let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
-    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
-      let impl = (instance as unknown as { impl: any }).impl;
-      let ownerId = impl.users.newUniqueId().toString();
-      impl.ownerId = ownerId;
-      impl.ensureAmbientCapsules = async () => {};
-      impl.markListingDirty = () => {};
-      let client = await instance.open(
-          ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
-      seedGadget(impl, 100);
-      await expect(client.newAgentSpawnerGatekeeper(
-          { displayName: "Spawner", modelId: "m", env: { [name]: 100 } }))
-          .rejects.toThrow(`\`${name}\` is reserved`);
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in agent spawner envs",
+      name => withOwnerClient(async (client, impl) => {
+    seedGadget(impl, 100);
+    await expect(client.newAgentSpawnerGatekeeper(
+        { displayName: "Spawner", modelId: "m", env: { [name]: 100 } }))
+        .rejects.toThrow(`\`${name}\` is reserved`);
 
-      // A spawner that had the name before it was reserved keeps it through an update that
-      // leaves that binding as it was. One the update adds or points elsewhere is new.
-      seedGadget(impl, 101);
-      impl.storage.gatekeepers.put({
-        id: 10, resourceTitle: "Agent", class: {} as any, bindings: { [name]: { target: 100 } },
-        creationSpec: { type: "agentSpawner", config: { displayName: "Agent", modelId: null } },
-      });
-      await client.updateAgentSpawner(
-          10, { displayName: "Renamed", modelId: null, env: { [name]: 100, APP: 101 } });
-      expect(impl.storage.gatekeepers.get(10)).toMatchObject({
-        resourceTitle: "Renamed", bindings: { [name]: { target: 100 }, APP: { target: 101 } },
-      });
-      await expect(client.updateAgentSpawner(
-          10, { displayName: "Renamed", modelId: null, env: { [name]: 101 } }))
-          .rejects.toThrow(`\`${name}\` is reserved`);
-      // So is one held for a chat only, which was never accepted.
-      impl.storage.gatekeepers.put({
-        id: 11, resourceTitle: "Agent", class: {} as any,
-        bindings: { [name]: { target: 100, pending: { chatId: 1 } } },
-        creationSpec: { type: "agentSpawner", config: { displayName: "Agent", modelId: null } },
-      });
-      await expect(client.updateAgentSpawner(
-          11, { displayName: "Agent", modelId: null, env: { [name]: 100 } }))
-          .rejects.toThrow(`\`${name}\` is reserved`);
+    // A spawner that had the name before it was reserved keeps it through an update that
+    // leaves that binding as it was. One the update adds or points elsewhere is new.
+    seedGadget(impl, 101);
+    impl.storage.gatekeepers.put({
+      id: 10, resourceTitle: "Agent", class: {} as any, bindings: { [name]: { target: 100 } },
+      creationSpec: { type: "agentSpawner", config: { displayName: "Agent", modelId: null } },
     });
-  });
+    await client.updateAgentSpawner(
+        10, { displayName: "Renamed", modelId: null, env: { [name]: 100, APP: 101 } });
+    expect(impl.storage.gatekeepers.get(10)).toMatchObject({
+      resourceTitle: "Renamed", bindings: { [name]: { target: 100 }, APP: { target: 101 } },
+    });
+    await expect(client.updateAgentSpawner(
+        10, { displayName: "Renamed", modelId: null, env: { [name]: 101 } }))
+        .rejects.toThrow(`\`${name}\` is reserved`);
+    // So is one held for a chat only, which was never accepted.
+    impl.storage.gatekeepers.put({
+      id: 11, resourceTitle: "Agent", class: {} as any,
+      bindings: { [name]: { target: 100, pending: { chatId: 1 } } },
+      creationSpec: { type: "agentSpawner", config: { displayName: "Agent", modelId: null } },
+    });
+    await expect(client.updateAgentSpawner(
+        11, { displayName: "Agent", modelId: null, env: { [name]: 100 } }))
+        .rejects.toThrow(`\`${name}\` is reserved`);
+  }));
 
   it("describeBinding serves the Git and Worktree API", () => withImpl(async impl => {
     let description = impl.describeGitBinding("env.GIT");
