@@ -53,7 +53,12 @@ function setup() {
     if (path === "schema/collections") return { items: [model] };
     if (path === "schema/collections/posts") return { item: model };
     if (path === "content/posts/en1") return { item: story, _rev: "1" };
-    if (path === "content/posts" || path === "content/posts/trash") return { items: [] };
+    if (
+      path === "content/posts" ||
+      path === "content/posts/trash" ||
+      path.endsWith("/revisions/editors")
+    )
+      return { items: [] };
     throw new Error("Unexpected read " + path);
   });
   const send = vi.fn<Source["send"]>(async () => ({ item: story, _rev: "2" }));
@@ -123,7 +128,7 @@ describe("resource grants", () => {
     for (const { resource, kind } of resources) {
       const url =
         resource.urlPattern
-          .replace("https://*", origin)
+          .replace("https://*:*", origin)
           .replace(":collection", "posts")
           .replace(":id", "en1")
           .replace(":locale", "en") + (kind === "PluginTools" ? "#tool=acme__info" : "");
@@ -134,6 +139,19 @@ describe("resource grants", () => {
         expect(text).not.toContain("interface EmDashUsers ");
     }
     expect(sessionTypes(source, "Entry")).not.toContain("interface EmDashCollection ");
+  });
+  it("accepts an explicit HTTPS port only at the bound origin", () => {
+    const port = origin + ":8443";
+    const entry = resources.find((x) => x.kind === "Entry")!.resource;
+    const value = port + "/_emdash/admin/content/posts/post";
+    expect(
+      picker.isReady({
+        values: { mode: "url", value },
+        acceptedResourceUrlPatterns: [entry.urlPattern],
+      }),
+    ).toBe(true);
+    expect(parseGrant(value, port).ref.id).toBe("post");
+    expect(() => parseGrant(value, origin)).toThrow("connected");
   });
   it("keeps Save disabled for pasted and prefilled URLs outside the accepted type", () => {
     const acceptedResourceUrlPatterns = [
@@ -562,6 +580,22 @@ describe("MCP and REST adapters", () => {
     expect(scopes("Entry")).not.toContain("admin");
     expect(requestedScopes([])).toEqual([]);
   });
+  it("patches allowed signup domains after approval", async () => {
+    const { session, actions, queue, send } = setup();
+    await (
+      await session({ kind: "Users" })
+    ).write("updateDomain", {
+      domain: "news.example.com",
+      patch: { enabled: false, defaultRole: "author" },
+    });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledWith("PATCH", "admin/allowed-domains/news.example.com", {
+      enabled: false,
+      defaultRole: 30,
+    });
+  });
   it("keeps a transfer tied to the original approval and reads status without advancing", async () => {
     const { api, session, actions, queue, tool, send } = setup();
     api.tools = async () => [{ name: "site_export_start" }, { name: "site_export_status" }];
@@ -738,7 +772,7 @@ describe("domain behavior and observer coverage", () => {
     expect(get).toHaveBeenLastCalledWith("content/posts", {
       cursor: "more",
       status: "published",
-      limit: 100,
+      limit: 20,
     });
     get.mockResolvedValueOnce({ ...menu, id: "different", items: [] });
     expect(await canRead(api, ids)).toEqual([false, true, true]);
@@ -765,7 +799,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, ids)).toEqual([true, false]);
     get.mockResolvedValueOnce(changed);
     expect(await canRead(api, ids)).toEqual([true, true]);
-    expect(get).toHaveBeenLastCalledWith("content/posts/trash", { limit: 1 });
+    expect(get).toHaveBeenLastCalledWith("content/posts/draft/revisions/editors");
   });
   it("does not silently return published search hits for a draft query", async () => {
     const { session, get } = setup();
@@ -963,6 +997,46 @@ describe("domain behavior and observer coverage", () => {
       expectedTermIds: ["local", "fr1"],
       unresolved: [{ translationGroup: "translation", availableLocales: ["fr", "de"] }],
     });
+  });
+  it("rechecks the entire translation group before applying an edit without schema access", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const check = () =>
+      get
+        .mockResolvedValueOnce({ item: story, _rev: "1" })
+        .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"))
+        .mockResolvedValueOnce({ translationGroup: "g1", translations: [story] });
+    check().mockResolvedValueOnce({ items: [] });
+    const entry = await session(article);
+    await entry.write("update", { revision: "1", changes: { fields: { title: "New draft" } } });
+    check()
+      .mockResolvedValueOnce({ items: [], nextCursor: "more" })
+      .mockResolvedValueOnce({ items: [{ id: "other", translationGroup: "g1" }] });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "isolated draft",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("rejects unknown shared fields on a translated draft without schema access", async () => {
+    const { session, get, queue } = setup();
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"))
+      .mockResolvedValueOnce({ translationGroup: "g1", translations: [story, { id: "other" }] });
+    const entry = await session(article);
+    await expect(
+      entry.write("update", { revision: "1", changes: { fields: { title: "New draft" } } }),
+    ).rejects.toThrow("isolated draft");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("can still check a menu target after the collection table has been removed", async () => {
+    const { get, api } = setup();
+    get.mockImplementation(async (path) => {
+      if (path === "content/removed/id/revisions/editors") return { items: [] };
+      throw new ProviderError(500, "CONTENT_LIST_ERROR");
+    });
+    const ids = requirements(origin, [["menu-target", "removed", "id"]]);
+    expect(await canRead(api, ids)).toEqual([true]);
+    expect(get).toHaveBeenCalledTimes(1);
   });
   it("offers setTerms only through a collection and never infers sole ownership from visible translations", async () => {
     for (const ref of [article, grant.ref, { kind: "Collection", id: "posts" } as const]) {

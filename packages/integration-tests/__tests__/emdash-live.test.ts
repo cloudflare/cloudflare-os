@@ -152,11 +152,13 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   const ws = stack.use(await api.newWorkspace());
   const frame = await api.startResourceConfigurator(account.id, "collection");
   const picker = stack.use(frame.ui as typeof frame.ui & RpcStub<PickerApi>);
-  const [posts] = await picker.choices("Posts");
+  const { items: [posts] } = await picker.browse({ parentId: "root", query: "Posts", cursor: null });
   const entryPattern = vendor.supportedResources.find(r => r.id === "entry")!.urlPattern;
-  const drafts = await picker.choices("Original", [entryPattern]);
-  expect(drafts.map(d => d.value)).toContain(site + "/_emdash/admin/content/posts/" + id);
-  const selected = await picker.selected(posts!.value);
+  const entries = async (query: string) => (await picker.browse({
+    parentId: posts!.id, query, cursor: null,
+  }, [entryPattern])).items;
+  expect((await entries("Original")).map(d => d.id)).toContain(site + "/_emdash/admin/content/posts/" + id);
+  const selected = await picker.selected(posts!.id);
   expect(selected).toBe(site + "/_emdash/admin/content/posts");
   const binding = await ws.newGatekeeper(account.id, selected);
   if (!binding) throw new Error("Missing posts binding");
@@ -215,11 +217,11 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   expect(saved.item.status).toBe("draft");
   expect(saved._rev).not.toBe(initial._rev);
   // EmDash filters q against the original title before it overlays this saved revision.
-  const renamed = await picker.choices("Approved", [entryPattern]);
+  const renamed = await entries("Approved");
   expect(renamed).toContainEqual(expect.objectContaining({
-    value: site + "/_emdash/admin/content/posts/" + id, title: "Approved",
+    id: site + "/_emdash/admin/content/posts/" + id, title: "Approved",
   }));
-  expect((await picker.choices("Original", [entryPattern])).map(d => d.value))
+  expect((await entries("Original")).map(d => d.id))
     .not.toContain(site + "/_emdash/admin/content/posts/" + id);
   desk = await openDesk();
   expect((await desk.read(id)).revision).toBe(saved._rev);

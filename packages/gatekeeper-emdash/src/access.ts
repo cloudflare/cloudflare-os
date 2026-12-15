@@ -91,37 +91,35 @@ export async function ensureParent(api: Source, r: Ref) {
   if (r.folder) assertId(obj((await api.get("media/folders/" + seg(r.folder))).item), r.folder);
 }
 
-/** Walk an authorized collection without retaining entire entry bodies between pages. */
-export async function* contentPages(api: Source, collection: string, options: Data) {
-  const seen = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const page = await api.get(collectionPath(collection), { ...options, cursor });
-    yield rows(page.items);
-    if (!page.nextCursor) return;
-    cursor = str(page.nextCursor);
-    if (seen.has(cursor) || seen.size >= 100)
-      throw new Error("EmDash did not return a complete collection within the request limit.");
-    seen.add(cursor);
-  } while (cursor);
-}
-
 // EmDash shows all menu links to draft readers. Other readers can see
 // links to a published row or translation group. Remember the IDs seen so
 // far so several links in one collection can share a single paged scan.
-async function menuAccess(api: Source, collection: string) {
-  if (await drafts(api, collection)) return async () => true;
+async function menuAccess(api: Source, collection: string, target: string) {
+  const path = collectionPath(collection);
+  // The revision editors route tests the menu's draft permission. It reads
+  // the global revisions table even if the collection has since been dropped.
+  try {
+    rows((await api.get(path + "/" + seg(target) + "/revisions/editors")).items);
+    return async () => true;
+  } catch (error) {
+    if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
+  }
   const visible = new Set<string>();
-  const pages = contentPages(api, collection, { status: "published", limit: 100 });
+  let cursor: string | undefined | null;
+  const seen = new Set<string>();
   return async (id: string) => {
     while (!visible.has(id)) {
-      const page = await pages.next();
-      if (page.done) return false;
-      for (const row of page.value) {
+      if (cursor === null) return false;
+      const page = await api.get(path, { status: "published", limit: 20, cursor });
+      for (const row of rows(page.items)) {
         if (row.status !== "published") continue;
         visible.add(str(row.id));
         if (row.translationGroup) visible.add(str(row.translationGroup));
       }
+      cursor = page.nextCursor ? str(page.nextCursor) : null;
+      if (cursor && (seen.has(cursor) || seen.size >= 100))
+        throw new Error("EmDash did not return a complete collection within the request limit.");
+      if (cursor) seen.add(cursor);
     }
     return true;
   };
@@ -221,7 +219,7 @@ async function probe(
       if (ids.length !== 2) return false;
       let allowed = targets.get(a);
       if (!allowed) {
-        allowed = await menuAccess(api, a);
+        allowed = await menuAccess(api, a, b);
         targets.set(a, allowed);
       }
       return allowed(b);

@@ -79,10 +79,12 @@ export class Test extends DurableObject {
       if (!config.iframeHtml) throw Error("missing picker for " + spec.id);
       const link =
         spec.urlPattern
-          .replace("https://*", "https://site.example.org")
+          .replace("https://*:*", "https://site.example.org:8443")
           .replace(":collection", "posts")
           .replace(":locale", "en")
           .replace(":id", "one") + (spec.id === "plugin-tools" ? "#tool=extra__check" : "");
+      if (spec.id === "plugin-tools" && (await _picker.selected("extra__check")) !== link)
+        throw Error("plugin selection lost the connected port");
       const { class: binding } = await user.getGatekeeperClassFor(link);
       const facet = this.ctx.facets.get("test-" + spec.id, () => ({ class: binding }));
       const description = await facet.describe();
@@ -175,7 +177,7 @@ export class Test extends DurableObject {
         new Request(url, {
           method: "POST",
           headers: { Origin: url.origin },
-          body: new URLSearchParams({ site: "https://site.example.org", token }),
+          body: new URLSearchParams({ site: "https://site.example.org:8443", token }),
         }),
         this.env,
         this.ctx,
@@ -189,30 +191,41 @@ export class Test extends DurableObject {
     const choosePosts = async (resourceTypeId) => {
       const frame = await user.startResourceConfigurator(resourceTypeId);
       using picker = frame.ui;
-      const [posts] = await picker.choices("Posts");
-      return await picker.selected(posts.value);
+      const {
+        items: [posts],
+      } = await picker.browse({ parentId: "root", query: "Posts", cursor: null });
+      return await picker.selected(posts.id);
     };
     const resourceUrl = await choosePosts(collection.id);
     if (
-      resourceUrl !== "https://site.example.org/_emdash/admin/content/posts" ||
+      resourceUrl !== "https://site.example.org:8443/_emdash/admin/content/posts" ||
       (await choosePosts(collection.urlPattern)) !== resourceUrl
     )
       throw Error("Wrong collection URL");
     const card = await user.startResourceConfigurator("entry");
     using groupPicker = card.ui;
-    const options = await groupPicker.choices("");
+    const root = { parentId: "root", query: "", cursor: null };
+    const { items: options } = await groupPicker.browse(root);
     const entryUrl = resourceUrl + "/one";
-    const entryOnly = await groupPicker.choices("", [
-      specs.find((s) => s.id === "entry").urlPattern,
-    ]);
-    const draft = await groupPicker.choices("Unpublished story", [
-      specs.find((s) => s.id === "entry").urlPattern,
-    ]);
-    if (draft[0]?.value !== resourceUrl + "/late") throw Error("draft not found by title");
-    if (!entryOnly.length || entryOnly.some((x) => x.value !== entryUrl))
+    const only = [specs.find((s) => s.id === "entry").urlPattern];
+    const { items: containers } = await groupPicker.browse(root, only);
+    if (
+      !containers.length ||
+      containers.some((x) => x.kind !== "container" || x.selectable !== false)
+    )
+      throw Error("collection selectable in entry-only picker");
+    const request = { ...root, parentId: resourceUrl };
+    const { items: entryOnly } = await groupPicker.browse(request, only);
+    const search = { ...request, query: "Unpublished story" };
+    const results = await groupPicker.browse(search, only);
+    if (results.items.length || !results.nextCursor)
+      throw Error("lost cursor while searching for draft");
+    const draft = await groupPicker.browse({ ...search, cursor: results.nextCursor }, only);
+    if (draft.items[0]?.id !== resourceUrl + "/late") throw Error("draft not found by title");
+    if (!entryOnly.length || entryOnly.some((x) => x.id !== entryUrl))
       throw Error("wrong picker type");
     if (
-      !options.some((x) => x.value === entryUrl) ||
+      !options.some((x) => x.id === resourceUrl && x.selectable) ||
       (await groupPicker.selected(resourceUrl)) !== resourceUrl
     )
       throw Error("collection and entry missing from the same card");
@@ -358,6 +371,30 @@ export class Test extends DurableObject {
     );
     if ((await editor.ensureResources(["menu", "taxonomies"])).url)
       throw Error("lost implicit editor permissions");
+    const writer = await oauthAccount(
+      ["collection", "entry"],
+      "content:read content:write schema:read",
+      "writer",
+    );
+    if ((await writer.describe()).grantedResourceTypeIds.length !== 2)
+      throw Error("editorial grant needs schema");
+    const writerFrame = await writer.startResourceConfigurator("collection");
+    using writerPicker = writerFrame.ui;
+    const ownCollection = (await writerPicker.browse({ ...root, query: "posts" })).items[0].id;
+    const ownEntry = (await writerPicker.browse({ ...root, parentId: ownCollection })).items[0].id;
+    for (const link of [ownCollection, ownEntry]) {
+      const { class: writerClass } = await writer.getGatekeeperClassFor(link);
+      const binding = this.ctx.facets.get("writer-" + link, () => ({ class: writerClass }));
+      const queue = new Queue();
+      using owner = await binding.startSession(queue);
+      using article = link === ownCollection ? await owner.getEntry("one") : null;
+      const handle = article ?? owner;
+      const before = await handle.read();
+      const title = before.title + " edited";
+      await handle.update(before.revision, { fields: { title } });
+      await approve(binding, queue.actions[0].id);
+      if ((await handle.read()).title !== title) throw Error("content-only edit failed");
+    }
     if ((await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
       throw Error("reported scopes withheld by provider");
     if ((await oauthUser.ensureResources(["asset"])).url) throw Error("already granted");

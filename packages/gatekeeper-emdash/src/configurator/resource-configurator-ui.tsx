@@ -1,5 +1,5 @@
 import {
-  Autocomplete,
+  HierarchyPicker,
   Field,
   h,
   RadioCards,
@@ -44,7 +44,7 @@ export default {
             {
               value: "browse",
               title: "Choose on this site",
-              description: "Find an EmDash resource by name or ID.",
+              description: "Open a collection to browse its entries, or select a resource.",
             },
             {
               value: "url",
@@ -63,11 +63,12 @@ export default {
               onChange={(value) => setValues({ value })}
             />
           ) : (
-            <Autocomplete
+            <HierarchyPicker
               name="value"
               value={values.value}
-              placeholder="Search EmDash"
-              loadOptions={(query) => ui.choices(query, acceptedResourceUrlPatterns?.slice())}
+              root={{ id: "root", title: "EmDash" }}
+              searchPlaceholder="Search this list by name or ID"
+              loadItems={(request) => ui.browse(request, acceptedResourceUrlPatterns?.slice())}
               onChange={(value) => setValues({ value })}
             />
           )}

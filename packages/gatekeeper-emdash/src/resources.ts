@@ -78,7 +78,7 @@ export const resources = (Object.keys(definitions) as Root[]).map((kind) => {
     grantable: true,
     id: resourceId(kind),
     ...(card === kind ? {} : { groupedWith: resourceId(card) }),
-    urlPattern: "https://*" + base + (path ? "/" + path : ""),
+    urlPattern: "https://*:*" + base + (path ? "/" + path : ""),
     title,
     description,
   };
@@ -86,7 +86,7 @@ export const resources = (Object.keys(definitions) as Root[]).map((kind) => {
 });
 
 /** Keep unrelated administration and plugin permissions out of editorial consent. */
-export function requestedScopes(ids: string[]) {
+export function requestedScopes(ids: string[], includeOptional = true) {
   const scopes = new Set<string>();
   for (const { kind, resource } of resources) {
     if (!ids.includes(resource.id)) continue;
@@ -98,7 +98,10 @@ export function requestedScopes(ids: string[]) {
         break;
       case "Collection":
       case "Entry":
-        group = "content:read content:write schema:read";
+        // Authors can use the editorial APIs without inspecting the schema.
+        group = includeOptional
+          ? "content:read content:write schema:read"
+          : "content:read content:write";
         break;
       case "MediaLibrary":
       case "MediaFolder":

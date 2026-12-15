@@ -5,6 +5,7 @@ import { record, memberTerm, references, roles, transfer, usage } from "./reads"
 import type { Grant, Ref } from "./resources";
 import {
   filePath,
+  ProviderError,
   obj,
   pick,
   route,
@@ -559,7 +560,7 @@ export async function sendChange(
     case "Users.addDomain":
       return post("admin/allowed-domains", { domain: a.domain, defaultRole: role(a.defaultRole) });
     case "Users.updateDomain":
-      return put("admin/allowed-domains/" + seg(a.domain), {
+      return api.send("PATCH", "admin/allowed-domains/" + seg(a.domain), {
         ...patch,
         defaultRole: role(patch.defaultRole),
       });
@@ -673,6 +674,46 @@ async function transferStep(api: Source, name: string, args: Data, rest: () => P
   return route(api, name, args, rest, true);
 }
 
+// Without schema access an ordinary field might also change translations.
+// Require an isolated draft, checking both lists because deleting a translation
+// hides it from /translations without removing it from the shared group.
+async function checkIsolatedDraft(api: Source, r: Ref, item: Data, changes: Data) {
+  if (
+    item.status !== "draft" ||
+    item.scheduledAt ||
+    item.liveRevisionId ||
+    changes.references ||
+    (changes.bylines && changes.fields)
+  )
+    throw new ActionApplyError(
+      "Without schema access, edit only an unscheduled draft without shared references. Save bylines separately.",
+    );
+  if (item.translationGroup === null) return;
+  const group = str(item.translationGroup);
+  const data = await api.get(entryPath(r) + "/translations");
+  const translations = rows(data.translations);
+  const message = "Cannot verify an isolated draft. Use a collection with schema access.";
+  if (
+    data.translationGroup !== group ||
+    translations.length !== 1 ||
+    translations[0].id !== item.id
+  )
+    throw new ActionApplyError(message);
+  let cursor: string | undefined;
+  for (let page = 0; page < 30; page++) {
+    const trash = await api.get(collectionPath(r.collection) + "/trash", { limit: 20, cursor });
+    if (
+      rows(trash.items).some(
+        (t) => t.translationGroup === undefined || t.translationGroup === group,
+      )
+    )
+      throw new ActionApplyError(message);
+    if (!trash.nextCursor) return;
+    cursor = str(trash.nextCursor);
+  }
+  throw new ActionApplyError(message);
+}
+
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   if (
@@ -713,7 +754,15 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   let live = !!item.scheduledAt || item.status === "scheduled";
   let writesGroup = method === "setTerms";
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
-    const model = record(await api.get(modelPath(r.collection), { includeFields: true }));
+    let model: Data;
+    try {
+      model = record(await api.get(modelPath(r.collection), { includeFields: true }));
+    } catch (error) {
+      if (method !== "update" || !(error instanceof ProviderError && error.status === 403))
+        throw error;
+      await checkIsolatedDraft(api, r, item, changes);
+      return false;
+    }
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };

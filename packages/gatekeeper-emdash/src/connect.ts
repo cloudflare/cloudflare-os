@@ -57,7 +57,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
       granted.add("taxonomies:manage");
     }
     return types.filter((id) =>
-      requestedScopes([id]).every(
+      requestedScopes([id], false).every(
         (s) => granted.has(s) || (s !== "mcp:tools" && granted.has("admin")),
       ),
     );

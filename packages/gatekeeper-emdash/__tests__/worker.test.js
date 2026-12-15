@@ -2,10 +2,12 @@ import { env } from "cloudflare:workers";
 import { assert, test, vi } from "vitest";
 
 test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
-  let title = "A";
+  const titles = { site: "A", writer: "Own draft" };
   const drafts = [];
   vi.stubGlobal("fetch", async (url, init) => {
     const req = new Request(url, init);
+    const owner = new URL(req.url).host === "login.example.org" ? "writer" : "site";
+    let title = titles[owner];
     const path = new URL(req.url).pathname.split("/_emdash/api/")[1];
     if (new URL(req.url).host === "login.example.org") {
       const issuer = "https://login.example.org";
@@ -61,7 +63,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           },
         });
     } else if (
-      new URL(req.url).host !== "site.example.org" ||
+      new URL(req.url).host !== "site.example.org:8443" ||
       ![
         "Bearer ec_pat_viewer",
         "Bearer ec_pat_example",
@@ -70,6 +72,14 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       ].includes(req.headers.get("Authorization"))
     )
       return new Response(null, { status: 401 });
+    if (path === "content/limited") throw Error("picker read an unrelated collection");
+    if (new URL(req.url).host === "login.example.org" && path?.startsWith("schema/"))
+      return Response.json({ error: { code: "INSUFFICIENT_SCOPE" } }, { status: 403 });
+    if (path === "content/posts/one/translations")
+      return Response.json({
+        success: true,
+        data: { translationGroup: "one", translations: [{ id: "one", status: "draft" }] },
+      });
     if (req.headers.get("Authorization") === "Bearer ec_pat_viewer" && path === "content/posts/one")
       return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
     if (path === "auth/me") {
@@ -118,6 +128,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         )
           return new Response(null, { status: 400 });
         title = msg.params.arguments.data.title;
+        titles[owner] = title;
         return Response.json({
           jsonrpc: "2.0",
           id: msg.id,
@@ -186,16 +197,18 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       const body = await req.json();
       assert.equal(body._rev, title);
       title = body.data.title;
+      titles[owner] = title;
     }
     const item = {
       id: "one",
+      translationGroup: "one",
       type: "posts",
       status: "draft",
       data: {
         title: req.headers.get("Authorization") === "Bearer ec_pat_staged" ? "C" : title,
       },
       bylines: [],
-      authorId: null,
+      authorId: owner === "writer" ? "editor" : null,
       createdAt: "2026-01-01",
       updatedAt: "2026-01-01",
       slug: "one",
@@ -257,7 +270,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
             ? {
                 items: [item, ...drafts],
                 nextCursor:
-                  new URL(req.url).searchParams.get("limit") === "100" &&
+                  new URL(req.url).searchParams.get("limit") === "8" &&
                   !new URL(req.url).searchParams.has("q")
                     ? "more-drafts"
                     : undefined,
@@ -279,5 +292,6 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     denied: true,
     verified: true,
   });
-  assert.equal(title, "B");
+  assert.equal(titles.site, "B");
+  assert.equal(titles.writer, "Own draft edited edited");
 });

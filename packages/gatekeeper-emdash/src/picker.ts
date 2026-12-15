@@ -1,7 +1,11 @@
+import type {
+  ConfiguratorUIHierarchyPage,
+  ConfiguratorUIHierarchyRequest,
+} from "@gadgets/configurator-ui";
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, modelPath, asset, contentPages } from "./access";
+import { entry, modelPath, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
@@ -21,7 +25,15 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
   switch (kind) {
     case "Collection":
     case "CollectionModel":
-      ref.collectionId = str(record(await api.get(modelPath(ref.id))).id);
+      try {
+        ref.collectionId = str(record(await api.get(modelPath(ref.id))).id);
+      } catch (error) {
+        // Only a new editorial grant can use a slug when schema access
+        // is withheld. A pinned grant must always recheck its original ID.
+        if (kind !== "Collection" || !(error instanceof ProviderError && error.status === 403))
+          throw error;
+        rows((await api.get(collectionPath(ref.id), { limit: 1 })).items);
+      }
       break;
     case "Entry": {
       const { item } = await entry(api, ref);
@@ -79,7 +91,7 @@ export class Picker extends RpcTarget implements PickerApi {
     if (kind === "PluginTools") {
       const p = new URLSearchParams();
       for (const name of value.split(",")) p.append("tool", decodeURIComponent(name));
-      value = resource.urlPattern.replace("https://*", this.#api.origin) + "#" + p;
+      value = this.#api.origin + "/_emdash/admin/" + this.#choice.path + "#" + p;
     }
     const parsed = parseGrant(value, this.#api.origin);
     if (
@@ -93,16 +105,108 @@ export class Picker extends RpcTarget implements PickerApi {
       throw new Error("Choose " + resource.title + " on the connected site.");
     return parsed.url;
   }
-  async choices(
-    query: string,
-    acceptedPatterns?: string[],
-  ): Promise<{ value: string; title: string; subtitle?: string }[]> {
-    const members = resources.filter(
+  #members(acceptedPatterns?: string[]) {
+    return resources.filter(
       (r) =>
         r.card === this.#choice.card &&
         this.#granted.includes(r.resource.id) &&
         (!acceptedPatterns || acceptedPatterns.includes(r.resource.urlPattern)),
     );
+  }
+  #titles = new Map<string, string>();
+  async browse(
+    { parentId, query, cursor }: ConfiguratorUIHierarchyRequest,
+    acceptedPatterns?: string[],
+  ): Promise<ConfiguratorUIHierarchyPage> {
+    const members = this.#members(acceptedPatterns);
+    if (!members.length) return { items: [] };
+    if (this.#choice.card !== "Collection") {
+      return {
+        items: (await this.choices(query, acceptedPatterns)).map(({ value, title, subtitle }) => ({
+          id: value,
+          title,
+          subtitle,
+          kind: "leaf",
+        })),
+      };
+    }
+    const collection = members.some((m) => m.kind === "Collection");
+    const entries = members.some((m) => m.kind === "Entry");
+    const api = this.#api;
+    const matches = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase());
+    if (parentId === "root") {
+      let models: Data[];
+      let notice: string | undefined;
+      try {
+        models = rows((await api.get("schema/collections")).items);
+      } catch (error) {
+        if (!(error instanceof ProviderError && error.status === 403)) throw error;
+        // Authors may know a slug even when they cannot list the schema.
+        const slug = query.trim();
+        notice = "Enter the exact collection slug, such as posts, or use a link.";
+        models = /^[a-zA-Z0-9_-]+$/.test(slug) ? [{ slug }] : [];
+      }
+      return {
+        notice,
+        items: models.flatMap((model) => {
+          const slug = str(model.slug);
+          const title = str(model.label || slug);
+          if (!matches(title + " " + slug)) return [];
+          if (model.titleField) this.#titles.set(slug, str(model.titleField));
+          return [
+            {
+              id: api.origin + "/_emdash/admin/content/" + segment(slug),
+              title,
+              subtitle: slug,
+              kind: entries ? ("container" as const) : ("leaf" as const),
+              selectable: collection,
+              choice: {
+                subtitle: notice
+                  ? "Applies to the collection at this slug, even if it is replaced."
+                  : "Edit all entries, translations and term assignments.",
+              },
+            },
+          ];
+        }),
+      };
+    }
+    const parent = parseGrant(parentId, api.origin);
+    if (!entries || parent.kind !== "Collection") throw new Error("Choose a collection.");
+    const slug = str(parent.ref.id);
+    const titleField = this.#titles.get(slug) ?? "title";
+    // The provider applies q before overlaying saved revisions. Match the
+    // displayed values on this page and let the user request the next one.
+    const page = await api.get(collectionPath(slug), { limit: 8, cursor });
+    const items = rows(page.items).flatMap((item) => {
+      const data = obj(item.data);
+      const title = String(data[titleField] ?? data.title ?? item.slug ?? item.id);
+      const subtitle = [item.id, item.locale, item.status].filter(Boolean).join(" · ");
+      return matches(title + " " + subtitle)
+        ? [
+            {
+              id: parent.url + "/" + segment(item.id),
+              title,
+              subtitle,
+              kind: "leaf" as const,
+              path: [{ id: parent.url, title: slug, selectable: collection }],
+            },
+          ]
+        : [];
+    });
+    const nextCursor = page.nextCursor ? str(page.nextCursor) : null;
+    if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a page.");
+    return {
+      items,
+      nextCursor,
+      notice: query && nextCursor ? "Load more to search the next page." : "",
+    };
+  }
+  async choices(
+    query: string,
+    acceptedPatterns?: string[],
+  ): Promise<{ value: string; title: string; subtitle?: string }[]> {
+    const members = this.#members(acceptedPatterns);
+    if (this.#choice.card === "Collection") throw new Error("Browse the collection picker.");
     if (members.length === 0) return [];
     if (members.length === 1) return this.#options(members[0], query);
     // A site may offer only a subset of the card's operations (e.g. no MCP).
@@ -166,34 +270,6 @@ export class Picker extends RpcTarget implements PickerApi {
       if ((title + " " + subtitle).toLowerCase().includes(query.toLowerCase()))
         options.push({ value, title, subtitle });
     };
-    if (kind === "Entry") {
-      // EmDash applies q before overlaying unpublished revisions. Match
-      // the actual display title and ID on the authorized collection pages.
-      const catalog = rows((await api.get("schema/collections")).items);
-      const collections = query ? catalog : catalog.slice(0, 6);
-      for (let i = 0; i < collections.length && options.length < 40; i += 4) {
-        await Promise.all(
-          collections.slice(i, i + 4).map(async (model) => {
-            const collection = str(model.slug);
-            const titleField = str(model.titleField || "title");
-            try {
-              for await (const items of contentPages(api, collection, { limit: query ? 100 : 8 })) {
-                for (const item of items) {
-                  if (options.length >= 40) return;
-                  const data = obj(item.data);
-                  add(item.id, { ...item, title: data[titleField] ?? data.title }, collection);
-                }
-                if (!query || options.length >= 40) return;
-              }
-            } catch (error) {
-              if (error instanceof ProviderError && [403, 404].includes(error.status)) return;
-              throw error;
-            }
-          }),
-        );
-      }
-      return options.slice(0, 40);
-    }
     const list =
       kind === "Byline"
         ? await api.tool("byline_list", { search: query || undefined })
