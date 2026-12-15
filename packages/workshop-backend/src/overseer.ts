@@ -16195,11 +16195,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (bindingName === undefined) {
       // The user didn't pick a name: derive one from the title via the quick model (the
       // title-to-identifier transform is exactly what it's for), falling back to a generic
-      // GADGET/GADGET_2. Existing gadget names -- including pending ones -- are off-limits.
+      // GADGET/GADGET_2. Existing gadget names -- including pending ones -- are off-limits, and
+      // so are the reserved ones, which a chat's scope holds already (see chatScopeNames).
       let taken = new Set(
           [...this.impl.storage.gadgets.list()].flatMap(
               gadget => gadget.bindingName !== undefined ? [gadget.bindingName] : []));
-      for (let name of chatNames ?? []) taken.add(name);
+      for (let name of chatNames ?? RESERVED_BINDING_NAMES) taken.add(name);
       let userMeta = await retryOnDoReset(
           () => this.#clientUser.getChatContext(null), this.impl.logger);
       if (userMeta.quickModel) {
@@ -16210,6 +16211,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     } else if (chatNames?.has(bindingName)) {
       throw new Error(`The name "${bindingName}" is already in use in this chat. Choose a ` +
           `different name.`);
+    } else if (RESERVED_BINDING_NAMES.includes(bindingName)) {
+      // Outside a chat nothing above refuses one, and each new chat's seed would then move the
+      // gadget to another name (see prepareChatBindings).
+      throw new Error(`The binding name \`${bindingName}\` is reserved.`);
     }
 
     let record;

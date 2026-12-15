@@ -395,6 +395,24 @@ describe("env.GIT presence", () => {
     });
   });
 
+  // A gadget's name is the name every chat knows it by, so it cannot be one a chat's seed has
+  // to move (see the next test). A gadget made in a chat is refused by that chat's scope.
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s for a gadget made outside a chat", async name => {
+    let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = (instance as unknown as { impl: any }).impl;
+      let ownerId = impl.users.newUniqueId().toString();
+      impl.ownerId = ownerId;
+      impl.ensureAmbientCapsules = async () => {};
+      impl.markListingDirty = () => {};
+      let client = await instance.open(
+          ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
+      await expect(client.createGadget("Notes", undefined, name))
+          .rejects.toThrow(`\`${name}\` is reserved`);
+      expect([...impl.storage.gadgets.list()]).toEqual([]);
+    });
+  });
+
   it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in new chat seeds, renaming legacy entries",
       name => withImpl(async impl => {
     // A legacy gadget binding of that name (in the default binding list), and an ambient

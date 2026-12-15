@@ -6409,7 +6409,7 @@ export interface Overseer extends RpcTarget {
    * the title (via the quick model when configured, else a generic fallback). Gadget binding
    * names are unique within the workspace: throws if the name is already taken by another
    * gadget -- including one still pending in another chat (retry after that chat's changes are
-   * accepted or reverted).
+   * accepted or reverted). Throws too if the name is reserved (see RESERVED_BINDING_NAMES).
    */
   createGadget(title: string, chatId?: number, bindingName?: string)
       : Promise<RpcStub<GadgetClient>>;
