@@ -345,10 +345,16 @@ describe("Google Calendar on a calendar the account can only read", () => {
       ...draft,
       title: "Design <sync>",
       location: "Google Meet",
+      visibility: "public",
+      start: { kind: "dateTime", dateTime: new Date("2026-11-01T05:30:00Z"), timeZone: "America/New_York" },
+      end: { kind: "dateTime", dateTime: new Date("2026-11-01T06:30:00Z"), timeZone: "America/New_York" },
       attendees: [{ email: "ada@example.com", displayName: "Ada" }],
     });
     expect(created.action?.cardHtml).toContain("Design &lt;sync&gt;");
     expect(created.action?.cardHtml).toContain("Google Meet");
+    expect(created.action?.cardHtml).toContain("Visibility: public");
+    expect(created.action?.cardHtml).toContain("GMT-4");
+    expect(created.action?.cardHtml).toContain("GMT-5");
     expect(created.action?.cardHtml).toContain("Ada (ada@example.com)");
 
     // Patch card must never copy observed unpatched fields (including escaped title or attendees)

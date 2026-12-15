@@ -38,6 +38,9 @@ describe("html tagged template and SafeHtml", () => {
     const forged = Object.setPrototypeOf({ toHtml: () => "<b>forged</b>" }, SafeHtml.prototype);
     expect(isSafeHtml(forged)).toBe(false);
     expect(() => html`<div>${forged as SafeHtml}</div>`).toThrow();
+    const fragment = html`<span class="label">hi</span>`;
+    expect(() => html`<div title="${fragment}"></div>`).toThrow(/attributes/);
+    expect(() => html`<div title='${[fragment]}'></div>`).toThrow(/attributes/);
   });
 });
 

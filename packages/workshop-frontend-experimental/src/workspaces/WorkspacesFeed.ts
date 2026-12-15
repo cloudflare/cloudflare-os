@@ -91,7 +91,9 @@ export class WorkspacesFeed {
 
   start(backend: ListBackend) {
     this.#backend = backend
-    this.#liveFields.clear()
+    // Invalidate live readiness across reconnects so previews wait for fresh metadata, while
+    // retaining `#liveFields` so a known `containsRestrictedData: true` warning never drops if
+    // the account listing arrives ahead of the replacement `LiveWorkspace` snapshot.
     this.#liveReady.clear()
     this.#retryDelay = 0
     this.#subscribe()

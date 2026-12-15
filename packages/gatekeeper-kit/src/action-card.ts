@@ -76,12 +76,17 @@ export function readSafeHtml(value: SafeHtml): string {
   return SafeHtml.read(value);
 }
 
-function serializeHtmlValue(value: HtmlValue): string {
+function serializeHtmlValue(value: HtmlValue, allowFragment: boolean): string {
   if (value === null || value === undefined || value === false) return "";
-  if (SafeHtml.isBrand(value)) return SafeHtml.read(value);
+  if (SafeHtml.isBrand(value)) {
+    if (!allowFragment) {
+      throw new TypeError("SafeHtml fragments can only be interpolated in element content, not inside attributes.");
+    }
+    return SafeHtml.read(value);
+  }
   if (typeof value === "string") return escapeHtml(escapeDisplayableText(value));
   if (typeof value === "number") return escapeHtml(String(value));
-  if (Array.isArray(value)) return value.map(serializeHtmlValue).join("");
+  if (Array.isArray(value)) return value.map(item => serializeHtmlValue(item, allowFragment)).join("");
   throw new TypeError("Unsupported interpolation in html template.");
 }
 
@@ -155,7 +160,7 @@ export function html(strings: TemplateStringsArray, ...values: HtmlValue[]): Saf
       if (ctx === "style") {
         throw new TypeError("Do not interpolate values inside <style> blocks in html`...` templates.");
       }
-      out += serializeHtmlValue(values[i]);
+      out += serializeHtmlValue(values[i], ctx === "text");
     }
   }
   return new SafeHtml(SAFE_HTML_TOKEN, out);

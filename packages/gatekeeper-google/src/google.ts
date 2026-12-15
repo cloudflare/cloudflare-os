@@ -2918,8 +2918,11 @@ function formatCalendarPoint(time: CalendarTime): string {
   if (!(time.dateTime instanceof Date) || Number.isNaN(time.dateTime.getTime())) return "(invalid date)";
   const tz = time.timeZone || "UTC";
   try {
+    // Include the numeric UTC offset (`shortOffset`) so repeated local times during a DST
+    // fall-back hour (e.g. 1:30 AM GMT-4 vs 1:30 AM GMT-5) stay distinct.
     const formatted = new Intl.DateTimeFormat("en-US", {
-      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz,
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      timeZoneName: "shortOffset", timeZone: tz,
     }).format(time.dateTime);
     return `${formatted} (${tz})`;
   } catch {
@@ -2950,9 +2953,16 @@ function calendarCardShell(badge: { month: string; day: string } | undefined, co
 function renderCalendarCreateCard(event: CalendarEventDraft, sendUpdates: CalendarSendUpdates): SafeHtml {
   const badge = calendarDateBadge(event.start);
   const range = formatCalendarRange(event.start, event.end);
+  const details: string[] = [];
+  if (event.location) details.push(event.location);
+  if (event.visibility !== undefined && event.visibility !== "default") {
+    details.push(`Visibility: ${event.visibility}`);
+  }
+  if (event.transparency === "transparent") details.push("Show as: free");
+  details.push(SEND_UPDATES_LABEL[sendUpdates]);
   const excerpt = event.description ? cardExcerpt(event.description, 320) : "";
   const attendees = event.attendees ?? [];
-  return calendarCardShell(badge, html`<p class="ttl">${event.title}</p><p class="meta">${range}</p><p class="meta">${event.location ? `${event.location} - ` : ""}${SEND_UPDATES_LABEL[sendUpdates]}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${attendees.length ? html`<div class="guests">${attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : false}`);
+  return calendarCardShell(badge, html`<p class="ttl">${event.title}</p><p class="meta">${range}</p><p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${attendees.length ? html`<div class="guests">${attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : false}`);
 }
 
 function renderCalendarPatchCard(
