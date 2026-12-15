@@ -10,7 +10,9 @@ import type { ComposerCommand } from '@/blocks/composerCommand'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import type { DraftFocus } from '@/blocks/composerDraft'
 import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
+import { connectionsSeen } from '@/aside/asideItems'
 import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
+import { actionServiceOf } from '@/connections/workspaceConnections'
 import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
@@ -163,11 +165,21 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const queued = chat.status === 'ready' && keeping
     ? keptActions([...chat.items, ...chat.pinned])
     : []
-  // The services they go through, for their logos, read only while there are some.
-  const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
   // What an action changes, shown beside the chat where its connection draws it: one that names
   // the item it changes always does, and any other connection says whether it draws what it reaches.
   const acted = useMemo(() => actedThrough(chat), [chat])
+  // Shares the active route-level connection read (`useChatLibrary`) via ref-counted cache so both
+  // queued Keep rows and historical ActionCards get their service/resource-type logos without a
+  // second workspace scan.
+  const workspaceConnections = useWorkspaceConnections(workspaceId, acted.length > 0 || queued.length > 0, connectionsSeen(chat))
+  const actionServices = useMemo(() => {
+    const map = new Map<number, { name: string; logoUrl?: string }>()
+    for (const entry of workspaceConnections ?? []) {
+      const mark = actionServiceOf(entry)
+      if (mark) map.set(entry.id, mark)
+    }
+    return map
+  }, [workspaceConnections])
   const previews = useConnectionPreviews(workspaceId, acted)
   const previewOf = useCallback((action: Pick<ActionItem, 'gatekeeperId' | 'location'>) => {
     const { gatekeeperId, location } = action
@@ -376,6 +388,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       messageFiles: (item) => actions.messageFiles(item.id),
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       previewOf,
+      actionServices,
       onOpenFocus: onOpenFocus && openFocus,
       focusIcons,
       outputHref,
@@ -400,7 +413,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, actionServices, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
@@ -581,7 +594,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
                   onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
                   // One file of a folder is said by its own name, which its folder's link would not open.
                   // One that failed is answered on its own card, which says what to check first.
-                  requests={queued.map((action) => ({ id: action.failure ? undefined : action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, incomplete: action.incomplete, service: queuedServices?.find(({ id }) => id === action.gatekeeperId)?.service, onOpen: previewOf(action) }))}
+                  requests={queued.map((action) => ({ id: action.failure ? undefined : action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, incomplete: action.incomplete, service: action.gatekeeperId === undefined ? undefined : actionServices.get(action.gatekeeperId), onOpen: previewOf(action) }))}
                   onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
                   onDenyRequest={answering((ids: number[]) => actions.rejectActions(ids))}
                   onKeep={answering(actions.keepChanges)}
