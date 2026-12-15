@@ -273,7 +273,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       media: empty,
       "media/folders/one": { item: resource },
       "media/one": {
-        item: { ...resource, filename: "x.png", mimeType: "image/png", size: 1 },
+        item: {
+          ...resource,
+          filename: "x.png",
+          storageKey: "images/x.png",
+          mimeType: "image/png",
+          size: 1,
+        },
       },
       taxonomies: { taxonomies: [] },
       "taxonomies/one": {

@@ -111,18 +111,23 @@ async function menuAccess(api: Source, collection: string, target: string) {
   } catch (error) {
     if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
   }
+  return pagedAccess(api, path, { status: "published" }, (row) => {
+    if (row.status !== "published") return [];
+    return row.translationGroup ? [str(row.id), str(row.translationGroup)] : [str(row.id)];
+  });
+}
+
+// Share one lazy inventory scan among all IDs in an observer check. The
+// caller discards the scan before checking another account or generation.
+function pagedAccess(api: Source, path: string, params: Data, ids: (row: Data) => string[]) {
   const visible = new Set<string>();
   let cursor: string | undefined | null;
   const seen = new Set<string>();
   return async (id: string) => {
     while (!visible.has(id)) {
       if (cursor === null) return false;
-      const page = await api.get(path, { status: "published", limit: 20, cursor });
-      for (const row of rows(page.items)) {
-        if (row.status !== "published") continue;
-        visible.add(str(row.id));
-        if (row.translationGroup) visible.add(str(row.translationGroup));
-      }
+      const page = await api.get(path, { ...params, limit: 20, cursor });
+      for (const row of rows(page.items)) for (const key of ids(row)) visible.add(key);
       cursor = page.nextCursor ? str(page.nextCursor) : null;
       if (cursor && (seen.has(cursor) || seen.size >= 100))
         throw new Error("EmDash did not return a complete collection within the request limit.");
@@ -151,6 +156,7 @@ async function probe(
   ids: string[],
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
   inventories: Map<string, ReturnType<typeof termInventory>>,
+  sections: ReturnType<typeof pagedAccess>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -249,13 +255,12 @@ async function probe(
       return allowed(b);
     }
     case "section":
+      // Old records also contain the slug before the stable ID. The slug
+      // may have been renamed or reassigned to a different section.
+      return (ids.length === 1 || ids.length === 2) && sections(b ?? a);
     case "area":
     case "taxonomy": {
-      const path = {
-        section: "sections",
-        area: "widget-areas",
-        taxonomy: "taxonomies",
-      }[kind];
+      const path = kind === "area" ? "widget-areas" : "taxonomies";
       const d = await api.get(path + "/" + seg(a), { locale: c });
       return obj(d.taxonomy ?? d.item ?? d).id === b;
     }
@@ -283,6 +288,7 @@ export async function canRead(api: Source, ids: string[]) {
   const epoch = await api.epoch();
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
+  const sections = pagedAccess(api, "sections", {}, (row) => [str(row.id)]);
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;
@@ -305,6 +311,7 @@ export async function canRead(api: Source, ids: string[]) {
           args.map((a) => a.id),
           targets,
           inventories,
+          sections,
         ),
       );
     } catch (e) {

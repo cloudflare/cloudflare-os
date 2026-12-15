@@ -109,6 +109,13 @@ export class Test extends DurableObject {
       if (["MediaLibrary", "Bylines", "Redirects", "Users", "Transfers"].includes(kind)) {
         using cursor = await session[method]();
         await cursor.next();
+      } else if (kind === "Asset") {
+        const metadata = await session.read();
+        if (
+          metadata.url !== "https://site.example.org:8443/_emdash/api/media/file/images/x.png" ||
+          "storageKey" in metadata
+        )
+          throw Error("missing public URL or exposed internal field");
       } else {
         await session[method]();
       }

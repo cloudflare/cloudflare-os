@@ -36,21 +36,27 @@ export const transfer = "admin/transfer/";
 export const usage = "admin/media-usage/";
 export const record = (d: Data) => obj(d.item ?? d.operation ?? d.taxonomy ?? d);
 export const assetKeys = "id filename size alt caption folderId";
-function publicMediaUrl(origin: string, value: unknown) {
-  if (typeof value !== "string" || !value.trim() || !URL.canParse(value, origin)) return null;
-  const url = new URL(value, origin);
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+function publicMediaUrl(api: Source, item: Data) {
+  // Lists include a relative URL, but the single-asset route returns only
+  // a storage key. Never substitute a public link for an explicit signed URL.
+  if (item.url == null && !item.storageKey) return null;
+  if (typeof item.url === "string" && !item.url.trim()) return null;
+  try {
+    const url = new URL(deliveryUrl(api, item));
+    return url.username || url.password || url.search || url.hash ? null : url.href;
+  } catch {
+    // Invalid delivery locations do not prevent reading the metadata.
     return null;
-  return url.href;
+  }
 }
 
-function media(x: Data, origin: string) {
+function media(x: Data, api: Source) {
   return {
     ...pick(x, assetKeys),
     contentType: x.mimeType,
     width: x.width ?? undefined,
     height: x.height ?? undefined,
-    url: publicMediaUrl(origin, x.url),
+    url: publicMediaUrl(api, x),
   };
 }
 export const termKeys = "id slug label locale parentId description";
@@ -465,7 +471,7 @@ export async function lookup(
       return page(d, (x) => {
         if (folder && x.folderId !== folder) throw new Error("Asset has moved.");
         add("asset", x.id);
-        return media(x, api.origin);
+        return media(x, api);
       });
     }
     case "MediaLibrary.listFolders":
@@ -484,7 +490,7 @@ export async function lookup(
       if (r.folder) add("folder", r.folder);
       add("asset", r.id);
       const x = await asset(api, r);
-      if (method === "read") return result(media(x, api.origin));
+      if (method === "read") return result(media(x, api));
       add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }
@@ -645,7 +651,8 @@ export async function lookup(
           ? await api.get(path, { ...pick(options, "search source"), ...query })
           : await all(path),
         (x) => {
-          add(sections ? "section" : "area", sections ? x.slug : x.name, x.id);
+          if (sections) add("section", x.id);
+          else add("area", x.name, x.id);
           return pick(
             x,
             sections
@@ -659,7 +666,8 @@ export async function lookup(
     case "WidgetArea.read": {
       const section = r.kind === "Section";
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
-      add(section ? "section" : "area", r.id, x.id);
+      if (section) add("section", x.id);
+      else add("area", r.id, x.id);
       return result(
         pick(
           x,

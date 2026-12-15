@@ -1464,6 +1464,28 @@ describe("domain behavior and observer coverage", () => {
       checkEdit(api, article, "update", { changes: { fields: { title: "Local" } } }),
     ).resolves.toBe(false);
   });
+  it("verifies read and listed sections after a rename without following a reused slug", async () => {
+    const { api, session, get, queue } = setup();
+    const section = { id: "original", slug: "hero", title: "Welcome" };
+    get.mockResolvedValueOnce(section).mockResolvedValueOnce({ items: [section] });
+    await (await session({ kind: "Section", id: "hero" })).read("read");
+    await (await session({ kind: "Layout" })).read("listSections");
+    const [stable] = requirements(origin, [["section", section.id]]);
+    for (const [observation] of queue.authorizeObservation.mock.calls)
+      expect(observation.subresources).toContain(stable);
+    const [legacy] = requirements(origin, [["section", section.slug, section.id]]);
+    get
+      .mockClear()
+      .mockResolvedValueOnce({ items: [{ ...section, id: "replacement" }], nextCursor: "next" })
+      .mockResolvedValueOnce({ items: [{ ...section, slug: "welcome" }] });
+    expect(await canRead(api, [legacy, stable])).toEqual([true, true]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenLastCalledWith("sections", expect.objectContaining({ cursor: "next" }));
+    get.mockResolvedValueOnce({ items: [{ ...section, id: "replacement" }] });
+    expect(await canRead(api, [legacy, stable])).toEqual([false, false]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [stable])).toEqual([false]);
+  });
   it("refuses slug changes on pinned sections but allows renaming through Layout", async () => {
     const { session, queue, actions, send } = setup();
     const section = await session({ kind: "Section", id: "hero", pin: "stable" });
@@ -1565,17 +1587,52 @@ describe("domain behavior and observer coverage", () => {
       );
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
-  it("returns absolute media URLs for both metadata and listings and omits signed links", async () => {
+  it("builds metadata URLs from stored keys, resolves list URLs and withholds signed links", async () => {
     const { session, get } = setup();
-    const file = { id: "a", url: "/_emdash/api/media/file/photo.jpg" };
-    get.mockResolvedValue({ item: file, items: [file] });
+    const file = { id: "a", storageKey: "images/photo 1.jpg" };
+    const path = "/_emdash/api/media/file/images/photo%201.jpg";
+    get
+      .mockResolvedValueOnce({ item: file })
+      .mockResolvedValueOnce({ items: [{ id: "a", url: path }] });
     const library = await session({ kind: "MediaLibrary" });
     const asset = library.child("Asset", "a");
-    expect(await asset.read("read")).toMatchObject({ url: origin + file.url });
-    expect(await library.read("list")).toMatchObject([{ url: origin + file.url }]);
-    file.url += "?signature=private";
-    expect(await asset.read("read")).toMatchObject({ url: null });
+    const metadata = await asset.read("read");
+    expect(metadata).toMatchObject({ url: origin + path });
+    expect(metadata).not.toHaveProperty("storageKey");
+    expect(await library.read("list")).toMatchObject([{ url: origin + path }]);
+    for (const url of [
+      path + "?signature=private",
+      "http://example.com/pic",
+      "https://user:pass@example.com/pic",
+    ]) {
+      get.mockResolvedValueOnce({ item: { ...file, url } });
+      expect(await asset.read("read")).toMatchObject({ url: null });
+    }
   });
+  it.each(["alt", "caption"])(
+    "reviews removal of saved %s at submission and apply",
+    async (key) => {
+      const { session, queue, get, actions, send } = setup();
+      const asset = await session({ kind: "Asset", id: "a" });
+      get.mockResolvedValue({ item: { id: "a", [key]: "Credit" } });
+      for (const value of ["", "  ", "Updated"])
+        await asset.write("update", { changes: { [key]: value } });
+      get.mockResolvedValueOnce({ item: { id: "a", [key]: null } });
+      await asset.write("update", { changes: { [key]: "" } });
+      expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+        false,
+        false,
+        true,
+        true,
+      ]);
+      await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow(
+        "manual review",
+      );
+      expect(send).not.toHaveBeenCalled();
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledWith("PUT", "media/a", { [key]: "" }, undefined);
+    },
+  );
   it("discards a capture when a declared attachment size differs from the bytes", async () => {
     const { session, queue, store } = setup();
     const library = await session({ kind: "MediaLibrary" });
@@ -1900,7 +1957,13 @@ describe("domain behavior and observer coverage", () => {
     await library.child("Asset", "photo").write("update", { changes: { caption: "B" } });
     const page = folder.pages("list");
     expect(await page.next()).toEqual([
-      { id: "photo", folderId: "f1", caption: "B", contentType: "image/png", url: null },
+      {
+        id: "photo",
+        folderId: "f1",
+        caption: "B",
+        contentType: "image/png",
+        url: origin + "/_emdash/api/media/file/private.png",
+      },
     ]);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
       requirements(origin, [

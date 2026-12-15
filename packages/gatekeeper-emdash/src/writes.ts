@@ -887,6 +887,13 @@ function removesRows(saved: unknown[], next: unknown) {
   });
 }
 
+// Rule 1. Look at explicit removals, leaving untouched fields alone.
+function clearedKeys(patch: Data, keys: string[]) {
+  return keys.filter(
+    (key) => patch[key] === null || (typeof patch[key] === "string" && !patch[key].trim()),
+  );
+}
+
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   if (
@@ -906,13 +913,15 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
       );
   }
   await ensureParent(api, r);
-  if (r.kind === "Asset") await asset(api, r);
-  if (r.kind === "Byline" && method === "update") {
-    // Rule 1. Recheck removals at apply in case the credit has changed.
-    const patch = obj(a.patch);
-    const cleared = ["bio", "avatarMediaId", "websiteUrl", "userId"].filter(
-      (key) => patch[key] === null || (typeof patch[key] === "string" && !patch[key].trim()),
+  if (r.kind === "Asset") {
+    const saved = await asset(api, r);
+    return (
+      method === "update" &&
+      clearedKeys(obj(a.changes), ["alt", "caption"]).some((key) => !!saved[key])
     );
+  }
+  if (r.kind === "Byline" && method === "update") {
+    const cleared = clearedKeys(obj(a.patch), ["bio", "avatarMediaId", "websiteUrl", "userId"]);
     if (!cleared.length) return false;
     const saved = assertId(record(await api.tool("byline_get", { id: r.id })), r.id);
     return cleared.some((key) => !!saved[key]);
