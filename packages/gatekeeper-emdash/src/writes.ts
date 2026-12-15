@@ -13,7 +13,7 @@ import {
   inTrash,
   type TrashPage,
 } from "./access";
-import { record, memberTerm, references, roles, transfer, usage } from "./reads";
+import { record, memberTerm, referenceConflict, roles, transfer, usage } from "./reads";
 import type { Grant, Ref } from "./resources";
 import {
   digest,
@@ -33,7 +33,7 @@ import {
 export interface ChangePreview {
   stagesDraft?: boolean;
   restoreBaseline?: string;
-  restoreLinks?: string;
+  restoreState?: string;
   assignmentGroup?: string;
   affectedReferences?: string[];
 }
@@ -380,15 +380,16 @@ async function recentRevision(api: Source, r: Ref, id: unknown) {
 
 // The comparison's live side contains raw translation groups, including
 // links hidden from ordinary entry reads. The draft side merges overrides.
-async function restoreLinks(api: Source, r: Ref, selected: Data) {
+async function restoreState(api: Source, r: Ref, selected: Data) {
   const historical = obj(obj(selected.data)._references ?? {});
   const fields = Object.keys(historical).toSorted();
-  if (!fields.length) return undefined;
   const incomplete =
-    "EmDash did not expose all live links for this revision. Restore it in EmDash.";
+    "EmDash did not expose the restore mode and all live links for this revision. Restore it in EmDash.";
   try {
     const schema = record(await api.get(modelPath(r.collection), { includeFields: true }));
-    if (Array.isArray(schema.supports) && schema.supports.includes("revisions")) return "draft";
+    if (!Array.isArray(schema.supports)) throw new ActionApplyError(incomplete);
+    if (schema.supports.includes("revisions")) return "draft";
+    if (!fields.length) return "live";
     const { live } = await api.get(entryPath(r) + "/compare");
     const links = obj(obj(live ?? {})._references ?? {});
     const baseline = fields.map((field) => {
@@ -534,9 +535,12 @@ export async function sendChange(
       return del(path() + "/permanent");
     case "Entry.restoreRevision": {
       const selected = await recentRevision(api, r, a.revisionId);
-      if ((await restoreLinks(api, r, selected)) !== change.restoreLinks)
+      const state = await restoreState(api, r, selected);
+      if (state !== change.restoreState)
         throw new ActionApplyError(
-          "The live reference selection changed. Review the links before restoring this revision.",
+          state === "draft" || change.restoreState === "draft" || !change.restoreState
+            ? "The collection's restore mode changed. Review this revision again before restoring."
+            : "The live reference selection changed. Review the links before restoring this revision.",
         );
       // revision_restore has no current-revision precondition. Check after
       // reading history to minimize the gap before the provider's write.
@@ -1055,28 +1059,15 @@ export async function checkEdit(
     await checkPortableText(api, str(r.collection), changes, model);
     const fields = rows(model.fields);
     if (changes.references) {
-      const patches = obj(changes.references);
-      const current = await references(api, r, item, revision, {
+      const conflict = await referenceConflict(
+        api,
+        r,
+        item,
+        revision,
+        obj(changes.references),
         model,
-        fields: Object.keys(patches),
-      });
-      for (const [name, patch] of Object.entries(patches)) {
-        if (!Object.hasOwn(current, name) || !current[name].complete)
-          throw new ActionApplyError("Cannot replace an incomplete reference selection.");
-        const expected = obj(patch).expected;
-        const ids = current[name].ids;
-        const field = fields.find((f) => f.slug === name);
-        const unordered = obj(field?.validation ?? {}).relationSide === "child";
-        if (
-          !Array.isArray(expected) ||
-          ids.length !== expected.length ||
-          JSON.stringify(unordered ? ids.toSorted() : ids) !==
-            JSON.stringify(unordered ? expected.toSorted() : expected)
-        )
-          throw new ActionApplyError(
-            "The reference selection changed. Read references() again before saving.",
-          );
-      }
+      );
+      if (conflict) throw new ActionApplyError(conflict);
     }
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
@@ -1133,8 +1124,8 @@ export async function checkEdit(
       preview.restoreBaseline = revision;
       const selected = await recentRevision(api, r, a.revisionId);
       for (const field of Object.keys(obj(obj(selected.data)._references ?? {}))) fields.add(field);
-      preview.restoreLinks = await restoreLinks(api, r, selected);
-      shared = !!preview.restoreLinks && preview.restoreLinks !== "draft";
+      preview.restoreState = await restoreState(api, r, selected);
+      shared = preview.restoreState !== "draft";
     }
     if (fields.size) {
       if (shared) preview.assignmentGroup = str(item.translationGroup ?? item.id);

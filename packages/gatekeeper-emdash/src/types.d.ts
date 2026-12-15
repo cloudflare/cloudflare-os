@@ -137,8 +137,10 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   discardDraft(revision: string): Promise<void>;
 
   /**
-   * Restores a recent revision returned by revisions(). On collections without
-   * revisions this can replace live content. Wait for the restore decision,
+   * Restores a recent revision returned by revisions(). Requires schema read
+   * access to check whether this restores a draft or replaces live content.
+   * If EmDash cannot show every affected live link, restore in EmDash.
+   * Wait for the restore decision,
    * then read or compare the saved entry before submitting further edits.
    */
   restoreRevision(revisionId: string): Promise<void>;

@@ -197,6 +197,43 @@ export async function references(
   return Object.fromEntries(result);
 }
 
+/** A link can change at its opposite endpoint without bumping this entry's revision. */
+export async function referenceConflict(
+  api: Source,
+  r: Ref,
+  item: Data,
+  revision: string | undefined,
+  patches: Data,
+  model?: Data,
+) {
+  if (!Object.keys(patches).length) return;
+  if (!model) {
+    try {
+      model = record(await api.get(modelPath(r.collection), { includeFields: true }));
+    } catch (error) {
+      if (!(error instanceof ProviderError && error.status === 403)) throw error;
+      return "Cannot verify the reference selection without schema access.";
+    }
+  }
+  const current = await references(api, r, item, revision, { model, fields: Object.keys(patches) });
+  const fields = rows(model.fields);
+  for (const [name, patch] of Object.entries(patches)) {
+    if (!Object.hasOwn(current, name) || !current[name].complete)
+      return "Cannot replace an incomplete reference selection.";
+    const expected = obj(patch).expected;
+    const ids = current[name].ids;
+    const definition = fields.find((f) => f.slug === name);
+    const unordered = obj(definition?.validation ?? {}).relationSide === "child";
+    if (
+      !Array.isArray(expected) ||
+      ids.length !== expected.length ||
+      JSON.stringify(unordered ? ids.toSorted() : ids) !==
+        JSON.stringify(unordered ? expected.toSorted() : expected)
+    )
+      return "The reference selection changed. Read references() again before saving.";
+  }
+}
+
 export function details(item: Data, revision?: string) {
   return {
     ...summary(item),
@@ -343,6 +380,12 @@ export async function lookup(
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
+  const isStale = async (change: Change, item: Data, revision: string | undefined) => {
+    if (change.args.revision !== revision) return true;
+    if (change.method !== "update") return false;
+    const patches = obj(change.args.changes).references;
+    return !!patches && !!(await referenceConflict(api, change.ref, item, revision, obj(patches)));
+  };
   const result = (value: unknown, d?: Data): Result => {
     if (!needs.length && action !== "Entry.comments")
       throw new Error("Missing EmDash read permissions.");
@@ -526,7 +569,7 @@ export async function lookup(
           if (!changes.length) continue;
           const working = await entry(api, changes[0].ref);
           for (const change of changes) {
-            if (!working.revision || working.revision !== change.args.revision) {
+            if (!working.revision || (await isStale(change, working.item, working.revision))) {
               staleActions.add(change.key);
               continue;
             }
@@ -606,7 +649,7 @@ export async function lookup(
             change.method === "update" ||
             change.method === "publish") &&
           sameResource(r, change) &&
-          change.args.revision !== revision
+          (await isStale(change, item, revision))
         )
           staleActions.add(change.key);
       if (method === "read") {
@@ -632,16 +675,16 @@ export async function lookup(
         if (
           change.ref.id !== r.id &&
           change.ref.kind === "Entry" &&
-          change.args.revision !== undefined &&
-          (await entry(api, change.ref)).revision !== change.args.revision
-        )
-          continue;
+          change.args.revision !== undefined
+        ) {
+          const source = await entry(api, change.ref);
+          if (await isStale(change, source.item, source.revision)) continue;
+        }
         throw new Error(
           "Wait for the shared reference change to be decided, then read references() again for the current selection.",
         );
       }
-      // The overlay supplies replacements from the caller's own actions.
-      // Do not page through or record hidden, superseded targets.
+      // Only confirmed replacements hide the existing targets from the observation.
       const replaced = new Set(
         pending.flatMap((change) =>
           !staleActions.has(change.key) && change.method === "update" && sameResource(r, change)
@@ -657,7 +700,14 @@ export async function lookup(
     case "Entry.compare": {
       editorial();
       add("comparison", r.collection, r.id);
-      const { revision } = await entry(api, r);
+      const { item, revision } = await entry(api, r);
+      for (const change of pending)
+        if (
+          change.method === "update" &&
+          sameResource(r, change) &&
+          (await isStale(change, item, revision))
+        )
+          staleActions.add(change.key);
       const d = await api.get(current() + "/compare");
       if (!revision || revision !== (await entry(api, r)).revision)
         throw new Error("The entry changed during comparison.");

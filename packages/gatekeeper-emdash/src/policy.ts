@@ -249,7 +249,10 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   }
   if (x.ref.kind === "Entry" && x.method === "restoreRevision")
     summary =
-      "Restore an earlier revision. This can replace live content and shared links on a collection without revisions. Workshop checks for changes just before the restore, but EmDash can still overwrite a simultaneous edit.";
+      (x.restoreState === "draft"
+        ? "Restore an earlier revision as the working draft."
+        : "Restore an earlier revision directly to the live entry. This may replace shared links.") +
+      " Workshop checks for changes just before the restore, but EmDash can still overwrite a simultaneous edit.";
   if (x.ref.kind === "Entry" && x.method === "schedule")
     summary =
       "Schedule publication. EmDash checks the revision only when setting the schedule. Later edits can go live at the scheduled time.";

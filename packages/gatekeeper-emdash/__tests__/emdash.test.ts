@@ -1282,6 +1282,30 @@ describe("queued changes", () => {
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(tool.mock.calls.at(-1)?.[0]).toBe("revision_restore");
   });
+  it.each([false, true])(
+    "requires a new decision if a link-free restore changes mode from revisions=%s",
+    async (revisions) => {
+      const { session, tool, queue, actions, get } = setup();
+      const entry = await session(collectionEntry);
+      let usesDrafts = revisions;
+      get.mockImplementation(async (path) =>
+        path.startsWith("schema/")
+          ? { item: { ...model, supports: usesDrafts ? ["revisions"] : [] } }
+          : { item: story, _rev: "1" },
+      );
+      tool.mockResolvedValue({
+        items: [
+          { id: "old", entryId: story.id, collection: "posts", data: { title: "Old title" } },
+        ],
+      });
+      await entry.write("restoreRevision", { revisionId: "old" });
+      const [id, description] = queue.submitAction.mock.calls[0];
+      expect(JSON.stringify(description)).toContain(revisions ? "working draft" : "live entry");
+      usesDrafts = !usesDrafts;
+      await expect(actions.apply(id)).rejects.toThrow("restore mode changed");
+      expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
+    },
+  );
   it("reports a restore conflict at the provider as a definite rejection", async () => {
     const { session, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
@@ -1300,7 +1324,9 @@ describe("queued changes", () => {
     const { session, get, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
     let revision = "1";
-    get.mockImplementation(async () => ({ item: story, _rev: revision }));
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: model } : { item: story, _rev: revision },
+    );
     const history = { items: [{ id: "old", entryId: story.id, collection: "posts", data: {} }] };
     tool.mockResolvedValueOnce(history).mockImplementationOnce(async () => {
       revision = "2";
@@ -2584,7 +2610,7 @@ describe("domain behavior and observer coverage", () => {
       expect(await entry.read("references")).toEqual({
         related: { ids: ["page-0"], complete: true },
       });
-      expect(get).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledWith(edge, { cursor: "more", limit: 100 });
       expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
         requirements(origin, [["draft", "posts", story.id]]),
       );
@@ -2613,6 +2639,40 @@ describe("domain behavior and observer coverage", () => {
     expect(await (await session(article)).read("references")).toEqual({
       related: { ids: [], complete: false },
     });
+  });
+  it("drops a queued replacement when the other endpoint changes without an entry edit", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const entry = await session(collectionEntry);
+    let id = "old";
+    get.mockImplementation(async (path) => {
+      if (path.startsWith("schema/")) return { item: model };
+      if (path.endsWith("/compare")) return { draft: story.data, live: null, hasChanges: true };
+      return {
+        item: { ...story, references: { related: { children: [{ id, collection: "posts" }] } } },
+        _rev: "1",
+      };
+    });
+    await entry.write("update", {
+      revision: "1",
+      changes: {
+        fields: { title: "Proposed" },
+        references: { related: { expected: ["old"], replacement: ["new"] } },
+      },
+    });
+    expect(await entry.read("references")).toMatchObject({ related: { ids: ["new"] } });
+    id = "changed";
+    expect(await entry.read("references")).toMatchObject({
+      related: { ids: [id], complete: true },
+    });
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toContain(
+      requirements(origin, [["reference-target", "posts", id]])[0],
+    );
+    expect(await entry.read("read")).toMatchObject({ title: "News", revision: "1" });
+    expect(await entry.read("compare")).toMatchObject({ draft: story.data, revision: "1" });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "reference selection changed",
+    );
+    expect(send).not.toHaveBeenCalled();
   });
   it("records the source and only untouched targets while previewing replaced links", async () => {
     const { session, queue, get } = setup();
