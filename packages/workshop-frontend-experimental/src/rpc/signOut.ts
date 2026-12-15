@@ -2,6 +2,7 @@ import { browserPushSupport, disableBrowserPush } from '@/notifications/browserP
 import { codeDrafts } from '@/gadgets/codeDrafts'
 import { endKeptDrafts, keepWrittenDraftsAgain } from '@/prefs/keptDrafts'
 import { readServerConfig } from './serverConfig'
+import { clearOutputThumbnailCache } from '@/library/outputThumbnailCache'
 import { clearToken } from './token'
 
 /** Where signing out of Cloudflare Access goes, which ends its session too. */
@@ -16,6 +17,7 @@ const CF_ACCESS_LOGOUT = '/cdn-cgi/access/logout'
  * out of Access instead.
  */
 export const signOut = async () => {
+  clearOutputThumbnailCache()
   clearToken()
   // Before anything is waited for, as the page is still up meanwhile. It is sure to go unless
   // the browser asks first, which it does over a gadget's unsaved code, and is told to stay.

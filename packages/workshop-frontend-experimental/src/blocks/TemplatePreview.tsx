@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import type { FormatIconName } from '@/components/FormatIcon'
 
@@ -6,6 +7,8 @@ export type TemplatePreviewProps = {
   icon?: FormatIconName
   /** A picture of what it makes, where its creator gave one. */
   src?: string
+  /** Frames captured output previews in a recessed mat so light-only captures sit cleanly in dark mode. */
+  mat?: boolean
   /** Its shape, and with a text size, how large a sketch is drawn, which is sized by it. */
   className?: string
 }
@@ -70,14 +73,40 @@ const Sketch = ({ icon }: { icon?: FormatIconName }) => {
  * A picture of what a template makes: its creator's, or until there is one, a page of the kind
  * of thing it is, sketched, coming up from the picture's end.
  */
-export const TemplatePreview = ({ icon, src, className }: TemplatePreviewProps) => (
-  <span className={cn('relative block aspect-16/10 shrink-0 overflow-hidden bg-kumo-fill text-[1rem]', className)}>
-    {src
-      ? <img src={src} alt="" loading="lazy" className="size-full object-cover" />
-      : (
-          <span aria-hidden="true" className="absolute inset-x-[14%] top-[18%] bottom-0 flex flex-col rounded-t-[0.5em] bg-kumo-base p-[0.625em] pb-0 ring-1 ring-kumo-line">
-            <Sketch icon={icon} />
-          </span>
-        )}
-  </span>
-)
+export const TemplatePreview = ({ icon, src, mat = false, className }: TemplatePreviewProps) => {
+  const [failedSrc, setFailedSrc] = useState<string>()
+  const showImage = Boolean(src && src !== failedSrc)
+  return (
+    <span className={cn('relative block aspect-16/10 shrink-0 overflow-hidden bg-kumo-fill text-[1rem]', className)}>
+      {showImage
+        ? mat
+          ? (
+              <span className="absolute inset-1.5 block overflow-hidden rounded-[0.75rem] bg-kumo-base ring-1 ring-kumo-line">
+                <img
+                  src={src}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  onError={() => setFailedSrc(src)}
+                  className="size-full object-cover object-top"
+                />
+              </span>
+            )
+          : (
+              <img
+                src={src}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                onError={() => setFailedSrc(src)}
+                className="size-full object-cover"
+              />
+            )
+        : (
+            <span aria-hidden="true" className="absolute inset-x-[14%] top-[18%] bottom-0 flex flex-col rounded-t-[0.5em] bg-kumo-base p-[0.625em] pb-0 ring-1 ring-kumo-line">
+              <Sketch icon={icon} />
+            </span>
+          )}
+    </span>
+  )
+}

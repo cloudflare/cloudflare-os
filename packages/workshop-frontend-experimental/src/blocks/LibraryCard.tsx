@@ -18,6 +18,10 @@ export type LibraryCardProps = {
   kind: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
+  /** Visual preview image URL when a captured thumbnail is available; falls back to the format sketch. */
+  thumbnailUrl?: string
+  /** Optional ref attached to the outer card element for shared viewport observation. */
+  cardRef?: (element: HTMLElement | null) => void
   /**
    * The workspace it is in, as it is drawn and called where workspaces are listed, and the way to
    * it: its page (`href`), so that it can be opened in another tab, and going there (`onSelect`).
@@ -56,7 +60,7 @@ const TOOLTIP_DELAY = 150
  * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
  * Renamed from there, its title is typed where it is, and the card opens nothing until that is done.
  */
-export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
+export const LibraryCard = ({ title, kind, icon, thumbnailUrl, cardRef, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const whose = owner && (owner.you ? 'Yours' : `Shared by ${owner.name}`)
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -66,7 +70,7 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
     <>
       <span className="relative block">
         {/* As round as the card is, less the room around it. */}
-        <TemplatePreview icon={icon} className="rounded-[1.125rem]" />
+        <TemplatePreview icon={icon} src={thumbnailUrl} mat className="rounded-[1.125rem]" />
         {/* After the workspace's, which is over it, outside the link. */}
         <Tooltip delay={TOOLTIP_DELAY} content={kind}>
           <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
@@ -93,7 +97,7 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
     </>
   )
   const card = (
-    <div className="group relative flex flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
+    <div ref={cardRef} className="group relative flex flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
       {editing ? (
         <div className={CARD}>
           {content(
