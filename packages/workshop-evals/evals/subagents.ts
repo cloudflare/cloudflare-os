@@ -88,7 +88,7 @@ const NON_PEER_RECEIVERS: Record<string, true> = {
   String: true, Date: true, Promise: true, RegExp: true, Map: true, Set: true,
   Error: true, URL: true, Intl: true, crypto: true, SKILLS: true, CONTEXT: true,
 };
-const NON_PEER_METHODS: Record<string, true> = {
+const NON_PEER_METHODS: Record<string, boolean> = {
   split: true, slice: true, trim: true, match: true, matchAll: true, replace: true,
   replaceAll: true, includes: true, startsWith: true, endsWith: true, indexOf: true,
   lastIndexOf: true, join: true, map: true, filter: true, reduce: true, forEach: true,
