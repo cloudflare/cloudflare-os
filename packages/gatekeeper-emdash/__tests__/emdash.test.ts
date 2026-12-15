@@ -370,6 +370,20 @@ describe("queued changes", () => {
     expect(verdict(routes, "update", { patch: { enabled: false } }, false)).toBe(false);
     expect(verdict({ kind: "TrashedEntry" }, "restore", {}, false)).toBe(true);
   });
+  it("withholds deletion previews when relation access cannot be authorized", async () => {
+    const { session, get, queue, api } = setup();
+    const schema = await session({ kind: "Schema" });
+    get.mockResolvedValueOnce({ item: model }).mockResolvedValueOnce({ relations: [] });
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("No access"));
+    await expect(schema.write("deleteCollection", { slug: "posts" })).rejects.toThrow("No access");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const ids = requirements(origin, [["relations", "posts"]]);
+    get.mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    expect(await canRead(api, ids)).toEqual([false]);
+    expect(get).toHaveBeenLastCalledWith("relations", { collection: "posts" });
+    get.mockResolvedValueOnce({ relations: [] });
+    expect(await canRead(api, ids)).toEqual([true]);
+  });
   it("limits collection deletion to Schema and shows related fields from other collections", async () => {
     const { session, get, queue, actions, send } = setup();
     const schema = await session({ kind: "Schema" });
@@ -407,6 +421,10 @@ describe("queued changes", () => {
     });
     await schema.write("deleteCollection", { slug: "posts" });
     const [id, description] = queue.submitAction.mock.calls[0];
+    expect(queue.authorizeObservation).toHaveBeenCalledBefore(queue.submitAction);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["catalog"], ["relations", "posts"]]),
+    );
     expect(description.autoApprovable).toBe(false);
     expect(JSON.stringify(description.fields)).toContain("pages.featured");
     expect(await schema.read("listCollections")).toEqual([{ slug: "pages", label: "Pages" }]);
@@ -527,15 +545,16 @@ describe("queued changes", () => {
     get.mockImplementation(async (path, options) => {
       if (path.endsWith("/trash")) return { items: [] };
       if (path === "content/posts") {
-        if (
-          options?.locale !== "en" ||
-          options.q !== "News" ||
-          options.authorId !== "me" ||
-          (options.status && options.status !== "draft")
-        )
+        if (options?.locale !== "en" || options.q !== "News" || options.authorId !== "me")
           return { items: [] };
-        if (!options.cursor) return { items: [], nextCursor: "two" };
-        return { items: [story] };
+        if (options.status === status) {
+          if (!options.cursor) return { items: [], nextCursor: "filtered" };
+          expect(options.cursor).toBe("filtered");
+          return { items: [{ ...story, id: "matching", status }] };
+        }
+        if (!options.cursor) return { items: [{ ...story, id: "unrelated" }], nextCursor: "two" };
+        expect(options.cursor).toBe("two");
+        return { items: [story, { ...story, id: "another-draft" }], nextCursor: "unused" };
       }
       return { item: story, _rev: "1" };
     });
@@ -546,12 +565,45 @@ describe("queued changes", () => {
     );
     const pager = posts.pages("listEntries", { options });
     expect(await pager.next()).toEqual([]);
-    expect(await pager.next()).toMatchObject([{ id: story.id, status }]);
-    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toContain(
-      requirements(origin, [["draft", "posts", story.id]])[0],
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+      requirements(origin, [["editorial", "posts"]]),
     );
+    expect(await pager.next()).toMatchObject([
+      { id: "matching", status },
+      { id: story.id, status },
+    ]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+      requirements(origin, [
+        ["editorial", "posts"],
+        ["draft", "posts", "matching"],
+        ["draft", "posts", story.id],
+      ]),
+    );
+    expect(await pager.next()).toBeNull();
     expect(await other.read("listEntries", { options })).toEqual([]);
     expect(get).toHaveBeenLastCalledWith("content/posts", expect.objectContaining({ status }));
+  });
+  it("continues a pending transition scan without restarting an exhausted filtered page", async () => {
+    const { get, queue, session } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("Entry", story.id).write("publish", { revision: "1" });
+    get.mockClear().mockImplementation(async (path, options) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (options?.status === "published")
+        return { items: [{ ...story, id: "already-live", status: "published" }] };
+      if (!options?.cursor) return { items: [{ ...story, id: "private" }], nextCursor: "more" };
+      return { items: [story] };
+    });
+    const pager = posts.pages("listEntries", { options: { status: "published" } });
+    expect(await pager.next()).toMatchObject([{ id: "already-live" }]);
+    expect(await pager.next()).toMatchObject([{ id: story.id, status: "published" }]);
+    expect(await pager.next()).toBeNull();
+    expect(get.mock.calls.filter(([, params]) => params?.status === "published")).toHaveLength(1);
+    for (const [observation] of queue.authorizeObservation.mock.calls)
+      expect(observation.subresources).not.toContain(
+        requirements(origin, [["draft", "posts", "private"]])[0],
+      );
+    pager.close();
   });
   it("preserves live status in the entry and filtered listing when a draft is scheduled or unscheduled", async () => {
     const { get, session } = setup();
@@ -1342,8 +1394,8 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("outside");
     expect(send).not.toHaveBeenCalled();
   });
-  it("keeps the original folder membership requirement through pending file edits", async () => {
-    const { get, session, actions, queue, send } = setup();
+  it("limits folder assets to reads and requires a direct or library binding for edits", async () => {
+    const { get, session, api, queue, send } = setup();
     const asset = {
       id: "photo",
       mimeType: "image/png",
@@ -1358,7 +1410,29 @@ describe("domain behavior and observer coverage", () => {
       throw new Error(path);
     });
     const folder = await session({ kind: "MediaFolder", id: "f1" });
-    await folder.child("Asset", "photo").write("update", { changes: { caption: "B" } });
+    const file = folder.child("Asset", "photo");
+    const folderTypes = sessionTypes(source, "MediaFolder");
+    expect(folderTypes).toContain("interface EmDashFolderAsset");
+    expect(folderTypes).not.toContain("replaceImage(");
+    expect(sessionTypes(source, "Asset")).toContain("replaceImage(");
+    expect(sessionTypes(source, "MediaLibrary")).toContain("replaceImage(");
+    for (const method of ["update", "replaceImage", "delete"]) {
+      await expect(file.write(method)).rejects.toThrow("media library");
+      await expect(
+        sendChange(api, grant, {
+          ref: file.ref,
+          method,
+          args: {},
+          key: "key",
+          createdAt: "",
+          epoch: "first",
+          auto: false,
+        }),
+      ).rejects.toThrow("media library");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const library = await session({ kind: "MediaLibrary" });
+    await library.child("Asset", "photo").write("update", { changes: { caption: "B" } });
     const page = folder.pages("list");
     expect(await page.next()).toEqual([
       { id: "photo", folderId: "f1", caption: "B", contentType: "image/png", url: null },
@@ -1370,7 +1444,7 @@ describe("domain behavior and observer coverage", () => {
       ]),
     );
     asset.folderId = "f2";
-    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("outside");
+    await expect(file.read("read")).rejects.toThrow("outside");
     expect(send).not.toHaveBeenCalled();
     page.close();
   });

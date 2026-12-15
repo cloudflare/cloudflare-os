@@ -11,7 +11,11 @@ const definitions = {
   ],
   Entry: ["content/:collection/:id", "Entry", "Edit one article or page in one language."],
   MediaLibrary: ["media", "Media library", "Organize assets, folders and usage."],
-  MediaFolder: ["media/folders/:id", "Media folder", "Manage the contents of one folder."],
+  MediaFolder: [
+    "media/folders/:id",
+    "Media folder",
+    "Browse and upload files in one folder, rename it or remove it.",
+  ],
   Asset: ["media/assets/:id", "Media asset", "Read or change one file."],
   Bylines: ["bylines", "Bylines", "Manage the directory of author credits."],
   Byline: ["bylines/:id", "Author credit", "Manage a single byline."],

@@ -567,13 +567,13 @@ class MediaFolder extends RpcTarget implements T.EmDashMediaFolder {
     return new Pages(this.#s.pages("list", { options }));
   }
 
-  async getAsset(id: string): Promise<T.EmDashAsset> {
-    return new Asset(this.#s.child("Asset", id));
+  async getAsset(id: string): Promise<T.EmDashFolderAsset> {
+    return new FolderAsset(this.#s.child("Asset", id));
   }
 
-  async upload(file: T.EmDashFile, options?: T.EmDashUploadOptions): Promise<T.EmDashAsset> {
+  async upload(file: T.EmDashFile, options?: T.EmDashUploadOptions): Promise<T.EmDashFolderAsset> {
     const idCreated = await this.#s.write("upload", { file, options });
-    return new Asset(this.#s.child("Asset", idCreated));
+    return new FolderAsset(this.#s.child("Asset", idCreated));
   }
 
   async rename(name: string): Promise<void> {
@@ -582,6 +582,26 @@ class MediaFolder extends RpcTarget implements T.EmDashMediaFolder {
 
   async delete(): Promise<void> {
     await this.#s.write("delete");
+  }
+}
+
+@validateRpc()
+class FolderAsset extends RpcTarget implements T.EmDashFolderAsset {
+  #s: Session;
+  constructor(session: Session) {
+    super();
+    this.#s = session;
+  }
+  [Symbol.dispose]() {
+    this.#s.close();
+  }
+
+  async read(): Promise<T.EmDashMediaDetails> {
+    return this.#s.read("read");
+  }
+
+  async download(): Promise<ReadableStream<Uint8Array>> {
+    return this.#s.read("download");
   }
 }
 

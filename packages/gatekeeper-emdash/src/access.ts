@@ -141,6 +141,8 @@ async function probe(
   switch (kind) {
     case "catalog":
       return read("schema/collections");
+    case "relations":
+      return read("relations", { collection: str(a) });
     case "model":
       return obj((await api.get(modelPath(a), { includeFields: true })).item).id === b;
     case "blocks":

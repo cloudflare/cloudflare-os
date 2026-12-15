@@ -89,7 +89,15 @@ function only(value: unknown, keys: string) {
   return projected;
 }
 
+// The media mutation endpoints accept an asset ID but no folder precondition.
+// Checking membership before the request cannot constrain a concurrent move.
+function requireAssetWrite(ref: Ref) {
+  if (ref.kind === "Asset" && ref.folder)
+    throw new ActionApplyError("Open the asset directly or through the media library to edit it.");
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
+  requireAssetWrite(ref);
   const op = ref.kind + "." + method;
   const shape = actionObjects[op];
   if (!shape || args[shape[0]] === undefined) return args;
@@ -271,6 +279,7 @@ export async function sendChange(
   bytes?: Uint8Array,
 ): Promise<Data> {
   const { ref: r, method, args: a, review } = change;
+  requireAssetWrite(r);
   const path = () => entryPath(r),
     id = () => seg(r.id);
   const argId = () => seg(a.id);

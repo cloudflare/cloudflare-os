@@ -25,7 +25,10 @@ import {
   type Source,
 } from "./wire";
 
-export type Result = { value: unknown; needs: Need[]; cursor?: string };
+// The transition scan has its own provider cursor. Never pass a cursor for
+// one status filter to a query with a different filter.
+type TransitionCursor = { main?: string; scan: string; remaining: string[] };
+export type Result = { value: unknown; needs: Need[]; cursor?: string | TransitionCursor };
 export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
 export const transfer = "admin/transfer/";
 export const usage = "admin/media-usage/";
@@ -161,7 +164,8 @@ export async function lookup(
   r: Ref,
   method: string,
   a: Data = {},
-  cursor?: string,
+  cursor?: Result["cursor"],
+  transitions?: string[],
 ): Promise<Result> {
   await ensureParent(api, r);
   const action = r.kind + "." + method;
@@ -180,7 +184,7 @@ export async function lookup(
   const current = () => entryPath(r);
   const collectionSlug = () => str(r.collection ?? r.id);
   const id = () => seg(r.id);
-  const query = { cursor, limit: 40 };
+  const query = { cursor: typeof cursor === "object" ? cursor.main : cursor, limit: 40 };
   const all = (path: string, params?: Data, key?: string) =>
     collectRows((next) => api.get(path, next ? { ...params, cursor: next } : params), key);
   const locale = a.locale ?? r.locale;
@@ -290,21 +294,51 @@ export async function lookup(
       const params = {
         ...query,
         ...pick(options, "locale order orderBy authorId fieldFilters includeInferredBylines"),
-        status: a.deferStatus ? undefined : options.status,
+        status: options.status,
         q: options.query,
         bylines: Array.isArray(options.bylines) ? options.bylines.join(",") : options.bylines,
         dateField: date.field,
         dateFrom: date.from,
         dateTo: date.to,
       };
-      const d = translations
+      const resume = typeof cursor === "object" ? cursor : undefined;
+      const main: Data = translations
         ? await all(path, params, "translations")
-        : await api.get(path, params);
-      return page(d, (x) => {
+        : resume && !resume.main
+          ? { items: [] }
+          : await api.get(path, params);
+      const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
         add(trash ? "trashed" : draft ? "draft" : "published", collectionSlug(), x.id);
         return summary(x);
-      });
+      };
+      const candidates = resume
+        ? resume.remaining.filter((candidate) => transitions?.includes(candidate))
+        : cursor
+          ? []
+          : transitions;
+      if (!draft || !options.status || !candidates?.length) return page(main, project);
+
+      // EmDash cannot combine an ID set with arbitrary entry filters. Fetch
+      // at most one supplemental page per next(), keeping every other filter.
+      // Only pending entries outside the requested status can be missing.
+      const remaining = new Set(candidates);
+      const items = rows(main.items);
+      for (const item of items) remaining.delete(str(item.id));
+      if (!remaining.size) return page(main, project);
+      const extra = await api.get(path, { ...params, status: undefined, cursor: resume?.scan });
+      const entering = rows(extra.items).filter(
+        (item) => remaining.delete(str(item.id)) && item.status !== options.status,
+      );
+      const mainCursor = main.nextCursor ? str(main.nextCursor) : undefined;
+      return {
+        value: [...items, ...entering].map(project),
+        needs,
+        cursor:
+          remaining.size && extra.nextCursor
+            ? { main: mainCursor, scan: str(extra.nextCursor), remaining: [...remaining] }
+            : mainCursor,
+      };
     }
     case "Collection.listAuthors":
       add("authors", r.id);

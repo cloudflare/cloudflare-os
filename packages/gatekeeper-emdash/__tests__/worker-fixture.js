@@ -312,11 +312,11 @@ export class Test extends DurableObject {
     await current.read();
     // Authorize A, open B, then confirm A before finishing B's handoff.
     const { user: expanding } = await connect("ec_pat_example", ["entry"]);
-    const stage = async ({ url }) => {
+    const stage = async ({ url: consentUrl }) => {
       const response = await worker.fetch(
-        new Request(url, {
+        new Request(consentUrl, {
           method: "POST",
-          headers: { Origin: new URL(url).origin },
+          headers: { Origin: new URL(consentUrl).origin },
           body: new URLSearchParams({ token: "ec_pat_example", replace: "yes" }),
         }),
         this.env,

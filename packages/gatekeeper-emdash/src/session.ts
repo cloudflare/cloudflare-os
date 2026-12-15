@@ -195,7 +195,13 @@ export class Actions {
     };
     return obj(map(args));
   }
-  async read(view: View, ref: Ref, method: string, args: Data, cursor?: string): Promise<Result> {
+  async read(
+    view: View,
+    ref: Ref,
+    method: string,
+    args: Data,
+    cursor?: Result["cursor"],
+  ): Promise<Result> {
     const epoch = await this.api.epoch();
     const r = this.#ref(ref, epoch);
     args = this.#arguments(args, epoch, false);
@@ -253,19 +259,19 @@ export class Actions {
           };
       } else base = localRead(r, method, create);
     } else {
-      // An entry may be entering the requested status. Let the provider
-      // apply all other filters and page normally. The overlay filters the
-      // resulting statuses, retaining the source rows' observation checks.
       const transitions =
-        method === "listEntries" &&
-        relevant.some(
-          (x) =>
-            x.ref.kind === "Entry" &&
-            x.ref.collection === r.id &&
-            ["publish", "unpublish", "schedule", "unschedule"].includes(x.method),
-        );
-      const request = transitions ? { ...args, deferStatus: true } : args;
-      const load = () => lookup(this.api, this.grant, r, method, request, cursor);
+        method === "listEntries" && obj(args.options ?? {}).status
+          ? relevant.flatMap(({ ref: target, method: change }) =>
+              target.kind === "Entry" &&
+              target.collection === r.id &&
+              target.id &&
+              !temporary(target.id) &&
+              ["publish", "unpublish", "schedule", "unschedule"].includes(change)
+                ? [target.id]
+                : [],
+            )
+          : undefined;
+      const load = () => lookup(this.api, this.grant, r, method, args, cursor, transitions);
       // Only stable, small catalogs are cached. ACL-sensitive members and binary
       // streams are resolved at the time of each read, including folder membership.
       base =
@@ -298,8 +304,19 @@ export class Actions {
       (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
     )
       throw new Error("Choose a granted plugin tool.");
-    if (r.kind === "Schema" && method === "deleteCollection")
-      Object.assign(input, await collectionDeletion(this.api, str(input.slug)));
+    if (r.kind === "Schema" && method === "deleteCollection") {
+      const slug = str(input.slug);
+      const inventory = await collectionDeletion(this.api, slug);
+      // The approval is visible to build collaborators. Both APIs use site-wide
+      // schema access, which remains checkable after the collection is gone.
+      await authorize(view.queue, {
+        title: "Review EmDash collection deletion",
+        description: "Inspect the affected fields and relations before deleting a collection.",
+        subresources: requirements(this.grant.origin, [["catalog"], ["relations", slug]]),
+        containsRestrictedData: false,
+      });
+      Object.assign(input, inventory);
+    }
     let live = false;
     if (
       !temporary(r.id) &&
@@ -542,7 +559,7 @@ export class Session {
   }
   pages<T extends object>(method: string, args: Data = {}): Pager<T> {
     const reader = new Session(this.actions, this.ref, this.view);
-    let cursor: string | undefined,
+    let cursor: Result["cursor"],
       terminal: Result | undefined,
       busy = false;
     return {

@@ -309,7 +309,12 @@ export function overlay(
         });
       }
     }
-    result.value = items.filter((item) => !options.status || item.status === options.status);
+    const visible = items.filter((item) => !options.status || item.status === options.status);
+    const ids = new Set(visible.map((item) => item.id));
+    result.needs = result.needs.filter(
+      ([kind, , id]) => (kind !== "draft" && kind !== "published") || ids.has(id),
+    );
+    result.value = visible;
   }
   if (Array.isArray(result.value)) simulateList(result.value, r, method, args, changes, first);
   for (const x of changes) {

@@ -711,11 +711,11 @@ export interface EmDashMediaFolder {
   /** Lists assets currently in this folder. */
   list(options?: { query?: string; mimeType?: string }): Promise<EmDashCursor<EmDashMediaDetails>>;
 
-  /** Opens an asset belonging to this folder. */
-  getAsset(id: string): Promise<EmDashAsset>;
+  /** Opens a read-only asset while it belongs to this folder. */
+  getAsset(id: string): Promise<EmDashFolderAsset>;
 
   /** Uploads a file directly into this folder. */
-  upload(file: EmDashFile, options?: EmDashUploadOptions): Promise<EmDashAsset>;
+  upload(file: EmDashFile, options?: EmDashUploadOptions): Promise<EmDashFolderAsset>;
 
   /** Renames the folder. */
   rename(name: string): Promise<void>;
@@ -724,14 +724,17 @@ export interface EmDashMediaFolder {
   delete(): Promise<void>;
 }
 
-/** A single media item. */
-export interface EmDashAsset {
+/** Read or download a file in this folder. To change it, open it through the library or bind the asset directly. */
+export interface EmDashFolderAsset {
   /** Reads metadata and its delivery URL when available. */
   read(): Promise<EmDashMediaDetails>;
 
   /** Reads the file's contents. */
   download(): Promise<ReadableStream<Uint8Array>>;
+}
 
+/** A single media item. */
+export interface EmDashAsset extends EmDashFolderAsset {
   /** Edits the caption, alt text, dimensions or focal point. */
   update(changes: EmDashMediaChanges): Promise<void>;
 

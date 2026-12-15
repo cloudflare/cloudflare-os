@@ -107,7 +107,6 @@ const children: Partial<Record<Kind, Kind[]>> = {
   Discussion: ["Thread"],
   Schema: ["CollectionModel", "BlockType"],
   MediaLibrary: ["MediaFolder", "Asset"],
-  MediaFolder: ["Asset"],
   Bylines: ["Byline"],
   Taxonomies: ["Taxonomy"],
   Layout: ["Menu", "Section", "WidgetArea"],
