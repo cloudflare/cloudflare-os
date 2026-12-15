@@ -684,7 +684,7 @@ export function overlaySearch(
 // ---------------------------------------------------------------------------------------------
 // Observation descriptions
 
-export function observation(title: string, description: string): ObservationDescription {
+export function observation(title: string, description: string): Omit<ObservationDescription, "subresources"> {
   return { title, description };
 }
 

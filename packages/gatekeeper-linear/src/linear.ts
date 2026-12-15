@@ -1218,7 +1218,7 @@ export class LinearGatekeeperImpl extends DurableObject<Env, LinearGatekeeperImp
   async authorizeRead(
     queue: RpcStub<ApprovalQueue>,
     teamIds: readonly string[],
-    observation: Omit<ObservationDescription, "subresources" | "excludeObservers">,
+    observation: Omit<ObservationDescription, "subresources">,
   ): Promise<void> {
     await queue.authorizeObservation({ ...observation, subresources: this.#observationSubresources(teamIds) });
   }
@@ -1938,7 +1938,7 @@ class StreamingCursor<TRaw, TOut> extends RpcTarget implements Cursor<TOut> {
   #fetchPage: (after: string | undefined) => Promise<RawConnection<TRaw>>;
   #normalize: (raw: TRaw) => TOut;
   #queue: RpcStub<ApprovalQueue>;
-  #describe: (items: TOut[]) => Omit<ObservationDescription, "subresources" | "excludeObservers">;
+  #describe: (items: TOut[]) => Omit<ObservationDescription, "subresources">;
   // The team(s) whose data a given raw page reveals, which a workspace binding reports (see
   // LinearGatekeeperImpl.authorizeRead). Empty for workspace-level pages any member sees.
   #teamIdsOf: (rawItems: TRaw[]) => string[];
@@ -1950,7 +1950,7 @@ class StreamingCursor<TRaw, TOut> extends RpcTarget implements Cursor<TOut> {
     queue: RpcStub<ApprovalQueue>,
     fetchPage: (after: string | undefined) => Promise<RawConnection<TRaw>>,
     normalize: (raw: TRaw) => TOut,
-    describe: (items: TOut[]) => Omit<ObservationDescription, "subresources" | "excludeObservers">,
+    describe: (items: TOut[]) => Omit<ObservationDescription, "subresources">,
     teamIdsOf: (rawItems: TRaw[]) => string[],
   ) {
     super();
