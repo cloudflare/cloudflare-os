@@ -136,6 +136,13 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
   discardDraft(revision: string): Promise<void>;
 
+  /**
+   * Restores a recent revision returned by revisions(). On collections without
+   * revisions this can replace live content. Wait for the restore decision,
+   * then read or compare the saved entry before submitting further edits.
+   */
+  restoreRevision(revisionId: string): Promise<void>;
+
   /** Moves this entry to trash and returns its recovery capability. */
   trash(): Promise<EmDashTrashedEntry>;
 
@@ -185,11 +192,8 @@ export interface EmDashEntry {
     revision: string;
   }>;
 
-  /** Lists up to 50 recent revisions, newest first. */
+  /** Lists up to 50 recent revisions, newest first. Restore through a collection. */
   revisions(limit?: number): Promise<EmDashRevision[]>;
-
-  /** Restores a draft from one of the recent revisions returned by revisions(). */
-  restoreRevision(revisionId: string): Promise<void>;
 
   /** Reads up to 1,000 linked IDs per field. Pass a field slug to read just that selection. Following a cursor requires schema access. Replace only complete selections through the collection, as translations share them. */
   references(field?: string): Promise<Record<string, { ids: string[]; complete: boolean }>>;

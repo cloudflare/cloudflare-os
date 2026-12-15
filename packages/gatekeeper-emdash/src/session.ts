@@ -206,6 +206,19 @@ export class Actions {
     };
     return obj(map(args));
   }
+  #requireSettledRestore(view: View, ref: Ref, epoch: string) {
+    if (ref.kind !== "Entry" && ref.kind !== "Discussion") return;
+    for (const {
+      action: { payload },
+    } of view.handle.pending()) {
+      if (payload.epoch !== epoch || payload.method !== "restoreRevision") continue;
+      const target = this.#ref(payload.ref, epoch);
+      if (target.collection === ref.collection && target.id === ref.id)
+        throw new ActionApplyError(
+          "Wait for the revision restore to be decided, then read the entry again.",
+        );
+    }
+  }
   async read(
     view: View,
     ref: Ref,
@@ -215,6 +228,8 @@ export class Actions {
   ): Promise<Result> {
     const epoch = await this.api.epoch();
     const r = this.#ref(ref, epoch);
+    if (r.kind === "Entry" && (method === "read" || method === "compare"))
+      this.#requireSettledRestore(view, r, epoch);
     args = this.#arguments(args, epoch, false);
     const relevant = view.handle
       .pending()
@@ -354,6 +369,8 @@ export class Actions {
     delete a.manifest;
     const input =
       method === "call" ? a : projectChange(r, method, this.#arguments(a, epoch, false));
+    if (input.revision !== undefined || method === "restoreRevision")
+      this.#requireSettledRestore(view, r, epoch);
     if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
       throw new ActionApplyError(reread);
     if (

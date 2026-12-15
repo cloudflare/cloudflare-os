@@ -117,11 +117,11 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
       "This collection ID binding is read-only. Bind the collection by slug to edit it.",
     );
   // REST and MCP both resolve the ID or slug again. A revision contains
-  // a version and timestamp, not the entry ID. Only the visitor form and
-  // a restore by verified revision ID avoid that lookup.
-  if (ref.kind === "Entry" && ref.single && !["postComment", "restoreRevision"].includes(method))
+  // a version and timestamp, not the entry ID. Even revision restores
+  // can go through saveContent, and revision_list omits the recovery kind.
+  if (ref.kind === "Entry" && ref.single && method !== "postComment")
     throw new ActionApplyError(
-      "Open this entry through its collection to edit, publish, schedule, discard, trash or change locks and terms.",
+      "Open this entry through its collection to edit, publish, schedule, restore a revision, discard, trash or change locks and terms.",
     );
   if (ref.single && ref.kind === "Discussion" && (method === "start" || method === "updateAnchors"))
     throw new ActionApplyError(
@@ -997,19 +997,18 @@ export async function checkEdit(
     "canonical",
   ]).some((key) => !!savedSeo[key]);
   let writesGroup = method === "setTerms";
-  if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
+  if (method === "update") {
     let model: Data;
     try {
       model = record(await api.get(modelPath(r.collection), { includeFields: true }));
     } catch (error) {
-      if (method !== "update" || !(error instanceof ProviderError && error.status === 403))
-        throw error;
+      if (!(error instanceof ProviderError && error.status === 403)) throw error;
       await checkWithoutSchema(api, r, item, changes);
       // Rule 5. A collection field might propagate to a translation added
       // during the save. Require a decision even for an isolated draft.
       return removesContent || !!changes.fields;
     }
-    if (method === "update") await checkPortableText(api, str(r.collection), changes, model);
+    await checkPortableText(api, str(r.collection), changes, model);
     const fields = rows(model.fields);
     if (changes.references) {
       const patches = obj(changes.references);
@@ -1052,29 +1051,22 @@ export async function checkEdit(
         removesContent = true;
     }
     if (item.translationGroup) {
-      // Publish (including a later scheduled publish) and restore can promote
-      // a selection staged outside this binding. Relations always belong to
-      // the group, even on a field marked translatable.
-      const promote = ["publish", "schedule", "restoreRevision"].includes(method);
+      // Relations belong to the group even on a translatable field.
       const shared =
         fields.some(
           (f) =>
             (f.translatable === false ||
               (f.type === "reference" && !!obj(f.validation ?? {}).relation)) &&
-            (promote || Object.hasOwn(touched, str(f.slug))),
-        ) ||
-        Object.keys(obj(changes.references ?? {})).length > 0 ||
-        (promote && Object.keys(obj(item.references ?? {})).length > 0);
-      if (r.single && shared)
-        throw new ActionApplyError("A shared field requires access through the collection.");
+            Object.hasOwn(touched, str(f.slug)),
+        ) || Object.keys(obj(changes.references ?? {})).length > 0;
       // Without revisions, EmDash writes shared fields to siblings immediately.
-      if (method === "update" && !revisions && shared) writesGroup = true;
+      if (!revisions && shared) writesGroup = true;
     }
     // With expected lists, EmDash will only stage a draft or update
     // live columns in one save, never both.
     const checksLists = changes.bylines || changes.references;
     const draft = changes.fields || changes.references || changes.slug !== undefined;
-    if (preview && method === "update") preview.stagesDraft = revisions && !!draft;
+    if (preview) preview.stagesDraft = revisions && !!draft;
     const columns = changes.bylines || changes.seo;
     if (revisions && checksLists && draft && columns)
       throw new ActionApplyError(

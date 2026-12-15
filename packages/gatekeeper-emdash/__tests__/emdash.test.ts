@@ -1199,6 +1199,32 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("requires Collection for a restore and withholds the old revision in the editing branch", async () => {
+    const { session, queue, actions, tool, get, send } = setup();
+    const direct = await session(article);
+    const args = { revisionId: "old" };
+    expect(sessionTypes(source, "Entry")).not.toContain("restoreRevision(");
+    expect(sessionTypes(source, "Collection")).toContain("restoreRevision(");
+    await expect(direct.write("restoreRevision", args)).rejects.toThrow("through its collection");
+    expect(get).not.toHaveBeenCalled();
+    expect(tool).not.toHaveBeenCalled();
+    const old = { id: "old", entryId: story.id, collection: "posts", data: { title: "Earlier" } };
+    tool.mockResolvedValue({ items: [old] });
+    const entry = await session(collectionEntry, "editing");
+    const other = await session(collectionEntry, "other");
+    const { revision } = await entry.read<Data>("read");
+    await entry.write("restoreRevision", args);
+    for (const method of ["read", "compare"])
+      await expect(entry.read(method)).rejects.toThrow("Wait for the revision restore");
+    await expect(entry.write("publish", { revision })).rejects.toThrow(
+      "Wait for the revision restore",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(await other.read("read")).toMatchObject({ title: "News", revision });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await entry.read("read")).toMatchObject({ title: "News", revision });
+  });
   it("withholds discarded and restored reference fields only on the entry whose draft changes", async () => {
     const { session, get, tool, queue, actions } = setup();
     const old = {
@@ -2826,9 +2852,7 @@ describe("domain behavior and observer coverage", () => {
     const edit = { changes: { references: { related: { expected: [], replacement: ["other"] } } } };
     for (const method of ["update", "publish", "schedule", "restoreRevision"]) {
       const args = method === "update" ? edit : {};
-      await expect(checkEdit(api, article, method, args)).rejects.toThrow(
-        method === "restoreRevision" ? "shared field" : "through its collection",
-      );
+      await expect(checkEdit(api, article, method, args)).rejects.toThrow("through its collection");
       await expect(checkEdit(api, { ...article, single: false }, method, args)).resolves.toBe(
         false,
       );
