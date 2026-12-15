@@ -302,10 +302,11 @@ describe("Anthropic compaction in a chat", () => {
     expect(JSON.stringify(turn[1])).toContain("Added a Tag entity.");
     expect(JSON.stringify(turn)).not.toContain("Add tags.");
     expect(JSON.stringify(turn)).not.toContain("prior_conversation");
-    // The block replaces the summary message, so the request's tools are what tell the model
-    // where the summarized messages are kept. They are the tools the compaction request
-    // carried: tools that changed at the checkpoint would cost the block its thinking.
-    expect(JSON.stringify(bodies[1]?.tools)).toContain(EARLIER_MESSAGES_BINDING_NAME);
+    // The model is told where the summarized messages are kept after the question. The messages
+    // the block kept follow the block directly, and the tools are those the compaction request
+    // carried: a message between, or tools that changed, would cost the block its thinking.
+    expect(JSON.stringify(turn[2])).toContain("Now add search.");
+    expect(JSON.stringify(turn[3])).toContain(EARLIER_MESSAGES_BINDING_NAME);
     expect(bodies[1]?.tools).toStrictEqual(bodies[0]?.tools);
 
     // A model that can't read the block gets the summary text in its place.

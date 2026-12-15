@@ -188,7 +188,8 @@ it.concurrent("a resource gained mid-chat keeps each request a prefix, and the a
 });
 
 // `/compact` never prompts the model, so the change is reported on the turn after it, and the
-// checkpoint lists the catalogs the summarized turns saw.
+// checkpoint lists the catalogs the summarized turns saw. That turn's request ends by telling the
+// model where the summarized messages are kept.
 it.concurrent("compacting after a catalog change keeps the catalogs the chat saw", async () => {
   const model = models.script([
     { text: "First reply." },
@@ -223,6 +224,7 @@ it.concurrent("compacting after a catalog change keeps the catalogs the chat saw
   expect(JSON.stringify(second)).toContain("<prior_conversation");
   expect(systemPromptOf(second)).toEqual(systemPromptOf(first));
   const messages = REQUEST.parse(second).messages;
-  expect(JSON.stringify(messages.at(-3))).toContain("Second question");
-  expect(JSON.stringify(messages.at(-1))).toContain("Travel policy");
+  expect(JSON.stringify(messages.at(-4))).toContain("Second question");
+  expect(JSON.stringify(messages.at(-2))).toContain("Travel policy");
+  expect(JSON.stringify(messages.at(-1))).toContain("EARLIER_MESSAGES");
 });

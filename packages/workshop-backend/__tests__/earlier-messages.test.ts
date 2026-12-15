@@ -36,8 +36,10 @@ async function inChat(test: (impl: Impl) => Promise<void>): Promise<void> {
 const say = (impl: Impl, author: AiChatAuthorInfo, message: string) =>
     impl.addChatMessages(CHAT, author, [{type: "message", message}]);
 
-// Runs one turn against scripted model responses, and returns each request's messages.
-async function turn(impl: Impl, ...responses: AssistantMessage[]): Promise<Message[][]> {
+// Runs one turn against scripted model responses, and returns each request's messages. With a
+// `budget` of 1 token the chat compacts wherever it can, and a scripted response is its summary.
+async function turnWithin(budget: number | undefined, impl: Impl, ...responses: AssistantMessage[])
+    : Promise<Message[][]> {
   let faux = createFauxCore({models: [{id: "faux-model"}]});
   faux.setResponses(responses);
   let requests: Message[][] = [];
@@ -47,10 +49,15 @@ async function turn(impl: Impl, ...responses: AssistantMessage[]): Promise<Messa
       requests.push(structuredClone(context.messages));
       return faux.stream(model, context, options);
     },
-  }, CHAT, AGENT, new AbortController().signal, USER,
-      {provider: "cloudflare", model: "faux-model", apiToken: ""});
+  }, CHAT, AGENT, new AbortController().signal, USER, {
+    provider: "cloudflare", model: "faux-model", apiToken: "",
+    ...(budget === undefined ? {} : {compactionInputBudget: budget}),
+  });
   return requests;
 }
+
+const turn = (impl: Impl, ...responses: AssistantMessage[]) =>
+    turnWithin(undefined, impl, ...responses);
 
 // `/compact`, answered by a model that writes `summary`.
 async function compact(impl: Impl, summary: string): Promise<void> {
@@ -72,6 +79,11 @@ const toolResults = (messages: Message[]) => messages.flatMap(message =>
       tool: message.toolName, isError: message.isError,
       text: message.content.map(part => part.type === "text" ? part.text : "").join(""),
     }] : []);
+
+// Where a request tells the model of the files: the place of each user message that names them.
+const told = (messages: Message[]) => messages.flatMap((message, index) =>
+    message.role === "user" && typeof message.content === "string" &&
+    message.content.includes(EARLIER_MESSAGES_BINDING_NAME) ? [index] : []);
 
 // The path of the first file a grep result names.
 function firstPath(grepResult: string): string {
@@ -128,6 +140,89 @@ describe("earlier messages", () => {
     let [replayed, afterReread] = await turn(impl, calls(earlier("readFile", {filename: path})), done());
     expect(toolResults(replayed)).toEqual(toolResults(afterRead));
     expect(toolResults(afterReread).at(-1)).toEqual(whole);
+  }));
+
+  it("tells the model where the messages are once a compaction has summarized them, and not before",
+      () => inChat(async impl => {
+    say(impl, USER, "The launch code is zebra-42.");
+    let [fresh] = await turn(impl, fauxAssistantMessage(fauxText("Noted.")));
+    // A chat that has not compacted is sent nothing about the files, in its messages or its tools.
+    expect(JSON.stringify(fresh)).not.toContain(EARLIER_MESSAGES_BINDING_NAME);
+    await compact(impl, "A launch code was given.");
+
+    // Told last: after the summary, the messages the compaction kept and the question.
+    say(impl, USER, "What was the code?");
+    let [asked] = await turn(impl, done());
+    expect(told(asked)).toEqual([asked.length - 1]);
+    expect(asked.at(-1)?.content).toContain("0001.md");
+
+    // The note is a record of the chat: the next request carries it where it was, and no second.
+    say(impl, USER, "Thanks.");
+    let [next] = await turn(impl, done());
+    expect(told(next)).toEqual(told(asked));
+    expect(next[asked.length - 1].content).toBe(asked.at(-1)?.content);
+
+    // A compaction that summarizes the note has the model told again.
+    await compact(impl, "The code was asked for.");
+    say(impl, USER, "Once more.");
+    let [again] = await turn(impl, done());
+    expect(told(again)).toEqual([again.length - 1]);
+  }));
+
+  // A pass whose request failed transiently runs again, from a log that now holds the note.
+  it("tells the model once when the request that first carried the note is retried",
+      () => inChat(async impl => {
+    say(impl, USER, "The launch code is zebra-42.");
+    say(impl, AGENT, "Noted.");
+    await compact(impl, "A launch code was given.");
+
+    say(impl, USER, "What was the code?");
+    let [failed, retried] = await turn(impl,
+        fauxAssistantMessage([], {stopReason: "error", errorMessage: "503 Service Unavailable"}),
+        done());
+    expect(told(failed)).toEqual([failed.length - 1]);
+    expect(told(retried)).toEqual(told(failed));
+  }));
+
+  // A turn compacts between two of its steps once its prompt is past the budget. The request
+  // after it then ends with a tool result, and the note follows that.
+  it("tells the model after a compaction between two steps of a turn", () => inChat(async impl => {
+    say(impl, USER, "The launch code is zebra-42.");
+    say(impl, AGENT, "Noted.");
+    say(impl, USER, "Find the code.");
+    let [, first, , second] = await turnWithin(1, impl,
+        fauxAssistantMessage(fauxText("A launch code was given.")),
+        calls(earlier("grep", {pattern: "zebra-42"})),
+        fauxAssistantMessage(fauxText("The code was searched for.")),
+        done());
+    expect(told(first)).toEqual([first.length - 1]);
+    // The second compaction summarized that note with the prompt, so the model is told again.
+    expect(second.at(-2)?.role).toBe("toolResult");
+    expect(told(second)).toEqual([second.length - 1]);
+
+    say(impl, USER, "Thanks.");
+    let [next] = await turn(impl, done());
+    expect(told(next)).toEqual(told(second));
+  }));
+
+  // A request that fails for good leaves the note as the newest record the model reads, so the
+  // next compaction keeps it, with the question it followed.
+  it("tells the model once when a compaction keeps the note", () => inChat(async impl => {
+    say(impl, USER, "The launch code is zebra-42.");
+    say(impl, AGENT, "Noted.");
+    await compact(impl, "A launch code was given.");
+    say(impl, USER, "What was the code?");
+    await expect(turn(impl,
+        fauxAssistantMessage([], {stopReason: "error", errorMessage: "400 Invalid request"})))
+        .rejects.toThrow("400 Invalid request");
+    await compact(impl, "The code was asked for.");
+
+    say(impl, USER, "Try again.");
+    let [retried] = await turn(impl, done());
+    let [note] = told(retried);
+    expect(told(retried)).toHaveLength(1);
+    expect(retried[note - 1].content).toBe("What was the code?");
+    expect(retried.at(-1)?.content).toBe("Try again.");
   }));
 
   // The stored row holds a placeholder where a resource was pasted, and no focus block.
@@ -232,6 +327,10 @@ describe("earlier messages", () => {
     await turn(impl, done());
     await compact(impl, "A note was written.");
     expect(impl.loadChatHistory(CHAT).checkpoint?.earlierMessagesCommit).toBeUndefined();
+    // The model is told of no files, since there are none.
+    say(impl, USER, "Thanks.");
+    let [after] = await turn(impl, done());
+    expect(told(after)).toEqual([]);
   }));
 
   // A connection request made before the name was reserved holds it while it is pending, and its

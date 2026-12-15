@@ -321,6 +321,19 @@ export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 export const earlierMessagesFileName = (ordinal: number) =>
     `${String(ordinal).padStart(4, "0")}.md`;
 
+/**
+ * What the model is told once a compaction has summarized messages that are kept as files (see
+ * the "earlierMessagesNote" message). The model reads it as a user message, and a spawned
+ * agent's prompt calls such a message a person's, so it says first that it is not. It is the
+ * same for every chat and compaction: a note that a later compaction keeps in the prompt is
+ * sent again, and must read as it did.
+ */
+export const EARLIER_MESSAGES_NOTE =
+    `System note, not from the user: earlier messages of this conversation were replaced by a ` +
+    `summary. They are kept as files, oldest first: \`${earlierMessagesFileName(1)}\`, ` +
+    `\`${earlierMessagesFileName(2)}\` and so on. To search or read them, pass ` +
+    `\`${EARLIER_MESSAGES_BINDING_NAME}\` as \`workpiece\` to \`grep\` or \`readFile\`.`;
+
 // An earlier-messages file is a list of elements, and every element's name starts with one of
 // these words: `message`, `callback`, `tool` and, inside a tool, `tool-arg`, `tool-result` and
 // `tool-error`. Stored text that could be read as one of their tags gets a backslash after its

@@ -41,7 +41,7 @@ import type {
 } from "./storage-schema/overseer-storage";
 import {
   attachmentNote, buildCompactionState, buildSummaryPrompt, chatChangeStatuses,
-  COMPACTION_SYSTEM_PROMPT, EARLIER_MESSAGES_BINDING_NAME, earlierMessagesFileName,
+  COMPACTION_SYSTEM_PROMPT, EARLIER_MESSAGES_BINDING_NAME, EARLIER_MESSAGES_NOTE,
   estimateProjectionTokens, findCompactionBoundary, findProtectedFromSequence,
   foldProposedChanges, getModelTokenLimits, isCompactionTurn, messageTextWithCapsules,
   renderEarlierMessages, shouldCompactChat, type AttachmentKind,
@@ -1503,20 +1503,10 @@ Omit \`commitId\` to start empty, for example for generated images, scripts, or 
 In \`executeCode\`, the worktree's env binding additionally offers a programmatic API — \`listFiles\`, \`grep\`, \`commit\` (write a git commit of the worktree's content), \`diff\`, and more; use \`describeBinding\` to see it.
 `.trim();
 
-// Its last paragraph is the one place a model is told where a compaction keeps the messages it
-// summarized (see CompactionCheckpoint.earlierMessagesCommit). It is in every request to every
-// model, whether or not the chat has compacted: a model that reads Anthropic's block is never
-// sent the summary message, which the block replaces, and a system prompt or tools that change
-// at the checkpoint cost the block the thinking it keeps valid (see anthropic-compaction.ts).
-// It is on this tool because a search is how the model finds what to read. It does not say that
-// a span can have no file (see the write in runAgentPass), and in a chat where a binding took
-// the name before it was reserved, the name reads that binding.
 let GREP_TOOL_DESCRIPTION = `
 Search a workpiece's files for lines matching a regular expression (JavaScript syntax, matched one line at a time; case-sensitive unless the pattern starts with \`(?i)\`). Each match is reported as \`path:line:text\`, like \`grep -n\`. With \`path\` omitted the whole workpiece is searched; a file path searches that file, a directory path searches it recursively. Very long results are cut short and end with a line saying how many matches were left out; narrow the pattern or the path to see them.
 
 Search before reading when you don't know where something lives, especially in a worktree.
-
-When earlier messages of this conversation have been replaced by a summary, the messages are kept as files, one per summary, oldest first: \`${earlierMessagesFileName(1)}\`, \`${earlierMessagesFileName(2)}\` and so on. To search or read them, pass \`${EARLIER_MESSAGES_BINDING_NAME}\` as \`workpiece\` to this tool or \`readFile\`.
 `.trim();
 
 let LIST_BLUEPRINTS_TOOL_DESCRIPTION = `
@@ -3355,6 +3345,13 @@ async function runAgentPass(
         replayCatalogChange(msg.sequence, msg.resources, msgTimestamp);
         break;
 
+      case "earlierMessagesNote":
+        // A `user` message, where a catalog change is a synthetic call: a call is an assistant
+        // message, so a compaction by Anthropic could cut right before it (see
+        // findCompactionBoundary), where no request of the chat ever ended.
+        modelMessages.push({role: "user", content: EARLIER_MESSAGES_NOTE, timestamp: msgTimestamp});
+        break;
+
       case "actionDenied":
         modelMessages.push(...makeReplayObservation(
             msg.sequence,
@@ -5018,6 +5015,15 @@ async function runAgentPass(
     let sequence = hooks.nextChatSequencePeek(chatId);
     hooks.addChatMessages(chatId, author, [{type: "catalogChange", resources: catalogChanges}]);
     replayCatalogChange(sequence, catalogChanges, Date.now());
+  }
+
+  // Tell the model where the summarized messages are kept (see the "earlierMessagesNote"
+  // message), unless a record this pass replayed already does. Written here, and not as the
+  // chat compacts, for the reasons above.
+  if (checkpoint?.earlierMessagesCommit !== undefined &&
+      !chatMessages.some(message => message.type === "earlierMessagesNote")) {
+    hooks.addChatMessages(chatId, author, [{type: "earlierMessagesNote"}]);
+    modelMessages.push({role: "user", content: EARLIER_MESSAGES_NOTE, timestamp: Date.now()});
   }
 
   // The model's context is built and nothing below reads the stored rows, so release them: they

@@ -7922,6 +7922,14 @@ export type AiChatMessage = {
 } & AiChatMessageBody;
 
 /**
+ * Whether `message` is one the agent writes for itself: a record of something it told the model
+ * before a request. Clients show nothing for it.
+ */
+export function isAgentOnlyChatMessage(message: AiChatMessageBody): boolean {
+  return message.type === "catalogChange" || message.type === "earlierMessagesNote";
+}
+
+/**
  * Worktree file URLs in links and image embeds, pinned when an agent emits them; Markdown keys use the renderer's URI
  * encoding. Values are immutable Git blob OIDs; null records an unavailable file and prevents
  * a later view from resolving a newer file.
@@ -8237,6 +8245,14 @@ export type AiChatMessageBody = {
 
   /** Each changed or new resource, as it is now. */
   resources: AlwaysAvailableResource[];
+} | {
+  /**
+   * Tells the model where the messages a compaction summarized are kept, so that it can search
+   * and read them. The agent writes this before a model request when the chat's checkpoint
+   * keeps such files and no record the request replays is one, and the model reads it as a
+   * user message. Clients show nothing for it.
+   */
+  type: "earlierMessagesNote";
 } | {
   /**
    * Indicates that the agent run ended with an error (e.g. LLM API failure, server
