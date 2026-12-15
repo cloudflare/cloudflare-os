@@ -217,6 +217,9 @@ function makeExportHtml(
 </html>`;
 }
 
+/** Raised only when the gadget's own client.js module throws during bootstrap. */
+class GadgetClientModuleError extends Error {}
+
 async function openIsolatedGadgetPage(
   page: Page,
   bundle: UiBundle,
@@ -250,7 +253,11 @@ async function openIsolatedGadgetPage(
   page.on("close", () => transport.abort(new Error("Browser page closed.")));
   let rpcSession = new RpcSession(transport, new ExportFrameRoot(gadget));
   onSessionCloser(rpcSession.getRemoteMain());
-  await page.evaluate(waitForClientModule);
+  try {
+    await page.evaluate(waitForClientModule);
+  } catch (error) {
+    throw new GadgetClientModuleError("Gadget client module failed to initialize.", { cause: error });
+  }
   const frame = page.mainFrame() as FrameWithIsolatedRealm;
   return frame.isolatedRealm();
 }
@@ -568,11 +575,12 @@ export async function captureGadgetThumbnailInBrowser(
           { renderMode: "snapshot", thumbnailMode: true, mediaType: "screen" },
           closer => { sessionCloser = closer; },
         );
-      } catch {
+      } catch (error) {
         if (sessionId && isDisconnected()) return { kind: "browser_dead" };
-        // Client module evaluation threw before settling (e.g. live-binding-only dashboard on a
-        // zero-capability snapshot); treat as non-capturable rather than retrying endlessly.
-        return { kind: "non_capturable" };
+        // Only treat confirmed client-module failures as non-capturable; ephemeral Kitesurf or CDP
+        // setup disconnects propagate so the capture retries cleanly instead of being suppressed.
+        if (error instanceof GadgetClientModuleError) return { kind: "non_capturable" };
+        throw error;
       }
 
       if (moduleError) return { kind: "non_capturable" };

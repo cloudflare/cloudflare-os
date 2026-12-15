@@ -141,6 +141,6 @@ export function isKitesurfWorkspaceAllowed(
 ): boolean {
   const raw = env.KITESURF_THUMBNAIL_WORKSPACES?.trim();
   if (!raw) return false;
-  if (raw === "*") return true;
+  // Explicit synthetic workspace IDs only (no wildcard) until Kitesurf has fail-closed egress.
   return raw.split(",").some(entry => entry.trim() === workspaceId);
 }

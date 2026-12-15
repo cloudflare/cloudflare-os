@@ -13,6 +13,7 @@ import {
 const MAX_CONCURRENT_FETCHES = 4
 const MIN_RETRY_MS = 2_000
 const MAX_RETRY_MS = 60_000
+const SHARED_REVALIDATE_MS = 30_000
 const MAX_SHARED_POLLS = 12
 const VIEWPORT_MARGIN = '200px'
 
@@ -292,28 +293,40 @@ export const useLibraryThumbnails = ({
               clearTimeout(existingTimer)
               pendingTimersRef.current.delete(key)
             }
+            const scheduleResolve = (delayMs: number) => {
+              const expectedEpoch = targetEpochs.get(key) ?? 0
+              const timer = setTimeout(() => {
+                pendingTimersRef.current.delete(key)
+                if (
+                  scope !== sessionScopeRef.current ||
+                  !enabledRef.current ||
+                  !visibleKeysRef.current.has(key) ||
+                  (visibilityEpochRef.current.get(key) ?? 0) !== expectedEpoch
+                ) return
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                  scheduleResolve(SHARED_REVALIDATE_MS)
+                  return
+                }
+                pendingResolveKeysRef.current.add(key)
+                if (!resolveBatchQueuedRef.current) {
+                  resolveBatchQueuedRef.current = true
+                  queueMicrotask(flushResolveBatch)
+                }
+              }, delayMs)
+              pendingTimersRef.current.set(key, timer)
+            }
             if (status.pending && visibleKeysRef.current.has(key)) {
               const polls = (sharedPollCountsRef.current.get(key) ?? 0) + 1
               if (polls <= MAX_SHARED_POLLS) {
                 sharedPollCountsRef.current.set(key, polls)
                 const delay = Math.min(MAX_RETRY_MS, Math.max(MIN_RETRY_MS, status.retryAfterMs ?? 4_000))
-                const expectedEpoch = targetEpochs.get(key) ?? 0
-                const timer = setTimeout(() => {
-                  pendingTimersRef.current.delete(key)
-                  if (
-                    scope !== sessionScopeRef.current ||
-                    !enabledRef.current ||
-                    !visibleKeysRef.current.has(key) ||
-                    (visibilityEpochRef.current.get(key) ?? 0) !== expectedEpoch
-                  ) return
-                  pendingResolveKeysRef.current.add(key)
-                  if (!resolveBatchQueuedRef.current) {
-                    resolveBatchQueuedRef.current = true
-                    queueMicrotask(flushResolveBatch)
-                  }
-                }, delay)
-                pendingTimersRef.current.set(key, timer)
+                scheduleResolve(delay)
               }
+            } else if (output.owner && status.thumbnail && visibleKeysRef.current.has(key)) {
+              // Periodically revalidate visible shared previews so live edits, redactions, or
+              // revocations refresh or clear the card even while it stays in the viewport.
+              sharedPollCountsRef.current.delete(key)
+              scheduleResolve(SHARED_REVALIDATE_MS)
             }
           }
           if (sharedChanged) bump()
