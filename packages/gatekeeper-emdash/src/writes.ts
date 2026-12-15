@@ -62,6 +62,7 @@ const actionObjects: Record<string, [string, string]> = {
   "Taxonomy.update": ["patch", "locale label labelSingular hierarchical collections"],
   "Taxonomy.createTerm": ["input", "label slug parentId locale translationOf description"],
   "Taxonomy.updateTerm": ["patch", "label slug parentId description"],
+  "Menu.updateItem": ["patch", "label titleAttr target cssClasses link"],
   "Layout.createMenu": ["input", "name label locale translationOf"],
   "Layout.createSection": ["input", sectionKeys + " source themeId"],
   "Layout.createWidgetArea": ["input", "name label description"],
@@ -103,6 +104,24 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
+  if (op === "Menu.updateItem" && value.link !== undefined) {
+    const link = obj(value.link);
+    const { link: _link, ...appearance } = value;
+    const destination =
+      link.type === "custom"
+        ? "url"
+        : link.type === "collection"
+          ? "referenceCollection"
+          : "referenceId";
+    if (!str(link[destination]).trim()) throw new Error("Provide a complete menu destination.");
+    const target = only(
+      link,
+      destination === "referenceId"
+        ? "type referenceId referenceCollection"
+        : "type " + destination,
+    );
+    return { ...args, patch: { ...appearance, ...target } };
+  }
   if (value.admin) value.admin = only(value.admin, "listColumns quickCreate");
   if (value.fields)
     value.fields = rows(value.fields).map((field) => {
@@ -827,6 +846,7 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     }
   }
   let live = !!item.scheduledAt || item.status === "scheduled";
+  let removesBlocks = false;
   let writesGroup = method === "setTerms";
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
     let model: Data;
@@ -843,6 +863,16 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
+    // Rule 1. EmDash accepts keyed subsets and [] without replaceBlocks.
+    // Compare keys on both submission and apply, including an empty selection.
+    for (const field of fields) {
+      if (field.type !== "blocks") continue;
+      const slug = str(field.slug);
+      if (!Object.hasOwn(touched, slug)) continue;
+      const saved = rows(obj(item.data ?? {})[slug] ?? []);
+      const kept = new Set(rows(touched[slug] ?? []).map((block) => block._key));
+      if (saved.some((block) => !block._key || !kept.has(str(block._key)))) removesBlocks = true;
+    }
     if (item.translationGroup) {
       // Publish (including a later scheduled publish) and restore can promote
       // a selection staged outside this binding. Relations always belong to
@@ -879,5 +909,5 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     throw new ActionApplyError(
       "This edit can change live or scheduled content. Set allowLiveChanges explicitly.",
     );
-  return live;
+  return live || removesBlocks;
 }

@@ -102,8 +102,21 @@ export function localRead(r: Ref, method: string, change: Change): Result {
     }
     if (r.kind === "MediaFolder")
       return { needs: [["folders"]], value: { id: change.key, name: a.name } };
-    if (a.input)
-      return { needs, value: { ...obj(a.input), id: change.key, items: [], widgets: [] } };
+    if (a.input) {
+      const input = obj(a.input);
+      const created = { ...input, id: change.key };
+      if (r.kind === "Menu") {
+        if (input.translationOf)
+          throw new Error("Wait for EmDash to copy the translated menu items before reading it.");
+        return { needs: [["menus", String(input.locale)]], value: { ...created, items: [] } };
+      }
+      if (r.kind === "Section") return { needs: [["sections"]], value: created };
+      if (r.kind === "WidgetArea")
+        return { needs: [["widget-areas"]], value: { ...created, widgets: [] } };
+      if (r.kind === "Byline") return { needs: [["bylines"]], value: created };
+      if (r.kind === "Taxonomy") return { needs: [["taxonomies"]], value: created };
+      return { needs, value: created };
+    }
   }
   throw new Error("This EmDash operation has not finished yet.");
 }
@@ -403,7 +416,15 @@ export function overlay(
         if (x.method === "addWidget") list.push({ ...obj(x.args.widget), id: x.key });
         if (x.method.startsWith("update")) {
           const item = list.find((y) => y.id === x.args.id);
-          if (item) Object.assign(item, obj(x.args.patch));
+          if (item) {
+            const patch = obj(x.args.patch);
+            if (r.kind === "Menu" && patch.type !== undefined) {
+              delete item.referenceId;
+              delete item.referenceCollection;
+              delete item.url;
+            }
+            Object.assign(item, patch);
+          }
         }
         if (x.method === "reorder" && r.kind === "Menu") {
           const positions = new Map(rows(x.args.items).map((position) => [position.id, position]));

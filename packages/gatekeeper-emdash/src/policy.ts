@@ -135,7 +135,7 @@ export function allowedKinds(grant: Grant) {
   }
   return actions;
 }
-export function verdict(ref: Ref, method: string, args: Data, live: boolean) {
+export function verdict(ref: Ref, method: string, args: Data, requiresReview: boolean) {
   // Rule 1 covers destructive operations and removal of existing values.
   if (
     /^delete|^(trash|discardDraft|clearMissingPages|pruneMissingPages|retryCollectionDeletion|replaceItems|replaceImage|abandon|cancel)$/.test(
@@ -201,7 +201,7 @@ export function verdict(ref: Ref, method: string, args: Data, live: boolean) {
   // Rule 7 covers revoking another editor’s lock.
   if (method === "acquireLock" && obj(args.options ?? {}).takeover) return false;
   // Rule 5 covers publishing, deployment, live navigation, moderation and import execution.
-  if (live || ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename"))
+  if (requiresReview || ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename"))
     return false;
   // Rule 5 covers deploying a new route. Only a disabled new rule is inert.
   if (ref.kind === "Redirects" && (method !== "create" || obj(args.rule ?? {}).enabled !== false))

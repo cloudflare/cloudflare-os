@@ -978,14 +978,27 @@ export interface EmDashMenuItem {
   cssClasses?: string;
 }
 
+/** Change appearance alone or supply the entire new destination in link. */
+export interface EmDashMenuItemChanges {
+  label?: string;
+  target?: string;
+  titleAttr?: string;
+  cssClasses?: string;
+  link?:
+    | { type: "custom"; url: string }
+    | { type: "collection"; referenceCollection: string }
+    | { type: "page" | "post" | "taxonomy"; referenceId: string; referenceCollection?: string };
+}
+
+/** A menu's flat item list in saved order. Use parentId to reconstruct its hierarchy. */
+export interface EmDashMenuDetails extends EmDashMenuInfo {
+  items: (EmDashMenuItem & { id: string; parentId: string | null; sortOrder: number })[];
+}
+
 /** One localized menu and its item hierarchy. */
 export interface EmDashMenu {
   /** Reads the menu and its ordered items. */
-  read(): Promise<
-    EmDashMenuInfo & {
-      items: (EmDashMenuItem & { id: string; parentId: string | null; sortOrder: number })[];
-    }
-  >;
+  read(): Promise<EmDashMenuDetails>;
 
   /** Changes the display label. */
   rename(label: string): Promise<void>;
@@ -993,8 +1006,8 @@ export interface EmDashMenu {
   /** Adds an item, optionally under another item in this menu. */
   addItem(item: EmDashMenuItem, parentId?: string): Promise<string>;
 
-  /** Updates one item in this menu. */
-  updateItem(id: string, patch: Partial<EmDashMenuItem>): Promise<void>;
+  /** Updates one item. Changing link replaces the entire destination. */
+  updateItem(id: string, patch: EmDashMenuItemChanges): Promise<void>;
 
   /** Deletes an item and its descendants. */
   deleteItem(id: string): Promise<void>;

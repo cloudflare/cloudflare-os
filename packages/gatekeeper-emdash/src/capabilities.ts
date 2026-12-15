@@ -887,9 +887,7 @@ class Menu extends RpcTarget implements T.EmDashMenu {
     this.#s.close();
   }
 
-  async read(): Promise<
-    T.EmDashMenuInfo & { items: (T.EmDashMenuItem & { id: string; parentId: string | null })[] }
-  > {
+  async read(): Promise<T.EmDashMenuDetails> {
     return this.#s.read("read");
   }
 
@@ -901,7 +899,7 @@ class Menu extends RpcTarget implements T.EmDashMenu {
     return await this.#s.write("addItem", { item, parentId });
   }
 
-  async updateItem(id: string, patch: Partial<T.EmDashMenuItem>): Promise<void> {
+  async updateItem(id: string, patch: T.EmDashMenuItemChanges): Promise<void> {
     await this.#s.write("updateItem", { id, patch });
   }
 

@@ -209,7 +209,11 @@ export class Actions {
       .pending()
       .map((x) => x.action.payload)
       .filter((x) => x.epoch === epoch && !this.#answer(x.key, epoch)?.id)
-      .map((x) => ({ ...x, ref: this.#ref(x.ref, epoch) }));
+      .map((x) => ({
+        ...x,
+        ref: this.#ref(x.ref, epoch),
+        args: x.method === "call" ? x.args : this.#arguments(x.args, epoch, false),
+      }));
     const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
     if (r.kind === "PluginCall") {
       const answer = this.#answer(str(r.id), epoch);
@@ -322,7 +326,7 @@ export class Actions {
       });
       Object.assign(input, inventory);
     }
-    let live = false;
+    let requiresReview = false;
     if (
       !temporary(r.id) &&
       !temporary(r.entry) &&
@@ -330,10 +334,14 @@ export class Actions {
       !temporary(r.folder) &&
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
-      live = await checkEdit(this.api, r, method, input);
-    } else if (method === "update" && r.kind === "Entry")
-      live = !!obj(input.changes).allowLiveChanges;
-    const auto = verdict(r, method, input, live);
+      requiresReview = await checkEdit(this.api, r, method, input);
+    } else if (method === "update" && r.kind === "Entry") {
+      // Until the prerequisite resolves we cannot compare retained block keys.
+      const changes = obj(input.changes);
+      requiresReview =
+        !!changes.allowLiveChanges || Object.values(obj(changes.fields ?? {})).some(Array.isArray);
+    }
+    const auto = verdict(r, method, input, requiresReview);
     const change: Change = {
       ref: r,
       method,
@@ -409,8 +417,8 @@ export class Actions {
         await this.#finishCreation(api, x.key, ref.id, prior);
         return;
       }
-      const live = await checkEdit(api, ref, x.method, args);
-      if (x.auto && !verdict(ref, x.method, args, live))
+      const requiresReview = await checkEdit(api, ref, x.method, args);
+      if (x.auto && !verdict(ref, x.method, args, requiresReview))
         throw new ActionApplyError("This change now requires manual review. Submit it again.");
       const bytes = x.file ? await this.#files.read(x.file) : undefined;
       if (x.epoch !== (await this.api.epoch())) throw new Error("EmDash account changed.");

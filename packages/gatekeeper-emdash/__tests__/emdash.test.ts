@@ -1011,6 +1011,93 @@ describe("domain behavior and observer coverage", () => {
   it("sanitizes invalid provider JSON before logging", () => {
     expect(() => parseJson("private response")).toThrow(/^EmDash returned invalid JSON\.$/);
   });
+  it("requires review to remove saved blocks while allowing edits that preserve keys", async () => {
+    const { session, queue, get } = setup();
+    const entry = await session(article);
+    const first = { _key: "first", _type: "intro" };
+    const second = { _key: "second", _type: "copy" };
+    const current = { ...story, data: { blocks: [first, second] } };
+    const fields = [{ type: "blocks", slug: "blocks", translatable: true }];
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
+    );
+    for (const blocks of [[], [second], [second, { ...first, title: "Edited" }]])
+      await entry.write("update", { revision: "1", changes: { fields: { blocks } } });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+  it.each([
+    ["Menu", "menus", "createMenu", { name: "tools", label: "Tools", locale: "en" }],
+    ["Section", "sections", "createSection", { slug: "intro", title: "Intro", content: [] }],
+    ["WidgetArea", "widget-areas", "createWidgetArea", { name: "footer", label: "Footer" }],
+  ] as const)(
+    "observes only the directory for a provisional %s",
+    async (kind, folder, method, input) => {
+      const { session, queue } = setup();
+      const layout = await session({ kind: "Layout" });
+      const id = await layout.write(method, { input });
+      const local = layout.child(kind, id, kind === "Menu" ? "en" : undefined);
+      expect(await local.read("read")).toMatchObject({ ...input, id });
+      const desc = queue.authorizeObservation.mock.calls.at(-1)![0];
+      expect(desc.subresources).toEqual(
+        requirements(origin, [kind === "Menu" ? [folder, "en"] : [folder]]),
+      );
+      expect(desc.containsRestrictedData).toBe(false);
+    },
+  );
+  it("previews a child with the saved parent ID after approving just the parent", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const info = { id: "nav", name: "main", locale: "en" };
+    const item = { type: "custom", label: "Products", url: "/products" };
+    get.mockResolvedValue({ ...info, items: [] });
+    const parent = await menu.write("addItem", { item });
+    const child = await menu.write("addItem", {
+      item: { ...item, label: "Child" },
+      parentId: parent,
+    });
+    send.mockResolvedValueOnce({ item: { id: "saved" } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({
+      ...info,
+      items: [{ ...item, id: "saved", parentId: null, sortOrder: 0 }],
+    });
+    expect(await menu.read("read")).toMatchObject({
+      items: [{ id: "saved" }, { id: child, parentId: "saved" }],
+    });
+  });
+  it("requires a complete menu link, clears the old destination and sends its type", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const id = "products";
+    get.mockResolvedValue({
+      id: "nav",
+      locale: "en",
+      items: [{ id, label: "Products", type: "custom", customUrl: "/old" }],
+    });
+    await expect(
+      menu.write("updateItem", { id, patch: { referenceId: "post" } }),
+    ).rejects.toThrow();
+    await expect(
+      menu.write("updateItem", { id, patch: { link: { type: "post" } } }),
+    ).rejects.toThrow();
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const link = { type: "post", referenceId: "new" };
+    await menu.write("updateItem", { id, patch: { link } });
+    const result = await menu.read<{ items: Data[] }>("read");
+    expect(result.items[0]).toMatchObject(link);
+    expect(result.items[0]).not.toHaveProperty("url");
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "menus/main/items/products",
+      expect.objectContaining(link),
+      { locale: "en" },
+    );
+  });
   it("previews partial menu moves with saved positions, parents and descendants", async () => {
     const { session, get, queue } = setup();
     const items = ["home", "moved", "other", "products"].map((id, index) => ({
