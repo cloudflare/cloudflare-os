@@ -48,17 +48,19 @@ it("looks up a file once, isolates a viewer 403 and does not infer download righ
   ]);
 });
 
-it("treats a filtered metadata grant as unresolved only for metadata, not folder listings", async () => {
+it.each([false, true])("distinguishes folder metadata from listing access (grant deleted: %s)", async deleted => {
   const fetch = vi.fn(async () => Response.json({ permissions: [
     { id: "1", type: "user", role: "reader", emailAddress: "ada@example.com" },
-    { id: "2", type: "user", role: "reader", emailAddress: "bob@example.com", view: "metadata" },
+    { id: "2", type: "user", role: "reader", emailAddress: "bob@example.com", view: "metadata", deleted },
   ] }));
   vi.stubGlobal("fetch", fetch);
-  const result = await describeDriveAccess(token, { kind: "folder", fileId: "root1" },
-      ["drive/file/root1", "drive/folder/root1"]);
+  const result = await describeDriveAccess(token, undefined, ["drive/file/root1", "drive/folder/root1"]);
   const access = { kind: "principals", principals: [{ kind: "email", email: "ada@example.com" }] };
-  expect(result.bindingAccess).toEqual(access);
-  expect(result.subresources?.map(entry => entry.access)).toEqual([{ ...access, incomplete: true }, access]);
+  const url = "https://drive.google.com/drive/folders/root1";
+  expect(result.subresources).toEqual([
+    { subresourceId: "drive/file/root1", access: deleted ? access : { ...access, incomplete: true }, url },
+    { subresourceId: "drive/folder/root1", access, url },
+  ]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

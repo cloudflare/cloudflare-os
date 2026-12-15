@@ -68,10 +68,10 @@ export async function describeDriveAccess(
     // The ACL cannot prove canDownload. Leave content unknown; the separate drive/file
     // requirement recorded on open can still establish a denial.
     if (file.kind === "content" || file.fileId === UNCREATED_FILE_ID) continue;
-    if (!files.has(file.fileId)) {
-      if (files.size >= MAX_FILES) continue;
-      files.set(file.fileId, file);
-    }
+    let known = files.has(file.fileId);
+    if (!known && files.size >= MAX_FILES) continue;
+    // A folder listing gives a more specific link than an earlier metadata read of the same ID.
+    if (!known || file.kind === "folder") files.set(file.fileId, file);
     requested.set(id, file);
   }
 
