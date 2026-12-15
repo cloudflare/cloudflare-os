@@ -1,5 +1,5 @@
 import type { RpcStub } from 'capnweb'
-import { isAgentRun, type AiChatMetadata, type Overseer } from '@gadgets/workshop-shared/api'
+import { isAgentRun, isChatSpawnedAgent, type AiChatMetadata, type Overseer } from '@gadgets/workshop-shared/api'
 import { ChatSubscriber } from '@/chat/ChatSubscriber'
 
 export type WorkspaceChatsState =
@@ -108,7 +108,8 @@ export class WorkspaceChats {
   }
 
   #updated(chat: AiChatMetadata) {
-    if (isAgentRun(chat)) return
+    if (isAgentRun(chat) || isChatSpawnedAgent(chat)) return
+
     if (!this.#chats) {
       this.#early.set(chat.id, chat)
       return

@@ -381,7 +381,8 @@ const userItem = (message: Message<'message'>, viewerId: string | undefined): Om
     content,
   })),
   ...(message.focus && { focus: itemFocus(message.focus) }),
-  from: senderOf(message.author, viewerId),
+  from: message.fromAgent ? `From ${message.fromAgent.label}` : senderOf(message.author, viewerId),
+
   sentAt: message.timestamp,
 })
 

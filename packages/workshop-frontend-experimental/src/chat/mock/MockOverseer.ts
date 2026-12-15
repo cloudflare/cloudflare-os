@@ -1,5 +1,6 @@
 import {
   isAgentRun,
+  isChatSpawnedAgent,
   matchesActionHistoryFilter,
   type ActionHistoryFilter,
   type ActionHistoryPage,
@@ -568,9 +569,15 @@ export class MockOverseer {
     this.onDeleted()
   }
 
-  async listChats({ kind, spawnerId, beforeId, limit }: ChatListOptions = {}): Promise<AiChatMetadata[]> {
+  async listChats({ kind, spawnerId, parentChatId, beforeId, limit }: ChatListOptions = {}): Promise<AiChatMetadata[]> {
     const listed = [...(this.#deleted ? [] : [this.#metadata]), ...[...this.#others.values()].map(({ chat }) => chat), ...this.#agents.runs]
-      .filter((chat) => (spawnerId !== undefined ? chat.spawnerId === spawnerId : kind === undefined || isAgentRun(chat) === (kind === 'runs')))
+      .filter((chat) => {
+        if (parentChatId !== undefined) return chat.parentChatId === parentChatId
+        if (spawnerId !== undefined) return chat.spawnerId === spawnerId
+        if (kind === undefined) return true
+        if (isChatSpawnedAgent(chat)) return false
+        return isAgentRun(chat) === (kind === 'runs')
+      })
       .filter(({ id }) => beforeId === undefined || id < beforeId)
       .toSorted((a, b) => b.id - a.id)
     return limit === undefined ? listed : listed.slice(0, limit)

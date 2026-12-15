@@ -13,7 +13,13 @@ export type AgentChatOverseer = {
 export const findAgentChat = async (overseer: AgentChatOverseer, chatToken: string): Promise<number> => {
   try {
     const runs = await overseer.listChats({ kind: 'runs' })
-    const run = runs.find((each) => each.chatToken === chatToken)
+    let run = runs.find((each) => each.chatToken === chatToken)
+    if (!run) {
+      const all = await overseer.listChats()
+      run = all.find((each) => each.chatToken === chatToken)
+    }
+
+
     if (!run) throw new Error('No such chat.')
     return run.id
   } finally {

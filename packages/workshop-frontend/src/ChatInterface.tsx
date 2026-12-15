@@ -25,12 +25,18 @@ import {
 } from "react";
 import { reportIssue } from './errorReporting'
 import {
+  Badge,
   Dialog,
   DropdownMenu,
   Popover,
   Tooltip,
   useKumoToastManager,
 } from "@cloudflare/kumo";
+import {
+  SpawnedAgentsCard,
+  rowItemFromChildMetadata,
+  rowItemFromWaitOutcome,
+} from "./features/chat/agents/SpawnedAgentsCard";
 
 import {
   CaretLeft,
@@ -722,6 +728,12 @@ function getToolCallSummary(
       return { verb: "Requested connection", target: tc.input.vendorId };
     case "createExternalResource":
       return { verb: "Created", target: tc.input.title };
+    case "waitForAgents": {
+      const count = tc.output?.agents.length;
+      return count !== undefined
+        ? { verb: "Collected results from", target: pluralize(count, "agent") }
+        : { verb: "Waited for agents" };
+    }
   }
   // Compile-time exhaustiveness check.
   const _exhaustive: never = tc;
@@ -823,6 +835,8 @@ function describeToolCallCount(toolName: AiToolCall["toolName"], count: number):
       return count === 1 ? "Requested a connection" : `Requested ${count} connections`;
     case "createExternalResource":
       return `Created ${pluralize(count, "external resource")}`;
+    case "waitForAgents":
+      return count === 1 ? "Waited for agents" : `Waited for agents ${formatTimes(count)}`;
   }
   const _exhaustive: never = toolName;
   return _exhaustive;
@@ -854,6 +868,7 @@ function getToolIcon(
     case "createGadget":
       return Plus;
     case "createWorktree":
+    case "waitForAgents":
       return GitBranch;
     case "listBlueprints":
       return Blueprint;
@@ -898,6 +913,8 @@ function getProvisionalToolLabel(toolName: AiToolCall["toolName"] | null | undef
       return "Observing user changes";
     case "giveUp":
       return "Stopping";
+    case "waitForAgents":
+      return "Waiting for agents";
     default:
       return "Using tool";
   }
@@ -928,6 +945,7 @@ function getProvisionalToolVerb(toolName: AiToolCall["toolName"]): string {
     case "listConnectableResources": return "Listing connectable resources";
     case "requestConnection": return "Requesting a connection";
     case "createExternalResource": return "Creating external resource";
+    case "waitForAgents": return "Waiting for agents";
   }
   const _exhaustive: never = toolName;
   return _exhaustive;
@@ -955,6 +973,7 @@ function describeProvisionalToolCount(toolName: AiToolCall["toolName"], count: n
     case "listConnectableResources": return "Listing connectable resources";
     case "requestConnection": return `Requesting ${pluralize(count, "connection")}`;
     case "createExternalResource": return `Creating ${pluralize(count, "external resource")}`;
+    case "waitForAgents": return "Waiting for agents";
   }
   const _exhaustive: never = toolName;
   return _exhaustive;
@@ -1393,7 +1412,7 @@ export const AgentAnswer = (
 };
 
 const ToolCallDetails = memo(function ToolCallDetails(
-  { toolCall: tc }: { toolCall: AiToolCall },
+  { toolCall: tc, onOpenAgent }: { toolCall: AiToolCall; onOpenAgent?: (chatId: number) => void },
 ) {
   return (
     <div className="space-y-2">
@@ -1421,6 +1440,12 @@ const ToolCallDetails = memo(function ToolCallDetails(
             </>
           )}
         </>
+      ) : tc.toolName === "waitForAgents" && tc.output !== undefined ? (
+        <SpawnedAgentsCard
+          heading="Spawned agents"
+          agents={tc.output.agents.map(rowItemFromWaitOutcome)}
+          onOpenAgent={onOpenAgent}
+        />
       ) : tc.toolName === "describeBinding" && tc.output !== undefined ? (
         // The description names the binding it describes, so the input would only repeat it.
         <pre className="max-h-96 overflow-auto rounded-xl border border-kumo-line/70 bg-kumo-base p-3 font-mono text-[12px] leading-[18px] text-kumo-subtle whitespace-pre-wrap">
@@ -1481,11 +1506,13 @@ const NestedToolCallRow = memo(function NestedToolCallRow({
   open,
   onToggle,
   outputOf,
+  onOpenAgent,
 }: {
   toolCall: AiToolCall;
   open: boolean;
   onToggle: (key: string) => void;
   outputOf?: ToolOutputResolver;
+  onOpenAgent?: (chatId: number) => void;
 }) {
   const key = `call-${tc.toolCallId}`;
   const summary = getToolCallSummary(tc, outputOf);
@@ -1519,7 +1546,7 @@ const NestedToolCallRow = memo(function NestedToolCallRow({
       </button>
       {open && (
         <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-          <ToolCallDetails toolCall={tc} />
+          <ToolCallDetails toolCall={tc} onOpenAgent={onOpenAgent} />
         </div>
       )}
     </div>
@@ -1594,6 +1621,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
   footerDisabled = false,
   onFooterRevert,
   outputOf,
+  onOpenAgent,
 }: {
   group: ToolCallGroup;
   open: boolean;
@@ -1606,6 +1634,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
   footerDisabled?: boolean;
   onFooterRevert?: (sequence: number) => void;
   outputOf?: ToolOutputResolver;
+  onOpenAgent?: (chatId: number) => void;
 }) {
   const footerLabel = footerChangeSequence !== undefined
     ? getDiscardLabel(footerIsTrailing, footerCreatedWorkpieces)
@@ -1645,7 +1674,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
       {open && (
         group.calls.length === 1 && group.observations.length === 0 ? (
           <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-            <ToolCallDetails toolCall={group.calls[0]} />
+            <ToolCallDetails toolCall={group.calls[0]} onOpenAgent={onOpenAgent} />
           </div>
         ) : group.calls.length === 0 && group.observations.length === 1 ? (
           <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
@@ -1662,6 +1691,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
                   open={expandedKeys.has(key)}
                   onToggle={onToggle}
                   outputOf={outputOf}
+                  onOpenAgent={onOpenAgent}
                 />
               );
             })}
@@ -6626,6 +6656,11 @@ function ChatInterface({
                                 <ThinkingTraceRow reasoning={msg.reasoning!} />
                               )}
 
+                              {msg.fromAgent && (
+                                <div className="mb-1.5">
+                                  <Badge variant="info">From {msg.fromAgent.label}</Badge>
+                                </div>
+                              )}
                               {hasMessageText && (
                                 <div className={`text-[14px] leading-[22px] tracking-[-0.25px] text-kumo-default ${styles.markdownContent}`}>
                                   {msg.author.type === "agent" ? (
@@ -6707,6 +6742,7 @@ function ChatInterface({
                                 {messageToolGroups.map((group, groupIndex) => (
                                   <ToolGroupRow
                                     outputOf={resolveToolOutput}
+                                    onOpenAgent={onNavigateToChat}
                                     key={group.key}
                                     group={group}
                                     open={expandedToolCalls.has(group.key)}
@@ -7136,6 +7172,21 @@ function ChatInterface({
               {/* ── Bottom: input, update state, and cost ──────────────── */}
               <div className={`flex-shrink-0 bg-kumo-base ${sidebarMode ? "" : "border-t border-kumo-line"}`}>
                 <div className={useConstrainedChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
+                  {selectedChatId !== null && (() => {
+                    const spawnedChildren = chatList.filter(
+                      (chat) => chat.parentChatId === selectedChatId,
+                    );
+                    if (spawnedChildren.length === 0) return null;
+                    return (
+                      <div className="mb-2">
+                        <SpawnedAgentsCard
+                          heading="Spawned agents"
+                          agents={spawnedChildren.map(rowItemFromChildMetadata)}
+                          onOpenAgent={(chatId) => onNavigateToChat(chatId)}
+                        />
+                      </div>
+                    );
+                  })()}
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}

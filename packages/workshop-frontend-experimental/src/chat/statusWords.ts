@@ -41,7 +41,9 @@ const TOOLS: Partial<Record<ToolName, string>> = {
   requestConnection: CONNECTING,
   createExternalResource: CONNECTING,
   executeCode: RUNNING,
+  waitForAgents: 'Waiting for agents',
 }
+
 
 /** What it says while a call is under way. `noun` is what a `createGadget` is making ("Document", said "document"). */
 export const toolStatus = (toolName: ToolName | undefined, noun?: string): string => {

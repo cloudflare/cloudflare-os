@@ -27,6 +27,7 @@ const ICONS: Record<ToolName, ToolIcon> = {
   listBlueprints: 'list',
   listConnectableResources: 'list',
   giveUp: 'stop',
+  waitForAgents: 'branch',
 }
 
 export const toolIcon = (toolName: ToolName): ToolIcon => ICONS[toolName] ?? 'terminal'
@@ -82,6 +83,12 @@ const describe = (call: AiToolCall): { verb: string; target?: string } => {
       return { verb: 'Requested connection', target: call.input.vendorId }
     case 'createExternalResource':
       return { verb: 'Created', target: call.input.title }
+    case 'waitForAgents': {
+      const count = call.output?.agents.length
+      return count !== undefined
+        ? { verb: 'Collected results from', target: `${count} ${count === 1 ? 'agent' : 'agents'}` }
+        : { verb: 'Waited for agents' }
+    }
     default:
       // A tool newer than this build.
       return { verb: (call as { toolName: string }).toolName }
@@ -117,6 +124,7 @@ const IN_PROGRESS: Record<ToolName, string> = {
   listConnectableResources: 'Listing connectable resources',
   requestConnection: 'Requesting a connection',
   createExternalResource: 'Creating external resource',
+  waitForAgents: 'Waiting for agents',
 }
 
 const NEEDS_TARGET: Partial<Record<ToolName, string>> = { readFile: 'file', writeFile: 'file', editFile: 'file', grep: 'files' }
@@ -177,7 +185,23 @@ export const toolSections = (call: AiToolCall): ToolSection[] => {
     case 'createWorktree':
     case 'createExternalResource':
       return []
+    case 'waitForAgents': {
+      if (!call.output?.agents.length) return []
+      const summary = call.output.agents
+        .map((agent) => {
+          const reply = agent.outcome.status === 'failed'
+            ? agent.outcome.error
+            : agent.outcome.status === 'running'
+              ? ''
+              : (agent.outcome.lastReply ?? '')
+          const line = reply.split('\n').map((s) => s.trim()).find(Boolean)
+          return `${agent.title} (${agent.outcome.status})${line ? `: ${line}` : ''}`
+        })
+        .join('\n')
+      return section('Agents', summary)
+    }
     default:
+
       // A tool newer than this build: show what it was called with.
       return section('Input', json((call as AiToolCall).input))
   }
