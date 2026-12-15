@@ -345,8 +345,12 @@ export type ResourceDescription = {
 export type AccessPrincipal =
   /** Unbounded readership, including anyone with the link. Not proof of anonymous access. */
   | { kind: "everyone" }
-  /** The provider identity associated with this email address. */
-  | { kind: "email"; email: string }
+  /**
+   * The provider identity associated with this email address. `isConnectedAccount` marks the
+   * connected provider account itself when known, even if its address differs from the user's
+   * Workshop account (e.g. a secondary or service account).
+   */
+  | { kind: "email"; email: string; isConnectedAccount?: true }
   /** Members of this email-addressed group, without expanding its membership. */
   | { kind: "group"; email: string }
   /** Provider identities in this exact email domain, excluding subdomains and other company domains. */
