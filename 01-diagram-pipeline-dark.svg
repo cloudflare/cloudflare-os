@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" width="960" height="350" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif">
+  <rect width="960" height="350" rx="16" fill="#121316" stroke="#2e323c"/>
+
+  <text x="32" y="38" font-size="16" font-weight="700" fill="#f1f3f5">Architecture &amp; Commit Boundary (Zero RPC or Storage Changes)</text>
+  <text x="32" y="58" font-size="12.5" fill="#a5acb8">One 6-line prompt update in workshop-backend, two shared parsers in workshop-shared, and both frontends wired cleanly.</text>
+
+  <!-- Box 1: Backend -->
+  <rect x="32" y="84" width="210" height="176" rx="12" fill="#2e1f14" stroke="#7a4419"/>
+  <text x="48" y="108" font-size="11" font-weight="700" fill="#f6821f">KERNEL · 6 LINES</text>
+  <text x="48" y="128" font-size="14" font-weight="700" fill="#f1f3f5">workshop-backend</text>
+  <text x="48" y="148" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#a5acb8">src/agent.ts</text>
+  <rect x="46" y="162" width="182" height="54" rx="8" fill="#1a1c21" stroke="#2e323c"/>
+  <text x="56" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#34d399">// List open pull requests</text>
+  <text x="56" y="196" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#a5acb8">export default async</text>
+  <text x="56" y="209" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#a5acb8">function(self, env, ctx)</text>
+  <text x="48" y="236" font-size="11" fill="#a5acb8">Streams via existing</text>
+  <text x="48" y="250" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#767e8c">toolCodeDelta</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="242" y1="172" x2="280" y2="172" stroke="#767e8c" stroke-width="2"/>
+  <polygon points="280,166 292,172 280,178" fill="#767e8c"/>
+
+  <!-- Box 2: Shared -->
+  <rect x="292" y="84" width="236" height="176" rx="12" fill="#152236" stroke="#274772"/>
+  <text x="308" y="108" font-size="11" font-weight="700" fill="#60a5fa">SHARED LEAF · 2 EXPORTS</text>
+  <text x="308" y="128" font-size="14" font-weight="700" fill="#f1f3f5">workshop-shared</text>
+  <text x="308" y="148" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#a5acb8">./chat-activity</text>
+  <rect x="306" y="162" width="208" height="38" rx="8" fill="#1a1c21" stroke="#2e323c"/>
+  <text x="316" y="179" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" fill="#f1f3f5">extractCodeIntent()</text>
+  <text x="316" y="193" font-size="10.3" fill="#767e8c">newline gate · pragma filter · redact</text>
+  <rect x="306" y="208" width="208" height="38" rx="8" fill="#1a1c21" stroke="#2e323c"/>
+  <text x="316" y="225" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" fill="#f1f3f5">extractThoughtSummary()</text>
+  <text x="316" y="239" font-size="10.3" fill="#767e8c">completed thoughts only · double redact</text>
+
+  <!-- Split Arrows 2 -> 3 & 4 -->
+  <path d="M528,144 L568,144 L568,132 L592,132" fill="none" stroke="#767e8c" stroke-width="2"/>
+  <polygon points="592,126 604,132 592,138" fill="#767e8c"/>
+  <path d="M528,204 L568,204 L568,220 L592,220" fill="none" stroke="#767e8c" stroke-width="2"/>
+  <polygon points="592,214 604,220 592,226" fill="#767e8c"/>
+
+  <!-- Box 3: Classic UI -->
+  <rect x="604" y="84" width="324" height="100" rx="12" fill="#1a1c21" stroke="#225444"/>
+  <text x="620" y="106" font-size="11" font-weight="700" fill="#34d399">CLASSIC WORKSHOP UI</text>
+  <text x="620" y="125" font-size="13.5" font-weight="700" fill="#f1f3f5">workshop-frontend</text>
+  <text x="620" y="144" font-size="11.2" fill="#a5acb8">activityModel · WorkDisclosure · ThinkingDisclosure</text>
+  <text x="620" y="160" font-size="11.2" fill="#a5acb8">WorkPhaseRow · TurnRollupRow · ChatInterface</text>
+  <text x="620" y="176" font-size="10.5" fill="#767e8c">Outcome summaries · live merge · 3+ rollups · agent-only runs</text>
+
+  <!-- Box 4: Experimental UI -->
+  <rect x="604" y="196" width="324" height="84" rx="12" fill="#1a1c21" stroke="#2e323c"/>
+  <text x="620" y="218" font-size="11" font-weight="700" fill="#a5acb8">REWORKED WORKSHOP UI</text>
+  <text x="620" y="237" font-size="13.5" font-weight="700" fill="#f1f3f5">workshop-frontend-experimental</text>
+  <text x="620" y="255" font-size="11.2" fill="#a5acb8">toolCalls.ts · ChatSession.ts · chatItems.ts · ToolStep.tsx</text>
+  <text x="620" y="271" font-size="10.5" fill="#767e8c">Intent labels + Thought · &lt;label&gt; (flat WorkLog preserved)</text>
+
+  <!-- Footer invariants bar -->
+  <rect x="32" y="294" width="896" height="36" rx="10" fill="#20232a" stroke="#262932"/>
+  <text x="48" y="316" font-size="11.5" font-weight="600" fill="#f1f3f5">Unchanged:</text>
+  <text x="122" y="316" font-size="11.5" fill="#a5acb8">workshop-shared/src/api.ts (0 lines)  ·  DO storage schema (0 lines)  ·  Chat history append-only  ·  No extra LLM calls</text>
+</svg>

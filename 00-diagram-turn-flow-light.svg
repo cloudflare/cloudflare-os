@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif">
+  <rect width="960" height="460" rx="16" fill="#ffffff" stroke="#e2e5ea"/>
+
+  <!-- Header -->
+  <text x="32" y="40" font-size="16" font-weight="700" fill="#181a1f">Before vs. After: Multi-Step Reasoning Agent Turn</text>
+  <text x="32" y="60" font-size="12.5" fill="#4e5663">Consecutive reasoning-bearing tool steps collapse into quiet outcome summaries; barriers stay visible outside.</text>
+
+  <!-- LEFT PANEL: BEFORE -->
+  <rect x="32" y="82" width="410" height="346" rx="12" fill="#f9fafb" stroke="#f5b8b8"/>
+  <rect x="48" y="96" width="66" height="22" rx="11" fill="#fff1f1" stroke="#f5b8b8"/>
+  <text x="81" y="111" text-anchor="middle" font-size="11" font-weight="700" fill="#c92a2a">BEFORE</text>
+  <text x="124" y="111" font-size="12.5" font-weight="600" fill="#181a1f">Fragmented rows + raw JS + inline walls</text>
+
+  <!-- Before rows -->
+  <g font-size="11.5">
+    <rect x="48" y="132" width="378" height="34" rx="8" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="147" font-size="10.5" fill="#7c8494">Uncollapsed markdown reasoning wall...</text>
+    <text x="60" y="160" font-size="10.5" fill="#4e5663">Let me check PR #1093 and inspect every file...</text>
+
+    <rect x="48" y="172" width="378" height="28" rx="7" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="190" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" fill="#c92a2a">Ran code  const r = await env.GITHUB_CLOUD...</text>
+
+    <rect x="48" y="206" width="378" height="26" rx="7" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="223" fill="#4e5663">Reasoning trace breaks workRun grouping...</text>
+
+    <rect x="48" y="238" width="378" height="26" rx="7" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="255" fill="#4e5663">Read src/config.ts</text>
+
+    <rect x="48" y="270" width="378" height="26" rx="7" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="287" fill="#4e5663">Read src/layout.tsx</text>
+
+    <rect x="48" y="302" width="378" height="26" rx="7" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="319" fill="#4e5663">Edited src/config.ts   (x25 separate rows)</text>
+
+    <rect x="48" y="334" width="378" height="26" rx="7" fill="#f3f4f6" stroke="#eceef2"/>
+    <text x="60" y="351" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" fill="#c92a2a">Ran code  return await env.GITHUB_CLOUD...</text>
+
+    <rect x="48" y="370" width="378" height="42" rx="8" fill="#fff1f1" stroke="#f5b8b8"/>
+    <text x="60" y="388" font-size="11" font-weight="600" fill="#c92a2a">Root cause in ChatInterface.tsx</text>
+    <text x="60" y="403" font-size="10.8" fill="#4e5663">!msg.reasoning?.trim() split every reasoning step</text>
+  </g>
+
+  <!-- Center Arrow -->
+  <line x1="452" y1="255" x2="500" y2="255" stroke="#d9630f" stroke-width="2.5"/>
+  <polygon points="500,249 512,255 500,261" fill="#d9630f"/>
+
+  <!-- RIGHT PANEL: AFTER -->
+  <rect x="520" y="82" width="408" height="346" rx="12" fill="#f9fafb" stroke="#9ee0c4"/>
+  <rect x="536" y="96" width="58" height="22" rx="11" fill="#ecfbf4" stroke="#9ee0c4"/>
+  <text x="565" y="111" text-anchor="middle" font-size="11" font-weight="700" fill="#0f7b53">AFTER</text>
+  <text x="604" y="111" font-size="12.5" font-weight="600" fill="#181a1f">Quiet disclosures + intent summaries</text>
+
+  <!-- After rows -->
+  <g font-size="12">
+    <!-- Leading thought -->
+    <rect x="536" y="132" width="376" height="30" rx="8" fill="#f3f4f6" stroke="#e2e5ea"/>
+    <circle cx="552" cy="147" r="3" fill="#7c8494"/>
+    <text x="564" y="151" fill="#4e5663">Thought · Inspecting PR #1093 review guidelines</text>
+    <text x="896" y="151" text-anchor="end" fill="#7c8494">&#8250;</text>
+
+    <!-- Collapsed work group -->
+    <rect x="536" y="170" width="376" height="30" rx="8" fill="#f3f4f6" stroke="#e2e5ea"/>
+    <circle cx="552" cy="185" r="3" fill="#7c8494"/>
+    <text x="564" y="189" font-weight="600" fill="#181a1f">Updated config.ts and layout.tsx, fetch open PRs</text>
+    <text x="896" y="189" text-anchor="end" fill="#7c8494">&#8250;</text>
+
+    <!-- Nested hint -->
+    <line x1="552" y1="204" x2="552" y2="236" stroke="#e2e5ea" stroke-width="1.5"/>
+    <text x="566" y="218" font-size="11" fill="#7c8494">Expands chronologically: executeCode // intent,</text>
+    <text x="566" y="233" font-size="11" fill="#7c8494">nested thoughts, observations, reads, and edits</text>
+
+    <!-- 3+ group rollup -->
+    <rect x="536" y="250" width="376" height="32" rx="8" fill="#eef5ff" stroke="#b7d2fc"/>
+    <circle cx="552" cy="266" r="3" fill="#1d5fd6"/>
+    <text x="564" y="270" font-weight="600" fill="#181a1f">Updated 5 files, verify pull requests</text>
+    <text x="802" y="270" font-size="11" fill="#7c8494">· 11 steps</text>
+    <text x="896" y="270" text-anchor="end" fill="#7c8494">&#8250;</text>
+    <text x="536" y="297" font-size="10.8" fill="#1d5fd6">Long turns (3+ work groups) roll up above the reply</text>
+
+    <!-- Visible barriers -->
+    <rect x="536" y="312" width="376" height="44" rx="8" fill="#fff4eb" stroke="#f5c299"/>
+    <text x="548" y="330" font-size="11" font-weight="700" fill="#d9630f">Always outside collapsed bodies</text>
+    <text x="548" y="346" font-size="10.8" fill="#4e5663">&lt;inline-html&gt; views · approvals · created gadgets · undo · steers</text>
+
+    <!-- Final response -->
+    <rect x="536" y="366" width="376" height="46" rx="8" fill="#ecfbf4" stroke="#9ee0c4"/>
+    <text x="548" y="385" font-size="12" font-weight="600" fill="#181a1f">Final assistant response</text>
+    <text x="548" y="402" font-size="11" fill="#4e5663">Clean narrative answer with normal Copy and Undo bar</text>
+  </g>
+</svg>
