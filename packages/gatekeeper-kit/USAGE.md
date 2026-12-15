@@ -18,7 +18,8 @@ sequencing that span more than one symbol.
 These sequences compose Layer-1 leaves; the kit ships no connect assembly. The conformance account
 in [`__tests__/workerd/conformance/gatekeeper.ts`](__tests__/workerd/conformance/gatekeeper.ts) is
 the executable reference. Production gatekeepers stage and commit reconnects; GitLab also fences
-each connect on its connection generation, as the variants below do, and GitHub does not yet.
+each connect and reconnect commit on its connection generation, as the variants below do, while
+GitHub fences its first connect and not yet its reconnect commit.
 `disposeMintIfSafe`, `revokeLiveGrantBestEffort`, and `toGrant`
 are gatekeeper-owned placeholders, not kit exports; `client` is an `OAuthClient` (see
 [OAuth token endpoint](#oauth-token-endpoint)).
@@ -32,11 +33,12 @@ so a disconnect or newer connect cannot be overwritten during the exchange:
 type ConnectAttempt = { codeVerifier: string; redirectUri: string; startedUnder: string };
 
 const pkce = await createPkce();
-const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), {
+// A factory, so a link that is no longer valid mints no generation in a wiped account.
+const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), () => ({
   codeVerifier: pkce.codeVerifier,
   redirectUri,
   startedUnder: this.#creds.connectionGeneration(),
-});
+}));
 if (state === null) throw new Error("This connect link has expired. Start again.");
 const authorize = client.authorizationUrl({
   redirectUri, state, scopes, codeChallenge: pkce.codeChallenge,
@@ -111,9 +113,8 @@ the form is shown and give the form a second one:
 
 ```ts
 // GET /<account>/<linkNonce>
-const formNonce = advanceToOAuth(kv, linkNonce, Date.now(), {
-  startedUnder: this.#creds.connectionGeneration(),
-});
+const formNonce = advanceToOAuth(kv, linkNonce, Date.now(),
+  () => ({ startedUnder: this.#creds.connectionGeneration() }));
 if (formNonce === null) throw new Error("This connect link has expired. Start again.");
 return formPageResponse(connectFormHtml({
   title: "Connect Vendor",
@@ -157,7 +158,10 @@ for Workshop to call `commitReconnect(stageId)`:
 ```ts
 type ReconnectStage = { grant: Grant; startedUnder: string };
 
-if (this.#creds.connectionGeneration() !== claim.startedUnder) {
+if (
+  !isCurrentConnectAttempt(this.ctx.storage.kv, oauthNonce)
+  || !this.#creds.isCurrentConnection(claim.startedUnder)
+) {
   await disposeMintIfSafe(grant);
   throw new Error("This account's connection changed while reconnecting. Start again.");
 }

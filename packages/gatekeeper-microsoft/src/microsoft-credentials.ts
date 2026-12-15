@@ -37,7 +37,17 @@ export type StoredIdentity = {
  * A collaborator as their own connection proves them: their tenant and user, and their mailbox's
  * primary SMTP address, read from Graph with their own token (absent for a user with no mailbox).
  */
-export type VerifiedIdentity = { tenantId: string; objectId: string; email?: string };
+export type VerifiedIdentity = {
+  tenantId: string;
+  objectId: string;
+  email?: string;
+  /**
+   * The connection's authority partition when this was read: it moves on a disconnect, reconnect
+   * or scope change, so a check spanning awaits can confirm it still holds. Absent from an account
+   * running an earlier release, which such a check refuses.
+   */
+  generation?: string;
+};
 
 /** This gatekeeper's methods on its own verifier; the overseer hands the verifier back only to this gatekeeper. */
 export interface MicrosoftVerifierApi extends GatekeeperUserVerifier {

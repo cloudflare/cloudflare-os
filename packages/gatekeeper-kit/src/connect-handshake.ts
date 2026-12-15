@@ -1,6 +1,7 @@
 /** Connect-flow handshake state: the initiation-to-OAuth nonce handoff and the once-only `complete()`. */
 
 import {
+  constantTimeEqual,
   generateNonce,
   INITIATION_NONCE_LIFETIME_MS,
   isLiveNonce,
@@ -18,8 +19,8 @@ export const NONCE_KEY = "nonce";
 // Unchanged from the gatekeepers that already record the attempt.
 const CONNECT_ATTEMPTED_KEY = "connectAttempted";
 
-/** Stages in the two-step connect handshake. */
-export type ConnectStage = "initiation" | "oauth";
+/** Stages in the connect handshake (`claimed` marks an OAuth nonce spent and in flight). */
+export type ConnectStage = "initiation" | "oauth" | "claimed";
 
 /** Fields the record owns; provider metadata may not redeclare them. */
 const RESERVED_KEYS = ["value", "expiresAt", "stage"] as const;
@@ -68,8 +69,10 @@ export function putInitiation<Meta extends object>(
  * @param kv Durable Object nonce storage.
  * @param initiationNonce Nonce carried by the connect link.
  * @param now Current Unix time in milliseconds.
- * @param extra Provider metadata to retain through the callback, overriding initiation metadata of
- * the same name.
+ * @param extra Provider metadata (or a synchronous factory evaluated only after the initiation
+ * nonce validates) to retain through the callback, overriding initiation metadata of the same name.
+ * Passing a factory ensures invalid or expired initiation links never trigger storage writes such
+ * as minting a connection generation or migrating legacy keys.
  * @returns The OAuth nonce, or `null` when invalid.
  *
  * @example
@@ -78,7 +81,7 @@ export function putInitiation<Meta extends object>(
  *
  * // On form submission, rotate the link nonce and retain callback state in one write.
  * const state = advanceToOAuth(
- *   ctx.storage.kv, linkNonce, Date.now(), { codeVerifier, returnTo },
+ *   ctx.storage.kv, linkNonce, Date.now(), () => ({ codeVerifier, startedUnder: creds.connectionGeneration() }),
  * );
  * if (state === null) {
  *   return htmlResponse(errorPageHtml("Connection expired", "Start again."), 400);
@@ -90,19 +93,20 @@ export function advanceToOAuth<Extra extends object>(
   kv: ConnectNonceKv,
   initiationNonce: string,
   now: number,
-  extra?: Extra & NonceExtra,
+  extra?: (Extra & NonceExtra) | (() => Extra & NonceExtra),
 ): string | null {
-  // A reserved key would be silently overwritten by the record's own fields.
-  if (extra) rejectReservedKeys(extra);
-
   const stored = kv.get<StoredNonce>(NONCE_KEY);
   if (stored?.stage !== "initiation" || !isLiveNonce(stored, initiationNonce, now)) return null;
+
+  const resolved = typeof extra === "function" ? extra() : extra;
+  // A reserved key would be silently overwritten by the record's own fields.
+  if (resolved) rejectReservedKeys(resolved);
 
   const oauthNonce = generateNonce();
   // The record's own fields come last, so the initiation stage's value, expiry and stage go.
   kv.put(NONCE_KEY, {
     ...stored,
-    ...extra,
+    ...resolved,
     value: oauthNonce,
     expiresAt: now + OAUTH_NONCE_LIFETIME_MS,
     stage: "oauth",
@@ -159,7 +163,11 @@ export function claimOAuth<Extra extends object = Record<never, never>>(
   now: number,
 ): StoredNonce<Extra> | null {
   const stored = peekOAuth<Extra>(kv, oauthNonce, now);
-  if (stored !== null) kv.delete(NONCE_KEY);
+  if (stored !== null) {
+    // Overwrite NONCE_KEY with a minimal claimed marker (dropping provider metadata such as PKCE
+    // verifiers) so replays fail immediately and isCurrentConnectAttempt needs one key read.
+    kv.put(NONCE_KEY, { value: oauthNonce, expiresAt: 0, stage: "claimed" } satisfies StoredNonce);
+  }
   return stored;
 }
 
@@ -191,4 +199,20 @@ export function isConnectAttempted(kv: ConnectNonceKv): boolean {
  */
 export function markConnectAttempted(kv: ConnectNonceKv): void {
   kv.put(CONNECT_ATTEMPTED_KEY, true);
+}
+
+/**
+ * Whether `oauthNonce` is still the latest connect attempt: `claimOAuth` left its `claimed` marker
+ * and no newer `putInitiation()` or wipe has replaced it. Checked before a reconnect stages its
+ * grant, so a slower, older callback cannot displace a newer reconnect's stage. Reads only.
+ * @param kv Durable Object nonce storage.
+ * @param oauthNonce OAuth nonce this callback claimed with `claimOAuth`.
+ * @returns Whether no newer connect attempt has been armed or claimed since.
+ */
+export function isCurrentConnectAttempt(
+  kv: Pick<ConnectNonceKv, "get">,
+  oauthNonce: string,
+): boolean {
+  const stored = kv.get<StoredNonce>(NONCE_KEY);
+  return stored?.stage === "claimed" && constantTimeEqual(stored.value, oauthNonce);
 }

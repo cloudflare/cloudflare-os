@@ -166,6 +166,16 @@ const refreshes = perStorage(() => new SingleFlight());
  */
 export type RefreshCredentials<Creds> = (current: Creds) => Promise<Creds>;
 
+/**
+ * Canonical authority string for a grant's scopes: deduplicated and sorted by code unit, then
+ * JSON-encoded so equivalent scope lists share one cache partition and distinct sets never collide.
+ * @param scopes Granted scopes, or `undefined` when unscoped, which reads as no scopes.
+ * @returns Canonical scope authority string.
+ */
+export function scopeAuthority(scopes?: readonly string[]): string {
+  return JSON.stringify([...new Set(scopes)].toSorted());
+}
+
 /** Provider-specific expiry and migration policy. */
 export type CredentialCoordinatorOptions<Creds> = {
   /**
@@ -174,6 +184,16 @@ export type CredentialCoordinatorOptions<Creds> = {
    * @returns The finite expiry epoch, or `undefined` when non-expiring.
    */
   expiresAt?(credentials: Creds): number | undefined;
+  /**
+   * Projects the permission boundary `credentials` carry, such as their scopes through
+   * {@link scopeAuthority}. {@link CredentialCoordinator.snapshot} appends it to the `generation`
+   * it serves, so a refresh that changes it repartitions every cache keyed on that read and
+   * refuses a replay across it, while {@link CredentialCoordinator.connectionGeneration} stays
+   * put. It is stored with every cache entry, so keep it short.
+   * @param credentials Stored credentials.
+   * @returns Opaque, non-secret projection, equal for equal permissions.
+   */
+  authority?(credentials: Creds): string;
   /** How far ahead of `expiresAt` to refresh. Non-negative and finite; 0 refreshes at expiry. */
   refreshSkewMs?: number;
   /** Keys owned by the pre-kit credential layout. */
@@ -250,12 +270,9 @@ export class CredentialCoordinator<Creds> {
     if (upgrade === undefined || this.#kv.get<boolean>(MIGRATED_KEY)) return undefined;
 
     const upgraded = upgrade(this.#kv);
-    // Found nothing: mark it here, since there is no record to write and nothing found today will
-    // not be found later either. A found grant is marked by the `clear()` that drops it again.
-    if (upgraded === undefined) {
-      this.#kv.put(MIGRATED_KEY, true);
-      return undefined;
-    }
+    // Found nothing: return without writing a marker so a read on a wiped Durable Object never
+    // recreates empty storage. `clear()` marks unconditionally when retiring a grant.
+    if (upgraded === undefined) return undefined;
 
     // Canonical record first, legacy keys second. Both land in one implicit transaction, so a
     // machine failure takes neither; the order is what makes a throw between them survivable, since
@@ -301,7 +318,7 @@ export class CredentialCoordinator<Creds> {
   connect(credentials: Creds, options: { ifGeneration?: string } = {}): void {
     const { ifGeneration } = options;
     // Read and compare with no await between them and the write, so nothing can land inside.
-    if (ifGeneration !== undefined && this.connectionGeneration() !== ifGeneration) {
+    if (ifGeneration !== undefined && !this.isCurrentConnection(ifGeneration)) {
       throw new ConnectionSupersededError();
     }
     this.#kv.put(CONNECTION_KEY, generateNonce());
@@ -315,6 +332,19 @@ export class CredentialCoordinator<Creds> {
     const minted = generateNonce();
     this.#kv.put(CONNECTION_KEY, minted);
     return minted;
+  }
+
+  /**
+   * Whether `generation` is still the connection generation: the account was neither disconnected
+   * (`clear()` / `deleteAll()`) nor reconnected (`connect()`) since it was read. Unlike a compare
+   * against `connectionGeneration()`, this never mints one, so a callback landing after
+   * `deleteAll()` writes nothing into the wiped Durable Object. A token refresh and a grant marked
+   * expired awaiting reconnect leave it `true`.
+   * @param generation Connection generation read earlier.
+   * @returns Whether the connection generation is still `generation`.
+   */
+  isCurrentConnection(generation: string): boolean {
+    return this.#kv.get<string>(CONNECTION_KEY) === generation;
   }
 
   /**
@@ -504,15 +534,16 @@ export class CredentialCoordinator<Creds> {
 
   /**
    * Reads the credential triple the account RPC surface serves: current credentials, their
-   * identity fence, and their connection generation. The three reads are synchronous after the
-   * refresh settles — no await between them — so a `connect()` landing at the await boundary
-   * cannot tear the triple apart. That atomicity is why the helper lives on the coordinator; a
+   * identity fence, and their authority partition as `generation` (see {@link CredentialRead}):
+   * the connection generation, with the `authority` projection appended when one is configured.
+   * The three reads are synchronous after the refresh settles — no await between them — so a
+   * `connect()` landing at the await boundary cannot tear the triple apart. That atomicity is why the helper lives on the coordinator; a
    * hand-written `getCredentials` owns it itself. The triple carries the stored grant: a surface
    * whose public credentials differ projects `creds` before returning, so refresh material never
    * crosses the RPC boundary.
    * @param refresh Provider refresh, under the `RefreshCredentials` contract.
    * @param options `notify` announces confirmed grant death to the Workshop before the rethrow.
-   * @returns Current credentials with their identity and connection generation.
+   * @returns Current credentials with their identity and authority partition.
    * @throws `CredentialsExpiredError` on confirmed expiry, after awaiting `notify` when the dead
    * grant is still stored — a disconnect is a user action, not grant death, and never notifies.
    * A reconnect landing while `notify` is pending replaces the death: the fresh triple is served.
@@ -537,7 +568,13 @@ export class CredentialCoordinator<Creds> {
       }
     }
     const creds = this.#connected();
-    return { creds, identity: this.identity(), generation: this.connectionGeneration() };
+    const connection = this.connectionGeneration();
+    const authority = this.#options.authority?.(creds);
+    return {
+      creds,
+      identity: this.identity(),
+      generation: authority === undefined ? connection : `${connection}:${authority}`,
+    };
   }
 
   /**
@@ -642,7 +679,7 @@ export class CredentialCoordinator<Creds> {
   }
 }
 
-/** One fetch of credentials, tagged with their identity and connection generation. */
+/** One fetch of credentials, tagged with their identity and authority partition. */
 export type CredentialsWithIdentity<Creds> = CredentialRead & { creds: Creds };
 
 /**
@@ -652,7 +689,17 @@ export type CredentialsWithIdentity<Creds> = CredentialRead & { creds: Creds };
  * internal state. An identity of `""` is reserved for a never-connected read: it always
  * adjudicates `"superseded"`, and no read serving credentials may carry it.
  */
-export type CredentialRead = { identity: string; generation: string };
+export type CredentialRead = {
+  identity: string;
+  /**
+   * The read's authority partition, as `CredentialCoordinator.snapshot` serves it: the
+   * connection generation, with the coordinator's `authority` projection appended when it has
+   * one, so it also moves on a refresh that changes that projection. Opaque and equality-only. A
+   * reconnect fence (`connect({ ifGeneration })`, `isCurrentConnection()`) takes
+   * `CredentialCoordinator.connectionGeneration()` instead.
+   */
+  generation: string;
+};
 
 /**
  * Account-side RPC shape. See `CredentialSourceOptions.account` for stub ownership. The contract
@@ -666,7 +713,8 @@ export type AccountCredentialStub<Creds> = {
    * reference implementation; a hand-written stub owns the triple's atomicity — no credential
    * change may land between the three reads. Serve the public projection of the stored grant:
    * refresh material never crosses this boundary.
-   * @returns Current credentials, their identity fence, and their connection generation. The
+   * @returns Current credentials, their identity fence, and their authority partition (see
+   * {@link CredentialRead}'s `generation`), not necessarily the connection generation. The
    * identity is never `""` — that value is reserved for a never-connected read and always
    * adjudicates `"superseded"` — and the source refuses a read served under it.
    * @throws On confirmed expiry, an error carrying `CredentialsExpiredError` as its `name` or
@@ -764,7 +812,8 @@ export class CredentialSource<Creds> {
   /**
    * Fetches the current read's fence data without the credentials — for action-fence capture and
    * comparison outside a `run` operation, such as at action apply.
-   * @returns A fresh object carrying the current identity fence and connection generation.
+   * @returns A fresh object carrying the current identity fence and authority partition (see
+   * {@link CredentialRead}'s `generation`).
    */
   async read(): Promise<CredentialRead> {
     const { identity, generation } = await this.#current();
@@ -772,10 +821,12 @@ export class CredentialSource<Creds> {
   }
 
   /**
-   * Returns the live connection generation only while this source vouches for the fetched
-   * credentials. The account is read on every call, so reconnects are visible before a cache hit;
-   * a dead, pending, or fenced-out identity returns `undefined` and therefore bypasses caching.
-   * @returns The current cache authority, or `undefined` when this source cannot vouch for one.
+   * Returns the live authority partition (see {@link CredentialRead}'s `generation`) only while
+   * this source vouches for the fetched credentials. The account is read on every call, so
+   * reconnects and scope-changing refreshes are visible before a cache hit; a dead, pending, or
+   * fenced-out identity returns `undefined` and therefore bypasses caching (or throws under strict
+   * cache authority checks).
+   * @returns The current authority partition, or `undefined` when this source cannot vouch for one.
    */
   async cacheAuthority(): Promise<string | undefined> {
     const current = await this.#current();
@@ -929,8 +980,8 @@ export class CredentialSource<Creds> {
     cause: unknown,
   ): Promise<T> {
     const second = await this.#current();
-    // A moved generation is a reconnect: never run under a principal the caller didn't start
-    // with. The caller re-enters and fetches the new connection deliberately.
+    // A moved generation is a reconnect or a scope/permission change: never replay under a
+    // principal or permission boundary the caller didn't start with.
     if (second.generation !== first.generation) throw new CredentialsChangedError({ cause });
     // A concurrent resolution already had this successor adjudicated dead — don't run under it.
     // Only when it is the read the source last stood behind: a fenced-out refetch of a dead

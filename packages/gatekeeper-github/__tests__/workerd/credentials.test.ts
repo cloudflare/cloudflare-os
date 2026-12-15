@@ -49,6 +49,7 @@ class FakeGitHub {
   /** Access tokens revoked through `DELETE /applications/{client_id}/token`, in order. */
   readonly revoked: string[] = [];
   onRevoke: (token: string) => void | Promise<void> = () => {};
+  respondRevoke: () => Response = () => new Response(null, { status: 204 });
   respondToken: (params: Record<string, string>) => Response | Promise<Response> =
     () => json({ error: "unexpected_token_request" }, 500);
   respondApi: (token: string, path: string) => Response | Promise<Response> =
@@ -94,7 +95,7 @@ class FakeGitHub {
       const token = (await request.json<{ access_token: string }>()).access_token;
       this.revoked.push(token);
       await this.onRevoke(token);
-      return new Response(null, { status: 204 });
+      return this.respondRevoke();
     }
     throw new Error(`unexpected request: ${request.method} ${request.url}`);
   }
@@ -609,6 +610,23 @@ describe("UserAccount with an expiring grant", () => {
     expect(github.revoked).toEqual(["gho_1", "gho_2"]);
     expect(isCredentialsExpired(await rejection(account.getAccessToken()))).toBe(true);
   });
+
+  it("logs a refused revocation without GitHub's answer", async () => {
+    const github = new FakeGitHub();
+    const { account } = await connect(github, tokens(1));
+    github.respondRevoke = () => json({ message: "SECRET_REVOCATION_BODY" }, 422);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await account.revoke();
+
+      expect(github.revoked).toEqual(["gho_1"]);
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "oauth.token.revoke.failed" }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("SECRET_REVOCATION_BODY");
+    } finally {
+      logged.mockRestore();
+    }
+  });
 });
 
 describe("UserAccount with a non-expiring grant", () => {
@@ -631,6 +649,8 @@ describe("UserAccount with a non-expiring grant", () => {
       state.storage.kv.put("scopes", ["repo"]);
     });
 
+    const gen = await account.getConnectionGeneration();
+    expect(await account.getAccessToken(gen)).toBe("gho_legacy");
     expect(await account.getAccessToken()).toBe("gho_legacy");
     expect(await account.getScopes()).toEqual(["repo"]);
     expect(github.tokenRequests).toEqual([]);
@@ -670,5 +690,43 @@ describe("UserAccount with a non-expiring grant", () => {
     expect(github.apiTokens).toEqual(["gho_1"]);
     expect(github.tokenRequests).toEqual([]);
     expect(events()).toEqual(["complete", "credentialsExpired"]);
+  });
+
+  it("fences a pre-upgrade reconnect callback without startedUnder if another reconnect commits during its exchange", async () => {
+    const github = new FakeGitHub();
+    const { account } = await connect(github, tokens(1));
+    const oauthNonce = "a".repeat(64);
+    let stageId!: string;
+    await runInDurableObject(account, async (_instance, state) => {
+      // Seed a pre-upgrade OAuth attempt (no startedUnder) plus a previously staged reconnect.
+      state.storage.kv.put("nonce", {
+        value: oauthNonce,
+        expiresAt: Date.now() + 600_000,
+        stage: "oauth",
+        reconnect: true,
+      });
+      state.storage.kv.put("stagedCredentials", {
+        creds: { accessToken: "gho_staged", scopes: ["repo"] },
+        stageId: "stage-winner",
+        expiresAt: Date.now() + 600_000,
+      });
+      stageId = "stage-winner";
+    });
+
+    // While the pre-upgrade callback is exchanging its code, the previously staged ticket commits.
+    const release = Promise.withResolvers<void>();
+    github.respondToken = async () => {
+      await release.promise;
+      return json(tokens(2));
+    };
+
+    const failed = rejection(account.acceptAuthCode("legacy-code", oauthNonce));
+    await vi.waitUntil(() => github.tokenRequests.length > 0);
+    await account.commitReconnect(stageId);
+    release.resolve();
+
+    expect(String(await failed)).toMatch(/reconnected again/);
+    expect(github.revoked).toEqual(["gho_2"]);
+    expect(await account.getAccessToken()).toBe("gho_staged");
   });
 });
