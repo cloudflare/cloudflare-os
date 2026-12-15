@@ -29,7 +29,7 @@ import { useUserDirectorySearch } from './features/user-directory/useUserDirecto
 import { ShareWarning, type WarningResource } from './features/sharing/ShareWarning'
 import { useGatekeeperVendorsStatus } from './useGatekeeperVendors'
 import { useVendorBranding } from './useVendorBranding'
-import { ProtectedResourceList } from './ProtectedResourceList'
+import { ProtectedResourceList, protectedResourceIdentity } from './ProtectedResourceList'
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
 import { getStoredSelectedModel, newChatMode } from './modelSelection'
 import { logRpcFailure } from './rpcErrors'
@@ -765,14 +765,15 @@ export default function ShareModal({
   const { privateResources, ownerOnlyIds, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
     const resources = new Map<string, WarningResource | undefined>()
-    const ownerOnly = new Set<WorkpieceId>()
+    const byResourceKey = new Map<string, WorkpieceId[]>()
     for (const need of requirements ?? []) {
-      const vendorId = need.vendorId.toLowerCase()
-      const vendor = byId.get(vendorId)
-      const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
-      if (resource?.ownerOnly) ownerOnly.add(need.gatekeeperId)
-      const key = vendorId + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
+      const key = protectedResourceIdentity(need)
+      const ids = byResourceKey.get(key)
+      if (ids) ids.push(need.gatekeeperId)
+      else byResourceKey.set(key, [need.gatekeeperId])
       if (resources.get(key)) continue
+      const vendor = byId.get(need.vendorId.toLowerCase())
+      const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
       resources.set(key, vendor && resource?.ownerOnly ? {
         key,
         title: need.resourceTitle || vendor.description.displayName,
@@ -780,6 +781,11 @@ export default function ShareModal({
         logoUrl: resource.icon?.url ?? vendor.description.logo?.url,
         color: resource.icon ? undefined : vendor.description.color,
       } : undefined)
+    }
+    const ownerOnly = new Set<WorkpieceId>()
+    for (const [key, warning] of resources) {
+      if (!warning) continue
+      for (const id of byResourceKey.get(key) ?? []) ownerOnly.add(id)
     }
     return {
       privateResources: [...resources.values()].filter(item => item !== undefined),
@@ -1309,6 +1315,7 @@ export default function ShareModal({
               failed={requirementsFailed}
               vendorBranding={vendorBranding}
               ownerOnlyIds={ownerOnlyIds}
+              gadget={gadgetId !== undefined}
               deletion={gadgetId === undefined ? {
                 overseer,
                 onDeleted: gatekeeperId => {

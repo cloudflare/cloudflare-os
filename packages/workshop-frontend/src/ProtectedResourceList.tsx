@@ -61,13 +61,12 @@ const describeStep = (step: ObserverBindingPathStep, owner: string) => {
   }
 }
 
-const countDistinctResources = (requirements: readonly ObserverBindingNeed[]): number => {
-  const keys = new Set<string>()
-  for (const need of requirements) {
-    keys.add(need.vendorId.toLowerCase() + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle))
-  }
-  return keys.size
-}
+/** Stable identity for deduplicating connections that read the same underlying resource. */
+export const protectedResourceIdentity = (need: Pick<ObserverBindingNeed, 'vendorId' | 'resourceUrl' | 'resourceTitle'>): string =>
+  need.vendorId.toLowerCase() + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
+
+const countDistinctResources = (requirements: readonly ObserverBindingNeed[]): number =>
+  new Set(requirements.map(protectedResourceIdentity)).size
 
 type ConnectionDeletion = {
   requirement: ObserverBindingNeed
@@ -89,6 +88,7 @@ export const ProtectedResourceList = ({
   failed,
   vendorBranding,
   ownerOnlyIds,
+  gadget = false,
   deletion,
 }: {
   requirements: ObserverBindingNeed[]
@@ -96,6 +96,8 @@ export const ProtectedResourceList = ({
   vendorBranding: ReadonlyMap<string, VendorBranding>
   /** Connections statically private to the owner's account (`ownerOnly`). */
   ownerOnlyIds?: ReadonlySet<WorkpieceId>
+  /** True when showing a single gadget's resources rather than a whole workspace's. */
+  gadget?: boolean
   /**
    * `onDeleted` drops the row. Focus still in the row has moved to the next row's control, or the
    * previous one's; with none left it is still in the dropped row, for the dialog to place. Focus
@@ -187,8 +189,12 @@ export const ProtectedResourceList = ({
     const focusInRow = listRef.current?.querySelector(`li[data-gatekeeper-id="${requirement.gatekeeperId}"]`)
       ?.contains(document.activeElement) ?? false
     flushSync(() => setDeleting(false))
-    const index = requirements.findIndex(candidate => candidate.gatekeeperId === requirement.gatekeeperId)
-    const neighbor = requirements[index + 1] ?? requirements[index - 1]
+    const displayed = [
+      ...requirements.filter(candidate => ownerOnlyIds?.has(candidate.gatekeeperId)),
+      ...requirements.filter(candidate => !ownerOnlyIds?.has(candidate.gatekeeperId)),
+    ]
+    const index = displayed.findIndex(candidate => candidate.gatekeeperId === requirement.gatekeeperId)
+    const neighbor = displayed[index + 1] ?? displayed[index - 1]
     if (focusInRow && neighbor) controlOf(neighbor.gatekeeperId)?.focus()
     setConfirmation(null)
     deletion.onDeleted(requirement.gatekeeperId)
@@ -301,13 +307,11 @@ export const ProtectedResourceList = ({
     </div>
   )
 
-  const renderResource = (key: string, requirement: ObserverBindingNeed, isPrivate = false): ReactNode => {
+  const renderResource = (key: string, requirement: ObserverBindingNeed): ReactNode => {
     const { gatekeeperId, vendorId, resourceTitle, resourceUrl } = requirement
     // The admin connection asks no account: it admits only deployment admins.
     const admin = vendorId === ADMIN_CONNECTION_ID
-    const detail = isPrivate
-      ? 'Private to your account'
-      : admin ? 'Only deployment admins can open what you share' : resourceUrl
+    const detail = admin ? 'Only deployment admins can open what you share' : resourceUrl
     const expanded = confirmation?.requirement.gatekeeperId === gatekeeperId
     return (
       <li
@@ -342,11 +346,6 @@ export const ProtectedResourceList = ({
               </p>
             )}
           </div>
-          {isPrivate && (
-            <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
-              Private
-            </span>
-          )}
           {renderControl(requirement)}
         </div>
         {confirmation && expanded && renderConfirmation(confirmation)}
@@ -354,7 +353,7 @@ export const ProtectedResourceList = ({
     )
   }
 
-  const renderBranches = (branches: Branches, isPrivate = false, owner?: string): ReactNode => (
+  const renderBranches = (branches: Branches, owner?: string): ReactNode => (
     <ul
       role="list"
       className={owner === undefined
@@ -364,7 +363,7 @@ export const ProtectedResourceList = ({
       {Array.from(branches).toSorted(([, a], [, b]) =>
         ORDER[a.kind === 'step' ? a.step.type : a.kind] - ORDER[b.kind === 'step' ? b.step.type : b.kind],
       ).map(([key, branch]) => {
-        if (branch.kind === 'resource') return renderResource(key, branch.requirement, isPrivate)
+        if (branch.kind === 'resource') return renderResource(key, branch.requirement)
         const { title, detail } = describeStep(branch.step, owner ?? 'this gadget')
         return (
           <li key={key}>
@@ -372,7 +371,7 @@ export const ProtectedResourceList = ({
               <p className="text-[14px] leading-5 font-medium text-kumo-default">{title}</p>
               <p className="text-[12px] leading-4 text-kumo-subtle">{detail}</p>
             </div>
-            {renderBranches(branch.children, isPrivate, title)}
+            {renderBranches(branch.children, title)}
           </li>
         )
       })}
@@ -404,12 +403,12 @@ export const ProtectedResourceList = ({
                   Private <span className="font-normal text-kumo-subtle">({privateCount})</span>
                 </h3>
                 <p className="text-[12px] leading-4 text-kumo-subtle">
-                  {privateCount === 1
-                    ? 'No one else can open this while it’s connected.'
-                    : 'No one else can open this while these are connected.'}
+                  {gadget
+                    ? 'These resources prevent other people from using this gadget live.'
+                    : 'These resources prevent other people from opening this workspace.'}
                 </p>
               </div>
-              {renderBranches(buildTree(privateRows), true)}
+              {renderBranches(buildTree(privateRows))}
             </section>
           )}
           {otherRows.length > 0 && (

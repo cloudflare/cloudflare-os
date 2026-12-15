@@ -430,16 +430,7 @@ const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
   },
 ]
 
-const PRIVATE_GMAIL: ProtectedResourceEntry = {
-  kind: 'resource',
-  resource: {
-    key: 'gmail',
-    title: 'Gmail — ada@example.com',
-    service: GOOGLE,
-    detail: 'Private to your account',
-    badge: 'Private',
-  },
-}
+const PRIVATE_GMAIL = resource('gmail', 'Gmail — ada@example.com', GOOGLE, { url: 'https://mail.google.com/' })
 
 /** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
 export const SharingPreview = () => (
@@ -452,7 +443,7 @@ export const SharingPreview = () => (
         <figcaption className="text-sm text-kumo-subtle">With a private connection (Private · Other protected resources)</figcaption>
         <div className="flex flex-col gap-5">
           <ProtectedResourceList
-            heading={{ title: 'Private', count: 1, description: 'No one else can open this while it’s connected.' }}
+            heading={{ title: 'Private', count: 1, description: 'These resources prevent other people from opening this workspace.' }}
             entries={[PRIVATE_GMAIL]}
           />
           <ProtectedResourceList

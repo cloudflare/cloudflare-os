@@ -12,8 +12,6 @@ export type ProtectedResourceItem = {
   service: { name: string; logoUrl?: string; color?: string }
   /** Said in place of the service's name. */
   detail?: string
-  /** Quiet status pill shown at the trailing edge of the row, such as "Private". */
-  badge?: string
 }
 
 /**
@@ -31,7 +29,7 @@ export type ProtectedResourceListProps = {
   heading?: { title: string; count?: number; description?: string }
 }
 
-const Resource = ({ title, url, service, detail, badge }: Omit<ProtectedResourceItem, 'key'>) => {
+const Resource = ({ title, url, service, detail }: Omit<ProtectedResourceItem, 'key'>) => {
   const href = webUrl(url)
   const row = (
     <>
@@ -40,11 +38,6 @@ const Resource = ({ title, url, service, detail, badge }: Omit<ProtectedResource
         <span className="truncate font-medium text-kumo-default">{title}</span>
         <span className="truncate text-sm text-kumo-subtle">{detail ?? service.name}</span>
       </span>
-      {badge && (
-        <span className="shrink-0 rounded-full bg-kumo-base px-2.5 py-0.5 text-xs font-medium text-kumo-subtle ring-1 ring-kumo-line">
-          {badge}
-        </span>
-      )}
     </>
   )
   return href ? (
@@ -61,17 +54,7 @@ const Resource = ({ title, url, service, detail, badge }: Omit<ProtectedResource
 const Entries = ({ entries, under }: { entries: ProtectedResourceEntry[]; under?: string }) => (
   <ul aria-label={under && `In scope through ${under}`} className={cn('flex flex-col', under !== undefined && 'ms-3 border-s border-kumo-line ps-2')}>
     {entries.map((entry) => entry.kind === 'resource'
-      ? (
-          <li key={entry.resource.key}>
-            <Resource
-              title={entry.resource.title}
-              url={entry.resource.url}
-              service={entry.resource.service}
-              detail={entry.resource.detail}
-              badge={entry.resource.badge}
-            />
-          </li>
-        )
+      ? <li key={entry.resource.key}><Resource title={entry.resource.title} url={entry.resource.url} service={entry.resource.service} detail={entry.resource.detail} /></li>
       : (
           <li key={entry.key} className="flex flex-col">
             <p className="flex flex-col px-3 pt-3 pb-1 text-base leading-snug">

@@ -9,7 +9,7 @@ import { resolveSiteName } from '@gadgets/workshop-shared/api'
 import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
-import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
+import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
@@ -542,18 +542,6 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
   )
 }
 
-const markPrivateEntries = (entries: readonly ProtectedResourceEntry[]): ProtectedResourceEntry[] =>
-  entries.map((entry) => entry.kind === 'resource'
-    ? {
-        kind: 'resource',
-        resource: {
-          ...entry.resource,
-          detail: entry.resource.detail ?? 'Private to your account',
-          badge: 'Private',
-        },
-      }
-    : { ...entry, entries: markPrivateEntries(entry.entries) })
-
 /**
  * What a workspace reads that someone it is shared with must be able to see with their own
  * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
@@ -570,31 +558,29 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
         <h2 className="min-w-0 flex-1 truncate text-lg font-medium text-kumo-default">Protected resources</h2>
         <CloseButton />
       </header>
-      <div className="appears flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
+      <div className="appears flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6">
         <p className="text-base text-pretty text-kumo-subtle">
           People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
         </p>
-        {privateResources.length > 0 ? (
-          <div className="flex flex-col gap-5">
-            <ProtectedResourceList
-              heading={{
-                title: 'Private',
-                count: privateResources.length,
-                description: privateResources.length === 1
-                  ? 'No one else can open this while it’s connected.'
-                  : 'No one else can open this while these are connected.',
-              }}
-              entries={markPrivateEntries(resourceTree(privateResources))}
-            />
-            {other.length > 0 && (
-              <ProtectedResourceList
-                heading={{ title: 'Other protected resources', count: other.length }}
-                entries={resourceTree(other)}
-              />
-            )}
-          </div>
-        ) : (
-          <ProtectedResourceList entries={resourceTree(other)} />
+        {privateResources.length > 0 && (
+          <ProtectedResourceList
+            heading={{
+              title: 'Private',
+              count: privateResources.length,
+              description: gadget
+                ? 'These resources prevent other people from using this gadget live.'
+                : 'These resources prevent other people from opening this workspace.',
+            }}
+            entries={resourceTree(privateResources)}
+          />
+        )}
+        {other.length > 0 && (
+          <ProtectedResourceList
+            heading={privateResources.length > 0
+              ? { title: 'Other protected resources', count: other.length }
+              : undefined}
+            entries={resourceTree(other)}
+          />
         )}
       </div>
     </>
