@@ -24,10 +24,12 @@ import { WORKER_CREATION_SCOPES } from "./resources.js";
 import {
   base64ToUint8Array,
   computeUploadPreviewAllowance,
+  formatWriteOnlyRedactionLength,
   inferContentTypeFromFilename,
   inferPreviewSyntaxFromFilename,
   isBinaryBlobPart,
   normalizeMediaType,
+  redactWriteOnlyPayload,
   validateUploadBlobPartFilename,
 } from "./transport-policy.js";
 import {
@@ -50,6 +52,7 @@ import {
 import type {
   WorkersBindingItem,
   WorkersDeploymentInput,
+  WorkersSecret,
   WorkersVersionInput,
   WorkersVersionItemFull,
   WorkersVersionItemShort,
@@ -86,6 +89,12 @@ const DEPLOY_VERSION_OPERATION =
   CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/deployments"]!;
 const SET_SUBDOMAIN_OPERATION =
   CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain"]!;
+const PUT_SECRET_OPERATION =
+  CF_OPERATIONS["PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets"]!;
+const DELETE_SECRET_OPERATION =
+  CF_OPERATIONS[
+    "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}"
+  ]!;
 const DELETE_SCRIPT_OPERATION =
   CF_OPERATIONS["DELETE /accounts/{account_id}/workers/scripts/{script_name}"]!;
 
@@ -93,6 +102,7 @@ const UPLOAD_MULTIPART_SPEC = UPLOAD_VERSION_OPERATION.blobTransport!.upload!;
 const DOWNLOAD_BLOB_SPEC =
   CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}"]!.blobTransport!
     .download!;
+const PUT_SECRET_REDACTION = PUT_SECRET_OPERATION.writeOnlyRedaction!;
 
 /** Placeholder label used on approval cards before a Worker is created. */
 export const PENDING_ACCOUNT_LABEL = "(selected on Worker creation approval)";
@@ -160,6 +170,7 @@ const MAX_PREVIEW_URL_LABEL_LENGTH = 63;
 export const MAX_PREVIEW_WORKER_NAME_LENGTH = 54;
 const MAX_VERSION_TAG_BYTES = 100;
 const MAX_WORKERS_MESSAGE_BYTES = 1_000;
+export const MAX_SECRET_VALUE_BYTES = 5 * 1024;
 const MAX_DEPLOYMENT_VERSION_SPLITS = 2;
 const FULL_VERSION_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROVISIONAL_VERSION_ID_PATTERN =
@@ -181,6 +192,8 @@ export function allocateProvisionalVersionId(versionIds: ProvisionalIds<string>)
 /** Remediation error shown when Worker deletion returns HTTP 403. */
 export const DELETE_WORKER_FORBIDDEN_MESSAGE =
   "Deleting a Cloudflare Worker requires Workers Admin permission (workers-scripts.admin) on the Cloudflare account and OAuth connection.";
+const SECRET_FORBIDDEN_MESSAGE =
+  "Cloudflare rejected the Worker secret update with HTTP 403. Ensure Workers Admin permission (workers-scripts.admin) is granted on the Cloudflare connection.";
 
 const UPLOAD_VERSION_POLICY = resolveActionPolicy("worker.version.upload");
 const UPLOAD_VERSION_CONFIG_POLICY = resolveActionPolicy("worker.version.upload_config");
@@ -188,6 +201,8 @@ const CREATE_WORKER_VERSION_POLICY = resolveActionPolicy("worker.resource.versio
 const DEPLOY_VERSION_POLICY = resolveActionPolicy("worker.deployment.deploy");
 const ROLLBACK_DEPLOYMENT_POLICY = resolveActionPolicy("worker.deployment.rollback");
 const SET_SUBDOMAIN_POLICY = resolveActionPolicy("worker.subdomain.update");
+const PUT_SECRET_POLICY = resolveActionPolicy("worker.secret.put");
+const DELETE_SECRET_POLICY = resolveActionPolicy("worker.secret.delete");
 const DELETE_SCRIPT_POLICY = resolveActionPolicy("worker.script.delete");
 const DELETE_WORKER_RESOURCE_POLICY = resolveActionPolicy("worker.resource.delete");
 
@@ -293,6 +308,20 @@ export interface NormalizedSetSubdomainPayload {
   readonly baseline?: WorkerLiveBaseline;
 }
 
+/** Journal payload for `putSecret`. */
+export interface NormalizedPutSecretPayload {
+  readonly name: string;
+  readonly secretHandle: string;
+  readonly secretLength: number;
+  readonly baseline?: WorkerLiveBaseline;
+}
+
+/** Journal payload for `deleteSecret`. */
+export interface NormalizedDeleteSecretPayload {
+  readonly name: string;
+  readonly baseline?: WorkerLiveBaseline;
+}
+
 /** Journal payload for `deleteScript`. */
 export interface NormalizedDeleteScriptPayload {
   readonly baseline?: WorkerLiveBaseline;
@@ -306,6 +335,8 @@ export type WorkerActionMap = {
   deployVersion: NormalizedDeployVersionPayload;
   rollbackDeployment: NormalizedRollbackDeploymentPayload;
   setSubdomain: NormalizedSetSubdomainPayload;
+  putSecret: NormalizedPutSecretPayload;
+  deleteSecret: NormalizedDeleteSecretPayload;
   deleteScript: NormalizedDeleteScriptPayload | undefined;
 };
 
@@ -371,6 +402,10 @@ export interface WorkerActionHost {
   readonly withExclusiveWorkerMutationLock?: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Durable provisional-ID mapping for uploaded Worker version handles. */
   readonly versionIds?: ProvisionalIds<string>;
+  readonly storePendingSecret?: (handle: string, value: string) => Promise<void>;
+  readonly readPendingSecret?: (handle: string) => Promise<string | undefined>;
+
+  readonly deletePendingSecret?: (handle: string) => Promise<void>;
 }
 
 /** Bound Worker host guaranteed to have an `accountId`. */
@@ -478,6 +513,42 @@ export function normalizeWorkersMessage(raw: unknown, label = "Message"): string
     );
   }
   return trimmed;
+}
+
+/**
+ * Validates that a Worker secret value is well-formed UTF-16 (no unpaired surrogates that
+ * UTF-8 encoding would silently replace with U+FFFD) and fits within Cloudflare's 5 KB UTF-8
+ * limit, without ever echoing the value.
+ */
+export function assertSecretValueWithinLimit(secretValue: string): number {
+  if (secretValue.length === 0) throw new Error("Secret value must be non-empty.");
+  if (!secretValue.isWellFormed()) {
+    throw new Error(
+      "Secret value must be a well-formed UTF-16 string without unpaired surrogates.",
+    );
+  }
+  const byteLength = new TextEncoder().encode(secretValue).byteLength;
+  if (byteLength > MAX_SECRET_VALUE_BYTES) {
+    throw new Error(
+      `Secret value is ${byteLength} UTF-8 bytes, exceeding Cloudflare's ${MAX_SECRET_VALUE_BYTES}-byte (5 KB) secret size limit.`,
+    );
+  }
+  return byteLength;
+}
+
+/**
+ * Rejects secret names that echo or embed the secret value before any name-bearing error,
+ * journal entry, or approval card is written, without echoing either input.
+ */
+export function assertSecretNameDoesNotLeakValue(secretName: string, secretValue: string): void {
+  if (secretValue.length === 0) return;
+  const escaped = JSON.stringify(secretValue).slice(1, -1);
+  if (
+    secretName.includes(secretValue) ||
+    (escaped !== secretValue && secretName.includes(escaped))
+  ) {
+    throw new Error("Worker secret name cannot contain the secret value.");
+  }
 }
 
 /** Validates a canonical Worker version UUID (or provisional upload handle when allowed). */
@@ -1660,9 +1731,11 @@ export async function captureLiveBaseline(
   },
   tokenOverride?: CloudflareTokenProvider,
 ): Promise<WorkerLiveBaseline> {
+  // Legacy-path helpers (`includeActiveDeployment`, `includeSubdomain`, `includeSecrets`)
+  // verify pinned Worker identity (`workerId` + `scriptName`) via `readLegacyBoundToPinnedWorker`;
+  // `fetchLatestWorkerVersionId` hits the ID-addressed versions endpoint without checking rename.
   const needsStandaloneIdentityCheck =
     Boolean(host.workerId) &&
-    !opts.includeLatestVersion &&
     !opts.includeActiveDeployment &&
     !opts.includeSubdomain &&
     !opts.includeSecrets;
@@ -1984,9 +2057,22 @@ function describeUploadVersion(
       "Explicit bindings",
       payload.bindings.map((b) => formatBindingSummaryForApproval(b)),
     );
-    for (const binding of payload.bindings) {
+    const uploadRedaction = UPLOAD_VERSION_OPERATION.writeOnlyRedaction;
+    const redactedMetadata =
+      uploadRedaction?.redactInApprovalCard && payload.bindings.length > 0
+        ? (redactWriteOnlyPayload({ metadata: { bindings: payload.bindings } }, uploadRedaction)
+            .redactedPayload["metadata"] as Record<string, unknown> | undefined)
+        : undefined;
+    const redactedBindings = redactedMetadata?.["bindings"] as
+      | readonly Record<string, unknown>[]
+      | undefined;
+    for (const [idx, binding] of payload.bindings.entries()) {
       if (binding.type === "plain_text") {
-        desc.inline(`Binding ${binding.name} (plain_text)`, binding.text);
+        const displayText =
+          typeof redactedBindings?.[idx]?.["text"] === "string"
+            ? redactedBindings[idx]["text"]
+            : binding.text;
+        desc.inline(`Binding ${binding.name} (plain_text)`, displayText);
       } else if (binding.type === "json") {
         desc.json(`Binding ${binding.name} (json)`, binding.json);
       }
@@ -2458,6 +2544,149 @@ export const WORKER_ACTION_DEFINITIONS: {
           { outcomeSpec: SET_SUBDOMAIN_OPERATION.executionOutcome! },
         );
       });
+    },
+  },
+
+  putSecret: {
+    kind: PUT_SECRET_POLICY.kind,
+    autoApprovable: PUT_SECRET_POLICY.autoApprovable,
+    delivery: PUT_SECRET_POLICY.delivery,
+    claimBeforeApply: PUT_SECRET_OPERATION.executionOutcome!.claimBeforeApply,
+    describe: (payload, host) => {
+      const redactedSecret = formatWriteOnlyRedactionLength(
+        payload.secretLength,
+        PUT_SECRET_REDACTION,
+      );
+      const desc = buildDescription(
+        "Sets or rotates a secret binding on the bound Worker script, immediately creating and deploying a new live Worker version (100% traffic). The secret value is redacted.",
+      )
+        .inline("Account ID", host.accountId ?? PENDING_ACCOUNT_LABEL)
+        .inline("Worker script", host.scriptName)
+        .inline("Secret name", payload.name)
+        .inline("Secret value", redactedSecret);
+      // Omit descriptionIsComplete to signal that the secret value is intentionally redacted.
+      const { description, fields } = desc.finish();
+      return {
+        title: sanitizeTitle(`Set secret "${payload.name}" on Worker "${host.scriptName}"`),
+        description,
+        fields,
+        implementsRevert: false,
+      };
+    },
+    apply: async (payload, host) => {
+      const bound = requireBoundHost(host);
+      const secretText = await bound.readPendingSecret?.(payload.secretHandle);
+      if (secretText === undefined) {
+        throw new ActionApplyError(
+          `Pending secret payload for "${payload.name}" is no longer available; re-stage putSecret.`,
+        );
+      }
+      await runGuardedWriteWithAuthRetry(
+        bound,
+        async (attemptToken) => {
+          await verifyLiveBaselineUnchanged(bound, payload.baseline, "putSecret", attemptToken);
+          let settings: Record<string, unknown> | null;
+          try {
+            const verifiedSettings = await readLegacyBoundToPinnedWorker(
+              bound,
+              () => fetchLiveWorkerSettings(bound, attemptToken),
+              attemptToken,
+            );
+            settings = verifiedSettings.value as Record<string, unknown> | null;
+          } catch (err) {
+            throw classifyCloudflarePreDispatchError(err);
+          }
+          const existingBindings = (
+            settings as { bindings?: readonly { name?: string; type?: string }[] } | null
+          )?.bindings;
+          const conflict = existingBindings?.find(
+            (b) => b.name === payload.name && b.type !== "secret_text",
+          );
+          if (conflict) {
+            throw new ActionApplyError(
+              `Cannot set secret "${payload.name}" on Worker "${bound.scriptName}": a binding of type "${conflict.type}" with the same name already exists.`,
+            );
+          }
+          // Re-verify baseline and pinned Worker identity immediately before dispatching the
+          // legacy name-addressed secret write so a concurrent secret rotation or Worker
+          // replacement during `/settings` cannot be overwritten.
+          await verifyLiveBaselineUnchanged(bound, payload.baseline, "putSecret", attemptToken);
+          if (bound.workerId) {
+            try {
+              await verifyPinnedWorkerIdentity(bound, attemptToken);
+            } catch (err) {
+              throw classifyCloudflarePreDispatchError(err);
+            }
+          }
+          const client = workerClient(bound, { mode: "write", token: attemptToken });
+          await runCloudflareMutation(
+            () =>
+              client.put("/accounts/{account_id}/workers/scripts/{script_name}/secrets", {
+                body: { name: payload.name, text: secretText, type: "secret_text" } as WorkersSecret,
+              }),
+            {
+              forbiddenMessage: SECRET_FORBIDDEN_MESSAGE,
+              outcomeSpec: PUT_SECRET_OPERATION.executionOutcome!,
+            },
+          );
+        },
+        { requireAdmin: true },
+      );
+    },
+    reject: async (payload, host) => {
+      await host.deletePendingSecret?.(payload.secretHandle);
+    },
+  },
+
+  deleteSecret: {
+    kind: DELETE_SECRET_POLICY.kind,
+    autoApprovable: DELETE_SECRET_POLICY.autoApprovable,
+    delivery: DELETE_SECRET_POLICY.delivery,
+    claimBeforeApply: DELETE_SECRET_OPERATION.executionOutcome!.claimBeforeApply,
+    describe: (payload, host) => {
+      const desc = buildDescription(
+        "Deletes a secret binding from the bound Worker script, immediately creating and deploying a new live Worker version (100% traffic).",
+      )
+        .inline("Account ID", host.accountId ?? PENDING_ACCOUNT_LABEL)
+        .inline("Worker script", host.scriptName)
+        .inline("Secret name", payload.name);
+      return {
+        title: sanitizeTitle(`Delete secret "${payload.name}" from Worker "${host.scriptName}"`),
+        ...desc.finish(),
+        implementsRevert: false,
+      };
+    },
+    apply: async (payload, host) => {
+      const bound = requireBoundHost(host);
+      await runGuardedWriteWithAuthRetry(
+        bound,
+        async (attemptToken) => {
+          await verifyLiveBaselineUnchanged(bound, payload.baseline, "deleteSecret", attemptToken);
+          if (bound.workerId) {
+            try {
+              await verifyPinnedWorkerIdentity(bound, attemptToken);
+            } catch (err) {
+              throw classifyCloudflarePreDispatchError(err);
+            }
+          }
+          const client = workerClient(bound, { mode: "write", token: attemptToken });
+          await runCloudflareMutation(
+            () =>
+              client.delete(
+                "/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+                {
+                  path: { secret_name: payload.name },
+                  query: { url_encoded: true },
+                },
+              ),
+            {
+              forbiddenMessage: SECRET_FORBIDDEN_MESSAGE,
+              outcomeSpec: DELETE_SECRET_OPERATION.executionOutcome!,
+            },
+          );
+        },
+        { requireAdmin: true },
+      );
     },
   },
 

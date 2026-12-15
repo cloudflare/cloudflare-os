@@ -1,5 +1,6 @@
 /**
- * Multipart/blob transport policy, binary/MIME detection, and 3-outcome pre-dispatch vs post-dispatch mutation classification
+ * Multipart/blob transport policy, binary/MIME detection, write-only secret
+ * redaction, and 3-outcome pre-dispatch vs post-dispatch mutation classification
  * and execution helpers.
  */
 
@@ -9,7 +10,19 @@ import type {
   GatekeeperBlobDownloadSpec,
   GatekeeperExecutionOutcomeSpec,
   GatekeeperMultipartUploadSpec,
+  GatekeeperWriteOnlyRedactionSpec,
 } from "./metadata/overlay-policy.js";
+import {
+  isSensitivePathCoveredByRedactionPattern,
+  parseRedactionPathPattern,
+  type RedactionPathSegment,
+} from "./metadata/redaction-path.js";
+
+export {
+  isSensitivePathCoveredByRedactionPattern,
+  parseRedactionPathPattern,
+  type RedactionPathSegment,
+};
 
 // ============================================================================
 // 1. Multipart Upload Validation, Binary/MIME & Preview Helpers
@@ -174,6 +187,156 @@ export function base64ToUint8Array(base64: string): Uint8Array {
     out[i] = binary.charCodeAt(i);
   }
   return out;
+}
+
+// ============================================================================
+// 2. Write-Only Secret Redaction Helpers
+// ============================================================================
+
+/** Formats a known write-only secret byte length for approval cards and state diffs. */
+export function formatWriteOnlyRedactionLength(
+  byteLength: number,
+  spec: GatekeeperWriteOnlyRedactionSpec,
+): string {
+  return spec.redactedFormat === "length-only"
+    ? `[redacted, ${byteLength} bytes]`
+    : "[redacted]";
+}
+
+/** Formats a single write-only secret value for approval cards and state diffs. */
+export function formatWriteOnlyRedaction(
+  value: string,
+  spec: GatekeeperWriteOnlyRedactionSpec,
+): string {
+  return formatWriteOnlyRedactionLength(new TextEncoder().encode(value).byteLength, spec);
+}
+
+/** Result of redacting write-only secret fields from a payload and checking for leaks. */
+export interface RedactedWriteOnlyPayload {
+  readonly redactedPayload: Record<string, unknown>;
+  readonly leaked: boolean;
+  readonly leakedCount: number;
+  readonly matchedIndexes: readonly number[];
+}
+
+const ARRAY_SEG = Symbol("redaction.array");
+type PathSeg = string | typeof ARRAY_SEG;
+
+function matchesPath(path: readonly PathSeg[], pattern: readonly RedactionPathSegment[]): boolean {
+  if (pattern.length === 0 || pattern.length > path.length) return false;
+  return pattern.every((seg, i) =>
+    seg.kind === "array" ? path[i] === ARRAY_SEG
+    : seg.kind === "wildcard" ? path[i] !== ARRAY_SEG
+    : path[i] === seg.key,
+  );
+}
+
+function collectSecretLeafStrings(value: unknown, out: string[]): string {
+  const serialized = JSON.stringify(value) ?? String(value);
+  const visit = (node: unknown): void => {
+    if (typeof node === "string") { if (node.length > 0) out.push(node); }
+    else if (typeof node === "number" || typeof node === "bigint") out.push(String(node));
+    else if (Array.isArray(node)) { for (const item of node) visit(item); }
+    else if (typeof node === "object" && node !== null) {
+      for (const child of Object.values(node)) visit(child);
+    }
+  };
+  visit(value);
+  if (serialized.length > 0) out.push(serialized);
+  return serialized;
+}
+
+/**
+ * Redacts every configured write-only field in `payload` with its redacted marker and
+ * scans retained payload values to verify zero raw secret substrings remain.
+ */
+export function redactWriteOnlyPayload<T extends Record<string, unknown>>(
+  payload: T,
+  spec: GatekeeperWriteOnlyRedactionSpec,
+): RedactedWriteOnlyPayload {
+  const bareFields = new Set(
+    spec.fields.filter((f) => !f.includes(".") && !f.includes("[") && f !== "*" && f === f.trim()),
+  );
+  const patterns: (readonly RedactionPathSegment[])[] = [];
+  for (const field of spec.fields) {
+    const parsed = parseRedactionPathPattern(field);
+    if (parsed) patterns.push(parsed);
+  }
+  const matchesRedactedField = (path: readonly PathSeg[], key: string): boolean =>
+    bareFields.has(key) || patterns.some((pat) => matchesPath(path, pat));
+  const matchesRedactedArrayElement = (path: readonly PathSeg[]): boolean =>
+    patterns.some((pat) => matchesPath(path, pat));
+
+  const secrets: string[] = [];
+  const redactValue = (val: unknown): string => {
+    if (typeof val === "string") {
+      if (val.length > 0) secrets.push(val);
+      return formatWriteOnlyRedaction(val, spec);
+    }
+    const serialized = collectSecretLeafStrings(val, secrets);
+    return formatWriteOnlyRedaction(serialized, spec);
+  };
+  const redactNode = (value: unknown, path: readonly PathSeg[]): { value: unknown; retained: unknown } => {
+    if (Array.isArray(value)) {
+      const nextPath: PathSeg[] = [...path, ARRAY_SEG];
+      if (matchesRedactedArrayElement(nextPath)) {
+        const redactedItems = value.map((item) =>
+          item !== undefined && item !== null ? redactValue(item) : item,
+        );
+        return { value: redactedItems, retained: [] };
+      }
+      const items = value.map((item) => redactNode(item, nextPath));
+      return { value: items.map((i) => i.value), retained: items.map((i) => i.retained) };
+    }
+    if (typeof value === "object" && value !== null) {
+      const record = value as Record<string, unknown>;
+      const out: [string, unknown][] = [];
+      const retained: [string, unknown][] = [];
+      for (const [key, val] of Object.entries(record)) {
+        const fieldPath = [...path, key];
+      if (matchesRedactedField(fieldPath, key) && val !== undefined && val !== null) {
+        out.push([key, redactValue(val)]);
+        // Retain the key itself (with undefined value) so dynamic map keys kept in
+        // the redacted preview are still checked for leaked secret material.
+        retained.push([key, undefined]);
+      } else {
+        const res = redactNode(val, fieldPath);
+        out.push([key, res.value]);
+        retained.push([key, res.retained]);
+      }
+      }
+      return { value: Object.fromEntries(out), retained: Object.fromEntries(retained) };
+    }
+    return { value, retained: value };
+  };
+
+  const { value: redactedValue, retained } = redactNode(payload, []);
+  const redactedPayload = redactedValue as Record<string, unknown>;
+  if (secrets.length === 0) {
+    return { redactedPayload, leaked: false, leakedCount: 0, matchedIndexes: [] };
+  }
+
+  const targets = secrets.map((secret) => ({ secret, escaped: JSON.stringify(secret).slice(1, -1) }));
+  const matched = new Set<number>();
+  const scanStr = (s: string): void => {
+    if (s.length === 0 || matched.size === targets.length) return;
+    for (let i = 0; i < targets.length; i++) {
+      if (matched.has(i)) continue;
+      const t = targets[i]!;
+      if (s.includes(t.secret) || (t.escaped !== t.secret && s.includes(t.escaped))) matched.add(i);
+    }
+  };
+  const scan = (node: unknown): void => {
+    if (matched.size === targets.length) return;
+    if (typeof node === "string") scanStr(node);
+    else if (Array.isArray(node)) { for (const item of node) scan(item); }
+    else if (typeof node === "object" && node !== null) {
+      for (const [k, v] of Object.entries(node)) { scanStr(k); scan(v); }
+    } else if (node !== undefined && node !== null) scanStr(String(node));
+  };
+  scan(retained);
+  const matchedIndexes = [...matched].toSorted((a, b) => a - b);
+  return { redactedPayload, leaked: matchedIndexes.length > 0, leakedCount: matchedIndexes.length, matchedIndexes };
 }
 
 // ============================================================================

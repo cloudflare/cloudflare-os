@@ -196,6 +196,14 @@ export interface WorkerDeploymentSummary {
   versions: WorkerDeploymentVersionSplit[];
 }
 
+/** Metadata for a secret configured on the bound Worker script (value is never returned). */
+export interface WorkerSecretMetadata {
+  /** Secret binding name. */
+  name: string;
+  /** Secret type (typically `"secret_text"`). */
+  type: string;
+}
+
 /** Supported MIME types for Worker upload modules. */
 export type WorkerModuleContentType =
   | "application/javascript+module"
@@ -253,7 +261,7 @@ export type WorkerJsonValue =
 
 /**
  * Non-secret Worker binding attached to an uploaded Worker version.
- * Secret bindings must never be passed here.
+ * Secret bindings must never be passed here; use `putSecret` and `deleteSecret` instead.
  */
 export type WorkerBindingInput =
   | { name: string; type: "plain_text"; text: string }
@@ -336,7 +344,7 @@ export interface UploadWorkerVersionInput {
   alias?: string;
   /**
    * Non-secret Worker bindings to attach to this version.
-   * Secret bindings are rejected here.
+   * Secret bindings are rejected here; use `putSecret` to manage secrets.
    */
   bindings?: WorkerBindingInput[];
   /**
@@ -393,12 +401,37 @@ export interface WorkerDeploymentResult {
   /** Active version percentage splits submitted for the deployment. */
   versions: WorkerDeploymentVersionSplit[];
 }
+/**
+ * Input for creating or rotating a Worker secret binding.
+ * Uses Cloudflare's legacy Worker script secret endpoint, which immediately creates and
+ * deploys a new Worker version to production and is rejected if the Worker has an
+ * uploaded version that has not yet been deployed.
+ */
+export interface PutWorkerSecretInput {
+  /** Secret binding name (for example, `"STRIPE_API_KEY"`). Must not contain the secret value. */
+  name: string;
+  /**
+   * Secret value to store (never returned in reads). Maximum 5 KB (5,120 UTF-8 bytes), well-formed UTF-16.
+   * For pre-existing sensitive credentials that should not appear in model transcripts, prefer asking
+   * the user to set them directly in the Cloudflare Dashboard or via `wrangler secret put`.
+   */
+  text: string;
+}
+
 /** Input for rolling back the bound Worker script 100% to a previous version. */
 export interface RollbackWorkerInput {
   /** Target Worker version UUID to restore to 100% traffic. */
   versionId: string;
   /** Optional human-readable rollback message. */
   message?: string;
+}
+
+/** Result returned after setting or deleting a Worker secret (which creates and deploys a new Worker version). */
+export interface WorkerSecretChangeResult {
+  /** Bound Worker script name. */
+  scriptName: string;
+  /** Secret binding name affected. */
+  name: string;
 }
 
 /**
@@ -435,6 +468,8 @@ export interface CloudflareWorkerScriptSession {
    * Index `0` is the active deployment currently serving production traffic (when the array is non-empty).
    */
   listDeployments(): Promise<WorkerDeploymentSummary[]>;
+  /** Lists secret binding names configured on the bound Worker script (values are never exposed). */
+  listSecrets(): Promise<WorkerSecretMetadata[]>;
   /**
    * Uploads a new immutable ES-module Worker version at 0% live deployment traffic.
    * Omitted bindings (with `keepBindings` true/omitted) and omitted runtime settings inherit
@@ -453,6 +488,31 @@ export interface CloudflareWorkerScriptSession {
   deployVersion(input: DeployWorkerVersionInput): Promise<WorkerDeploymentResult>;
   /** Rolls back the bound Worker script 100% to a prior version UUID. */
   rollbackDeployment(input: RollbackWorkerInput): Promise<WorkerRollbackResult>;
+  /**
+   * Adds or updates a secret binding on the bound Worker script.
+   * Uses `await-decision` delivery: pauses the agent turn until the human approves or rejects
+   * the action so subsequent reads/mutations observe live state rather than assuming deployment.
+   * The secret value is never logged, echoed in responses, or stored in the
+   * action log; while pending execution it is encrypted in Durable Object storage
+   * with an expiring wrapping key lease and deleted once applied, cancelled, or
+   * terminally failed.
+   * Uses Cloudflare's legacy script-level secret endpoint, which requires a single 100%
+   * deployment of the latest version (error code 10215) and cannot preserve an active
+   * gradual/split deployment or undeployed newer Worker version (use `wrangler versions secret put`
+   * to rotate secrets without changing the current rollout).
+   */
+  putSecret(input: PutWorkerSecretInput): Promise<WorkerSecretChangeResult>;
+
+  /**
+   * Deletes a secret binding from the bound Worker script.
+   * Uses `await-decision` delivery: pauses the agent turn until the human approves or rejects
+   * the action so subsequent reads/mutations observe live state rather than assuming deployment.
+   * Uses Cloudflare's legacy script-level secret endpoint, which requires a single 100%
+   * deployment of the latest version (error code 10215) and cannot preserve an active
+   * gradual/split deployment or undeployed newer Worker version (use `wrangler versions secret delete`
+   * to remove secrets without changing the current rollout).
+   */
+  deleteSecret(name: string): Promise<WorkerSecretChangeResult>;
   /** Permanently deletes the bound Worker script (irreversible). */
   deleteScript(): Promise<DeleteWorkerScriptResult>;
 }

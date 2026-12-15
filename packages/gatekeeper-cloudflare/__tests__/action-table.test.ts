@@ -16,6 +16,7 @@ import { CloudflareAuthUnavailableError } from "../src/cloudflare-client.js";
 import {
   DEFAULT_WORKER_COMPATIBILITY_DATE,
   DELETE_WORKER_FORBIDDEN_MESSAGE,
+  MAX_SECRET_VALUE_BYTES,
   MAX_STORED_MODULE_TOTAL_BYTES,
   MAX_UPLOAD_TOTAL_BYTES,
   WORKER_ACTIONS,
@@ -24,6 +25,8 @@ import {
   allocateProvisionalVersionId,
   fetchLatestWorkerVersionState,
   fetchLiveWorkerSecretNames,
+  assertSecretNameDoesNotLeakValue,
+  assertSecretValueWithinLimit,
   fetchWorkerSubdomainSnapshot,
   formatBindingSummaryForApproval,
   isProvisionalVersionId,
@@ -126,6 +129,14 @@ function createHarness(options?: {
     isProvisional: isProvisionalVersionId,
   });
   let currentAuthority = options?.authority ?? AUTHORITY;
+  const pendingSecrets = new Map<string, string>();
+  let secretSeq = 0;
+  function stageSecret(text: string): { secretHandle: string; secretLength: number } {
+    const secretHandle = `test-secret-${++secretSeq}`;
+    const secretLength = assertSecretValueWithinLimit(text);
+    pendingSecrets.set(secretHandle, text);
+    return { secretHandle, secretLength };
+  }
   const host: WorkerActionHost = {
     accountId: options && "accountId" in options ? options.accountId : ACCOUNT_ID,
     scriptName: options?.scriptName ?? SCRIPT_NAME,
@@ -143,6 +154,14 @@ function createHarness(options?: {
       "workers-scripts.edit",
       "workers-scripts.admin",
     ],
+    storePendingSecret: async (handle, value) => {
+      pendingSecrets.set(handle, value);
+    },
+    readPendingSecret: async (handle) => pendingSecrets.get(handle),
+
+    deletePendingSecret: async (handle) => {
+      pendingSecrets.delete(handle);
+    },
   };
   const submitted: Array<{ id: number; description: ActionDescription }> = [];
   const queue = {
@@ -165,6 +184,8 @@ function createHarness(options?: {
           record.action.kind === "uploadVersionAwaitDecision"
         ) {
           releaseUploadModules(record.action.payload, host);
+        } else if (record.action.kind === "putSecret") {
+          pendingSecrets.delete(record.action.payload.secretHandle);
         }
       }
     }
@@ -179,6 +200,8 @@ function createHarness(options?: {
     queue,
     bound,
     applyWithCleanup,
+    pendingSecrets,
+    stageSecret,
     setAuthority(next: string) {
       currentAuthority = next;
     },
@@ -552,6 +575,173 @@ describe("CloudflareWorkerScriptGatekeeper action table & 3-outcome contract", (
     await expect(h.applyWithCleanup(id)).rejects.toThrow(/has no uploaded script version yet/i);
   });
 
+  it("redacts putSecret values from approval cards, rejects binding type conflicts, and URL-encodes deleteSecret", async () => {
+    const h = createHarness({ workerId: WORKER_ID });
+    const secretValue = "super-sensitive-api-key-999";
+    const { secretHandle, secretLength } = h.stageSecret(secretValue);
+    let deletedPath: string | undefined;
+    let deletedQuery: string | undefined;
+    stubSingleWorker({
+      workerId: WORKER_ID,
+      versions: [],
+      secrets: [{ name: "KEY/WITH SPACE", type: "secret_text" }],
+      settings: {
+        bindings: [{ name: "CONFLICT_VAR", type: "plain_text", text: "hi" }],
+      },
+      onDeleteSecret: (ctx) => {
+        deletedPath = ctx.url.pathname;
+        deletedQuery = ctx.url.search;
+        return cfOk(null);
+      },
+    });
+
+    const conflictId = await h.bound.submit(
+      h.queue,
+      "putSecret",
+      {
+        name: "CONFLICT_VAR",
+        secretHandle,
+        secretLength,
+        baseline: { latestVersionId: null },
+      },
+      FENCE,
+    );
+    const cardJson = JSON.stringify(h.submitted[0]?.description);
+    expect(cardJson).not.toContain(secretValue);
+    expect(cardJson).toContain(`[redacted, ${secretLength} bytes]`);
+    expect(h.submitted[0]?.description.descriptionIsComplete).not.toBe(true);
+
+    await expect(h.applyWithCleanup(conflictId)).rejects.toThrow(
+      /binding of type "plain_text" with the same name already exists/i,
+    );
+    expect(h.pendingSecrets.has(secretHandle)).toBe(false);
+
+    const delId = await h.bound.submit(
+      h.queue,
+      "deleteSecret",
+      { name: "KEY/WITH SPACE", baseline: { secretNames: ["KEY/WITH SPACE"] } },
+      FENCE,
+    );
+    await h.applyWithCleanup(delId);
+    expect(deletedPath).toContain("KEY%2FWITH%20SPACE");
+    expect(deletedQuery).toContain("url_encoded=true");
+
+    // Thread #18: UTF-8 multi-byte secret reports byte length in approval card
+    const utf8Secret = h.stageSecret("caf\u00e9");
+    expect(utf8Secret.secretLength).toBe(5);
+    await h.bound.submit(
+      h.queue,
+      "putSecret",
+      {
+        name: "UTF8_SECRET",
+        secretHandle: utf8Secret.secretHandle,
+        secretLength: utf8Secret.secretLength,
+        baseline: { latestVersionId: null },
+      },
+      FENCE,
+    );
+    const utf8CardJson = JSON.stringify(h.submitted.at(-1)?.description);
+    expect(utf8CardJson).toContain("[redacted, 5 bytes]");
+    expect(utf8CardJson).not.toContain("caf\u00e9");
+  });
+
+  it("enforces pinned-worker check, definitive 403 classification, and post-settings drift re-check on putSecret/deleteSecret", async () => {
+    // Thread #16: definitive 403 permission denial on /settings fails pre-dispatch (not retryable pending)
+    const h403 = createHarness({ workerId: WORKER_ID });
+    const staged403 = h403.stageSecret("sk_live_perm_denied_403");
+    stubSingleWorker({
+      workerId: WORKER_ID,
+      versions: [{ id: V1_UUID, number: 1, created_on: "2026-01-15T00:00:00Z" }],
+      onGetSettings: () => cfErr(403, "Forbidden", 9109),
+    });
+    const id403 = await h403.bound.submit(
+      h403.queue,
+      "putSecret",
+      {
+        name: "DENIED_SECRET",
+        secretHandle: staged403.secretHandle,
+        secretLength: staged403.secretLength,
+        baseline: { latestVersionId: V1_UUID },
+      },
+      FENCE,
+    );
+    await expect(h403.applyWithCleanup(id403)).rejects.toThrow(/kind=missing_permission/i);
+    expect(h403.journal.get(id403)?.state).toBe("failed");
+    expect(h403.pendingSecrets.has(staged403.secretHandle)).toBe(false);
+
+    // Thread #6 & #20: concurrent rotation between /settings and PUT triggers post-settings drift abort before PUT
+    const hDrift = createHarness({ workerId: WORKER_ID });
+    const stagedDrift = hDrift.stageSecret("sk_live_drift_check_999");
+    let putCalled = false;
+    let versionListCalls = 0;
+    const driftVersions = [{ id: V1_UUID, number: 1, created_on: "2026-01-15T00:00:00Z" }];
+    stubSingleWorker({
+      workerId: WORKER_ID,
+      versions: driftVersions,
+      settings: { bindings: [] },
+      onGetSettings: () => {
+        // Simulate a concurrent secret rotation deploying V2 right after /settings starts
+        driftVersions.unshift({
+          id: V2_UUID,
+          number: 2,
+          created_on: "2026-01-16T00:00:00Z",
+        });
+        return cfOk({ bindings: [] });
+      },
+      onGetVersions: (_ctx, isModern) => {
+        versionListCalls++;
+        return isModern ? cfOk(driftVersions) : cfOk({ items: driftVersions });
+      },
+      onPutSecret: () => {
+        putCalled = true;
+        return cfOk({ name: "ROTATED_SECRET", type: "secret_text" });
+      },
+    });
+    const idDrift = await hDrift.bound.submit(
+      hDrift.queue,
+      "putSecret",
+      {
+        name: "ROTATED_SECRET",
+        secretHandle: stagedDrift.secretHandle,
+        secretLength: stagedDrift.secretLength,
+        baseline: { latestVersionId: V1_UUID },
+      },
+      FENCE,
+    );
+    await expect(hDrift.applyWithCleanup(idDrift)).rejects.toThrow(/latest version changed/i);
+    expect(putCalled).toBe(false);
+    expect(versionListCalls).toBeGreaterThanOrEqual(2);
+    expect(hDrift.pendingSecrets.has(stagedDrift.secretHandle)).toBe(false);
+
+    // Thread #6: pinned worker rename before deleteSecret dispatch fails closed before DELETE
+    const hRename = createHarness({ workerId: WORKER_ID });
+    let deleteCalled = false;
+    stubSingleWorker({
+      workerId: WORKER_ID,
+      scriptName: SCRIPT_NAME,
+      secrets: [{ name: "OLD_SECRET", type: "secret_text" }],
+      onGetWorker: () =>
+        cfOk({
+          id: WORKER_ID,
+          name: "renamed-worker",
+          created_on: "2026-01-01T00:00:00Z",
+          updated_on: "2026-01-02T00:00:00Z",
+        }),
+      onDeleteSecret: () => {
+        deleteCalled = true;
+        return cfOk({});
+      },
+    });
+    const idRename = await hRename.bound.submit(
+      hRename.queue,
+      "deleteSecret",
+      { name: "OLD_SECRET", baseline: { secretNames: ["OLD_SECRET"] } },
+      FENCE,
+    );
+    await expect(hRename.applyWithCleanup(idRename)).rejects.toThrow(/pinned identity/i);
+    expect(deleteCalled).toBe(false);
+  });
+
   it("pins deleteScript to modern DELETE /workers/workers/:id when workerId is bound and maps 403", async () => {
     const h = createHarness({ workerId: WORKER_ID });
     const deletePaths: string[] = [];
@@ -590,6 +780,31 @@ describe("CloudflareWorkerScriptGatekeeper action table & 3-outcome contract", (
     expect(() => requireBoundHost(createHarness({ accountId: undefined }).host)).toThrow(
       /has not been created yet/i,
     );
+    expect(() => assertSecretValueWithinLimit("")).toThrow(/non-empty/i);
+    expect(() => assertSecretValueWithinLimit("x".repeat(MAX_SECRET_VALUE_BYTES + 1))).toThrow(
+      /5 KB/i,
+    );
+    // Thread #14: unpaired UTF-16 surrogates are rejected without echoing the secret
+    const badSurrogate = "secret_\uD800_tail";
+    try {
+      assertSecretValueWithinLimit(badSurrogate);
+      expect.unreachable("expected surrogate rejection");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).toMatch(/unpaired surrogates/i);
+      expect(msg).not.toContain("secret_");
+      expect(msg).not.toContain("_tail");
+    }
+    // Thread #2: secret name containing/equal to value is rejected without echoing either
+    const leakedVal = "sk_live_copied_into_name_123";
+    try {
+      assertSecretNameDoesNotLeakValue(leakedVal, leakedVal);
+      expect.unreachable("expected secret-name leak rejection");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).toMatch(/cannot contain the secret value/i);
+      expect(msg).not.toContain(leakedVal);
+    }
     expect(() => validateTargetVersionId("latest")).toThrow(/full version UUID/i);
     expect(validateTargetVersionId(V1_UUID.toUpperCase())).toBe(V1_UUID);
 
@@ -818,6 +1033,7 @@ describe("CloudflareWorkerScriptGatekeeper action table & 3-outcome contract", (
       "uploadVersionConfig",
       {
         ...upload,
+        bindings: [{ name: "PLAIN_VAR", type: "plain_text", text: "sensitive-plain-value" }],
         settings: { limits: { cpu_ms: 50 } },
         outgoingSettings: {},
         autoApproved: false,
@@ -825,6 +1041,10 @@ describe("CloudflareWorkerScriptGatekeeper action table & 3-outcome contract", (
       },
       FENCE,
     );
+    // #1452.6: uploadVersion approval cards honor compiled writeOnlyRedaction for plain_text bindings
+    const uploadCardJson = JSON.stringify(h.submitted.find((s) => s.id === id)?.description);
+    expect(uploadCardJson).not.toContain("sensitive-plain-value");
+    expect(uploadCardJson).toContain("[redacted, 21 bytes]");
     await h.applyWithCleanup(id);
     expect(capturedMeta?.["limits"]).toBeUndefined();
 
@@ -1023,5 +1243,63 @@ describe("CloudflareWorkerScriptGatekeeper action table & 3-outcome contract", (
     // Retrying the same staged action succeeds via modern JSON fallback once GET /workers/{id}/versions returns []
     await h0.applyWithCleanup(up0Id);
     expect(modernPosts).toBe(1);
+
+    // PR 8 Round-2 Thread 1: putSecret and deleteSecret must recheck Workers Admin via getAdminToken at apply time
+    let putAdminChecks = 0;
+    let putDispatched = false;
+    let delAdminChecks = 0;
+    let delDispatched = false;
+    const hSecAdmin = createHarness({
+      workerId: WORKER_ID,
+      getAdminToken: async () => {
+        putAdminChecks += 1;
+        throw new CloudflareAuthUnavailableError("Workers Admin permission required");
+      },
+    });
+    stubSingleWorker({
+      workerId: WORKER_ID,
+      versions: [{ id: V1_UUID, number: 1 }],
+      secrets: [{ name: "EXISTING_SEC", type: "secret_text" }],
+      onPutSecret: () => {
+        putDispatched = true;
+        return cfOk({ name: "NEW_SEC", type: "secret_text" });
+      },
+      onDeleteSecret: () => {
+        delDispatched = true;
+        return cfOk(null);
+      },
+    });
+    const stagedSec = hSecAdmin.stageSecret("sk_live_admin_required");
+    const putSecId = await hSecAdmin.bound.submit(
+      hSecAdmin.queue,
+      "putSecret",
+      { name: "NEW_SEC", secretHandle: stagedSec.secretHandle, secretLength: stagedSec.secretLength, baseline: { latestVersionId: V1_UUID } },
+      FENCE,
+    );
+    await expect(hSecAdmin.applyWithCleanup(putSecId)).rejects.toThrow(/Workers Admin permission/);
+    expect(putAdminChecks).toBe(1);
+    expect(putDispatched).toBe(false);
+
+    const hDelAdmin = createHarness({
+      workerId: WORKER_ID,
+      getAdminToken: async () => {
+        delAdminChecks += 1;
+        throw new CloudflareAuthUnavailableError("Workers Admin permission required");
+      },
+    });
+    const delSecId = await hDelAdmin.bound.submit(
+      hDelAdmin.queue,
+      "deleteSecret",
+      { name: "EXISTING_SEC", baseline: { secretNames: ["EXISTING_SEC"] } },
+      FENCE,
+    );
+    await expect(hDelAdmin.applyWithCleanup(delSecId)).rejects.toThrow(/Workers Admin permission/);
+    expect(delAdminChecks).toBe(1);
+    expect(delDispatched).toBe(false);
+
+    // PR 8 Round-2 Thread 4: assertSecretNameDoesNotLeakValue compares supplied name, not JSON key "name"
+    expect(() => assertSecretNameDoesNotLeakValue("SERVICE_MODE", "am")).not.toThrow();
+    expect(() => assertSecretNameDoesNotLeakValue("MY_val_KEY", "val")).toThrow(/cannot contain the secret value/);
+    expect(() => assertSecretNameDoesNotLeakValue("ESC_a\\nb_KEY", "a\nb")).toThrow(/cannot contain the secret value/);
   });
 });

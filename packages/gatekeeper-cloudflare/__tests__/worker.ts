@@ -26,7 +26,7 @@ import {
   type CloudflareWorkerScriptGatekeeperProps,
   GatekeeperUserImpl,
   GatekeeperVendor,
-  UserAccount,
+  UserAccount as ProdUserAccount,
 } from "../src/cloudflare.js";
 import {
   ALL_CLOUDFLARE_RESOURCES,
@@ -50,7 +50,6 @@ import {
 
 export { default } from "../src/cloudflare.js";
 export {
-  UserAccount,
   CloudflareObservabilityGatekeeper,
   CloudflareVerifier,
   CloudflareWorkerScriptGatekeeper,
@@ -61,6 +60,37 @@ export type {
   CloudflareVerifierApi,
   CloudflareWorkerScriptGatekeeperProps,
 } from "../src/cloudflare.js";
+
+/** Test subclass adding read-only key inspection for workerd secret-lease assertions. */
+export class UserAccount extends ProdUserAccount {
+  listStagedSecretKeyLeasesForTest(scope?: string): string[] {
+    const prefix = scope ? `stagedSecretKey:${scope}:` : "stagedSecretKey:";
+    return [...this.ctx.storage.kv.list<unknown>({ prefix })].map(([key]) => key);
+  }
+
+  backdateStagedSecretKeysForTest(scope: string, staleTimestampMs: number, handle?: string): number {
+    const prefix = handle ? `stagedSecretKey:${scope}:${handle}` : `stagedSecretKey:${scope}:`;
+    let count = 0;
+    for (const [key, raw] of Array.from(this.ctx.storage.kv.list<unknown>({ prefix }))) {
+      if (handle && key !== prefix) continue;
+      if (!raw || typeof raw !== "object") continue;
+      this.ctx.storage.kv.put(key, {
+        ...(raw as Record<string, unknown>),
+        expiresAt: staleTimestampMs,
+      });
+      count++;
+    }
+    return count;
+  }
+
+  async getAlarmForTest(): Promise<number | null> {
+    return this.ctx.storage.getAlarm();
+  }
+
+  hasOAuthConnectionForTest(): boolean {
+    return this.ctx.storage.kv.get("identity") !== undefined;
+  }
+}
 
 /**
  * Undecorated subclass so vitest-pool-workers registers the WorkerEntrypoint in `ctx.exports`
@@ -94,6 +124,14 @@ export class TestCloudflareVerifier extends CloudflareVerifier {}
 
 /** Test subclass adding read-only KV inspection and stale-record backdating for workerd tests. */
 export class TestInspectableWorkerScriptGatekeeper extends CloudflareWorkerScriptGatekeeper {
+  listPendingSecretKeys(): string[] {
+    return [...this.ctx.storage.kv.list<unknown>({ prefix: "PendingSecret:" })].map(([k]) => k);
+  }
+
+  readRawPendingSecret(handle: string): unknown {
+    return this.ctx.storage.kv.get(`PendingSecret:${handle}`);
+  }
+
   listFileAllocKeys(): string[] {
     return [...this.ctx.storage.kv.list<unknown>({ prefix: "WorkerFileAlloc:" })]
       .map(([k]) => k)
@@ -106,6 +144,20 @@ export class TestInspectableWorkerScriptGatekeeper extends CloudflareWorkerScrip
     const raw = this.ctx.storage.kv.get<Record<string, unknown>>(key);
     if (raw) {
       this.ctx.storage.kv.put(key, { ...raw, state: "staged" });
+    }
+  }
+
+  /** Test-only helper to inspect a raw journal record in DO KV (verifies no plaintext secret is persisted). */
+  readRawJournalRecord(actionId: number): unknown {
+    return this.ctx.storage.kv.get(`WorkerScriptActions:action:${actionId}`);
+  }
+
+  /** Simulates an in-flight approved action whose journal record has been transitioned to "claimed". */
+  markActionClaimedForTest(actionId: number): void {
+    const key = `WorkerScriptActions:action:${actionId}`;
+    const raw = this.ctx.storage.kv.get<Record<string, unknown>>(key);
+    if (raw) {
+      this.ctx.storage.kv.put(key, { ...raw, state: "claimed" });
     }
   }
 
@@ -137,6 +189,14 @@ export class TestInspectableWorkerScriptGatekeeper extends CloudflareWorkerScrip
         ...(raw as Record<string, unknown>),
         createdAt: staleTimestampMs,
       });
+    }
+    const props = this.ctx.props;
+    const scope = this.ctx.storage.kv.get<string>("PendingSecretScope");
+    if (!("creation" in props) && typeof scope === "string" && scope.length > 0) {
+      const account = this.ctx.exports.UserAccount.get(
+        this.ctx.exports.UserAccount.idFromString(props.userObjectId),
+      ) as unknown as Fetcher<UserAccount>;
+      await account.backdateStagedSecretKeysForTest(scope, staleTimestampMs);
     }
   }
 }
@@ -349,7 +409,10 @@ function baseMockWorker(scriptName: string, extra?: Partial<MockWorkerConfig>): 
     workerExtra: { previews_base_config: { env: { SECRET_ENV: { type: "secret_text", text: "sk_live_preview_env_secret" } } } },
     subdomain: { enabled: true, previews_enabled: false, preview_url_suffix: `-${scriptName}.example.workers.dev` },
     settings: { ...runtime, observability: { enabled: true, logs: { enabled: false } }, limits: { cpu_ms: 50 }, placement: { mode: "smart" }, bindings: mockWorkerBindings("sk_live_settings_secret") },
-    secrets: [{ name: "STRIPE_API_KEY", type: "secret_text" }],
+    secrets: [
+      { name: "STRIPE_API_KEY", type: "secret_text", text: "sk_live_upstream_list_secret_must_strip" },
+      { name: "SIGNING_KEY", type: "secret_key", key_jwk: { kty: "oct", k: "upstream_jwk_secret_must_strip" } },
+    ],
     versions: [{ id: V1_UUID, number: 1, created_on: "2026-01-15T00:00:00Z" }],
     versionDetails: {
       [V1_UUID]: {
@@ -693,6 +756,9 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     let uploadedMetadata: Record<string, unknown> | undefined;
     let uploadedModuleText: string | undefined;
     const deployBodies: unknown[] = [];
+    let secretPutCount = 0;
+    let secretPutValue: string | undefined;
+    let secretDeleted = false;
     let scriptDeleted = false;
 
     const worker = baseMockWorker(ids.scriptName, {
@@ -710,11 +776,25 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
         deployBodies.push(await ctx.json());
         return cfOk({ id: "33333333-3333-4333-8333-333333333333" });
       },
+      onPutSecret: async (ctx) => {
+        secretPutCount++;
+        const body = (await ctx.json()) as { text?: string };
+        secretPutValue = body.text;
+        return cfOk({ name: "NEW_SECRET", type: "secret_text" });
+      },
+      onDeleteSecret: async () => {
+        secretDeleted = true;
+        return cfOk(null);
+      },
       onDeleteScript: async () => {
         scriptDeleted = true;
         return cfOk(null);
       },
     });
+
+    const account = this.ctx.exports.UserAccount.get(
+      this.ctx.exports.UserAccount.idFromString(userObjectId),
+    ) as unknown as Fetcher<UserAccount>;
 
     return withMockWorkers({ workers: [worker] }, async () => {
       return openWorkerSession(gk, queue, async (session) => {
@@ -725,6 +805,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
         const versions = await session.listVersions();
         const versionDetail = await session.getVersion(V1_UUID);
         const deployments = await session.listDeployments();
+        const secrets = await session.listSecrets();
 
         // 2. Code-only uploadVersion: auto-approvable when previewsEnabled is false
         await session.uploadVersion({
@@ -766,6 +847,49 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
         const rollbackAction = queue.actions.at(-1)!;
         await gk.applyAction(rollbackAction.id, gitCache);
 
+        // 5. putSecret: encrypted while pending (no plaintext in description or KV), key erased on apply/reject
+        // Advance worker deployments to latest version V2 so Cloudflare 100% latest-version rule passes
+        worker.deployments = [
+          { id: "dep-latest", versions: [{ version_id: V2_UUID, percentage: 100 }] },
+        ];
+        const secretValue = "sk_live_never_leak_999";
+        await session.putSecret({ name: "NEW_SECRET", text: secretValue });
+        const secretAction = queue.actions.at(-1)!;
+        const secretLeakedInDesc = JSON.stringify(secretAction.description).includes(secretValue);
+        const secretKeyLeasesAfterSubmit = await account.listStagedSecretKeyLeasesForTest();
+        const pendingKeysBeforeApply = await gk.listPendingSecretKeys();
+        const pendingSecretHandle = pendingKeysBeforeApply[0]?.replace(/^PendingSecret:/, "") ?? "";
+        const rawPendingSecret = await gk.readRawPendingSecret(pendingSecretHandle);
+        const rawPendingSecretJson = JSON.stringify(rawPendingSecret ?? null);
+        const secretLeakedInKv = rawPendingSecretJson.includes(secretValue);
+        const rawPendingSecretIsEncrypted =
+          typeof rawPendingSecret === "object" &&
+          rawPendingSecret !== null &&
+          (rawPendingSecret as Record<string, unknown>)["v"] === 1 &&
+          typeof (rawPendingSecret as Record<string, unknown>)["ivBase64"] === "string" &&
+          typeof (rawPendingSecret as Record<string, unknown>)["ciphertextBase64"] === "string" &&
+          !("value" in rawPendingSecret);
+        // #1452.8: staged journal record stores only opaque handle + byte length, never plaintext
+        const rawSecretJournalJson = JSON.stringify((await gk.readRawJournalRecord(secretAction.id)) ?? null);
+        const secretJournalHasHandle = rawSecretJournalJson.includes(pendingSecretHandle);
+        const secretJournalHasLength = rawSecretJournalJson.includes(`"secretLength":${secretValue.length}`);
+        const secretJournalLeakedPlaintext = rawSecretJournalJson.includes(secretValue);
+        await gk.applyAction(secretAction.id, gitCache);
+        const pendingKeysAfterApply = await gk.listPendingSecretKeys();
+        const secretKeyLeasesAfterApply = await account.listStagedSecretKeyLeasesForTest();
+
+        // Rejecting a pending putSecret also erases ciphertext and key lease
+        await session.putSecret({ name: "REJECTED_SECRET", text: "sk_live_rejected_999" });
+        const rejectedSecretAction = queue.actions.at(-1)!;
+        await gk.rejectAction(rejectedSecretAction.id);
+        const pendingKeysAfterReject = await gk.listPendingSecretKeys();
+        const secretKeyLeasesAfterReject = await account.listStagedSecretKeyLeasesForTest();
+
+        // 6. deleteSecret + deleteScript (manual approval)
+        await session.deleteSecret("STRIPE_API_KEY");
+        const delSecAction = queue.actions.at(-1)!;
+        await gk.applyAction(delSecAction.id, gitCache);
+
         await session.deleteScript();
         const delScriptAction = queue.actions.at(-1)!;
         await gk.applyAction(delScriptAction.id, gitCache);
@@ -786,6 +910,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
           versionsCount: versions.length,
           versionBindingsCount: versionDetail.bindings.length,
           deploymentsCount: deployments.length,
+          secretsCount: secrets.length,
+          secrets,
           obsSubresources,
           codeUploadTag: codeAction.description.actionKind?.tag,
           codeUploadAutoApprovable: codeAction.description.autoApprovable,
@@ -800,6 +926,26 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
           deployAutoApprovable: deployAction.description.autoApprovable,
           rollbackAutoApprovable: rollbackAction.description.autoApprovable,
           deployBodiesCount: deployBodies.length,
+          secretAutoApprovable: secretAction.description.autoApprovable,
+          secretAwaitDecision: secretAction.description.awaitDecision,
+          secretLeakedInDesc,
+          secretLeakedInKv,
+          rawPendingSecretIsEncrypted,
+          secretJournalHasHandle,
+          secretJournalHasLength,
+          secretJournalLeakedPlaintext,
+          secretKeyLeasesAfterSubmitCount: secretKeyLeasesAfterSubmit.length,
+          secretKeyLeasesAfterApplyCount: secretKeyLeasesAfterApply.length,
+          pendingKeysBeforeApplyCount: pendingKeysBeforeApply.length,
+          pendingKeysAfterApplyCount: pendingKeysAfterApply.length,
+          pendingKeysAfterRejectCount: pendingKeysAfterReject.length,
+          secretKeyLeasesAfterRejectCount: secretKeyLeasesAfterReject.length,
+          secretPutCount,
+          secretPutMatchedValue: secretPutValue === secretValue,
+
+          delSecAutoApprovable: delSecAction.description.autoApprovable,
+          delSecAwaitDecision: delSecAction.description.awaitDecision,
+          secretDeleted,
           delScriptAutoApprovable: delScriptAction.description.autoApprovable,
           scriptDeleted,
         };
@@ -1847,12 +1993,123 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       },
     );
 
+    // #1452.5: 100% active deployment whose latest version ID cannot be determined fails closed on putSecret
+    const unknownLatestWorker = baseMockWorker(ids.scriptName, {
+      deployments: [{ id: "dep-latest", versions: [{ version_id: V1_UUID, percentage: 100 }] }],
+      onGetVersions: (_ctx, isModern) =>
+        isModern
+          ? cfOk([])
+          : cfOk({ items: [{ number: 1, created_on: "2026-01-15T00:00:00Z" }] }),
+    });
+    const unknownLatestSecretErr = await withMockWorkers(
+      { workers: [unknownLatestWorker] },
+      async () => {
+        const queue = new RecordingApprovalQueue();
+        return openWorkerSession(gkA, queue, async (s) => {
+          try {
+            await s.putSecret({ name: "BLOCKED_SECRET", text: "sk_live_blocked" });
+            return null;
+          } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+          }
+        });
+      },
+    );
+
+    // #1452.1: a "claimed" (in-flight applying) action holds the single-mutation slot and is not retired on expiry
+    const claimedWorker = baseMockWorker(ids.scriptName, {
+      deployments: [{ id: "dep-latest", versions: [{ version_id: V1_UUID, percentage: 100 }] }],
+    });
+    const claimedSlotErr = await withMockWorkers({ workers: [claimedWorker] }, async () => {
+      const queue = new RecordingApprovalQueue();
+      return openWorkerSession(gkA, queue, async (s) => {
+        await s.putSecret({ name: "CLAIMED_SECRET", text: "sk_live_claimed_in_flight" });
+        const secretAct = queue.actions.at(-1)!;
+        await gkA.markActionClaimedForTest(secretAct.id);
+        await gkA.backdateStagedRecords(Date.now() - 10_000);
+        try {
+          await s.uploadVersion({
+            mainModule: "index.js",
+            modules: [{ filename: "index.js", content: "export default {};" }],
+          });
+          return null;
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      });
+    });
+
     return {
       limitsAutoApproved: limitsRes.autoApproved,
       carriedLimits: limitsRes.limits,
       ...flowRes,
       missingIdAuto,
       missingSecretsErr,
+      unknownLatestSecretErr,
+      claimedSlotErr,
     };
+  }
+
+  /**
+   * Stage a pending `putSecret` and backdate ONLY its stored lease/record timestamps
+   * (leaving the DO alarm armed in the future) so the workerd test can fire `runDurableObjectAlarm`.
+   */
+  async stagePendingSecretForLeaseExpiryTest(
+    userObjectId: string,
+    ids: { accountId: string; scriptName: string },
+  ) {
+    const props: CloudflareWorkerScriptGatekeeperProps = {
+      userObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: "worker-uuid-1234",
+    };
+    const gk = this.#workerGatekeeper("workers-secret-lease-expiry", props);
+    const queue = new RecordingApprovalQueue();
+    const worker = baseMockWorker(ids.scriptName, {
+      workerId: "worker-uuid-1234",
+      deployments: [{ id: "dep-latest", versions: [{ version_id: V1_UUID, percentage: 100 }] }],
+    });
+    return withMockWorkers({ workers: [worker] }, () =>
+      openWorkerSession(gk, queue, async (session) => {
+        await session.putSecret({ name: "EXPIRED_PENDING_SECRET", text: "sk_live_expires_while_pending" });
+        const pendingKeysBeforeExpiry = await gk.listPendingSecretKeys();
+        await gk.backdateStagedRecords(Date.now() - 10_000);
+        return { pendingKeysBeforeExpiryCount: pendingKeysBeforeExpiry.length };
+      }),
+    );
+  }
+
+  /** Verify a follow-up `putSecret` retires the expired pending secret and stages cleanly. */
+  async verifyFollowUpSecretAfterLeaseExpiryTest(
+    userObjectId: string,
+    ids: { accountId: string; scriptName: string },
+  ) {
+    const props: CloudflareWorkerScriptGatekeeperProps = {
+      userObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: "worker-uuid-1234",
+    };
+    const gk = this.#workerGatekeeper("workers-secret-lease-expiry", props);
+    const queue = new RecordingApprovalQueue();
+    const worker = baseMockWorker(ids.scriptName, {
+      workerId: "worker-uuid-1234",
+      deployments: [{ id: "dep-latest", versions: [{ version_id: V1_UUID, percentage: 100 }] }],
+    });
+    return withMockWorkers({ workers: [worker] }, () =>
+      openWorkerSession(gk, queue, async (session) => {
+        await session.putSecret({ name: "FRESH_SECRET_AFTER_EXPIRY", text: "sk_live_fresh_after_expiry" });
+        const freshAction = queue.actions.at(-1)!;
+        const pendingKeysAfterFreshStage = await gk.listPendingSecretKeys();
+        await gk.rejectAction(freshAction.id);
+        const pendingKeysAfterFinalReject = await gk.listPendingSecretKeys();
+        return {
+          freshActionKind: freshAction.description.actionKind?.tag,
+          pendingKeysAfterFreshStageCount: pendingKeysAfterFreshStage.length,
+          pendingKeysAfterFinalRejectCount: pendingKeysAfterFinalReject.length,
+        };
+      }),
+    );
   }
 }

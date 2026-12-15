@@ -33,12 +33,18 @@ import {
   type GatekeeperResponseProjectionSpec,
   type GatekeeperStateMapping,
   type GatekeeperVerifiedSpecOmission,
+  type GatekeeperWriteOnlyRedactionSpec,
   type MetadataActionPolicyHints,
   type PayloadCodecKind,
   type ResourceUrlParamSpec,
   type SliceMetadataInput,
   type SliceMetadataSpec,
 } from "../src/metadata/overlay-policy.ts";
+import {
+  isSensitivePathCoveredByRedactionPattern,
+  parseRedactionPathPattern,
+  type RedactionPathSegment,
+} from "../src/metadata/redaction-path.ts";
 
 const HTTP_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
 
@@ -109,7 +115,7 @@ function formatSensitivePath(segments: readonly SensitivePathSegment[]): string 
       out += "[]";
     } else if (seg.kind === "wildcard") {
       out += out ? ".*" : "*";
-    } else if (/[.[\]*]/.test(seg.name)) {
+    } else if (/[.[\]*"'\s]/.test(seg.name)) {
       out += `[${JSON.stringify(seg.name)}]`;
     } else {
       out += out ? `.${seg.name}` : seg.name;
@@ -193,7 +199,86 @@ function collectSensitivePathsFromType(
   }
 }
 
-function collectRequestSensitiveFields(method: Method): string[] {
+function collectOpenApiRequestSensitivePaths(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+  out: Map<string, readonly SensitivePathSegment[]>,
+): void {
+  const spaceIdx = opKey.indexOf(" ");
+  if (spaceIdx <= 0) return;
+  const verb = opKey.slice(0, spaceIdx).toLowerCase();
+  const path = opKey.slice(spaceIdx + 1);
+  const pathItem = openApiDoc.paths?.[path];
+  const opObj = isPlainRecord(pathItem) ? pathItem[verb] : undefined;
+  if (!isPlainRecord(opObj)) return;
+
+  const context = `Operation "${opKey}" writeOnlyRedaction`;
+  const rawParams: unknown[] = [
+    ...(isPlainRecord(pathItem) && Array.isArray(pathItem.parameters) ? pathItem.parameters : []),
+    ...(Array.isArray(opObj.parameters) ? opObj.parameters : []),
+  ];
+  for (const rawParam of rawParams) {
+    const param =
+      isPlainRecord(rawParam) && typeof rawParam.$ref === "string"
+        ? resolveOpenApiJsonPointer(openApiDoc, rawParam.$ref, context)
+        : rawParam;
+    if (!isPlainRecord(param)) continue;
+    const paramName =
+      typeof param.name === "string" && param.name.length > 0 ? param.name : undefined;
+    const prefix: readonly SensitivePathSegment[] = paramName
+      ? [{ kind: "prop", name: paramName }]
+      : [];
+    if (param["x-forge-sensitive"] === true) {
+      out.set(sensitivePathKey(prefix), prefix);
+    }
+    if (param.schema !== undefined) {
+      collectOpenApiSchemaSensitivePaths(
+        openApiDoc,
+        param.schema,
+        `${context} parameter "${paramName ?? "<unnamed>"}"`,
+        out,
+        prefix,
+      );
+    }
+    if (isPlainRecord(param.content)) {
+      for (const [mediaType, mediaObj] of Object.entries(param.content)) {
+        if (isPlainRecord(mediaObj) && mediaObj.schema !== undefined) {
+          collectOpenApiSchemaSensitivePaths(
+            openApiDoc,
+            mediaObj.schema,
+            `${context} parameter "${paramName ?? "<unnamed>"}" (${mediaType})`,
+            out,
+            prefix,
+          );
+        }
+      }
+    }
+  }
+
+  const rawReqBody = opObj.requestBody;
+  const reqBody =
+    isPlainRecord(rawReqBody) && typeof rawReqBody.$ref === "string"
+      ? resolveOpenApiJsonPointer(openApiDoc, rawReqBody.$ref, context)
+      : rawReqBody;
+  if (isPlainRecord(reqBody) && isPlainRecord(reqBody.content)) {
+    for (const [mediaType, mediaObj] of Object.entries(reqBody.content)) {
+      if (isPlainRecord(mediaObj) && mediaObj.schema !== undefined) {
+        collectOpenApiSchemaSensitivePaths(
+          openApiDoc,
+          mediaObj.schema,
+          `${context} requestBody (${mediaType})`,
+          out,
+        );
+      }
+    }
+  }
+}
+
+function collectRequestSensitivePaths(
+  method: Method,
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+): (readonly SensitivePathSegment[])[] {
   const seenModels = new Set<Model>();
   const sensitive = new Map<string, readonly SensitivePathSegment[]>();
   if (method.request) {
@@ -207,7 +292,10 @@ function collectRequestSensitiveFields(method: Method): string[] {
       collectSensitivePathsFromType(content.type, seenModels, sensitive);
     }
   }
-  return [...new Set([...sensitive.values()].map(formatSensitivePath))].toSorted();
+  collectOpenApiRequestSensitivePaths(openApiDoc, opKey, sensitive);
+  return [...sensitive.values()].toSorted((a, b) =>
+    formatSensitivePath(a).localeCompare(formatSensitivePath(b)),
+  );
 }
 
 function collectOpenApiSchemaSensitivePaths(
@@ -253,7 +341,7 @@ function collectOpenApiSchemaSensitivePaths(
   if (isPlainRecord(rawSchema.dependentSchemas)) {
     for (const depSchema of Object.values(rawSchema.dependentSchemas)) walk(depSchema, prefix);
   }
-  for (const opaqueKey of ["not", "contentSchema"] as const) {
+  for (const opaqueKey of ["not", "contentSchema", "propertyNames"] as const) {
     if (isPlainRecord(rawSchema[opaqueKey])) markIfSubtreeSensitive(rawSchema[opaqueKey], context, seenRefs, checkCycleSensitivity);
   }
   if (isPlainRecord(rawSchema.properties)) {
@@ -367,6 +455,7 @@ function collectMethodSensitiveFields(
     }
   }
   if (openApiDoc && opKey) {
+    collectOpenApiRequestSensitivePaths(openApiDoc, opKey, sensitive);
     collectOpenApiResponseSensitivePaths(openApiDoc, opKey, sensitive);
   }
   return [...new Set([...sensitive.values()].map(formatSensitivePath))].toSorted();
@@ -2148,6 +2237,87 @@ function validateBlobTransport(
   }
 }
 
+function toRedactionSegments(
+  segments: readonly SensitivePathSegment[],
+): readonly RedactionPathSegment[] {
+  return segments.map((seg) =>
+    seg.kind === "prop" ? { kind: "key", key: seg.name } : seg,
+  );
+}
+
+function validateWriteOnlyRedaction(
+  opKey: string,
+  spec: GatekeeperWriteOnlyRedactionSpec | undefined,
+  requestSensitivePaths: readonly (readonly SensitivePathSegment[])[],
+): void {
+  for (const reqPath of requestSensitivePaths) {
+    if (reqPath.length === 0 || reqPath[0]!.kind === "array") {
+      throw new Error(
+        `Operation "${opKey}" has Forge-sensitive request shape "${formatSensitivePath(reqPath)}" that writeOnlyRedaction field paths cannot cover.`,
+      );
+    }
+  }
+  if (!spec) {
+    if (requestSensitivePaths.length > 0) {
+      throw new Error(
+        `Operation "${opKey}" accepts Forge-sensitive request fields (${requestSensitivePaths.map(formatSensitivePath).join(", ")}) and must declare writeOnlyRedaction in x-gatekeeper.`,
+      );
+    }
+    return;
+  }
+  if (spec.fields.length === 0) {
+    throw new Error(`Operation "${opKey}" writeOnlyRedaction.fields must be non-empty.`);
+  }
+  const seen = new Set<string>();
+  const parsedPatterns: (readonly RedactionPathSegment[])[] = [];
+  for (const field of spec.fields) {
+    if (!field.trim()) {
+      throw new Error(
+        `Operation "${opKey}" writeOnlyRedaction.fields cannot contain empty strings.`,
+      );
+    }
+    if (field !== field.trim()) {
+      throw new Error(
+        `Operation "${opKey}" writeOnlyRedaction.fields entry "${field}" must not have leading or trailing whitespace.`,
+      );
+    }
+    const parsed = parseRedactionPathPattern(field);
+    if (!parsed || parsed.length === 0 || parsed[0]!.kind === "array") {
+      throw new Error(
+        `Operation "${opKey}" writeOnlyRedaction.fields entry "${field}" has invalid path syntax.`,
+      );
+    }
+    if (seen.has(field)) {
+      throw new Error(
+        `Operation "${opKey}" writeOnlyRedaction.fields contains duplicate field "${field}".`,
+      );
+    }
+    seen.add(field);
+    parsedPatterns.push(parsed);
+  }
+  for (const reqPath of requestSensitivePaths) {
+    const targetSegs = toRedactionSegments(reqPath);
+    const covered = parsedPatterns.some((pat) =>
+      isSensitivePathCoveredByRedactionPattern(targetSegs, pat),
+    );
+    if (!covered) {
+      throw new Error(
+        `Operation "${opKey}" writeOnlyRedaction.fields must cover Forge-sensitive request field "${formatSensitivePath(reqPath)}".`,
+      );
+    }
+  }
+  if (!spec.redactInApprovalCard) {
+    throw new Error(
+      `Operation "${opKey}" writeOnlyRedaction.redactInApprovalCard must be true (fail-closed).`,
+    );
+  }
+  if (!spec.redactInLogsAndErrors) {
+    throw new Error(
+      `Operation "${opKey}" writeOnlyRedaction.redactInLogsAndErrors must be true (fail-closed).`,
+    );
+  }
+}
+
 function extractOperationForgeOAuthScopes(
   opKey: string,
   method: Method,
@@ -2483,83 +2653,83 @@ export function validateSliceLifecycle(
 ): void {
   if (!slice.lifecycle) return;
   const lc = slice.lifecycle;
-    if (!lc.urlTemplate.startsWith("/")) {
+  if (!lc.urlTemplate.startsWith("/")) {
+    throw new Error(
+      `Slice "${sliceId}" lifecycle.urlTemplate "${lc.urlTemplate}" must start with "/".`,
+    );
+  }
+  if (lc.baselineOAuthScopes.length === 0) {
+    throw new Error(`Slice "${sliceId}" lifecycle.baselineOAuthScopes must not be empty.`);
+  }
+  validateUrlParamsAndTemplates(`Slice "${sliceId}" lifecycle`, lc.urlOrigin, lc.urlParams, [
+    lc.urlTemplate,
+  ]);
+  if (lc.incrementalGrant) {
+    const grant = lc.incrementalGrant;
+    if (!grant.grantPattern.startsWith(lc.urlOrigin)) {
       throw new Error(
-        `Slice "${sliceId}" lifecycle.urlTemplate "${lc.urlTemplate}" must start with "/".`,
+        `Slice "${sliceId}" lifecycle.incrementalGrant.grantPattern "${grant.grantPattern}" must start with "${lc.urlOrigin}".`,
       );
     }
-    if (lc.baselineOAuthScopes.length === 0) {
-      throw new Error(`Slice "${sliceId}" lifecycle.baselineOAuthScopes must not be empty.`);
+    if (grant.scopes.length === 0) {
+      throw new Error(`Slice "${sliceId}" lifecycle.incrementalGrant.scopes must not be empty.`);
     }
-    validateUrlParamsAndTemplates(`Slice "${sliceId}" lifecycle`, lc.urlOrigin, lc.urlParams, [
-      lc.urlTemplate,
-    ]);
-    if (lc.incrementalGrant) {
-      const grant = lc.incrementalGrant;
-      if (!grant.grantPattern.startsWith(lc.urlOrigin)) {
-        throw new Error(
-          `Slice "${sliceId}" lifecycle.incrementalGrant.grantPattern "${grant.grantPattern}" must start with "${lc.urlOrigin}".`,
-        );
-      }
-      if (grant.scopes.length === 0) {
-        throw new Error(`Slice "${sliceId}" lifecycle.incrementalGrant.scopes must not be empty.`);
-      }
-      if (grant.pollMs <= 0 || grant.waitMs <= 0) {
-        throw new Error(
-          `Slice "${sliceId}" lifecycle.incrementalGrant pollMs and waitMs must be > 0.`,
-        );
-      }
+    if (grant.pollMs <= 0 || grant.waitMs <= 0) {
+      throw new Error(
+        `Slice "${sliceId}" lifecycle.incrementalGrant pollMs and waitMs must be > 0.`,
+      );
     }
-    if (lc.creatable) {
-      if (!lc.creation) {
-        throw new Error(
-          `Slice "${sliceId}" declares lifecycle.creatable=true but creation spec is missing.`,
-        );
-      }
-      const creation = lc.creation;
-      if (!compiledOperations[creation.operationKey]) {
-        throw new Error(
-          `Slice "${sliceId}" lifecycle.creation.operationKey "${creation.operationKey}" does not exist in compiled operations.`,
-        );
-      }
-      if (!creation.fenceStorageKey || !creation.receiptStorageKey || !creation.fencePrefix) {
-        throw new Error(
-          `Slice "${sliceId}" lifecycle.creation must declare non-empty fenceStorageKey, receiptStorageKey, and fencePrefix.`,
-        );
-      }
-      if (
-        creation.conflictHttpStatus < 400 ||
-        creation.conflictHttpStatus >= 600 ||
-        creation.forbiddenHttpStatus < 400 ||
-        creation.forbiddenHttpStatus >= 600
-      ) {
-        throw new Error(`Slice "${sliceId}" lifecycle.creation HTTP statuses must be 4xx/5xx.`);
-      }
-      validateUrlParamsAndTemplates(
-        `Slice "${sliceId}" lifecycle.creation`,
-        lc.urlOrigin,
-        lc.urlParams,
-        [creation.parentUrlTemplate, ...(creation.acceptedParentUrlTemplates ?? [])],
+  }
+  if (lc.creatable) {
+    if (!lc.creation) {
+      throw new Error(
+        `Slice "${sliceId}" declares lifecycle.creatable=true but creation spec is missing.`,
       );
-      const hasCreationTransition = creation.transitions.some(
-        (t) => t.from === "pending-creation" && t.to === "bound",
+    }
+    const creation = lc.creation;
+    if (!compiledOperations[creation.operationKey]) {
+      throw new Error(
+        `Slice "${sliceId}" lifecycle.creation.operationKey "${creation.operationKey}" does not exist in compiled operations.`,
       );
-      if (!hasCreationTransition) {
-        throw new Error(
-          `Slice "${sliceId}" lifecycle.creation.transitions must include a pending-creation -> bound transition.`,
-        );
-      }
+    }
+    if (!creation.fenceStorageKey || !creation.receiptStorageKey || !creation.fencePrefix) {
+      throw new Error(
+        `Slice "${sliceId}" lifecycle.creation must declare non-empty fenceStorageKey, receiptStorageKey, and fencePrefix.`,
+      );
+    }
+    if (
+      creation.conflictHttpStatus < 400 ||
+      creation.conflictHttpStatus >= 600 ||
+      creation.forbiddenHttpStatus < 400 ||
+      creation.forbiddenHttpStatus >= 600
+    ) {
+      throw new Error(`Slice "${sliceId}" lifecycle.creation HTTP statuses must be 4xx/5xx.`);
+    }
+    validateUrlParamsAndTemplates(
+      `Slice "${sliceId}" lifecycle.creation`,
+      lc.urlOrigin,
+      lc.urlParams,
+      [creation.parentUrlTemplate, ...(creation.acceptedParentUrlTemplates ?? [])],
+    );
+    const hasCreationTransition = creation.transitions.some(
+      (t) => t.from === "pending-creation" && t.to === "bound",
+    );
+    if (!hasCreationTransition) {
+      throw new Error(
+        `Slice "${sliceId}" lifecycle.creation.transitions must include a pending-creation -> bound transition.`,
+      );
+    }
   } else if (lc.creation) {
     throw new Error(`Slice "${sliceId}" lifecycle.creation is present while creatable is false.`);
   }
 }
 
-const ACCOUNT_OR_ZONE_SCOPE_RE = /(?:^|\/)\{(?:account_or_zone)\}\/\{(?:account_or_zone_id)\}(?:\/|$)/;
+const ACCOUNT_OR_ZONE_SCOPE_RE = /(?:^|\/)\{account_or_zone\}\/\{account_or_zone_id\}(?:\/|$)/;
 
 /**
  * Returns `true` when an OpenAPI path uses Cloudflare's combined
- * `/{account_or_zone}/{account_or_zone_id}` adjacent path parameters (as used
- * by DNS, WAF, Rulesets, and similar dual-scoped endpoints).
+ * `{account_or_zone}/{account_or_zone_id}` adjacent path parameters (as used by
+ * DNS, WAF, Rulesets, and similar dual-scoped endpoints).
  */
 export function hasAccountOrZoneScope(path: string): boolean {
   return ACCOUNT_OR_ZONE_SCOPE_RE.test(path);
@@ -2567,9 +2737,9 @@ export function hasAccountOrZoneScope(path: string): boolean {
 
 /**
  * Returns `true` when an OpenAPI operation's `x-fern-audiences` metadata allows
- * public/SDK Gatekeeper usage. Operations without `x-fern-audiences` (or with
- * an empty list) are public by default; once restricted, the operation must
- * include `"sdk"` (excluding Terraform-only or internal-only audiences).
+ * public/SDK Gatekeeper usage. Operations without `x-fern-audiences` (or with an
+ * empty list) are public by default; once restricted, the operation must include
+ * `"sdk"` (excluding Terraform-only or internal-only audiences).
  */
 export function isOperationAllowedForGatekeeperAudience(
   rawOp: Record<string, unknown>,
@@ -2584,8 +2754,8 @@ export function isOperationAllowedForGatekeeperAudience(
 }
 
 /**
- * Fails closed when a policy or scaffold targets an OpenAPI operation
- * restricted to a non-SDK `x-fern-audiences` audience (e.g. `["terraform"]`).
+ * Fails closed when a policy or scaffold targets an OpenAPI operation restricted
+ * to a non-SDK `x-fern-audiences` audience (for example `["terraform"]`).
  */
 export function assertGatekeeperAudience(
   rawOp: Record<string, unknown>,
@@ -2603,7 +2773,7 @@ function mirrorSensitiveAnnotationsInValue(
   value: unknown,
   seen = new WeakMap<object, unknown>(),
 ): unknown {
-  if (value === null || typeof value !== "object") return value;
+  if (!value || typeof value !== "object") return value;
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
     let changed = false;
@@ -2668,10 +2838,6 @@ function repairAccountOrZoneParameters(
     (param) => param?.["in"] === "path" && param?.["name"] === "account_or_zone",
   );
   if (!hasScopeParam) return;
-  const hasScopeIdParam = resolved.some(
-    (param) => param?.["in"] === "path" && param?.["name"] === "account_or_zone_id",
-  );
-  if (hasScopeIdParam) return;
   const accountIdIndex = resolved.findIndex(
     (param) => param?.["in"] === "path" && param?.["name"] === "account_id",
   );
@@ -2679,13 +2845,17 @@ function repairAccountOrZoneParameters(
   const targetParam = resolved[accountIdIndex];
   if (!targetParam) return;
   const clonedParams = [...params];
-  clonedParams[accountIdIndex] = { ...targetParam, name: "account_or_zone_id" };
+  clonedParams[accountIdIndex] = {
+    ...targetParam,
+    name: "account_or_zone_id",
+  };
   owner["parameters"] = clonedParams;
 }
 
 /**
  * Clones an OpenAPI 3.x document and applies pre-Forge upstream spec repairs
  * (adopted from Cloudflare's CLI generator) without mutating the input:
+ *
  * 1. Mirrors OpenAPI `x-sensitive: true` onto `x-forge-sensitive: true` when not
  *    already set so Forge exposes standard sensitive fields to redaction checks.
  * 2. Marks hidden operations lacking any `2xx` response with `x-forge-skip: true`
@@ -2739,9 +2909,8 @@ export function prepareOpenApiForForge(
       if (isAccountOrZone) {
         const group = clonedOp["x-fern-sdk-group-name"];
         const hasCommandGroup =
-          typeof group === "string"
-            ? group.trim().length > 0
-            : Array.isArray(group) && group.length > 0;
+          (typeof group === "string" && group.length > 0) ||
+          (Array.isArray(group) && group.some((g) => typeof g === "string" && g.length > 0));
         const generatesCommand =
           hasCommandGroup &&
           clonedOp["x-fern-ignore"] !== true &&
@@ -2787,12 +2956,9 @@ export function injectGatekeeperExtensions(
   options?: CompileWithForgeOptions,
 ): RawOpenApiDocument {
   const prepared = prepareOpenApiForForge(openApiDoc, options);
-  const srcPaths = prepared.paths as Record<string, Record<string, unknown>>;
+  const clonedPaths = prepared.paths as Record<string, Record<string, unknown>>;
 
-  const clonedPaths: Record<string, Record<string, unknown>> = {};
-  for (const [pathKey, pathItem] of Object.entries(srcPaths)) {
-    if (!pathItem || typeof pathItem !== "object") continue;
-    const clonedItem: Record<string, unknown> = { ...pathItem };
+  for (const pathItem of Object.values(clonedPaths)) {
     for (const [verb, op] of Object.entries(pathItem)) {
       if (
         HTTP_VERBS.has(verb.toLowerCase()) &&
@@ -2800,7 +2966,7 @@ export function injectGatekeeperExtensions(
         typeof op === "object" &&
         !Array.isArray(op)
       ) {
-        const clonedOp: Record<string, unknown> = { ...(op as Record<string, unknown>) };
+        const clonedOp = op as Record<string, unknown>;
         delete clonedOp["x-gatekeeper"];
         if (Array.isArray(clonedOp["x-forge-aliases"])) {
           clonedOp["x-forge-aliases"] = clonedOp["x-forge-aliases"].map((alias) => {
@@ -2810,10 +2976,8 @@ export function injectGatekeeperExtensions(
             return clonedAlias;
           });
         }
-        clonedItem[verb] = clonedOp;
       }
     }
-    clonedPaths[pathKey] = clonedItem;
   }
 
   for (const [opKey, ext] of Object.entries(overlay.operations)) {
@@ -2874,7 +3038,9 @@ export function assertPurePolicyData(
   if (value === null) return;
   if (typeof value === "string") {
     if (value === POLICY_TODO || value.includes(POLICY_TODO)) {
-      throw new Error(`Policy contains unfilled POLICY_TODO blank at ${path}. Fill all blanks before compiling.`);
+      throw new Error(
+        `Policy contains unfilled POLICY_TODO blank at ${path}. Fill all blanks before compiling.`,
+      );
     }
     return;
   }
@@ -2885,7 +3051,11 @@ export function assertPurePolicyData(
     }
     return;
   }
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") {
+  if (
+    typeof value === "function" ||
+    typeof value === "symbol" ||
+    typeof value === "bigint"
+  ) {
     throw new Error(`Policy must be pure data; disallowed ${typeof value} at ${path}.`);
   }
   if (typeof value === "undefined") {
@@ -2905,7 +3075,9 @@ export function assertPurePolicyData(
       }
       const proto = Object.getPrototypeOf(value);
       if (proto !== Object.prototype && proto !== null) {
-        throw new Error(`Policy must contain only plain objects; non-plain object at ${path}.`);
+        throw new Error(
+          `Policy must contain only plain objects; non-plain object at ${path}.`,
+        );
       }
       if (Object.getOwnPropertySymbols(value).length > 0) {
         throw new Error(`Policy must not contain symbol keys at ${path}.`);
@@ -2913,7 +3085,9 @@ export function assertPurePolicyData(
       for (const key of Object.keys(value)) {
         const desc = Object.getOwnPropertyDescriptor(value, key);
         if (desc?.get || desc?.set) {
-          throw new Error(`Policy must be pure data; accessor property at ${path}.${key}.`);
+          throw new Error(
+            `Policy must be pure data; accessor property at ${path}.${key}.`,
+          );
         }
         const propVal = (value as Record<string, unknown>)[key];
         if (propVal !== undefined) {
@@ -2937,7 +3111,9 @@ export function resolvePolicySlices(
   const resolved: Record<string, SliceMetadataSpec> = {};
   for (const [sliceKey, sliceInput] of Object.entries(slices)) {
     if (sliceInput.id !== undefined && sliceInput.id !== sliceKey) {
-      throw new Error(`Slice key "${sliceKey}" does not match declared slice.id "${sliceInput.id}".`);
+      throw new Error(
+        `Slice key "${sliceKey}" does not match declared slice.id "${sliceInput.id}".`,
+      );
     }
     const { id: _omittedId, ...rest } = sliceInput;
     resolved[sliceKey] = {
@@ -2959,8 +3135,8 @@ export function compileWithForge(
   options?: CompileWithForgeOptions,
 ): CompiledForgeCatalog {
   assertPurePolicyData(overlay);
-  validatePlatformClientOperations(openApiDoc, overlay);
   const resolvedSlices = resolvePolicySlices(overlay.slices);
+  validatePlatformClientOperations(openApiDoc, overlay);
   const enriched = injectGatekeeperExtensions(openApiDoc, overlay, options);
   const forge: Forge = parse(JSON.stringify(enriched));
 
@@ -3048,7 +3224,8 @@ export function compileWithForge(
 
     const requestMediaTypes = collectRequestMediaTypes(method);
     const responseMediaTypes = collectResponseMediaTypes(method);
-    const responseSensitivePaths = collectResponseSensitivePaths(method, openApiDoc, opKey);
+      const requestSensitivePaths = collectRequestSensitivePaths(method, enriched, opKey);
+      const responseSensitivePaths = collectResponseSensitivePaths(method, enriched, opKey);
     validateConfinement(opKey, ext.confinement, overlay.operations, openApiDoc);
     validateResponseProjection(
       opKey,
@@ -3063,6 +3240,11 @@ export function compileWithForge(
       ext.semantics,
       requestMediaTypes,
       responseMediaTypes,
+    );
+    validateWriteOnlyRedaction(
+      opKey,
+      ext.writeOnlyRedaction,
+      requestSensitivePaths,
     );
     validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
     validateOperationOAuthScopes(
@@ -3160,20 +3342,21 @@ export function compileWithForge(
       requestMediaTypes,
       sensitiveFields: [
         ...new Set([
-          ...collectMethodSensitiveFields(method, openApiDoc, opKey),
+          ...collectMethodSensitiveFields(method, enriched, opKey),
+          ...(ext.writeOnlyRedaction?.fields ?? []),
           ...(ext.responseProjection?.omitFields ?? []),
         ]),
       ].toSorted(),
       family: ext.family,
       slice: ext.slice,
       methodName: ext.methodName,
-        dtsSignature: renderCompactDtsSignature(
-          method,
-          ext.methodName,
-          resolvedSlices[ext.slice]?.boundParams ?? [],
-          opKey,
-          ext.semantics.requestCodec,
-        ),
+      dtsSignature: renderCompactDtsSignature(
+        method,
+        ext.methodName,
+        resolvedSlices[ext.slice]?.boundParams ?? [],
+        opKey,
+        ext.semantics.requestCodec,
+      ),
       access: ext.semantics.access,
       dataExposure: ext.semantics.dataExposure,
       actionTags,
@@ -3188,6 +3371,7 @@ export function compileWithForge(
           }
         : {}),
       ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
+      ...(ext.writeOnlyRedaction ? { writeOnlyRedaction: ext.writeOnlyRedaction } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: ext.requiredOAuthScopes } : {}),
     };
@@ -3300,9 +3484,7 @@ const PROSE_CATALOG_STRING_FIELDS = new Set([
   "forgeConfirmationText",
   "label",
   "title",
-  "enablementSummary",
-  "enablementSteps",
-  "steps",
+  "description",
   "reason",
 ]);
 
@@ -3315,7 +3497,6 @@ const RECORD_MAP_FIELDS = new Set([
   "slices",
   "operations",
   "actions",
-  "errorCodes",
   "fieldRules",
   "verifiedSpecOmissions",
   "documentedIgnoredReadFields",
@@ -3436,12 +3617,14 @@ export interface DerivedOpenApiClientOperation {
 
 const PLATFORM_CLIENT_READ_METHODS = new Set(["get"]);
 
-function parseOperationKey(
-  rawKey: string,
-  context: string,
-): { readonly method: string; readonly verb: string; readonly path: string; readonly normalizedKey: string } {
+function parseOperationKey(rawKey: string, context: string): {
+  readonly method: string;
+  readonly verb: string;
+  readonly path: string;
+  readonly normalizedKey: string;
+} {
   const spaceIdx = rawKey.indexOf(" ");
-  if (spaceIdx <= 0) {
+  if (spaceIdx <= 0 || spaceIdx >= rawKey.length - 1) {
     throw new Error(`Invalid ${context} key "${rawKey}"; expected "METHOD /path".`);
   }
   const verb = rawKey.slice(0, spaceIdx).toLowerCase();
@@ -3458,17 +3641,18 @@ function isRawOpenApiOperationHidden(rawOp: Record<string, unknown>): boolean {
     return true;
   }
   const aliases = rawOp["x-forge-aliases"];
-  const named = Array.isArray(aliases)
-    ? aliases.filter(
-        (alias): alias is Record<string, unknown> =>
-          isPlainRecord(alias) &&
-          alias["x-forge-skip"] !== true &&
-          ((typeof alias["operationId"] === "string" && alias["operationId"].length > 0) ||
-            (typeof alias["x-forge-method-name"] === "string" && alias["x-forge-method-name"].length > 0)),
-      )
-    : [];
-  if (named.length > 0) {
-    return named.every((alias) => alias["x-forge-hidden"] === true);
+  if (Array.isArray(aliases)) {
+    const named = aliases.filter(
+      (alias): alias is Record<string, unknown> =>
+        isPlainRecord(alias) &&
+        alias["x-forge-skip"] !== true &&
+        ((typeof alias["operationId"] === "string" && alias["operationId"].length > 0) ||
+          (typeof alias["x-forge-method-name"] === "string" &&
+            alias["x-forge-method-name"].length > 0)),
+    );
+    if (named.length > 0) {
+      return named.every((alias) => alias["x-forge-hidden"] === true);
+    }
   }
   return false;
 }
@@ -3484,13 +3668,18 @@ function validatePlatformClientOperations(
   for (const rawKey of Object.keys(overlay.operations)) {
     const spaceIdx = rawKey.indexOf(" ");
     if (spaceIdx > 0) {
-      policyOpKeys.add(normalizeMethodKey(rawKey.slice(0, spaceIdx), rawKey.slice(spaceIdx + 1)));
+      policyOpKeys.add(
+        normalizeMethodKey(rawKey.slice(0, spaceIdx), rawKey.slice(spaceIdx + 1)),
+      );
     }
   }
 
   const seen = new Set<string>();
   for (const rawKey of platformOps) {
-    const { verb, path, normalizedKey } = parseOperationKey(rawKey, "platformClientOperations");
+    const { verb, path, normalizedKey } = parseOperationKey(
+      rawKey,
+      "platformClientOperations",
+    );
     if (!PLATFORM_CLIENT_READ_METHODS.has(verb)) {
       throw new Error(
         `platformClientOperations entry "${normalizedKey}" must be a read-only HTTP method (GET/HEAD/OPTIONS); mutating endpoints require a full policy entry in operations.`,
@@ -3507,27 +3696,37 @@ function validatePlatformClientOperations(
     }
     const rawOpCandidate = openApiDoc.paths?.[path]?.[verb];
     if (!isPlainRecord(rawOpCandidate)) {
-      throw new Error(`platformClientOperations entry "${normalizedKey}" was not found in the OpenAPI document.`);
+      throw new Error(
+        `platformClientOperations entry "${normalizedKey}" was not found in the OpenAPI document.`,
+      );
     }
-    if (typeof rawOpCandidate["operationId"] !== "string" || rawOpCandidate["operationId"].length === 0) {
-      throw new Error(`platformClientOperations entry "${normalizedKey}" is missing an OpenAPI operationId.`);
+    if (
+      typeof rawOpCandidate["operationId"] !== "string" ||
+      rawOpCandidate["operationId"].length === 0
+    ) {
+      throw new Error(
+        `platformClientOperations entry "${normalizedKey}" is missing a string operationId in the OpenAPI document.`,
+      );
     }
     if (isRawOpenApiOperationHidden(rawOpCandidate)) {
-      throw new Error(`platformClientOperations entry "${normalizedKey}" is marked x-forge-hidden.`);
+      throw new Error(
+        `platformClientOperations entry "${normalizedKey}" is marked x-forge-hidden in the OpenAPI document.`,
+      );
     }
-    assertGatekeeperAudience(rawOpCandidate, "PlatformClientOperations", normalizedKey);
+    assertGatekeeperAudience(rawOpCandidate, "platformClientOperations", normalizedKey);
   }
 }
 
 /**
  * Derives the exact allowlist of JSON REST OpenAPI operations passed to
- * `gatekeeper-openapi-schema` directly from `policy.config.ts`, eliminating
- * any separate hand-maintained `openapi-operations.jsonl` file.
+ * `gatekeeper-openapi-schema --operations` directly from `policy.config.ts`,
+ * eliminating any separate hand-maintained `openapi-operations.jsonl` file.
  *
  * Includes:
- * 1. Every read-only internal entry in `overlay.platformClientOperations`
+ * 1. Every read-only internal entry in `overlay.platformClientOperations`.
  * 2. Every operation in `overlay.operations` whose `openapiClient` flag
- *    resolves to `true` (default: `true`).
+ *    resolves to `true` (default: `true` when `blobTransport` is absent,
+ *    `false` when `blobTransport` is present).
  */
 export function deriveOpenApiClientOperations(
   openApiDoc: RawOpenApiDocument,
@@ -3539,23 +3738,36 @@ export function deriveOpenApiClientOperations(
   const entries: DerivedOpenApiClientOperation[] = [];
   const seenOpIds = new Set<string>();
 
-  const appendEntry = (rawKey: string, context: string, allowHidden: boolean): void => {
+  const appendEntry = (
+    rawKey: string,
+    context: string,
+    allowHidden: boolean,
+  ): void => {
     const { method, verb, path, normalizedKey } = parseOperationKey(rawKey, context);
     const rawOpCandidate = openApiDoc.paths?.[path]?.[verb];
     if (!isPlainRecord(rawOpCandidate)) {
-      throw new Error(`${context} entry "${normalizedKey}" was not found in the OpenAPI document.`);
+      throw new Error(
+        `${context} entry "${normalizedKey}" was not found in the OpenAPI document.`,
+      );
     }
     const operationId = rawOpCandidate["operationId"];
     if (typeof operationId !== "string" || operationId.length === 0) {
-      throw new Error(`${context} entry "${normalizedKey}" is missing an OpenAPI operationId.`);
+      throw new Error(
+        `${context} entry "${normalizedKey}" is missing a string operationId in the OpenAPI document.`,
+      );
     }
     if (seenOpIds.has(operationId)) {
-      throw new Error(`Duplicate OpenAPI operationId "${operationId}" while deriving OpenAPI client allowlist.`);
+      throw new Error(
+        `Duplicate OpenAPI operationId "${operationId}" while deriving OpenAPI client allowlist.`,
+      );
     }
     seenOpIds.add(operationId);
+
     const hidden = isRawOpenApiOperationHidden(rawOpCandidate);
     if (hidden && !allowHidden) {
-      throw new Error(`${context} entry "${normalizedKey}" is marked x-forge-hidden and requires quirks.allowHidden=true.`);
+      throw new Error(
+        `${context} entry "${normalizedKey}" is marked x-forge-hidden and requires quirks.allowHidden=true.`,
+      );
     }
     assertGatekeeperAudience(rawOpCandidate, context, normalizedKey);
     entries.push({
@@ -3625,22 +3837,28 @@ export function scaffoldPolicyBlanks(
     if (spaceIdx <= 0) {
       throw new Error(`Invalid operation key "${rawKey}"; expected "METHOD /path".`);
     }
-    const verb = rawKey.slice(0, spaceIdx).toLowerCase();
-    const rawPath = rawKey.slice(spaceIdx + 1);
-    const opKey = normalizeMethodKey(verb, rawPath);
+    const opKey = normalizeMethodKey(rawKey.slice(0, spaceIdx), rawKey.slice(spaceIdx + 1));
     if (existingKeys.has(opKey)) continue;
 
+    const verb = opKey.slice(0, opKey.indexOf(" ")).toLowerCase();
+    const rawPath = opKey.slice(opKey.indexOf(" ") + 1);
     const rawOpCandidate = preparedDoc.paths?.[rawPath]?.[verb];
     const rawOp = isPlainRecord(rawOpCandidate) ? rawOpCandidate : undefined;
     if (!rawOp) {
       throw new Error(`Operation "${opKey}" not found in OpenAPI document.`);
     }
     assertGatekeeperAudience(rawOp, "Scaffold target", opKey);
+
     const method = methodsByKey.get(opKey);
     const isMutating = verb !== "get" && verb !== "head" && verb !== "options";
     const requiresConfirmation =
-      rawOp["x-forge-require-confirmation"] !== undefined || method?.confirmation !== undefined;
-    const sensitiveRequestFields = method ? collectRequestSensitiveFields(method) : [];
+      rawOp["x-forge-require-confirmation"] !== undefined ||
+      method?.confirmation !== undefined;
+    const sensitiveRequestFields = method
+      ? collectRequestSensitivePaths(method, preparedDoc, opKey)
+          .map(formatSensitivePath)
+          .toSorted()
+      : [];
     const sensitiveResponseFields = method
       ? collectResponseSensitivePaths(method, preparedDoc, opKey)
           .map(formatSensitivePath)
@@ -3649,7 +3867,7 @@ export function scaffoldPolicyBlanks(
     const rawOpId = typeof rawOp["operationId"] === "string" ? rawOp["operationId"] : undefined;
     const rawSummary = typeof rawOp["summary"] === "string" ? rawOp["summary"] : undefined;
     const methodName = rawOpId
-      ? rawOpId.replace(/[_-]+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase())
+      ? rawOpId.replace(/[-_.]+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase())
       : POLICY_TODO;
 
     const policy: Record<string, unknown> = {
@@ -3658,9 +3876,10 @@ export function scaffoldPolicyBlanks(
       methodName,
       semantics: {
         access: isMutating || requiresConfirmation ? "write" : "read",
+        dataExposure: POLICY_TODO,
       },
-      dataExposure: POLICY_TODO,
     };
+
     if (isMutating || requiresConfirmation) {
       policy["actionKind"] = {
         tag: POLICY_TODO,
@@ -3677,6 +3896,23 @@ export function scaffoldPolicyBlanks(
       policy["autoApprovable"] = false;
       policy["executionOutcome"] = NON_IDEMPOTENT_WRITE_OUTCOME;
     }
+
+    if (sensitiveRequestFields.length > 0) {
+      policy["writeOnlyRedaction"] = {
+        fields: sensitiveRequestFields,
+        redactedFormat: "length-only",
+        redactInApprovalCard: true,
+        redactInLogsAndErrors: true,
+        neverReadBack: true,
+      };
+    }
+
+    if (!isMutating && !requiresConfirmation && sensitiveResponseFields.length > 0) {
+      policy["responseProjection"] = {
+        omitFields: sensitiveResponseFields,
+      };
+    }
+
     blanks.push({
       key: opKey,
       requiresConfirmation,
