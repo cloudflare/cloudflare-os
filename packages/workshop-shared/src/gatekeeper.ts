@@ -347,7 +347,10 @@ export type AccessPrincipal =
   | { kind: "domain"; domain: string }
   | { kind: "group"; email: string };
 
-/** Who can read the data, not who can modify it. Private means the bound account alone. */
+/**
+ * Read audience, not write access. `private` denies every prospective collaborator. If someone
+ * can observe through the same provider identity, describe that principal or use `unknown`.
+ */
 export type ResourceAccess =
   | { kind: "private" }
   | { kind: "public" }
