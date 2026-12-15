@@ -68,5 +68,5 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
   }
   const remove = (id: string, removal: WorkspaceRemoval) => removeWorkspace(api, id, removal)
 
-  return <WorkspacesContext value={{ state, setPinned, rename, setMuted, remove, update: list.live }}>{children}</WorkspacesContext>
+  return <WorkspacesContext value={{ state, setPinned, rename, setMuted, remove, update: list.live, clearLive: list.clearLive }}>{children}</WorkspacesContext>
 }

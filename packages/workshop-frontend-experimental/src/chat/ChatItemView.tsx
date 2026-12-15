@@ -89,8 +89,10 @@ export type ChatItemViewProps = {
   item: ChatItem
   disclosure: DisclosureStore
   handlers: ChatItemHandlers
-  /** The workspace has read restricted data, which changes how an approval is presented. */
+  /** The workspace has read restricted data, which skips previews and shows waiting requests verbatim. */
   restricted?: boolean
+  /** Holds off mounting card/sidebar previews while workspace restriction metadata is still loading. */
+  suppressPreview?: boolean
   /** The chat is in Auto, so an action it waits on is one its organization requires approval for. */
   automatic?: boolean
   /** The row carries on from the message before it, or is carried on by the one after (`continuesRun`). */
@@ -125,7 +127,7 @@ const sidebarSummaryHeadline = (description: string, fallbackTitle: string): str
  * while a reply streams in, so the conversation above it is not rendered again for every piece of
  * text that arrives.
  */
-export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
+export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, suppressPreview, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
@@ -225,9 +227,9 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       const resource = onPreview && item.location ? { title: item.location.label } : item.resource
       const service = item.gatekeeperId === undefined ? undefined : handlers.actionServices?.get(item.gatekeeperId)
       const cardDefault = item.cardExpandedByDefault === true
-      const cardOpen = item.card && actionCardKeys ? isCardExpanded(open, actionCardKeys, cardDefault) : undefined
-      const onCardToggle = item.card && actionCardKeys ? () => toggleCardExpanded(disclosure, actionCardKeys, cardDefault) : undefined
-      const sidebarPreview = !item.card && onPreview
+      const cardOpen = item.cardHtml && actionCardKeys ? isCardExpanded(open, actionCardKeys, cardDefault) : undefined
+      const onCardToggle = item.cardHtml && actionCardKeys ? () => toggleCardExpanded(disclosure, actionCardKeys, cardDefault) : undefined
+      const sidebarPreview = !item.cardHtml && onPreview
         ? {
             headline: sidebarSummaryHeadline(item.description, item.title),
             detail: resource?.title,
@@ -240,10 +242,13 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         resource: resource && { ...resource, onOpen: onPreview },
         service,
         fields: item.fields,
-        card: item.card,
+        cardHtml: item.cardHtml,
         cardOpen,
         onCardToggle,
         sidebarPreview,
+        // Suppress previews across every state when restricted or while live policy is loading,
+        // while reserving the sensitive-data approval warning banner for actions awaiting decision.
+        suppressPreview: suppressPreview === true || restricted === true,
         open: isOpen,
         onToggle: toggle,
       }

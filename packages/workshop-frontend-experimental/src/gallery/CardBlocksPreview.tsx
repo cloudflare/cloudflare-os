@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AudioWave01Icon, FileTextIcon, Image03Icon } from '@/components/icons'
 import { ActionCard } from '@/blocks/ActionCard'
-import type { ResourceCardData } from '@/blocks/ResourceCard'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
 import { WebFetchRequestCard } from '@/blocks/WebFetchRequestCard'
 import { CapturedLogsChip } from '@/blocks/CapturedLogsChip'
@@ -60,35 +59,25 @@ const GDOC_MARK = {
   name: 'Google Docs',
   logoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 2.5h8.5L19 7v13.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1z' fill='%234285F4'/%3E%3Cpath d='M14.5 2.5V7H19z' fill='%23A1C2FA'/%3E%3Cpath d='M8 11h8M8 14h8M8 17h5' stroke='%23fff' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E",
 }
+const GMAIL_MARK = {
+  name: 'Gmail',
+  logoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='4' width='20' height='16' rx='3' fill='%23EA4335'/%3E%3Cpath d='M4 7l8 6 8-6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E",
+}
+const GCAL_MARK = {
+  name: 'Google Calendar',
+  logoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3' y='4' width='18' height='17' rx='3' fill='%234285F4'/%3E%3Crect x='3' y='9' width='18' height='12' rx='2' fill='%23fff' fill-opacity='.92'/%3E%3Ctext x='12' y='18' text-anchor='middle' font-size='9' font-weight='700' fill='%231967D2' font-family='sans-serif'%3E18%3C/text%3E%3C/svg%3E",
+}
 const STORY_GLYPH = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2363BA3C'/%3E%3Cpath d='M5 3.5h6v9L8 10.2 5 12.5z' fill='%23fff'/%3E%3C/svg%3E"
 
-const jiraStoryCard: ResourceCardData = {
-  iconUrl: STORY_GLYPH,
-  key: 'GADGETS · new',
-  status: { label: 'To do', tone: 'neutral' },
-  title: 'Let people add gatekeepers to an existing Cloudflare OS install',
-  body: "Customers can't add a gatekeeper without a new release. Draft fix in GitLab !776.",
-  attributes: [
-    { label: 'For', value: { kind: 'text', value: 'External users (public catalog)' } },
-    { label: 'Effort', value: { kind: 'text', value: 'Medium' } },
-    { label: 'Labels', value: { kind: 'tags', items: ['gk-request', 'gk-external'] } },
-  ],
-}
+const GALLERY_ITEM_CSS = '.c{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:13px;line-height:16px;color:var(--text-color-kumo-subtle,#666)}.ico{width:16px;height:16px;flex:none;border-radius:3px}.key{font-weight:500}.sp{flex:1 1 auto}.loz{display:inline-flex;align-items:center;min-height:18px;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase}.t-n{background:var(--color-kumo-fill,rgba(0,0,0,.05));color:var(--text-color-kumo-subtle,#666);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}.t-i{background:color-mix(in srgb,var(--color-kumo-info,#2563eb) 14%,transparent);color:var(--color-kumo-info,#2563eb)}.muted{background:transparent;color:var(--text-color-kumo-subtle,#666);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}.ttl{margin:0;font-size:15px;line-height:20px;font-weight:600}.body{margin:0;font-size:14px;line-height:20px}.sep{height:1px;margin:2px 0;background:var(--color-kumo-line,rgba(0,0,0,.08))}.attrs{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:0;font-size:13px;line-height:18px}.attrs dt{color:var(--text-color-kumo-subtle,#666)}.attrs dd{margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px}.tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:4px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}'
 
-const jiraEditCard: ResourceCardData = {
-  iconUrl: STORY_GLYPH,
-  key: 'GADGETS-104',
-  status: { label: 'In progress', tone: 'info' },
-  title: 'Export a board as PDF from the gadget menu',
-  attributes: [
-    {
-      label: 'State',
-      before: { kind: 'badge', label: 'To do', tone: 'neutral' },
-      value: { kind: 'badge', label: 'In progress', tone: 'info' },
-    },
-    { label: 'Labels', value: { kind: 'tags', items: ['gk-request'] } },
-  ],
-}
+const jiraStoryHtml = `<style>${GALLERY_ITEM_CSS}</style><div class="c"><div class="top"><img class="ico" src="${STORY_GLYPH}" alt=""><span class="key">GADGETS &middot; new</span><span class="sp"></span><span class="loz t-n">To do</span></div><p class="ttl">Let people add gatekeepers to an existing Cloudflare OS install</p><p class="body">Customers can&#39;t add a gatekeeper without a new release. Draft fix in GitLab !776.</p><div class="sep"></div><dl class="attrs"><dt>For</dt><dd>External users (public catalog)</dd><dt>Effort</dt><dd>Medium</dd><dt>Labels</dt><dd><span class="tag">gk-request</span><span class="tag">gk-external</span></dd></dl></div>`
+
+const jiraEditHtml = `<style>${GALLERY_ITEM_CSS}</style><div class="c"><div class="top"><img class="ico" src="${STORY_GLYPH}" alt=""><span class="key">GADGETS-104</span><span class="sp"></span><span class="loz t-i">In progress</span></div><p class="ttl">Export a board as PDF from the gadget menu</p><div class="sep"></div><dl class="attrs"><dt>State</dt><dd><span class="loz muted">To do</span><span>&rarr;</span><span class="loz t-i">In progress</span></dd><dt>Labels</dt><dd><span class="tag">gk-request</span></dd></dl></div>`
+
+const gmailEnvelopeHtml = '<style>.m{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12.5px;line-height:18px}.hdr dt{color:var(--text-color-kumo-subtle,#666)}.hdr dd{margin:0;display:flex;flex-wrap:wrap;gap:4px}.pill{display:inline-flex;align-items:center;padding:0 7px;min-height:20px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}.sep{height:1px;background:var(--color-kumo-line,rgba(0,0,0,.08))}.subj{margin:0;font-size:15px;line-height:20px;font-weight:600}.body{margin:0;font-size:13.5px;line-height:20px}.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:8px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}</style><div class="m"><dl class="hdr"><dt>To</dt><dd><span class="pill">design-review@cloudflare.com</span></dd><dt>Cc</dt><dd><span class="pill">kenton@cloudflare.com</span></dd></dl><div class="sep"></div><p class="subj">Q1 gatekeeper resource cards rollout</p><p class="body">Hi team, here is the rollout brief covering Linear, GitHub, Gmail, and Calendar approval cards.</p><div><span class="chip">rollout-brief.pdf (142 KB)</span></div></div>'
+
+const calendarInviteHtml = '<style>.ev{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.cal{flex:none;width:44px;border-radius:10px;overflow:hidden;text-align:center;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}.mo{padding:2px 0;font-size:10px;font-weight:700;text-transform:uppercase;background:color-mix(in srgb,var(--color-kumo-info,#2563eb) 16%,transparent);color:var(--color-kumo-info,#2563eb)}.dy{padding:4px 0 5px;font-size:18px;line-height:20px;font-weight:700}.info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ttl{margin:0;font-size:15px;line-height:20px;font-weight:600}.meta{margin:0;font-size:13px;line-height:18px;color:var(--text-color-kumo-subtle,#666)}.guests{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.g{display:inline-flex;align-items:center;padding:0 7px;min-height:20px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}</style><div class="ev"><div class="cal"><div class="mo">Dec</div><div class="dy">18</div></div><div class="info"><p class="ttl">Gatekeeper cards design sync</p><p class="meta">Thu, Dec 18 &middot; 10:00 AM - 10:45 AM (America/New_York)</p><p class="meta">Google Meet &middot; Sends invitations to all guests</p><div class="guests"><span class="g">ada@cloudflare.com</span><span class="g">grace@cloudflare.com</span></div></div></div>'
 
 const request = {
   title: 'Create issue in PLAT',
@@ -209,18 +198,21 @@ export const CardBlocksPreview = () => {
           <Surface><FileView kind="none" name="Q3 forecast.xlsx" details="application/vnd.ms-excel · 48KB" onDownload={() => say('download the spreadsheet')} /></Surface>
         </Column>
       </Section>
-      <Section title="ActionCard (resource cards — expanded item, compact item, edit diff, restricted item with full exact request, service-logo fallback, sidebar preview tile — plus pending, standing approval, incomplete, waiting, Auto, failed, approved, denied)">
+      <Section title="ActionCard (gatekeeper-authored cardHtml for Jira, Gmail, and Calendar, pending inline approval, restricted verbatim bypass, service-logo fallback, and sidebar preview tile)">
         <Column>
           <ActionCard
-            title="Create Story in GADGETS"
+            title="Create Story: Let people add gatekeepers to an existing install"
             description="Create a new **Story** in project **GADGETS**."
             resource={{ title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' }}
             service={JIRA_MARK}
             fields={fields}
-            card={jiraStoryCard}
+            cardHtml={jiraStoryHtml}
             cardOpen={!of('card-expanded').open}
             onCardToggle={of('card-expanded').onToggle}
-            state="queued"
+            state="pending"
+            onApprove={after('approved')}
+            onDeny={after('denied')}
+            onAlwaysApprove={after('always approved')}
             {...of('card-expanded-req')}
           />
           <ActionCard
@@ -229,11 +221,37 @@ export const CardBlocksPreview = () => {
             resource={{ title: 'Jira · Gadgets board', url: 'https://jira.example.com/browse/GADGETS-104' }}
             service={JIRA_MARK}
             fields={fields}
-            card={jiraEditCard}
+            cardHtml={jiraEditHtml}
             cardOpen={of('card-compact').open}
             onCardToggle={of('card-compact').onToggle}
             state="queued"
             {...of('card-compact-req')}
+          />
+          <ActionCard
+            title="Send email: Q1 gatekeeper resource cards rollout"
+            description="Send an email from `ada@cloudflare.com`."
+            resource={{ title: 'Gmail · ada@cloudflare.com', url: 'https://mail.google.com/mail/u/0/' }}
+            service={GMAIL_MARK}
+            fields={fields}
+            cardHtml={gmailEnvelopeHtml}
+            cardOpen={!of('card-gmail').open}
+            onCardToggle={of('card-gmail').onToggle}
+            state="pending"
+            onApprove={after('approved')}
+            onDeny={after('denied')}
+            {...of('card-gmail-req')}
+          />
+          <ActionCard
+            title="Create calendar event: Gatekeeper cards design sync"
+            description="Create an event on calendar `primary`."
+            resource={{ title: 'Google Calendar · Primary', url: 'https://calendar.google.com/calendar/u/0/' }}
+            service={GCAL_MARK}
+            fields={fields}
+            cardHtml={calendarInviteHtml}
+            cardOpen={!of('card-cal').open}
+            onCardToggle={of('card-cal').onToggle}
+            state="queued"
+            {...of('card-cal-req')}
           />
           <ActionCard
             title="Create Story in GADGETS"
@@ -241,7 +259,7 @@ export const CardBlocksPreview = () => {
             resource={{ title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' }}
             service={JIRA_MARK}
             fields={fields}
-            card={jiraStoryCard}
+            cardHtml={jiraStoryHtml}
             cardOpen={true}
             onCardToggle={() => {}}
             state="pending"

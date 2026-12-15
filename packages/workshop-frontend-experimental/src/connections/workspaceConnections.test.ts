@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ADMIN_CONNECTION_ID, type AgentSpawnerInfo, type GatekeeperVendorInfo, type ObserverBindingNeed } from '@gadgets/workshop-shared/api'
+import { acquireConnections } from './useWorkspaceConnections'
 import { actionServiceOf, readWorkspaceConnections, workspaceConnectionsOf } from './workspaceConnections'
 
 const NEEDS: ObserverBindingNeed[] = [
@@ -84,5 +85,52 @@ describe('readWorkspaceConnections', () => {
       },
     )
     expect(connections).toEqual([{ id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github', url: 'https://github.com/cloudflare/gadgets' }, { id: 5, title: 'Deployment admin', kind: 'admin' }])
+  })
+})
+
+describe('acquireConnections', () => {
+  it('shares an in-flight read across concurrent callers but reads afresh after settling', async () => {
+    let calls = 0
+    const deferred = Promise.withResolvers<ObserverBindingNeed[]>()
+    const api = {
+      openWorkspace: vi.fn<() => {
+        listObserverRequirements: () => Promise<ObserverBindingNeed[]>
+        listAgentSpawners: () => Promise<AgentSpawnerInfo[]>
+        [Symbol.dispose]: () => void
+      }>(() => {
+        const call = ++calls
+        return {
+          listObserverRequirements: () => (call === 1
+            ? deferred.promise
+            : Promise.resolve([
+              ...NEEDS,
+              { gatekeeperId: 9, vendorId: 'github', resourceTitle: 'new/repo', resourceUrl: 'https://github.com/new/repo' },
+            ])),
+          listAgentSpawners: async () => [],
+          [Symbol.dispose]: vi.fn<() => void>(),
+        }
+      }),
+      listGatekeeperVendors: vi.fn<() => Promise<GatekeeperVendorInfo[]>>(async () => [GITHUB]),
+    }
+
+    // Two concurrent mounts (e.g. chat library + ChatPane) share one RPC while in flight.
+    const first = acquireConnections(api as never, 'ws-1', 0)
+    const second = acquireConnections(api as never, 'ws-1', 0)
+    expect(api.openWorkspace).toHaveBeenCalledTimes(1)
+    expect(first.promise).toBe(second.promise)
+
+    deferred.resolve(NEEDS)
+    expect((await first.promise).map(({ id }) => id)).toEqual([3, 5])
+    expect((await second.promise).map(({ id }) => id)).toEqual([3, 5])
+
+    // Even while `first` stays mounted at revision 0, a dialog opening later reads afresh and sees
+    // the connection added elsewhere.
+    const reopened = acquireConnections(api as never, 'ws-1', 0)
+    expect(api.openWorkspace).toHaveBeenCalledTimes(2)
+    expect((await reopened.promise).map(({ id }) => id)).toEqual([3, 5, 9])
+
+    first.release()
+    second.release()
+    reopened.release()
   })
 })

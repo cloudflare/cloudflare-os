@@ -1,18 +1,20 @@
 import { useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { Badge } from '@cloudflare/kumo'
+import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { cn } from '@cloudflare/kumo/utils'
-import { SecurityCheckIcon } from '@/components/icons'
+import { ArrowRight01Icon, SecurityCheckIcon } from '@/components/icons'
 import { Button, Markdown, useReducedMotion } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { Disclosure } from '@/components/Disclosure'
 import { ServiceLogo } from '@/components/ServiceLogo'
+import { ActionCardFrame, ResourceSidebarTile } from './ActionCardFrame'
 import { ActionFields, type ActionField } from './ActionFields'
 import { CardNote } from './CardNote'
-import { ResourceItemCard, ResourceSidebarTile, type ResourceCardData } from './ResourceCard'
 import { ResourceLink, type ResourceLinkProps } from './ResourceLink'
 import { StatusPill } from './StatusPill'
 import { usePending, type ActionResult } from './usePending'
+import '@/components/Disclosure.css'
 
 type Request = {
   title: string
@@ -22,9 +24,9 @@ type Request = {
   /** Service or resource-type mark shown in the header circle when known; falls back to the shield. */
   service?: { name: string; logoUrl?: string }
   fields: ActionField[]
-  /** Opted-in structured resource preview built from annotated fields (Tier 1). */
-  card?: ResourceCardData
-  /** Compact clickable tile leading to the sidebar preview when the connection draws one (Tier 3). */
+  /** Optional gatekeeper-authored static HTML card (`ActionDescription.cardHtml`). */
+  cardHtml?: string
+  /** Compact clickable tile leading to the sidebar preview when the connection draws one. */
   sidebarPreview?: { headline: string; detail?: string; onOpen: () => void }
 }
 
@@ -32,19 +34,24 @@ export type ActionCardProps = Request & {
   /** Whether the exact verbatim request is showing (`aria-describedby` target). Starts folded away. */
   open: boolean
   onToggle: () => void
-  /** Whether `card` is expanded vs. folded to its one-line compact bar. Independent of `open`. */
+  /** Whether `cardHtml` is expanded vs. collapsed. Independent of `open`. */
   cardOpen?: boolean
   onCardToggle?: () => void
+  /**
+   * The workspace has read sensitive data: previews (`cardHtml` and `sidebarPreview`) are skipped
+   * in every state, and waiting actions show the full verbatim request uncollapsible under a warning.
+   */
+  restricted?: boolean
+  /**
+   * Holds off mounting previews while workspace restriction metadata is still loading, without
+   * showing the sensitive-data warning banner.
+   */
+  suppressPreview?: boolean
 } & (
   | {
       state: 'pending'
       /** Part of what the action will send is not in its description. */
       incomplete?: boolean
-      /**
-       * The workspace has read sensitive data: the request is shown in full, to be read before
-       * approving, and cannot be folded away.
-       */
-      restricted?: boolean
       /** Why it could not be applied when last tried, in a sentence or two. */
       failure?: string
       /** Left out for one that cannot be applied, which can only be denied. */
@@ -61,7 +68,6 @@ export type ActionCardProps = Request & {
       /** A chat in Auto applies it by itself, with nobody asked: it says Auto where it will say it was approved. */
       automatic?: boolean
       incomplete?: boolean
-      restricted?: boolean
       /** Why it could not be applied when last tried, in a sentence or two. */
       failure?: string
     }
@@ -86,31 +92,76 @@ const RequestBody = ({ description, fields, uncapped }: Pick<Request, 'descripti
  * the conversation without filling it. Only a restricted workspace shows it in full.
  */
 export const ActionCard = (props: ActionCardProps) => {
-  const { title, description, resource, service, fields, card, sidebarPreview, open, onToggle, cardOpen = true, onCardToggle } = props
+  const {
+    title, description, resource, service, fields, cardHtml, sidebarPreview,
+    open, onToggle, cardOpen = true, onCardToggle, suppressPreview,
+  } = props
   const [pending, run] = usePending()
   const id = useId()
   const hasRequest = description !== '' || fields.length > 0
-  const hasVisualSurface = card !== undefined || sidebarPreview !== undefined
+  const allowPreview = props.restricted !== true && suppressPreview !== true
+  const hasCard = allowPreview && cardHtml !== undefined && cardHtml !== ''
+  const hasSidebar = allowPreview && !hasCard && sidebarPreview !== undefined
+  const hasVisualSurface = hasCard || hasSidebar
   // It says Auto, or said so before it was decided: its word then changes where it is.
   const automatic = props.state === 'queued' && props.automatic === true
   const decided = props.state === 'approved' || props.state === 'denied'
   const [saidAuto, setSaidAuto] = useState(false)
   if (automatic && !saidAuto) setSaidAuto(true)
-  const request = hasRequest && (
-    <Disclosure
-      open={open}
-      onToggle={onToggle}
-      summary={hasVisualSurface ? 'Exact request' : 'Request'}
-      className="-mx-2 -my-1"
-      triggerClassName={hasVisualSurface ? 'text-xs' : undefined}
+  // One stable toggle trigger for `cardHtml` keeps keyboard focus intact across expand/collapse,
+  // and sits on the same quiet row as `Exact request` so collapsed cards mount zero iframes.
+  const previewTrigger = hasCard && onCardToggle && (
+    <button
+      type="button"
+      aria-expanded={cardOpen}
+      onClick={onCardToggle}
+      className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-left text-xs text-kumo-subtle hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
     >
-      <div
-        id={`${id}-request`}
-        className="mx-2 mt-2 mb-1 flex flex-col gap-3 rounded-xl px-3.5 py-3 ring-1 ring-inset ring-kumo-line"
-      >
-        <RequestBody description={description} fields={fields} />
-      </div>
-    </Disclosure>
+      <span>{cardOpen ? 'Hide preview' : 'Preview'}</span>
+      <ArrowRight01Icon
+        aria-hidden="true"
+        weight="bold"
+        className={cn('size-3 shrink-0 transition-transform motion-reduce:transition-none', cardOpen && 'rotate-90')}
+      />
+    </button>
+  )
+  const request = hasRequest && (
+    hasCard && onCardToggle
+      ? (
+        <Collapsible.Root open={open} onOpenChange={onToggle} className="-mx-2 -my-1 flex min-w-0 flex-col">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {previewTrigger}
+            <Collapsible.Trigger className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-left text-xs text-kumo-subtle hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring">
+              <span>Exact request</span>
+              <ArrowRight01Icon aria-hidden="true" weight="bold" className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90 motion-reduce:transition-none" />
+            </Collapsible.Trigger>
+          </div>
+          <Collapsible.Panel className="disclosure-panel">
+            <div
+              id={`${id}-request`}
+              className="mx-2 mt-2 mb-1 flex flex-col gap-3 rounded-xl px-3.5 py-3 ring-1 ring-inset ring-kumo-line"
+            >
+              <RequestBody description={description} fields={fields} />
+            </div>
+          </Collapsible.Panel>
+        </Collapsible.Root>
+      )
+      : (
+        <Disclosure
+          open={open}
+          onToggle={onToggle}
+          summary={hasVisualSurface ? 'Exact request' : 'Request'}
+          className="-mx-2 -my-1"
+          triggerClassName={hasVisualSurface ? 'text-xs' : undefined}
+        >
+          <div
+            id={`${id}-request`}
+            className="mx-2 mt-2 mb-1 flex flex-col gap-3 rounded-xl px-3.5 py-3 ring-1 ring-inset ring-kumo-line"
+          >
+            <RequestBody description={description} fields={fields} />
+          </div>
+        </Disclosure>
+      )
   )
   const heading = (
     <div className="flex items-start gap-3">
@@ -168,15 +219,8 @@ export const ActionCard = (props: ActionCardProps) => {
     <Card className="w-full">
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
-        {card && (
-          <ResourceItemCard
-            card={card}
-            fallbackTitle={title}
-            expanded={cardOpen}
-            onToggle={onCardToggle ?? (() => {})}
-          />
-        )}
-        {!card && sidebarPreview && (
+        {hasCard && cardOpen && <ActionCardFrame html={cardHtml} title={title} />}
+        {hasSidebar && (
           <ResourceSidebarTile
             headline={sidebarPreview.headline}
             detail={sidebarPreview.detail}
@@ -197,7 +241,7 @@ export const ActionCard = (props: ActionCardProps) => {
               <RequestBody description={description} fields={fields} uncapped />
             </div>
           )
-          : request}
+          : request || (previewTrigger && <div className="-mx-2 -my-1 flex items-center">{previewTrigger}</div>)}
         <Fold shown={incomplete}>
           <CardNote id={`${id}-incomplete`} tone="caution">
             This description is incomplete: part of what this action will send isn’t shown.

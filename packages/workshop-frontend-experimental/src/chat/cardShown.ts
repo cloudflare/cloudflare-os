@@ -16,7 +16,7 @@ export const cardShownKeys = (actionId: number): CardShownKeys => ({
   hidden: `action:${actionId}:card-hidden`,
 })
 
-/** Whether the resource card is expanded: the viewer's choice when made, else `byDefault`. */
+/** Whether the action card preview is expanded: the viewer's choice when made, else `byDefault`. */
 export const isCardExpanded = (open: Pick<ReadonlySet<string>, 'has'>, keys: CardShownKeys, byDefault: boolean) =>
   open.has(keys.shown) || (!open.has(keys.hidden) && byDefault)
 

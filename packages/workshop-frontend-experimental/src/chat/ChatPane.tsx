@@ -252,6 +252,11 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const uploads = useDraftUploads(workspaceId, undefined, workspace?.storageBytes)
   const look = useWorkspaceLooks()[workspaceId]
   const restricted = workspace?.containsRestrictedData === true
+  // Hold off mounting `cardHtml` or sidebar previews until `LiveWorkspace` has delivered this
+  // workspace's live metadata (including `containsRestrictedData`), so a restricted workspace
+  // never flashes an unredacted preview before its restriction policy arrives.
+  const restrictionKnown = workspace !== undefined && workspaces.status === 'ready' && workspaces.liveIds?.has(workspaceId) === true
+  const suppressPreview = !restrictionKnown
   // In Auto, what it still asks about is what its organization requires approval for.
   const automatic = chat.status === 'ready' && chat.mode === 'auto'
   // Review until the chat's own is read, as a new chat is.
@@ -425,21 +430,22 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
         id: item.key,
         sequence,
         content: (
-          <ChatItemView
-            item={item}
-            disclosure={disclosure}
-            handlers={handlers}
-            restricted={restricted}
-            automatic={automatic}
-            // The list wraps every row, so messages in a run are told about each other.
-            joinsAbove={continuesRun(items[index - 1], item)}
-            joinsBelow={index + 1 < items.length && continuesRun(item, items[index + 1])}
-            tracedWhileShown={handedTraces.keys.has(item.key)}
-          />
-        ),
-      }
-    }) ?? []
-  }, [items, disclosure, handlers, restricted, automatic, handedTraces.keys])
+            <ChatItemView
+              item={item}
+              disclosure={disclosure}
+              handlers={handlers}
+              restricted={restricted}
+              suppressPreview={suppressPreview}
+              automatic={automatic}
+              // The list wraps every row, so messages in a run are told about each other.
+              joinsAbove={continuesRun(items[index - 1], item)}
+              joinsBelow={index + 1 < items.length && continuesRun(item, items[index + 1])}
+              tracedWhileShown={handedTraces.keys.has(item.key)}
+            />
+          ),
+        }
+      }) ?? []
+    }, [items, disclosure, handlers, restricted, suppressPreview, automatic, handedTraces.keys])
 
   // Resolves to whether the message went; until it has, the draft stays.
   const sendMessage = useHandler(async (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => {
@@ -581,7 +587,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
           <LiveRows>
             {chat.pinned.map((item) => (
               <LiveRows.Row key={item.key} id={item.key}>
-                <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} automatic={automatic} />
+                <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} suppressPreview={suppressPreview} automatic={automatic} />
               </LiveRows.Row>
             ))}
             {chat.keep && (

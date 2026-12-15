@@ -23,6 +23,7 @@ import { ConnectionNotice } from '@/rpc/ConnectionNotice'
 import { ConnectionNoticeContext } from '@/rpc/ConnectionNoticeContext'
 import { PublicApiContext } from '@/rpc/PublicApiContext'
 import { WorkspacePane, type WorkspaceTab } from '@/workspaces/WorkspacePane'
+import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
 import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
 
@@ -141,6 +142,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   /** Over the chat, such as the player's controls. */
   children: ReactNode
 }) => {
+  useLiveWorkspace(MOCK_WORKSPACE_ID)
   const [open, setOpen] = useState<string>()
   const named = parseAsideRef(open)
   // What is shown, for the handlers below, which are made once.

@@ -7,21 +7,22 @@ type ActiveRead = {
   promise: Promise<WorkspaceConnection[]>
 }
 
-// Share one in-flight/active read across mounted consumers of the same (api, workspaceId, revision)
-// — e.g. the app frame's library, the header picker and ChatPane — so opening a chat does not run
-// duplicate `listObserverRequirements` / `listAgentSpawners` scans. Evicted as soon as the last
-// consumer closes or unmounts so dialogs still read afresh on reopen.
-const activeReads = new WeakMap<object, Map<string, ActiveRead>>()
+// Share one in-flight read across consumers mounting together for the same (api, workspaceId,
+// revision) — e.g. the chat library and ChatPane — without pinning a settled snapshot: the entry
+// evicts as soon as the promise settles (or every caller unmounts), so dialogs reopened later read
+// afresh even when a chat remains mounted at revision 0.
+const inFlightReads = new WeakMap<object, Map<string, ActiveRead>>()
 
-const acquireConnections = (
-  api: ApiSession['api'],
+/** @internal Exposed for unit tests covering concurrent dedup and fresh reads after settle. */
+export const acquireConnections = (
+  api: Pick<ApiSession['api'], 'openWorkspace' | 'listGatekeeperVendors'>,
   workspaceId: string,
   revision: number,
 ): { promise: Promise<WorkspaceConnection[]>; release: () => void } => {
-  let byKey = activeReads.get(api)
+  let byKey = inFlightReads.get(api)
   if (!byKey) {
     byKey = new Map()
-    activeReads.set(api, byKey)
+    inFlightReads.set(api, byKey)
   }
   const key = `${workspaceId}\0${revision}`
   let entry = byKey.get(key)
@@ -32,10 +33,12 @@ const acquireConnections = (
       .finally(() => overseer[Symbol.dispose]())
     entry = { refs: 0, promise }
     byKey.set(key, entry)
-    // Don't pin a rejected read for later subscribers once the caller sees it fail.
-    promise.catch(() => {
+    const evict = () => {
       if (byKey.get(key) === entry) byKey.delete(key)
-    })
+    }
+    // Use two-arg `.then(evict, evict)` rather than `.finally(evict)` so a rejected read does not
+    // create an unhandled derived rejection when callers attach their own error handler.
+    promise.then(evict, evict)
   }
   entry.refs++
   let released = false

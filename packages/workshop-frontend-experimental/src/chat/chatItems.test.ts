@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AiChatMessage } from '@gadgets/workshop-shared/api'
-import { continuesRun, outOfCreditsAt, resourceCardOf, toChatFeed, type ChatFeed, type ChatItem } from './chatItems'
+import { continuesRun, outOfCreditsAt, toChatFeed, type ChatFeed, type ChatItem } from './chatItems'
 import { DisclosureStore } from './DisclosureStore'
 import { cardShownKeys, isCardExpanded, toggleCardExpanded } from './cardShown'
 import recordedDevChat from './fixtures/dev-chat.json'
@@ -788,54 +788,32 @@ describe('toChatFeed', () => {
     })
   })
 
-  describe('resource cards', () => {
-    const storyIcon = { url: 'data:image/svg+xml,%3Csvg/%3E' }
-    const ticketFields = (title: string) => [
-      { label: 'Team ID', kind: 'inline' as const, value: 'team-uuid', display: { role: 'audit' as const } },
-      { label: 'Key', kind: 'inline' as const, value: 'GADGETS · new', display: { role: 'key' as const, icon: storyIcon } },
-      { label: 'Title', kind: 'inline' as const, value: title, display: { role: 'title' as const } },
-      { label: 'Description', kind: 'text' as const, value: 'Summary body', display: { role: 'body' as const } },
-      { label: 'Status', kind: 'inline' as const, value: 'To do', display: { role: 'status' as const, tone: 'neutral' as const } },
-      { label: 'Labels', kind: 'list' as const, items: ['gk-request', 'gk-external'], display: { role: 'detail' as const } },
-    ]
+  describe('action cardHtml previews', () => {
+    const sampleHtml = (title: string) => `<div><p>${title}</p></div>`
 
-    it('keeps unannotated and audit-only fields on the fallback Request card', () => {
-      expect(resourceCardOf([{ label: 'Incident', kind: 'inline', value: '#4821' }])).toBeUndefined()
-      expect(resourceCardOf([{ label: 'Team ID', kind: 'inline', value: 'uuid', display: { role: 'audit' } }])).toBeUndefined()
-      expect(resourceCardOf([{ label: 'Title', kind: 'json', value: '"a\\u202eb"', display: { role: 'title' } }])).toBeUndefined()
-    })
+    it('ignores absent, blank, and non-string cardHtml values', () => {
+      const plain = action({ title: 'Plain action', fields: [{ label: 'Incident', kind: 'inline', value: '#4821' }] })
+      const blank = action({ title: 'Blank card', cardHtml: '   \n  ' })
+      const invalid = action({ title: 'Non-string card', cardHtml: 42 as unknown as string })
 
-    it('projects annotated fields into slots, paired diffs, and hides audit IDs', () => {
-      const card = resourceCardOf([
-        { label: 'Issue ID', kind: 'inline', value: 'uuid-1', display: { role: 'audit' } },
-        { label: 'Key', kind: 'inline', value: 'ENG-42', display: { role: 'key', icon: storyIcon } },
-        { label: 'Current state', kind: 'inline', value: 'To do', display: { tone: 'neutral', diff: { id: 'state', side: 'before' } } },
-        { label: 'State', kind: 'inline', value: 'In progress', display: { role: 'status', tone: 'info', diff: { id: 'state', side: 'after' } } },
-        { label: 'Labels', kind: 'list', items: ['ui'], display: { role: 'detail' } },
+      const feed = toChatFeed(history([plain, blank, invalid]), viewer)
+      const cards = only(feed, 'action')
+      expect(cards.map(({ cardHtml, cardExpandedByDefault }) => [cardHtml, cardExpandedByDefault])).toEqual([
+        [undefined, undefined],
+        [undefined, undefined],
+        [undefined, undefined],
       ])
-      expect(card).toEqual({
-        iconUrl: storyIcon.url,
-        key: 'ENG-42',
-        status: { label: 'In progress', tone: 'info' },
-        attributes: [
-          {
-            label: 'State',
-            before: { kind: 'badge', label: 'To do', tone: 'neutral' },
-            value: { kind: 'badge', label: 'In progress', tone: 'info' },
-          },
-          { label: 'Labels', value: { kind: 'tags', items: ['ui'] } },
-        ],
-      })
     })
 
-    it('starts only the first item card in each turn expanded and preserves explicit user choices across loadEarlier', () => {
-      const first = action({ title: 'Create Story 1', fields: ticketFields('First ticket') })
-      const second = action({ title: 'Create Story 2', fields: ticketFields('Second ticket') })
-      const nextTurn = action({ title: 'Create Story 3', fields: ticketFields('Third ticket') })
+    it('starts only the first cardHtml in each turn expanded and preserves explicit user choices across loadEarlier', () => {
+      const first = action({ title: 'Create Story 1', cardHtml: sampleHtml('First ticket') })
+      const second = action({ title: 'Create Story 2', cardHtml: sampleHtml('Second ticket') })
+      const nextTurn = action({ title: 'Create Story 3', cardHtml: sampleHtml('Third ticket') })
 
       // Before loadEarlier, `second` was the first loaded card in the turn.
       const tailOnly = toChatFeed(history([second], 5), viewer)
       const [secondBefore] = only(tailOnly, 'action')
+      expect(secondBefore.cardHtml).toBe(sampleHtml('Second ticket'))
       expect(secondBefore.cardExpandedByDefault).toBe(true)
 
       // Viewer explicitly collapses `second`.
@@ -844,7 +822,7 @@ describe('toChatFeed', () => {
       toggleCardExpanded(disclosure, keys, true)
       expect(isCardExpanded({ has: disclosure.isOpen }, keys, true)).toBe(false)
 
-      // Prepending `first` makes `second` compact by default and `first` expanded; next turn resets.
+      // Prepending `first` makes `second` collapsed by default and `first` expanded; next turn resets.
       const full = toChatFeed(history([user('draft tickets'), first, second, user('one more'), nextTurn]), viewer, tailOnly)
       const cards = only(full, 'action')
       expect(cards.map(({ cardExpandedByDefault }) => cardExpandedByDefault)).toEqual([true, false, true])

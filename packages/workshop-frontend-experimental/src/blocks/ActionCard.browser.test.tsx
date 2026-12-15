@@ -1,19 +1,20 @@
 /* eslint-disable react/react-in-jsx-scope */
-// ActionCard & ResourceCard behavior in real Chromium: expand/compact toggle, independent Exact
-// request disclosure, restricted forced-open verbatim fields, render-time icon gate, and sidebar
-// preview tile click.
+// ActionCard & ActionCardFrame behavior in real Chromium: static Kumo-themed sandboxed iframe,
+// nonced CSP blocking gatekeeper scripts and inline handlers, auto-height + live theme updates,
+// focus-preserving Preview toggle with zero iframe while collapsed, restricted-mode suppression
+// of previews across all states, 390px long-status wrapping, and sidebar tile activation.
 
 import { useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ActionCard } from './ActionCard'
-import type { ResourceCardData } from './ResourceCard'
 import '@/styles.css'
 
 let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  document.documentElement.dataset.mode = 'light'
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
 })
@@ -23,68 +24,66 @@ afterEach(() => {
   container.remove()
 })
 
-const VALID_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2363BA3C'/%3E%3C/svg%3E"
-
-const SAMPLE_CARD: ResourceCardData = {
-  iconUrl: VALID_ICON,
-  key: 'GADGETS-104',
-  status: { label: 'In progress', tone: 'info' },
-  title: 'Export board as PDF',
-  body: 'Adds PDF export to the gadget menu.',
-  attributes: [
-    {
-      label: 'State',
-      before: { kind: 'badge', label: 'To do', tone: 'neutral' },
-      value: { kind: 'badge', label: 'In progress', tone: 'info' },
-    },
-    { label: 'Labels', value: { kind: 'tags', items: ['gk-request', 'gk-external'] } },
-  ],
-}
+const SAMPLE_CARD_HTML = '<style>.c{padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.ttl{margin:0;font-size:15px;font-weight:600}.body{margin:8px 0 0;font-size:14px}</style><div class="c"><p class="ttl">Export board as PDF</p><p class="body">Adds PDF export to the gadget menu.</p></div>'
 
 const SAMPLE_FIELDS = [
   { label: 'Issue ID', kind: 'inline' as const, value: '99812' },
   { label: 'New state', kind: 'inline' as const, value: 'In progress' },
 ]
 
-const StatefulCard = ({ initialCardOpen = false, restricted = false, card = SAMPLE_CARD }: {
+const StatefulCard = ({
+  initialCardOpen = false,
+  restricted = false,
+  suppressPreview = false,
+  cardHtml = SAMPLE_CARD_HTML,
+  state = 'pending',
+}: {
   initialCardOpen?: boolean
   restricted?: boolean
-  card?: ResourceCardData
+  suppressPreview?: boolean
+  cardHtml?: string
+  state?: 'pending' | 'approved'
 }) => {
   const [open, setOpen] = useState(false)
   const [cardOpen, setCardOpen] = useState(initialCardOpen)
-  return (
-    <ActionCard
-      title="Move GADGETS-104 to In progress"
-      description="Change the state of **GADGETS-104**."
-      fields={SAMPLE_FIELDS}
-      card={card}
-      cardOpen={cardOpen}
-      onCardToggle={() => setCardOpen((was) => !was)}
-      open={open}
-      onToggle={() => setOpen((was) => !was)}
-      state="pending"
-      restricted={restricted}
-      onApprove={() => {}}
-      onDeny={() => {}}
-    />
-  )
+  const common = {
+    title: 'Move GADGETS-104 to In progress',
+    description: 'Change the state of **GADGETS-104**.',
+    fields: SAMPLE_FIELDS,
+    cardHtml,
+    cardOpen,
+    onCardToggle: () => setCardOpen((was) => !was),
+    open,
+    onToggle: () => setOpen((was) => !was),
+    restricted,
+    suppressPreview,
+  }
+  return state === 'approved'
+    ? <ActionCard {...common} state="approved" resolution="Approved by Ada" />
+    : <ActionCard {...common} state="pending" onApprove={() => {}} onDeny={() => {}} />
 }
 
-it('toggles compact and expanded item cards independently from Exact request', async () => {
+it('mounts no iframe while collapsed, preserves focus on toggle, auto-sizes, and keeps Exact request independent', async () => {
   root.render(<StatefulCard initialCardOpen={false} />)
 
-  const compact = await vi.waitUntil(() => container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]'))
-  expect(compact.textContent).toContain('Export board as PDF')
-  expect(compact.textContent).toContain('In progress')
-  // Full attributes and audit ID are hidden while compact and Exact request is shut.
-  expect(container.textContent).not.toContain('gk-request')
+  const previewBtn = await vi.waitUntil(() =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Preview')),
+  )
+  expect(previewBtn.getAttribute('aria-expanded')).toBe('false')
+  expect(container.querySelector('iframe')).toBeNull()
   expect(container.textContent).not.toContain('99812')
 
-  // Expand the item card — attributes and diff appear, Exact request remains shut.
-  compact.click()
-  await vi.waitUntil(() => container.textContent?.includes('gk-request'))
-  expect(container.textContent).toContain('To do')
+  // Focus and toggle open — the same button stays mounted and focused while the iframe mounts and resizes.
+  previewBtn.focus()
+  expect(document.activeElement).toBe(previewBtn)
+  previewBtn.click()
+
+  const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
+  expect(document.activeElement).toBe(previewBtn)
+  expect(previewBtn.getAttribute('aria-expanded')).toBe('true')
+  expect(previewBtn.textContent).toContain('Hide preview')
+
+  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
   expect(container.textContent).not.toContain('99812')
 
   // Open Exact request — literal audit ID becomes visible and wires into Approve's aria-describedby.
@@ -94,31 +93,75 @@ it('toggles compact and expanded item cards independently from Exact request', a
   await vi.waitUntil(() => container.textContent?.includes('99812'))
 
   const approve = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Approve')
-  const describedBy = approve?.getAttribute('aria-describedby') ?? ''
-  expect(describedBy).toContain('-request')
+  expect(approve?.getAttribute('aria-describedby') ?? '').toContain('-request')
+
+  // Collapse again — iframe unmounts and focus remains on the trigger.
+  previewBtn.click()
+  await vi.waitUntil(() => container.querySelector('iframe') === null)
+  expect(document.activeElement).toBe(previewBtn)
 })
 
-it('keeps full uncapped verbatim fields visible and uncollapsible in restricted mode', async () => {
-  root.render(<StatefulCard initialCardOpen={false} restricted />)
+it('blocks injected scripts and inline event handlers inside cardHtml via per-mount CSP nonce', async () => {
+  const escaped = vi.fn<() => void>()
+  const onMessage = (event: MessageEvent) => {
+    if (event.data === 'xss-ran') escaped()
+  }
+  window.addEventListener('message', onMessage)
+  try {
+    const hostile = `${SAMPLE_CARD_HTML}<script>parent.postMessage("xss-ran","*")</script><img src="data:image/gif;base64,invalid" onerror="parent.postMessage('xss-ran','*')"><form name="body"></form>`
+    root.render(<StatefulCard initialCardOpen={true} cardHtml={hostile} />)
+
+    const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
+    // Host resize bootstrap still runs even with `<form name="body">` clobbering attempt.
+    await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(escaped).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('message', onMessage)
+  }
+})
+
+it('suppresses both cardHtml and sidebar previews in restricted mode and while workspace policy is loading', async () => {
+  const onOpen = vi.fn<() => void>()
+  root.render(
+    <>
+      <StatefulCard initialCardOpen={true} restricted />
+      <StatefulCard initialCardOpen={true} restricted state="approved" />
+      <StatefulCard initialCardOpen={true} suppressPreview />
+      <ActionCard
+        title="Edit Google Doc"
+        description="Replace text in tab **Goals**."
+        fields={[{ label: 'Text', kind: 'text', value: 'Secret edit' }]}
+        sidebarPreview={{ headline: 'Replace text in tab Goals', detail: 'Gadgets Q1 plan', onOpen }}
+        open={false}
+        onToggle={() => {}}
+        state="pending"
+        restricted
+        onApprove={() => {}}
+        onDeny={() => {}}
+      />
+    </>,
+  )
 
   await vi.waitUntil(() => container.textContent?.includes('99812'))
   expect(container.textContent).toContain('This workspace has read sensitive data')
-  expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('Exact request'))).toBe(false)
+  expect(container.querySelectorAll('iframe')).toHaveLength(0)
+  expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('Replace text in tab Goals'))).toBe(false)
+  expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('Preview'))).toBe(false)
 })
 
-it('blocks non-data-image URLs at render time and renders valid inline SVG data images in <img>', async () => {
-  root.render(
-    <StatefulCard
-      initialCardOpen={true}
-      card={{ ...SAMPLE_CARD, iconUrl: 'https://tracker.example/pixel.svg' }}
-    />,
-  )
-  await vi.waitUntil(() => container.textContent?.includes('Export board as PDF'))
-  expect(container.querySelector('img')).toBeNull()
+it('keeps long workflow status badges inside a 390px card without horizontal overflow', async () => {
+  const longStatus = 'Waiting for external vendor security and compliance architecture sign-off review'
+  const cardHtml = `<style>.c{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5)}.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}.loz{display:inline-flex;min-width:0;max-width:100%;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;overflow-wrap:anywhere}</style><div class="c"><div class="top"><span>ENG-42</span><span class="loz">${longStatus}</span></div></div>`
+  container.style.width = '390px'
+  root.render(<StatefulCard initialCardOpen={true} cardHtml={cardHtml} />)
 
-  root.render(<StatefulCard initialCardOpen={true} card={SAMPLE_CARD} />)
-  const img = await vi.waitUntil(() => container.querySelector('img'))
-  expect(img.src).toBe(VALID_ICON)
+  const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
+  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
+  expect(iframe.getBoundingClientRect().width).toBeLessThanOrEqual(390)
+  const previewBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Hide preview'))
+  expect(previewBtn).toBeDefined()
+  expect(previewBtn!.getBoundingClientRect().right).toBeLessThanOrEqual(390)
 })
 
 it('opens the sidebar preview when clicking the Tier 3 sidebar tile', async () => {

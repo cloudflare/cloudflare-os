@@ -233,12 +233,14 @@ export class MockOverseer {
     this.#agents = scenario.agents ?? { spawners: [], gadgets: [], runs: [] }
     // The gadgets bound to them are listed from the start.
     for (const { id, title } of this.#agents.gadgets) this.#gadgets.set(id, new MockGadget(title, () => this.#backUp()))
+    const initialPending = this.#queued().length
     this.#metadata = {
       id: CHAT_ID,
       title: scenario.title,
       started: scenario.history[0]?.timestamp ?? new Date(0),
       lastActive: scenario.history.at(-1)?.timestamp ?? new Date(0),
       mode: scenario.mode === 'auto' && scenario.restricted ? 'review' : scenario.mode ?? 'review',
+      ...(initialPending ? { pendingActions: initialPending } : {}),
     }
     this.player = new ScriptPlayer(scenario.script, (step) => this.#run(step))
   }
@@ -588,6 +590,12 @@ export class MockOverseer {
   /** The workspace as its page reads it: the viewer's own, unless the scenario names its owner. */
   async getMetadata(): Promise<WorkspaceMetadata> {
     return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted, storageBytes: this.#storageBytes }
+  }
+
+  /** Mirrors live workspace metadata subscription so mock scenarios exercise `useLiveWorkspace`. */
+  async subscribeToMetadata(callback: (metadata: WorkspaceMetadata) => void): Promise<Disposable> {
+    callback(await this.getMetadata())
+    return { [Symbol.dispose]() {} }
   }
 
   /** Everyone with access but the owner: whoever else is there, each let in by the owner to edit. */

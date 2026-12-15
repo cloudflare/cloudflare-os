@@ -1,7 +1,6 @@
 import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
-import type { ResourceAttribute, ResourceAttrValue, ResourceCardData, ResourceTone } from '@/blocks/ResourceCard'
 import { webUrl } from '@gadgets/ui'
 import { answerParts } from './answerParts'
 import { toolIcon, toolLabel, toolSections, type ToolIcon, type ToolSection } from './toolCalls'
@@ -161,11 +160,11 @@ export type ActionItem = Row & {
    * (`ActionDescription.location`), which that code draws where it draws its resource.
    */
   location?: { anchor: string; label: string }
-  /** Opted-in structured resource preview derived from annotated `ActionField`s (Tier 1). */
-  card?: ResourceCardData
+  /** Optional gatekeeper-authored static HTML card (`ActionDescription.cardHtml`). */
+  cardHtml?: string
   /**
-   * Whether `card` starts expanded by default: true for the first item card in a turn, false
-   * (compact one-line bar) for subsequent item cards in that turn or rows loaded out of turn.
+   * Whether `cardHtml` starts expanded by default: true for the first card in a turn, false
+   * (collapsed) for subsequent cards in that turn or rows loaded out of turn.
    */
   cardExpandedByDefault?: boolean
   /**
@@ -500,123 +499,12 @@ const failureOf = ({ message, retryable, outcomeUnknown }: NonNullable<ActionLog
   retryable,
 })
 
-const attrValueOf = (field: ActionField): ResourceAttrValue | undefined => {
-  if (field.truncated?.shownBytes === 0) return undefined
-  switch (field.kind) {
-    case 'inline':
-      return field.display?.tone
-        ? { kind: 'badge', label: field.value, tone: field.display.tone }
-        : { kind: 'text', value: field.value }
-    case 'text':
-      return { kind: 'text', value: field.value }
-    case 'list':
-      return { kind: 'tags', items: field.items }
-    default:
-      return undefined
-  }
-}
-
-const usableDisplay = (field: ActionField) =>
-  field.kind !== 'json' && field.kind !== 'file' && field.truncated?.shownBytes !== 0
-    ? field.display
-    : undefined
-
-const hasOptInHint = (field: ActionField): boolean => {
-  const display = usableDisplay(field)
-  if (!display) return false
-  const { role, tone, icon, diff } = display
-  return (role !== undefined && role !== 'audit') || tone !== undefined || icon !== undefined || diff !== undefined
-}
-
-/**
- * Projects an action's `ActionField[]` into a glanceable Tier 1 resource card when at least one
- * field explicitly opts in via `display`. Unannotated actions return `undefined` and stay on the
- * fallback Request card. Observations never call this.
- */
-export const resourceCardOf = (fields: readonly ActionField[] | undefined): ResourceCardData | undefined => {
-  if (!fields || !fields.some(hasOptInHint)) return undefined
-
-  let iconUrl: string | undefined
-  let key: string | undefined
-  let status: { label: string; tone: ResourceTone } | undefined
-  let title: string | undefined
-  let body: string | undefined
-  let bodyTruncated: { shownBytes: number; totalBytes: number } | undefined
-
-  const beforeByDiff = new Map<string, ActionField>()
-  const afterByDiff = new Map<string, ActionField>()
-  for (const field of fields) {
-    const display = usableDisplay(field)
-    if (!display) continue
-    if (!iconUrl && display.icon?.url) iconUrl = display.icon.url
-    if (display.diff) {
-      if (display.diff.side === 'before' && !beforeByDiff.has(display.diff.id)) beforeByDiff.set(display.diff.id, field)
-      else if (display.diff.side === 'after' && !afterByDiff.has(display.diff.id)) afterByDiff.set(display.diff.id, field)
-    }
-  }
-
-  // Only keep paired diffs where both sides survived sanitization and budgeting.
-  const pairedDiffs = new Set<string>()
-  for (const id of beforeByDiff.keys()) {
-    if (afterByDiff.has(id)) pairedDiffs.add(id)
-  }
-
-  const slotUsed = new Set<ActionField>()
-  for (const field of fields) {
-    const display = usableDisplay(field)
-    if (!display) continue
-    const { role, tone, diff } = display
-    const isPairedBefore = diff !== undefined && diff.side === 'before' && pairedDiffs.has(diff.id)
-    const isPairedAfter = diff !== undefined && diff.side === 'after' && pairedDiffs.has(diff.id)
-    if (role === 'key' && key === undefined && (field.kind === 'inline' || field.kind === 'text')) {
-      key = field.value
-      slotUsed.add(field)
-    } else if (role === 'status' && status === undefined && field.kind === 'inline' && !isPairedBefore) {
-      status = { label: field.value, tone: tone ?? 'neutral' }
-      // A status field paired in a diff still renders in the diff grid so the change is visible.
-      if (!isPairedAfter) slotUsed.add(field)
-    } else if (role === 'title' && title === undefined && (field.kind === 'inline' || field.kind === 'text') && !isPairedBefore) {
-      title = field.value
-      if (!isPairedAfter) slotUsed.add(field)
-    } else if (role === 'body' && body === undefined && (field.kind === 'text' || field.kind === 'inline') && !isPairedBefore) {
-      body = field.value
-      bodyTruncated = field.truncated
-      if (!isPairedAfter) slotUsed.add(field)
-    }
-  }
-
-  const attributes: ResourceAttribute[] = []
-  const emittedDiffs = new Set<string>()
-  for (const field of fields) {
-    if (slotUsed.has(field)) continue
-    const display = usableDisplay(field)
-    if (display?.role === 'audit') continue
-
-    const diffId = display?.diff?.id
-    if (diffId !== undefined && pairedDiffs.has(diffId)) {
-      if (emittedDiffs.has(diffId)) continue
-      emittedDiffs.add(diffId)
-      const beforeField = beforeByDiff.get(diffId)
-      const afterField = afterByDiff.get(diffId)
-      const before = beforeField && attrValueOf(beforeField)
-      const after = afterField && attrValueOf(afterField)
-      if (afterField && before && after) attributes.push({ label: afterField.label, before, value: after })
-      continue
-    }
-
-    const value = attrValueOf(field)
-    if (value) attributes.push({ label: field.label, value })
-  }
-
-  return {
-    ...(iconUrl ? { iconUrl } : {}),
-    ...(key !== undefined ? { key } : {}),
-    ...(status ? { status } : {}),
-    ...(title !== undefined ? { title } : {}),
-    ...(body !== undefined ? { body } : {}),
-    ...(bodyTruncated ? { bodyTruncated } : {}),
-    attributes,
-  }
+// Defensively validates `cardHtml` at the client boundary since `createResource()` replies bypass
+// `@validateRpc()`.
+const cardHtmlOf = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed === '' ? undefined : trimmed
 }
 
 const actionItem = (
@@ -632,7 +520,7 @@ const actionItem = (
   // Not the creation itself, which keeping accepts with the rest while it still waits to be
   // saved: its card goes on asking where, or nothing would.
   const kept = state === 'pending' && log.accepted !== undefined && !log.creation
-  const card = resourceCardOf(description.fields)
+  const cardHtml = cardHtmlOf(description.cardHtml)
   return {
     kind: 'action',
     id,
@@ -659,7 +547,7 @@ const actionItem = (
       !(awaited && description.awaitDecision === true),
     inline: log.autoApproved === true || (description.awaitDecision !== true && !log.creation),
     location: description.location && { anchor: description.location.anchor, label: description.location.label },
-    ...(card ? { card, cardExpandedByDefault: cardExpandedByDefault ?? false } : {}),
+    ...(cardHtml ? { cardHtml, cardExpandedByDefault: cardExpandedByDefault ?? false } : {}),
   }
 }
 
@@ -851,8 +739,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // turn's steers.
   let turn = 'start'
   let steers = 0
-  // Counts opted-in Tier 1 item cards in the current turn alone (independent of async sidebar
-  // preview resolution) so the first card starts expanded and subsequent ones start compact.
+  // Counts `cardHtml` actions in the current turn alone (independent of async sidebar preview
+  // resolution) so the first card starts expanded and subsequent ones start collapsed.
   let itemCardsInTurn = 0
   const steerKey = () => `steer:${turn}:${steers++}`
 
@@ -1014,8 +902,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             enabled: log.enabled,
           })))
         } else {
-          const hasItemCard = (log.description.fields ?? []).some(hasOptInHint)
-          const cardExpandedByDefault = hasItemCard ? ++itemCardsInTurn === 1 : undefined
+          const hasCardHtml = cardHtmlOf(log.description.cardHtml) !== undefined
+          const cardExpandedByDefault = hasCardHtml ? ++itemCardsInTurn === 1 : undefined
           const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited, cardExpandedByDefault], (was) => {
             const made = actionItem(id, log, automatic, awaited, cardExpandedByDefault)
             return { ...made, inline: made.inline || made.goesAhead || was?.inline === true }

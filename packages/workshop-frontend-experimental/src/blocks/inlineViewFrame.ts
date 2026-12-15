@@ -66,10 +66,13 @@ export const INLINE_VIEW_HANDSHAKE = 'handshake'
 const THEME_TOKENS = [
   '--color-kumo-base',
   '--color-kumo-elevated',
+  '--color-kumo-tint',
+  '--color-kumo-fill',
   '--color-kumo-line',
   '--text-color-kumo-default',
   '--text-color-kumo-subtle',
   '--color-kumo-brand',
+  '--color-kumo-info',
   '--color-kumo-success',
   '--color-kumo-warning',
   '--color-kumo-danger',

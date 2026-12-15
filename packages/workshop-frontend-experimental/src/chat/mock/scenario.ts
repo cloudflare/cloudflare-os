@@ -101,6 +101,8 @@ export type ActionOptions = {
   description?: string
   state?: 'pending' | 'approved' | 'denied'
   fields?: ActionField[]
+  /** Optional static HTML preview card (`ActionDescription.cardHtml`). */
+  cardHtml?: string
   /** Makes the action one its gatekeeper allows a standing rule for. */
   kind?: ActionKind
   /** Resolved by a rule this person enabled, rather than by a click. */
@@ -130,6 +132,7 @@ export const action = ({
   description = '',
   state = 'pending',
   fields,
+  cardHtml,
   kind,
   autoApprovedBy,
   resolvedBy,
@@ -151,6 +154,7 @@ export const action = ({
       title,
       description,
       fields,
+      ...(cardHtml ? { cardHtml } : {}),
       ...(location ? { location } : {}),
       implementsRevert: false,
       descriptionIsComplete: incomplete ? undefined : true,

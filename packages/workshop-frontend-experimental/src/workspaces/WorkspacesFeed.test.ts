@@ -72,6 +72,18 @@ describe('WorkspacesFeed', () => {
     listener.mockClear()
     list.live('a', { containsRestrictedData: true, totalCost: 2 })
     expect(listener).not.toHaveBeenCalled()
+
+    const ready = list.getSnapshot()
+    expect(ready.status === 'ready' && ready.liveIds?.has('a')).toBe(true)
+    list.clearLive('a')
+    const cleared = list.getSnapshot()
+    expect(cleared.status === 'ready' && cleared.liveIds?.has('a')).toBe(false)
+    // Clearing readiness on disconnect/restart keeps the last known restriction flag intact.
+    expect(shown(list)).toMatchObject([{ id: 'a', containsRestrictedData: true }])
+    // A fresh snapshot with identical fields restores readiness.
+    list.live('a', { containsRestrictedData: true, totalCost: 2 })
+    const restored = list.getSnapshot()
+    expect(restored.status === 'ready' && restored.liveIds?.has('a')).toBe(true)
   })
 
   it('says why it could not be read until it is, trying again with growing waits', async () => {
