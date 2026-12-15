@@ -375,8 +375,16 @@ export type SubresourceAccess = {
   url?: string;
 };
 
-/** Binding and subresource requirements are cumulative. An empty description is inconclusive. */
+/** Which audience to describe: readers checking access, or potential readers of an in-place edit. */
+export type AccessPurpose = "observation" | "disclosure";
+
+/** An empty description is inconclusive. */
 export type AccessDescription = {
+  /**
+   * Omitted by older gatekeepers. Only an explicit "disclosure" answers a disclosure query;
+   * otherwise treat the entire result as unknown, even if it contains observation grants.
+   */
+  purpose?: AccessPurpose;
   /** Additional requirement independent of reads. Omit if none; use unknown if indeterminate. */
   bindingAccess?: ResourceAccess;
   /** Optional page for the sharer to review access to the binding itself. */
@@ -1393,15 +1401,18 @@ export interface Gatekeeper<Session> extends DurableObject {
   ): Promise<{allowedObserverIds: string[]}>;
 
   /**
-   * Describe current read grants for advisory share preflight, without identifying prospective
-   * observers. Mirror addObserver() for binding-wide requirements and verifyObserverAccess() for
-   * requested subresources. An empty list still asks about the binding.
+   * Describe grants without identifying prospective observers. By default ("observation"),
+   * mirror addObserver() and verifyObserverAccess() for advisory preflight: the binding and
+   * requested read requirements are cumulative. An empty list still asks about the binding.
    *
-   * Even a complete grant list proves neither effective access (e.g. stale email addresses or
-   * shared-drive restrictions) nor who could see a write (e.g. edits automatically republished
-   * to the web). Do not use this to skip observer verification or authorize disclosure.
+   * "disclosure" asks who could see an in-place content edit through provider grants, including
+   * published views. Consider the union of audiences for affected targets, not the intersection
+   * of a workspace's read requirements. This does not model actions that change sharing or send
+   * data elsewhere. Unsupported purposes must return an empty description.
+   *
+   * Neither query proves effective access or authorizes a write. Never skip observer verification.
    */
-  describeAccess?(subresources: string[]): Promise<AccessDescription>;
+  describeAccess?(subresources: string[], purpose?: AccessPurpose): Promise<AccessDescription>;
 
   /** Returns the provider for describe().hasSlashCommands, if supported. */
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;
