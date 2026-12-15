@@ -36,7 +36,7 @@ const model = {
   slug: "posts",
   label: "Posts",
   supports: ["revisions"],
-  fields: [{ slug: "slugShared", translatable: false }],
+  fields: [{ id: "f1", slug: "slugShared", translatable: false }],
 };
 const story = {
   id: "en1",
@@ -383,13 +383,25 @@ describe("queued changes", () => {
       label: "Pages",
       fields: [
         {
+          id: "field-1",
           slug: "featured",
           type: "reference",
           validation: { relation: "featured_posts", targetCollection: "posts" },
         },
       ],
     };
+    const relations: Data[] = [
+      {
+        id: "r1",
+        slug: "featured_posts",
+        parentCollection: "pages",
+        childCollection: "posts",
+        linkCount: 2,
+        boundFields: [{ collectionSlug: "pages", fieldSlug: "featured", side: "parent" }],
+      },
+    ];
     get.mockImplementation(async (path) => {
+      if (path === "relations") return { relations };
       if (path === "schema/collections") return { items: [model, pages] };
       return { item: path === "schema/collections/pages" ? pages : model };
     });
@@ -398,12 +410,37 @@ describe("queued changes", () => {
     expect(description.autoApprovable).toBe(false);
     expect(JSON.stringify(description.fields)).toContain("pages.featured");
     expect(await schema.read("listCollections")).toEqual([{ slug: "pages", label: "Pages" }]);
-    pages.fields[0].slug = "changed";
+    expect(JSON.stringify(description.fields)).toContain("featured_posts");
+    pages.fields[0].id = "field-replacement";
     await expect(actions.apply(id)).rejects.toThrow("linked fields changed");
     expect(send).not.toHaveBeenCalled();
     await schema.write("deleteCollection", { slug: "posts" });
-    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    relations.push({
+      id: "r2",
+      slug: "unbound",
+      parentCollection: "posts",
+      childCollection: "pages",
+      linkCount: 0,
+      boundFields: [],
+    });
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("relations");
+    expect(send).not.toHaveBeenCalled();
+    await schema.write("deleteCollection", { slug: "posts" });
+    const [final, review] = queue.submitAction.mock.calls[2];
+    expect(JSON.stringify(review.fields)).toContain("unbound");
+    await actions.apply(final);
     expect(send).toHaveBeenCalledWith("DELETE", "schema/collections/posts", undefined, undefined);
+  });
+  it("does not offer a deletion when the relation inventory is unavailable", async () => {
+    const { session, get, queue } = setup();
+    get
+      .mockResolvedValueOnce({ item: model })
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    const schema = await session({ kind: "Schema" });
+    await expect(schema.write("deleteCollection", { slug: "posts" })).rejects.toThrow(
+      "relations API",
+    );
+    expect(queue.submitAction).not.toHaveBeenCalled();
   });
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
@@ -437,6 +474,68 @@ describe("queued changes", () => {
     await actions.apply(publish);
     expect(send.mock.calls[1][1]).toBe("content/posts/en1/publish");
     expect(send.mock.calls[1][2]).toMatchObject({ _rev: "1" });
+  });
+  it("keeps a queued draft retryable when MCP refuses it before dispatch", async () => {
+    const { api, session, queue, actions, send } = setup();
+    const account = {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      assertConnectionCurrent: vi.fn().mockRejectedValueOnce(new Error("generation changed")),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    };
+    const real = new EmDashApi(origin, account);
+    api.forAction = (epoch, notify) => {
+      const scoped = real.forAction(epoch, notify);
+      return {
+        ...api,
+        tools: async () => [{ name: "content_create" }],
+        tool: scoped.tool.bind(scoped),
+      };
+    };
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      const request = (await new Request(url, init).json()) as { id: number };
+      return Response.json({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: { content: [{ type: "text", text: JSON.stringify({ item: story, _rev: "1" }) }] },
+      });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const collection = await session({ kind: "Collection", id: "posts" });
+      await collection.write("createDraft", { input: { fields: { title: "Editorial" } } });
+      const [id] = queue.submitAction.mock.calls[0];
+      await expect(actions.apply(id)).rejects.toThrow("generation changed");
+      expect(fetcher).not.toHaveBeenCalled();
+      await actions.apply(id);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("preserves live status in the entry and filtered listing when a draft is scheduled or unscheduled", async () => {
+    const { get, session } = setup();
+    const item = { ...story, status: "published" };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [item] };
+      return { item, _rev: "1" };
+    });
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("Entry", story.id);
+    const at = "2030-01-01T00:00:00Z";
+    for (const method of ["schedule", "unschedule"]) {
+      await entry.write(method, method === "schedule" ? { revision: "1", at } : {});
+      expect(await entry.read("read")).toMatchObject({
+        status: "published",
+        scheduledAt: method === "schedule" ? at : undefined,
+      });
+      expect(await posts.read("listEntries", { options: { status: "published" } })).toMatchObject([
+        { id: story.id, status: "published" },
+      ]);
+    }
   });
   it("keeps file bytes available for a retry when a preflight read fails", async () => {
     const { session, actions, queue, store, get, send } = setup();

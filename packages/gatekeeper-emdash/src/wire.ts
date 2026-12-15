@@ -1,4 +1,4 @@
-import type { McpTool } from "@gadgets/mcp-shared/client";
+import { McpCallNotDispatchedError, type McpTool } from "@gadgets/mcp-shared/client";
 import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
 import { guardedFetch, readTextCapped, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
 
@@ -287,6 +287,7 @@ export class EmDashApi implements Source {
     return catalog.tools;
   }
   async tool(name: string, args: Data, write = false, hash?: string) {
+    let attempted = false;
     const result = await withClient(
       {},
       this.account,
@@ -297,11 +298,17 @@ export class EmDashApi implements Source {
           if (!current || (await fingerprint(current)) !== hash)
             throw new Error("The selected plugin changed. Reconnect the plugin tool.");
         }
-        if (write) this.onDispatch?.();
+        attempted = write;
         return client.callTool(name, args);
       },
       { retryOnExpiry: !write },
-    );
+    ).catch((error) => {
+      // withClient checks the live generation inside tools/call. A typed
+      // refusal guarantees this call never ran. Preserve earlier dispatches.
+      if (attempted && !(error instanceof McpCallNotDispatchedError)) this.onDispatch?.();
+      throw error;
+    });
+    if (write) this.onDispatch?.();
     const text = result.content
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
       .join("\n");

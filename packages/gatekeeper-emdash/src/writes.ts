@@ -212,28 +212,56 @@ function checkMembers(items: Data[], ids: unknown[]) {
       throw new Error("The item is outside this resource.");
 }
 
-/** Snapshot both ends of collection relations for review and recheck them before deletion. */
+/** Read the same relation inventory as EmDash's deletion dialog, including unbound relations. */
 export async function collectionDeletion(api: Source, slug: string) {
-  const catalog = rows((await api.get("schema/collections")).items);
-  const target = catalog.find((c) => c.slug === slug);
-  if (!target) throw new ActionApplyError("No collection with that slug exists.");
-  const removedFields: string[] = [];
-  for (const collection of catalog) {
-    const name = str(collection.slug);
-    const model = record(await api.get(modelPath(name), { includeFields: true }));
-    if (model.id !== str(collection.id))
-      throw new ActionApplyError("The collection changed. Review its schema again.");
-    for (const field of rows(model.fields)) {
-      const validation = obj(field.validation ?? {});
-      if (
-        name === slug ||
-        (field.type === "reference" && validation.relation && validation.targetCollection === slug)
-      ) {
-        removedFields.push(name + "." + str(field.slug));
-      }
-    }
+  const target = record(await api.get(modelPath(slug), { includeFields: true }));
+  const models = new Map([[slug, target]]);
+  let inventory: Data;
+  try {
+    inventory = await api.get("relations", { collection: slug });
+  } catch (error) {
+    if (error instanceof ProviderError && [403, 404].includes(error.status))
+      throw new ActionApplyError(
+        "Cannot review deletion without access to EmDash's relations API. Use the site's schema editor.",
+      );
+    throw error;
   }
-  return { collectionId: str(target.id), removedFields: removedFields.toSorted() };
+  const removedFields = rows(target.fields).map((field) => ({
+    name: slug + "." + str(field.slug),
+    id: str(field.id),
+  }));
+  const removedRelations = [];
+  for (const relation of rows(inventory.relations)) {
+    const boundFields = [];
+    for (const binding of rows(relation.boundFields)) {
+      const collection = str(binding.collectionSlug);
+      const fieldSlug = str(binding.fieldSlug);
+      let model = models.get(collection);
+      if (!model) {
+        model = record(await api.get(modelPath(collection), { includeFields: true }));
+        models.set(collection, model);
+      }
+      const field = rows(model.fields).find((f) => f.slug === fieldSlug);
+      if (!field || obj(field.validation ?? {}).relation !== relation.slug)
+        throw new ActionApplyError("A relation binding changed. Review the deletion again.");
+      const name = collection + "." + fieldSlug;
+      boundFields.push({ name, side: str(binding.side) });
+      if (collection !== slug) removedFields.push({ name, id: str(field.id) });
+    }
+    removedRelations.push({
+      id: str(relation.id),
+      slug: str(relation.slug),
+      parent: str(relation.parentCollection),
+      child: str(relation.childCollection),
+      links: relation.linkCount,
+      boundFields: boundFields.toSorted((a, b) => a.name.localeCompare(b.name)),
+    });
+  }
+  return {
+    collectionId: str(target.id),
+    removedFields: removedFields.toSorted((a, b) => a.name.localeCompare(b.name)),
+    removedRelations: removedRelations.toSorted((a, b) => a.id.localeCompare(b.id)),
+  };
 }
 
 export async function sendChange(
@@ -447,10 +475,11 @@ export async function sendChange(
       const current = await collectionDeletion(api, str(a.slug));
       if (
         current.collectionId !== a.collectionId ||
-        JSON.stringify(current.removedFields) !== JSON.stringify(a.removedFields)
+        JSON.stringify(current.removedFields) !== JSON.stringify(a.removedFields) ||
+        JSON.stringify(current.removedRelations) !== JSON.stringify(a.removedRelations)
       )
         throw new ActionApplyError(
-          "The collection or its linked fields changed. Review the deletion again.",
+          "The collection, relations or linked fields changed. Review the deletion again.",
         );
       return del(modelPath(a.slug));
     }

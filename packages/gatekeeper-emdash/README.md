@@ -8,7 +8,7 @@ This Worker connects a gadget to one [EmDash CMS](https://emdashcms.com) site. I
 2. Leave the token blank to sign in on the site. Check **OAuth permissions** to request additional access at the same time. Alternatively, enter a personal access token from your EmDash profile. The site's user role and scopes still apply.
 3. Choose the smallest resource that covers the task. A **Collection** allows translation, duplication and trash management across locales. An **Entry** binds one existing article or page by ID. For a single media folder, an asset that moves out of the folder becomes inaccessible through that binding.
 
-Only a **Schema** binding can delete a collection. Approval shows the fields the deletion can remove, including related fields in other collections. A **Site** binding covers editorial work. Schema management, moderation, administration, transfers and plugins have separate bindings. Choose plugin tools by their complete names. A change to a selected tool's description or input schema requires reselection.
+Only a **Schema** binding can delete a collection. Approval lists the relations, link counts and fields the deletion can remove, including reference fields in other collections. The gatekeeper checks them again before deletion. If the account cannot list relations (which requires admin scope for bearer tokens on EmDash 1.7.1), delete the collection in the EmDash dashboard. A **Site** binding covers editorial work. Schema management, moderation, administration, transfers and plugins have separate bindings. Choose plugin tools by their complete names. A change to a selected tool's description or input schema requires reselection.
 
 | Example binding | Example resource URL |
 | --- | --- |

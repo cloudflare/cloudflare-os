@@ -52,8 +52,10 @@ function edit(value: Data, x: Change) {
     x.method === "schedule"
   ) {
     value.scheduledAt = x.args.at;
-    value.status =
-      x.method === "publish" ? "published" : x.method === "schedule" ? "scheduled" : "draft";
+    if (x.method === "publish") value.status = "published";
+    else if (x.method === "unpublish") value.status = "draft";
+    else if (value.status !== "published")
+      value.status = x.method === "schedule" ? "scheduled" : "draft";
   } else if (x.method === "trash") throw new Error("The entry is in trash.");
   else return;
   value.updatedAt = x.createdAt;

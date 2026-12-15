@@ -450,7 +450,7 @@ export interface EmDashSchema {
   /** Creates an empty collection. */
   createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
 
-  /** Deletes an empty collection, its relations and the related reference fields in other collections. Requires review. */
+  /** Deletes an empty collection, its relations and the related reference fields in other collections. Requires review and access to EmDash's relation inventory. */
   deleteCollection(slug: string): Promise<void>;
 
   /** Sets the display order of the named collections. */
