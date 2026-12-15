@@ -4,6 +4,7 @@ import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperV
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
+import { cardExcerpt, html, type SafeHtml } from "@gadgets/gatekeeper-kit/action-card";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
@@ -2789,6 +2790,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
           .inline("Calendar ID", this.#calendarId)
           .inline("Send updates", action.sendUpdates)
           .json("Event", event)
+          .cardHtml(renderCalendarCreateCard(event, action.sendUpdates))
           .finish(),
         implementsRevert: true,
         ...createEventVerdict(event),
@@ -2844,6 +2846,9 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
           .inline("Event", eventId)
           .inline("Send updates", action.sendUpdates)
           .json("Changes", patch)
+          // Built strictly from `patch` (never `current`), so observed event details are not
+          // copied into the action log ahead of observer authorization.
+          .cardHtml(renderCalendarPatchCard(eventId, action.sendUpdates, patch))
           .finish(),
         implementsRevert: true,
         ...verdict,
@@ -2874,6 +2879,104 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   #receivedDespite(actionId: number): boolean {
     return this.#pendingActions.get(actionId) === undefined || this.#pendingActions.isApplying(actionId);
   }
+}
+
+const CALENDAR_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+const SEND_UPDATES_LABEL: Record<CalendarSendUpdates, string> = {
+  all: "Notifies all guests",
+  externalOnly: "Notifies external guests",
+  none: "No guest notifications",
+};
+
+function inclusiveAllDayEnd(date: string): string {
+  const ms = Date.parse(`${date}T00:00:00Z`);
+  return Number.isFinite(ms) ? new Date(ms - 86_400_000).toISOString().slice(0, 10) : date;
+}
+
+function calendarDateBadge(time: CalendarTime): { month: string; day: string } | undefined {
+  if (time.kind === "date") {
+    const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(time.date);
+    if (!parts) return undefined;
+    const month = CALENDAR_MONTHS[Number(parts[2]) - 1];
+    return month ? { month, day: String(Number(parts[3])) } : undefined;
+  }
+  if (!(time.dateTime instanceof Date) || Number.isNaN(time.dateTime.getTime())) return undefined;
+  const tz = time.timeZone || "UTC";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: tz }).formatToParts(time.dateTime);
+    const month = parts.find(p => p.type === "month")?.value;
+    const day = parts.find(p => p.type === "day")?.value;
+    return month && day ? { month, day } : undefined;
+  } catch {
+    return { month: CALENDAR_MONTHS[time.dateTime.getUTCMonth()] ?? "", day: String(time.dateTime.getUTCDate()) };
+  }
+}
+
+function formatCalendarPoint(time: CalendarTime): string {
+  if (time.kind === "date") return time.date;
+  if (!(time.dateTime instanceof Date) || Number.isNaN(time.dateTime.getTime())) return "(invalid date)";
+  const tz = time.timeZone || "UTC";
+  try {
+    const formatted = new Intl.DateTimeFormat("en-US", {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz,
+    }).format(time.dateTime);
+    return `${formatted} (${tz})`;
+  } catch {
+    return time.dateTime.toISOString();
+  }
+}
+
+function formatCalendarRange(start: CalendarTime, end: CalendarTime): string {
+  if (start.kind === "date" && end.kind === "date") {
+    // Google Calendar all-day end dates are exclusive, so subtract one day to display inclusive range.
+    const startMs = Date.parse(`${start.date}T00:00:00Z`);
+    const endMs = Date.parse(`${end.date}T00:00:00Z`);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs - startMs === 86_400_000) {
+      return `All day on ${start.date}`;
+    }
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      return `All day ${start.date} to ${inclusiveAllDayEnd(end.date)}`;
+    }
+    return `All day ${start.date} to ${end.date}`;
+  }
+  return `${formatCalendarPoint(start)} to ${formatCalendarPoint(end)}`;
+}
+
+function calendarCardShell(badge: { month: string; day: string } | undefined, content: SafeHtml): SafeHtml {
+  return html`<style>.ev{display:flex;gap:12px;align-items:flex-start;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.cal{flex:none;width:44px;border-radius:10px;overflow:hidden;text-align:center;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}.mo{padding:2px 0;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:color-mix(in srgb,var(--color-kumo-info,#2563eb) 16%,transparent);color:var(--color-kumo-info,#2563eb)}.dy{padding:4px 0 5px;font-size:18px;line-height:20px;font-weight:700;font-variant-numeric:tabular-nums}.info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ttl{margin:0;font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}.meta{margin:0;font-size:13px;line-height:18px;color:var(--text-color-kumo-subtle,#666);overflow-wrap:anywhere}.body{margin:2px 0 0;font-size:13.5px;line-height:19px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.guests{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.g{display:inline-flex;align-items:center;max-width:100%;padding:0 7px;min-height:20px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08));overflow-wrap:anywhere}</style><div class="ev">${badge ? html`<div class="cal"><div class="mo">${badge.month}</div><div class="dy">${badge.day}</div></div>` : false}<div class="info">${content}</div></div>`;
+}
+
+function renderCalendarCreateCard(event: CalendarEventDraft, sendUpdates: CalendarSendUpdates): SafeHtml {
+  const badge = calendarDateBadge(event.start);
+  const range = formatCalendarRange(event.start, event.end);
+  const excerpt = event.description ? cardExcerpt(event.description, 320) : "";
+  const attendees = event.attendees ?? [];
+  return calendarCardShell(badge, html`<p class="ttl">${event.title}</p><p class="meta">${range}</p><p class="meta">${event.location ? `${event.location} - ` : ""}${SEND_UPDATES_LABEL[sendUpdates]}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${attendees.length ? html`<div class="guests">${attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : false}`);
+}
+
+function renderCalendarPatchCard(
+  eventId: string, sendUpdates: CalendarSendUpdates, patch: CalendarEventPatch,
+): SafeHtml {
+  const badge = patch.start ? calendarDateBadge(patch.start) : undefined;
+  const timeLine = patch.start && patch.end
+    ? formatCalendarRange(patch.start, patch.end)
+    : patch.start
+      ? `Starts ${formatCalendarPoint(patch.start)}`
+      : patch.end
+        ? (patch.end.kind === "date"
+          ? `Ends ${inclusiveAllDayEnd(patch.end.date)} (all day)`
+          : `Ends ${formatCalendarPoint(patch.end)}`)
+        : undefined;
+  const details: string[] = [];
+  if (patch.location !== undefined) details.push(patch.location ? `Location: ${patch.location}` : "Location cleared");
+  if (patch.description === "") details.push("Description cleared");
+  if (patch.colorId !== undefined) details.push(patch.colorId === null ? "Color reset to calendar default" : `Color: ${patch.colorId}`);
+  if (patch.visibility !== undefined) details.push(`Visibility: ${patch.visibility}`);
+  if (patch.transparency !== undefined) details.push(`Show as: ${patch.transparency === "transparent" ? "free" : "busy"}`);
+  details.push(SEND_UPDATES_LABEL[sendUpdates]);
+  const excerpt = patch.description !== undefined && patch.description !== "" ? cardExcerpt(patch.description, 320) : "";
+  return calendarCardShell(badge, html`<p class="ttl">${patch.title ?? `Event ${eventId}`}</p>${timeLine ? html`<p class="meta">${timeLine}</p>` : false}<p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${patch.attendees !== undefined ? (patch.attendees.length ? html`<div class="guests">${patch.attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : html`<p class="meta">Attendees cleared</p>`) : false}`);
 }
 
 /**

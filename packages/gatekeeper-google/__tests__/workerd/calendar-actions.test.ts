@@ -332,4 +332,38 @@ describe("Google Calendar on a calendar the account can only read", () => {
       expect(call).toEqual({ error: expect.stringMatching(/can only read this calendar/) });
     }
   });
+
+  it("attaches native calendar cardHtml to creates and keeps updates strictly scoped to the patch", async () => {
+    let calendar = new CalendarModel();
+    calendar.add("secret-meeting", {
+      summary: "Confidential M&A Review",
+      attendees: [{ email: "ceo@example.com" }],
+    });
+    calendar.install();
+
+    let created = await hooks().createEvent("card-create", {
+      ...draft,
+      title: "Design <sync>",
+      location: "Google Meet",
+      attendees: [{ email: "ada@example.com", displayName: "Ada" }],
+    });
+    expect(created.action?.cardHtml).toContain("Design &lt;sync&gt;");
+    expect(created.action?.cardHtml).toContain("Google Meet");
+    expect(created.action?.cardHtml).toContain("Ada (ada@example.com)");
+
+    // Patch card must never copy observed unpatched fields (including escaped title or attendees)
+    // from `current` into the action log's `cardHtml`.
+    let updated = await hooks().updateEvent("card-update", "secret-meeting", { location: "Room 4B" });
+    expect(updated.action?.cardHtml).toContain("Location: Room 4B");
+    expect(updated.action?.cardHtml).not.toContain("Confidential");
+    expect(updated.action?.cardHtml).not.toContain("ceo@example.com");
+
+    // End-only all-day patches show the inclusive last day, and explicit clears are described.
+    let cleared = await hooks().updateEvent("card-clear", "secret-meeting", {
+      description: "",
+      colorId: null,
+    });
+    expect(cleared.action?.cardHtml).toContain("Description cleared");
+    expect(cleared.action?.cardHtml).toContain("Color reset to calendar default");
+  });
 });

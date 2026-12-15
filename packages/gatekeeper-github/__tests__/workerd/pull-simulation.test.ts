@@ -1050,35 +1050,38 @@ describe("pending commit walk", () => {
     expect(github.requests.some(url => url.searchParams.get("sha") === HEAD1)).toBe(false);
   });
 
-  it("attaches resource-card display hints to pull request creation and merge cards", async () => {
+  it("attaches static cardHtml previews to pull request creation and merge cards", async () => {
     scenarioGitHub();
     const gk = await repoGatekeeper();
     const cache = scenarioCache();
     await queuePush(gk, cache, "feature", HEAD1);
 
     const createAction = await gk.prepareCreatePullRequest({
-      title: "Add resource cards", head: "feature", base: "main", bodyMarkdown: "Render cards natively.",
+      title: "Add <resource> cards", head: "feature", base: "main", bodyMarkdown: "Render cards natively.",
     });
     const createQueue = new TestApprovalQueue();
     await gk.submitCreatePullRequest(createQueue, createAction);
     const created = createQueue.submitted[0].description;
     expect(created.descriptionIsComplete).toBe(true);
+    expect(created.cardHtml).toContain("Add &lt;resource&gt; cards");
+    expect(created.cardHtml).toContain("feature");
+    expect(created.cardHtml).toContain("main");
+    expect(created.cardHtml).toContain("Render cards natively.");
     expect(created.fields).toEqual(expect.arrayContaining([
-      expect.objectContaining({ label: "Provisional ID", display: { role: "audit" } }),
-      expect.objectContaining({ label: "Title", value: "Add resource cards", display: expect.objectContaining({ role: "title" }) }),
-      expect.objectContaining({ label: "Head branch", value: "feature", display: { role: "detail" } }),
-      expect.objectContaining({ label: "Base branch", value: "main", display: { role: "detail" } }),
-      expect.objectContaining({ label: "Body", value: "Render cards natively.", display: { role: "body" } }),
+      expect.objectContaining({ label: "Title", value: "Add <resource> cards" }),
+      expect.objectContaining({ label: "Head branch", value: "feature" }),
+      expect.objectContaining({ label: "Base branch", value: "main" }),
     ]));
 
     const { card: merged } = await queueMerge(gk, createAction.provisionalId, {
       method: "squash", commitTitle: "Add resource cards (#1)",
     });
     expect(merged.descriptionIsComplete).toBe(true);
+    expect(merged.cardHtml).toContain("squash");
+    expect(merged.cardHtml).toContain("Add resource cards (#1)");
     expect(merged.fields).toEqual(expect.arrayContaining([
-      expect.objectContaining({ label: "Head commit", display: { role: "audit" } }),
-      expect.objectContaining({ label: "Method", value: "squash", display: expect.objectContaining({ role: "status", tone: "info" }) }),
-      expect.objectContaining({ label: "Commit title", value: "Add resource cards (#1)", display: expect.objectContaining({ role: "title" }) }),
+      expect.objectContaining({ label: "Method", value: "squash" }),
+      expect.objectContaining({ label: "Commit title", value: "Add resource cards (#1)" }),
     ]));
   });
 });

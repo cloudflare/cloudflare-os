@@ -30,7 +30,7 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { runBranchHarness } from "@gadgets/gatekeeper-kit/testing";
 import type {
-  AccountDescription, ActionDescription, ActionField, ActionKind, AgentCatalog, ApplyActionsResult, ApprovalQueue,
+  AccountDescription, ActionDescription, ActionKind, AgentCatalog, ApplyActionsResult, ApprovalQueue,
   BranchView, ConnectHandoff, Gatekeeper, GitCache, GatekeeperConnectCallback, GatekeeperUser, GatekeeperUserVerifier, HookController,
   HookInitiator, HookTargetMetadata, ObservationAuthorizer, ResourceDescription,
   ResourceConfiguratorFrame, SupportedResource, VendorDescription,
@@ -878,7 +878,7 @@ export interface TestSession {
    */
   writeValue(value: number, opts?: {
     autoApprovable?: boolean; incomplete?: boolean; forget?: boolean; location?: string;
-    fields?: ActionField[];
+    cardHtml?: string;
   }): Promise<number>;
   writeValues(values: number[]): Promise<number[]>;
   /** Exercises worktree capability delegation through the real code-mode bridge. */
@@ -966,14 +966,14 @@ class TestSessionTarget extends RpcTarget implements TestSession {
   async writeValue(
       value: number, opts?: {
         autoApprovable?: boolean; incomplete?: boolean; forget?: boolean; location?: string;
-        fields?: ActionField[];
+        cardHtml?: string;
       }): Promise<number> {
     const id = await this.state.stageAction(this.label, value);
     try {
       await this.approvalQueue.submitAction(id, {
         title: `Set the test value to ${value}`,
         description: `Set the deterministic integration-test value to **${value}**.`,
-        ...(opts?.fields?.length ? { fields: opts.fields } : {}),
+        ...(opts?.cardHtml !== undefined ? { cardHtml: opts.cardHtml } : {}),
         // The number is the whole content of the write.
         ...(opts?.incomplete ? {} : { descriptionIsComplete: true }),
         ...(opts?.location ? { location: { anchor: opts.location, label: `Item ${opts.location}` } } : {}),

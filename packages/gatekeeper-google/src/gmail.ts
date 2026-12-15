@@ -56,6 +56,7 @@ import {
   overlayThreadMessages, pendingLabelChanges, pendingOutbound, PendingSentMessage,
   pendingThreadMessages, threadMayMatch,
 } from "./gmail-overlay";
+import { cardExcerpt, html, type SafeHtml } from "@gadgets/gatekeeper-kit/action-card";
 import {
   ActionDescriptionBuilder, buildDescription, plainInline, RenderedDescription, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
@@ -1446,19 +1447,59 @@ function describeAttachment(
   }
 }
 
+type GmailCardAttachment = {
+  filename: string;
+  size: number;
+  uploaded: boolean;
+};
+
 async function describeOutboundAttachments(
-    builder: ActionDescriptionBuilder, attachments: GmailOutboundAttachment[]): Promise<void> {
+    builder: ActionDescriptionBuilder,
+    attachments: GmailOutboundAttachment[],
+): Promise<GmailCardAttachment[]> {
+  const cards: GmailCardAttachment[] = [];
   for (const [index, attachment] of attachments.entries()) {
+    const size = atob(attachment.data.replace(/\s/g, "")).length;
     describeAttachment(builder, `Attachment ${index + 1}`, {
       filename: attachment.filename,
       contentType: attachment.contentType,
-      size: atob(attachment.data.replace(/\s/g, "")).length,
+      size,
       digest: await attachmentDigest(attachment),
       disposition: attachment.disposition,
       contentId: attachment.contentId,
       ...(attachment.origin ? {origin: attachment.origin} : {}),
     });
+    cards.push({
+      filename: attachment.filename || "(unnamed)",
+      size,
+      uploaded: attachment.origin === "agent",
+    });
   }
+  return cards;
+}
+
+function formatAttachmentBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Native email envelope preview built strictly from the outbound/draft fields already placed in
+// `ActionDescription.fields`.
+function renderGmailCard(
+    sender: DescribedSender,
+    message: Pick<DescribedMessage, "from" | "replyTo" | "to" | "cc" | "bcc" | "subject" | "text" | "html">,
+    attachments: readonly GmailCardAttachment[],
+): SafeHtml {
+  const fromAddr = senderAddress(message.from);
+  const showFrom = sender.delegated
+    || (fromAddr !== undefined && fromAddr.toLowerCase() !== sender.mailbox.toLowerCase())
+    || (message.to.length === 0 && message.cc.length === 0 && message.bcc.length === 0);
+  const excerpt = cardExcerpt(message.text, 420);
+  const hasHeaders = showFrom || message.to.length > 0 || message.cc.length > 0
+    || message.bcc.length > 0 || message.replyTo.length > 0;
+
+  return html`<style>.m{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12.5px;line-height:18px}.hdr dt{color:var(--text-color-kumo-subtle,#666)}.hdr dd{margin:0;display:flex;flex-wrap:wrap;gap:4px;min-width:0;overflow-wrap:anywhere}.pill{display:inline-flex;align-items:center;max-width:100%;min-height:20px;padding:0 7px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08));overflow-wrap:anywhere}.sep{height:1px;background:var(--color-kumo-line,rgba(0,0,0,.08))}.subj{margin:0;font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}.body{margin:0;font-size:13.5px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.note{margin:0;font-size:12px;line-height:16px;color:var(--color-kumo-warning,#d97706)}.att{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:8px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1));overflow-wrap:anywhere}.sz{color:var(--text-color-kumo-subtle,#666)}</style><div class="m">${hasHeaders ? html`<dl class="hdr">${showFrom ? html`<dt>From</dt><dd><span class="pill">${message.from}</span></dd>` : false}${message.to.length ? html`<dt>To</dt><dd>${message.to.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${message.cc.length ? html`<dt>Cc</dt><dd>${message.cc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${message.bcc.length ? html`<dt>Bcc</dt><dd>${message.bcc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${message.replyTo.length ? html`<dt>Reply-To</dt><dd>${message.replyTo.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}</dl><div class="sep"></div>` : false}<p class="subj">${message.subject || "(no subject)"}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${message.html !== undefined ? html`<p class="note">HTML body included - review full HTML in Exact request.</p>` : false}${attachments.length ? html`<div class="att">${attachments.map(att => html`<span class="chip">${att.filename} <span class="sz">${formatAttachmentBytes(att.size)}${att.uploaded ? " (uploaded)" : ""}</span></span>`)}</div>` : false}</div>`;
 }
 
 // Every field the message carries, exactly as it will be sent. `threadId` is the Gmail thread the
@@ -1466,7 +1507,7 @@ async function describeOutboundAttachments(
 async function describeOutboundMessage(
     sender: DescribedSender, intro: string, message: GmailOutboundMessage,
     threadId?: string): Promise<ActionDescriptionBuilder> {
-  const builder = describeMessage(sender, intro, {
+  const described: DescribedMessage = {
     from: message.from,
     replyTo: message.replyTo,
     to: message.to,
@@ -1479,8 +1520,10 @@ async function describeOutboundMessage(
     ...(threadId !== undefined ? {threadId} : {}),
     text: message.body,
     ...(message.html !== undefined ? {html: message.html} : {}),
-  });
-  await describeOutboundAttachments(builder, message.attachments);
+  };
+  const builder = describeMessage(sender, intro, described);
+  const cardAttachments = await describeOutboundAttachments(builder, message.attachments);
+  builder.cardHtml(renderGmailCard(sender, described, cardAttachments));
   return builder;
 }
 
@@ -4399,7 +4442,7 @@ async function describeDraftAction(
     sender: DescribedSender, intro: string, state: GmailDraftState,
     message?: GmailOutboundMessage): Promise<ActionDescriptionBuilder> {
   const threading = message ?? state;
-  const builder = describeMessage(sender, intro, {
+  const described: DescribedMessage = {
     from: message?.from ?? state.from,
     replyTo: message?.replyTo ?? state.replyTo,
     to: message?.to ?? state.to,
@@ -4413,11 +4456,14 @@ async function describeDraftAction(
     ...(state.threadId !== undefined ? {threadId: state.threadId} : {}),
     text: message?.body ?? state.text,
     ...((message?.html ?? state.html) !== undefined ? {html: message?.html ?? state.html} : {}),
-  });
+  };
+  const builder = describeMessage(sender, intro, described);
+  let cardAttachments: GmailCardAttachment[] = [];
   if (message) {
-    await describeOutboundAttachments(builder, message.attachments);
+    cardAttachments = await describeOutboundAttachments(builder, message.attachments);
   } else {
     for (const [index, attachment] of state.attachments.entries()) {
+      const uploaded = isUploadedAttachment(attachment);
       describeAttachment(builder, `Attachment ${index + 1}`, {
         filename: attachment.info.filename,
         contentType: attachment.info.mimeType,
@@ -4425,7 +4471,12 @@ async function describeDraftAction(
         digest: attachment.contentDigest,
         disposition: attachment.info.disposition,
         contentId: attachment.info.contentId,
-        origin: isUploadedAttachment(attachment) ? "agent" : "provider",
+        origin: uploaded ? "agent" : "provider",
+      });
+      cardAttachments.push({
+        filename: attachment.info.filename || "(unnamed)",
+        size: attachment.info.size,
+        uploaded,
       });
     }
   }
@@ -4433,6 +4484,7 @@ async function describeDraftAction(
     builder.inline("Source", `${state.source.kind} from message ${state.source.messageId}`);
   }
   if (state.inReplyTo) builder.inline("Threading mode", "reply in source thread");
+  builder.cardHtml(renderGmailCard(sender, described, cardAttachments));
   return builder;
 }
 

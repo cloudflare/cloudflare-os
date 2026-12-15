@@ -8661,4 +8661,32 @@ describe("Gmail Send mail as addresses", () => {
       expect.objectContaining({title: "List Gmail Send mail as addresses"}),
     ]));
   });
+
+  it("renders native email envelope cardHtml on sends and drafts with attachment chips and HTML body notice", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    await session.send(["alice@example.com"], "Q1 <rollout>", "Plain summary", {
+      cc: ["bob@example.com"],
+      html: "<p>Rich <b>HTML</b></p>",
+    });
+    await session.createDraft({
+      to: ["carol@example.com"],
+      subject: "Draft subject",
+      text: "Draft body",
+      attachments: [{filename: "brief.pdf", mimeType: "application/pdf", content: new ArrayBuffer(2048)}],
+    });
+    const {submissions} = await queue.read!();
+    const sentDesc = submissions[0]!.description as ActionDescription;
+    expect(sentDesc.cardHtml).toContain("alice@example.com");
+    expect(sentDesc.cardHtml).toContain("bob@example.com");
+    expect(sentDesc.cardHtml).toContain("Q1 &lt;rollout&gt;");
+    expect(sentDesc.cardHtml).toContain("HTML body included");
+    expect(sentDesc.cardHtml).not.toContain("<b>HTML</b>");
+
+    const draftDesc = submissions[1]!.description as ActionDescription;
+    expect(draftDesc.cardHtml).toContain("carol@example.com");
+    expect(draftDesc.cardHtml).toContain("brief.pdf");
+    expect(draftDesc.cardHtml).toContain("2 KB (uploaded)");
+  });
 });

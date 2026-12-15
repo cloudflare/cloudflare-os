@@ -17,10 +17,12 @@ import {
   SupportedResource,
   ResourceConfiguratorFrame,
   workerVersionTag,
-  type ActionFieldTone,
   type ActionKind,
   resourceTypeUrlPattern,
 } from "@gadgets/workshop-shared/gatekeeper";
+import {
+  itemCard, type CardTone, type ItemCardAttribute,
+} from "@gadgets/gatekeeper-kit/action-card";
 import {
   type ActionDescriptionBuilder, buildDescription, plainInline, type RenderedDescription,
 } from "@gadgets/gatekeeper-kit/action-description";
@@ -2322,8 +2324,14 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         previous: { title: issue.title }, patch: { title }, title: `Set title of ${issue.identifier}` },
       { title: `Rename ${issue.identifier}`,
         ...onIssue(issue, label => `Change the title of ${label}.`)
-          .inline("Current title", issue.title, { diff: { id: "title", side: "before" } })
-          .inline("New title", title, { role: "title", icon: LINEAR_ISSUE_ICON, diff: { id: "title", side: "after" } })
+          .inline("Current title", issue.title)
+          .inline("New title", title)
+          .cardHtml(itemCard({
+            iconUrl: LINEAR_ISSUE_ICON,
+            key: issue.identifier,
+            title,
+            attributes: [{ label: "Title", before: issue.title, value: title }],
+          }))
           .finish(),
         implementsRevert: true },
     );
@@ -2338,7 +2346,13 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Edit description of ${issue.identifier}` },
       { title: `Edit description of ${issue.identifier}`,
         ...onIssue(issue, label => `Replace the description of ${label}.`)
-          .verbatim("New description", descriptionMarkdown, "markdown", { role: "body", icon: LINEAR_ISSUE_ICON })
+          .verbatim("New description", descriptionMarkdown, "markdown")
+          .cardHtml(itemCard({
+            iconUrl: LINEAR_ISSUE_ICON,
+            key: issue.identifier,
+            title: plainInline(issue.title),
+            body: descriptionMarkdown,
+          }))
           .finish(),
         implementsRevert: true },
     );
@@ -2358,17 +2372,20 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Move ${issue.identifier} to ${target.name}` },
       { title: `Move ${issue.identifier} to ${target.name}`,
         ...onIssue(issue, label => `Change the state of ${label}.`)
-          .inline("Current state", issue.state?.name ?? "Unknown", {
-            tone: workflowStateTone(issue.state?.type),
-            diff: { id: "state", side: "before" },
-          })
-          .inline("New state", target.name, {
-            role: "status",
-            tone: workflowStateTone(target.type),
-            icon: LINEAR_ISSUE_ICON,
-            diff: { id: "state", side: "after" },
-          })
-          .inline("New state ID", target.id, { role: "audit" })
+          .inline("Current state", issue.state?.name ?? "Unknown")
+          .inline("New state", target.name)
+          .inline("New state ID", target.id)
+          .cardHtml(itemCard({
+            iconUrl: LINEAR_ISSUE_ICON,
+            key: issue.identifier,
+            status: { label: target.name, tone: workflowStateTone(target.type) },
+            title: plainInline(issue.title),
+            attributes: [{
+              label: "State",
+              before: { kind: "badge", label: issue.state?.name ?? "Unknown", tone: workflowStateTone(issue.state?.type) },
+              value: { kind: "badge", label: target.name, tone: workflowStateTone(target.type) },
+            }],
+          }))
           .finish(),
         implementsRevert: true },
     );
@@ -2392,7 +2409,19 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
       { title: `${label}: ${issue.identifier}`,
         ...(assigneeUser
           ? describeAssignee(onIssue(issue, name => `Assign issue ${name}.`), assigneeUser)
-          : onIssue(issue, name => `Unassign issue ${name}.`)).finish(),
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Assignee", value: assigneeUser.displayName ?? assigneeUser.name }],
+            }))
+          : onIssue(issue, name => `Unassign issue ${name}.`)
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Assignee", value: "" }],
+            }))).finish(),
         implementsRevert: true },
     );
   }
@@ -2406,7 +2435,13 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Set priority of ${issue.identifier}` },
       { title: `Set priority of ${issue.identifier} to ${priority}`,
         ...onIssue(issue, label => `Change the priority of ${label}.`)
-          .inline("Priority", priority, { role: "detail", tone: PRIORITY_TONE[priority], icon: LINEAR_ISSUE_ICON })
+          .inline("Priority", priority)
+          .cardHtml(itemCard({
+            iconUrl: LINEAR_ISSUE_ICON,
+            key: issue.identifier,
+            title: plainInline(issue.title),
+            attributes: [{ label: "Priority", value: { kind: "badge", label: priority, tone: PRIORITY_TONE[priority] } }],
+          }))
           .finish(),
         implementsRevert: true },
     );
@@ -2434,6 +2469,12 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Add labels to ${issue.identifier}` },
       { title: `Add labels to ${issue.identifier}`,
         ...describeLabels(onIssue(issue, label => `Add labels to ${label}.`), resolved)
+          .cardHtml(itemCard({
+            iconUrl: LINEAR_ISSUE_ICON,
+            key: issue.identifier,
+            title: plainInline(issue.title),
+            attributes: [{ label: "Add labels", value: { kind: "tags", items: resolved.map(l => l.name) } }],
+          }))
           .finish(),
         implementsRevert: true },
     );
@@ -2451,6 +2492,12 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
       { title: `Remove labels from ${issue.identifier}`,
         ...(removed.length > 0
           ? describeLabels(onIssue(issue, label => `Remove labels from ${label}.`), removed)
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Remove labels", value: { kind: "tags", items: removed.map(l => l.name) } }],
+            }))
           : onIssue(issue, label =>
             `Remove labels from ${label}. None of the named labels is on this issue, so its labels stay as they are.`))
           .finish(),
@@ -2491,9 +2538,20 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
       { title: `Set due date of ${issue.identifier}`,
         ...(date
           ? onIssue(issue, label => `Set the due date of ${label}.`)
-            .inline("Due date", date, { role: "detail", icon: LINEAR_ISSUE_ICON }).finish()
+            .inline("Due date", date)
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Due date", value: date }],
+            })).finish()
           : onIssue(issue, label => `Clear the due date of ${label}.`)
-            .finish()),
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Due date", value: "" }],
+            })).finish()),
         implementsRevert: true },
     );
   }
@@ -2521,9 +2579,20 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Set parent of ${issue.identifier}` },
       { title: `${parentId ? "Set" : "Clear"} parent of ${issue.identifier}`,
         ...(parentOverlay
-          ? describeParent(onIssue(issue, label => `Make ${label} a sub-issue.`), parentOverlay).finish()
+          ? describeParent(onIssue(issue, label => `Make ${label} a sub-issue.`), parentOverlay)
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Parent", value: parentOverlay.identifier }],
+            })).finish()
           : onIssue(issue, label => `Detach ${label} from its parent.`)
-            .finish()),
+            .cardHtml(itemCard({
+              iconUrl: LINEAR_ISSUE_ICON,
+              key: issue.identifier,
+              title: plainInline(issue.title),
+              attributes: [{ label: "Parent", value: "" }],
+            })).finish()),
         implementsRevert: true },
     );
   }
@@ -2559,7 +2628,13 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
       { kind: "postComment", issueRef: issue.id, body: bodyMarkdown, synthetic, title: `Comment on ${issue.identifier}` },
       { title: `Comment on ${issue.identifier}`,
         ...onIssue(issue, label => `Post a comment on ${label}.`)
-          .verbatim("Comment", bodyMarkdown, "markdown", { role: "body", icon: LINEAR_COMMENT_ICON })
+          .verbatim("Comment", bodyMarkdown, "markdown")
+          .cardHtml(itemCard({
+            iconUrl: LINEAR_COMMENT_ICON,
+            key: issue.identifier,
+            title: plainInline(issue.title),
+            body: bodyMarkdown,
+          }))
           .finish(),
         implementsRevert: true },
     );
@@ -2630,15 +2705,13 @@ const PROVISIONAL_LABEL_NOTE =
   "_An ID starting with `~label:` stands for a label that an earlier pending action creates. " +
   "Applying this action uses the ID Linear assigns to that label._";
 
-const LINEAR_ISSUE_ICON = {
-  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235E6AD2'/%3E%3Ccircle cx='8' cy='8' r='4' fill='none' stroke='%23fff' stroke-width='1.8'/%3E%3C/svg%3E",
-};
+const LINEAR_ISSUE_ICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235E6AD2'/%3E%3Ccircle cx='8' cy='8' r='4' fill='none' stroke='%23fff' stroke-width='1.8'/%3E%3C/svg%3E";
 
-const LINEAR_COMMENT_ICON = {
-  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235E6AD2'/%3E%3Cpath d='M4 5.2h8v4.8H7.2L5 11.8V10H4z' fill='%23fff'/%3E%3C/svg%3E",
-};
+const LINEAR_COMMENT_ICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235E6AD2'/%3E%3Cpath d='M4 5.2h8v4.8H7.2L5 11.8V10H4z' fill='%23fff'/%3E%3C/svg%3E";
 
-const WORKFLOW_STATE_TONE: Record<string, ActionFieldTone> = {
+const WORKFLOW_STATE_TONE: Record<string, CardTone> = {
   triage: "warning",
   backlog: "neutral",
   unstarted: "neutral",
@@ -2647,7 +2720,7 @@ const WORKFLOW_STATE_TONE: Record<string, ActionFieldTone> = {
   canceled: "danger",
 };
 
-const PRIORITY_TONE: Record<LinearPriority, ActionFieldTone> = {
+const PRIORITY_TONE: Record<LinearPriority, CardTone> = {
   none: "neutral",
   low: "neutral",
   medium: "warning",
@@ -2655,48 +2728,37 @@ const PRIORITY_TONE: Record<LinearPriority, ActionFieldTone> = {
   urgent: "danger",
 };
 
-function workflowStateTone(type: string | undefined): ActionFieldTone {
+function workflowStateTone(type: string | undefined): CardTone {
   return (type && WORKFLOW_STATE_TONE[type]) || "neutral";
 }
 
 // Opens the description of an action on an existing issue: the gatekeeper's summary, naming the
 // issue by its identifier and title, then the exact ID the stored action applies to.
 function onIssue(issue: RawIssue, summary: (label: string) => string): ActionDescriptionBuilder {
-  const builder = buildDescription(summary(issueLabel(issue)))
-    .inline("Issue ID", issue.id, { role: "audit" });
+  const builder = buildDescription(summary(issueLabel(issue))).inline("Issue ID", issue.id);
   if (isProvisionalIssueId(issue.id)) builder.prose(PROVISIONAL_ISSUE_NOTE);
   return builder;
 }
 
 // Names a resolved user exactly. Display names need not be unique, so the ID and email go beside it.
-function describeAssignee(
-  builder: ActionDescriptionBuilder, user: RawUser, withIcon = true,
-): ActionDescriptionBuilder {
-  builder
-    .inline("Assignee", user.displayName ?? user.name, { role: "detail", ...(withIcon ? { icon: LINEAR_ISSUE_ICON } : {}) })
-    .inline("Assignee ID", user.id, { role: "audit" });
-  if (user.email) builder.inline("Assignee email", user.email, { role: "detail" });
+function describeAssignee(builder: ActionDescriptionBuilder, user: RawUser): ActionDescriptionBuilder {
+  builder.inline("Assignee", user.displayName ?? user.name).inline("Assignee ID", user.id);
+  if (user.email) builder.inline("Assignee email", user.email);
   return builder;
 }
 
 // Names resolved labels by name, then lists the exact IDs the action sends.
-function describeLabels(
-  builder: ActionDescriptionBuilder, labels: readonly RawLabel[], withIcon = true,
-): ActionDescriptionBuilder {
-  builder
-    .list("Labels", labels.map(l => l.name), { role: "detail", ...(withIcon ? { icon: LINEAR_ISSUE_ICON } : {}) })
-    .list("Label IDs", labels.map(l => l.id), { role: "audit" });
+function describeLabels(builder: ActionDescriptionBuilder, labels: readonly RawLabel[]): ActionDescriptionBuilder {
+  builder.list("Labels", labels.map(l => l.name)).list("Label IDs", labels.map(l => l.id));
   if (labels.some(l => isProvisionalLabelId(l.id))) builder.prose(PROVISIONAL_LABEL_NOTE);
   return builder;
 }
 
 // Names a parent issue by identifier, then gives the exact ID the action sends.
 function describeParent(
-  builder: ActionDescriptionBuilder, parent: NonNullable<RawIssue["parent"]>, withIcon = true,
+  builder: ActionDescriptionBuilder, parent: NonNullable<RawIssue["parent"]>,
 ): ActionDescriptionBuilder {
-  builder
-    .inline("Parent issue", parent.identifier, { role: "detail", ...(withIcon ? { icon: LINEAR_ISSUE_ICON } : {}) })
-    .inline("Parent issue ID", parent.id, { role: "audit" });
+  builder.inline("Parent issue", parent.identifier).inline("Parent issue ID", parent.id);
   if (isProvisionalIssueId(parent.id)) builder.prose(PROVISIONAL_ISSUE_NOTE);
   return builder;
 }
@@ -2704,10 +2766,21 @@ function describeParent(
 // Every field the new label will carry. Color and description are sent only when given.
 function describeCreateLabel(team: RawTeam, name: string, options: LinearCreateLabelOptions | undefined): RenderedDescription {
   const builder = buildDescription(`Create a new label in team ${plainInline(team.key)}.`)
-    .inline("Team ID", team.id, { role: "audit" })
-    .inline("Name", name, { role: "title", icon: LINEAR_ISSUE_ICON });
-  if (options?.color !== undefined) builder.inline("Color", options.color, { role: "detail" });
-  if (options?.description !== undefined) builder.verbatim("Description", options.description, undefined, { role: "body" });
+    .inline("Team ID", team.id)
+    .inline("Name", name);
+  const attributes: ItemCardAttribute[] = [];
+  if (options?.color !== undefined) {
+    builder.inline("Color", options.color);
+    attributes.push({ label: "Color", value: options.color });
+  }
+  if (options?.description !== undefined) builder.verbatim("Description", options.description);
+  builder.cardHtml(itemCard({
+    iconUrl: LINEAR_ISSUE_ICON,
+    key: `${team.key} / new label`,
+    title: name,
+    ...(options?.description !== undefined ? { body: options.description } : {}),
+    ...(attributes.length ? { attributes } : {}),
+  }));
   return builder.finish();
 }
 
@@ -2725,21 +2798,43 @@ function describeCreateIssue(
   },
 ): RenderedDescription {
   const builder = buildDescription(`Create a new issue in team ${plainInline(team.key)}.`)
-    .inline("Team ID", team.id, { role: "audit" })
-    .inline("Provisional ID", provisionalId, { role: "audit" })
-    .inline("Title", options.title, { role: "title", icon: LINEAR_ISSUE_ICON })
-    .verbatim("Description", options.descriptionMarkdown ?? "", "markdown", { role: "body" });
+    .inline("Team ID", team.id)
+    .inline("Provisional ID", provisionalId)
+    .inline("Title", options.title)
+    .verbatim("Description", options.descriptionMarkdown ?? "", "markdown");
+  const attributes: ItemCardAttribute[] = [];
   if (resolved.stateObj) {
-    builder
-      .inline("State", resolved.stateObj.name, { role: "status", tone: workflowStateTone(resolved.stateObj.type) })
-      .inline("State ID", resolved.stateObj.id, { role: "audit" });
+    builder.inline("State", resolved.stateObj.name).inline("State ID", resolved.stateObj.id);
   }
-  if (resolved.assigneeObj) describeAssignee(builder, resolved.assigneeObj, false);
-  if (resolved.labelObjs.length) describeLabels(builder, resolved.labelObjs, false);
-  if (options.priority) builder.inline("Priority", options.priority, { role: "detail", tone: PRIORITY_TONE[options.priority] });
-  if (options.projectId) builder.inline("Project ID", options.projectId, { role: "audit" });
-  if (options.dueDate) builder.inline("Due date", options.dueDate, { role: "detail" });
-  if (resolved.parentObj) describeParent(builder, resolved.parentObj, false);
+  if (resolved.assigneeObj) {
+    describeAssignee(builder, resolved.assigneeObj);
+    attributes.push({ label: "Assignee", value: resolved.assigneeObj.displayName ?? resolved.assigneeObj.name });
+  }
+  if (resolved.labelObjs.length) {
+    describeLabels(builder, resolved.labelObjs);
+    attributes.push({ label: "Labels", value: { kind: "tags", items: resolved.labelObjs.map(l => l.name) } });
+  }
+  if (options.priority) {
+    builder.inline("Priority", options.priority);
+    attributes.push({ label: "Priority", value: { kind: "badge", label: options.priority, tone: PRIORITY_TONE[options.priority] } });
+  }
+  if (options.projectId) builder.inline("Project ID", options.projectId);
+  if (options.dueDate) {
+    builder.inline("Due date", options.dueDate);
+    attributes.push({ label: "Due date", value: options.dueDate });
+  }
+  if (resolved.parentObj) {
+    describeParent(builder, resolved.parentObj);
+    attributes.push({ label: "Parent", value: resolved.parentObj.identifier });
+  }
+  builder.cardHtml(itemCard({
+    iconUrl: LINEAR_ISSUE_ICON,
+    key: `${team.key} / new`,
+    ...(resolved.stateObj ? { status: { label: resolved.stateObj.name, tone: workflowStateTone(resolved.stateObj.type) } } : {}),
+    title: options.title,
+    ...(options.descriptionMarkdown ? { body: options.descriptionMarkdown } : {}),
+    ...(attributes.length ? { attributes } : {}),
+  }));
   return builder.finish();
 }
 

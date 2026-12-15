@@ -250,34 +250,15 @@ it("hands a client the UI code its connection's gatekeeper supplies, built from 
     { path: "ui/text.js", code: `export const text = "test UI";\n` },
   ] });
 
-  // An action says where its change shows, for the client to send the connection's UI there.
+  // An action says where its change shows, and can carry an optional static cardHtml preview.
   using session = await gatekeeper.openSession() as RpcStub<TestSession>;
-  const displayFields = [
-    {
-      label: "Key",
-      kind: "inline" as const,
-      value: "PART-7",
-      display: { role: "key" as const, icon: { url: "data:image/svg+xml,%3Csvg/%3E" } },
-    },
-    {
-      label: "Current status",
-      kind: "inline" as const,
-      value: "To do",
-      display: { tone: "neutral" as const, diff: { id: "status", side: "before" as const } },
-    },
-    {
-      label: "Status",
-      kind: "inline" as const,
-      value: "In progress",
-      display: { role: "status" as const, tone: "info" as const, diff: { id: "status", side: "after" as const } },
-    },
-  ];
-  await session.writeValue(7, { location: "part", fields: displayFields });
+  const cardHtml = "<div class=\"c\"><p>PART-7: In progress</p></div>";
+  await session.writeValue(7, { location: "part", cardHtml });
   // No chat made it, so it applies at once, and is listed whether or not it has yet.
   const { entries: [write] } = await ws.listActions({ filter: "action" });
   expect(write.description).toMatchObject({
     location: { anchor: "part", label: "Item part" },
-    fields: displayFields,
+    cardHtml,
   });
 });
 
