@@ -24,7 +24,9 @@ async function readAudience(drive: DriveApi, fileId: string)
     if (result.hasMetadataView) hasMetadataView = true;
     for (let grant of result.permissions) {
       if (grant.deleted) continue;
-      if (grant.type === "anyone") return { access: { kind: "public" } };
+      if (grant.type === "anyone") {
+        return { access: { kind: "principals", principals: [{ kind: "everyone" }] } };
+      }
       // Drive encodes Workspace target audiences as synthetic domains, not email domains.
       if (grant.type === "domain" && grant.domain && !grant.domain.toLowerCase().endsWith(".audience.googledomains.com")) {
         principals.push({ kind: "domain", domain: grant.domain });

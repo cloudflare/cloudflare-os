@@ -341,25 +341,29 @@ export type ResourceDescription = {
   hookTsType?: string;
 }
 
-/** A person, domain or unexpanded group named by a provider's read grants. */
+/** One grant in a provider's audience. These identities are not Workshop accounts. */
 export type AccessPrincipal =
+  /** Unbounded readership, including anyone with the link. Not proof of anonymous access. */
+  | { kind: "everyone" }
+  /** The provider identity associated with this email address. */
   | { kind: "email"; email: string }
-  | { kind: "domain"; domain: string }
-  | { kind: "group"; email: string };
+  /** Members of this email-addressed group, without expanding its membership. */
+  | { kind: "group"; email: string }
+  /** Provider identities in this exact email domain, excluding subdomains and other company domains. */
+  | { kind: "domain"; domain: string };
 
 /**
- * Read audience, not write access. `private` denies every prospective collaborator. If someone
- * can observe through the same provider identity, describe that principal or use `unknown`.
+ * Provider-reported read grants. Name an identifiable sole owner as a single principal.
+ * An observer restriction such as ownerOnly says nothing about the provider's audience.
  */
 export type ResourceAccess =
-  | { kind: "private" }
-  | { kind: "public" }
+  /** No useful grant information was available. */
   | { kind: "unknown" }
   | {
       kind: "principals";
-      /** Any one grant suffices. */
+      /** The union of the grants. Any one suffices. */
       principals: AccessPrincipal[];
-      /** Other grants may exist. A group named but not expanded is itself a complete grant. */
+      /** Additional grants may exist beyond those represented. An unexpanded group is a complete grant. */
       incomplete?: boolean;
     };
 
@@ -1389,11 +1393,13 @@ export interface Gatekeeper<Session> extends DurableObject {
   ): Promise<{allowedObserverIds: string[]}>;
 
   /**
-   * Describe the read audience independently of any prospective observer. Mirror addObserver()
-   * for binding-wide requirements and verifyObserverAccess() for the requested subresources;
-   * report only the requirements that apply. An empty list still asks about the binding.
-   * Advisory only: grants can retain old email addresses or outlive effective access (e.g.
-   * trashed folders or shared-drive restrictions). Never substitute this for observer verification.
+   * Describe current read grants for advisory share preflight, without identifying prospective
+   * observers. Mirror addObserver() for binding-wide requirements and verifyObserverAccess() for
+   * requested subresources. An empty list still asks about the binding.
+   *
+   * Even a complete grant list proves neither effective access (e.g. stale email addresses or
+   * shared-drive restrictions) nor who could see a write (e.g. edits automatically republished
+   * to the web). Do not use this to skip observer verification or authorize disclosure.
    */
   describeAccess?(subresources: string[]): Promise<AccessDescription>;
 

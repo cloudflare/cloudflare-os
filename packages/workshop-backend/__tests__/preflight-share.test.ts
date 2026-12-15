@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import type { AccessDescription, Gatekeeper, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
+import type { AccessDescription, Gatekeeper, ResourceAccess, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
 import { preflightMatcher } from "../src/share-preflight.js";
@@ -15,12 +15,20 @@ declare module "cloudflare:workers" {
 const alice = "alice@example.com";
 const bob = "bob@example.org";
 const file = "https://docs.example/d/1";
+const aliceOnly: ResourceAccess = { kind: "principals", principals: [{ kind: "email", email: "Alice@Example.com" }] };
+const everyone: ResourceAccess = { kind: "principals", principals: [{ kind: "everyone" }] };
 const doc: AccessDescription = {
-  bindingAccess: { kind: "principals", principals: [{ kind: "email", email: "Alice@Example.com" }] },
+  bindingAccess: aliceOnly,
   url: file,
 };
 
 describe("preflightMatcher", () => {
+  it("matches everyone even when other grants are unresolved", () => {
+    const bindingAccess: ResourceAccess = { kind: "principals", incomplete: true,
+      principals: [{ kind: "group", email: "staff@example.org" }, { kind: "everyone" }] };
+    expect(preflightMatcher({ bindingAccess }, [])(bob)).toEqual({ status: "allowed" });
+  });
+
   it("matches alternative grants and never treats an unexpanded group as an individual", () => {
     const evaluate = preflightMatcher({ bindingAccess: { kind: "principals", principals: [
       { kind: "group", email: alice }, { kind: "domain", domain: "EXAMPLE.org" },
@@ -49,23 +57,23 @@ describe("preflightMatcher", () => {
   });
 
   it("omits invalid and non-HTTPS links without losing the denial", () => {
-    const evaluate = preflightMatcher({ bindingAccess: { kind: "private" }, url: "not a URL",
-      subresources: [{ subresourceId: "a", access: { kind: "private" }, url: "http://example.com" }],
+    const evaluate = preflightMatcher({ bindingAccess: aliceOnly, url: "not a URL",
+      subresources: [{ subresourceId: "a", access: aliceOnly, url: "http://example.com" }],
     }, ["a"]);
     expect(evaluate(bob)).toEqual({ status: "denied" });
   });
 
   it("requires every read, returning distinct denied URLs only, even alongside unknowns", () => {
     const evaluate = preflightMatcher({ ...doc, subresources: [
-      { subresourceId: "a", access: { kind: "private" }, url: file },
-      { subresourceId: "b", access: { kind: "public" }, url: file + "2" },
-      { subresourceId: "c", access: { kind: "private" }, url: file + "3" },
-      { subresourceId: "other", access: { kind: "private" }, url: file + "4" },
+      { subresourceId: "a", access: aliceOnly, url: file },
+      { subresourceId: "b", access: everyone, url: file + "2" },
+      { subresourceId: "c", access: aliceOnly, url: file + "3" },
+      { subresourceId: "other", access: aliceOnly, url: file + "4" },
     ] }, ["a", "b", "c", "missing"]);
     expect(evaluate(bob)).toEqual({ status: "denied", resources: [{ url: file }, { url: file + "3" }] });
-    expect(preflightMatcher({ bindingAccess: { kind: "public" }, subresources: [
-      { subresourceId: "a", access: { kind: "private" } },
-    ] }, ["a"])(alice)).toEqual({ status: "denied" });
+    expect(preflightMatcher({ bindingAccess: everyone, subresources: [
+      { subresourceId: "a", access: aliceOnly },
+    ] }, ["a"])(bob)).toEqual({ status: "denied" });
   });
 });
 
