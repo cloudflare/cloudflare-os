@@ -244,7 +244,7 @@ class Entry extends RpcTarget implements T.EmDashCollectionEntry {
     await this.#s.write("releaseLock");
   }
 
-  async discussion(): Promise<T.EmDashDiscussion> {
+  async discussion(): Promise<T.EmDashCollectionDiscussion> {
     return new Discussion(this.#s.child("Discussion"));
   }
 
@@ -284,7 +284,7 @@ class TrashedEntry extends RpcTarget implements T.EmDashTrashedEntry {
 }
 
 @validateRpc()
-class Discussion extends RpcTarget implements T.EmDashDiscussion {
+class Discussion extends RpcTarget implements T.EmDashCollectionDiscussion {
   #s: Session;
   constructor(session: Session) {
     super();

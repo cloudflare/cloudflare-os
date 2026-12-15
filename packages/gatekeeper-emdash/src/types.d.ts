@@ -88,6 +88,9 @@ export interface EmDashCollection {
 
 /** An entry opened through a collection, with access to shared term assignments. */
 export interface EmDashCollectionEntry extends EmDashEntry {
+  /** Opens the discussion with permission to start threads on this collection's entries. */
+  discussion(): Promise<EmDashCollectionDiscussion>;
+
   /** Moves this entry to trash and returns its recovery capability. */
   trash(): Promise<EmDashTrashedEntry>;
 
@@ -166,7 +169,7 @@ export interface EmDashEntry {
   /** Restores a draft from one of the recent revisions returned by revisions(). */
   restoreRevision(revisionId: string): Promise<void>;
 
-  /** Reads up to 50 linked IDs per field. Replace complete selections through the collection, as translations share them. */
+  /** Reads up to 1,000 linked IDs per field. Following a cursor requires schema access. Replace only complete selections through the collection, as translations share them. */
   references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
 
   /** Reads local terms and untranslated assignments. To edit them, open this entry through its collection, even on a single-language site. */
@@ -339,6 +342,7 @@ export interface EmDashNewEntry {
 export interface EmDashEntryChanges {
   fields?: EmDashFields;
   slug?: string | null;
+  /** Replacing credits requires review. EmDash can drop stored credits without a variant in this locale. */
   bylines?: { expected: EmDashCredit[]; replacement: EmDashCredit[] };
   references?: Record<string, { expected: string[]; replacement: string[] }>;
   seo?: EmDashEntrySeo;
@@ -398,14 +402,17 @@ export interface EmDashDiscussion {
   /** Finds people mentionable on this entry by display name. */
   findPeople(query: string): Promise<EmDashPerson[]>;
 
+  /** Opens a thread belonging to this entry. */
+  getThread(id: string): Promise<EmDashThread>;
+}
+
+/** Editorial discussion accessed through the collection that owns the entry. */
+export interface EmDashCollectionDiscussion extends EmDashDiscussion {
   /** Starts a thread at the entry, a field, a block or an exact passage. */
   start(
     body: string,
     options?: { anchor?: EmDashAnchor; revision?: string },
   ): Promise<EmDashThread>;
-
-  /** Opens a thread belonging to this entry. */
-  getThread(id: string): Promise<EmDashThread>;
 
   /** Reattaches or marks quoted passages orphaned against the given entry revision. */
   updateAnchors(

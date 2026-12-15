@@ -1543,7 +1543,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("returns stored bylines and ordered reference IDs without the expanded target data", async () => {
     const { session, get } = setup();
-    get.mockResolvedValue({
+    const saved = {
       item: {
         ...story,
         bylines: [
@@ -1561,7 +1561,8 @@ describe("domain behavior and observer coverage", () => {
         },
       },
       _rev: "v3",
-    });
+    };
+    get.mockImplementation(async (path) => (path.startsWith("schema/") ? { item: model } : saved));
     const e = await session(article);
     expect(await e.read("read")).toMatchObject({
       bylines: [{ bylineId: "b", roleLabel: "Editor" }],
@@ -1574,6 +1575,119 @@ describe("domain behavior and observer coverage", () => {
         changes: { references: { related: { expected: ["b", "a"], replacement: [] } } },
       }),
     ).rejects.toThrow("incomplete");
+  });
+  it.each(["children", "parents"])(
+    "pages reference %s before reading and validating a replacement",
+    async (side) => {
+      const { session, queue, actions, get, send } = setup();
+      const field = {
+        slug: "related",
+        type: "reference",
+        validation: { relation: "topics", relationSide: side === "parents" ? "child" : "parent" },
+      };
+      const targets = Array.from({ length: 51 }, (_, i) => ({
+        id: "page-" + i,
+        collection: "pages",
+      }));
+      const item = {
+        ...story,
+        references: { related: { children: targets.slice(0, 50), nextCursor: "more" } },
+      };
+      const edge = "content/posts/en1/references/topics/" + side;
+      let repeated = false;
+      get.mockImplementation(async (path, params) => {
+        if (path.startsWith("schema/")) return { item: { ...model, fields: [field] } };
+        if (path === edge) {
+          expect(params).toEqual({ cursor: "more", limit: 100 });
+          return { [side]: targets.slice(50), nextCursor: repeated ? "more" : undefined };
+        }
+        return { item, _rev: "1" };
+      });
+      const entry = await session({ ...article, single: false });
+      const expected = targets.map((x) => x.id);
+      expect(await entry.read("references")).toEqual({
+        related: { ids: expected, complete: true },
+      });
+      const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+      expect(observed).toHaveLength(52);
+      expect(observed).toContain(
+        requirements(origin, [["reference-target", "pages", "page-50"]])[0],
+      );
+      const edit = (before: string[]) =>
+        entry.write("update", {
+          revision: "1",
+          changes: { references: { related: { expected: before, replacement: ["page-0"] } } },
+        });
+      await expect(edit(expected.slice(0, 50))).rejects.toThrow("reference selection changed");
+      await edit(expected);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledWith(
+        "PUT",
+        "content/posts/en1",
+        expect.objectContaining({
+          references: { related: ["page-0"] },
+          expected: expect.objectContaining({ references: { related: expected } }),
+        }),
+        undefined,
+      );
+      repeated = true;
+      await expect(entry.read("references")).rejects.toThrow("complete reference selection");
+    },
+  );
+  it("keeps the first reference page incomplete without access to relation metadata", async () => {
+    const { session, get } = setup();
+    get
+      .mockResolvedValueOnce({
+        item: { ...story, references: { related: { children: [], nextCursor: "more" } } },
+        _rev: "1",
+      })
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    expect(await (await session(article)).read("references")).toEqual({
+      related: { ids: [], complete: false },
+    });
+  });
+  it("reviews adding visible bylines because untranslated credits could be removed", async () => {
+    const { session, queue } = setup();
+    const entry = await session(article);
+    await entry.write("update", {
+      revision: "1",
+      changes: { bylines: { expected: [], replacement: [{ bylineId: "visible" }] } },
+    });
+    const action = queue.submitAction.mock.calls[0][1];
+    expect(action.autoApprovable).toBe(false);
+    expect(JSON.stringify(action)).toContain("no variant in this entry");
+  });
+  it("checks all returned thread parents and requires the collection to create one", async () => {
+    const { session, queue, get } = setup();
+    const direct = (await session(article)).child("Discussion");
+    expect(sessionTypes(source, "Entry")).not.toContain("start(");
+    expect(sessionTypes(source, "Collection")).toContain("interface EmDashCollectionDiscussion ");
+    await expect(direct.write("start", { body: "Draft note" })).rejects.toThrow(
+      "through its collection",
+    );
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const thread = {
+      id: "x",
+      entryId: story.id,
+      collection: "posts",
+      status: "open",
+      mentions: [],
+      comments: [],
+    };
+    for (const invalid of [{ entryId: "replacement" }, { collection: "other" }]) {
+      get
+        .mockResolvedValueOnce({ item: story, _rev: "1" })
+        .mockResolvedValueOnce({ items: [thread, { ...thread, ...invalid }] });
+      await expect(direct.read("list")).rejects.toThrow("outside the selected entry");
+    }
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce({ items: [thread] });
+    expect(await direct.read("list")).toMatchObject([{ id: "x" }]);
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("Entry", story.id).child("Discussion").write("start", { body: "Draft note" });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
   it("rechecks a linked entry that was unpublished after reading the source", async () => {
     const { session, get, queue, api } = setup();

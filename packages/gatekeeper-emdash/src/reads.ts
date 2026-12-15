@@ -24,6 +24,7 @@ import {
   obj,
   pick,
   plugins,
+  ProviderError,
   route,
   rows,
   segment as seg,
@@ -90,19 +91,68 @@ const summary = (x: Data) => {
   };
 };
 const person = (x: Data) => pick(x, "id name");
-export function references(item: Data, needs?: Need[]) {
-  return Object.fromEntries(
-    Object.entries(obj(item.references ?? {})).map(([key, value]) => {
-      const selection = obj(value);
-      const ids = rows(selection.children).map((target) => {
+/** Entry responses embed the first page under children for either direction.
+ * Follow the same relation and direction EmDash uses for its list precondition. */
+export async function references(
+  api: Source,
+  ref: Ref,
+  item: Data,
+  revision: string | undefined,
+  { needs, model, fields }: { needs?: Need[]; model?: Data; fields?: string[] },
+) {
+  const selections = Object.entries(obj(item.references ?? {})).filter(
+    ([key]) => !fields || fields.includes(key),
+  );
+  const result: [string, { ids: string[]; complete: boolean }][] = [];
+  if (!model && selections.some(([, v]) => obj(v).nextCursor)) {
+    try {
+      model = record(await api.get(modelPath(ref.collection), { includeFields: true }));
+    } catch (error) {
+      // An editorial grant may see the first page without schema access.
+      if (!(error instanceof ProviderError && error.status === 403)) throw error;
+    }
+  }
+  let paged = false;
+  for (const [key, value] of selections) {
+    const selection = obj(value);
+    const ids: string[] = [];
+    const append = (items: unknown) => {
+      for (const target of rows(items)) {
         const id = str(target.id);
         needs?.push(["reference-target", str(target.collection), id]);
-        return id;
-      });
-      return [key, { ids, complete: !selection.nextCursor }];
-    }),
-  );
+        ids.push(id);
+      }
+    };
+    append(selection.children);
+    let cursor = selection.nextCursor;
+    if (cursor && model) {
+      const definition = rows(model.fields ?? []).find((f) => f.slug === key);
+      const validation = obj(definition?.validation ?? {});
+      if (validation.relation) {
+        const side = validation.relationSide === "child" ? "parents" : "children";
+        const path = entryPath(ref) + "/references/" + seg(validation.relation) + "/" + side;
+        const seen = new Set<string>();
+        while (cursor) {
+          const token = str(cursor);
+          if (seen.has(token) || seen.size >= 10)
+            throw new Error("EmDash did not return a complete reference selection.");
+          seen.add(token);
+          const page = await api.get(path, { cursor: token, limit: 100 });
+          paged = true;
+          append(page[side]);
+          cursor = page.nextCursor;
+        }
+      }
+    }
+    if (ids.length > 1000)
+      throw new Error("EmDash returned more than 1,000 references for one field.");
+    result.push([key, { ids, complete: !cursor }]);
+  }
+  if (paged && (await entry(api, ref)).revision !== revision)
+    throw new Error("The entry changed while reading references. Read it again.");
+  return Object.fromEntries(result);
 }
+
 export function details(item: Data, revision?: string) {
   return {
     ...summary(item),
@@ -400,7 +450,11 @@ export async function lookup(
     case "Entry.references": {
       const { item, revision } = await entry(api, r, options.richText === "markdown");
       add(revision ? "draft" : "published", r.collection, r.id);
-      return result(method === "read" ? details(item, revision) : references(item, needs));
+      return result(
+        method === "read"
+          ? details(item, revision)
+          : await references(api, r, item, revision, { needs }),
+      );
     }
     case "Entry.compare": {
       editorial();
@@ -478,14 +532,18 @@ export async function lookup(
     case "Discussion.list": {
       editorial();
       add("discussion", r.collection, r.id);
-      return page(await api.get(current() + "/threads", { ...query, status: a.status }), (x) => ({
-        ...pick(x, "id status anchor anchorState"),
-        mentions: rows(x.mentions).map(person),
-        comments: rows(x.comments).map((c) => ({
-          ...pick(c, "id body createdAt editedAt deletedAt"),
-          author: c.author ? person(obj(c.author)) : null,
-        })),
-      }));
+      return page(await api.get(current() + "/threads", { ...query, status: a.status }), (x) => {
+        if (x.entryId !== r.id || x.collection !== r.collection)
+          throw new Error("EmDash returned a thread outside the selected entry.");
+        return {
+          ...pick(x, "id status anchor anchorState"),
+          mentions: rows(x.mentions).map(person),
+          comments: rows(x.comments).map((c) => ({
+            ...pick(c, "id body createdAt editedAt deletedAt"),
+            author: c.author ? person(obj(c.author)) : null,
+          })),
+        };
+      });
     }
     case "Entry.comments": {
       const project = (x: Data): Data => ({

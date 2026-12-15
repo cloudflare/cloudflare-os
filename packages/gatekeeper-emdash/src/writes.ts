@@ -114,6 +114,10 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Open this entry through its collection for trash, unscheduling and lock changes.",
     );
+  if (ref.single && ref.kind === "Discussion" && (method === "start" || method === "updateAnchors"))
+    throw new ActionApplyError(
+      "Open this entry through its collection to start threads or reattach anchors.",
+    );
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
   if (ref.kind === "Taxonomy") {
@@ -962,13 +966,6 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))
     return false;
   const changes = obj(a.changes ?? {});
-  if (changes.references) {
-    const current = references(item);
-    for (const name of Object.keys(obj(changes.references))) {
-      if (!Object.hasOwn(current, name) || !current[name].complete)
-        throw new Error("Cannot replace an incomplete reference selection.");
-    }
-  }
   let live = !!item.scheduledAt || item.status === "scheduled";
   const savedSeo = obj(item.seo ?? {});
   let removesContent = clearedKeys(obj(changes.seo ?? {}), [
@@ -992,6 +989,32 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     }
     if (method === "update") await checkPortableText(api, str(r.collection), changes, model);
     const fields = rows(model.fields);
+    if (changes.references) {
+      const patches = obj(changes.references);
+      const current = await references(api, r, item, revision, {
+        model,
+        fields: Object.keys(patches),
+      });
+      for (const [name, patch] of Object.entries(patches)) {
+        if (!Object.hasOwn(current, name) || !current[name].complete)
+          throw new ActionApplyError("Cannot replace an incomplete reference selection.");
+        const expected = obj(patch).expected;
+        const ids = current[name].ids;
+        const field = fields.find((f) => f.slug === name);
+        const unordered = obj(field?.validation ?? {}).relationSide === "child";
+        if (
+          !Array.isArray(expected) ||
+          ids.length !== expected.length ||
+          JSON.stringify(unordered ? ids.toSorted() : ids) !==
+            JSON.stringify(unordered ? expected.toSorted() : expected)
+        )
+          throw new ActionApplyError(
+            "The reference selection changed. Read references() again before saving.",
+          );
+      }
+      if (r.single)
+        throw new ActionApplyError("A shared field requires access through the collection.");
+    }
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
     // Compare the supplied values with the saved entry at both submission

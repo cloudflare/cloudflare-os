@@ -139,6 +139,7 @@ export function allowedKinds(grant: Grant) {
     for (const m of eligible[k]?.split(" ") ?? []) {
       if (grant.ref.kind === "Entry" && ["setTerms", "acquireLock", "releaseLock"].includes(m))
         continue;
+      if (grant.ref.kind === "Entry" && k === "Discussion") continue;
       actions.push(kindFor(k, m));
     }
   }
@@ -178,10 +179,9 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     return false;
   if (ref.kind === "Entry" && method === "update") {
     const change = obj(args.changes);
-    const lists = [
-      ...Object.values(obj(change.references ?? {})),
-      ...(change.bylines ? [change.bylines] : []),
-    ];
+    // Rule 1. EmDash compares only locale-visible credits but replaces all of them.
+    if (change.bylines !== undefined) return false;
+    const lists = Object.values(obj(change.references ?? {}));
     for (const list of lists) {
       const { expected, replacement } = obj(list);
       if (
@@ -243,6 +243,9 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
 export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const kind = kindFor(x.ref.kind, x.method);
   let summary = kind.label + " on " + new URL(grant.origin).host + ".";
+  if (x.ref.kind === "Entry" && x.method === "update" && obj(x.args.changes).bylines)
+    summary =
+      "Replace all saved credits. EmDash may remove credits that have no variant in this entry’s locale, even if every visible credit is kept.";
   if (x.method === "postComment")
     summary =
       "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";
