@@ -1471,19 +1471,20 @@ describe("revocation restart ordering", () => {
     profile: { type: "user", id: "carol", name: "Carol" }, addedBy: [],
     oldAccess: { role: "use", gadgetIds: [100] }, newAccess: null,
   }];
-  let changed = { key: "key", linkId: "new-link", affected };
   // Each RPC that revokes access, with what its SharingManager method returns.
   it.each([
-    ["removeCollaborator", affected, (client: Overseer) => client.removeCollaborator("carol", [])],
-    ["revokeShareLink", affected, (client: Overseer) => client.revokeShareLink("link", [])],
-    ["changeDefaultShareLink", changed,
-      (client: Overseer) => client.changeDefaultShareLink("link", { gadgetId: 100 }, [])],
-  ] as const)("%s acknowledges before cleanup can stall the restart", async (method, result, call) => {
+    ["removeCollaborator", (client: Overseer) => client.removeCollaborator("carol", [])],
+    ["changeCollaboratorAccess",
+      (client: Overseer) => client.changeCollaboratorAccess("carol", 100, "use")],
+    ["revokeShareLink", (client: Overseer) => client.revokeShareLink("link", [])],
+    ["setLinkPolicy", (client: Overseer) => client.setLinkPolicy({ gadgetId: 100 }, null, [])],
+  ] as const)("%s acknowledges before cleanup can stall the restart", async (method, call) => {
     let restarts: string[] = [];
     let cleanup = Promise.withResolvers<void>();
     let background: Promise<unknown>[] = [];
     let client = await openFakeOverseer({}, { impl: {
-      getSharingManager: async () => ({[method]: () => result}),
+      getSharingManager: async () => ({[method]: () => affected}),
+      logger: { info: () => {} },
       ctx: {waitUntil: (work: Promise<unknown>) => { background.push(work); }},
       // Neither gatekeeper teardown nor User DO delivery can hold up the response.
       tearDownLostObservers: () => cleanup.promise,
@@ -1495,7 +1496,7 @@ describe("revocation restart ordering", () => {
     } });
 
     try {
-      expect(await call(client)).toEqual(result);
+      expect(await call(client)).toEqual(affected);
       expect(restarts).toHaveLength(1);
       expect(background).toHaveLength(1);
     } finally {
@@ -1503,6 +1504,51 @@ describe("revocation restart ordering", () => {
       await Promise.all(background);
     }
   });
+});
+
+// Opening a gadget's link records the opener's link edge, so a policy change that takes away what
+// their session opened narrows a stored grant, as any revocation does.
+describe("a gadget link's policy change", () => {
+  it("restarts the workspace only when it narrows someone its link admitted",
+      () => withImpl(async (impl, restarts) => {
+    for (let id of [100, 102]) {
+      impl.storage.gadgets.put({ type: "gadget", id, title: "G", created: new Date(0),
+        bindingName: `G${id}`, bindings: {}, urlId: id.toString(16).padStart(16, "0") });
+    }
+    let real = {
+      getSharingManager: () => impl.getSharingManager(),
+      scheduleAccessRestart: (reason: string) => impl.scheduleAccessRestart(reason),
+      refreshAffectedCollaboratorListings: async () => {},
+      tearDownLostObservers: async () => {},
+      logger: { info: () => {} },
+      ctx: { id: { toString: () => "workspace-id" }, exports: {}, waitUntil: () => {} },
+    };
+    let owner = await openFakeOverseer({}, { impl: real });
+    await owner.setLinkPolicy({ gadgetId: 100 }, "use", []);
+    // A session of gadget 100's link, whose opener holds nothing else.
+    using _linked = await openFakeOverseer({ gadgets: impl.storage.gadgets }, {
+      role: "use", userId: "a", gadgetUrlId: "0000000000000064", impl: { ...real, users: {
+        idFromString: (id: string) => id,
+        get: () => ({
+          whoami: async () => ({ type: "user", id: "a-profile", name: "A" }),
+          recordSharedWorkspaceOpen: async () => {},
+        }),
+      } },
+    }) as unknown as Disposable;
+
+    // Another gadget's policy admitted nobody, so turning it off narrows nobody.
+    await owner.setLinkPolicy({ gadgetId: 102 }, "use", []);
+    await owner.setLinkPolicy({ gadgetId: 102 }, null, []);
+    expect(restarts).toEqual([]);
+    await owner.setLinkPolicy({ gadgetId: 100 }, null, []);
+    expect(restarts).toHaveLength(1);
+
+    // On again, the policy admits nobody until they reopen its link, so off again it narrows
+    // nobody.
+    await owner.setLinkPolicy({ gadgetId: 100 }, "use", []);
+    await owner.setLinkPolicy({ gadgetId: 100 }, null, []);
+    expect(restarts).toHaveLength(1);
+  }));
 });
 
 // Every client-reachable route to a connection blocked pending a scope-widening restart is gated:

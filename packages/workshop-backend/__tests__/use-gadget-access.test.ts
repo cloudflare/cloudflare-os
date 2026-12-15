@@ -360,7 +360,9 @@ describe("recording a shared open", () => {
     let access: CollaboratorAccess | undefined = { role: "use", gadgetIds: [] };
     let storage = {};
     using _client = await openFakeOverseer(storage, { role: "use", access, impl: {
-      getSharingManager: async () => ({ getEffectiveAccess: () => access }),
+      getSharingManager: async () => ({
+        getEffectiveAccess: () => access, recordLinkAdmission: async () => false,
+      }),
       users: { idFromString: (id: string) => id, get: () => ({
         whoami: async () => { asked.resolve(); await release.promise; return { type: "user", id: OWNER, name: "Owner" }; },
         recordSharedWorkspaceOpen: record,
@@ -390,11 +392,14 @@ describe("recording a shared open", () => {
       nextChatSequences: { get: () => ({ visibleThroughSequence: 3 }) },
     }, { role: "build", access, userId: VIEWER_USER, impl: {
       authorizeCollaborator: async () => access,
-      getSharingManager: async () => ({ getEffectiveAccess: () => access }),
+      getSharingManager: async () => ({
+        getEffectiveAccess: () => access, recordLinkAdmission: async () => false,
+      }),
       // Admits anyone, so the role alone must withhold them.
       mayReadChatState: async () => true,
       nextChatSequencePeek: () => 4,
       chatHead: () => undefined,
+      chatHeadUpdatedAt: () => undefined,
       chatParticipationDefault: () => true,
       users: { idFromString: (id: string) => id, get: () => ({
         whoami: async () => { asked.resolve(); await release.promise; return { type: "user", id: OWNER, name: "Owner" }; },
@@ -417,7 +422,9 @@ describe("recording a shared open", () => {
     let access: CollaboratorAccess | undefined = { role: "use", gadgetIds: [] };
     let calls: unknown[][] = [];
     using _client = await openFakeOverseer({}, { role: "use", access, userId: VIEWER_USER, impl: {
-      getSharingManager: async () => ({ getEffectiveAccess: () => access }),
+      getSharingManager: async () => ({
+        getEffectiveAccess: () => access, recordLinkAdmission: async () => false,
+      }),
       resyncListingTo: (...args: unknown[]) => { calls.push(["resync", ...args]); },
       queueCollaboratorRole: (...args: unknown[]) => { calls.push(["role", ...args]); },
       users: { idFromString: (id: string) => id, get: () => ({

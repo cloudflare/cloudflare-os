@@ -26,7 +26,8 @@ import {
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
   type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetLook,
-  type GadgetUpstream, type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId, type WorkspaceLook,
+  type GadgetUpstream, type GatekeeperCreationSpec, type LinkAccess, type PermissionEdge, type ShareTarget,
+  type WorkpieceId, type WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
@@ -1211,9 +1212,10 @@ export type CollaboratorRecord = {
 };
 
 /**
- * A share link. This is what the management UI shows and operates on, and it owns all of a link's
- * metadata. A link may have one or more keys (see ShareKeyAliasRecord): creating a link mints its
- * first key, and copying it later mints another for the same link.
+ * A share link: what sharing made before link policies (see LinkPolicyRecord). None is created
+ * anymore, but the management UI lists, copies and revokes those already shared. It owns all of a
+ * link's metadata. A link may have one or more keys (see ShareKeyAliasRecord): its first key was
+ * minted with it, and copying it mints another for the same link.
  */
 export type ShareLinkRecord = {
   id: string;        // HMAC-SHA-256 hex of the raw key; also the link id
@@ -1248,9 +1250,8 @@ export type ShareLinkRecord = {
   mode?: "view";
 
   /**
-   * Set on its creator's default link for its target, a gadget or the workspace (see
-   * Overseer.createShareLink). Each creator has at most one non-revoked default link per target;
-   * links created before default links existed have none.
+   * READ-ONLY LEGACY: set on its creator's default link for its target, when each sharer had one.
+   * Nothing reads it anymore.
    */
   default?: true;
 
@@ -1277,6 +1278,23 @@ export type ShareKeyAliasRecord = {
  * record, keys written before copies existed are already valid links -- no migration needed.
  */
 export type ShareKeyRecord = ShareLinkRecord | ShareKeyAliasRecord;
+
+/**
+ * A target's link policy: what opening the target's link gives anyone signed in (see
+ * Overseer.setLinkPolicy()). A target with no record has its link off. A record outlives its
+ * gadget, and the workspace's `ownerInvitesOnly` being set, but then gives nothing and isn't
+ * listed.
+ */
+export type LinkPolicyRecord = {
+  target: ShareTarget;
+  /** "join" for the workspace; "use" or "view" for a gadget. */
+  access: LinkAccess;
+};
+
+/** The linkPolicies primary key of `target`. */
+export function linkPolicyKey(target: ShareTarget): string {
+  return target === "workspace" ? "workspace" : String(target.gadgetId);
+}
 
 /**
  * Storage record of a non-owner collaborator's observer identity and the gatekeeper accounts they
@@ -2044,6 +2062,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
 
       collaborators: collection<CollaboratorRecord>()({
         primaryKey: record => record.profile.id
+      }),
+
+      // Each target's link policy; see LinkPolicyRecord. Keyed "workspace", or by gadget id.
+      linkPolicies: collection<LinkPolicyRecord>()({
+        primaryKey: (record: LinkPolicyRecord) => linkPolicyKey(record.target),
       }),
 
       // Share links and their copies; see ShareKeyRecord. The index groups a link's copies under

@@ -99,7 +99,7 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
       let impl = getImpl(instance);
       seedGatekeeper(impl, 1);
 
-      // containsRestrictedData alone restricts the workspace but leaves share links working.
+      // containsRestrictedData alone restricts the workspace but leaves link sharing working.
       await impl.authorizeObservation(1, {
         title: "Read a thing", description: "d", containsRestrictedData: true,
       }, { from: "user" });
@@ -114,9 +114,10 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
 
       // The flag is enforced by the memoized sharing manager.
       let sharing = await impl.getSharingManager();
-      await expect(sharing.createShareLink({
-        caller: { profileId: OWNER, isOwner: true }, grant: "workspace",
-      })).rejects.toThrow(/Share links are disabled/);
+      expect(() => sharing.setLinkPolicy({
+        caller: { profileId: OWNER, isOwner: true }, target: "workspace", access: "join",
+        keepUsers: [],
+      })).toThrow();
     });
   });
 
@@ -126,6 +127,7 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = getImpl(instance);
       seedGatekeeper(impl, 1);
+      impl.storage.linkPolicies.put({ target: "workspace", access: "join" });
       impl.storage.shareKeys.put({ id: "k1", created: new Date(), createdBy: OWNER, role: "build" });
       impl.storage.collaborators.put({
         profile: { id: "bob", name: "Bob" },
@@ -133,6 +135,10 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
       });
       impl.storage.collaborators.put({
         profile: { id: "dave", name: "Dave" },
+        addedBy: [{ type: "link", created: new Date(), role: "build" }],
+      });
+      impl.storage.collaborators.put({
+        profile: { id: "erin", name: "Erin" },
         addedBy: [{ type: "shareKey", keyId: "k1", created: new Date(), role: "build" }],
       });
       impl.storage.observers.put(
@@ -151,12 +157,18 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
         title: "Read a thing", description: "d", ownerInvitesOnly: true,
       }, { from: "user" });
 
-      // Dave joined through a link, so he loses access: the workspace restarts and his observer
-      // record is torn down. Bob, whom the owner added directly, keeps both.
+      // Dave joined through the workspace's link and Erin through a share link, so both lose
+      // access: the workspace restarts and Dave's observer record is torn down. Nothing is
+      // deleted: the link's policy and his link edge stay, counting for nothing. Bob, whom the
+      // owner added directly, keeps both.
       expect(restarts).toHaveLength(1);
       let sharing = await impl.getSharingManager();
       expect(sharing.getEffectiveAccess("dave")).toBeUndefined();
+      expect(sharing.getEffectiveAccess("erin")).toBeUndefined();
       expect(sharing.getEffectiveAccess("bob")).toEqual({ role: "build" });
+      expect(sharing.listLinkPolicies()).toEqual([]);
+      expect(Array.from(impl.storage.linkPolicies.list())).toHaveLength(1);
+      expect(impl.storage.collaborators.get("dave")!.addedBy).toHaveLength(1);
       expect(impl.storage.observers.get("dave")).toBeUndefined();
       expect(impl.storage.observers.get("bob")).toBeDefined();
 
