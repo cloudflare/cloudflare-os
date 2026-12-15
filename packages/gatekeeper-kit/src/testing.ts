@@ -395,3 +395,14 @@ export async function runBranchHarness<Session>(subject: BranchHarnessSubject<Se
     }
   }
 }
+
+export {
+  failure,
+  GatekeeperTestHost,
+  outcome,
+  RecordingQueue,
+  seedCredentials,
+  unwrap,
+  type Outcome,
+  type Step,
+} from "./test-support";
