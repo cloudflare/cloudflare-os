@@ -8,14 +8,21 @@ const AUXILIARY_REQUEST = z.object({
   messages: z.tuple([z.object({ role: z.literal("user"), content: z.string() })]),
 });
 
-type AuxiliaryRequestKind = "thread-title" | "gadget-title" | "binding-name";
+type AuxiliaryRequestKind = "thread-title" | "gadget-title" | "binding-name" | "workspace-icon";
 type AuxiliaryCompletion = {
   kind: AuxiliaryRequestKind;
   promptPrefix: string;
   response: string;
 };
 
-// Quick-model calls share the agent endpoint but are not agent steps, so they have their own queue.
+const TEST_WORKSPACE_ICON_SVG =
+  '<svg viewBox="0 0 64 60">' +
+  '<g id="back"><rect x="8" y="8" width="48" height="44" rx="12"/></g>' +
+  '<g id="front"><rect x="12" y="18" width="40" height="34" rx="10"/></g>' +
+  '<g id="marks"><circle cx="32" cy="35" r="5"/></g>' +
+  "</svg>";
+
+// Auxiliary one-shot calls share the agent endpoint but are not agent steps, so they have their own queue.
 const AUXILIARY_COMPLETIONS: AuxiliaryCompletion[] = [
   {
     kind: "thread-title",
@@ -32,6 +39,11 @@ const AUXILIARY_COMPLETIONS: AuxiliaryCompletion[] = [
     promptPrefix: "Choose a short, meaningful JavaScript identifier in ALL_CAPS_WITH_UNDERSCORES",
     response: "TEST_BINDING",
   },
+  {
+    kind: "workspace-icon",
+    promptPrefix: "Draw a custom workspace icon in one flat layered silhouette.",
+    response: TEST_WORKSPACE_ICON_SVG,
+  },
 ];
 
 function auxiliaryCompletion(body: unknown): AuxiliaryCompletion | undefined {
@@ -40,6 +52,12 @@ function auxiliaryCompletion(body: unknown): AuxiliaryCompletion | undefined {
   return AUXILIARY_COMPLETIONS.find(
       completion => parsed.data.messages[0].content.startsWith(completion.promptPrefix));
 }
+
+/** Whether a decoded `/chat/completions` payload is a Workshop auxiliary one-shot request. */
+export function isAuxiliaryModelRequest(body: unknown): boolean {
+  return auxiliaryCompletion(body) !== undefined;
+}
+
 
 const SYSTEM_PROMPT_REQUEST = z.object({
   messages: z.array(z.object({ role: z.string(), content: z.unknown() })),

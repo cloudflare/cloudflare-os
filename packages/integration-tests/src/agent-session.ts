@@ -354,9 +354,13 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
     this.#metadata.set(chat.id, chat);
     this.#recordStep(chat, previous);
     if (chat.totalCost !== undefined &&
-        (previous === undefined ? chat.totalCost > 0 : chat.totalCost !== previous.totalCost)) {
+        (previous === undefined
+          ? chat.totalCost > 0
+          : chat.totalCost !== previous.totalCost &&
+            chat.lastActive.getTime() !== previous.lastActive.getTime())) {
       this.#costUpdates.set(chat.id, this.costUpdateCount(chat.id) + 1);
     }
+
     this.observer?.metadata(chat, this.latestSequence(chat.id));
     const waiter = this.#costWaiter;
     if (waiter !== undefined && waiter.chatId === chat.id &&

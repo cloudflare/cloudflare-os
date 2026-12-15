@@ -9,8 +9,10 @@ import {
   connect, logIn, nextUsernames, signUp, waitFor, waitForIdleChat,
 } from "../src/rpc-client.js";
 
-const LOG_URL = "https://api.cloudflare.com/client/v4/accounts/gateway-account-id/ai-gateway/gateways/" +
-    "platform-gateway/logs/scripted-log-id";
+const LOG_URL_PREFIX = "https://api.cloudflare.com/client/v4/accounts/gateway-account-id/ai-gateway/gateways/" +
+    "platform-gateway/logs/";
+const AGENT_LOG_URL = `${LOG_URL_PREFIX}agent-log-id`;
+const ICON_LOG_URL = `${LOG_URL_PREFIX}icon-log-id`;
 
 // One reply for each chat turn the cases below run, in order, then one for each model test and
 // one for each provider test.
@@ -20,19 +22,26 @@ const model = scriptedChatCompletions([
   { text: "OK" }, { error: { status: 401, message: "Invalid gateway credentials." } },
   { text: "OK" }, { error: { status: 401, message: "Invalid gateway credentials." } },
 ]);
-let logReads = 0;
+let agentLogReads = 0;
+let iconLogReads = 0;
 const network = new NetworkInterceptor({
   handlers: [async (url, method, headers, request) => {
-    if (method === "GET" && url.href === LOG_URL) {
+    if (method === "GET" && url.href === AGENT_LOG_URL) {
       // Logs land after the response, so the first read misses and the Workshop must retry.
-      return logReads++ === 0
+      return agentLogReads++ === 0
         ? new Response("not yet", { status: 404 })
         : Response.json({ success: true, result: { cost: 1.25 } });
     }
+    if (method === "GET" && url.href === ICON_LOG_URL) {
+      iconLogReads++;
+      return Response.json({ success: true, result: { cost: 0.35 } });
+    }
+    const body = method === "POST" ? await request.clone().text().catch(() => "") : "";
+    const isIcon = body.includes("Draw a custom workspace icon in one flat layered silhouette.");
     const response = await model.handler(url, method, headers, request);
     return response && new Response(response.body, {
       status: response.status,
-      headers: { ...Object.fromEntries(response.headers), "cf-aig-log-id": "scripted-log-id" },
+      headers: { ...Object.fromEntries(response.headers), "cf-aig-log-id": isIcon ? "icon-log-id" : "agent-log-id" },
     });
   }],
 });
@@ -70,12 +79,16 @@ it("a chat is charged the AI Gateway log's cost in place of the estimate", async
   using api = await signUp(publicApi, nextUsernames("gatewaycost")[0]!);
   using ws = await api.newWorkspace();
 
+  // Chat 0's first turn ($1.25) and custom icon draw ($0.35) are charged separately via distinct logs.
   const chatId = await ws.newChat("What does this cost?", SCRIPTED_MODEL_ID, "auto");
   await waitForIdleChat(ws, chatId);
-  await waitFor("the gateway cost", async () =>
-    (await ws.listChats()).find(chat => chat.id === chatId)?.totalCost === 1.25 || null);
-  expect((await ws.getMetadata()).totalCost).toBe(1.25);
-  expect(logReads).toBe(2);
+  await waitFor("the gateway cost of the turn and the custom icon", async () => {
+    const cost = (await ws.listChats()).find(chat => chat.id === chatId)?.totalCost;
+    return cost !== undefined && Math.abs(cost - 1.6) < 1e-6 ? cost : null;
+  });
+  expect((await ws.getMetadata()).totalCost).toBeCloseTo(1.6, 6);
+  expect(agentLogReads).toBe(2);
+  expect(iconLogReads).toBe(1);
 });
 
 const ADDED: GatewayModel = {
