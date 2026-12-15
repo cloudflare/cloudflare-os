@@ -75,6 +75,7 @@ async function provisionAccount(api: RpcStub<AuthenticatedApi>): Promise<Connect
 
 type Workspace = Disposable & {
   gadgetId: string;
+  api: RpcStub<AuthenticatedApi>;
   overseer: RpcStub<Overseer>;
   account: ConnectedAccount;
 };
@@ -86,7 +87,7 @@ async function newWorkspace(publicApi: RpcStub<PublicApi>): Promise<Workspace> {
   const overseer = await api.newWorkspace();
   const { id: gadgetId } = await overseer.getMetadata();
   return {
-    gadgetId, overseer, account,
+    gadgetId, api, overseer, account,
     [Symbol.dispose]() {
       overseer[Symbol.dispose]();
       api[Symbol.dispose]();
@@ -636,6 +637,26 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   await expect(readerView.isViewOnly(readerId)).resolves.toBe(true);
   using snapshot = await readerView.getGadgetSnapshot(readerId);
   await expect(snapshot.getTitle()).resolves.toBe("Reader");
+
+  // The owner gets the same session as anyone, the gadget alone, live and asking nothing.
+  using ownerShell = await ws.api.openGadget(ws.gadgetId, readerUrlId);
+  // Its metadata names no owner, which would mark them a collaborator (WorkspaceMetadata.owner).
+  const ownerMetadata = await ownerShell.getMetadata();
+  expect(ownerMetadata).toMatchObject({ role: "use" });
+  expect(ownerMetadata).not.toHaveProperty("owner");
+  const ownerListed = new WorkpieceRecorder();
+  using ownerListedStub = stubFor(ownerListed);
+  using _ownerListed = await ownerShell.subscribeToWorkpieces(ownerListedStub);
+  await ownerListed.loaded;
+  expect([...ownerListed.summaries.keys()]).toEqual([readerId]);
+  await expect(ownerShell.isViewOnly(readerId)).resolves.toBe(false);
+  const ownerRecorder = new ObserverConfigRecorder();
+  using ownerCallback = stubFor(ownerRecorder);
+  using linkedReader = await ownerShell.getGadget(readerId, ownerCallback);
+  using linkedFacet = await linkedReader.connectToGadget() as RpcStub<ReadingGadget>;
+  await expect(linkedFacet.read("open")).resolves.toEqual({ value: 42, subresource: "open" });
+  expect(ownerRecorder.calls).toEqual([]);
+  await expect(ownerShell.getGadget(pageId)).rejects.toThrow(`No such gadget: ${pageId}`);
 });
 
 // Gadget `gadgetId`'s link id (GadgetSummary.urlId), as its owner is listed it.

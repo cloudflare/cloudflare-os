@@ -1330,15 +1330,15 @@ export interface AuthenticatedApi extends RpcTarget {
    * Open one gadget of workspace `id` by itself, as a link to it does. `gadgetUrlId` names the
    * gadget as links do (GadgetSummary.urlId), not by its WorkpieceId.
    *
-   * For every collaborator, "build" ones included, this is a "use" session (see
+   * For everyone, "build" collaborators and the owner included, this is a "use" session (see
    * WorkspaceMetadata.role) whose Overseer lists and opens only that gadget, and only if their
-   * access includes it: live through Overseer.getGadget(), which verifies the collaborator as an
+   * access includes it: live through Overseer.getGadget(), which verifies a collaborator as an
    * observer of what it reaches, or, for one who may only view it, as its snapshot (see
    * Overseer.getGadgetSnapshot()). Opening verifies nothing, so connections only the rest of the
    * workspace reaches never keep a collaborator who was also given the workspace out of a gadget
    * shared with them. A `gadgetUrlId` naming no gadget here opens such a session too, listing
    * and opening nothing, exactly as for a gadget their access doesn't include. The owner, whom
-   * nothing verifies, gets the full Overseer, as from openWorkspace().
+   * nothing verifies, opens the gadget live, so they see it as whoever they share it with does.
    *
    * `shareKey`, pipelining and failures are as for openWorkspace().
    */
@@ -5634,8 +5634,8 @@ export type WorkspaceMetadata = {
 
   /**
    * The role of this session: the viewing user's effective role for this workspace, except that a
-   * collaborator's session from AuthenticatedApi.openGadget() is "use". The owner
-   * is always "build". Used by the frontend to decide whether to render the full editor ("build")
+   * session from AuthenticatedApi.openGadget() is "use", the owner's included. Otherwise the
+   * owner is "build". Used by the frontend to decide whether to render the full editor ("build")
    * or the UI-only shell ("use"). Absent implies "build" for backwards compatibility.
    */
   role?: CollaboratorRole;
@@ -6491,8 +6491,8 @@ export interface Overseer extends RpcTarget {
    * of this one gadget here, rather than when opening the workspace, so `configureObservers` is
    * invoked as described for AuthenticatedApi.openWorkspace(). Failing to verify for one gadget
    * leaves the others that collaborator holds untouched. Ignored in a "build" session, which
-   * opening the workspace verified. Throws, revealing nothing more, for a gadget the caller may
-   * only view (see isViewOnly()).
+   * opening the workspace verified, and in the owner's, whom nothing verifies. Throws, revealing
+   * nothing more, for a gadget the caller may only view (see isViewOnly()).
    */
   getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>>;

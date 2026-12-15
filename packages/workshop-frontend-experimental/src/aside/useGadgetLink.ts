@@ -2,17 +2,17 @@ import { useEffect, useState } from 'react'
 import { getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, type GadgetSummary } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
 import type { GadgetLink } from './asideItems'
-import { readGadgetLink } from './gadgetLink'
+import { findGadget } from './gadgetLink'
 
 /**
- * What a link to one gadget opens, as far as it has got: the gadget, `shared` with the viewer to
- * use alone, or `owned` by them, who have its whole workspace; or nothing, as the session it
- * opened lists nothing (`missing`: their access does not include the gadget, or the link names
- * none), or it could not be opened at all (`gone` where there is no such workspace).
+ * What a link to one gadget opens, as far as it has got: the gadget, `found` among what the
+ * session lists, to use alone, as everyone, its owner included, is given it; or nothing, as the
+ * session it opened lists nothing (`missing`: their access does not include the gadget, or the
+ * link names none), or it could not be opened at all (`gone` where there is no such workspace).
  */
 export type GadgetLinkState =
   | { status: 'opening' }
-  | { status: 'shared' | 'owned'; gadget: GadgetSummary }
+  | { status: 'found'; gadget: GadgetSummary }
   | { status: 'missing' }
   | { status: 'failed'; message: string; gone: boolean }
 
@@ -22,9 +22,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * Opens what a gadget's link names (`openGadget`), once, to find which of its workspace's
- * gadgets it is and whether the viewer owns it, then lets the session go: the gadget is shown
- * through a connection of its own (`GadgetConnection`, over `overseerFor`), which opens the link
- * again, and again over a new connection, by itself. A failure is read again on `retry`.
+ * gadgets it is, then lets the session go: the gadget is shown through a connection of its own
+ * (`GadgetConnection`, over `overseerFor`), which opens the link again, and again over a new
+ * connection, by itself. A failure is read again on `retry`.
  */
 export const useGadgetLink = ({ workspaceId, urlId }: GadgetLink) => {
   const { api, reconnecting } = useApi()
@@ -46,9 +46,9 @@ export const useGadgetLink = ({ workspaceId, urlId }: GadgetLink) => {
       released = true
       overseer[Symbol.dispose]()
     }
-    readGadgetLink(overseer, urlId, left.signal).then(
-      ({ owner, gadget }) => {
-        if (!left.signal.aborted) setRead({ key, state: !gadget ? { status: 'missing' } : { status: owner ? 'owned' : 'shared', gadget } })
+    findGadget(overseer, (summary) => summary.urlId === urlId, left.signal).then(
+      (gadget) => {
+        if (!left.signal.aborted) setRead({ key, state: gadget ? { status: 'found', gadget } : { status: 'missing' } })
       },
       (error: unknown) => {
         if (left.signal.aborted) return

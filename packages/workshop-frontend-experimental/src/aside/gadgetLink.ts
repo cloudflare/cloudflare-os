@@ -1,5 +1,5 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
-import type { AuthenticatedApi, GadgetSummary, Overseer, WorkpieceSummary, WorkpiecesSubscriber, WorkspaceMetadata } from '@gadgets/workshop-shared/api'
+import type { AuthenticatedApi, GadgetSummary, Overseer, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import type { AsideOutput } from './asideItems'
 
 /**
@@ -65,21 +65,4 @@ export const findGadget = async (overseer: ListingOverseer, matches: (gadget: Ga
   }
   signal?.throwIfAborted()
   return reader.found
-}
-
-/**
- * What a link to one gadget opened (`openGadget`): the owner's whole workspace (`owner`), which
- * nothing verifies, or, for anyone else, a session of that gadget alone, which lists it only where
- * their access includes it. `gadget` is the one it names, where it is listed.
- */
-export type GadgetLinkOpening = { owner: boolean; gadget?: GadgetSummary }
-
-/**
- * What the session a gadget's link opened (`openGadget`) has of the gadget its link id (`urlId`)
- * names. `signal` abandons the lookup, as for findGadget.
- */
-export const readGadgetLink = async (overseer: ListingOverseer & { getMetadata(): Promise<WorkspaceMetadata> }, urlId: string, signal?: AbortSignal): Promise<GadgetLinkOpening> => {
-  const [metadata, gadget] = await Promise.all([overseer.getMetadata(), findGadget(overseer, (summary) => summary.urlId === urlId, signal)])
-  // Anyone but the owner is given a session to use it alone, whatever they hold of the workspace.
-  return { owner: metadata.role !== 'use', gadget }
 }

@@ -378,12 +378,6 @@ const AppFrame = () => {
         onFullScreenChange={setFullScreen}
         narrow={narrow}
         onBack={narrow ? () => void navigate({ to: '/' }) : undefined}
-        // The owner's own page, in place, where it was in it.
-        onOwned={(gadget) => void navigate({
-          ...itemPageTo(pageLink.workspaceId, { kind: 'output', workpieceId: gadget.id }, !gadget.output),
-          search: { at: spot.anchor },
-          replace: true,
-        })}
       />
     )
   } else if (besideOf && named) {

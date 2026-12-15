@@ -4,7 +4,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { WorkpieceSummary, WorkpiecesSubscriber, WorkspaceMetadata } from '@gadgets/workshop-shared/api'
+import type { WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { useGadgetLink, type GadgetLinkState } from './useGadgetLink'
 
@@ -29,11 +29,10 @@ const Probe = () => <output>{JSON.stringify(useGadgetLink({ workspaceId: 'w1', u
 // What the page has found, as the probe last said it.
 const seen = (): GadgetLinkState => JSON.parse(container.textContent!) as GadgetLinkState
 
-// An API whose links open a session with `metadata`, listing `listed`.
-const mount = async (metadata: Partial<WorkspaceMetadata>, listed: WorkpieceSummary[]) => {
+// An API whose links open a session listing `listed`.
+const mount = async (listed: WorkpieceSummary[]) => {
   const disposed = vi.fn<() => void>()
   const overseer = {
-    getMetadata: async () => ({ id: 'w1', title: 'Planning', ...metadata }),
     subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
       for (const summary of listed) subscriber.entry(summary)
       subscriber.ready()
@@ -49,20 +48,15 @@ const mount = async (metadata: Partial<WorkspaceMetadata>, listed: WorkpieceSumm
 
 describe('a link page', () => {
   it('finds the gadget through its link alone, never its workspace, and lets the session go', async () => {
-    const { api, disposed } = await mount({ role: 'use', owner: { type: 'user', id: 'grace', name: 'Grace' } }, [BUDGET])
-    expect(seen()).toEqual({ status: 'shared', gadget: BUDGET })
+    const { api, disposed } = await mount([{ ...BUDGET, id: 3, urlId: 'f'.repeat(16) }, BUDGET])
+    expect(seen()).toEqual({ status: 'found', gadget: BUDGET })
     expect(api.openGadget).toHaveBeenCalledWith('w1', URL_ID)
     expect(api.openWorkspace).not.toHaveBeenCalled()
     expect(disposed).toHaveBeenCalled()
   })
 
-  it('is the owner’s where the link gave them the whole workspace, for the page to send them to its own', async () => {
-    await mount({}, [{ ...BUDGET, id: 3, urlId: 'f'.repeat(16) }, BUDGET])
-    expect(seen()).toEqual({ status: 'owned', gadget: BUDGET })
-  })
-
   it('finds nothing where the session lists nothing', async () => {
-    await mount({ role: 'use' }, [])
+    await mount([])
     expect(seen()).toEqual({ status: 'missing' })
   })
 })

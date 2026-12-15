@@ -2167,15 +2167,15 @@ ask of them (an unrelated Google Drive connection, say). The frame shows it in a
 (`aside/GadgetLinkPane`): it opens the link once (`openGadget`, `useGadgetLink` over
 `aside/gadgetLink.ts`, plain and tested) to find the gadget among what the session lists, then
 shows it through a `GadgetConnection` of its own whose output carries the `urlId`, so that it, and
-its exports, open the link again (`overseerFor`), never the workspace. Anyone but the owner is
+its exports, open the link again (`overseerFor`), never the workspace. Everyone, the owner too, is
 given a session to use that gadget alone (`role === 'use'`, `isViewOnly` asked of every one), so
 the page is an app to use: no settings, code, asks, chats, sharing, templates, pin or storage
 notice (`AsidePane`, for an output with a `urlId`), nothing that would open the rest; the frame
 leaves its workspace unopened (`useLiveWorkspace`), and on that page only what getting the gadget
 asks is asked (`ObserverAccessProvider`, which wraps `openGadget` too, refuses as not asked a
 whole-workspace open made there, such as muting one of its chats from the sidebar). Its Copy link is its own address, with `?at=` where
-the user is in it. The owner, whom the link gives the whole workspace, is sent to the gadget's own
-page in place, at the same spot. A gadget the session does not list, as their access does not
+the user is in it. The owner sees the page as whoever they share it with does. A gadget the
+session does not list, as their access does not
 include it or the link names none, says it can't be opened, as does a workspace that refuses them
 or is gone; all but a workspace that is gone offer Try again, which opens the link afresh, as
 access may be given meanwhile. Switching to the classic design from it stays on the same page, `?at=` and all
