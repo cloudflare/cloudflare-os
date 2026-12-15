@@ -27,9 +27,10 @@ const swiped = (row: Element | undefined) => row !== undefined && flag(row, 'dat
  * The rows are the list's children that match `rowSelector`; the current one has `aria-current`,
  * and one with `data-menu-open` is drawn as hovered whatever the pointer does (on the row, or the
  * one thing in it). Along `x`, the rows are tiles in lines: the surfaces glide and join along a
- * line, and go from one line to another at once, placed by where the tiles are laid out.
+ * line, and go from one line to another at once, placed by where the tiles are laid out. The
+ * surfaces' corners are read as it starts: give it `look`, which changes when they do, to start over.
  */
-export const useWorkspaceUnderlay = (rowSelector = '[data-workspace-id]', axis: 'x' | 'y' = 'y') => {
+export const useWorkspaceUnderlay = (rowSelector = '[data-workspace-id]', axis: 'x' | 'y' = 'y', look?: unknown) => {
   const listRef = useRef<HTMLDivElement>(null)
   const underlayRef = useRef<HTMLDivElement>(null)
   const hoverUnderlayRef = useRef<HTMLDivElement>(null)
@@ -264,7 +265,7 @@ export const useWorkspaceUnderlay = (rowSelector = '[data-workspace-id]', axis: 
       unsubscribeMotion()
       canHover.removeEventListener('change', onLayout)
     }
-  }, [])
+  }, [look])
 
   // Selection, ordering and row content come from React; their geometry belongs to the DOM.
   useLayoutEffect(() => { refreshRef.current?.() })

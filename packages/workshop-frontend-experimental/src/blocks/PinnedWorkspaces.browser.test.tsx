@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import '@/styles.css'
-import { PinnedWorkspaces, type PinnedTile } from './PinnedWorkspaces'
+import { PinnedWorkspaces, type PinnedTile, type PinnedWorkspacesProps } from './PinnedWorkspaces'
 
 let host: HTMLDivElement | undefined
 let root: Root | undefined
@@ -26,15 +26,21 @@ const TILES: PinnedTile[] = [
 
 const TITLES = TILES.map((tile) => (tile.kind === 'workspace' ? tile.workspace.title : tile.app.title))
 
-const mount = (compact: boolean) => {
-  host = document.createElement('div')
+type Props = Partial<PinnedWorkspacesProps>
+
+const mountWith = (props: Props) => {
+  const container = document.createElement('div')
+  host = container
   // As wide as the sidebar's list at the width it starts with.
-  host.style.cssText = 'width: 256px;'
-  document.body.appendChild(host)
-  root = createRoot(host)
-  root.render(<PinnedWorkspaces tiles={TILES} compact={compact} onSelect={() => {}} />)
-  return host
+  container.style.cssText = 'width: 256px;'
+  document.body.appendChild(container)
+  root = createRoot(container)
+  const render = (next: Props) => root!.render(<PinnedWorkspaces tiles={TILES} onSelect={() => {}} {...next} />)
+  render(props)
+  return { container, render }
 }
+
+const mount = (compact: boolean) => mountWith({ compact }).container
 
 const tilesIn = async (container: HTMLElement) => vi.waitFor(() => {
   const found = [...container.querySelectorAll<HTMLElement>('[data-pin-key]')]
@@ -62,5 +68,28 @@ describe('PinnedWorkspaces', () => {
     const tiles = await tilesIn(mount(true))
     await userEvent.hover(tiles[1]!)
     await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Weekly usage'))
+  })
+
+  it('compact, does not name a tile that something is dragged over', async () => {
+    const tiles = await tilesIn(mountWith({ compact: true, dragging: true }).container)
+    await userEvent.hover(tiles[1]!)
+    // Long enough for one with no wait to have shown.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+  })
+
+  it('redraws the selection with a compact tile’s corners when made compact, keeping its tiles', async () => {
+    const { container, render } = mountWith({ selectedKey: 'app:usage' })
+    const tiles = await tilesIn(container)
+    const selection = () => [...container.querySelectorAll<HTMLElement>('[data-pin-drop] div[aria-hidden="true"]')].find((surface) => surface.offsetHeight > 0)
+    await vi.waitFor(() => expect(selection()?.offsetWidth).toBeGreaterThan(40))
+    tiles[1]!.focus()
+
+    render({ selectedKey: 'app:usage', compact: true })
+    await vi.waitFor(() => {
+      expect(selection()?.offsetWidth).toBe(40)
+      expect(getComputedStyle(selection()!).borderTopLeftRadius).toBe('12px')
+    })
+    expect(document.activeElement).toBe(tiles[1])
   })
 })

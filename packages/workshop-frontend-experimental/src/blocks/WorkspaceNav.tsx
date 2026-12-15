@@ -10,7 +10,7 @@ import { AppMenuItems, ChatMenuItems, WorkspaceMenuItems, type MenuApp, type Men
 import { WorkspaceListItem, type WorkspaceListItemProps } from './WorkspaceListItem'
 import { WorkspaceRailItem } from './WorkspaceRailItem'
 import { AppRailItem } from './AppRailItem'
-import { useScrollFadeFallback } from '@gadgets/ui'
+import { DropdownMenu, useScrollFadeFallback } from '@gadgets/ui'
 import { heldOrder, sameOrder } from './heldOrder'
 import { useRowSlide } from './useRowSlide'
 import { railWorkspacesOf, type RailWorkspace } from './railWorkspaces'
@@ -95,8 +95,8 @@ const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; child
  * place once it is left. A row's menu is opened by right-clicking it, or pressing and holding it on
  * a touch screen. On the rail, each workspace and app is its icon, the pinned ones first, in the
  * tiles' order, and then the workspaces the chats are in, a workspace with a card of its chats
- * beside it while it is pointed at. Give it a `key` that changes with `rail` and with
- * `compactPins`: the highlights measure the rows, and the corners, they started with.
+ * beside it while it is pointed at. Give it a `key` that changes with `rail`: the highlights
+ * measure the rows they started with.
  */
 export const WorkspaceNav = (props: WorkspaceNavProps) => (
   <PinDragScope>
@@ -246,6 +246,10 @@ const WorkspaceNavList = ({
   // The row the menu is open on, as its chat's key or its workspace's id, or the app's.
   const menuOn = menuOpen ? (menu?.kind === 'chat' ? menu.chat.id : menu?.kind === 'app' ? menu.app.id : menu?.workspace.id) : undefined
   const menuOnTile = menu?.kind === 'workspace' && menuOn ? workspacePinKey(menuOn) : menuOn
+  // A compact tile shows no title, and a finger cannot point at it for one: its menu says it.
+  const menuKey = menu?.kind === 'workspace' ? workspacePinKey(menu.workspace.id) : menu?.kind === 'app' ? menu.app.id : undefined
+  const menuTile = compactPins && !rail ? pinned.find((tile) => tileKey(tile) === menuKey) : undefined
+  const menuTitle = menuTile?.kind === 'workspace' ? menuTile.workspace.title : menuTile?.app.title
 
   const workspaceItem = ({ id, pinned: _pinned, muted: _muted, ...workspace }: SidebarWorkspace) => (
     <WorkspaceListItem key={id} id={id} {...workspace} selected={id === selectedWorkspaceId} menuOpen={id === menuOn} onSelect={() => onSelectWorkspace(id)} />
@@ -349,6 +353,7 @@ const WorkspaceNavList = ({
           onReorder={onReorderPinned}
           // The area does not open for what it has already.
           drag={drag?.alreadyPinned ? undefined : drag}
+          dragging={drag !== undefined && !drag.result}
           dropRef={dropRef}
         />
       )}
@@ -380,6 +385,7 @@ const WorkspaceNavList = ({
         setMenuOpen(open)
       }}
     >
+      {menuTitle !== undefined && <DropdownMenu.Label>{menuTitle}</DropdownMenu.Label>}
       {menu?.kind === 'chat' && actions && <ChatMenuItems chat={menu.chat} actions={actions} />}
       {menu?.kind === 'workspace' && <WorkspaceMenuItems workspace={menu.workspace} actions={actions} />}
       {menu?.kind === 'app' && <AppMenuItems app={menu.app} actions={actions} />}

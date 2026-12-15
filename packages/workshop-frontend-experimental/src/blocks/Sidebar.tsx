@@ -296,7 +296,7 @@ export const Sidebar = ({
   )
   const nav = (
     <WorkspaceNav
-      key={collapsed ? 'rail' : compactPins ? 'compact' : 'list'}
+      key={collapsed ? 'rail' : 'list'}
       pinned={pinned}
       onReorderPinned={onReorderPinned}
       selectedAppId={selectedAppId}

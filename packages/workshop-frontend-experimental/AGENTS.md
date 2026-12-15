@@ -1744,7 +1744,10 @@ than staying over it, so that none is out of reach; with Preferences' Compact pi
 (`prefs/compactPins.ts`, kept on this device and read by `useCompactPins`; `compact`), each is its
 icon alone in a cell as big as a button of the rail, as many to a line as fit, named in a tooltip
 at once as an app's is on the rail, its icon as big as a workspace's is by default (`AppPinIcon`'s
-`medium`), which is also how big a tile picked up from there is drawn),
+`medium`), which is also how big a tile picked up from there is drawn; a finger cannot point at
+one for its name, so a compact tile's menu starts with it; and switching it leaves the tiles and
+the list the ones they were, with their focus, the highlights alone starting over for the new
+corners (`useWorkspaceUnderlay`'s `look`)),
 then the viewer's recent chats
 across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
 the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots

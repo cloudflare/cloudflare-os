@@ -47,6 +47,8 @@ export type PinnedWorkspacesProps = {
   compact?: boolean
   /** Lets the tiles be put in another order with Alt and an arrow key, giving their keys in the new one. */
   onReorder?: (keys: string[]) => void
+  /** Something is held to be dragged, whether or not the area opens for it: a compact tile it passes over does not name itself. */
+  dragging?: boolean
   /** Something being dragged to be pinned, or one of the tiles (`PinDragProvider`). */
   drag?: PinDrag
   /** The area what is pinned is dropped on. */
@@ -91,69 +93,75 @@ type TileState = {
   menuOpen: boolean
   landing: boolean
   compact: boolean
-  /** Something is being dragged, which the tiles it passes over do not name themselves under. */
+  /** Something is held to be dragged, which the tiles it passes over do not name themselves under. */
   quiet: boolean
   onSelect: () => void
 }
 
-/** A compact tile's title, which it does not show, in a tooltip at once, as the rail's is. */
-const Named = ({ title, quiet, children }: { title: string; quiet: boolean; children: ReactElement }) => {
+/**
+ * A compact tile's title, which it does not show, in a tooltip at once, as the rail's is. One that
+ * shows its title is wrapped all the same, and never told about, so that the tile stays the one it
+ * was, with its focus, when the tiles are made compact or not.
+ */
+const Named = ({ title, compact, quiet, children }: Pick<TileState, 'compact' | 'quiet'> & { title: string; children: ReactElement }) => {
   const [open, setOpen] = useState(false)
   return (
-    <Tooltip delay={0} open={open && !quiet} onOpenChange={setOpen} content={<span className="block font-medium">{title}</span>}>
+    <Tooltip delay={0} open={compact && open && !quiet} onOpenChange={setOpen} content={<span className="block font-medium">{title}</span>}>
       {children}
     </Tooltip>
   )
 }
 
-const titled = ({ compact, quiet }: TileState, title: string, tile: ReactElement) => (compact ? <Named title={title} quiet={quiet}>{tile}</Named> : tile)
-
 const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, chatsPaused, href, ...state }: PinnedWorkspace & TileState) => {
-  const { selected, menuOpen, landing, compact, onSelect } = state
-  return titled(state, title, (
-  <LinkButton
-    href={href}
-    data-workspace-id={id}
-    data-pin-key={workspacePinKey(id)}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    aria-label={workspaceName({ title, attention, unread, chatsPaused })}
-    className={cn(
-      // Its hover and selection are the surfaces the tiles share (`useWorkspaceUnderlay`).
-      compact ? COMPACT_TILE : TILE, FOCUS_RING,
-    )}
-  >
-    {/* Out of sight while the icon dragged here flies into its place. */}
-    <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large={!compact} />
-      {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
-      {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
-    </span>
-    {!compact && <span className={TILE_TITLE}>{title}</span>}
-  </LinkButton>
-  ))
+  const { selected, menuOpen, landing, compact, quiet, onSelect } = state
+  return (
+    <Named title={title} compact={compact} quiet={quiet}>
+      <LinkButton
+        href={href}
+        data-workspace-id={id}
+        data-pin-key={workspacePinKey(id)}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        aria-label={workspaceName({ title, attention, unread, chatsPaused })}
+        className={cn(
+          // Its hover and selection are the surfaces the tiles share (`useWorkspaceUnderlay`).
+          compact ? COMPACT_TILE : TILE, FOCUS_RING,
+        )}
+      >
+        {/* Out of sight while the icon dragged here flies into its place. */}
+        <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
+          <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large={!compact} />
+          {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
+          {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
+        </span>
+        {!compact && <span className={TILE_TITLE}>{title}</span>}
+      </LinkButton>
+    </Named>
+  )
 }
 
 const AppTile = ({ id, title, icon, href, ...state }: PinnedApp & TileState) => {
-  const { selected, menuOpen, landing, compact, onSelect } = state
-  return titled(state, title, (
-  <LinkButton
-    href={href}
-    data-app-id={id}
-    data-pin-key={id}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    aria-label={title}
-    className={cn(compact ? COMPACT_TILE : TILE, FOCUS_RING)}
-  >
-    <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <AppPinIcon icon={icon} medium={compact} />
-    </span>
-    {!compact && <span className={TILE_TITLE}>{title}</span>}
-  </LinkButton>
-  ))
+  const { selected, menuOpen, landing, compact, quiet, onSelect } = state
+  return (
+    <Named title={title} compact={compact} quiet={quiet}>
+      <LinkButton
+        href={href}
+        data-app-id={id}
+        data-pin-key={id}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        aria-label={title}
+        className={cn(compact ? COMPACT_TILE : TILE, FOCUS_RING)}
+      >
+        <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
+          <AppPinIcon icon={icon} medium={compact} />
+        </span>
+        {!compact && <span className={TILE_TITLE}>{title}</span>}
+      </LinkButton>
+    </Named>
+  )
 }
 
 const TileCell = ({ tile, ...state }: { tile: PinnedTile } & TileState) => (
@@ -171,9 +179,9 @@ const TileCell = ({ tile, ...state }: { tile: PinnedTile } & TileState) => (
  * Its height springs to what it holds. `compact`, each is its icon alone, as big as a button of the
  * rail and named as one is there, so that many more fit in a line.
  */
-export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, compact = false, onReorder, drag, dropRef }: PinnedWorkspacesProps) => {
+export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, compact = false, onReorder, drag, dragging = false, dropRef }: PinnedWorkspacesProps) => {
   // One hover, gliding from tile to tile along a line as it does from row to row in the list.
-  const { listRef: gridRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(`[data-card]:not([data-card="${INCOMING}"])`, 'x')
+  const { listRef: gridRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(`[data-card]:not([data-card="${INCOMING}"])`, 'x', compact)
   const innerRef = useRef<HTMLDivElement>(null)
   const motionRef = useRef<CardGridMotion>(undefined)
   const [announcement, setAnnouncement] = useState('')
@@ -265,7 +273,7 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, co
                     menuOpen={tileKey(cell) === menuOpenKey}
                     landing={tileKey(cell) === landing}
                     compact={compact}
-                    quiet={held === true}
+                    quiet={dragging}
                     onSelect={() => onSelect(cell)}
                   />
                 ))}
