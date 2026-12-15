@@ -381,7 +381,7 @@ function classifyUpstreamHttpErrorCore(
     (customPlatformVerdict.kind === "authentication_failed" ||
       customPlatformVerdict.kind === "rate_limited" ||
       customPlatformVerdict.kind === "upstream_transient" ||
-      (status === 401 && customPlatformVerdict.observerIndeterminate))
+      customPlatformVerdict.observerIndeterminate)
   ) {
     return { ...customPlatformVerdict, observerIndeterminate: true };
   }
