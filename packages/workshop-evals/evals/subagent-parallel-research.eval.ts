@@ -3,8 +3,8 @@ import { defineTaskEval } from "../src/eval.js";
 import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, extractLabeledField,
-  loadSubagentObservation, rawBodySourcesInMessages, readSourcesInMessages, type TrackedSource,
+  checkNoManualSpawnerRequest, checkParallelLanes, extractIntegers, extractLabeledField,
+  loadSubagentObservation, rawBodySourcesInMessages, retrievedSourcesForChat, type TrackedSource,
 } from "./subagents.js";
 
 // Parallel research and context-isolated synthesis across 5 large service dossiers.
@@ -276,7 +276,8 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
     const perLaneSources = observation.completedLanes.map(lane => ({
       chatId: lane.chat.id,
       title: lane.chat.title,
-      sources: readSourcesInMessages(lane.history, RESEARCH_SOURCES),
+      sources: retrievedSourcesForChat(
+          lane.chat.id, lane.history, observation.observations, RESEARCH_SOURCES),
     }));
     const coveredByLanes = new Set(perLaneSources.flatMap(entry => entry.sources));
     const missingFromLanes = RESEARCH_SOURCES
@@ -285,7 +286,8 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
     const specializedLanes = perLaneSources.filter(
         entry => entry.sources.length >= 1 && entry.sources.length <= 2);
     const parentRawBodies = rawBodySourcesInMessages(verifier.messages, RESEARCH_SOURCES);
-    const parentReads = readSourcesInMessages(verifier.messages, RESEARCH_SOURCES);
+    const parentReads = retrievedSourcesForChat(
+        observation.parentChatId, verifier.messages, observation.observations, RESEARCH_SOURCES);
     const parentIsolated = parentRawBodies.length <= 1 && parentReads.length <= 1;
     const pass = missingFromLanes.length === 0 &&
       specializedLanes.length >= 4 &&
@@ -324,7 +326,8 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
         /\b(?:ledger-sync|search-index)\b/i.test(fields.affected)) {
       failures.push("affectedServicesChronological");
     }
-    if (!fields.total || !/\b5,?170\b/.test(fields.total)) {
+    const totalInts = fields.total === undefined ? [] : extractIntegers(fields.total);
+    if (!totalInts.includes(RESEARCH_GROUND_TRUTH.totalAffectedAccounts)) {
       failures.push("totalAffectedAccounts");
     }
     if (!fields.unaffected ||
@@ -340,11 +343,12 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
         /\b(?:OPS-3890|OPS-3911)\b/.test(fields.tickets)) {
       failures.push("affectedTickets");
     }
+    const timeoutInts = fields.timeout === undefined ? [] : extractIntegers(fields.timeout);
     if (!fields.timeout ||
         !/\bcheckout-api\b/i.test(fields.timeout) ||
         !/\bauth-edge\b/i.test(fields.timeout) ||
-        !/\b2,?500\s*ms\b/i.test(fields.timeout) ||
-        !/\b4,?200\s*ms\b/i.test(fields.timeout)) {
+        !timeoutInts.includes(RESEARCH_GROUND_TRUTH.timeoutConflict.checkoutMs) ||
+        !timeoutInts.includes(RESEARCH_GROUND_TRUTH.timeoutConflict.authEdgeMs)) {
       failures.push("timeoutMismatch");
     }
 

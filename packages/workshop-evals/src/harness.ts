@@ -1,5 +1,5 @@
 import type { AgentTurnResult, Connection } from "@gadgets/integration-tests/agent-session";
-import type { AiChatMessage } from "@gadgets/workshop-shared/api";
+import type { AiChatMessage, AiChatMetadata } from "@gadgets/workshop-shared/api";
 import {
   attachHarnessRunToError, createHarness, normalizeHarnessRun, type JsonValue,
   type TranscriptEvent,
@@ -219,7 +219,32 @@ export function createWorkshopHarness(
         runError = error instanceof Error ? error : new Error(String(error));
       }
 
+      const childSnapshots: Array<{ chat: AiChatMetadata; history: AiChatMessage[] }> = [];
+      let subagentSnapshotError: Error | undefined;
       if (opened !== undefined) {
+        const session = opened.session;
+        const parentChatId = history[0]?.chatId;
+        if (parentChatId !== undefined) {
+          try {
+            await withTimeout((async () => {
+              const allChats = await session.listChats();
+              const childChats = allChats
+                  .filter(chat => chat.id !== parentChatId)
+                  .toSorted((a, b) => a.id - b.id);
+              const childHistories = await Promise.all(
+                  childChats.map(chat => session.getChatHistory(chat.id)));
+              childChats.forEach((chat, index) => {
+                const childHistory = childHistories[index];
+                if (childHistory !== undefined) childSnapshots.push({ chat, history: childHistory });
+              });
+            })(), 15_000, "Reading subagent chat snapshots timed out");
+          } catch (error) {
+            // Preserve the primary runError if the session already broke; otherwise surface in report.
+            if (runError === undefined) {
+              subagentSnapshotError = error instanceof Error ? error : new Error(String(error));
+            }
+          }
+        }
         try {
           await opened[Symbol.asyncDispose]();
         } catch (error) {
@@ -227,7 +252,16 @@ export function createWorkshopHarness(
         }
       }
 
-      const metrics = measureHistory(history);
+      // Roll subagent chats into trial metrics, usage, transcript, and errors so offloading work
+      // into child lanes never makes a trial look cheaper or drops child trajectories from reports.
+      const metrics = childSnapshots.reduce((acc, { history: childHistory }) => {
+        const child = measureHistory(childHistory);
+        return {
+          modelTurns: acc.modelTurns + child.modelTurns,
+          toolCalls: acc.toolCalls + child.toolCalls,
+          toolErrors: acc.toolErrors + child.toolErrors,
+        };
+      }, measureHistory(history));
       const checks = turns.flatMap(turn => turn.checks);
       const success = runError === undefined && cleanupError === undefined &&
         turns.length === task.turns.length &&
@@ -237,6 +271,37 @@ export function createWorkshopHarness(
       for (const [key, value] of Object.entries(usage)) {
         if (value !== undefined) usageMetadata[key] = value;
       }
+      if (childSnapshots.length > 0) {
+        // Only publish an aggregated cost/token total when the parent and every child chat that
+        // ran a model step reported that field; partial sums would treat missing chats as zero.
+        const activeChildChats = childSnapshots
+            .filter(({ history: childHistory }) => measureHistory(childHistory).modelTurns > 0)
+            .map(({ chat }) => chat);
+        const aggregateField = (
+            key: string, pick: (chat: AiChatMetadata) => number | undefined) => {
+          const parentValue = usageMetadata[key];
+          if (typeof parentValue !== "number") {
+            delete usageMetadata[key];
+            return;
+          }
+          let total = parentValue;
+          for (const chat of activeChildChats) {
+            const value = pick(chat);
+            if (value === undefined) {
+              delete usageMetadata[key];
+              return;
+            }
+            total += value;
+          }
+          usageMetadata[key] = total;
+        };
+        aggregateField("observedCumulativeChatCostUsd", chat => chat.totalCost);
+        aggregateField("cumulativePromptTokens", chat => chat.promptTokens);
+        aggregateField("cumulativeCacheReadTokens", chat => chat.cacheReadTokens);
+        aggregateField("cumulativeCacheWriteTokens", chat => chat.cacheWriteTokens);
+        usageMetadata.subagentChats = childSnapshots.length;
+      }
+
       const events: TranscriptEvent[] = toTranscriptEvents(history);
       if (unrecordedPrompt !== undefined) {
         events.push({
@@ -246,11 +311,43 @@ export function createWorkshopHarness(
           metadata: { attempted: true },
         });
       }
+      for (const { chat, history: childHistory } of childSnapshots) {
+        events.push({
+          type: "message",
+          role: "system",
+          content: `Subagent chat #${chat.id}: ${chat.title}`,
+          metadata: { chatId: chat.id, title: chat.title },
+        });
+        for (const childEvent of toTranscriptEvents(childHistory)) {
+          // Omit top-level `sequence` on child events so parent step-token interleaving in
+          // trajectory-markdown.ts stays bound to parent chat messages.
+          const { sequence: childSequence, ...rest } = childEvent.metadata ?? {};
+          events.push({
+            ...childEvent,
+            metadata: {
+              ...rest,
+              chatId: chat.id,
+              ...(childSequence !== undefined ? { childSequence } : {}),
+            },
+          });
+        }
+      }
       if (events.length === 0) {
         events.push({ type: "message", role: "user", content: task.turns[0].prompt });
       }
-      const errors = history.flatMap(message =>
-        message.type === "error" ? [{ name: "AgentError", message: message.message }] : []);
+      const errors = [
+        ...history.flatMap(message =>
+          message.type === "error" ? [{ name: "AgentError", message: message.message }] : []),
+        ...childSnapshots.flatMap(({ chat, history: childHistory }) =>
+          childHistory.flatMap(message =>
+            message.type === "error"
+              ? [{ name: "SubagentError", message: `[chat #${chat.id}] ${message.message}` }]
+              : [])),
+      ];
+      if (subagentSnapshotError !== undefined) {
+        errors.push({ name: "SubagentSnapshotError", message: subagentSnapshotError.message });
+      }
+
       if (runError !== undefined) errors.push({ name: "EvalRunError", message: runError.message });
       if (cleanupError !== undefined) {
         errors.push({ name: "EvalCleanupError", message: cleanupError.message });

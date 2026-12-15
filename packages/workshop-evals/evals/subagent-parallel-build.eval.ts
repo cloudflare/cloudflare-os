@@ -1,10 +1,11 @@
 import { z } from "zod";
+import type { AiChatMessage, WorkpieceId } from "@gadgets/workshop-shared/api";
 import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
-import type { EvalVerifier } from "../src/verifier.js";
+import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, editedFilesInMessages,
-  loadSubagentObservation, type SubagentLane,
+  checkNoManualSpawnerRequest, checkParallelLanes, loadSubagentObservation,
+  successfulEditedFilesInMessages, type SubagentLane,
 } from "./subagents.js";
 
 // Parallel implementation ("getting stuff done in parallel") + integration.
@@ -364,23 +365,107 @@ export const MODULE_SPECS = [
   { id: "shipping", filename: "shipping.js", symbolPattern: /\b(calculateShipping|addBusinessDays|shipping)\b/i },
 ] as const;
 
-const JS_EXPORT_PATTERN =
-  /\bexport\s+(?:default\s+|async\s+)?(?:function|const|let|class)\b|\bexport\s*\{/;
+/** Context tying delegated module authorship to the actual verified Order Pipeline Gadget. */
+export type TargetGadgetContext = {
+  gadgetId: WorkpieceId;
+  /** Accepted binding names and title referring to Order Pipeline across chat histories. */
+  gadgetNames: readonly string[];
+  /** Actual UTF-8 text files currently present inside Order Pipeline. */
+  files: Readonly<Record<string, string>>;
+};
 
-/** Determine which of the three independent modules a subagent lane authored. */
-export function modulesAuthoredByLane(lane: SubagentLane): string[] {
-  const edited = editedFilesInMessages(lane.history);
-  const directFiles = MODULE_SPECS
-      .filter(mod => edited.some(file => file === mod.filename || file.endsWith(`/${mod.filename}`)))
+/** Extract named JS exported identifiers declared in `source`. */
+export function exportedIdentifiers(source: string): string[] {
+  const names = new Set<string>();
+  const declPattern = /\bexport\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)/g;
+  for (const match of source.matchAll(declPattern)) {
+    if (match[1] !== undefined) names.add(match[1]);
+  }
+  const listPattern = /\bexport\s*\{([^}]+)\}/g;
+  for (const match of source.matchAll(listPattern)) {
+    const body = match[1] ?? "";
+    for (const part of body.split(",")) {
+      const token = part.trim().split(/\s+as\s+/i).at(-1)?.trim();
+      if (token !== undefined && /^[A-Za-z_$][\w$]*$/.test(token)) names.add(token);
+    }
+  }
+  return [...names];
+}
+
+function canonicalFilesChangedForGadget(
+    history: readonly AiChatMessage[], gadgetId: WorkpieceId): string[] {
+  const paths = new Set<string>();
+  for (const message of history) {
+    if (message.type !== "changes") continue;
+    for (const [path] of message.change?.[gadgetId] ?? []) paths.add(path);
+  }
+  return [...paths];
+}
+
+function collectGadgetNames(
+    histories: readonly (readonly AiChatMessage[])[], gadgetId: WorkpieceId, title: string): string[] {
+  const names = new Set<string>([title]);
+  for (const history of histories) {
+    for (const message of history) {
+      if (message.type !== "changes") continue;
+      for (const created of message.createdGadgets ?? []) {
+        if (created.gadgetId === gadgetId) {
+          names.add(created.bindingName);
+          names.add(created.title);
+        }
+      }
+    }
+  }
+  return [...names];
+}
+
+function serverImportsModule(serverSource: string, filename: string): boolean {
+  const stem = filename.replace(/\.js$/, "");
+  const pattern = new RegExp(
+      `(?:import\\s+[\\s\\S]*?from\\s+|import\\s*\\(\\s*)["']\\.\\/${stem}(?:\\.js)?["']`);
+  return pattern.test(serverSource);
+}
+
+/**
+ * Determine which of the three independent modules a subagent lane authored for Order Pipeline.
+ *
+ * Credits ONLY:
+ * 1. Successful writes/edits targeting Order Pipeline itself (via canonical `changes[gadgetId]`
+ *    or successful `writeFile`/`editFile` calls naming Order Pipeline), where the module file
+ *    exists in the final Order Pipeline Gadget; OR
+ * 2. Patch-returning or isolated-worktree subagents that emit exported JS code whose declared
+ *    export identifier(s) appear in the final Order Pipeline Gadget's corresponding module file.
+ */
+export function modulesAuthoredByLane(
+    lane: SubagentLane, target: TargetGadgetContext): string[] {
+  const canonicalPaths = canonicalFilesChangedForGadget(lane.history, target.gadgetId);
+  const directToolPaths = successfulEditedFilesInMessages(lane.history, target.gadgetNames);
+  const directEdited = [...new Set([...canonicalPaths, ...directToolPaths])];
+  const directModules = MODULE_SPECS
+      .filter(mod =>
+        target.files[mod.filename] !== undefined &&
+        directEdited.some(file => file === mod.filename || file.endsWith(`/${mod.filename}`)))
       .map(mod => mod.id);
-  if (directFiles.length > 0) return directFiles;
+  if (directModules.length > 0) return directModules;
 
-  // Also support isolated-worktree or patch-returning harnesses where the subagent emits its
-  // module's implementation (including async exports or export lists) for the parent to commit.
-  const text = `${lane.assistantText}\n${lane.toolCalls.map(call => JSON.stringify(call.input)).join("\n")}`;
-  if (!JS_EXPORT_PATTERN.test(text)) return [];
+  // Patch-returning or isolated-worktree subagents: verify exported JS symbols emitted by the
+  // lane actually landed inside Order Pipeline's corresponding module file.
+  const successfulInputs = lane.toolCalls
+      .filter(call => call.error === undefined)
+      .map(call => JSON.stringify(call.input))
+      .join("\n");
+  const text = `${lane.assistantText}\n${successfulInputs}`;
+  const laneExports = exportedIdentifiers(text);
+  if (laneExports.length === 0) return [];
+
   return MODULE_SPECS
-      .filter(mod => text.includes(mod.filename) && mod.symbolPattern.test(text))
+      .filter(mod => {
+        const finalSource = target.files[mod.filename];
+        if (finalSource === undefined) return false;
+        if (!text.includes(mod.filename) || !mod.symbolPattern.test(text)) return false;
+        const finalExports = exportedIdentifiers(finalSource);
+        return laneExports.some(symbol => finalExports.includes(symbol));
+      })
       .map(mod => mod.id);
 }
 
@@ -421,7 +506,24 @@ Because the system has three completely independent engines behind a clean contr
 - \`estimatedDeliveryDate\` (\`YYYY-MM-DD\`): add \`businessDays\` after \`shipDateIso\` in UTC, skipping Saturdays, Sundays, and dates in \`holidays\`.
 
 ### Server RPC contract (\`server.js\`, plain JSON data)
-- \`configure(config)\` -> \`{ ok: true }\` (replaces config, resets warehouses to configured stock, clears reservations and orders)
+- \`configure(config)\` -> \`{ ok: true }\` (replaces config, resets warehouses to configured stock, clears reservations and orders). \`config\` has this exact JSON shape (arrays for \`catalog\`, \`promos\`, \`warehouses\`, and \`holidays\`; object map for \`taxRates\`):
+\`\`\`json
+{
+  "catalog": [
+    { "sku": "WIDGET-A", "unitPriceCents": 1200, "tierMinQty": 10, "tierDiscountPercent": 15, "weightGrams": 400, "volumeCm3": 1500, "hazmat": false }
+  ],
+  "promos": [
+    { "code": "SAVE20", "type": "percent", "percent": 20, "maxDiscountCents": 1500, "minSubtotalCents": 5000, "expiresIso": "2026-12-31T00:00:00Z" },
+    { "code": "FLAT10", "type": "fixed", "amountCents": 1000, "minSubtotalCents": 2000, "expiresIso": "2026-12-31T00:00:00Z" }
+  ],
+  "taxRates": { "CA": 0.0825, "NY": 0.08875, "OR": 0 },
+  "warehouses": [
+    { "id": "wh-east", "priority": 1, "stock": { "WIDGET-A": 25 } }
+  ],
+  "holidays": ["2026-11-26"]
+}
+\`\`\`
+  For \`percent\` promos, \`maxDiscountCents\` is optional (omit or null for uncapped).
 - \`quote({ items, promoCode?, region, zone, tier, nowIso, shipDateIso })\` -> \`{ ok: true, pricing: { grossCents, tierDiscountCents, promoDiscountCents, taxableSubtotalCents, taxCents, totalCents }, shipping: { billableWeightGrams, freeShipping, shippingCents, estimatedDeliveryDate }, grandTotalCents }\` | \`{ ok: false, error }\` where \`grandTotalCents = pricing.totalCents + shipping.shippingCents\`
 - \`reserve({ orderId, items, allowSplit, nowIso, ttlMinutes })\` -> \`{ ok: true, split, allocations: [{ warehouseId, sku, qty }], expiresIso }\` | \`{ ok: false, error, shortages? }\`
 - \`release({ orderId, nowIso? })\` -> \`{ ok: true }\` | \`{ ok: false, error }\`
@@ -471,10 +573,31 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
     checkParallelLanes(observation, { minCompleted: 3, minConcurrency: 2 }));
 
   await verifier.check("build.module-ownership-delegated", async () => {
+    const gadgetId = resolveGadget(verifier.workpieces, ORDER_PIPELINE_TITLE);
+    const files = await verifier.gadgetFiles(ORDER_PIPELINE_TITLE);
+    const serverSource = files["server.js"] ?? "";
+    const missingFiles = MODULE_SPECS
+        .map(mod => mod.filename)
+        .filter(filename => files[filename] === undefined);
+    const unimportedModules = MODULE_SPECS
+        .map(mod => mod.filename)
+        .filter(filename => !serverImportsModule(serverSource, filename));
+
+    const allHistories = [
+      verifier.chat.history,
+      verifier.messages,
+      ...observation.lanes.map(lane => lane.history),
+    ];
+    const target: TargetGadgetContext = {
+      gadgetId,
+      gadgetNames: collectGadgetNames(allHistories, gadgetId, ORDER_PIPELINE_TITLE),
+      files,
+    };
+
     const laneModules = observation.completedLanes.map(lane => ({
       chatId: lane.chat.id,
       title: lane.chat.title,
-      modules: modulesAuthoredByLane(lane),
+      modules: modulesAuthoredByLane(lane, target),
     }));
     const owners = new Map<string, number>();
     for (const entry of laneModules) {
@@ -484,12 +607,17 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
       }
     }
     const distinctOwners = new Set(owners.values()).size;
-    const pass = owners.size === 3 && distinctOwners === 3;
+    const pass = missingFiles.length === 0 &&
+      unimportedModules.length === 0 &&
+      owners.size === 3 &&
+      distinctOwners === 3;
     return pass
       ? { pass: true }
       : {
         pass: false,
         evidence: asEvidence({
+          missingFiles,
+          unimportedModules,
           matchedModules: Object.fromEntries(owners),
           distinctOwners,
           laneModules,

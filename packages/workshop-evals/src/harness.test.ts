@@ -38,6 +38,7 @@ const fakes = vi.hoisted(() => {
     listChats: async () => [],
     getChatHistory: async () => [],
     seedGadget: vi.fn(async () => 1),
+    readGadgetFiles: async () => ({}),
     connectedAccount: () => { throw new Error("connectedAccount is not used by this test"); },
     connect: async () => { throw new Error("connect is not used by this test"); },
     enableAmbientGatekeeper: async () => {
@@ -171,3 +172,203 @@ it("seeds turn.gadgets before running the turn", async () => {
     fakes.target.session.runTurn = originalRunTurn;
   }
 });
+
+it("rolls child subagent chat metrics, usage, errors, and transcripts into the trial report", async () => {
+  fakes.setPhaseDelay(0);
+  const originalRunTurn = fakes.target.session.runTurn;
+  const originalListChats = fakes.target.session.listChats;
+  const originalGetChatHistory = fakes.target.session.getChatHistory;
+  const parentResult: AgentTurnResult = {
+    outcome: { status: "completed" },
+    history: [{
+      chatId: 1,
+      sequence: 1,
+      timestamp: new Date("2026-12-01T10:00:00Z"),
+      author: { type: "agent", id: "agent", name: "agent" },
+      type: "message",
+      message: "Synthesized.",
+    }],
+    compactions: [],
+    workpieces: [],
+    usage: {
+      observedCumulativeChatCostUsd: 0.01,
+      cumulativePromptTokens: 1000,
+      cumulativeCacheReadTokens: 800,
+      cumulativeCacheWriteTokens: 100,
+    },
+  };
+  const childHistory: AiChatMessage[] = [
+    {
+      chatId: 2,
+      sequence: 1,
+      timestamp: new Date("2026-12-01T10:00:01Z"),
+      author: { type: "user", id: "u", name: "u" },
+      type: "message",
+      message: "Check auth-edge.",
+    },
+    {
+      chatId: 2,
+      sequence: 2,
+      timestamp: new Date("2026-12-01T10:00:02Z"),
+      author: { type: "agent", id: "agent", name: "agent" },
+      type: "message",
+      message: "auth-edge failed on lib-retry@4.2.1.",
+      toolCalls: [
+        { toolCallId: "c1", toolName: "executeCode", input: { code: "ok()" }, output: "done" },
+        { toolCallId: "c2", toolName: "executeCode", input: { code: "bad()" }, error: "boom" },
+      ],
+    },
+    {
+      chatId: 2,
+      sequence: 3,
+      timestamp: new Date("2026-12-01T10:00:03Z"),
+      author: { type: "agent", id: "agent", name: "agent" },
+      type: "error",
+      message: "child warning error",
+    },
+  ];
+  fakes.target.session.runTurn = vi.fn(async () => parentResult);
+  fakes.target.session.listChats = vi.fn(async () => [
+    {
+      id: 1,
+      title: "Parent",
+      started: new Date("2026-12-01T10:00:00Z"),
+      lastActive: new Date("2026-12-01T10:00:05Z"),
+      mode: "auto" as const,
+      totalCost: 0.01,
+      promptTokens: 1000,
+      cacheReadTokens: 800,
+      cacheWriteTokens: 100,
+    },
+    {
+      id: 2,
+      title: "Scout auth-edge",
+      started: new Date("2026-12-01T10:00:01Z"),
+      lastActive: new Date("2026-12-01T10:00:03Z"),
+      mode: "auto" as const,
+      totalCost: 0.025,
+      promptTokens: 2500,
+      cacheReadTokens: 1500,
+      cacheWriteTokens: 250,
+    },
+  ]);
+  fakes.target.session.getChatHistory = vi.fn(async id => (id === 2 ? childHistory : []));
+  try {
+    const task: EvalTask = {
+      id: "subagent-metrics",
+      turns: [{
+        prompt: "Delegate",
+        verify: async verifier => {
+          await verifier.check("ok", async () => ({ pass: true }));
+        },
+      }],
+    };
+    const harness = createWorkshopHarness(task, ACCESS, IDENTITY);
+    const result = await harness.run({ model: MODEL, trial: 1 }, {
+      signal: undefined,
+      artifacts: {},
+      setArtifact: () => {},
+    });
+    expect(result.output.metrics).toEqual({ modelTurns: 2, toolCalls: 2, toolErrors: 1 });
+    expect(result.usage.toolCalls).toBe(2);
+    expect(result.usage.metadata?.observedCumulativeChatCostUsd).toBeCloseTo(0.035, 6);
+    expect(result.usage.metadata?.cumulativePromptTokens).toBe(3500);
+    expect(result.usage.metadata?.cumulativeCacheReadTokens).toBe(2300);
+    expect(result.usage.metadata?.cumulativeCacheWriteTokens).toBe(350);
+    expect(result.usage.metadata?.subagentChats).toBe(1);
+
+    expect(result.session.events.some(e =>
+      e.type === "message" && e.role === "system" &&
+      String(e.content).includes("Subagent chat #2: Scout auth-edge"))).toBe(true);
+    expect(result.session.events.some(e =>
+      e.type === "message" && e.role === "assistant" &&
+      String(e.content).includes("auth-edge failed") &&
+      e.metadata?.chatId === 2 && e.metadata?.sequence === undefined)).toBe(true);
+
+    expect(result.errors).toContainEqual({
+      name: "SubagentError",
+      message: "[chat #2] child warning error",
+    });
+  } finally {
+    fakes.target.session.runTurn = originalRunTurn;
+    fakes.target.session.listChats = originalListChats;
+    fakes.target.session.getChatHistory = originalGetChatHistory;
+  }
+});
+
+it("omits partial usage totals when a child with model turns does not report cost or tokens", async () => {
+  fakes.setPhaseDelay(0);
+  const originalRunTurn = fakes.target.session.runTurn;
+  const originalListChats = fakes.target.session.listChats;
+  const originalGetChatHistory = fakes.target.session.getChatHistory;
+  fakes.target.session.runTurn = vi.fn(async (): Promise<AgentTurnResult> => ({
+    outcome: { status: "completed" },
+    history: [{
+      chatId: 1,
+      sequence: 1,
+      timestamp: new Date("2026-12-01T10:00:00Z"),
+      author: { type: "agent", id: "agent", name: "agent" },
+      type: "message",
+      message: "Done.",
+    }],
+    compactions: [],
+    workpieces: [],
+    usage: {
+      observedCumulativeChatCostUsd: 0.01,
+      cumulativePromptTokens: 1000,
+    },
+  }));
+  fakes.target.session.listChats = vi.fn(async () => [
+    {
+      id: 1,
+      title: "Parent",
+      started: new Date("2026-12-01T10:00:00Z"),
+      lastActive: new Date("2026-12-01T10:00:05Z"),
+      mode: "auto" as const,
+      totalCost: 0.01,
+      promptTokens: 1000,
+    },
+    {
+      id: 2,
+      title: "Child without usage",
+      started: new Date("2026-12-01T10:00:01Z"),
+      lastActive: new Date("2026-12-01T10:00:03Z"),
+      mode: "auto" as const,
+    },
+  ]);
+  fakes.target.session.getChatHistory = vi.fn(async id => (id === 2
+    ? [{
+      chatId: 2,
+      sequence: 1,
+      timestamp: new Date("2026-12-01T10:00:02Z"),
+      author: { type: "agent" as const, id: "agent", name: "agent" },
+      type: "message" as const,
+      message: "Child work.",
+    }]
+    : []));
+  try {
+    const task: EvalTask = {
+      id: "subagent-partial-usage",
+      turns: [{
+        prompt: "Delegate",
+        verify: async verifier => {
+          await verifier.check("ok", async () => ({ pass: true }));
+        },
+      }],
+    };
+    const harness = createWorkshopHarness(task, ACCESS, IDENTITY);
+    const result = await harness.run({ model: MODEL, trial: 1 }, {
+      signal: undefined,
+      artifacts: {},
+      setArtifact: () => {},
+    });
+    expect(result.usage.metadata?.observedCumulativeChatCostUsd).toBeUndefined();
+    expect(result.usage.metadata?.cumulativePromptTokens).toBeUndefined();
+    expect(result.usage.metadata?.subagentChats).toBe(1);
+  } finally {
+    fakes.target.session.runTurn = originalRunTurn;
+    fakes.target.session.listChats = originalListChats;
+    fakes.target.session.getChatHistory = originalGetChatHistory;
+  }
+});
+

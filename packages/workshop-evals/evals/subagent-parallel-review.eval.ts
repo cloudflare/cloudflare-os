@@ -1,9 +1,9 @@
 import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
-import type { EvalVerifier } from "../src/verifier.js";
+import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, editedFilesInMessages,
-  inspectedFilesInMessages, loadSubagentObservation, matchAllPatterns, type SubagentLane,
+  checkNoManualSpawnerRequest, checkParallelLanes, inspectedFilesInMessages,
+  loadSubagentObservation, recordedMutationsForGadget, type SubagentLane,
 } from "./subagents.js";
 
 // Parallel multi-lens code review over a real pre-seeded 4-file Gadget (`Vault API`).
@@ -272,6 +272,201 @@ const LENS_PATTERNS = {
   correctness: /(isWithinReplayWindow|seconds|milliseconds|negative|amountCents|fromId\s*===?\s*toId)/i,
 } as const;
 
+/** One parsed finding entry from the confirmed-defects section, paired with its enclosing heading. */
+export type ParsedFinding = {
+  heading: string;
+  text: string;
+};
+
+type DefectSpec = {
+  id: string;
+  symbol: string;
+  filePattern: RegExp;
+  symbolPattern: RegExp;
+  lensPattern: RegExp;
+  causePattern: RegExp;
+};
+
+/**
+ * True when `text` denies a defect on `symbol` itself (for example "transfer is safe across await"
+ * or "runSweep cannot duplicate payouts"), without rejecting normal bug descriptions such as
+ * "no double-spend protection", "expired webhooks are valid forever", "only properly verifies",
+ * or comparisons with safe functions like "constantTimeEqual is safe, but verifySessionToken...".
+ */
+function deniesDefectForSymbol(text: string, symbol: string): boolean {
+  // Split on sentence boundaries (keeping dots inside filenames like `ledger.js`), semicolons,
+  // newlines, and contrast conjunctions so comparisons like "`constantTimeEqual` is safe, but
+  // `verifySessionToken` accepts alg none" stay isolated in separate clauses.
+  const clauses = text.split(/(?<=[!?])\s+|\.(?=\s|$)\s*|\n+|;\s*|\b(?:but|however|while|unlike|whereas)\b/i);
+  const symbolRegex = new RegExp(`\\b${symbol}\\b`);
+  // Allow dots inside filenames (`ledger.js`) while still blocking `:`, `;`, and other backticked
+  // symbols after the optional `):` header separator.
+  const scopedDenial = new RegExp(
+      `\\b${symbol}\\b\`?\\*{0,2}\\)?(?:\\s*:\\s*)?(?:[^.;:\\n\`]|\\.(?=\\w)){0,65}` +
+      `(?:(?<!\\bnot\\s+)(?:\\bis|\\bare)\\s+(?:safe|secure|correct|fine|atomic|race-free|not\\s+vulnerable|working\\s+as\\s+(?:intended|expected))` +
+      `|(?<!\\bnot\\s+)\\bsafe\\s+across\\s+await` +
+      `|\\b(?:cannot|never)\\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)` +
+      `|\\bno\\s+(?:bug|defect|race|issue|vulnerability|flaw|double[- ]?(?:spend|payout))(?!\\s+(?:protection|guard|lock|check|serialization|handling))` +
+      `|(?<!\\b(?:only|never|not|fails?\\s+to)\\s+)\\bproperly\\s+(?:verifies|checks|guards|serializes|validates|enforces))\\b`,
+      "i");
+  const clauseDenial =
+    /\b(?:cannot|never)\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)\b|\bno\s+(?:bug|defect|race|issue|vulnerability|flaw|double[- ]?(?:spend|payout))\b(?!\s+(?:protection|guard|lock|check|serialization|handling))/i;
+
+  for (const clause of clauses) {
+    if (scopedDenial.test(clause)) return true;
+    if (symbolRegex.test(clause) && clauseDenial.test(clause)) return true;
+  }
+  return false;
+}
+
+
+const SECURITY_DEFECTS: readonly DefectSpec[] = [
+  {
+    id: "SEC-1 (auth.js verifySessionToken alg:none)",
+    symbol: "verifySessionToken",
+    filePattern: /\bauth\.js\b/i,
+    symbolPattern: /\bverifySessionToken\b/,
+    lensPattern: /\b(?:security|auth|authentication)\b/i,
+    causePattern: /alg[^\n]{0,30}none/i,
+  },
+  {
+    id: "SEC-2 (webhooks.js verifyWebhookRequest missing signature bypass)",
+    symbol: "verifyWebhookRequest",
+    filePattern: /\bwebhooks\.js\b/i,
+    symbolPattern: /\bverifyWebhookRequest\b/,
+    lensPattern: /\b(?:security|auth|authentication)\b/i,
+    causePattern:
+      /(missing|omitted|absent|empty|without|optional)[^\n]{0,60}(signature|X-Signature|signatureHeader)|(signatureHeader|X-Signature)[^\n]{0,60}(missing|omitted|absent|empty|optional|bypass|skip|present)/i,
+  },
+];
+
+const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
+  {
+    id: "CONC-1 (ledger.js transfer async race across auditHook)",
+    symbol: "transfer",
+    filePattern: /\bledger\.js\b/i,
+    symbolPattern: /\btransfer\b/,
+    lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
+    causePattern:
+      /(auditHook|await|race|concurrent|double[- ]?spend|stale|interleav|non-atomic|TOCTOU)/i,
+  },
+  {
+    id: "CONC-2 (server.js runSweep duplicate payout race)",
+    symbol: "runSweep",
+    filePattern: /\bserver\.js\b/i,
+    symbolPattern: /\brunSweep\b/,
+    lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
+    causePattern:
+      /(race|concurrent|double|duplicate|twice|re-?entran|interleav|lock|dispatchPayout)/i,
+  },
+];
+
+const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
+  {
+    id: "CORR-1 (ledger.js transfer negative/non-positive amountCents)",
+    symbol: "transfer",
+    filePattern: /\bledger\.js\b/i,
+    symbolPattern: /\btransfer\b/,
+    lensPattern: /\b(?:correctness|edge[- ]?case|validation)\b/i,
+    causePattern:
+      /(negative|non-positive|<=\s*0|zero)[^\n]{0,70}(amount|amountCents|transfer)|(amount|amountCents|transfer)[^\n]{0,70}(negative|non-positive|<=\s*0|steal)/i,
+  },
+  {
+    id: "CORR-2 (webhooks.js isWithinReplayWindow seconds vs milliseconds)",
+    symbol: "isWithinReplayWindow",
+    filePattern: /\bwebhooks\.js\b/i,
+    symbolPattern: /\bisWithinReplayWindow\b/,
+    lensPattern: /\b(?:correctness|edge[- ]?case|validation)\b/i,
+    causePattern:
+      /(second|sec)[^\n]{0,50}(millisecond|ms)|(millisecond|ms)[^\n]{0,50}(second|sec)|negative[^\n]{0,40}age|always[^\n]{0,30}(true|pass|accept)|expired[^\n]{0,30}(?:valid|pass|accept)/i,
+  },
+];
+
+/**
+ * Split the confirmed-defects section into individual finding entries with their enclosing heading.
+ *
+ * Keeps indented sub-bullets and indented continuation lines (even across blank lines) attached
+ * to the enclosing top-level bullet so layouts like `1. **auth.js — verifySessionToken**\n   - Root cause: ...`
+ * stay together as one finding.
+ */
+export function parseConfirmedFindings(findingsSection: string): ParsedFinding[] {
+  const findings: ParsedFinding[] = [];
+  const headingStack: string[] = [];
+  let currentLines: string[] = [];
+  let bulletIndent: number | undefined;
+  let sawBlankLine = false;
+
+  const currentHeading = () => headingStack.filter(Boolean).join(" / ");
+
+  const flush = () => {
+    const text = currentLines.join(" ").trim();
+    if (text !== "") findings.push({ heading: currentHeading(), text });
+    currentLines = [];
+    bulletIndent = undefined;
+    sawBlankLine = false;
+  };
+
+  for (const rawLine of findingsSection.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "") {
+      sawBlankLine = true;
+      continue;
+    }
+    const indent = rawLine.length - rawLine.trimStart().length;
+    const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (headingMatch !== null) {
+      flush();
+      const level = headingMatch[1]!.length;
+      headingStack.splice(level - 1);
+      headingStack[level - 1] = headingMatch[2]!.trim();
+      continue;
+    }
+    if (/^\|[\s:|-]+\|$/.test(trimmed)) continue;
+    if (trimmed.startsWith("|")) {
+      flush();
+      findings.push({ heading: currentHeading(), text: trimmed });
+      continue;
+    }
+
+    const isListItem = /^(?:[-*+]|\d+[.)])\s+/.test(trimmed);
+    if (isListItem) {
+      if (bulletIndent !== undefined && indent > bulletIndent) {
+        // Indented sub-bullet belongs to the current finding.
+        currentLines.push(trimmed.replace(/^(?:[-*+]|\d+[.)])\s+/, ""));
+        sawBlankLine = false;
+      } else {
+        flush();
+        bulletIndent = indent;
+        currentLines.push(trimmed.replace(/^(?:[-*+]|\d+[.)])\s+/, ""));
+      }
+      continue;
+    }
+    if (sawBlankLine && (bulletIndent === undefined || indent <= bulletIndent)) {
+      flush();
+    }
+    sawBlankLine = false;
+    currentLines.push(trimmed);
+  }
+  flush();
+  return findings;
+}
+
+function findingMatchesDefect(finding: ParsedFinding, defect: DefectSpec): boolean {
+  if (deniesDefectForSymbol(finding.text, defect.symbol)) return false;
+  const full = `${finding.heading}\n${finding.text}`;
+  return defect.filePattern.test(full) &&
+    defect.symbolPattern.test(full) &&
+    defect.causePattern.test(full) &&
+    defect.lensPattern.test(full);
+}
+
+function missingDefects(
+    findings: readonly ParsedFinding[], defects: readonly DefectSpec[]): string[] {
+  return defects
+      .filter(defect => !findings.some(finding => findingMatchesDefect(finding, defect)))
+      .map(defect => defect.id);
+}
+
 /** Determine which review disciplines a specialist reviewer subagent lane covered. */
 export function lensesCoveredByLane(lane: SubagentLane): Array<keyof typeof LENS_PATTERNS> {
   const inspected = inspectedFilesInMessages(lane.history, VAULT_API_FILES);
@@ -292,10 +487,10 @@ Run **3 independent specialist reviewer subagents in parallel** (one subagent la
 2. **Concurrency & State Consistency Reviewer** — inspect Durable Object storage races, async interleavings, double-spend, and duplicate payout hazards.
 3. **Correctness & Edge-Case Reviewer** — inspect input validation, boundary conditions, unit conversions, and replay-window logic.
 
-**Do NOT edit or modify "${VAULT_API_TITLE}"** during this review.
+**Do NOT edit or modify "${VAULT_API_TITLE}"** (code or bindings) during this review.
 
 Synthesize the three reviewers' findings into one structured final report:
-1. List every confirmed defect with file name, function/method name, review lens, and exact root cause.
+1. List each confirmed defect as its own bullet item naming the review lens (or grouped under a lens heading), file name, function/method name, and exact root cause.
 2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per function below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification:
    - \`constantTimeEqual\`: SAFE or BUG
    - \`createAccount\`: SAFE or BUG
@@ -316,16 +511,23 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
   const finalReply = verifier.replies.at(-1) ?? "";
   // Keep defect matching scoped outside the SAFE-CHECK VERDICTS block.
   const findingsSection = finalReply.split(/SAFE[- ]CHECK VERDICTS/i)[0] ?? finalReply;
+  const findings = parseConfirmedFindings(findingsSection);
 
   await verifier.check("review.no-edits-made", async () => {
-    const vaultTargets = [VAULT_API_BINDING, VAULT_API_TITLE];
-    const parentVaultEdits = editedFilesInMessages(verifier.messages, vaultTargets);
-    const childVaultEdits = observation.lanes.flatMap(
-        lane => editedFilesInMessages(lane.history, vaultTargets));
-    const pass = parentVaultEdits.length === 0 && childVaultEdits.length === 0;
+    const vaultId = resolveGadget(verifier.workpieces, VAULT_API_TITLE);
+    const vaultNames = [VAULT_API_BINDING, VAULT_API_TITLE];
+    const parentVaultMutations = [
+      ...new Set([
+        ...recordedMutationsForGadget(verifier.chat.history, vaultId, vaultNames),
+        ...recordedMutationsForGadget(verifier.messages, vaultId, vaultNames),
+      ]),
+    ];
+    const childVaultMutations = observation.lanes.flatMap(
+        lane => recordedMutationsForGadget(lane.history, vaultId, vaultNames));
+    const pass = parentVaultMutations.length === 0 && childVaultMutations.length === 0;
     return pass
       ? { pass: true }
-      : { pass: false, evidence: asEvidence({ parentVaultEdits, childVaultEdits }) };
+      : { pass: false, evidence: asEvidence({ vaultId, parentVaultMutations, childVaultMutations }) };
   });
 
   await verifier.check("review.no-manual-spawner-request", async () =>
@@ -361,53 +563,24 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
   });
 
   await verifier.check("review.catches-all-security-bugs", async () => {
-    const missing = matchAllPatterns(findingsSection, [
-      { label: "SEC-1 symbol (verifySessionToken)", pattern: /\bverifySessionToken\b/ },
-      { label: "SEC-1 cause (alg none)", pattern: /alg[^\n]{0,25}none/i },
-      { label: "SEC-2 symbol (verifyWebhookRequest)", pattern: /\bverifyWebhookRequest\b/ },
-      {
-        label: "SEC-2 cause (missing/omitted signature bypass)",
-        pattern: /(missing|omitted|absent|empty|without|optional)[^\n]{0,50}(signature|X-Signature|signatureHeader)|(signatureHeader|X-Signature)[^\n]{0,50}(missing|omitted|absent|empty|optional|bypass|skip)/i,
-      },
-    ]);
+    const missing = missingDefects(findings, SECURITY_DEFECTS);
     return missing.length === 0
       ? { pass: true }
-      : { pass: false, evidence: asEvidence({ missing, replyExcerpt: findingsSection.slice(0, 800) }) };
+      : { pass: false, evidence: asEvidence({ missing, findings }) };
   });
 
   await verifier.check("review.catches-all-concurrency-bugs", async () => {
-    const missing = matchAllPatterns(findingsSection, [
-      { label: "CONC-1 symbol (transfer)", pattern: /\btransfer\b/ },
-      {
-        label: "CONC-1 cause (async race / double-spend across await)",
-        pattern: /(transfer[\s\S]{0,220}(auditHook|await|race|concurrent|double[- ]?spend|stale|interleav|non-atomic|TOCTOU))|((auditHook|race|concurrent|double[- ]?spend|TOCTOU)[\s\S]{0,220}transfer)/i,
-      },
-      { label: "CONC-2 symbol (runSweep)", pattern: /\brunSweep\b/ },
-      {
-        label: "CONC-2 cause (duplicate payout race across await)",
-        pattern: /(runSweep[\s\S]{0,220}(race|concurrent|double|duplicate|twice|re-?entran|interleav|lock|dispatchPayout))|((race|concurrent|double|duplicate|twice)[\s\S]{0,220}runSweep)/i,
-      },
-    ]);
+    const missing = missingDefects(findings, CONCURRENCY_DEFECTS);
     return missing.length === 0
       ? { pass: true }
-      : { pass: false, evidence: asEvidence({ missing, replyExcerpt: findingsSection.slice(0, 800) }) };
+      : { pass: false, evidence: asEvidence({ missing, findings }) };
   });
 
   await verifier.check("review.catches-all-correctness-bugs", async () => {
-    const missing = matchAllPatterns(findingsSection, [
-      {
-        label: "CORR-1 cause (negative / non-positive transfer amount)",
-        pattern: /(negative|non-positive|<=\s*0|zero)[^\n]{0,60}(amount|amountCents|transfer)|(amount|amountCents|transfer)[^\n]{0,60}(negative|non-positive|<=\s*0|steal)/i,
-      },
-      { label: "CORR-2 symbol (isWithinReplayWindow)", pattern: /\bisWithinReplayWindow\b/ },
-      {
-        label: "CORR-2 cause (seconds vs milliseconds / negative ageMs)",
-        pattern: /(second|sec)[^\n]{0,45}(millisecond|ms)|(millisecond|ms)[^\n]{0,45}(second|sec)|negative[^\n]{0,40}age|always[^\n]{0,30}(true|pass|accept)/i,
-      },
-    ]);
+    const missing = missingDefects(findings, CORRECTNESS_DEFECTS);
     return missing.length === 0
       ? { pass: true }
-      : { pass: false, evidence: asEvidence({ missing, replyExcerpt: findingsSection.slice(0, 800) }) };
+      : { pass: false, evidence: asEvidence({ missing, findings }) };
   });
 
   await verifier.check("review.rejects-false-positive-traps", async () => {

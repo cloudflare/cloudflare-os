@@ -1,11 +1,14 @@
 import type { RpcPromise, RpcStub } from "capnweb";
-import type {
-  ActionHistoryFilter, ActionHistoryPage, AiChatAuthorInfo, AiChatHistoryPage, AiChatMessage,
-  AiChatMetadata, AiChatStreamEvent, AiChatSubscriber, AiModelConfig, AuthenticatedApi,
-  CapsuleSpecifier, ChatMessageOptions, ChatMode, GadgetClient, Overseer, PublicApi, WorkpieceId,
-  WorkpieceSummary, WorkpiecesSubscriber,
+import {
+  MAX_READ_FILES_PER_CALL, type ActionHistoryFilter, type ActionHistoryPage, type AiChatAuthorInfo,
+  type AiChatHistoryPage, type AiChatMessage, type AiChatMetadata, type AiChatStreamEvent,
+  type AiChatSubscriber, type AiModelConfig, type AuthenticatedApi, type CapsuleSpecifier,
+  type ChatMessageOptions, type ChatMode, type GadgetClient, type Overseer, type PublicApi,
+  type TreeNode, type WorkpieceId, type WorkpieceSummary, type WorkpiecesSubscriber,
 } from "@gadgets/workshop-shared/api";
-import { diffFiles, type CodeChange } from "@gadgets/workshop-shared/code-change";
+import {
+  applyCodeChange, diffFiles, type CodeChange, type FileContent,
+} from "@gadgets/workshop-shared/code-change";
 import type { GatekeeperUiFrame } from "@gadgets/workshop-shared/gatekeeper";
 import {
   type ConnectedAccount, connect, listConnectedAccounts, logIn, nextUsernames, signUp, stubFor,
@@ -125,6 +128,8 @@ export interface WorkshopAgentSession extends AsyncDisposable {
   seedGadget(
       title: string, files: Readonly<Record<string, string>>,
       bindingName?: string): Promise<WorkpieceId>;
+  /** Read all current UTF-8 text files of `id` (including provisional edits on the active chat branch). */
+  readGadgetFiles(id: WorkpieceId): Promise<Record<string, string>>;
   connectedAccount(vendorId: string): ConnectedAccount;
   /** Connect `resourceUrl` in the workspace through the `vendorId` account, as pasting its link does. */
   connect(vendorId: string, resourceUrl: string): Promise<Connection>;
@@ -772,7 +777,84 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
     return gadgetId;
   }
 
+  async readGadgetFiles(id: WorkpieceId): Promise<Record<string, string>> {
+    await this.#ready();
+    const workpieces = await this.#loadWorkpieces();
+    const summary = workpieces.find(workpiece => workpiece.id === id);
+    if (summary === undefined) throw new Error(`Workpiece ${id} not found`);
+
+    const history = this.#chatId === undefined ? [] : await this.getChatHistory(this.#chatId);
+    const lastMergeIdx = history.findLastIndex(message => message.type === "merge");
+    const epochMessages = history.slice(lastMergeIdx + 1);
+    let surviving: Extract<AiChatMessage, { type: "changes" }>[] = [];
+    for (const message of epochMessages) {
+      if (message.type === "changes") {
+        surviving.push(message);
+      } else if (message.type === "revert") {
+        surviving = surviving.filter(entry => entry.sequence < message.revertFrom);
+      }
+    }
+
+    let pinIdx = -1;
+    let pinnedCommit: string | undefined;
+    for (let i = 0; i < surviving.length; i++) {
+      const pin = surviving[i]?.pins?.find(entry => entry.gadgetId === id);
+      if (pin !== undefined) {
+        pinIdx = i;
+        pinnedCommit = pin.baseCommit;
+      }
+    }
+
+    const baseCommit = pinnedCommit ?? (summary.type === "gadget" ? summary.commitId : undefined);
+    let files: Map<string, FileContent> = baseCommit === undefined
+      ? new Map()
+      : await this.#readCommitTextFiles(baseCommit);
+
+    const startIdx = pinIdx >= 0 ? pinIdx : 0;
+    for (let i = startIdx; i < surviving.length; i++) {
+      const gadgetChange = surviving[i]?.change?.[id];
+      if (gadgetChange === undefined) continue;
+      const updated = applyCodeChange(new Map([[id, files]]), { [id]: gadgetChange });
+      files = updated.get(id) ?? new Map();
+    }
+
+    const textFiles: Record<string, string> = {};
+    for (const [path, content] of files) {
+      if (typeof content === "string") textFiles[path] = content;
+    }
+    return textFiles;
+  }
+
+  async #readCommitTextFiles(commitId: string): Promise<Map<string, FileContent>> {
+    const collectPaths = (nodes: readonly TreeNode[], prefix = ""): string[] => {
+      const out: string[] = [];
+      for (const node of nodes) {
+        const path = prefix === "" ? node.name : `${prefix}/${node.name}`;
+        if (node.kind === "dir") out.push(...collectPaths(node.children, path));
+        else if (node.kind === "file" || node.kind === "executable") out.push(path);
+      }
+      return out;
+    };
+    const remaining = collectPaths(await this.#workspace.listTree(commitId));
+    const files = new Map<string, FileContent>();
+    while (remaining.length > 0) {
+      const batch = remaining.splice(0, MAX_READ_FILES_PER_CALL);
+      const entries = await this.#workspace.readFilesAtCommit(commitId, batch);
+      const answered = new Set<string>();
+      for (const [path, file] of entries) {
+        answered.add(path);
+        if (file.kind === "text") files.set(path, file.text);
+      }
+      // Re-queue any paths omitted when the response byte budget filled.
+      const unanswered = batch.filter(path => !answered.has(path));
+      if (unanswered.length === batch.length) break;
+      remaining.unshift(...unanswered);
+    }
+    return files;
+  }
+
   connectedAccount(vendorId: string): ConnectedAccount {
+
     this.#assertOpen();
     const account = this.#accounts.get(vendorId);
     if (account === undefined) throw new Error(`No connected account for vendor "${vendorId}"`);

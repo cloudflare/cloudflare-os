@@ -28,7 +28,18 @@ const model = scriptedChatCompletions([
       arguments: { workpiece: "VAULT_SEED", filename: "helper.js" },
     },
   },
-  { text: "Inspected seeded Vault Seed helper.js." },
+  {
+    toolCall: {
+      id: "write-extra",
+      name: "writeFile",
+      arguments: {
+        workpiece: "VAULT_SEED",
+        filename: "extra.js",
+        content: "export const EXTRA = 42;\n",
+      },
+    },
+  },
+  { text: "Inspected helper.js and added extra.js." },
 ]);
 const network = new NetworkInterceptor({ handlers: [model.handler] });
 
@@ -70,11 +81,19 @@ it("seeds a runnable mainline gadget without leaving an extra chat and exposes w
   expect(gadgetId).toBeGreaterThanOrEqual(0);
   // Seeding deletes its temporary commit chat so the workspace has no phantom chats before turn 1.
   expect(await session.listChats()).toEqual([]);
+  // Before any chat turn, readGadgetFiles returns the committed mainline seeded files.
+  const seededFiles = await session.readGadgetFiles(gadgetId);
+  expect(seededFiles["helper.js"]).toBe("export const MARKER = 'seeded-helper-ok';\n");
+  expect(seededFiles["server.js"]).toContain("export class Gadget extends DurableObject");
 
-  const result = await session.runTurn("Read helper.js in Vault Seed.");
+  const result = await session.runTurn("Read helper.js and add extra.js in Vault Seed.");
   expect(result.outcome).toEqual({ status: "completed" });
   expect(result.workpieces).toContainEqual(
       expect.objectContaining({ id: gadgetId, type: "gadget", title: "Vault Seed" }));
+  // After a provisional edit on the chat branch, readGadgetFiles reflects both committed and new files.
+  const branchFiles = await session.readGadgetFiles(gadgetId);
+  expect(branchFiles["helper.js"]).toBe("export const MARKER = 'seeded-helper-ok';\n");
+  expect(branchFiles["extra.js"]).toBe("export const EXTRA = 42;\n");
 
   // Connect to the seeded Gadget over real workerd RPC to verify export class Gadget + ctx.storage.kv.
   const opened = await session.openGadget(gadgetId);

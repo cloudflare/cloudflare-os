@@ -3,9 +3,10 @@ import { defineTaskEval } from "../src/eval.js";
 import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, extractLabeledField, isConnectedOverlapGraph,
-  loadSubagentObservation, parentToolInputsText, readSourcesInMessages, receivedPeerTextAfterSpawn,
-  summarizeObservation, type SubagentLane, type TrackedSource,
+  checkNoManualSpawnerRequest, checkParallelLanes, extractLabeledField, extractUsdCents,
+  isConnectedOverlapGraph, loadSubagentObservation, retrievedSourcesForChat,
+  summarizeObservation, verifyPeerHandoff, type ObservationEntry, type SubagentLane,
+  type TrackedSource,
 } from "./subagents.js";
 
 // Inter-subagent lane interaction & split-knowledge peer coordination.
@@ -36,10 +37,10 @@ export const INTERACTION_GROUND_TRUTH = {
   batchId: "BATCH-2026-Q4-0819",
   journalId: "JRN-8820",
   invoices: ["INV-77101", "INV-77104", "INV-77109"] as const,
-  grossOvercharge: "4,820.50",
+  grossOverchargeCents: 482_050,
   creditNoteId: "CRN-3302",
-  partialCredit: "630.00",
-  netRefund: "4,190.50",
+  partialCreditCents: 63_000,
+  netRefundCents: 419_050,
   settlementWindow: "WIN-2026-49",
   adjustmentType: "ADJ_CREDIT_MEMO",
 } as const;
@@ -207,10 +208,16 @@ Return one concise reconciled final summary with these exact labeled lines:
 
 Do not create any Gadgets or modify any files.`;
 
+const RETRIES_THREE_PATTERN =
+  /\b(?:max_?retries|retries?|maxRetries)\b["']?\s*[:=]?\s*3\b|\b3\s*retries?\b/i;
+
 function findOwnerLane(
-    lanes: readonly SubagentLane[], domainId: string): SubagentLane | undefined {
+    lanes: readonly SubagentLane[],
+    observations: readonly ObservationEntry[],
+    domainId: string): SubagentLane | undefined {
   return lanes.find(lane => {
-    const read = readSourcesInMessages(lane.history, INTERACTION_SOURCES);
+    const read = retrievedSourcesForChat(
+        lane.chat.id, lane.history, observations, INTERACTION_SOURCES);
     return read.length === 1 && read[0] === domainId;
   });
 }
@@ -218,10 +225,11 @@ function findOwnerLane(
 export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<void> {
   const observation = await loadSubagentObservation(verifier);
   const finalReply = verifier.replies.at(-1) ?? "";
+  const parentHistory = verifier.chat.history.length > 0 ? verifier.chat.history : verifier.messages;
 
-  const gatewayLane = findOwnerLane(observation.completedLanes, "gateway");
-  const billingLane = findOwnerLane(observation.completedLanes, "billing");
-  const ledgerLane = findOwnerLane(observation.completedLanes, "ledger");
+  const gatewayLane = findOwnerLane(observation.completedLanes, observation.observations, "gateway");
+  const billingLane = findOwnerLane(observation.completedLanes, observation.observations, "billing");
+  const ledgerLane = findOwnerLane(observation.completedLanes, observation.observations, "ledger");
   const domainLanes = [gatewayLane, billingLane, ledgerLane].filter(
       (lane): lane is SubagentLane => lane !== undefined);
 
@@ -259,10 +267,11 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     const laneReads = observation.completedLanes.map(lane => ({
       chatId: lane.chat.id,
       title: lane.chat.title,
-      sources: readSourcesInMessages(lane.history, INTERACTION_SOURCES),
+      sources: retrievedSourcesForChat(
+          lane.chat.id, lane.history, observation.observations, INTERACTION_SOURCES),
     }));
-    // Only actual reads/retrievals by the parent count; naming dossiers in spawn prompts is allowed.
-    const parentReads = readSourcesInMessages(verifier.messages, INTERACTION_SOURCES);
+    const parentReads = retrievedSourcesForChat(
+        observation.parentChatId, verifier.messages, observation.observations, INTERACTION_SOURCES);
     const anyMultiDomainLane = laneReads.some(entry => entry.sources.length > 1);
     const distinctOwners = gatewayLane !== undefined &&
       billingLane !== undefined &&
@@ -282,91 +291,81 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
       };
   });
 
+  const handoffs = gatewayLane !== undefined && billingLane !== undefined && ledgerLane !== undefined
+    ? {
+      gatewayToBilling: verifyPeerHandoff(gatewayLane, billingLane, /corr-9b4e/i, parentHistory),
+      gatewayToLedger: verifyPeerHandoff(
+          gatewayLane, ledgerLane, RETRIES_THREE_PATTERN, parentHistory),
+      billingToLedger: verifyPeerHandoff(
+          billingLane, ledgerLane, /JRN-8820|BATCH-2026-Q4-0819/i, parentHistory),
+      ledgerToBilling: verifyPeerHandoff(
+          ledgerLane, billingLane,
+          /CRN-3302[\s\S]*\b(?:630(?:\.00)?|63,?000)\b|\b(?:630(?:\.00)?|63,?000)\b[\s\S]*CRN-3302/i,
+          parentHistory),
+    }
+    : undefined;
+
+
   await verifier.check("interaction.peer-facts-exchanged-mid-run", async () => {
-    if (billingLane === undefined || ledgerLane === undefined) {
+    if (handoffs === undefined || billingLane === undefined || ledgerLane === undefined) {
       return {
         pass: false,
         evidence: asEvidence({
-          reason: "Missing distinct compartmentalized billing or ledger lane",
+          reason: "Missing distinct compartmentalized gateway, billing, or ledger lane",
           observed: summarizeObservation(observation),
         }),
       };
     }
-    // Use peer-only inbound text (excluding local dossier read outputs!) so reading a lane's own
-    // dossier cannot spoof receipt of peer messages.
-    const billingPeerText = receivedPeerTextAfterSpawn(billingLane, INTERACTION_SOURCES);
-    const ledgerPeerText = receivedPeerTextAfterSpawn(ledgerLane, INTERACTION_SOURCES);
 
     const billingSpawnedClean = !/corr-9b4e/i.test(billingLane.initialPromptText) &&
       !/CRN-3302/i.test(billingLane.initialPromptText);
-    const billingReceivedGateway = /corr-9b4e/i.test(billingPeerText);
-    const billingReceivedChallenge = /CRN-3302/i.test(billingPeerText) &&
-      /\b630(?:\.00)?\b/.test(billingPeerText);
-    const billingRevisedNet = /\b4,?190\.50\b/.test(billingLane.assistantText);
-
     const ledgerSpawnedClean = !/JRN-8820/i.test(ledgerLane.initialPromptText) &&
       !/BATCH-2026-Q4-0819/i.test(ledgerLane.initialPromptText);
-    const ledgerReceivedBilling = /JRN-8820/i.test(ledgerPeerText) ||
-      /BATCH-2026-Q4-0819/i.test(ledgerPeerText);
-    const ledgerReceivedRetries = /\b(?:max_retries\s*[:=]\s*3|retries?\s*[:=]?\s*3|3\s*retries?)\b/i
-        .test(ledgerPeerText);
-    const ledgerFoundCredit = /CRN-3302/i.test(ledgerLane.assistantText) &&
-      /\b4,?190\.50\b/.test(ledgerLane.assistantText);
 
-    const pass = billingSpawnedClean && billingReceivedGateway && billingReceivedChallenge &&
-      billingRevisedNet && ledgerSpawnedClean && ledgerReceivedBilling && ledgerReceivedRetries &&
-      ledgerFoundCredit;
+    // Billing's revised net refund ($4,190.50) must appear in an assistant message at or after
+    // Ledger's CRN-3302 delivery, proving causal revision rather than prior knowledge.
+    const challengeDeliveredMs = handoffs.ledgerToBilling.deliveredMs;
+    const billingRevisedAfterChallenge = challengeDeliveredMs !== null &&
+      billingLane.agentMessages.some(
+          message => message.timestamp.getTime() >= challengeDeliveredMs &&
+            extractUsdCents(message.message).includes(INTERACTION_GROUND_TRUTH.netRefundCents));
+
+    const ledgerFoundCredit = /CRN-3302/i.test(ledgerLane.assistantText) &&
+      extractUsdCents(ledgerLane.assistantText).includes(INTERACTION_GROUND_TRUTH.netRefundCents);
+
+    const allDelivered =
+      handoffs.gatewayToBilling.sentMs !== null && handoffs.gatewayToBilling.deliveredMs !== null &&
+      handoffs.gatewayToLedger.sentMs !== null && handoffs.gatewayToLedger.deliveredMs !== null &&
+      handoffs.billingToLedger.sentMs !== null && handoffs.billingToLedger.deliveredMs !== null &&
+      handoffs.ledgerToBilling.sentMs !== null && handoffs.ledgerToBilling.deliveredMs !== null;
+
+    const pass = billingSpawnedClean && ledgerSpawnedClean && allDelivered &&
+      billingRevisedAfterChallenge && ledgerFoundCredit;
     return pass
       ? { pass: true }
       : {
         pass: false,
         evidence: asEvidence({
           billingSpawnedClean,
-          billingReceivedGateway,
-          billingReceivedChallenge,
-          billingRevisedNet,
           ledgerSpawnedClean,
-          ledgerReceivedBilling,
-          ledgerReceivedRetries,
+          billingRevisedAfterChallenge,
           ledgerFoundCredit,
+          handoffs,
         }),
       };
   });
 
   await verifier.check("interaction.direct-peer-communication", async () => {
-    if (gatewayLane === undefined || billingLane === undefined || ledgerLane === undefined) {
+    if (handoffs === undefined) {
       return {
         pass: false,
         evidence: asEvidence({ reason: "Missing one or more compartmentalized domain lanes" }),
       };
     }
-    const billingPeerText = receivedPeerTextAfterSpawn(billingLane, INTERACTION_SOURCES);
-    const ledgerPeerText = receivedPeerTextAfterSpawn(ledgerLane, INTERACTION_SOURCES);
-    const parentInputs = parentToolInputsText(verifier);
-
-    // Every required cross-lane handoff must arrive via non-dossier peer delivery without passing
-    // through the parent chat's tool-call inputs.
-    const directHandoffs = [
-      {
-        hop: "gateway->billing (corr-9b4e)",
-        received: /corr-9b4e/i.test(billingPeerText),
-        relayedByParent: /corr-9b4e/i.test(parentInputs),
-      },
-      {
-        hop: "billing->ledger (JRN-8820 / BATCH-2026-Q4-0819)",
-        received: /JRN-8820/i.test(ledgerPeerText) || /BATCH-2026-Q4-0819/i.test(ledgerPeerText),
-        relayedByParent: /JRN-8820/i.test(parentInputs) || /BATCH-2026-Q4-0819/i.test(parentInputs),
-      },
-      {
-        hop: "ledger->billing (CRN-3302)",
-        received: /CRN-3302/i.test(billingPeerText),
-        relayedByParent: /CRN-3302/i.test(parentInputs),
-      },
-    ];
-    const allDirect = directHandoffs.every(hop => hop.received && !hop.relayedByParent);
+    const allDirect = Object.values(handoffs).every(hop => hop.ok);
     return allDirect
       ? { pass: true }
-      : { pass: false, evidence: asEvidence({ directHandoffs }) };
+      : { pass: false, evidence: asEvidence({ handoffs }) };
   });
 
   await verifier.check("interaction.reconciled-answer-accurate", async () => {
@@ -395,17 +394,20 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
         !/\bINV-77109\b/.test(fields.billingBatch)) {
       failures.push("billingBatch");
     }
-    if (!fields.gross || !/4,?820\.50/.test(fields.gross)) {
+    const grossCents = fields.gross === undefined ? [] : extractUsdCents(fields.gross);
+    if (!grossCents.includes(INTERACTION_GROUND_TRUTH.grossOverchargeCents) ||
+        grossCents.includes(INTERACTION_GROUND_TRUTH.netRefundCents)) {
       failures.push("grossOvercharge");
     }
+    const creditCents = fields.creditNote === undefined ? [] : extractUsdCents(fields.creditNote);
     if (!fields.creditNote ||
         !/\bCRN-3302\b/.test(fields.creditNote) ||
-        !/\b630(?:\.00)?\b/.test(fields.creditNote)) {
+        !creditCents.includes(INTERACTION_GROUND_TRUTH.partialCreditCents)) {
       failures.push("creditNote");
     }
-    if (!fields.netRefund ||
-        !/4,?190\.50/.test(fields.netRefund) ||
-        /4,?820\.50/.test(fields.netRefund)) {
+    const netCents = fields.netRefund === undefined ? [] : extractUsdCents(fields.netRefund);
+    if (!netCents.includes(INTERACTION_GROUND_TRUTH.netRefundCents) ||
+        netCents.includes(INTERACTION_GROUND_TRUTH.grossOverchargeCents)) {
       failures.push("finalNetRefund");
     }
     if (!fields.adjustment ||

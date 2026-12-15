@@ -89,6 +89,8 @@ function connectingTo(connect: () => ExpenseLog): VerifierSession {
     listActions: async () => ({ entries: [] }),
     listChats: async () => [],
     getChatHistory: async () => [],
+    readGadgetFiles: async () => ({}),
+
     connectionDrops: 0,
     readBlobText: async () => { throw new Error("readBlobText is not used by this test"); },
   };

@@ -21,6 +21,8 @@ async function passes(
     }),
     listChats: async () => [],
     getChatHistory: async () => [],
+    readGadgetFiles: async () => ({}),
+
     connectionDrops: 0,
   };
   const messages = [{

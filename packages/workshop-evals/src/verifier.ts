@@ -13,7 +13,8 @@ const VERIFIER_THREW = "verifier.threw";
 
 export type VerifierSession = Pick<
   WorkshopAgentSession,
-  "openGadget" | "connectionDrops" | "readBlobText" | "listActions" | "listChats" | "getChatHistory"
+  "openGadget" | "connectionDrops" | "readBlobText" | "listActions" | "listChats" |
+  "getChatHistory" | "readGadgetFiles"
 >;
 
 /** The chat as the Workshop recorded it when the turn ended. */
@@ -106,6 +107,25 @@ export class EvalVerifier {
     return this.#logged("observation");
   }
 
+  /** All observation entries logged in this workspace, paging through `nextBeforeId` (bounded at 20 pages). */
+  async allReads(): Promise<Extract<ActionLogEntry, { type: "observation" }>[]> {
+    const entries: Extract<ActionLogEntry, { type: "observation" }>[] = [];
+    let beforeId: number | undefined;
+    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+      const page = await this.#session.listActions({
+        filter: "observation",
+        ...(beforeId !== undefined ? { beforeId } : {}),
+      });
+      for (const entry of page.entries) {
+        if (entry.type === "observation") entries.push(entry);
+      }
+      if (page.nextBeforeId === undefined) break;
+      beforeId = page.nextBeforeId;
+    }
+    return entries;
+  }
+
+
   /** Every chat thread in the workspace (main chat plus any spawned subagent runs). */
   chats(): Promise<AiChatMetadata[]> {
     return this.#session.listChats();
@@ -115,6 +135,12 @@ export class EvalVerifier {
   chatHistory(chatId: number): Promise<AiChatMessage[]> {
     return this.#session.getChatHistory(chatId);
   }
+
+  /** Current UTF-8 text files of the Gadget titled `gadgetTitle` (including uncommitted branch edits). */
+  gadgetFiles(gadgetTitle: string): Promise<Record<string, string>> {
+    return this.#session.readGadgetFiles(resolveGadget(this.workpieces, gadgetTitle));
+  }
+
 
   async #logged<Type extends ActionLogEntry["type"]>(
       type: Type): Promise<Extract<ActionLogEntry, { type: Type }>[]> {
