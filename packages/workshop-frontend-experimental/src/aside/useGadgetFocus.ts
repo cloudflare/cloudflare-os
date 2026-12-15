@@ -94,10 +94,20 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
   // By what it says, not the object that says it, which is another each time it is drawn.
   const icon = gadget?.look?.icon
   const color = gadget?.look?.color
+  const custom = gadget?.look?.custom
+  const customKey = custom?.paths.join('\n')
   useEffect(() => {
-    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId, look: { icon, color } })
+    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : {
+      workspaceId,
+      gadgetId,
+      title,
+      pendingChatId,
+      look: { icon, color, ...(custom ? { custom } : {}) },
+    })
     paneFocus.addressed(anchor)
-  }, [workspaceId, gadgetId, title, pendingChatId, icon, color, anchor])
+  // `customKey` captures changes in custom paths even if a new wrapper object arrives.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceId, gadgetId, title, pendingChatId, icon, color, customKey, anchor])
 
   const isNarrow = useRef(narrow)
   useLayoutEffect(() => {

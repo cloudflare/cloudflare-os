@@ -2197,20 +2197,22 @@ what the others do. The letters are on its lightest layer and what is behind tha
 both themes and in every colour. `workspace-icons/` has each as an SVG, beside the folder's
 `workspace.svg`.
 
-A gadget has an icon of its own in the same manner (`GadgetIcon`, drawn as a workspace's is by
-`IconLayers`): one of fifty pictures (`GADGET_ICONS`, drawn in `components/gadgetShapes.ts`) in one of the same colours, with no letters, which tells it from a workspace's preset shapes beside it.
- The
-look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
-creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
-it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as
-an app (`gadgetLookOf`). Whatever draws a gadget from something other than its own summary takes
-its look from `useGadgetLooks`, which has it as the library does now: a pinned tile, a card in a
-chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
-of the gadget's settings (`GadgetIconPicker`), which Change icon
-goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
-gadget's menu and from an output's more menu in the Library. A new picture is drawn as one mass as heavy as the others,
-its layers rounded and lighter towards the front, with as few marks as tell it apart at the size
-of a button; check it beside the rest in the gallery (Workspace icons).
+A gadget has an icon of its own (`GadgetIcon`): a crisp `1.5`-stroke `24x24` outline glyph inside
+a framed rounded tile (`bg-kumo-base ring-1 ring-kumo-line`, matching `FormatIcon`'s Hugeicons
+regular weight), so gadgets stay visually distinct from solid `WorkspaceIcon` silhouettes beside
+them even without titles. Its glyph is either a server-generated custom stroke icon
+(`GadgetLook.custom`, drawn once in the background from the gadget's title for scratch-built
+gadgets), or one of fifty Hugeicons presets (`GADGET_ICONS`, mapped in `components/gadgetGlyphs.ts`
+via `components/icons.ts`), monochrome by default (`text-kumo-default`) or tinted in one of the
+workspace colours. Containers that already frame or size `[&>svg]` (`LibraryCard`, `OutputCard`,
+`LibraryRail`, `FileListItem`, `SidePaneTitle`, `LibraryPicker`, `SearchDialog`) pass `bare`, and
+inline focus mentions (`ComposerFocusLine`, `SentFocus`) pass `inline`. The look is the gadget's
+(`GadgetSummary.look`), the same for everyone who sees it: whoever may rename it may change icon
+or colour (`GadgetClient.setLook()` partial patches, preserving generated custom artwork), and one
+with none is drawn as its format or as an app (`gadgetLookOf`). `useGadgetLooks` supplies live
+library looks and `ChatSession.workpieceLooks` supplies live provisional looks before acceptance.
+It is changed on the icon at the top of the gadget's settings (`GadgetIconPicker`), which opens
+with `Custom` above the preset grid whenever custom artwork exists (`pickingIcon` in route state).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

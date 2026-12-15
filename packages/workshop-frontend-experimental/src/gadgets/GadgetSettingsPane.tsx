@@ -15,7 +15,7 @@ import { useTemplateOwner } from '@/library/useTemplateOwner'
 import { templateStore } from '@/library/useTemplates'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
-import type { GadgetLook } from '@/prefs/preferenceFields'
+import type { GadgetLook, GadgetLookChange } from '@/prefs/preferenceFields'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
@@ -113,11 +113,18 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
   useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'Gadget settings') : undefined)
   // Why the last thing asked for was not done.
   const [problem, setProblem] = useState<string>()
-  // The look just chosen here, until the gadget itself says it: what it says from then on, as
-  // when someone else changes its icon, is what is shown.
-  const [chosenLook, setChosenLook] = useState<GadgetLook>()
+  // Per-field look overrides just chosen here, until the gadget echoes each field or the save
+  // fails, so choosing a colour never clobbers a custom icon arriving in the background.
+  const [chosenLook, setChosenLook] = useState<GadgetLookChange>()
   const saidLook = gadget?.look
-  if (chosenLook && saidLook?.icon === chosenLook.icon && saidLook?.color === chosenLook.color) setChosenLook(undefined)
+  if (chosenLook) {
+    const nextIcon = chosenLook.icon !== undefined && saidLook?.icon !== chosenLook.icon ? chosenLook.icon : undefined
+    const nextColor = chosenLook.color !== undefined && saidLook?.color !== chosenLook.color ? chosenLook.color : undefined
+    if (nextIcon !== chosenLook.icon || nextColor !== chosenLook.color) {
+      setChosenLook(nextIcon !== undefined || nextColor !== undefined ? { ...(nextIcon !== undefined ? { icon: nextIcon } : {}), ...(nextColor !== undefined ? { color: nextColor } : {}) } : undefined)
+    }
+  }
+  const displayedLook: GadgetLook | undefined = chosenLook ? { ...saidLook, ...chosenLook } : saidLook
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
   const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
   // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
@@ -151,15 +158,22 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
         gadgetId={workpieceId}
         title={title}
         icon={gadget?.output?.icon}
-        look={chosenLook ?? gadget?.look}
+        look={displayedLook}
         pickingIcon={pickingIcon}
-        // Shown at once, as it is chosen, and put back if the server refuses.
-        onLookChange={gadget && ((next) => {
+        // Shown at once, as it is chosen, and put back per-field if the server refuses.
+        onLookChange={gadget && ((patch) => {
           if (connection?.blocked()) return
-          setChosenLook(next)
-          attempt('change the gadget’s icon', () => settings.setLook(next).catch((error: unknown) => {
-            // Only this choice is put back: one made since stands.
-            setChosenLook((chosen) => (chosen === next ? undefined : chosen))
+          setChosenLook((prev) => ({ ...prev, ...patch }))
+          attempt('change the gadget’s icon', () => settings.setLook(patch).catch((error: unknown) => {
+            // Only fields still matching this failed patch are reverted; later choices stand.
+            setChosenLook((chosen) => {
+              if (!chosen) return undefined
+              const nextIcon = patch.icon !== undefined && chosen.icon === patch.icon ? undefined : chosen.icon
+              const nextColor = patch.color !== undefined && chosen.color === patch.color ? undefined : chosen.color
+              return nextIcon !== undefined || nextColor !== undefined
+                ? { ...(nextIcon !== undefined ? { icon: nextIcon } : {}), ...(nextColor !== undefined ? { color: nextColor } : {}) }
+                : undefined
+            })
             throw error
           }))
         })}

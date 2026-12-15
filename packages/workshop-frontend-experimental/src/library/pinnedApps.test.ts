@@ -57,4 +57,14 @@ describe('setAppPinned', () => {
     expect(setAppPinned(store, fresh, true, [{ workspaceId: 'w', workpieceId: 0 }, { workspaceId: 'w', workpieceId: 99 }])).toBe(true)
     expect(store.getSnapshot().pinnedApps.map(({ workpieceId }) => workpieceId)).toEqual([0, 99])
   })
+
+  it('strips generated custom SVG paths and the custom sentinel when saving a pin to preferences', async () => {
+    const { store, server } = started()
+    await server().updated({})
+    setAppPinned(store, {
+      ...board,
+      look: { icon: 'custom', color: 'teal', custom: { paths: ['M4 4H20V20H4Z'] } },
+    }, true)
+    expect(store.getSnapshot().pinnedApps).toEqual([{ ...board, look: { color: 'teal' } }])
+  })
 })

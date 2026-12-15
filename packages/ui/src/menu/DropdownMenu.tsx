@@ -303,7 +303,7 @@ type DropdownMenuSwatchGroupProps<Value extends string> = {
 
 /** Choices that are drawn rather than named, such as icons or colours, four to a line, of which one is chosen. */
 const DropdownMenuSwatchGroup = <Value extends string>({ value, onValueChange, 'aria-label': label, wide, children }: DropdownMenuSwatchGroupProps<Value>) => (
-  <Menu.RadioGroup value={value} onValueChange={(next: Value) => onValueChange(next)} aria-label={label} className={cn('grid', wide ? 'grid-cols-6 *:size-11 min-[25rem]:grid-cols-8 sm:grid-cols-10' : 'grid-cols-4')}>{children}</Menu.RadioGroup>
+  <Menu.RadioGroup value={value} onValueChange={(next: Value) => onValueChange(next)} aria-label={label} className={cn('grid', wide ? 'grid-cols-6 [&>*:not([data-captioned])]:size-11 min-[25rem]:grid-cols-8 sm:grid-cols-10' : 'grid-cols-4')}>{children}</Menu.RadioGroup>
 )
 
 type DropdownMenuSwatchProps = {
@@ -329,6 +329,7 @@ const DropdownMenuSwatch = ({ value, label, caption, children }: DropdownMenuSwa
     label={label}
     aria-label={label}
     title={label}
+    data-captioned={caption ? '' : undefined}
     className={cn(
       'cursor-pointer rounded-2xl outline-none not-data-checked:data-highlighted:bg-kumo-tint data-checked:bg-kumo-contrast/8 data-checked:data-highlighted:bg-kumo-contrast/12',
       caption ? 'col-span-full flex h-12 w-full items-center gap-3 px-2 text-sm font-medium text-kumo-default' : 'grid size-12 place-items-center',

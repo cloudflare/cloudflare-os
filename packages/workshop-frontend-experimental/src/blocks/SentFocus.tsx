@@ -17,8 +17,7 @@ const aboutOf = (focus: FocusName, unread: boolean | undefined): ChipAbout =>
 export const SentFocus = ({ focus, unread, onOpen }: { focus: FocusName; unread?: boolean; onOpen?: () => void }) => {
   const face = (
     <>
-      {/* The line is in the message's bubble, which is of the first colour. */}
-      <GadgetIcon {...focus.look} inline onContrast />
+      <GadgetIcon {...focus.look} inline />
       <span className="min-w-0 truncate">{focus.spot?.label ?? focus.title}</span>
     </>
   )

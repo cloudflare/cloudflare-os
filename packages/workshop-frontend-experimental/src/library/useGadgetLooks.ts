@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
+import { sameGadgetLook } from '@/components/gadgetLook'
 import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
 import { outputKey } from './libraryList'
 import { useLibrarySnapshot } from './OutputsFeedContext'
@@ -10,16 +11,35 @@ import { useLibrarySnapshot } from './OutputsFeedContext'
  * something other than the library's own row, such as a pin or a card in a chat, so that it shows
  * the gadget as it is now.
  */
+
+const EMPTY_LOOKS = new Map<string, GadgetLook>()
+
+const sameLooksMap = (a: ReadonlyMap<string, GadgetLook>, b: ReadonlyMap<string, GadgetLook>): boolean => {
+  if (a.size !== b.size) return false
+  for (const [key, value] of a) {
+    if (!sameGadgetLook(value, b.get(key))) return false
+  }
+  return true
+}
+
 export const useGadgetLooks = () => {
   const { library } = useLibrarySnapshot()
-  // By what the looks say, whatever order the library has its outputs in: it changes far more
-  // often than a look does, as with each message anywhere, and the lookup is the same one until
-  // a look changes, so that what is drawn from it, such as every row of a chat, is not drawn
-  // again for nothing.
-  const looked = library.status === 'ready' ? library.outputs.flatMap((output) => (output.look ? [[outputKey(output), output.look] as const] : [])) : []
-  const said = JSON.stringify(looked.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  const outputs = library.status === 'ready' ? library.outputs : undefined
+  // Rebuild only when the library's outputs array changes, and keep the previous lookup identity
+  // whenever no gadget's look actually changed (avoiding serializing 1 KiB custom SVG paths on
+  // every render or streaming message update).
+  const prev = useRef<{ map: ReadonlyMap<string, GadgetLook>; lookup: (gadget: OutputRef) => GadgetLook | undefined }>({
+    map: EMPTY_LOOKS,
+    lookup: () => undefined,
+  })
   return useMemo(() => {
-    const looks = new Map(JSON.parse(said) as [string, GadgetLook][])
-    return (gadget: OutputRef): GadgetLook | undefined => looks.get(outputKey(gadget))
-  }, [said])
+    const next = new Map<string, GadgetLook>()
+    for (const output of outputs ?? []) {
+      if (output.look) next.set(outputKey(output), output.look)
+    }
+    if (sameLooksMap(prev.current.map, next)) return prev.current.lookup
+    const lookup = (gadget: OutputRef): GadgetLook | undefined => next.get(outputKey(gadget))
+    prev.current = { map: next, lookup }
+    return lookup
+  }, [outputs])
 }

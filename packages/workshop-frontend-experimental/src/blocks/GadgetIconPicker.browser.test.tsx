@@ -1,0 +1,110 @@
+/* eslint-disable react/react-in-jsx-scope */
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { GadgetLookChange } from '@/prefs/preferenceFields'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { GadgetIconPicker } from './GadgetIconPicker'
+import '@/styles.css'
+
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  root.unmount()
+  container.remove()
+})
+
+const flush = () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  return promise
+}
+
+const CUSTOM = {
+  paths: [
+    'M6 2H18A4 4 0 0 1 22 6V18A4 4 0 0 1 18 22H6A4 4 0 0 1 2 18V6A4 4 0 0 1 6 2Z',
+    'M8 8V14',
+    'M12 8V12',
+    'M16 8V16',
+  ],
+}
+
+it('renders custom stroke paths inside a framed tile by default and as a bare svg when bare', async () => {
+  root.render(
+    <>
+      <div data-testid="framed">
+        <GadgetIcon icon="custom" color="contrast" custom={CUSTOM} />
+      </div>
+      <div data-testid="bare">
+        <GadgetIcon icon="custom" color="blue" custom={CUSTOM} bare />
+      </div>
+      <div data-testid="fallback">
+        <GadgetIcon icon="custom" color="teal" />
+      </div>
+    </>,
+  )
+  await flush()
+
+  const framed = container.querySelector('[data-testid="framed"]')!
+  expect(framed.firstElementChild?.tagName).toBe('SPAN')
+  const framedSvg = framed.querySelector('svg')!
+  expect(framedSvg.getAttribute('fill')).toBe('none')
+  expect(framedSvg.getAttribute('stroke-width')).toBe('1.5')
+  expect(framedSvg.querySelectorAll('path')).toHaveLength(CUSTOM.paths.length)
+
+  const bare = container.querySelector('[data-testid="bare"]')!
+  expect(bare.firstElementChild?.tagName).toBe('svg')
+
+  const fallback = container.querySelector('[data-testid="fallback"]')!
+  expect(fallback.querySelector('svg')).not.toBeNull()
+})
+
+it('renders the Custom swatch full-width across the wide grid and emits partial icon/color patches', async () => {
+  const onLookChange = vi.fn<(change: GadgetLookChange) => void>()
+  root.render(
+    <GadgetIconPicker
+      look={{ icon: 'custom', color: 'contrast', custom: CUSTOM }}
+      onLookChange={onLookChange}
+    />,
+  )
+  await flush()
+
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Gadget icon"]')!
+  trigger.click()
+  await flush()
+
+  const customSwatch = document.body.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Custom"]')!
+  expect(customSwatch).not.toBeNull()
+  expect(customSwatch.getAttribute('aria-checked')).toBe('true')
+
+  const boardSwatch = document.body.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Board"]')!
+  // Custom swatch spans the full wide grid instead of being clamped to a square 44px cell.
+  expect(customSwatch.getBoundingClientRect().width).toBeGreaterThan(boardSwatch.getBoundingClientRect().width * 3)
+
+  boardSwatch.click()
+  await flush()
+  expect(onLookChange).toHaveBeenLastCalledWith({ icon: 'kanban' })
+
+  const tealSwatch = document.body.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Teal"]')!
+  tealSwatch.click()
+  await flush()
+  expect(onLookChange).toHaveBeenLastCalledWith({ color: 'teal' })
+})
+
+it('omits the Custom swatch when no custom artwork exists', async () => {
+  root.render(
+    <GadgetIconPicker
+      look={{ icon: 'kanban', color: 'contrast' }}
+      onLookChange={() => {}}
+      startsOpen
+    />,
+  )
+  await flush()
+
+  expect(document.body.querySelector('[role="menuitemradio"][aria-label="Custom"]')).toBeNull()
+})
