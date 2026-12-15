@@ -9,7 +9,7 @@ import { resolveSiteName } from '@gadgets/workshop-shared/api'
 import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
-import { ProtectedResourceList, type ProtectedResourceSection } from '@/blocks/ProtectedResourceList'
+import { ProtectedResourceList, type ProtectedResourceEntry, type ProtectedResourceSection } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
@@ -542,10 +542,22 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
   )
 }
 
+const markPrivateEntries = (entries: readonly ProtectedResourceEntry[]): ProtectedResourceEntry[] =>
+  entries.map((entry) => entry.kind === 'resource'
+    ? {
+        kind: 'resource',
+        resource: {
+          ...entry.resource,
+          detail: entry.resource.detail ?? 'Private to your account',
+          badge: 'Private',
+        },
+      }
+    : { ...entry, entries: markPrivateEntries(entry.entries) })
+
 /**
  * What a workspace reads that someone it is shared with must be able to see with their own
  * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
- * else (under what puts each in scope for a gadget).
+ * else (each preserving the gadget's `resourceTree` paths).
  */
 const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => {
   const privateResources = resources.filter((resource) => resource.ownerOnly)
@@ -559,14 +571,7 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
       description: privateResources.length === 1
         ? 'No one else can open this while it’s connected.'
         : 'No one else can open this while these are connected.',
-      entries: privateResources.map((resource) => ({
-        kind: 'resource',
-        resource: {
-          ...resource,
-          detail: resource.detail ?? 'Private to your account',
-          badge: 'Private',
-        },
-      })),
+      entries: markPrivateEntries(resourceTree(privateResources)),
     })
   }
   if (other.length > 0) {

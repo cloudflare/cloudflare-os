@@ -61,6 +61,14 @@ const describeStep = (step: ObserverBindingPathStep, owner: string) => {
   }
 }
 
+const countDistinctResources = (requirements: readonly ObserverBindingNeed[]): number => {
+  const keys = new Set<string>()
+  for (const need of requirements) {
+    keys.add(need.vendorId.toLowerCase() + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle))
+  }
+  return keys.size
+}
+
 type ConnectionDeletion = {
   requirement: ObserverBindingNeed
   chats: Pick<AiChatMetadata, 'id' | 'title'>[] | 'loading' | 'failed'
@@ -346,7 +354,7 @@ export const ProtectedResourceList = ({
     )
   }
 
-  const renderBranches = (branches: Branches, owner?: string): ReactNode => (
+  const renderBranches = (branches: Branches, isPrivate = false, owner?: string): ReactNode => (
     <ul
       role="list"
       className={owner === undefined
@@ -356,7 +364,7 @@ export const ProtectedResourceList = ({
       {Array.from(branches).toSorted(([, a], [, b]) =>
         ORDER[a.kind === 'step' ? a.step.type : a.kind] - ORDER[b.kind === 'step' ? b.step.type : b.kind],
       ).map(([key, branch]) => {
-        if (branch.kind === 'resource') return renderResource(key, branch.requirement)
+        if (branch.kind === 'resource') return renderResource(key, branch.requirement, isPrivate)
         const { title, detail } = describeStep(branch.step, owner ?? 'this gadget')
         return (
           <li key={key}>
@@ -364,7 +372,7 @@ export const ProtectedResourceList = ({
               <p className="text-[14px] leading-5 font-medium text-kumo-default">{title}</p>
               <p className="text-[12px] leading-4 text-kumo-subtle">{detail}</p>
             </div>
-            {renderBranches(branch.children, title)}
+            {renderBranches(branch.children, isPrivate, title)}
           </li>
         )
       })}
@@ -377,6 +385,8 @@ export const ProtectedResourceList = ({
   const rows = failed ? (confirmation ? [confirmation.requirement] : []) : requirements
   const privateRows = rows.filter(requirement => ownerOnlyIds?.has(requirement.gatekeeperId))
   const otherRows = rows.filter(requirement => !ownerOnlyIds?.has(requirement.gatekeeperId))
+  const privateCount = countDistinctResources(privateRows)
+  const otherCount = countDistinctResources(otherRows)
 
   return (
     <>
@@ -391,28 +401,26 @@ export const ProtectedResourceList = ({
             <section aria-label="Private" className="space-y-1.5">
               <div className="px-1">
                 <h3 className="text-[13px] leading-5 font-medium text-kumo-default">
-                  Private <span className="font-normal text-kumo-subtle">({privateRows.length})</span>
+                  Private <span className="font-normal text-kumo-subtle">({privateCount})</span>
                 </h3>
                 <p className="text-[12px] leading-4 text-kumo-subtle">
-                  {privateRows.length === 1
+                  {privateCount === 1
                     ? 'No one else can open this while it’s connected.'
                     : 'No one else can open this while these are connected.'}
                 </p>
               </div>
-              <ul role="list" className="overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base p-2">
-                {privateRows.map(req => renderResource(`private:${req.gatekeeperId}`, req, true))}
-              </ul>
+              {renderBranches(buildTree(privateRows), true)}
             </section>
           )}
           {otherRows.length > 0 && (
-            privateRows.length > 0 ? (
-              <section aria-label="Other protected resources" className="space-y-1.5">
+            <div className={privateRows.length > 0 ? 'space-y-1.5' : undefined}>
+              {privateRows.length > 0 && (
                 <h3 className="px-1 text-[13px] leading-5 font-medium text-kumo-default">
-                  Other protected resources <span className="font-normal text-kumo-subtle">({otherRows.length})</span>
+                  Other protected resources <span className="font-normal text-kumo-subtle">({otherCount})</span>
                 </h3>
-                {renderBranches(buildTree(otherRows))}
-              </section>
-            ) : renderBranches(buildTree(otherRows))
+              )}
+              {renderBranches(buildTree(otherRows))}
+            </div>
           )}
         </div>
       )}

@@ -102,7 +102,7 @@ export const ProtectedResourceList = (props: ProtectedResourceListProps) => {
     return (
       <div className="flex flex-col gap-5">
         {props.sections.map((section) => (
-          <section key={section.key} aria-label={section.title} className="flex flex-col gap-1.5">
+          <div key={section.key} className="flex flex-col gap-1.5">
             <div className="flex min-w-0 flex-col px-3 leading-snug">
               <h3 className="flex items-center gap-1.5 text-sm font-medium text-kumo-default">
                 <span>{section.title}</span>
@@ -117,7 +117,7 @@ export const ProtectedResourceList = (props: ProtectedResourceListProps) => {
             <ListGroup label={section.title}>
               <Entries entries={section.entries} />
             </ListGroup>
-          </section>
+          </div>
         ))}
       </div>
     )
