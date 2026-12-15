@@ -331,7 +331,7 @@ it.concurrent("a chat over its context budget compacts, and history pages across
 it.concurrent("after a chat compacts, the agent can search the messages that were summarized",
     async () => {
   const model = models.script([
-    { text: "First reply.", usage: { prompt_tokens: 195_000, completion_tokens: 1, total_tokens: 195_001 } },
+    { text: "First reply.", usage: { prompt_tokens: 900_000, completion_tokens: 1, total_tokens: 900_001 } },
     { text: "Summary of the first turn." },
     { toolCall: { id: "search", name: "grep",
                   arguments: { workpiece: "EARLIER_MESSAGES", pattern: "First" } } },
