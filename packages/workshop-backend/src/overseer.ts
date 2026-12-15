@@ -14364,21 +14364,23 @@ class OverseerImpl implements AgentHooks {
     let deadline = Date.now() + 5_000;
     let bounded = <T>(request: Promise<T>) =>
       withTimeout(request, Math.max(1, deadline - Date.now()), "Share preflight timed out.");
-    // Discover only the vendors in scope, independently and once each. Bound discovery to
-    // leave time for live checks even if several connections share a stalled vendor.
-    let resources = new Map<string, Promise<SupportedResource[]>>();
-    let owner = this.#ownerUserStub();
-    for (let { creationSpec: spec } of scope.gatekeepers) {
-      if (spec.type !== "gatekeeper" || resources.has(spec.vendorId)) continue;
-      resources.set(spec.vendorId, boundedUserUpdate(owner.listGatekeeperVendors({}, spec.vendorId))
-          .then(([vendor]) => vendor?.supportedResources ?? [])
-          .catch(error => {
-            this.logger.warn("Could not discover resources for sharing", {
-              event: "sharing.preflight.vendor_failed", vendorId: spec.vendorId,
-              error: error instanceof Error ? error.name : typeof error,
-            });
-            return [];
-          }));
+    // Discover only the vendors in scope in one User DO call; User DO bounds each vendor
+    // independently so a stalled vendor cannot suppress healthy ones.
+    let vendorIds = [...new Set(scope.gatekeepers.flatMap(({ creationSpec }) =>
+        creationSpec.type === "gatekeeper" ? [creationSpec.vendorId] : []))];
+    let resources = new Map<string, SupportedResource[]>();
+    if (vendorIds.length > 0) {
+      try {
+        let vendors = await withTimeout(
+            this.#ownerUserStub().listGatekeeperVendors({ vendorIds }),
+            2_500, "User DO handoff timed out.");
+        for (let vendor of vendors) resources.set(vendor.id, vendor.supportedResources);
+      } catch (error) {
+        this.logger.warn("Could not discover resources for sharing", {
+          event: "sharing.preflight.vendor_failed",
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
     }
     // Password accounts can have non-email usernames. Keep them for static warnings, but
     // return unknown for live checks rather than rejecting the whole batch.
@@ -14392,7 +14394,7 @@ class OverseerImpl implements AgentHooks {
       });
       let spec = gk.creationSpec;
       let resource = spec.type === "gatekeeper"
-          ? findResourceType(await resources.get(spec.vendorId)!, spec.resourceTypeId, spec.typeUrlPattern)
+          ? findResourceType(resources.get(spec.vendorId) ?? [], spec.resourceTypeId, spec.typeUrlPattern)
           : undefined;
       if (resource?.ownerOnly) return report(() => ({ status: "denied" }));
       // A build collaborator may invite people but cannot inspect someone else's provider grants.

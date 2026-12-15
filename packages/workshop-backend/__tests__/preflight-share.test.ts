@@ -87,10 +87,8 @@ it("checks each supported connection once for its creator, including a legacy bi
       { id: "other", urlPattern: "https://crm.example/*", title: "CRM", description: "" },
       { id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", hasAccessDescription: true },
     ];
-    const listGatekeeperVendors = vi.fn(async (_filter: unknown, id: string) => {
-      if (id !== "test") throw new Error("unavailable");
-      return [{ id, supportedResources }];
-    });
+    const listGatekeeperVendors = vi.fn(async (filter?: { vendorIds?: string[] }) =>
+      (filter?.vendorIds ?? []).map(id => ({ id, supportedResources: id === "test" ? supportedResources : [] })));
     impl.users = {
       idFromString: (id: string) => id,
       get: () => ({ listGatekeeperVendors }),
@@ -127,7 +125,7 @@ it("checks each supported connection once for its creator, including a legacy bi
     }
     listGatekeeperVendors.mockClear();
     const report = await impl.preflightShare(batch, "workspace", "owner");
-    expect(listGatekeeperVendors.mock.calls).toEqual([[{}, "test"], [{}, "offline"]]);
+    expect(listGatekeeperVendors.mock.calls).toEqual([[{ vendorIds: ["test", "offline"] }]]);
     expect(getFacet.mock.calls).toEqual([[3], [5]]);
     expect(describeAccess).toHaveBeenCalledExactlyOnceWith([]);
     const byId = new Map(report.connections.map(c => [c.gatekeeperId, c.recipients]));

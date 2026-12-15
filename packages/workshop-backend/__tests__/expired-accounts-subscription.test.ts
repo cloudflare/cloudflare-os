@@ -235,4 +235,42 @@ describe("UserDurableObject.subscribeConnectedAccounts({ expiredOnly: true })", 
       subscription[Symbol.dispose]();
     });
   });
+
+  it("honors vendorIds without contacting excluded vendors or accounts", async () => {
+    const { inDo } = freshUser();
+
+    await inDo(async (user) => {
+      const googleVendor = makeFakeVendor("Google");
+      const slackVendor = makeFakeVendor("Slack");
+      user.vendors.set("google", googleVendor.vendor);
+      user.vendors.set("slack", slackVendor.vendor);
+
+      const google = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "google-filtered" } });
+      const slack = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "slack-filtered" } });
+      user.storage.nextAccountId.put(3);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: google as unknown as Fetcher<GatekeeperUser>,
+        description: { displayName: "alice@work.com" },
+        vendorId: "google",
+      });
+      user.storage.connectedAccounts.put({
+        id: 2,
+        account: slack as unknown as Fetcher<GatekeeperUser>,
+        description: { displayName: "alice-slack" },
+        vendorId: "slack",
+      });
+
+      const { subscriber, added } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber, { vendorIds: ["google"] });
+      try {
+        expect(added.map(a => a.vendorId)).toEqual(["google"]);
+        expect(googleVendor.describeCalls()).toBe(1);
+        expect(slackVendor.describeCalls()).toBe(0);
+        expect(await slack.calls()).toEqual([]);
+      } finally {
+        subscription[Symbol.dispose]();
+      }
+    });
+  });
 });

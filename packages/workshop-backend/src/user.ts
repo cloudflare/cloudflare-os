@@ -315,11 +315,27 @@ function unavailableGatekeeperVendorInfo(id: string): GatekeeperVendorInfo {
   };
 }
 
+// Bound one vendor's discovery RPCs so a stalled gatekeeper cannot hold up the rest of the list.
+// Uses explicit `clearTimeout` rather than `AbortSignal.timeout`, which leaves timers alive
+// after success and delays Durable Object eviction.
+async function withVendorTimeout<T>(request: Promise<T>, timeoutMs = 2_000): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([request, new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("Gatekeeper vendor lookup timed out.")), timeoutMs);
+    })]);
+  } finally { clearTimeout(timeout); }
+}
+
 async function checkGatekeeperVendorFilter(
     vendor: Service<GatekeeperVendor> | Service<GatekeeperUser>,
     vendorId: string,
     filter: GatekeeperVendorFilter): Promise<boolean> {
   try {
+    if (filter.vendorIds !== undefined && !filter.vendorIds.includes(vendorId)) {
+      return false;
+    }
+
     if (filter.resourceUrl) {
       let resources = await vendor.getSupportedResources();
       let matched = false;
@@ -2559,7 +2575,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return result;
   }
 
-  async listGatekeeperVendors(filter: GatekeeperVendorFilter = {}, onlyVendorId?: string)
+  async listGatekeeperVendors(filter: GatekeeperVendorFilter = {})
       : Promise<GatekeeperVendorInfo[]> {
     let options = {
       userId: this.storage.profile.get().id
@@ -2572,8 +2588,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
 
-    // A preflight lookup needs one connected vendor, not the whole picker catalogue.
-    for (let id of onlyVendorId === undefined ? this.vendors.keys() : [onlyVendorId]) {
+    let ids = filter.vendorIds !== undefined
+        ? new Set(filter.vendorIds)
+        : this.vendors.keys();
+    for (let id of ids) {
       let vendor = this.vendors.get(id);
       if (!vendor || disabledGatekeeperSet.has(id)) continue;
       promises.push((async () => {
@@ -2582,10 +2600,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         }
 
         try {
-          let [description, supportedResources] = await Promise.all([
+          let [description, supportedResources] = await withVendorTimeout(Promise.all([
             vendor.describe(),
             vendor.getSupportedResources(options),
-          ]);
+          ]));
           let enabledResources =
               filterEnabledResources(config, id, supportedResources)
                   .filter(resource => resource.connectable !== false || resource.creatable);

@@ -541,6 +541,9 @@ export interface UserPreferencesSubscriber extends RpcTarget {
  * that support certain features. This type specifies the filter.
  */
 export type GatekeeperVendorFilter = {
+  /** Filter for specific vendors by ID. */
+  vendorIds?: string[],
+
   /** Filter for vendors that can connect to the given resource. */
   resourceUrl?: string,
 };

@@ -70,9 +70,35 @@ describe("independent creation and connection discovery", () => {
 
   it("does not contact unrelated vendors for a scoped lookup", async () => {
     const { inUser, vendor } = fixture();
-    expect(await inUser(user => user.listGatekeeperVendors({}, "other"))).toEqual([]);
+    expect(await inUser(user => user.listGatekeeperVendors({ vendorIds: [] }))).toEqual([]);
+    expect(await inUser(user => user.listGatekeeperVendors({ vendorIds: ["other"] }))).toEqual([]);
     expect(vendor.getSupportedResources).not.toHaveBeenCalled();
-    expect(await inUser(user => user.listGatekeeperVendors({}, "example"))).toMatchObject([{ id: "example" }]);
+    expect(await inUser(user => user.listGatekeeperVendors({ vendorIds: ["example", "example"] })))
+      .toMatchObject([{ id: "example" }]);
+    expect(vendor.getSupportedResources).toHaveBeenCalledOnce();
+  });
+
+  it("isolates a stalled vendor from healthy vendors in a batched lookup", async () => {
+    const { inUser, vendor } = fixture();
+    const result = await inUser(async user => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        (user as unknown as { vendors: Map<string, unknown> }).vendors.set("stalled", {
+          describe: () => new Promise(() => {}),
+          getSupportedResources: () => new Promise(() => {}),
+        });
+        const pending = user.listGatekeeperVendors({ vendorIds: ["example", "stalled"] });
+        await vi.advanceTimersByTimeAsync(2_000);
+        return await pending;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    expect(result).toMatchObject([
+      { id: "example", supportedResources: [CREATION] },
+      { id: "stalled", unavailable: true, supportedResources: [] },
+    ]);
+    expect(vendor.getSupportedResources).toHaveBeenCalledOnce();
   });
 
   it("keeps creation-only vendors visible without advertising an existing-resource picker", async () => {
