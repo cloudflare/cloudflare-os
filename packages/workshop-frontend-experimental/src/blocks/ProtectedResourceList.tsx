@@ -100,10 +100,10 @@ const Entries = ({ entries, under }: { entries: ProtectedResourceEntry[]; under?
 export const ProtectedResourceList = (props: ProtectedResourceListProps) => {
   if ('sections' in props && props.sections) {
     return (
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-5">
         {props.sections.map((section) => (
           <section key={section.key} aria-label={section.title} className="flex flex-col gap-1.5">
-            <div className="flex min-w-0 flex-col px-1 leading-snug">
+            <div className="flex min-w-0 flex-col px-3 leading-snug">
               <h3 className="flex items-center gap-1.5 text-sm font-medium text-kumo-default">
                 <span>{section.title}</span>
                 {section.count !== undefined && (

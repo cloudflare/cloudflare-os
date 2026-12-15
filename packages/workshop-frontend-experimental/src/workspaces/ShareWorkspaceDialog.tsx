@@ -556,7 +556,9 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
       key: 'private',
       title: 'Private',
       count: privateResources.length,
-      description: 'Private to your account — no one else can verify access.',
+      description: privateResources.length === 1
+        ? 'No one else can open this while it’s connected.'
+        : 'No one else can open this while these are connected.',
       entries: privateResources.map((resource) => ({
         kind: 'resource',
         resource: {
@@ -572,7 +574,6 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
       key: 'other',
       title: 'Other protected resources',
       count: other.length,
-      description: 'Recipients verify access with their own account on open.',
       entries: resourceTree(other),
     })
   }

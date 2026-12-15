@@ -435,7 +435,7 @@ const GROUPED_SECTIONS: ProtectedResourceSection[] = [
     key: 'private',
     title: 'Private',
     count: 1,
-    description: 'Private to your account — no one else can verify access.',
+    description: 'No one else can open this while it’s connected.',
     entries: [
       {
         kind: 'resource',
@@ -453,7 +453,6 @@ const GROUPED_SECTIONS: ProtectedResourceSection[] = [
     key: 'other',
     title: 'Other protected resources',
     count: 3,
-    description: 'Recipients verify access with their own account on open.',
     entries: [BUDGET, REPOS, ADMIN],
   },
 ]

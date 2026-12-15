@@ -394,7 +394,9 @@ export const ProtectedResourceList = ({
                   Private <span className="font-normal text-kumo-subtle">({privateRows.length})</span>
                 </h3>
                 <p className="text-[12px] leading-4 text-kumo-subtle">
-                  Private to your account — no one else can verify access.
+                  {privateRows.length === 1
+                    ? 'No one else can open this while it’s connected.'
+                    : 'No one else can open this while these are connected.'}
                 </p>
               </div>
               <ul role="list" className="overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base p-2">
@@ -405,14 +407,9 @@ export const ProtectedResourceList = ({
           {otherRows.length > 0 && (
             privateRows.length > 0 ? (
               <section aria-label="Other protected resources" className="space-y-1.5">
-                <div className="px-1">
-                  <h3 className="text-[13px] leading-5 font-medium text-kumo-default">
-                    Other protected resources <span className="font-normal text-kumo-subtle">({otherRows.length})</span>
-                  </h3>
-                  <p className="text-[12px] leading-4 text-kumo-subtle">
-                    Recipients verify access with their own account on open.
-                  </p>
-                </div>
+                <h3 className="px-1 text-[13px] leading-5 font-medium text-kumo-default">
+                  Other protected resources <span className="font-normal text-kumo-subtle">({otherRows.length})</span>
+                </h3>
                 {renderBranches(buildTree(otherRows))}
               </section>
             ) : renderBranches(buildTree(otherRows))
