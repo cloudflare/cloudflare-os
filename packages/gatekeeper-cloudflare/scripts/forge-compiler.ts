@@ -1,0 +1,1667 @@
+/**
+ * Vendor-agnostic build-time `@cloudflare/forge` + `x-gatekeeper` OpenAPI
+ * overlay compiler and ASCII-safe catalog code generator.
+ *
+ * Lives strictly under `packages/gatekeeper-cloudflare/scripts/*` so `@cloudflare/forge`'s
+ * Rust/Wasm parser runs only in Node build/test tasks and never enters deployed
+ * Gatekeeper Worker bundles.
+ */
+
+import {
+  parse,
+  type Field,
+  type Forge,
+  type Method,
+  type Model,
+  type Type,
+} from "@cloudflare/forge";
+import {
+  POLICY_TODO,
+  type ActionDeliveryMode,
+  type CompiledActionPolicy,
+  type CompiledForgeCatalog,
+  type CompiledOperationMetadata,
+  type GatekeeperOperationExtension,
+  type GatekeeperOverlayDocument,
+  type MetadataActionKind,
+  type MetadataActionPolicyHints,
+  type PayloadCodecKind,
+  type ResourceUrlParamSpec,
+  type SliceMetadataInput,
+  type SliceMetadataSpec,
+} from "../src/metadata/overlay-policy.ts";
+
+const HTTP_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
+
+const FAIL_CLOSED_POLICY_HINTS: MetadataActionPolicyHints = {
+  effect: "destructive",
+  reversibility: "irreversible",
+  blastRadius: "account",
+  costImpact: "dynamic",
+  permissionChange: true,
+  dataExposure: "public",
+};
+
+/** Minimal structural shape of an OpenAPI 3.x document accepted by the overlay compiler. */
+export interface RawOpenApiDocument {
+  openapi?: string;
+  info?: Record<string, unknown>;
+  paths?: Record<string, Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+/** Options controlling `injectGatekeeperExtensions` and `compileWithForge`. */
+export interface CompileWithForgeOptions {
+  readonly forgePackageVersion?: string;
+  /**
+   * Optional upstream `[path, httpVerbLower]` entries with duplicate operation
+   * names that fail Forge's strict uniqueness check and should be marked
+   * `x-forge-skip: true` when not referenced by the overlay.
+   */
+  readonly openApiCollisions?: readonly (readonly [path: string, methodLower: string])[];
+  /** Optional source URL of the OpenAPI specification compiled into provenance. */
+  readonly openApiUrl?: string;
+  /** Optional SHA-256 hex digest of the OpenAPI specification compiled into provenance. */
+  readonly openApiSha256?: string;
+  /** Optional SHA-256 hex digest of the Gatekeeper policy overlay compiled into provenance. */
+  readonly overlaySha256?: string;
+}
+
+/** Options controlling `renderCompiledCatalogModule`. */
+export interface RenderCompiledCatalogOptions {
+  /** Regeneration command shown in the generated `DO NOT EDIT` header. */
+  readonly regenerateCommand?: string;
+  /** Import specifier for catalog schema types (defaults to `"../overlay-policy"`). */
+  readonly schemaImportPath?: string;
+  /** Exported constant identifier for provenance metadata (defaults to `"FORGE_PROVENANCE"`). */
+  readonly provenanceExportName?: string;
+  /** Exported constant identifier for slice metadata (defaults to `"GATEKEEPER_SLICES"`). */
+  readonly slicesExportName?: string;
+  /** Exported constant identifier for operation metadata (defaults to `"GATEKEEPER_OPERATIONS"`). */
+  readonly operationsExportName?: string;
+  /** Exported constant identifier for action policies (defaults to `"GATEKEEPER_ACTIONS"`). */
+  readonly actionsExportName?: string;
+}
+
+function normalizeMethodKey(httpMethod: string, path: string): string {
+  return `${httpMethod.toUpperCase()} ${path}`;
+}
+
+function collectSensitiveFieldsFromType(
+  type: Type | undefined,
+  seenModels: ReadonlySet<Model>,
+  out: Set<string>,
+  prefix = "",
+): void {
+  if (!type) return;
+  switch (type.kind) {
+    case "model": {
+      const model = type.model;
+      if (seenModels.has(model)) return;
+      const nextSeen = new Set(seenModels);
+      nextSeen.add(model);
+      collectSensitiveFieldsFromType(model.type, nextSeen, out, prefix);
+      break;
+    }
+    case "array":
+      collectSensitiveFieldsFromType(type.elem, seenModels, out, prefix ? `${prefix}[]` : "[]");
+      break;
+    case "object":
+      for (const field of type.fields) {
+        const fieldPath = prefix ? `${prefix}.${field.wireName}` : field.wireName;
+        if (field.sensitive) {
+          out.add(fieldPath);
+        }
+        collectSensitiveFieldsFromType(field.type, seenModels, out, fieldPath);
+      }
+      if (type.extra) {
+        collectSensitiveFieldsFromType(type.extra, seenModels, out, prefix ? `${prefix}.*` : "*");
+      }
+      break;
+    case "union":
+    case "intersection":
+      for (const member of type.members) {
+        collectSensitiveFieldsFromType(member, seenModels, out, prefix);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function collectRequestSensitiveFields(method: Method): string[] {
+  const seenModels = new Set<Model>();
+  const sensitive = new Set<string>();
+  if (method.request) {
+    collectSensitiveFieldsFromType(method.request, seenModels, sensitive, "");
+  }
+  if (method.headers) {
+    collectSensitiveFieldsFromType(method.headers, seenModels, sensitive, "");
+  }
+  if (method.body) {
+    for (const content of method.body.contents) {
+      collectSensitiveFieldsFromType(content.type, seenModels, sensitive, "");
+    }
+  }
+  return [...sensitive].toSorted();
+}
+
+function collectResponseSensitiveFields(method: Method): string[] {
+  const seenModels = new Set<Model>();
+  const sensitive = new Set<string>();
+  for (const response of [...method.responses, ...method.errors]) {
+    for (const content of response.contents) {
+      collectSensitiveFieldsFromType(content.type, seenModels, sensitive, "");
+    }
+  }
+  return [...sensitive].toSorted();
+}
+
+function collectMethodSensitiveFields(method: Method): string[] {
+  return [
+    ...new Set([...collectRequestSensitiveFields(method), ...collectResponseSensitiveFields(method)]),
+  ].toSorted();
+}
+
+function collectRequestMediaTypes(method: Method): string[] {
+  if (!method.body) return [];
+  return [...new Set(method.body.contents.map((c) => c.mediaType))].toSorted();
+}
+
+function forgeTypeToCompactTs(type: Type, seenModels: ReadonlySet<Model> = new Set()): string {
+  switch (type.kind) {
+    case "scalar":
+      if (type.scalar === "number") return "number";
+      if (type.scalar === "boolean") return "boolean";
+      if (type.scalar === "null") return "null";
+      if (type.scalar === "unknown") return "unknown";
+      return "string";
+    case "enum":
+      return type.values.map((v) => JSON.stringify(v)).join(" | ");
+    case "array":
+      return `Array<${forgeTypeToCompactTs(type.elem, seenModels)}>`;
+    case "object":
+      return "Record<string, unknown>";
+    case "model": {
+      if (seenModels.has(type.model)) return "Record<string, unknown>";
+      const nextSeen = new Set(seenModels);
+      nextSeen.add(type.model);
+      if (type.model.type.kind === "object" || type.model.type.kind === "intersection") {
+        return "Record<string, unknown>";
+      }
+      return forgeTypeToCompactTs(type.model.type, nextSeen);
+    }
+    case "union":
+      return type.members.map((m) => forgeTypeToCompactTs(m, seenModels)).join(" | ");
+    case "intersection":
+      return "Record<string, unknown>";
+    default:
+      return "unknown";
+  }
+}
+
+function collectParameterFields(
+  type: Type | undefined,
+  method: Method,
+  seenModels: Set<Model>,
+  out: Field[],
+): void {
+  if (!type) return;
+  switch (type.kind) {
+    case "model":
+      if (seenModels.has(type.model)) return;
+      seenModels.add(type.model);
+      collectParameterFields(type.model.type, method, seenModels, out);
+      break;
+    case "object":
+      for (const field of type.fields) {
+        if (method.location(field)) {
+          out.push(field);
+        }
+      }
+      break;
+    case "intersection":
+      for (const member of type.members) {
+        collectParameterFields(member, method, seenModels, out);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function normalizeOpenApiMediaType(rawMediaType: string): string {
+  return (rawMediaType.split(";")[0] ?? "").trim().toLowerCase();
+}
+
+function isJsonMediaType(rawMediaType: string): boolean {
+  const norm = normalizeOpenApiMediaType(rawMediaType);
+  return norm === "application/json" || (norm.startsWith("application/") && norm.endsWith("+json"));
+}
+
+function selectRequestMediaTypeForCodec(
+  mediaTypes: readonly string[],
+  opKey: string,
+  context: string,
+  requestCodec: PayloadCodecKind | undefined,
+): string {
+  if (mediaTypes.length === 0) {
+    throw new Error(`${context}: operation "${opKey}" requestBody has no media types.`);
+  }
+  if (requestCodec === "none") {
+    throw new Error(
+      `${context}: operation "${opKey}" declares requestCodec "none" and cannot accept a requestBody.`,
+    );
+  }
+  if (requestCodec !== undefined) {
+    const exactMatch = (expected: string): string[] =>
+      mediaTypes.filter((k) => normalizeOpenApiMediaType(k) === expected);
+    let matched: string[] = [];
+    if (requestCodec === "multipart") {
+      matched = exactMatch("multipart/form-data");
+    } else if (requestCodec === "json") {
+      const exactJson = exactMatch("application/json");
+      matched = exactJson.length > 0 ? exactJson : mediaTypes.filter((k) => isJsonMediaType(k));
+    } else if (requestCodec === "octet-stream") {
+      matched = exactMatch("application/octet-stream");
+    } else if (requestCodec === "text") {
+      const exactText = exactMatch("text/plain");
+      matched =
+        exactText.length > 0
+          ? exactText
+          : mediaTypes.filter((k) => normalizeOpenApiMediaType(k).startsWith("text/"));
+    }
+    if (matched.length === 0) {
+      throw new Error(
+        `${context}: operation "${opKey}" declares requestCodec "${requestCodec}" but requestBody has no matching media type (available: ${mediaTypes.toSorted().join(", ")}).`,
+      );
+    }
+    if (matched.length > 1) {
+      throw new Error(
+        `${context}: operation "${opKey}" requestBody has multiple ambiguous media types matching requestCodec "${requestCodec}" (${matched.toSorted().join(", ")}).`,
+      );
+    }
+    return matched[0]!;
+  }
+  if (mediaTypes.length > 1) {
+    throw new Error(
+      `${context}: operation "${opKey}" defines multiple requestBody media types (${mediaTypes.toSorted().join(", ")}) without a declared requestCodec.`,
+    );
+  }
+  return mediaTypes[0]!;
+}
+
+function renderCompactDtsSignature(
+  method: Method,
+  methodName: string,
+  boundParams: readonly string[],
+  opKey: string,
+  requestCodec: PayloadCodecKind | undefined,
+): string {
+  const bound = new Set(boundParams);
+  const parts: string[] = [];
+  const seenParamNames = new Set<string>();
+  if (method.request) {
+    const fields: Field[] = [];
+    collectParameterFields(method.request, method, new Set<Model>(), fields);
+    for (const field of fields) {
+      if (bound.has(field.wireName) || seenParamNames.has(field.wireName)) continue;
+      seenParamNames.add(field.wireName);
+      const opt = field.required ? "" : "?";
+      parts.push(`${field.wireName}${opt}: ${forgeTypeToCompactTs(field.type)}`);
+    }
+  }
+  if (method.body) {
+    const opt = method.body.required ? "" : "?";
+    const contentMediaTypes = method.body.contents.map((c) => c.mediaType);
+    let media: string;
+    if (contentMediaTypes.length > 0) {
+      media = selectRequestMediaTypeForCodec(
+        contentMediaTypes,
+        opKey,
+        `Operation "${opKey}" dtsSignature`,
+        requestCodec,
+      );
+    } else if (requestCodec === "none") {
+      throw new Error(
+        `Operation "${opKey}" dtsSignature: declares requestCodec "none" on an operation with a request body.`,
+      );
+    } else if (requestCodec === "multipart") {
+      media = "multipart/form-data";
+    } else if (requestCodec === "octet-stream") {
+      media = "application/octet-stream";
+    } else if (requestCodec === "text") {
+      media = "text/plain";
+    } else {
+      media = "application/json";
+    }
+    const bodyTs = isJsonMediaType(media) ? "Record<string, unknown>" : "string";
+    parts.push(`body${opt}: ${bodyTs}`);
+  }
+  const paramSig = parts.length > 0 ? `params: { ${parts.join("; ")} }` : "";
+  return `${methodName}(${paramSig}): Promise<unknown>`;
+}
+
+function extractApiTokenGroups(method: Method): string[] {
+  const raw = method.extension("x-api-token-group");
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x): x is string => typeof x === "string");
+}
+
+function normalizePolicyHints(
+  raw: MetadataActionPolicyHints | undefined,
+): MetadataActionPolicyHints {
+  if (!raw) return FAIL_CLOSED_POLICY_HINTS;
+  return {
+    effect: raw.effect,
+    reversibility: raw.reversibility,
+    blastRadius: raw.blastRadius,
+    costImpact: raw.costImpact,
+    permissionChange: raw.permissionChange ?? false,
+    dataExposure: raw.dataExposure ?? "none",
+  };
+}
+
+
+
+
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+
+
+
+
+
+
+
+
+
+
+function lookupOpenApiOperation(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+  context: string,
+): Record<string, unknown> {
+  const spaceIdx = opKey.indexOf(" ");
+  if (spaceIdx <= 0) {
+    throw new Error(`${context}: invalid OpenAPI operation key "${opKey}".`);
+  }
+  const verb = opKey.slice(0, spaceIdx).toLowerCase();
+  const path = opKey.slice(spaceIdx + 1);
+  const pathItem = openApiDoc.paths?.[path];
+  const opObj = isPlainRecord(pathItem) ? pathItem[verb] : undefined;
+  if (!isPlainRecord(opObj)) {
+    throw new Error(`${context}: OpenAPI operation "${opKey}" was not found.`);
+  }
+  return opObj;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/**
+ * OpenAPI 3.0 treats `readOnly: true` properties in a shared schema's `required` list as
+ * response-only, not required on requests (consistent with `normalizeSchemaForRequest`).
+ */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function extractOperationForgeOAuthScopes(
+  opKey: string,
+  method: Method,
+  openApiDoc: RawOpenApiDocument,
+): readonly string[] | undefined {
+  const rawOp = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
+  const rawScopes =
+    "x-forge-oauth-scopes" in rawOp
+      ? rawOp["x-forge-oauth-scopes"]
+      : method.extension("x-forge-oauth-scopes");
+  if (rawScopes === undefined) return undefined;
+  if (!Array.isArray(rawScopes)) {
+    throw new Error(
+      `Operation "${opKey}" declares non-array x-forge-oauth-scopes in OpenAPI.`,
+    );
+  }
+  const normalized = rawScopes
+    .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    .map((s) => s.trim());
+  return [...new Set(normalized)];
+}
+
+function validateOperationOAuthScopes(
+  opKey: string,
+  sliceSpec: SliceMetadataSpec,
+  requiredOAuthScopes: readonly string[] | undefined,
+  method: Method,
+  openApiDoc: RawOpenApiDocument,
+): void {
+  if (requiredOAuthScopes !== undefined) {
+    if (
+      !Array.isArray(requiredOAuthScopes) ||
+      requiredOAuthScopes.length === 0 ||
+      requiredOAuthScopes.some((s) => typeof s !== "string" || s.trim().length === 0)
+    ) {
+      throw new Error(
+        `Operation "${opKey}" requiredOAuthScopes must be a non-empty array of non-empty strings.`,
+      );
+    }
+  }
+
+  const oauthAnyOf = sliceSpec.dualScope?.oauthAnyOf;
+  const baselineScopes: readonly string[] =
+    sliceSpec.lifecycle?.baselineOAuthScopes ?? sliceSpec.dualScope?.oauthScopes ?? [];
+  const grantableScopes = new Set<string>(baselineScopes);
+  if (sliceSpec.lifecycle?.incrementalGrant) {
+    for (const s of sliceSpec.lifecycle.incrementalGrant.scopes) grantableScopes.add(s);
+  } else {
+    for (const group of oauthAnyOf ?? []) {
+      for (const s of group) grantableScopes.add(s);
+    }
+  }
+
+  if (requiredOAuthScopes !== undefined) {
+    for (const reqScope of requiredOAuthScopes) {
+      if (!grantableScopes.has(reqScope)) {
+        throw new Error(
+          `Operation "${opKey}" declares requiredOAuthScopes ["${reqScope}"] which is outside slice "${sliceSpec.id}" configured OAuth grants [${[...grantableScopes].toSorted().join(", ")}].`,
+        );
+      }
+      if (
+        oauthAnyOf &&
+        oauthAnyOf.length > 0 &&
+        !oauthAnyOf.some((group) => group.includes(reqScope))
+      ) {
+        throw new Error(
+          `Operation "${opKey}" declares requiredOAuthScopes ["${reqScope}"] which is not admitted by slice "${sliceSpec.id}" oauthAnyOf grant sets.`,
+        );
+      }
+    }
+  }
+
+  const specOAuthScopes = extractOperationForgeOAuthScopes(opKey, method, openApiDoc);
+  if (specOAuthScopes === undefined) return;
+  if (specOAuthScopes.length === 0) {
+    throw new Error(
+      `Operation "${opKey}" declares an empty x-forge-oauth-scopes list in OpenAPI and cannot be called with OAuth.`,
+    );
+  }
+
+  if (requiredOAuthScopes !== undefined) {
+    const effectiveScopes = new Set<string>([...baselineScopes, ...requiredOAuthScopes]);
+    const effectiveSatisfies = [...effectiveScopes].some((s) => specOAuthScopes.includes(s));
+    const stepUpSatisfies = requiredOAuthScopes.some((s) => specOAuthScopes.includes(s));
+    if (!effectiveSatisfies || !stepUpSatisfies) {
+      throw new Error(
+        `Operation "${opKey}" requiredOAuthScopes [${requiredOAuthScopes.join(", ")}] (with slice "${sliceSpec.id}" baseline [${baselineScopes.join(", ")}]) do not satisfy OpenAPI x-forge-oauth-scopes [${specOAuthScopes.join(", ")}].`,
+      );
+    }
+    return;
+  }
+
+  if (baselineScopes.length > 0) {
+    if (!baselineScopes.some((s) => specOAuthScopes.includes(s))) {
+      throw new Error(
+        `Operation "${opKey}" cannot be satisfied by slice "${sliceSpec.id}" baseline OAuth scopes [${baselineScopes.join(", ")}]; OpenAPI x-forge-oauth-scopes requires one of [${specOAuthScopes.join(", ")}].`,
+      );
+    }
+  } else if (oauthAnyOf && oauthAnyOf.length > 0) {
+    for (const group of oauthAnyOf) {
+      if (!group.some((s) => specOAuthScopes.includes(s))) {
+        throw new Error(
+          `Operation "${opKey}" cannot be satisfied by slice "${sliceSpec.id}" oauthAnyOf group [${group.join(", ")}]; OpenAPI x-forge-oauth-scopes requires one of [${specOAuthScopes.join(", ")}].`,
+        );
+      }
+    }
+  } else {
+    throw new Error(
+      `Operation "${opKey}" requires one of OpenAPI x-forge-oauth-scopes [${specOAuthScopes.join(", ")}] but slice "${sliceSpec.id}" declares no baseline OAuth scopes.`,
+    );
+  }
+}
+
+interface BaseActionSpec {
+  readonly actionKind: MetadataActionKind;
+  readonly delivery: ActionDeliveryMode;
+  readonly risk: MetadataActionPolicyHints;
+  readonly autoApprovable: boolean;
+}
+
+function compileActionFromSpec(
+  opKey: string,
+  slice: string,
+  spec: BaseActionSpec,
+  forgeConfirmation: string | undefined,
+  dynamicEvaluator?: string,
+): CompiledActionPolicy {
+  const forgeRequiresConfirmation = typeof forgeConfirmation === "string";
+  // Fail-closed invariant: upstream x-forge-require-confirmation always disables auto-approval.
+  const autoApprovable = forgeRequiresConfirmation ? false : spec.autoApprovable;
+  const clampedByForgeConfirmation = forgeRequiresConfirmation && spec.autoApprovable;
+  return {
+    tag: spec.actionKind.tag,
+    label: spec.actionKind.label,
+    operationKey: opKey,
+    slice,
+    delivery: spec.delivery,
+    autoApprovable,
+    policyHints: normalizePolicyHints(spec.risk),
+    forgeRequiresConfirmation,
+    ...(forgeRequiresConfirmation && forgeConfirmation.trim().length > 0
+      ? { forgeConfirmationText: forgeConfirmation }
+      : {}),
+    clampedByForgeConfirmation,
+    ...(dynamicEvaluator ? { dynamicEvaluator } : {}),
+  };
+}
+
+function extractTemplateParams(template: string): string[] {
+  const params: string[] = [];
+  const regex = /\{([a-zA-Z0-9_]+)\}|:([a-zA-Z0-9_]+)/g;
+  for (const match of template.matchAll(regex)) {
+    const param = match[1] ?? match[2];
+    if (param) params.push(param);
+  }
+  return params;
+}
+
+function validateUrlParamsAndTemplates(
+  context: string,
+  urlOrigin: string,
+  urlParams: readonly ResourceUrlParamSpec[],
+  templates: readonly string[],
+): void {
+  if (!urlOrigin.startsWith("https://")) {
+    throw new Error(`${context}: urlOrigin "${urlOrigin}" must use https://.`);
+  }
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(urlOrigin);
+  } catch {
+    throw new Error(`${context}: invalid urlOrigin "${urlOrigin}".`);
+  }
+  if (parsedOrigin.origin !== urlOrigin) {
+    throw new Error(
+      `${context}: urlOrigin "${urlOrigin}" must not include path or trailing slash.`,
+    );
+  }
+  if (urlParams.length === 0) {
+    throw new Error(`${context}: urlParams must not be empty.`);
+  }
+  const declaredNames = new Set<string>();
+  for (const param of urlParams) {
+    if (!param.name.trim()) {
+      throw new Error(`${context}: urlParam.name must not be empty.`);
+    }
+    if (declaredNames.has(param.name)) {
+      throw new Error(`${context}: duplicate urlParam "${param.name}".`);
+    }
+    declaredNames.add(param.name);
+    try {
+      const compiledPattern = new RegExp(param.pattern, param.flags);
+      void compiledPattern;
+    } catch (err) {
+      throw new Error(
+        `${context}: invalid regex for urlParam "${param.name}": ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
+      );
+    }
+    if (param.creatablePattern !== undefined) {
+      try {
+        const compiledCreatable = new RegExp(param.creatablePattern, param.creatableFlags);
+        void compiledCreatable;
+      } catch (err) {
+        throw new Error(
+          `${context}: invalid creatablePattern regex for urlParam "${param.name}": ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err },
+        );
+      }
+    }
+  }
+  for (const template of templates) {
+    if (!template.startsWith("/")) {
+      throw new Error(`${context}: template "${template}" must start with "/".`);
+    }
+    for (const paramName of extractTemplateParams(template)) {
+      if (!declaredNames.has(paramName)) {
+        throw new Error(
+          `${context}: template "${template}" references undeclared urlParam "${paramName}".`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Validates a slice's `lifecycle` spec against compiled operations.
+ */
+export function validateSliceLifecycle(
+  sliceId: string,
+  slice: SliceMetadataSpec,
+  compiledOperations: Readonly<Record<string, CompiledOperationMetadata>>,
+): void {
+  if (!slice.lifecycle) return;
+  const lc = slice.lifecycle;
+    if (!lc.urlTemplate.startsWith("/")) {
+      throw new Error(
+        `Slice "${sliceId}" lifecycle.urlTemplate "${lc.urlTemplate}" must start with "/".`,
+      );
+    }
+    if (lc.baselineOAuthScopes.length === 0) {
+      throw new Error(`Slice "${sliceId}" lifecycle.baselineOAuthScopes must not be empty.`);
+    }
+    validateUrlParamsAndTemplates(`Slice "${sliceId}" lifecycle`, lc.urlOrigin, lc.urlParams, [
+      lc.urlTemplate,
+    ]);
+    if (lc.incrementalGrant) {
+      const grant = lc.incrementalGrant;
+      if (!grant.grantPattern.startsWith(lc.urlOrigin)) {
+        throw new Error(
+          `Slice "${sliceId}" lifecycle.incrementalGrant.grantPattern "${grant.grantPattern}" must start with "${lc.urlOrigin}".`,
+        );
+      }
+      if (grant.scopes.length === 0) {
+        throw new Error(`Slice "${sliceId}" lifecycle.incrementalGrant.scopes must not be empty.`);
+      }
+      if (grant.pollMs <= 0 || grant.waitMs <= 0) {
+        throw new Error(
+          `Slice "${sliceId}" lifecycle.incrementalGrant pollMs and waitMs must be > 0.`,
+        );
+      }
+    }
+    if (lc.creatable) {
+      if (!lc.creation) {
+        throw new Error(
+          `Slice "${sliceId}" declares lifecycle.creatable=true but creation spec is missing.`,
+        );
+      }
+      const creation = lc.creation;
+      if (!compiledOperations[creation.operationKey]) {
+        throw new Error(
+          `Slice "${sliceId}" lifecycle.creation.operationKey "${creation.operationKey}" does not exist in compiled operations.`,
+        );
+      }
+      if (!creation.fenceStorageKey || !creation.receiptStorageKey || !creation.fencePrefix) {
+        throw new Error(
+          `Slice "${sliceId}" lifecycle.creation must declare non-empty fenceStorageKey, receiptStorageKey, and fencePrefix.`,
+        );
+      }
+      if (
+        creation.conflictHttpStatus < 400 ||
+        creation.conflictHttpStatus >= 600 ||
+        creation.forbiddenHttpStatus < 400 ||
+        creation.forbiddenHttpStatus >= 600
+      ) {
+        throw new Error(`Slice "${sliceId}" lifecycle.creation HTTP statuses must be 4xx/5xx.`);
+      }
+      validateUrlParamsAndTemplates(
+        `Slice "${sliceId}" lifecycle.creation`,
+        lc.urlOrigin,
+        lc.urlParams,
+        [creation.parentUrlTemplate, ...(creation.acceptedParentUrlTemplates ?? [])],
+      );
+      const hasCreationTransition = creation.transitions.some(
+        (t) => t.from === "pending-creation" && t.to === "bound",
+      );
+      if (!hasCreationTransition) {
+        throw new Error(
+          `Slice "${sliceId}" lifecycle.creation.transitions must include a pending-creation -> bound transition.`,
+        );
+      }
+  } else if (lc.creation) {
+    throw new Error(`Slice "${sliceId}" lifecycle.creation is present while creatable is false.`);
+  }
+}
+
+const ACCOUNT_OR_ZONE_SCOPE_RE = /(?:^|\/)\{(?:account_or_zone)\}\/\{(?:account_or_zone_id)\}(?:\/|$)/;
+
+/**
+ * Returns `true` when an OpenAPI path uses Cloudflare's combined
+ * `/{account_or_zone}/{account_or_zone_id}` adjacent path parameters (as used
+ * by DNS, WAF, Rulesets, and similar dual-scoped endpoints).
+ */
+export function hasAccountOrZoneScope(path: string): boolean {
+  return ACCOUNT_OR_ZONE_SCOPE_RE.test(path);
+}
+
+/**
+ * Returns `true` when an OpenAPI operation's `x-fern-audiences` metadata allows
+ * public/SDK Gatekeeper usage. Operations without `x-fern-audiences` (or with
+ * an empty list) are public by default; once restricted, the operation must
+ * include `"sdk"` (excluding Terraform-only or internal-only audiences).
+ */
+export function isOperationAllowedForGatekeeperAudience(
+  rawOp: Record<string, unknown>,
+): boolean {
+  const audiences = rawOp["x-fern-audiences"];
+  if (!Array.isArray(audiences)) return true;
+  if (audiences.length === 0 || audiences.includes("sdk")) return true;
+  return false;
+}
+
+/**
+ * Fails closed when a policy or scaffold targets an OpenAPI operation
+ * restricted to a non-SDK `x-fern-audiences` audience (e.g. `["terraform"]`).
+ */
+export function assertGatekeeperAudience(
+  rawOp: Record<string, unknown>,
+  context: string,
+  opKey: string,
+): void {
+  if (!isOperationAllowedForGatekeeperAudience(rawOp)) {
+    throw new Error(
+      `${context} entry "${opKey}" targets non-SDK x-fern-audiences (${JSON.stringify(rawOp["x-fern-audiences"])}); only public/SDK Cloudflare API operations are allowed.`,
+    );
+  }
+}
+
+function mirrorSensitiveAnnotationsInValue(
+  value: unknown,
+  seen = new WeakMap<object, unknown>(),
+): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const updated = mirrorSensitiveAnnotationsInValue(item, seen);
+      if (updated !== item) changed = true;
+      return updated;
+    });
+    const result = changed ? next : value;
+    seen.set(value, result);
+    return result;
+  }
+  const rec = value as Record<string, unknown>;
+  const needsMirror = rec["x-sensitive"] === true && rec["x-forge-sensitive"] === undefined;
+  let changed = needsMirror;
+  let nextObj: Record<string, unknown> | undefined = needsMirror
+    ? { ...rec, "x-forge-sensitive": true }
+    : undefined;
+  for (const [k, v] of Object.entries(rec)) {
+    const updated = mirrorSensitiveAnnotationsInValue(v, seen);
+    if (updated !== v) {
+      if (!nextObj) nextObj = { ...rec };
+      nextObj[k] = updated;
+      changed = true;
+    }
+  }
+  const result = changed && nextObj ? nextObj : value;
+  seen.set(value, result);
+  return result;
+}
+
+function resolveOpenApiJsonPointerValue(
+  openApiDoc: RawOpenApiDocument,
+  pointer: string,
+): unknown {
+  if (!pointer.startsWith("#/")) return undefined;
+  let current: unknown = openApiDoc;
+  for (const rawSeg of pointer.slice(2).split("/")) {
+    if (!current || typeof current !== "object") return undefined;
+    const seg = rawSeg.replace(/~1/g, "/").replace(/~0/g, "~");
+    current = (current as Record<string, unknown>)[seg];
+  }
+  return current;
+}
+
+function resolveLocalParameter(
+  openApiDoc: RawOpenApiDocument,
+  parameter: unknown,
+): Record<string, unknown> | undefined {
+  if (!isPlainRecord(parameter)) return undefined;
+  if (typeof parameter["$ref"] === "string") {
+    const ref = parameter["$ref"];
+    if (!ref.startsWith("#/")) return undefined;
+    try {
+      const resolved = resolveOpenApiJsonPointerValue(openApiDoc, ref);
+      return isPlainRecord(resolved) ? resolved : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return parameter;
+}
+
+function repairAccountOrZoneParameters(
+  openApiDoc: RawOpenApiDocument,
+  owner: Record<string, unknown>,
+): void {
+  const params = owner["parameters"];
+  if (!Array.isArray(params)) return;
+  const resolved = params.map((param) => resolveLocalParameter(openApiDoc, param));
+  const hasScopeParam = resolved.some(
+    (param) => param?.["in"] === "path" && param?.["name"] === "account_or_zone",
+  );
+  if (!hasScopeParam) return;
+  const hasScopeIdParam = resolved.some(
+    (param) => param?.["in"] === "path" && param?.["name"] === "account_or_zone_id",
+  );
+  if (hasScopeIdParam) return;
+  const accountIdIndex = resolved.findIndex(
+    (param) => param?.["in"] === "path" && param?.["name"] === "account_id",
+  );
+  if (accountIdIndex < 0) return;
+  const targetParam = resolved[accountIdIndex];
+  if (!targetParam) return;
+  const clonedParams = [...params];
+  clonedParams[accountIdIndex] = { ...targetParam, name: "account_or_zone_id" };
+  owner["parameters"] = clonedParams;
+}
+
+/**
+ * Clones an OpenAPI 3.x document and applies pre-Forge upstream spec repairs
+ * (adopted from Cloudflare's CLI generator) without mutating the input:
+ * 1. Mirrors OpenAPI `x-sensitive: true` onto `x-forge-sensitive: true` when not
+ *    already set so Forge exposes standard sensitive fields to redaction checks.
+ * 2. Marks hidden operations lacking any `2xx` response with `x-forge-skip: true`
+ *    so Forge does not choke on invalid hidden specs.
+ * 3. Prepares combined `{account_or_zone}/{account_or_zone_id}` operations by
+ *    synthesizing missing `operationId`s, clearing `x-forge-hidden` for active
+ *    SDK-grouped endpoints, and repairing paired `account_id` path parameters.
+ * 4. Marks known upstream collision entries with `x-forge-skip: true`.
+ */
+export function prepareOpenApiForForge(
+  openApiDoc: RawOpenApiDocument,
+  options?: Pick<CompileWithForgeOptions, "openApiCollisions">,
+): RawOpenApiDocument {
+  const srcPaths = openApiDoc.paths;
+  if (!srcPaths || typeof srcPaths !== "object") {
+    throw new Error("OpenAPI document is missing a top-level `paths` object.");
+  }
+
+  const mirroredComponents =
+    openApiDoc["components"] !== undefined
+      ? mirrorSensitiveAnnotationsInValue(openApiDoc["components"])
+      : undefined;
+
+  const clonedPaths: Record<string, Record<string, unknown>> = {};
+  for (const [pathKey, rawPathItem] of Object.entries(srcPaths)) {
+    if (!rawPathItem || typeof rawPathItem !== "object") continue;
+    const mirroredItem = mirrorSensitiveAnnotationsInValue(rawPathItem) as Record<string, unknown>;
+    const clonedItem: Record<string, unknown> = { ...mirroredItem };
+    const isAccountOrZone = hasAccountOrZoneScope(pathKey);
+    if (isAccountOrZone) {
+      repairAccountOrZoneParameters(openApiDoc, clonedItem);
+    }
+
+    for (const [verb, op] of Object.entries(mirroredItem)) {
+      const verbLower = verb.toLowerCase();
+      if (!HTTP_VERBS.has(verbLower) || !op || typeof op !== "object" || Array.isArray(op)) {
+        continue;
+      }
+      const clonedOp: Record<string, unknown> = { ...(op as Record<string, unknown>) };
+
+      // Skip invalid hidden operations that define no 2xx response.
+      if (clonedOp["x-forge-hidden"] === true) {
+        const responses = isPlainRecord(clonedOp["responses"]) ? clonedOp["responses"] : {};
+        const hasSuccessResponse = Object.keys(responses).some((code) => /^2\d\d$/.test(code));
+        if (!hasSuccessResponse) {
+          clonedOp["x-forge-skip"] = true;
+        }
+      }
+
+      // Prepare dual-scoped {account_or_zone}/{account_or_zone_id} operations.
+      if (isAccountOrZone) {
+        const group = clonedOp["x-forge-group-name"];
+        const hasCommandGroup =
+          typeof group === "string"
+            ? group.trim().length > 0
+            : Array.isArray(group) && group.some((entry) => typeof entry === "string" && entry.trim().length > 0);
+        const generatesCommand =
+          hasCommandGroup &&
+          clonedOp["x-forge-ignore"] !== true &&
+          clonedOp["availability"] !== "deprecated";
+        if (generatesCommand) {
+          if (typeof clonedOp["operationId"] !== "string" || clonedOp["operationId"].length === 0) {
+            clonedOp["operationId"] = `${verbLower}:${pathKey}`;
+          }
+          clonedOp["x-forge-hidden"] = false;
+        }
+        repairAccountOrZoneParameters(openApiDoc, clonedOp);
+      }
+
+      clonedItem[verb] = clonedOp;
+    }
+    clonedPaths[pathKey] = clonedItem;
+  }
+
+  for (const [collisionPath, collisionVerb] of options?.openApiCollisions ?? []) {
+    const item = clonedPaths[collisionPath];
+    const op = item?.[collisionVerb];
+    if (op && typeof op === "object" && !Array.isArray(op)) {
+      (op as Record<string, unknown>)["x-forge-skip"] = true;
+    }
+  }
+
+  return {
+    ...openApiDoc,
+    ...(mirroredComponents !== undefined ? { components: mirroredComponents } : {}),
+    paths: clonedPaths,
+  };
+}
+
+/**
+ * Clones an OpenAPI 3.x document, runs pre-Forge upstream spec repairs, and
+ * injects `x-gatekeeper` extensions (plus optional `x-forge-skip` collision
+ * markers and `forgeBridge` overrides) before handing the document to
+ * `@cloudflare/forge`'s parser.
+ */
+export function injectGatekeeperExtensions(
+  openApiDoc: RawOpenApiDocument,
+  overlay: GatekeeperOverlayDocument,
+  options?: CompileWithForgeOptions,
+): RawOpenApiDocument {
+  const prepared = prepareOpenApiForForge(openApiDoc, options);
+  const srcPaths = prepared.paths as Record<string, Record<string, unknown>>;
+
+  const clonedPaths: Record<string, Record<string, unknown>> = {};
+  for (const [pathKey, pathItem] of Object.entries(srcPaths)) {
+    if (!pathItem || typeof pathItem !== "object") continue;
+    const clonedItem: Record<string, unknown> = { ...pathItem };
+    for (const [verb, op] of Object.entries(pathItem)) {
+      if (
+        HTTP_VERBS.has(verb.toLowerCase()) &&
+        op &&
+        typeof op === "object" &&
+        !Array.isArray(op)
+      ) {
+        const clonedOp: Record<string, unknown> = { ...(op as Record<string, unknown>) };
+        delete clonedOp["x-gatekeeper"];
+        if (Array.isArray(clonedOp["x-forge-aliases"])) {
+          clonedOp["x-forge-aliases"] = clonedOp["x-forge-aliases"].map((alias) => {
+            if (!isPlainRecord(alias)) return alias;
+            const clonedAlias = { ...alias };
+            delete clonedAlias["x-gatekeeper"];
+            return clonedAlias;
+          });
+        }
+        clonedItem[verb] = clonedOp;
+      }
+    }
+    clonedPaths[pathKey] = clonedItem;
+  }
+
+  for (const [opKey, ext] of Object.entries(overlay.operations)) {
+    const spaceIdx = opKey.indexOf(" ");
+    if (spaceIdx <= 0) {
+      throw new Error(`Invalid overlay operation key "${opKey}"; expected "METHOD /path".`);
+    }
+    const verb = opKey.slice(0, spaceIdx).toLowerCase();
+    const path = opKey.slice(spaceIdx + 1);
+    const op = clonedPaths[path]?.[verb];
+    if (!op || typeof op !== "object" || Array.isArray(op)) {
+      throw new Error(`Overlay operation "${opKey}" was not found in the OpenAPI specification.`);
+    }
+    const opRec = op as Record<string, unknown>;
+    assertGatekeeperAudience(opRec, "Overlay operation", opKey);
+    opRec["x-gatekeeper"] = ext;
+    if (Array.isArray(opRec["x-forge-aliases"])) {
+      const parentConfirm = opRec["x-forge-require-confirmation"];
+      const parentHidden = opRec["x-forge-hidden"];
+      opRec["x-forge-aliases"] = opRec["x-forge-aliases"].map((alias) => {
+        if (!isPlainRecord(alias)) return alias;
+        return {
+          ...alias,
+          "x-gatekeeper": ext,
+          ...(parentConfirm !== undefined && alias["x-forge-require-confirmation"] === undefined
+            ? { "x-forge-require-confirmation": parentConfirm }
+            : {}),
+          ...(parentHidden === true && alias["x-forge-hidden"] === undefined
+            ? { "x-forge-hidden": true }
+            : {}),
+        };
+      });
+    }
+    if (ext.forgeBridge?.groupName) {
+      opRec["x-forge-group-name"] = ext.forgeBridge.groupName;
+    }
+    if (ext.forgeBridge?.operationId && !opRec["operationId"]) {
+      opRec["operationId"] = ext.forgeBridge.operationId;
+    }
+  }
+
+  return {
+    ...prepared,
+    paths: clonedPaths,
+  };
+}
+
+/**
+ * Verifies that a policy document exported from `policy.config.ts` (or JSON)
+ * is pure JSON-serializable data with zero functions, getters, symbols, class
+ * instances, or unfilled `POLICY_TODO` blanks.
+ */
+export function assertPurePolicyData(
+  value: unknown,
+  path = "policy",
+  seen = new Set<object>(),
+): void {
+  if (value === null) return;
+  if (typeof value === "string") {
+    if (value === POLICY_TODO || value.includes(POLICY_TODO)) {
+      throw new Error(`Policy contains unfilled POLICY_TODO blank at ${path}. Fill all blanks before compiling.`);
+    }
+    return;
+  }
+  if (typeof value === "boolean") return;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Policy value at ${path} must be a finite number.`);
+    }
+    return;
+  }
+  if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") {
+    throw new Error(`Policy must be pure data; disallowed ${typeof value} at ${path}.`);
+  }
+  if (typeof value === "undefined") {
+    throw new Error(`Policy contains undefined value at ${path}.`);
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) {
+      throw new Error(`Policy contains circular reference at ${path}.`);
+    }
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          assertPurePolicyData(value[i], `${path}[${i}]`, seen);
+        }
+        return;
+      }
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== Object.prototype && proto !== null) {
+        throw new Error(`Policy must contain only plain objects; non-plain object at ${path}.`);
+      }
+      if (Object.getOwnPropertySymbols(value).length > 0) {
+        throw new Error(`Policy must not contain symbol keys at ${path}.`);
+      }
+      for (const key of Object.keys(value)) {
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (desc?.get || desc?.set) {
+          throw new Error(`Policy must be pure data; accessor property at ${path}.${key}.`);
+        }
+        const propVal = (value as Record<string, unknown>)[key];
+        if (propVal !== undefined) {
+          assertPurePolicyData(propVal, `${path}.${key}`, seen);
+        }
+      }
+    } finally {
+      seen.delete(value);
+    }
+  }
+}
+
+/**
+ * Resolves authoring-time `SliceMetadataInput` records from `policy.config.ts`
+ * into compiled `SliceMetadataSpec` records by deriving `id` from the map key
+ * when omitted.
+ */
+export function resolvePolicySlices(
+  slices: Readonly<Record<string, SliceMetadataInput>>,
+): Record<string, SliceMetadataSpec> {
+  const resolved: Record<string, SliceMetadataSpec> = {};
+  for (const [sliceKey, sliceInput] of Object.entries(slices)) {
+    if (sliceInput.id !== undefined && sliceInput.id !== sliceKey) {
+      throw new Error(`Slice key "${sliceKey}" does not match declared slice.id "${sliceInput.id}".`);
+    }
+    const { id: _omittedId, ...rest } = sliceInput;
+    resolved[sliceKey] = {
+      id: sliceKey,
+      ...rest,
+    };
+  }
+  return resolved;
+}
+
+/**
+ * Compiles Gatekeeper runtime metadata by running `@cloudflare/forge`'s
+ * Rust/Wasm `parse()` over the enriched OpenAPI document and walking the
+ * resulting `Forge` IR while enforcing all fail-closed safety invariants.
+ */
+export function compileWithForge(
+  openApiDoc: RawOpenApiDocument,
+  overlay: GatekeeperOverlayDocument,
+  options?: CompileWithForgeOptions,
+): CompiledForgeCatalog {
+  assertPurePolicyData(overlay);
+  const resolvedSlices = resolvePolicySlices(overlay.slices);
+  const enriched = injectGatekeeperExtensions(openApiDoc, overlay, options);
+  const forge: Forge = parse(JSON.stringify(enriched));
+
+  let totalForgeMethods = 0;
+  let totalHiddenMethods = 0;
+  let totalConfirmationMethods = 0;
+
+  const operations: Record<string, CompiledOperationMetadata> = {};
+  const actions: Record<string, CompiledActionPolicy> = {};
+  const matchedKeys = new Set<string>();
+  const overlayOperations = new Map<
+    string,
+    { readonly rawKey: string; readonly ext: GatekeeperOperationExtension }
+  >();
+  for (const [rawKey, ext] of Object.entries(overlay.operations)) {
+    const spaceIdx = rawKey.indexOf(" ");
+    if (spaceIdx > 0) {
+      overlayOperations.set(
+        normalizeMethodKey(rawKey.slice(0, spaceIdx), rawKey.slice(spaceIdx + 1)),
+        { rawKey, ext },
+      );
+    }
+  }
+
+  const matchedMethodsByOpKey = new Map<
+    string,
+    Array<{ groupPath: string; method: (typeof forge.groups)[number]["methods"][number] }>
+  >();
+  for (const group of forge.groups) {
+    const groupPath = group.path.map((segment) => segment.snake()).join(".");
+    for (const method of group.methods) {
+      totalForgeMethods++;
+      if (method.hidden) totalHiddenMethods++;
+      if (method.confirmation !== undefined) totalConfirmationMethods++;
+      const opKey = normalizeMethodKey(method.httpMethod, method.path);
+      if (!overlayOperations.has(opKey)) continue;
+      let list = matchedMethodsByOpKey.get(opKey);
+      if (!list) {
+        list = [];
+        matchedMethodsByOpKey.set(opKey, list);
+      }
+      list.push({ groupPath, method });
+    }
+  }
+
+  for (const [opKey, matches] of matchedMethodsByOpKey.entries()) {
+    const overlayEntry = overlayOperations.get(opKey);
+    if (!overlayEntry || matchedKeys.has(overlayEntry.rawKey)) continue;
+
+    // Look up the canonical OpenAPI operation so Forge aliases cannot drop
+    // upstream x-forge-require-confirmation or x-forge-hidden metadata.
+    const spaceIdx = opKey.indexOf(" ");
+    const verb = opKey.slice(0, spaceIdx).toLowerCase();
+    const rawPath = opKey.slice(spaceIdx + 1);
+    const rawOpCandidate = openApiDoc.paths?.[rawPath]?.[verb];
+    const rawOp = isPlainRecord(rawOpCandidate) ? rawOpCandidate : undefined;
+    const rawConfirmVal = rawOp?.["x-forge-require-confirmation"];
+    const rawConfirmation =
+      typeof rawConfirmVal === "string"
+        ? rawConfirmVal
+        : rawConfirmVal === true
+          ? ""
+          : undefined;
+    const effectiveHidden =
+      matches.some((m) => m.method.hidden) || rawOp?.["x-forge-hidden"] === true;
+    const effectiveConfirmation =
+      rawConfirmation ??
+      matches.find((m) => m.method.confirmation !== undefined)?.method.confirmation;
+    const primaryMatch =
+      matches.find((m) => m.method.confirmation !== undefined) ?? matches[0]!;
+    const { groupPath, method } = primaryMatch;
+
+    const ext = overlayEntry.ext;
+    if (!resolvedSlices[ext.slice]) {
+      throw new Error(
+        `Operation "${opKey}" references unknown slice "${ext.slice}" not defined in overlay.slices.`,
+      );
+    }
+
+    if (effectiveHidden && !ext.quirks?.allowHidden) {
+      throw new Error(
+        `Operation "${opKey}" is marked x-forge-hidden=true by Forge and requires quirks.allowHidden=true to admit.`,
+      );
+    }
+
+    const requestMediaTypes = collectRequestMediaTypes(method);
+    validateOperationOAuthScopes(
+      opKey,
+      resolvedSlices[ext.slice]!,
+      ext.requiredOAuthScopes,
+      method,
+      openApiDoc,
+    );
+
+    const actionTags: string[] = [];
+    if (ext.semantics.access === "read" && effectiveConfirmation !== undefined) {
+      throw new Error(
+        `Operation "${opKey}" declares upstream x-forge-require-confirmation and cannot be classified as access="read"; declare it as a manual write action.`,
+      );
+    }
+    if (ext.semantics.access === "write" || ext.semantics.access === "dynamic") {
+      if (!ext.actionKind || !ext.delivery || !ext.risk) {
+        throw new Error(
+          `Write operation "${opKey}" must declare actionKind, delivery, and risk in x-gatekeeper.`,
+        );
+      }
+      const primaryAction = compileActionFromSpec(
+        opKey,
+        ext.slice,
+        {
+          actionKind: ext.actionKind,
+          delivery: ext.delivery,
+          risk: ext.risk,
+          autoApprovable: ext.autoApprovable ?? false,
+        },
+        effectiveConfirmation,
+        ext.quirks?.dynamicEvaluator,
+      );
+      if (actions[primaryAction.tag]) {
+        throw new Error(`Duplicate compiled action tag "${primaryAction.tag}" from "${opKey}".`);
+      }
+      actions[primaryAction.tag] = primaryAction;
+      actionTags.push(primaryAction.tag);
+    }
+
+    matchedKeys.add(overlayEntry.rawKey);
+    operations[opKey] = {
+      key: opKey,
+      httpMethod: method.httpMethod,
+      path: method.path,
+      forgeGroup: groupPath || "root",
+      forgeMethod: method.name.camel(),
+      summary: method.summary,
+      deprecated: method.deprecated,
+      ...(method.availability ? { availability: method.availability } : {}),
+      hidden: effectiveHidden,
+      ...(effectiveConfirmation !== undefined ? { confirmation: effectiveConfirmation } : {}),
+      apiTokenGroups: extractApiTokenGroups(method),
+      requestMediaTypes,
+      sensitiveFields: [...new Set(collectMethodSensitiveFields(method))].toSorted(),
+      family: ext.family,
+      slice: ext.slice,
+      methodName: ext.methodName,
+        dtsSignature: renderCompactDtsSignature(
+          method,
+          ext.methodName,
+          resolvedSlices[ext.slice]?.boundParams ?? [],
+          opKey,
+          ext.semantics.requestCodec,
+        ),
+      access: ext.semantics.access,
+      dataExposure: ext.semantics.dataExposure,
+      actionTags,
+      ...(ext.quirks ? { quirks: ext.quirks } : {}),
+      ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: ext.requiredOAuthScopes } : {}),
+    };
+  }
+
+  const missingFromForge = Object.keys(overlay.operations).filter((k) => !matchedKeys.has(k));
+  if (missingFromForge.length > 0) {
+    throw new Error(
+      `The following overlaid operations were not emitted by @cloudflare/forge parse(): ${missingFromForge.join(", ")}`,
+    );
+  }
+
+  const sortedOperations: Record<string, CompiledOperationMetadata> = {};
+  for (const key of Object.keys(operations).toSorted()) {
+    sortedOperations[key] = operations[key]!;
+  }
+  const sortedActions: Record<string, CompiledActionPolicy> = {};
+  for (const key of Object.keys(actions).toSorted()) {
+    sortedActions[key] = actions[key]!;
+  }
+  const sortedSlices: Record<string, SliceMetadataSpec> = {};
+  for (const id of Object.keys(resolvedSlices).toSorted()) {
+    const sliceSpec = resolvedSlices[id]!;
+    if (sliceSpec.dualScope) {
+      const hasOAuthScopes = (sliceSpec.dualScope.oauthScopes?.length ?? 0) > 0;
+      const hasOAuthAnyOf = (sliceSpec.dualScope.oauthAnyOf?.length ?? 0) > 0;
+      if (!hasOAuthScopes && !hasOAuthAnyOf) {
+        throw new Error(
+          `Slice "${id}" dualScope must declare non-empty oauthScopes or oauthAnyOf.`,
+        );
+      }
+      if (
+        sliceSpec.dualScope.oauthScopes !== undefined &&
+        sliceSpec.dualScope.oauthScopes.length === 0
+      ) {
+        throw new Error(`Slice "${id}" dualScope.oauthScopes must not be empty.`);
+      }
+      if (
+        sliceSpec.dualScope.oauthAnyOf !== undefined &&
+        (sliceSpec.dualScope.oauthAnyOf.length === 0 ||
+          sliceSpec.dualScope.oauthAnyOf.some(
+            (group) => group.length === 0 || group.some((s) => !s.trim()),
+          ))
+      ) {
+        throw new Error(
+          `Slice "${id}" dualScope.oauthAnyOf must contain only non-empty scope alternatives.`,
+        );
+      }
+    }
+    validateSliceLifecycle(id, sliceSpec, sortedOperations);
+    sortedSlices[id] = sliceSpec;
+  }
+
+  const catalog: CompiledForgeCatalog = {
+    provenance: {
+      forgePackage: `@cloudflare/forge@${options?.forgePackageVersion ?? "0.4.0"}`,
+      overlayVersion: overlay.overlay,
+      openApiVersion: forge.version,
+      ...(options?.openApiUrl ? { openApiUrl: options.openApiUrl } : {}),
+      ...(options?.openApiSha256 ? { openApiSha256: options.openApiSha256 } : {}),
+      ...(options?.overlaySha256 ? { overlaySha256: options.overlaySha256 } : {}),
+      totalForgeGroups: forge.groups.length,
+      totalForgeMethods,
+      totalHiddenMethods,
+      totalConfirmationMethods,
+      overlaidOperations: Object.keys(sortedOperations).length,
+      compiledActions: Object.keys(sortedActions).length,
+      compiledSlices: Object.keys(sortedSlices).length,
+    },
+    slices: sortedSlices,
+    operations: sortedOperations,
+    actions: sortedActions,
+  };
+  return sanitizeCompiledCatalog(catalog);
+}
+
+/**
+ * Strips any non-ASCII code points (`> U+007F`) from upstream OpenAPI summary
+ * prose so Worker release bundle validation (`build-release.ts`) stays ASCII-clean.
+ */
+export function sanitizeAsciiString(text: string): string {
+  const normalized = text
+    .replaceAll("\u2018", "'")
+    .replaceAll("\u2019", "'")
+    .replaceAll("\u201C", '"')
+    .replaceAll("\u201D", '"')
+    .replaceAll("\u2013", "-")
+    .replaceAll("\u2014", "-")
+    .replaceAll("\u2026", "...")
+    .replaceAll("\u00A0", " ");
+  let out = "";
+  for (let i = 0; i < normalized.length; i++) {
+    if (normalized.charCodeAt(i) <= 0x7f) {
+      out += normalized[i];
+    }
+  }
+  return out;
+}
+
+function isAsciiOnly(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
+
+const PROSE_CATALOG_STRING_FIELDS = new Set([
+  "summary",
+  "confirmation",
+  "forgeConfirmationText",
+  "label",
+  "title",
+  "enablementSummary",
+  "enablementSteps",
+  "steps",
+  "reason",
+]);
+
+const PROSE_MAP_VALUE_FIELDS = new Set([
+  "verifiedSpecOmissions",
+  "documentedIgnoredReadFields",
+]);
+
+const RECORD_MAP_FIELDS = new Set([
+  "slices",
+  "operations",
+  "actions",
+  "errorCodes",
+  "fieldRules",
+  "verifiedSpecOmissions",
+  "documentedIgnoredReadFields",
+]);
+
+function sanitizeCatalogTree(
+  value: unknown,
+  path: string,
+  options: { proseString: boolean; mapValuesAreProse: boolean; insideRecordMap: boolean },
+): unknown {
+  if (typeof value === "string") {
+    if (options.proseString) {
+      return sanitizeAsciiString(value);
+    }
+    if (!isAsciiOnly(value)) {
+      throw new Error(
+        `Compiled catalog identifier at "${path}" contains unsupported non-ASCII characters: ${JSON.stringify(value)}.`,
+      );
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item, idx) =>
+      sanitizeCatalogTree(item, `${path}[${idx}]`, {
+        proseString: options.proseString,
+        mapValuesAreProse: false,
+        insideRecordMap: false,
+      }),
+    );
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (!isAsciiOnly(k)) {
+        throw new Error(
+          `Compiled catalog key at "${path}.${k}" contains unsupported non-ASCII characters: ${JSON.stringify(k)}.`,
+        );
+      }
+      const childPath = `${path}.${k}`;
+      const childIsProse =
+        options.mapValuesAreProse ||
+        (!options.insideRecordMap && PROSE_CATALOG_STRING_FIELDS.has(k));
+      const childMapValuesAreProse =
+        !options.insideRecordMap && PROSE_MAP_VALUE_FIELDS.has(k);
+      const childInsideRecordMap =
+        !options.insideRecordMap && RECORD_MAP_FIELDS.has(k);
+      out[k] = sanitizeCatalogTree(v, childPath, {
+        proseString: childIsProse,
+        mapValuesAreProse: childMapValuesAreProse,
+        insideRecordMap: childInsideRecordMap,
+      });
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Normalizes prose strings in a `CompiledForgeCatalog` to pure ASCII while
+ * rejecting non-ASCII machine-readable identifiers and object keys instead of
+ * lossily mutating wire field names.
+ */
+export function sanitizeCompiledCatalog(catalog: CompiledForgeCatalog): CompiledForgeCatalog {
+  return sanitizeCatalogTree(catalog, "catalog", {
+    proseString: false,
+    mapValuesAreProse: false,
+    insideRecordMap: false,
+  }) as CompiledForgeCatalog;
+}
+
+/**
+ * Renders a `CompiledForgeCatalog` as a deterministic, ASCII-only TypeScript
+ * module exporting `FORGE_PROVENANCE`, `CF_SLICES`, `CF_OPERATIONS`, and `CF_ACTIONS`.
+ */
+export function renderCompiledCatalogModule(
+  catalog: CompiledForgeCatalog,
+  options?: RenderCompiledCatalogOptions,
+): string {
+  const safe = sanitizeCompiledCatalog(catalog);
+  const regenerateCmd = options?.regenerateCommand ?? "pnpm run compile:metadata";
+  const schemaImport = options?.schemaImportPath ?? "../overlay-policy";
+  const provenanceExport = options?.provenanceExportName ?? "FORGE_PROVENANCE";
+  const slicesExport = options?.slicesExportName ?? "GATEKEEPER_SLICES";
+  const operationsExport = options?.operationsExportName ?? "GATEKEEPER_OPERATIONS";
+  const actionsExport = options?.actionsExportName ?? "GATEKEEPER_ACTIONS";
+  return [
+    "// Generated by scripts/forge-compiler.ts via @cloudflare/forge.",
+    `// DO NOT EDIT BY HAND. Run \`${regenerateCmd}\`.`,
+    "",
+    "import type {",
+    "  CompiledActionPolicy,",
+    "  CompiledOperationMetadata,",
+    "  ForgeCatalogProvenance,",
+    "  SliceMetadataSpec,",
+    `} from ${JSON.stringify(schemaImport)};`,
+    "",
+    `/** Provenance metadata recorded during @cloudflare/forge catalog compilation. */`,
+    `export const ${provenanceExport}: ForgeCatalogProvenance = ${JSON.stringify(safe.provenance, null, 2)};`,
+    "",
+    `/** Compiled capability slice specifications indexed by slice ID. */`,
+    `export const ${slicesExport}: Readonly<Record<string, SliceMetadataSpec>> = ${JSON.stringify(safe.slices, null, 2)};`,
+    "",
+    `/** Compiled OpenAPI operation metadata indexed by "METHOD /path". */`,
+    `export const ${operationsExport}: Readonly<Record<string, CompiledOperationMetadata>> = ${JSON.stringify(safe.operations, null, 2)};`,
+    "",
+    `/** Compiled mutating action policies indexed by ActionKind.tag. */`,
+    `export const ${actionsExport}: Readonly<Record<string, CompiledActionPolicy>> = ${JSON.stringify(safe.actions, null, 2)};`,
+    "",
+  ].join("\n");
+}
+
+export interface ScaffoldedOperationBlank {
+  readonly key: string;
+  readonly requiresConfirmation: boolean;
+  readonly sensitiveRequestFields: readonly string[];
+  readonly sensitiveResponseFields: readonly string[];
+  readonly policy: Record<string, unknown>;
+}
+
+/**
+ * Generates fail-closed `POLICY_TODO` blanks for OpenAPI operations not yet
+ * present in `existingPolicy.operations`. Existing operations are preserved
+ * untouched; `compileWithForge` rejects any remaining `POLICY_TODO` sentinel.
+ */
+export function scaffoldPolicyBlanks(
+  openApiDoc: RawOpenApiDocument,
+  targetOperationKeys: readonly string[],
+  existingPolicy?: GatekeeperOverlayDocument,
+  options?: Pick<CompileWithForgeOptions, "openApiCollisions">,
+): readonly ScaffoldedOperationBlank[] {
+  const existingKeys = new Set(
+    Object.keys(existingPolicy?.operations ?? {}).map((rawKey) => {
+      const spaceIdx = rawKey.indexOf(" ");
+      return spaceIdx > 0
+        ? normalizeMethodKey(rawKey.slice(0, spaceIdx), rawKey.slice(spaceIdx + 1))
+        : rawKey;
+    }),
+  );
+
+  const preparedDoc = prepareOpenApiForForge(openApiDoc, options);
+  const forge: Forge = parse(JSON.stringify(preparedDoc));
+  const methodsByKey = new Map<string, Method>();
+  for (const group of forge.groups) {
+    for (const method of group.methods) {
+      const opKey = normalizeMethodKey(method.httpMethod, method.path);
+      if (!methodsByKey.has(opKey)) {
+        methodsByKey.set(opKey, method);
+      }
+    }
+  }
+
+  const blanks: ScaffoldedOperationBlank[] = [];
+  for (const rawKey of targetOperationKeys) {
+    const spaceIdx = rawKey.indexOf(" ");
+    if (spaceIdx <= 0) {
+      throw new Error(`Invalid operation key "${rawKey}"; expected "METHOD /path".`);
+    }
+    const verb = rawKey.slice(0, spaceIdx).toLowerCase();
+    const rawPath = rawKey.slice(spaceIdx + 1);
+    const opKey = normalizeMethodKey(verb, rawPath);
+    if (existingKeys.has(opKey)) continue;
+
+    const rawOpCandidate = preparedDoc.paths?.[rawPath]?.[verb];
+    const rawOp = isPlainRecord(rawOpCandidate) ? rawOpCandidate : undefined;
+    if (!rawOp) {
+      throw new Error(`Operation "${opKey}" not found in OpenAPI document.`);
+    }
+    assertGatekeeperAudience(rawOp, "Scaffold target", opKey);
+    const method = methodsByKey.get(opKey);
+    const isMutating = verb !== "get" && verb !== "head" && verb !== "options";
+    const requiresConfirmation =
+      rawOp["x-forge-require-confirmation"] !== undefined || method?.confirmation !== undefined;
+    const sensitiveRequestFields = method ? collectRequestSensitiveFields(method) : [];
+    const sensitiveResponseFields = method ? collectResponseSensitiveFields(method) : [];
+    const rawOpId = typeof rawOp["operationId"] === "string" ? rawOp["operationId"] : undefined;
+    const rawSummary = typeof rawOp["summary"] === "string" ? rawOp["summary"] : undefined;
+    const methodName = rawOpId
+      ? rawOpId.replace(/[_-]+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase())
+      : POLICY_TODO;
+
+    const policy: Record<string, unknown> = {
+      family: POLICY_TODO,
+      slice: POLICY_TODO,
+      methodName,
+      semantics: {
+        access: isMutating || requiresConfirmation ? "write" : "read",
+      },
+      dataExposure: POLICY_TODO,
+    };
+    if (isMutating || requiresConfirmation) {
+      policy["actionKind"] = {
+        tag: POLICY_TODO,
+        label: rawSummary ?? POLICY_TODO,
+      };
+      policy["delivery"] = "await-decision";
+      policy["risk"] = {
+        effect: POLICY_TODO,
+        reversibility: POLICY_TODO,
+        blastRadius: POLICY_TODO,
+        costImpact: POLICY_TODO,
+        permissionChange: true,
+      };
+      policy["autoApprovable"] = false;
+    }
+
+    blanks.push({
+      key: opKey,
+      requiresConfirmation,
+      sensitiveRequestFields,
+      sensitiveResponseFields,
+      policy,
+    });
+  }
+
+  return blanks;
+}

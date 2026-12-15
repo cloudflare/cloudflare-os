@@ -13,6 +13,6 @@
       "@gadgets/configurator-ui": ["../configurator-ui/src/index.ts"]
     }
   },
-  "include": ["src", "__tests__/**/*.ts"],
+  "include": ["src"],
   "exclude": ["dist", "node_modules", ".wrangler"]
 }

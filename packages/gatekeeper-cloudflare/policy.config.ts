@@ -1,0 +1,444 @@
+/**
+ * Declarative Cloudflare Gatekeeper policy config (`policy.config.ts`).
+ *
+ * Mirrors `cloudflare.config.ts` (`defineGadgetsWorker`): pure TypeScript data
+ * checked by `tsc`, validated fail-closed against the pinned OpenAPI spec via
+ * `@cloudflare/forge`, and compiled into `src/metadata/generated/cf-catalog.ts`.
+ *
+ * Run `pnpm --filter @gadgets/cloudflare-gatekeeper run compile:metadata` after
+ * editing this file. Never add functions, runtime imports, or `POLICY_TODO`
+ * placeholders to the exported object — the compiler rejects non-data values
+ * and unfilled blanks fail-closed.
+ */
+
+import {
+  defineGatekeeperPolicy,
+  type ResourceUrlParamSpec,
+} from "./src/metadata/overlay-policy.ts";
+
+const DASH_ORIGIN = "https://dash.cloudflare.com";
+const WORKER_ADMIN_GRANT_URL = `${DASH_ORIGIN}/workers-and-pages/admin`;
+
+const ACCOUNT_ID_PARAM: ResourceUrlParamSpec = {
+  name: "accountId",
+  pattern: "^[a-f0-9]{32}$",
+  flags: "i",
+  normalize: "lowercase",
+};
+
+const SCRIPT_NAME_PARAM: ResourceUrlParamSpec = {
+  name: "scriptName",
+  pattern: "^[a-z0-9_][a-z0-9_-]{0,254}$",
+  flags: "i",
+};
+
+const WORKER_ACCEPTED_PARENT_URLS = [
+  "/{accountId}/workers-and-pages",
+  "/{accountId}",
+  "/{accountId}/workers-and-pages/observability",
+  "/{accountId}/workers/services/view/{scriptName}",
+  "/{accountId}/workers/services/view/{scriptName}/production/observability",
+] as const;
+
+const WORKER_ADMIN_SCOPES = ["workers-scripts.admin"] as const;
+
+export default defineGatekeeperPolicy({
+  overlay: "1.0.0",
+  slices: {
+    "account-observability": {
+      title: "Cloudflare Account Observability",
+      boundParams: ["account_id"],
+      dualScope: {
+        scopeParam: "account_id",
+        oauthScopes: ["workers-observability.read"],
+        apiTokenGroups: ["Account: Workers Observability: Read"],
+        supportsResourceScopedGrants: false,
+      },
+      subresourceFragments: [{ name: "account", param: "account_id" }],
+      observerStrategy: "account-or-role-check",
+      lifecycle: {
+        urlOrigin: DASH_ORIGIN,
+        urlPattern: `${DASH_ORIGIN}/:accountId/workers-and-pages/observability`,
+        urlTemplate: "/{accountId}/workers-and-pages/observability",
+        urlParams: [ACCOUNT_ID_PARAM],
+        baselineOAuthScopes: ["workers-observability.read"],
+        creatable: false,
+      },
+    },
+
+    "worker-observability": {
+      title: "Cloudflare Worker Observability",
+      parent: "account",
+      boundParams: ["account_id", "worker_name"],
+      dualScope: {
+        scopeParam: "account_id",
+        idParam: "worker_name",
+        oauthScopes: ["workers-observability.read"],
+        apiTokenGroups: ["Account: Workers Observability: Read"],
+        supportsResourceScopedGrants: true,
+      },
+      subresourceFragments: [{ name: "account", param: "account_id" }],
+      observerStrategy: "account-or-role-check",
+      lifecycle: {
+        urlOrigin: DASH_ORIGIN,
+        urlPattern: `${DASH_ORIGIN}/:accountId/workers/services/view/:workerName/production/observability`,
+        urlTemplate: "/{accountId}/workers/services/view/{workerName}/production/observability",
+        urlParams: [
+          ACCOUNT_ID_PARAM,
+          { name: "workerName", pattern: "^.+$" },
+        ],
+        baselineOAuthScopes: ["workers-observability.read"],
+        creatable: false,
+      },
+    },
+
+    "worker-script": {
+      title: "Cloudflare Worker Script",
+      parent: "account",
+      boundParams: ["account_id", "script_name", "worker_id"],
+      dualScope: {
+        scopeParam: "account_id",
+        idParam: "worker_id",
+        oauthScopes: ["workers-scripts.metadata_read", "workers-scripts.edit"],
+        oauthAnyOf: [
+          ["workers-scripts.metadata_read", "workers-scripts.edit"],
+          ["workers-scripts.metadata_read", "workers-scripts.edit", "workers-scripts.admin"],
+        ],
+        apiTokenGroups: ["Workers Scripts Read", "Workers Scripts Write"],
+        supportsResourceScopedGrants: true,
+      },
+      subresourceFragments: [
+        { name: "account", param: "account_id" },
+        { name: "worker", param: "worker_id" },
+      ],
+      observerStrategy: "per-resource-probe",
+      lifecycle: {
+        urlOrigin: DASH_ORIGIN,
+        urlPattern: `${DASH_ORIGIN}/:accountId/workers/services/view/:scriptName`,
+        urlTemplate: "/{accountId}/workers/services/view/{scriptName}",
+        urlParams: [
+          ACCOUNT_ID_PARAM,
+          {
+            ...SCRIPT_NAME_PARAM,
+            creatablePattern: "^[a-z0-9][a-z0-9-]{0,62}$",
+          },
+        ],
+        baselineOAuthScopes: ["workers-scripts.metadata_read", "workers-scripts.edit"],
+        incrementalGrant: {
+          id: "worker-admin",
+          grantPattern: WORKER_ADMIN_GRANT_URL,
+          scopes: [...WORKER_ADMIN_SCOPES],
+          requiredForCreate: true,
+          optionalForBind: true,
+          pollMs: 1500,
+          waitMs: 180000,
+        },
+        creatable: true,
+        creation: {
+          operationKey: "POST /accounts/{account_id}/workers/workers",
+          fenceStorageKey: "creation-fence",
+          receiptStorageKey: "created-worker",
+          fencePrefix: "pending-creation:",
+          conflictHttpStatus: 409,
+          forbiddenHttpStatus: 403,
+          parentUrlTemplate: "/{accountId}/workers-and-pages",
+          acceptedParentUrlTemplates: [...WORKER_ACCEPTED_PARENT_URLS],
+          transitions: [
+            { from: "pending-creation", to: "bound", via: "applyCreation" },
+            { from: "bound", to: "deleted", via: "deleteResource" },
+          ],
+        },
+      },
+    },
+  },
+
+  operations: {
+    // -------------------------------------------------------------------------
+    // Workers Observability
+    // -------------------------------------------------------------------------
+    "POST /accounts/{account_id}/workers/observability/telemetry/query": {
+      family: "Workers Observability",
+      slice: "account-observability",
+      methodName: "queryTelemetry",
+      // Dynamic: read-only when dry-run, mutating when saving a query.
+      semantics: { access: "dynamic", dataExposure: "content" },
+      actionKind: {
+        tag: "observability.telemetry_query.save",
+        label: "Run & Save Telemetry Query",
+      },
+      delivery: "await-decision",
+      risk: {
+        effect: "additive",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: false,
+        dataExposure: "content",
+      },
+      autoApprovable: false,
+    },
+
+    "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
+      family: "Workers Observability",
+      slice: "account-observability",
+      methodName: "listTelemetryKeys",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "POST /accounts/{account_id}/workers/observability/telemetry/values": {
+      family: "Workers Observability",
+      slice: "account-observability",
+      methodName: "listTelemetryValues",
+      semantics: { access: "read", dataExposure: "content" },
+    },
+
+    // -------------------------------------------------------------------------
+    // Workers Deploy & Script Management
+    // -------------------------------------------------------------------------
+    "GET /accounts/{account_id}/workers/scripts/{script_name}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "getScriptContent",
+      semantics: { access: "read", dataExposure: "content", responseCodec: "multipart" },
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "getSettings",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "getSubdomain",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "setSubdomain",
+      semantics: { access: "write", dataExposure: "public" },
+      actionKind: { tag: "worker.subdomain.update", label: "Update Worker subdomain" },
+      delivery: "continue-with-simulation",
+      risk: {
+        effect: "modify",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: true,
+        dataExposure: "public",
+      },
+      // Exposes or hides a public *.workers.dev endpoint -> always requires approval.
+      autoApprovable: false,
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "listVersions",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "getVersion",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "POST /accounts/{account_id}/workers/scripts/{script_name}/versions": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "uploadVersion",
+      semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
+      actionKind: { tag: "worker.version.upload", label: "Upload Worker version" },
+      delivery: "continue-with-simulation",
+      risk: {
+        effect: "additive",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: false,
+        dataExposure: "content",
+      },
+      autoApprovable: true,
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "listDeployments",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "deployVersion",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "worker.deployment.deploy", label: "Deploy Worker version" },
+      delivery: "continue-with-simulation",
+      risk: {
+        effect: "modify",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "metered",
+        permissionChange: false,
+        dataExposure: "none",
+      },
+      // Production traffic shift -> always requires human approval.
+      autoApprovable: false,
+    },
+
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "listSecrets",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "putSecret",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "worker.secret.put", label: "Set Worker secret" },
+      delivery: "continue-with-simulation",
+      risk: {
+        effect: "modify",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: true,
+        dataExposure: "none",
+      },
+      autoApprovable: false,
+      requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+    },
+
+    "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "deleteSecret",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "worker.secret.delete", label: "Delete Worker secret" },
+      delivery: "continue-with-simulation",
+      risk: {
+        effect: "destructive",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: true,
+        dataExposure: "none",
+      },
+      autoApprovable: false,
+      requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+    },
+
+    "GET /accounts/{account_id}/workers/workers": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "listWorkerResources",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "POST /accounts/{account_id}/workers/workers": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "createWorker",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "worker.script.create", label: "Create Worker" },
+      delivery: "await-decision",
+      risk: {
+        effect: "additive",
+        reversibility: "manual",
+        blastRadius: "account",
+        costImpact: "none",
+        permissionChange: false,
+        dataExposure: "none",
+      },
+      autoApprovable: false,
+      requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+    },
+
+    "GET /accounts/{account_id}/workers/workers/{worker_id}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "getWorker",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "listWorkerVersions",
+      semantics: { access: "read", dataExposure: "metadata" },
+    },
+
+    "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "getWorkerVersion",
+      semantics: { access: "read", dataExposure: "content" },
+    },
+
+    "POST /accounts/{account_id}/workers/workers/{worker_id}/versions": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "createWorkerVersion",
+      semantics: { access: "write", dataExposure: "content" },
+      actionKind: { tag: "worker.resource.version.create", label: "Create Worker version" },
+      delivery: "continue-with-simulation",
+      risk: {
+        effect: "additive",
+        reversibility: "manual",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: false,
+        dataExposure: "content",
+      },
+      autoApprovable: true,
+    },
+
+    "DELETE /accounts/{account_id}/workers/scripts/{script_name}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "deleteScript",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "worker.script.delete", label: "Delete Worker script" },
+      delivery: "await-decision",
+      risk: {
+        effect: "destructive",
+        reversibility: "irreversible",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: false,
+        dataExposure: "none",
+      },
+      autoApprovable: false,
+      requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+    },
+
+    "DELETE /accounts/{account_id}/workers/workers/{worker_id}": {
+      family: "Workers Deploy",
+      slice: "worker-script",
+      methodName: "deleteWorker",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "worker.resource.delete", label: "Delete Worker" },
+      delivery: "await-decision",
+      risk: {
+        effect: "destructive",
+        reversibility: "irreversible",
+        blastRadius: "resource",
+        costImpact: "none",
+        permissionChange: false,
+        dataExposure: "none",
+      },
+      autoApprovable: false,
+      requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+    },
+  },
+});

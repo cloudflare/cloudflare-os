@@ -319,6 +319,9 @@ importers:
         specifier: 'catalog:'
         version: 0.3.2(capnweb@0.13.1)(esbuild@0.28.2)(rollup@4.62.3)(vite@7.3.6(@types/node@26.1.0)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))
     devDependencies:
+      '@cloudflare/forge':
+        specifier: 0.4.0
+        version: 0.4.0
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
         version: 1.9.1(@types/node@26.1.0)(vitest@5.1.1)
