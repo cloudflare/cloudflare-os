@@ -765,16 +765,22 @@ describe("the earlier messages file", () => {
 
   // pi refuses a call whose arguments do not fit the tool's schema, or do not parse. Its error
   // ends with the arguments it received, and a parser's reason quotes where it stopped. For
-  // writeFile and editFile both are the file's text.
-  it("keeps none of what pi says of a writeFile or editFile it refused", () => {
+  // writeFile and editFile both are the file's text. For grep they are its query, and arguments
+  // that did not parse name no workpiece, so the call has no stamp to say it searched these files.
+  it("keeps none of what pi says of a write or a search it refused", () => {
+    let reasonOf = (json: string) => {
+      try {
+        JSON.parse(json);
+      } catch (error) {
+        return String(error);
+      }
+      return "";
+    };
     let unparsed = `{"workpiece": "NOTES", "filename": "a.txt", "content": SECRET-UNQUOTED-PAYLOAD}`;
-    let reason = "";
-    try {
-      JSON.parse(unparsed);
-    } catch (error) {
-      reason = String(error);
-    }
+    let reason = reasonOf(unparsed);
     expect(reason).toContain("SECRET");
+    let unparsedSearch = `{"workpiece": "EARLIER_MESSAGES", "pattern": "SECRET-QUERY",}`;
+    expect(reasonOf(unparsedSearch)).not.toBe("");
     let echo = (received: Record<string, string>) =>
         `\n\nReceived arguments:\n${JSON.stringify(received, null, 2)}`;
     let refused: AiToolCall[] = [
@@ -795,9 +801,14 @@ describe("the earlier messages file", () => {
         toolCallId: "p", toolName: "writeFile", input: {},
         error: `Invalid arguments for tool "writeFile": ${reason}\n\nReceived arguments:\n${unparsed}`,
       },
+      {
+        toolCallId: "g", toolName: "grep", input: {},
+        error: `Invalid arguments for tool "grep": ${reasonOf(unparsedSearch)}\n\n` +
+            `Received arguments:\n${unparsedSearch}`,
+      },
     ];
     let text = render([record(0, AGENT, "Writing.", refused)], 1);
-    expect(text.match(/<tool-error>/g)).toHaveLength(3);
+    expect(text.match(/<tool-error>/g)).toHaveLength(4);
     expect(text).not.toContain("SECRET");
     expect(text).not.toContain("Received arguments:");
 

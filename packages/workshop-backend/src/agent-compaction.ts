@@ -340,10 +340,12 @@ const EARLIER_TAG = /<(?=\s*(?:\/\s*)?(?:message|callback|tool)(?![a-z0-9]))/gi;
 
 // pi refuses a call whose arguments do not parse or do not fit the tool's schema. Its error
 // says why and ends with the arguments it received. For writeFile and editFile those are the
-// file's text, and the reason can quote them too: a parser shows where it stopped. So a call
-// of either that pi refused keeps REFUSED_WRITE in place of pi's words.
+// file's text, and the reason can quote them too: a parser shows where it stopped. For grep they
+// are its query, and arguments that did not parse name no workpiece, so the call has no stamp
+// to say that it searched these files (see AiToolCall.earlierMessages). So a call of any of the
+// three that pi refused keeps REFUSED_CALL in place of pi's words.
 const RECEIVED_ARGUMENTS = /^Received arguments:/m;
-const REFUSED_WRITE = "The arguments were refused, so the tool did not run.";
+const REFUSED_CALL = "The arguments were refused, so the tool did not run.";
 
 // Physical line cap for earlier-messages files. Well below MAX_TOOL_RESULT_CHARS (32 KiB) so
 // grep never drops a matching line for exceeding the result budget and readFile never cuts a
@@ -426,7 +428,8 @@ function formatEarlierToolCall(call: AiToolCall, replayed: string | undefined): 
     let result = replayed ?? ("output" in call ? call.output : undefined);
     if (call.error !== undefined) {
       parts.push(earlierElement("tool-error", {}, earlierText(
-          isFileWrite && RECEIVED_ARGUMENTS.test(call.error) ? REFUSED_WRITE : call.error)));
+          (isFileWrite || call.toolName === "grep") && RECEIVED_ARGUMENTS.test(call.error)
+              ? REFUSED_CALL : call.error)));
     } else if (result !== undefined) {
       parts.push(earlierElement("tool-result", {}, earlierText(
           typeof result === "string" ? result : JSON.stringify(result))));
